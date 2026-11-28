@@ -52,7 +52,7 @@ describe("enrichment on one device", () => {
     store = new WorkspaceStore(db, "test", "TST");
     plan = store.plan();
     plan.clock = () => new Date("2026-11-07T12:00:00.000Z");
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
   });
 
   const raw = (title = "Passkey auth") => plan.capture({ title, brief: "Sign in without a password." }, "agent").id;
@@ -296,7 +296,7 @@ describe("enrichment over sync", () => {
     const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     const idea = a.store.plan().capture({ title: "Passkey auth" }, "agent").id;
     await a.sync();
     const b = fleet.machine("b");

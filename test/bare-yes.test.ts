@@ -62,7 +62,7 @@ function legacyRepo(name: string, issues: string[]): string {
   const dir = repo(name);
   mkdirSync(join(dir, ".tasks"), { recursive: true });
   const seed = repo(`${name}-seed`);
-  expect(cli(seed, ["init", "--no-planning", "--slug", name]).status).toBe(0);
+  expect(cli(seed, ["init", "--slug", name]).status).toBe(0);
   copyFileSync(join(seed, ".staple", "staple.db"), join(dir, ".tasks", "tasks.db"));
   for (const title of issues) {
     expect(cli(dir, ["new", title, "--db", join(dir, ".tasks", "tasks.db")]).status).toBe(0);
@@ -70,6 +70,7 @@ function legacyRepo(name: string, issues: string[]): string {
   return dir;
 }
 
+/** Every issue title, sorted. A workspace always holds the horizons Now and Next beside its own issues. */
 function titles(dbPath: string): string[] {
   const db = new DatabaseSync(dbPath);
   try {
@@ -108,7 +109,7 @@ describe("bare `staple --yes` with no terminal", () => {
 
   it("is a setup no-op on a workspace that already exists", () => {
     const dir = repo("yes-existing");
-    expect(cli(dir, ["init", "--no-planning"]).status).toBe(0);
+    expect(cli(dir, ["init"]).status).toBe(0);
     const before = diskTree(dir);
 
     const result = cli(dir, ["--yes"]);
@@ -125,7 +126,7 @@ describe("bare `staple --yes` with no terminal", () => {
 
     expect(result.status).toBe(0);
     expect(existsSync(join(dir, ".staple", "staple.db"))).toBe(true);
-    expect(titles(join(dir, ".staple", "staple.db"))).toEqual(["carried one", "carried two"]);
+    expect(titles(join(dir, ".staple", "staple.db"))).toEqual(["Next", "Now", "carried one", "carried two"]);
     // A5's runner semantics, unchanged: moved, not forked, rollback retained.
     expect(existsSync(join(dir, ".tasks", "tasks.db"))).toBe(false);
     expect(existsSync(join(dir, ".staple", "migration.json"))).toBe(true);
@@ -267,7 +268,7 @@ describe("bare `staple --yes` at a terminal", () => {
       expect(await pty.waitForOutput("http://localhost")).toBe(true);
       expect(pty.output()).toContain("Migrated this repository's state");
       expect(pty.output()).not.toContain("Move it now?");
-      expect(titles(join(dir, ".staple", "staple.db"))).toEqual(["kept across"]);
+      expect(titles(join(dir, ".staple", "staple.db"))).toEqual(["Next", "Now", "kept across"]);
       pty.kill("SIGTERM");
       await pty.waitForExit();
     } finally {

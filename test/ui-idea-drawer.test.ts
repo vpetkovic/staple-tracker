@@ -34,7 +34,7 @@ beforeAll(async () => {
   const ws = initWorkspace({ global: true, slug: "larkspur" });
   const plan = ws.store.plan();
   const person = { person: { via: "plan_view" } } as const;
-  plan.enable("Mira", { person: { via: "settings" } });
+  plan.upgradeRecords();
   const brief = Array.from({ length: 12 }, (_, at) => `Paragraph ${at + 1} of the brief, about who shares what with whom and why.`).join("\n\n");
   // Prose that does not fold, below the breakdown: room for its chip to bring it to the top.
   const outOfScope = Array.from({ length: 30 }, (_, at) => `Not part of it, number ${at + 1}.`).join("\n\n");

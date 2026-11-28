@@ -12,6 +12,7 @@ import type { PlanPatch } from "../src/core/plan-sections.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
+import { hidePlanning, restorePlanning } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 
@@ -25,7 +26,7 @@ beforeEach(() => {
   store = new WorkspaceStore(db, "test", "TST");
   plan = store.plan();
   plan.clock = () => new Date("2026-11-07T12:00:00.000Z");
-  plan.enable("vp", { person: { via: "settings" } });
+  plan.upgradeRecords();
   const horizons = plan.view().horizons;
   now = horizons.find((h) => h.name === "Now")!.id;
   later = horizons.find((h) => h.name === "Next")!.id;
@@ -336,9 +337,9 @@ describe("a parent going back to exploring or dropped flags what was scaffolded 
     const other = capture("Other", { maturity: "exploring" });
     plan.block(child, other, "agent");
     setMaturity(parent, "exploring");
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
+    hidePlanning(store);
     expect(store.context(task.identifier).scaffoldedFrom).toBeNull();
-    store.setSetting("features.planning", true, "vp", { via: "settings" });
+    restorePlanning(store);
     expect(view(child).blockedBy).toEqual([other]);
   });
 });

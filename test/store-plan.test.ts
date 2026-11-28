@@ -15,6 +15,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
+import { hidePlanning, restorePlanning, NOT_SET_UP } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 
@@ -30,7 +31,7 @@ beforeEach(() => {
   store = memStore();
   plan = store.plan();
   plan.clock = () => new Date("2026-11-07T12:00:00.000Z");
-  plan.enable("vp", { person: { via: "settings" } });
+  plan.upgradeRecords();
 });
 
 function refused(fn: () => unknown, code = "validation"): StapleError {
@@ -126,7 +127,7 @@ describe("enabling", () => {
     expect(horizons.map((h) => h.name)).toEqual(["Now", "Next"]);
     for (const h of horizons) expect(store.getIssue(h.id).kind).toBe(MILESTONE_KIND);
     expect(store.milestones().list()).toEqual([]);
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
     expect(plan.view().horizons).toHaveLength(2);
   });
 
@@ -227,7 +228,7 @@ describe("identity: an idea holds its own number, I-<PREFIX>-<n>, and no ticket 
     store.db.prepare("UPDATE issues SET identifier = 'TST-77', created_at = ? WHERE id = ?").run(at(1), numbered);
     store.db.prepare("UPDATE issues SET plan_idea_number = NULL, created_at = ? WHERE id = ?").run(at(2), promoted);
     store.db.prepare("DELETE FROM meta WHERE key = 'next_idea_number'").run();
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
     expect(store.getIssue(numbered).identifier).toBe("I-TST-1");
     expect(store.getIssue(promoted).ideaNumber).toBe("I-TST-2");
     expect(store.getIssue(promoted).identifier).toMatch(/^TST-\d+$/);
@@ -260,27 +261,14 @@ describe("identity: an idea holds its own number, I-<PREFIX>-<n>, and no ticket 
     expect(store.writeTarget(y).id).toBe(y);
   });
 
-  it("says nothing of a promoted record's idea number while planning is off, and finds nothing by it", () => {
-    const id = idea("Promoted, then planning off");
-    const ticket = plan.promote(id, "vp", PERSON).identifier!;
-    expect(store.getIssue(ticket).ideaNumber).toBe("I-TST-1");
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
-    expect("ideaNumber" in store.getIssue(ticket)).toBe(false);
-    expect(store.listIssues({ includeResolved: true }).find((issue) => issue.id === id)).not.toHaveProperty("ideaNumber");
-    expect(() => store.getIssue("I-TST-1")).toThrow(/No issue matches/);
-    expect(store.listIssues({ q: "I-TST-1" }).map((issue) => issue.id)).not.toContain(id);
-    // Nothing is deleted: planning on again, it is there.
-    store.setSetting("features.planning", true, "vp", { via: "settings" });
-    expect(store.getIssue("I-TST-1").id).toBe(id);
-    expect(store.listIssues({ q: "I-TST-1" }).map((issue) => issue.id)).toContain(id);
-  });
-
-  it("numbers nothing while planning is off, and hides nothing it numbered once turned off", () => {
-    const id = idea("Before off");
+  it("a workspace that lost the idea kind takes it back on the next upgrade, and numbers what an earlier build left", () => {
+    const id = idea("Before the kind went");
     store.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(`~${id.replace(/-/g, "")}`, id);
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
+    hidePlanning(store);
+    expect(store.planningOn()).toBe(false);
     store.plan().upgradeRecords();
-    expect(store.getIssue(id).identifier.startsWith("~")).toBe(true);
+    expect(store.planningOn()).toBe(true);
+    expect(store.getIssue(id).identifier).toMatch(/^I-TST-\d+$/);
   });
 });
 
@@ -306,7 +294,7 @@ describe("guards: an idea never enters the tracker", () => {
     expect(rows.map((r) => r.identifier)).toContain(task);
     expect(rows.map((r) => r.issueId)).not.toContain(ref);
     const ideaOnly = memStore();
-    ideaOnly.plan().enable("vp", { person: { via: "settings" } });
+    ideaOnly.plan().upgradeRecords();
     ideaOnly.plan().capture({ title: "Alone" }, "vp", PERSON);
     expect(ideaOnly.queue().effectiveQueue({ actor: "agent" }).rows).toHaveLength(0);
   });
@@ -437,9 +425,9 @@ describe("a workspace that already had its own idea kind", () => {
       expect(own.planningOn()).toBe(false);
       expect(own.listIssues({}).map(i => i.id)).not.toContain(mine.id);
       expect(own.tree().map(n => n.issue.id)).not.toContain(mine.id);
-      expect(() => own.createIssue({ title: "Another idea", kind: IDEA_KIND })).toThrow(/Planning is off/);
-      expect(() => own.queue().enqueue(mine.id, {}, "agent")).toThrow(/Planning is off/);
-      expect(() => own.checkoutIssue(mine.id, "agent")).toThrow(/Planning is off/);
+      expect(() => own.createIssue({ title: "Another idea", kind: IDEA_KIND })).toThrow(NOT_SET_UP);
+      expect(() => own.queue().enqueue(mine.id, {}, "agent")).toThrow(NOT_SET_UP);
+      expect(() => own.checkoutIssue(mine.id, "agent")).toThrow(NOT_SET_UP);
       expect(own.getIssue(mine.id).kind).toBe(IDEA_KIND);
     } finally { own.db.close(); }
   });
@@ -448,8 +436,7 @@ describe("a workspace that already had its own idea kind", () => {
     const { own, mine } = legacy();
     try {
       const before = own.db.prepare("SELECT * FROM issues").all();
-      const error = refused(() => own.plan().enable("vp", { person: { via: "settings" } }));
-      expect(error.message).toContain(mine.identifier);
+      own.plan().upgradeRecords();
       expect(own.planningOn()).toBe(false);
       expect(() => own.updateIssue(mine.id, { kind: "task" }, "agent")).toThrow();
       expect(() => own.removeKind(IDEA_KIND, { migrateTo: "task" }, "agent")).toThrow(/My idea ticket/);

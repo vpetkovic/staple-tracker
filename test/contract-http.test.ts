@@ -71,18 +71,18 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
 
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
+  expect((await cli("init", "--global", WS)).status).toBe(0);
   expect((await cli("new", "Contract root task", "--ws", WS)).status).toBe(0);
-  expect((await cli("start", "CON-1", "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
-  expect((await cli("comment", "CON-1", "contract comment", "--ws", WS)).status).toBe(0);
+  expect((await cli("start", "CON-3", "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
+  expect((await cli("comment", "CON-3", "contract comment", "--ws", WS)).status).toBe(0);
 
-  // CON-2 carries a document, so the revision_conflict projection has something to
-  // conflict with. It has to be a different issue from CON-1: the "not_found
-  // (document revision)" case above depends on CON-1 having no `plan`.
+  // CON-4 carries a document, so the revision_conflict projection has something to
+  // conflict with. It has to be a different issue from CON-3: the "not_found
+  // (document revision)" case above depends on CON-3 having no `plan`.
   expect((await cli("new", "Contract documented task", "--ws", WS)).status).toBe(0);
   const docFile = join(home, "plan.md");
   writeFileSync(docFile, "# plan\n\nrevision one\n");
-  expect((await cli("doc", "CON-2", "plan", "--put", docFile, "--summary", "first", "--ws", WS)).status).toBe(0);
+  expect((await cli("doc", "CON-4", "plan", "--put", docFile, "--summary", "first", "--ws", WS)).status).toBe(0);
 
   ui = startUiServer({ port: 0, hub: false, ws: WS });
   await once(ui.server, "listening");
@@ -107,7 +107,7 @@ const CASES: HttpErrorCase[] = [
   {
     label: "checkout conflict",
     // The UI actor defaults to "ui", so this is a different agent claiming a held task.
-    send: () => post({ type: "checkout", ref: "CON-1" }),
+    send: () => post({ type: "checkout", ref: "CON-3" }),
     expected: ERROR_CONTRACT.checkoutConflict(CONTRACT_AGENT),
   },
   {
@@ -117,12 +117,12 @@ const CASES: HttpErrorCase[] = [
   },
   {
     label: "not_found (document revision)",
-    send: () => get("/api/document?ref=CON-1&key=plan"),
+    send: () => get("/api/document?ref=CON-3&key=plan"),
     expected: ERROR_CONTRACT.notFound(),
   },
   {
     label: "validation (unknown action)",
-    send: () => post({ type: "definitely-not-an-action", ref: "CON-1" }),
+    send: () => post({ type: "definitely-not-an-action", ref: "CON-3" }),
     expected: { code: "validation", retryable: false },
   },
   {
@@ -130,7 +130,7 @@ const CASES: HttpErrorCase[] = [
     // the one retryable code in the canonical table — is now projectable over HTTP.
     // It was previously listed as a structural gap; see the gap golden below.
     label: "revision_conflict (restore from a stale base)",
-    send: () => post({ type: "doc_restore", ref: "CON-2", key: "plan", revision: 1, baseRevision: 99 }),
+    send: () => post({ type: "doc_restore", ref: "CON-4", key: "plan", revision: 1, baseRevision: 99 }),
     expected: ERROR_CONTRACT.revisionConflict(1),
   },
   {
@@ -138,12 +138,12 @@ const CASES: HttpErrorCase[] = [
     // guard on an open sibling — is projectable over HTTP for the first time. It
     // was listed as a structural gap ("no create route"); see the gap golden below.
     //
-    // CON-1 is in_progress (open) with no parent, so a second root task with the
+    // CON-3 is in_progress (open) with no parent, so a second root task with the
     // same title collides with it. This case is safe to run repeatedly because it
     // never succeeds: the guard fires before any row is written.
     label: "duplicate (create re-using an open title)",
     send: () => post({ type: "create", title: "Contract root task" }),
-    expected: ERROR_CONTRACT.duplicate("CON-1"),
+    expected: ERROR_CONTRACT.duplicate("CON-3"),
   },
 ];
 
@@ -181,7 +181,7 @@ describe("error envelopes (HTTP projection)", () => {
    * existing caller branch on today, so it is pinned rather than fixed.
    */
   it("KNOWN: validation is projected as 409, not 400", async () => {
-    const response = await post({ type: "definitely-not-an-action", ref: "CON-1" });
+    const response = await post({ type: "definitely-not-an-action", ref: "CON-3" });
     expect(response.status).toBe(409);
   });
 });
@@ -213,7 +213,7 @@ describe("transport denials keep the envelope shape", () => {
        * `test/budget-bindings-http.test.ts` and `settings/telemetry-e2e.test.tsx` pin it.
        */
       detail: { reason: "cross_origin" },
-      send: () => post({ type: "checkout", ref: "CON-1" }, { origin: "http://evil.example" }),
+      send: () => post({ type: "checkout", ref: "CON-3" }, { origin: "http://evil.example" }),
     },
   ];
 
@@ -245,14 +245,14 @@ describe("transport denials keep the envelope shape", () => {
 
 describe("read shapes", () => {
   it("/api/issue returns the get_task context plus the workspace slug", async () => {
-    const body = normalize(await (await get("/api/issue?ref=CON-1")).json(), [home]);
+    const body = normalize(await (await get("/api/issue?ref=CON-3")).json(), [home]);
     expect(body).toEqual({
       workspace: WS,
       externalLinks: [],
       // The branch the work lives on (`staple branch`); none recorded and no pointer comment.
       branch: null,
       issue: issueGolden({
-        identifier: "CON-1",
+        identifier: "CON-3",
         title: "Contract root task",
         status: "in_progress",
         statusVersion: 1,
@@ -278,7 +278,7 @@ describe("read shapes", () => {
       // surface — pinned here and in contract-cli.test.ts, not fixed.
       comments: [commentGolden({ body: "contract comment", authorType: "user" })],
       documents: [],
-      // File metadata, from the store method get_task spreads too. CON-1 has none.
+      // File metadata, from the store method get_task spreads too. CON-3 has none.
       attachments: [],
       // The instructions that reach it, from the same store expression. None here.
       instructions: [],
@@ -300,10 +300,10 @@ describe("read shapes", () => {
        * subtree and a map of direct children cannot show a subtree. An agent has no
        * checklist to draw and `/api/agent-context` is pinned byte-for-byte against
        * get_task, so this is a UI affordance and it stays on the UI's own route — the
-       * same line `deps` draws on `/api/issues`. `[]` here because CON-1 has no gate.
+       * same line `deps` draws on `/api/issues`. `[]` here because CON-3 has no gate.
        */
       childrenQueued: [],
-      // STA-81/STA-90: so does the timing pair. CON-1 here is in_progress with
+      // STA-81/STA-90: so does the timing pair. CON-3 here is in_progress with
       // no children in this fixture, so it is a LEAF — its own interval IS the
       // headline, and `countedThrough` names where that open interval was
       // counted through (the holder's last activity, never `now`).
@@ -321,21 +321,24 @@ describe("read shapes", () => {
       }),
       childrenTiming: {},
       // Execution attempts, from the store method get_task spreads too.
-      attempts: openAttemptsGolden("CON-1"),
+      attempts: openAttemptsGolden("CON-3"),
       orchestration: noOrchestrationGolden(),
       // The certified plan, from the store method get_task spreads too: null for a leaf.
       planSummary: null,
-      // Milestone membership, UI-only like childrenQueued: CON-1 belongs to no milestone
+      // Milestone membership, UI-only like childrenQueued: CON-3 belongs to no milestone
       // and is not one, so both are null.
       milestone: null,
       milestonePlan: null,
+      // Plan detail, UI-only: CON-3 is neither a plan record nor a horizon, so both are null.
+      planRecord: null,
+      horizonPlan: null,
     });
   });
 
   it("/api/bootstrap reports the mode and the workspaces it serves", async () => {
     expect(await (await get("/api/bootstrap")).json()).toEqual({
       mode: "workspace",
-      features: { [WS]: { planning: false } },
+      features: { [WS]: { planning: true } },
       workspaces: [{ slug: WS, prefix: "CON" }],
       writeOrigins: [origin, origin.replace("127.0.0.1", "localhost")],
     });
@@ -900,8 +903,13 @@ describe("KNOWN: logical errors this surface cannot project", () => {
     const graph = (await (await get("/api/graph")).json()) as {
       nodes: Array<{ id: string; kind: string; status: string; parent: string | null }>;
     };
-    expect(graph.nodes.map((n) => n.id).sort()).toEqual(["CON-1", "CON-2"]);
-    for (const node of graph.nodes) expect(node.kind).toBe("task");
+    // CON-1 and CON-2 are the default horizons Now and Next, issues of the milestone kind.
+    expect(Object.fromEntries(graph.nodes.map((n) => [n.id, n.kind]))).toEqual({
+      "CON-1": "milestone",
+      "CON-2": "milestone",
+      "CON-3": "task",
+      "CON-4": "task",
+    });
     expect(Object.keys(graph.nodes[0]!).sort()).toEqual([
       "id",
       "kind",
@@ -937,7 +945,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
 
   /**
    * Runs LAST in the file on purpose: it is the only test here that adds a row, and
-   * every golden above reads CON-1, CON-2, or a count-free shape. Keeping the writes
+   * every golden above reads CON-3, CON-4, or a count-free shape. Keeping the writes
    * behind the reads means the read goldens never depend on what this created.
    */
   it("create answers a full Issue, attributed to the default \"ui\" actor", async () => {
@@ -951,7 +959,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
     expect(response.status).toBe(200);
     expect(normalize(await response.json(), [home])).toEqual(
       issueGolden({
-        identifier: "CON-3",
+        identifier: "CON-5",
         title: "Contract created from the page",
         description: "made over HTTP",
         priority: "high",
@@ -962,12 +970,12 @@ describe("KNOWN: logical errors this surface cannot project", () => {
   });
 
   it("update patches only the keys it was given, and leaves the rest alone", async () => {
-    const before = (await (await get("/api/issue?ref=CON-3")).json()) as { issue: Record<string, unknown> };
+    const before = (await (await get("/api/issue?ref=CON-5")).json()) as { issue: Record<string, unknown> };
     expect(before.issue.labels).toEqual(["ui", "u5"]);
 
     // Title alone. The labels set must survive — the server builds the patch key by
     // key precisely so this cannot regress into a whole-object overwrite.
-    const response = await post({ type: "update", ref: "CON-3", title: "Contract renamed from the page" });
+    const response = await post({ type: "update", ref: "CON-5", title: "Contract renamed from the page" });
     expect(response.status).toBe(200);
     const after = normalize(await response.json(), [home]) as Record<string, unknown>;
     expect(after.title).toBe("Contract renamed from the page");
@@ -980,7 +988,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
   });
 
   it("a write with no actor is accepted and attributed to \"ui\"", async () => {
-    const response = await post({ type: "comment", ref: "CON-1", body: "from the page" });
+    const response = await post({ type: "comment", ref: "CON-3", body: "from the page" });
     expect(response.status).toBe(200);
     const comment = normalize(await response.json(), [home]) as Record<string, unknown>;
     expect(comment).toEqual({
@@ -1008,15 +1016,15 @@ describe("the reserved goal-run actor name", () => {
 
   it("is refused in /api/action, the gate routes, the queue writes and the queue reads", async () => {
     const actor = "goal-run:mallory";
-    await refused(await post({ type: "comment", ref: "CON-1", body: "sneaky", actor }));
-    await refused(await post({ type: "checkout", ref: "CON-2", actor }));
+    await refused(await post({ type: "comment", ref: "CON-3", body: "sneaky", actor }));
+    await refused(await post({ type: "checkout", ref: "CON-4", actor }));
     const write = (path: string, body: Record<string, unknown>) =>
       fetch(`${origin}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-staple-token": token }, body: JSON.stringify(body) });
-    await refused(await write("/api/gate/request", { ref: "CON-1", owner: "VP", actor }));
-    await refused(await write("/api/queue/enqueue", { ref: "CON-2", actor }));
+    await refused(await write("/api/gate/request", { ref: "CON-3", owner: "VP", actor }));
+    await refused(await write("/api/queue/enqueue", { ref: "CON-4", actor }));
     await refused(await get(`/api/queue/next?actor=${encodeURIComponent(actor)}`));
     // Nothing was written under it.
-    const issue = (await (await get("/api/issue?ref=CON-1")).json()) as { comments: Array<{ author: string }> };
+    const issue = (await (await get("/api/issue?ref=CON-3")).json()) as { comments: Array<{ author: string }> };
     expect(issue.comments.map((comment) => comment.author)).not.toContain(actor);
   });
 });

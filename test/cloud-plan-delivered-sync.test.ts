@@ -45,7 +45,7 @@ describe("a mark delivered outside the tracker across devices", () => {
       const a = fleet.machine("a");
       const plan = a.store.plan();
       plan.clock = () => new Date("2026-11-07T12:00:00.000Z");
-      plan.enable("vp", { person: { via: "settings" } });
+      plan.upgradeRecords();
       const now = plan.view().horizons[0]!.id;
       const id = plan.capture({ title: "Billing export", maturity: "shaped", plan: READY_PLAN, horizon: now, plannedTarget: "2026-10-01" }, "vp", PERSON).id;
       await a.sync();

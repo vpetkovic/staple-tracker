@@ -39,13 +39,12 @@ function goalOf(view: Record<string, unknown>): unknown {
 
 beforeAll(async () => {
   home = tempDir("goal-surfaces");
-  const init = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "init", "--no-planning", "--global", WS], {
+  const init = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "init", "--global", WS], {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home }),
     encoding: "utf8",
   });
   expect(init.status).toBe(0);
-  expect((await cli("kinds", "add", "milestone", "--label", "Milestone")).status).toBe(0);
   mcp = await startMcpClient({ home, cwd: home, agent: "agent-mcp" });
 }, 60_000);
 

@@ -47,7 +47,7 @@ async function twoDevices(fold: "service" | "tail") {
   fleet = new Fleet(server, REPO);
   const a = fleet.machine("a");
   const plan = a.store.plan();
-  plan.enable("vp", { person: { via: "settings" } });
+  plan.upgradeRecords();
   const audit = plan.capture({ title: "Audit log", maturity: "exploring" }, "vp", PERSON).id;
   const search = plan.capture({ title: "Search", maturity: "exploring" }, "vp", PERSON).id;
   const target = plan.capture({ title: "Export", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
@@ -155,7 +155,7 @@ describe("idea blockers a device held before it first synced", () => {
     const prepared = fleet.prepare("a");
     const local = openWorkspace(join(prepared.dir, ".staple", "staple.db"));
     const plan = local.store.plan();
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
     const audit = plan.capture({ title: "Audit log", maturity: "exploring" }, "vp", PERSON).id;
     const target = plan.capture({ title: "Export", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
     plan.block(target, audit, "agent");

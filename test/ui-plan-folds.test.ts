@@ -37,7 +37,7 @@ beforeAll(async () => {
   const ws = initWorkspace({ global: true, slug: "larkspur" });
   const plan = ws.store.plan();
   const person = { person: { via: "plan_view" } } as const;
-  plan.enable("Mira", { person: { via: "settings" } });
+  plan.upgradeRecords();
   const [first, second] = plan.view().horizons;
   now = first!;
   next = second!;

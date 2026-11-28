@@ -52,7 +52,7 @@ async function twoDevices(fold: "service" | "tail"): Promise<{ a: Machine; b: Ma
   const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
   fleet = new Fleet(server, REPO);
   const a = fleet.machine("a");
-  a.store.plan().enable("vp", { person: { via: "settings" } });
+  a.store.plan().upgradeRecords();
   const id = a.store.plan().capture({ title: "Idea", maturity: "shaped", plan: PLAN }, "vp", PERSON).id;
   await a.sync();
   const b = fleet.machine("b");
@@ -157,7 +157,7 @@ for (const fold of ["service", "tail"] as const) {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const umbrella: PlanPatch = { goal: "G", acceptance: ["x"] };
       const parent = a.store.plan().capture({ title: "Platform GA", maturity: "exploring", plan: umbrella }, "vp", PERSON).id;
       a.store.plan().capture({ title: "R1 Billing export", parent, maturity: "shaped", plan: PLAN }, "vp", PERSON);

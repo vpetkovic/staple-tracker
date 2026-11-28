@@ -98,10 +98,10 @@ beforeAll(async () => {
 
   // Two issues in `todo`, so a removal of it has something to migrate and the usage
   // count is a number this suite can name rather than a shape it has to trust.
-  ws.store.createIssue({ title: "First" });
-  ws.store.createIssue({ title: "Second" });
-  ws.store.updateIssue("2", { status: "todo" }, "seed");
-  ws.store.updateIssue("1", { status: "todo" }, "seed");
+  const first = ws.store.createIssue({ title: "First" });
+  const second = ws.store.createIssue({ title: "Second" });
+  ws.store.updateIssue(second.id, { status: "todo" }, "seed");
+  ws.store.updateIssue(first.id, { status: "todo" }, "seed");
   ws.store.db.close();
 
   ui = startUiServer({ port: 0, hub: false, db: ws.dbPath });
@@ -129,7 +129,7 @@ describe("GET /api/settings", () => {
       "blocked",
       "cancelled",
     ]);
-    expect(settings.kinds.map((k) => k.id)).toEqual(["epic", "task", "bug", "chore", "spike"]);
+    expect(settings.kinds.map((k) => k.id)).toEqual(["epic", "task", "bug", "chore", "spike", "idea", "milestone"]);
     expect(settings.statuses.every((s) => s.isBuiltin)).toBe(true);
   });
 
@@ -192,11 +192,12 @@ describe("GET /api/settings", () => {
     expect(Object.keys(settings.usage.statuses).sort()).toEqual(
       settings.statuses.map((s) => s.id).sort(),
     );
-    // Both fixture issues were created without a kind, so they carry the default `task`;
-    // every other seeded kind counts zero and none is missing.
+    // Both fixture issues were created without a kind, so they carry the default `task`; the
+    // horizons Now and Next are milestones; every other kind counts zero and none is missing.
     expect(Object.keys(settings.usage.kinds).sort()).toEqual(settings.kinds.map((k) => k.id).sort());
     expect(settings.usage.kinds.task).toBe(2);
-    expect(Object.values(settings.usage.kinds).reduce((a, b) => a + b, 0)).toBe(2);
+    expect(settings.usage.kinds.milestone).toBe(2);
+    expect(Object.values(settings.usage.kinds).reduce((a, b) => a + b, 0)).toBe(4);
   });
 });
 
@@ -254,11 +255,11 @@ describe("POST /api/settings", () => {
   it("applies an ordered batch as one transaction", async () => {
     const { status, body } = await write("kinds", [
       { op: "add", id: "research" },
-      { op: "reorder", ids: ["research", "epic", "task", "bug", "chore", "spike"] },
+      { op: "reorder", ids: ["research", "epic", "task", "bug", "chore", "spike", "idea", "milestone"] },
     ]);
     expect(status).toBe(200);
     const posted = body as unknown as SettingsEnvelope;
-    expect(posted.kinds.map((k) => k.id)).toEqual(["research", "epic", "task", "bug", "chore", "spike"]);
+    expect(posted.kinds.map((k) => k.id)).toEqual(["research", "epic", "task", "bug", "chore", "spike", "idea", "milestone"]);
     // The label was derived by the STORE, not by the caller.
     expect(posted.kinds[0]!.label).toBe("Research");
   });
@@ -351,7 +352,6 @@ describe("removal, migrate-to, and the store's own refusals", () => {
    * stops the removal here exactly as it does in the store.
    */
   it("refuses to remove the milestone kind while a milestone still owns dates", async () => {
-    expect((await write("kinds", [{ op: "add", id: "milestone", label: "Milestone" }])).status).toBe(200);
     const created = await fetch(`${origin}/api/milestone/create`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-staple-token": token, origin },
@@ -461,12 +461,10 @@ describe("registered settings on /api/settings", () => {
       // R6d (STA-179): the Workflow category reaches the page from the registry alone.
       "queue:workspace:fields",
       "integrations:workspace:fields",
-      "features:workspace:fields",
       "machine:global:fields",
     ]);
     expect(settings.registry.definitions.map((d) => `${d.key}:${d.scope}`)).toEqual([
       "integrations.mapping:workspace",
-      "features.planning:workspace",
       "integrations.repositories:workspace",
       "kinds.default:workspace",
       "machine.browser:global",
@@ -486,7 +484,6 @@ describe("registered settings on /api/settings", () => {
     expect(settings.values).toEqual({
       "integrations.repositories": { key: "integrations.repositories", scope: "workspace", value: "", source: "default", version: 1 },
       "integrations.mapping": { key: "integrations.mapping", scope: "workspace", value: "", source: "default", version: 1 },
-      "features.planning": { key: "features.planning", scope: "workspace", value: false, source: "default", version: 1 },
       "kinds.default": { key: "kinds.default", scope: "workspace", value: "task", source: "default", version: 1 },
       "kinds.appearance": { key: "kinds.appearance", scope: "workspace", value: {}, source: "default", version: 1 },
       "queue.policy": { key: "queue.policy", scope: "workspace", value: "advisory", source: "default", version: 1 },

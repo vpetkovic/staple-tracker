@@ -369,7 +369,7 @@ export interface IssueFilters {
   includePlan?: boolean;
   /**
    * Leave out the horizons while planning is on (the inbox): a horizon is the plan's slot,
-   * tracked by the work on it, never work to pick up. With planning off it is a plain milestone.
+   * tracked by the work on it, never work to pick up. Where planning is not set up it is a plain milestone.
    */
   excludeHorizons?: boolean;
 }
@@ -2405,8 +2405,7 @@ export class WorkspaceStore {
    * every other connection's snapshot is stale, and logs actor, previous and
    * new value as a `setting_changed` event.
    */
-  setSetting(key: string, value: unknown, actor?: string | null, person?: PersonDecision | null): SettingValueView {
-    if (key === "features.planning" && !person) throw new StapleError("validation", "Only a person can change features.planning, in Settings → Features or with `staple settings set features.planning true --person`. The UI is the person and its token is the person's; agents are trusted not to impersonate the person through that token or --person.");
+  setSetting(key: string, value: unknown, actor?: string | null): SettingValueView {
     const definition = requireSettingDefinition(key, "workspace");
     const next = validateSettingValue(definition, value, `workspace ${this.slug}`);
     if (key === "kinds.default") this.assertConfiguredKind(next as string);
@@ -2439,7 +2438,6 @@ export class WorkspaceStore {
         payload: { value: next },
         actor: actor ?? null,
       });
-      if (key === "features.planning" && next === true) this.plan().initialize(actor ?? null);
       return settingValueView(definition, next, "workspace");
     });
   }
@@ -2490,8 +2488,7 @@ export class WorkspaceStore {
   }
 
   /** Clear a stored value so the definition's default applies again. A no-op when nothing is stored. */
-  resetSetting(key: string, actor?: string | null, person?: PersonDecision | null): SettingValueView {
-    if (key === "features.planning" && !person) throw new StapleError("validation", "Only a person can change features.planning, in Settings → Features or with `staple settings set features.planning false --person`. The UI is the person and its token is the person's; agents are trusted not to impersonate the person through that token or --person.");
+  resetSetting(key: string, actor?: string | null): SettingValueView {
     const definition = requireSettingDefinition(key, "workspace");
     return this.atomically(() => {
       const snapshot = this.settings();
@@ -2518,15 +2515,15 @@ export class WorkspaceStore {
   }
 
   /** Apply a batch of setting ops in ONE transaction, in order — the `target: "settings"` twin of `applyStatusOps`. */
-  applySettingOps(ops: readonly SettingOp[], actor?: string | null, person?: PersonDecision | null): SettingValueView[] {
+  applySettingOps(ops: readonly SettingOp[], actor?: string | null): SettingValueView[] {
     return this.atomically(() => {
       for (const op of ops) {
         switch (op.op) {
           case "set":
-            this.setSetting(op.key, op.value, actor, person);
+            this.setSetting(op.key, op.value, actor);
             break;
           case "reset":
-            this.resetSetting(op.key, actor, person);
+            this.resetSetting(op.key, actor);
             break;
           case "expect":
             if (canonicalJson(this.getSetting(op.key)) !== canonicalJson(op.value)) {
@@ -2642,10 +2639,10 @@ export class WorkspaceStore {
     const row = this.requireRow(ref);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
     else if (this.isHorizon(row.id) && !this.planningOn()) {
-      // Hidden with planning off, a horizon its plan holds open says why: its ideas are hidden too.
+      // Hidden while planning is not set up, a horizon its plan holds open says why: its ideas are hidden too.
       const held = this.plan().holdOf(row.id);
       if (held === 0) this.plan().assertEnabled();
-      const ideas = held === 1 ? "idea that has not shipped; turn planning on to see it" : "ideas that have not shipped; turn planning on to see them";
+      const ideas = held === 1 ? "idea that has not shipped, shown once planning is set up" : "ideas that have not shipped, shown once planning is set up";
       throw new StapleError("validation", `${PLAN_KINDS_MISSING_MESSAGE} ${displayRef(row)} is held by ${held} scheduled ${ideas}.`, {
         kinds: [IDEA_KIND, MILESTONE_KIND],
         heldByPlan: held,
@@ -2800,7 +2797,7 @@ export class WorkspaceStore {
      * The number a promoted idea kept (`idea-numbers.ts`): a record that went on to become an
      * epic answers to the idea number it had, on every device, before any alias is asked.
      */
-    if (ideaRef !== null && this.getSetting("features.planning") === true) {
+    if (ideaRef !== null) {
       const kept = this.db.prepare("SELECT * FROM issues WHERE plan_idea_number = ? ORDER BY created_at, id LIMIT 1").get(ideaRef) as unknown as
         | IssueRow
         | undefined;
@@ -2811,7 +2808,7 @@ export class WorkspaceStore {
      * to it on every device, the one that converted it and one that received the conversion by
      * sync or hydrated after it, while no live issue holds the number.
      */
-    if (parsed !== null && this.getSetting("features.planning") === true) {
+    if (parsed !== null) {
       const kept = this.db.prepare("SELECT * FROM issues WHERE plan_ticket_number = ? ORDER BY created_at, id LIMIT 1").get(`${parsed.prefix}-${parsed.number}`) as unknown as
         | IssueRow
         | undefined;
@@ -2823,22 +2820,11 @@ export class WorkspaceStore {
      * `TST-2+1` somebody copied into a handoff stopped naming anything the moment the
      * issue was given its settled number.
      */
-    // An idea number a record moved off is planning's too: with planning off it names nothing here.
-    const ideaAliases = ideaRef === null || this.getSetting("features.planning") === true;
     const aliased =
-      (ideaAliases || ideaRef !== trimmed.toUpperCase() ? aliasedIssueId(this.db, trimmed.toUpperCase()) : null) ??
-      (canonical && (ideaAliases || canonical !== ideaRef) ? aliasedIssueId(this.db, canonical) : null) ??
-      (ideaRef && ideaAliases ? aliasedIssueId(this.db, ideaRef) : null);
-    if (aliased) {
-      const row = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(aliased) as unknown as IssueRow | undefined;
-      /**
-       * A ticket number an idea left (a ticket converted into one, migration 028) is planning's
-       * too: with planning off it names nothing here, as on a device that hydrated after the
-       * conversion and holds no alias, only the column, which is not read while planning is off.
-       */
-      if (row !== undefined && row.kind === IDEA_KIND && this.getSetting("features.planning") !== true) return undefined;
-      return row;
-    }
+      aliasedIssueId(this.db, trimmed.toUpperCase()) ??
+      (canonical ? aliasedIssueId(this.db, canonical) : null) ??
+      (ideaRef ? aliasedIssueId(this.db, ideaRef) : null);
+    if (aliased) return this.db.prepare("SELECT * FROM issues WHERE id = ?").get(aliased) as unknown as IssueRow | undefined;
     return undefined;
   }
 
@@ -8766,10 +8752,7 @@ export class WorkspaceStore {
       // `%`, `_` and `\` in the text are literal: a search for `100%` is not a wildcard.
       const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const match = Array<string>(TEXT_MATCH_PARAMS).fill(like);
-      // The kept idea and ticket numbers (`TEXT_MATCH_SQL`'s third and fourth), and one a record moved off, are planning's: with planning off they match nothing.
-      const planning = this.getSetting("features.planning") === true;
-      if (!planning) match[2] = match[3] = "";
-      params.push(...match, planning || canonicalIdeaRef(q, this.prefix) === null ? formerHolderOf(this.db, q.toUpperCase()) : null);
+      params.push(...match, formerHolderOf(this.db, q.toUpperCase()));
     }
     /**
      * The status rank is GENERATED from the workspace's configuration (STA-140)
@@ -8973,11 +8956,11 @@ export class WorkspaceStore {
     foundIn: FindingRef | null;
     /** The tickets filed for findings in this one, each a blocker or a follow-up. */
     findings: FindingRef[];
-    /** The idea and breakdown row Scaffold made it from; null otherwise, and while planning is off. */
+    /** The idea and breakdown row Scaffold made it from; null otherwise, and while planning is not set up. */
     scaffoldedFrom: ScaffoldedFrom | null;
-    /** The ticket whose work sparked this idea; null otherwise, and while planning is off. */
+    /** The ticket whose work sparked this idea; null otherwise, and while planning is not set up. */
     sparkedBy: SparkedBy | null;
-    /** The ideas this ticket's work sparked, oldest first; empty while planning is off. */
+    /** The ideas this ticket's work sparked, oldest first; empty while planning is not set up. */
     sparked: SparkedIdea[];
     comments: IssueComment[];
     documents: Array<IssueDocumentMeta & { body?: string }>;
@@ -9020,7 +9003,7 @@ export class WorkspaceStore {
       blocks: this.dependentsOf(row.id).map(toRef),
       foundIn: this.foundInOf(row),
       findings: this.findingsOf(row),
-      // Plan provenance, hidden with the plan: turning planning off keeps it, unread.
+      // Plan provenance, hidden with the plan while planning is not set up: kept, unread.
       scaffoldedFrom: planningVisible ? this.flagScaffolded(scaffoldedFromOf(this.db, row), row) : null,
       sparkedBy: planningVisible ? sparkedByOf(this.db, row) : null,
       sparked: planningVisible ? sparkedIdeasOf(this.db, row.id) : [],
@@ -9120,11 +9103,12 @@ export class WorkspaceStore {
   // ---------- the plan layer (design/plan.md) ----------
 
   /**
-   * The feature setting and structural readiness control feature availability.
-   * Record identity alone protects ideas and horizons, including during partial sync.
+   * Planning is part of every workspace; it works once the workspace is set up for it
+   * (`PlanStore.upgradeRecords`, on every open and sync). Record identity alone protects ideas and
+   * horizons, including during partial sync.
    */
   planningOn(): boolean {
-    return this.getSetting("features.planning") === true && this.planningInitialized();
+    return this.planningInitialized();
   }
 
   /** Structural readiness for feature use and initialization, never record protection. */
@@ -9229,19 +9213,8 @@ export class WorkspaceStore {
     if (plan) throw planKindRefusal(plan, "a blocker");
   }
 
-  /**
-   * An issue as every read returns it. A promoted record's kept idea number is planning's
-   * (`idea-numbers.ts`): with planning off the record is an ordinary epic and says nothing of
-   * it. Read from the memoized setting, never a query, so a list pays nothing per row.
-   */
-  private readonly toIssue = (row: IssueRow): Issue => {
-    const issue = rowToIssue(row);
-    if ((issue.ideaNumber !== undefined || issue.ticketNumber !== undefined) && this.getSetting("features.planning") !== true) {
-      delete issue.ideaNumber;
-      delete issue.ticketNumber;
-    }
-    return issue;
-  };
+  /** An issue as every read returns it, a promoted record's kept idea number included (`idea-numbers.ts`). */
+  private readonly toIssue = (row: IssueRow): Issue => rowToIssue(row);
 
   /**
    * A scaffolded ticket whose idea has an idea above it that went back to exploring or was dropped

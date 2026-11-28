@@ -101,14 +101,14 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
 
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
-  // QUE-1 epic > QUE-2, QUE-3; QUE-4 a standalone task; QUE-5 blocks QUE-3.
+  expect((await cli("init", "--global", WS)).status).toBe(0);
+  // QUE-3 epic > QUE-4, QUE-5; QUE-6 a standalone task; QUE-7 blocks QUE-5.
   expect((await cli("new", "S: continuity", "--kind", "epic", "--ws", WS)).status).toBe(0);
-  expect((await cli("new", "S1", "--parent", "QUE-1", "--ws", WS)).status).toBe(0);
-  expect((await cli("new", "S2", "--parent", "QUE-1", "--ws", WS)).status).toBe(0);
+  expect((await cli("new", "S1", "--parent", "QUE-3", "--ws", WS)).status).toBe(0);
+  expect((await cli("new", "S2", "--parent", "QUE-3", "--ws", WS)).status).toBe(0);
   expect((await cli("new", "Flake under load", "--ws", WS)).status).toBe(0);
   expect((await cli("new", "Upstream fix", "--ws", WS)).status).toBe(0);
-  expect((await cli("blocked-by", "QUE-3", "QUE-5", "--ws", WS)).status).toBe(0);
+  expect((await cli("blocked-by", "QUE-5", "QUE-7", "--ws", WS)).status).toBe(0);
 
   mcp = await startMcpClient({ home, cwd: emptyDir, agent: CONTRACT_AGENT });
   ui = startUiServer({ port: 0, hub: true });
@@ -128,14 +128,14 @@ describe("every mutation has the same shape and refusal on every surface", () =>
   it("CLI, MCP, HTTP and inbox return the same revision and the same order", async () => {
     // One enqueue, read three ways. Nothing is normalised away here except the
     // shape reduction itself: the revision is compared as a number.
-    expect((await cli("queue", "add", "QUE-1", "--ws", WS)).status).toBe(0);
+    expect((await cli("queue", "add", "QUE-3", "--ws", WS)).status).toBe(0);
     const [fromCli, fromMcp, fromHttp] = await everySurface();
     expect(fromCli).toEqual({
       revision: 1,
-      entries: ["QUE-1"],
-      // The epic is expanded, never emitted; QUE-3 waits on QUE-5, which is
-      // itself real unqueued work; QUE-4 follows in presentation sort.
-      effective: ["QUE-2:eligible", "QUE-3:blocked", "QUE-4:eligible", "QUE-5:eligible"],
+      entries: ["QUE-3"],
+      // The epic is expanded, never emitted; QUE-5 waits on QUE-7, which is
+      // itself real unqueued work; QUE-6 follows in presentation sort.
+      effective: ["QUE-4:eligible", "QUE-5:blocked", "QUE-6:eligible", "QUE-7:eligible"],
     });
     expect(fromMcp).toEqual(fromCli);
     expect(fromHttp).toEqual(fromCli);
@@ -144,55 +144,55 @@ describe("every mutation has the same shape and refusal on every surface", () =>
     const inbox = (await mcpJson("inbox", {})) as {
       ready: Array<{ identifier: string; position: number | null }>;
     };
-    expect(inbox.ready.map((row) => row.identifier)).toEqual(["QUE-1", "QUE-2", "QUE-4", "QUE-5"]);
-    expect((await cli("queue", "rm", "QUE-1", "--ws", WS)).status).toBe(0);
+    expect(inbox.ready.map((row) => row.identifier)).toEqual(["QUE-3", "QUE-4", "QUE-6", "QUE-7"]);
+    expect((await cli("queue", "rm", "QUE-3", "--ws", WS)).status).toBe(0);
   });
 
   it("enqueue, move, reorder, dequeue and prune agree on all three", async () => {
     // Each surface performs ONE verb and the next surface reads the result, so
     // a projection that quietly did something else would break the next step.
-    expect((await cliJson("queue", "add", "QUE-4", "--ws", WS)).revision).toBe(3);
-    expect((await mcpJson("enqueue_task", { ref: "QUE-1" })).revision).toBe(4);
-    expect((await httpJson("/api/queue/enqueue", { ref: "QUE-5" })).revision).toBe(5);
-    expect((await everySurface())[0]!.entries).toEqual(["QUE-4", "QUE-1", "QUE-5"]);
+    expect((await cliJson("queue", "add", "QUE-6", "--ws", WS)).revision).toBe(3);
+    expect((await mcpJson("enqueue_task", { ref: "QUE-3" })).revision).toBe(4);
+    expect((await httpJson("/api/queue/enqueue", { ref: "QUE-7" })).revision).toBe(5);
+    expect((await everySurface())[0]!.entries).toEqual(["QUE-6", "QUE-3", "QUE-7"]);
 
     // move on CLI, reorder on MCP, prune on HTTP.
-    expect((await cliJson("queue", "mv", "QUE-5", "--at", "1", "--ws", WS)).revision).toBe(6);
-    expect((await everySurface())[0]!.entries).toEqual(["QUE-5", "QUE-4", "QUE-1"]);
-    await mcpJson("reorder_queue", { order: ["QUE-1", "QUE-4", "QUE-5"], base_revision: 6 });
-    expect((await everySurface())[0]!.entries).toEqual(["QUE-1", "QUE-4", "QUE-5"]);
+    expect((await cliJson("queue", "mv", "QUE-7", "--at", "1", "--ws", WS)).revision).toBe(6);
+    expect((await everySurface())[0]!.entries).toEqual(["QUE-7", "QUE-6", "QUE-3"]);
+    await mcpJson("reorder_queue", { order: ["QUE-3", "QUE-6", "QUE-7"], base_revision: 6 });
+    expect((await everySurface())[0]!.entries).toEqual(["QUE-3", "QUE-6", "QUE-7"]);
 
-    expect((await cli("done", "QUE-4", "--ws", WS)).status).toBe(0);
+    expect((await cli("done", "QUE-6", "--ws", WS)).status).toBe(0);
     const pruned = await httpJson("/api/queue/prune", {});
-    expect(shape(pruned).entries).toEqual(["QUE-1", "QUE-5"]);
+    expect(shape(pruned).entries).toEqual(["QUE-3", "QUE-7"]);
 
     // Dequeue the rest, on the third surface again, and land back at empty.
-    await mcpJson("dequeue_task", { ref: "QUE-1" });
-    expect((await cliJson("queue", "rm", "QUE-5", "--ws", WS)).entries).toEqual([]);
+    await mcpJson("dequeue_task", { ref: "QUE-3" });
+    expect((await cliJson("queue", "rm", "QUE-7", "--ws", WS)).entries).toEqual([]);
     for (const view of await everySurface()) expect(view.entries).toEqual([]);
-    expect((await cli("status", "QUE-4", "todo", "--ws", WS)).status).toBe(0);
+    expect((await cli("status", "QUE-6", "todo", "--ws", WS)).status).toBe(0);
   });
 
   it("reports plan position and effective position separately", async () => {
-    expect((await cli("queue", "add", "QUE-1", "--ws", WS)).status).toBe(0);
-    expect((await cli("queue", "add", "QUE-4", "--ws", WS)).status).toBe(0);
+    expect((await cli("queue", "add", "QUE-3", "--ws", WS)).status).toBe(0);
+    expect((await cli("queue", "add", "QUE-6", "--ws", WS)).status).toBe(0);
     const view = await httpJson(`/api/queue?ws=${WS}`);
     const rows = view.effective as Array<Record<string, unknown>>;
-    // QUE-4 is PLAN row 2 and EFFECTIVE row 3, because the epic above it
+    // QUE-6 is PLAN row 2 and EFFECTIVE row 3, because the epic above it
     // expanded into two. Both numbers are on the row, side by side.
-    expect(rows.find((row) => row.identifier === "QUE-4")).toMatchObject({
+    expect(rows.find((row) => row.identifier === "QUE-6")).toMatchObject({
       planPosition: 2,
       position: 3,
       via: null,
       unqueued: false,
     });
-    expect(rows.find((row) => row.identifier === "QUE-2")).toMatchObject({
+    expect(rows.find((row) => row.identifier === "QUE-4")).toMatchObject({
       planPosition: 1,
       position: 1,
-      via: "QUE-1",
+      via: "QUE-3",
     });
     // And the unqueued band carries no plan position at all.
-    expect(rows.find((row) => row.identifier === "QUE-5")).toMatchObject({
+    expect(rows.find((row) => row.identifier === "QUE-7")).toMatchObject({
       planPosition: null,
       unqueued: true,
     });
@@ -202,20 +202,20 @@ describe("every mutation has the same shape and refusal on every surface", () =>
     const fromCli = normalize(await cliJson("queue", "next", "--actor", "agent-1", "--ws", WS), [home]);
     const fromMcp = normalize(await mcpJson("next_task", { actor: "agent-1" }), [home]);
     const fromHttp = normalize(await httpJson(`/api/queue/next?ws=${WS}&actor=agent-1`), [home]);
-    expect((fromCli as { next: { identifier: string } }).next.identifier).toBe("QUE-2");
+    expect((fromCli as { next: { identifier: string } }).next.identifier).toBe("QUE-4");
     expect(fromMcp).toEqual(fromCli);
     expect(fromHttp).toEqual(fromCli);
   });
 
   it("scoped next is one shape on CLI, MCP and HTTP, limited to the scope", async () => {
-    // QUE-1 and QUE-4 are queued; QUE-5 is unqueued and outside the epic. The
-    // scope keeps only QUE-1's rows, with their unscoped positions.
-    const fromCli = normalize(await cliJson("queue", "next", "--scope", "QUE-1", "--actor", "agent-1", "--ws", WS), [home]);
-    const fromMcp = normalize(await mcpJson("next_task", { actor: "agent-1", scope: "QUE-1" }), [home]);
-    const fromHttp = normalize(await httpJson(`/api/queue/next?ws=${WS}&actor=agent-1&scope=QUE-1`), [home]);
+    // QUE-3 and QUE-6 are queued; QUE-7 is unqueued and outside the epic. The
+    // scope keeps only QUE-3's rows, with their unscoped positions.
+    const fromCli = normalize(await cliJson("queue", "next", "--scope", "QUE-3", "--actor", "agent-1", "--ws", WS), [home]);
+    const fromMcp = normalize(await mcpJson("next_task", { actor: "agent-1", scope: "QUE-3" }), [home]);
+    const fromHttp = normalize(await httpJson(`/api/queue/next?ws=${WS}&actor=agent-1&scope=QUE-3`), [home]);
     expect(fromCli).toMatchObject({
-      scope: { identifier: "QUE-1", kind: "epic" },
-      next: { identifier: "QUE-2", position: 1 },
+      scope: { identifier: "QUE-3", kind: "epic" },
+      next: { identifier: "QUE-4", position: 1 },
       skipped: [],
     });
     expect(fromMcp).toEqual(fromCli);
@@ -232,17 +232,17 @@ describe("every mutation has the same shape and refusal on every surface", () =>
     const unknownHttp = await fetch(`${origin}/api/queue/next?ws=${WS}&scope=QUE-99`, { headers: { "x-staple-token": token } });
     expect(unknownHttp.status).toBe(httpStatusFor("not_found"));
 
-    const expected = { code: "validation", retryable: false, detail: { identifier: "QUE-4", kind: "task" } };
-    const leaf = await cli("queue", "next", "--scope", "QUE-4", "--ws", WS, "--json");
+    const expected = { code: "validation", retryable: false, detail: { identifier: "QUE-6", kind: "task" } };
+    const leaf = await cli("queue", "next", "--scope", "QUE-6", "--ws", WS, "--json");
     expect(leaf.status).toBe(CLI_EXIT_CODES.validation);
     expect(tripleOf(cliEnvelope(leaf))).toEqual(expected);
-    expect(tripleOf(mcpEnvelope(await mcp.call("next_task", { ws: WS, scope: "QUE-4" })))).toEqual(expected);
-    const leafHttp = await fetch(`${origin}/api/queue/next?ws=${WS}&scope=QUE-4`, { headers: { "x-staple-token": token } });
+    expect(tripleOf(mcpEnvelope(await mcp.call("next_task", { ws: WS, scope: "QUE-6" })))).toEqual(expected);
+    const leafHttp = await fetch(`${origin}/api/queue/next?ws=${WS}&scope=QUE-6`, { headers: { "x-staple-token": token } });
     expect(leafHttp.status).toBe(httpStatusFor("validation"));
     expect(tripleOf((await leafHttp.json()) as Record<string, unknown>)).toEqual(expected);
 
     // Only the pickup answer is scoped: a listing that ignored it would lie.
-    expect((await cli("queue", "ls", "--scope", "QUE-1", "--ws", WS)).status).toBe(CLI_EXIT_CODES.validation);
+    expect((await cli("queue", "ls", "--scope", "QUE-3", "--ws", WS)).status).toBe(CLI_EXIT_CODES.validation);
   });
 
   it("a stale base is the same revision_conflict triple on every surface", async () => {
@@ -250,17 +250,17 @@ describe("every mutation has the same shape and refusal on every surface", () =>
     // that all three surfaces answer the SAME triple, not which number it holds.
     const current = Number((await cliJson("queue", "--ws", WS)).revision);
     const expected = ERROR_CONTRACT.revisionConflict(current);
-    const fromCli = await cli("queue", "rm", "QUE-4", "--base", "0", "--ws", WS, "--json");
+    const fromCli = await cli("queue", "rm", "QUE-6", "--base", "0", "--ws", WS, "--json");
     expect(fromCli.status).toBe(CLI_EXIT_CODES.revision_conflict);
     expect(tripleOf(cliEnvelope(fromCli))).toEqual(expected);
-    expect(tripleOf(mcpEnvelope(await mcp.call("dequeue_task", { ws: WS, ref: "QUE-4", base_revision: 0 })))).toEqual(
+    expect(tripleOf(mcpEnvelope(await mcp.call("dequeue_task", { ws: WS, ref: "QUE-6", base_revision: 0 })))).toEqual(
       expected,
     );
-    const { status, body } = await http("/api/queue/remove", { ref: "QUE-4", baseRevision: 0 });
+    const { status, body } = await http("/api/queue/remove", { ref: "QUE-6", baseRevision: 0 });
     expect(status).toBe(httpStatusFor("revision_conflict"));
     expect(tripleOf(body)).toEqual(expected);
     // A refused mutation changed nothing: the server order stands.
-    expect((await everySurface())[0]!.entries).toEqual(["QUE-1", "QUE-4"]);
+    expect((await everySurface())[0]!.entries).toEqual(["QUE-3", "QUE-6"]);
   });
 
   it("the reads are not writable and the verbs are not readable", async () => {
@@ -280,21 +280,21 @@ describe("strict refuses the same way on every surface", () => {
   });
 
   it("exits 10 with the out_of_order triple", async () => {
-    // QUE-4 is plan row 2; QUE-2 is the head of the effective order.
-    const expected = ERROR_CONTRACT.checkoutOutOfOrder(["QUE-2"], 3, 1);
-    const result = await cli("checkout", "QUE-4", "--agent", "agent-1", "--ws", WS, "--json");
+    // QUE-6 is plan row 2; QUE-4 is the head of the effective order.
+    const expected = ERROR_CONTRACT.checkoutOutOfOrder(["QUE-4"], 3, 1);
+    const result = await cli("checkout", "QUE-6", "--agent", "agent-1", "--ws", WS, "--json");
     expect(result.status).toBe(CLI_EXIT_CODES.out_of_order);
     expect(result.status).toBe(10);
     expect(tripleOf(cliEnvelope(result))).toEqual(expected);
-    expect(cliEnvelope(result).message).toContain("Take QUE-2");
+    expect(cliEnvelope(result).message).toContain("Take QUE-4");
   });
 
   it("refuses the same way on MCP and HTTP", async () => {
-    const expected = ERROR_CONTRACT.checkoutOutOfOrder(["QUE-2"], 3, 1);
+    const expected = ERROR_CONTRACT.checkoutOutOfOrder(["QUE-4"], 3, 1);
     expect(
-      tripleOf(mcpEnvelope(await mcp.call("checkout_task", { ws: WS, ref: "QUE-4", actor: "agent-1" }))),
+      tripleOf(mcpEnvelope(await mcp.call("checkout_task", { ws: WS, ref: "QUE-6", actor: "agent-1" }))),
     ).toEqual(expected);
-    const { status, body } = await http("/api/action", { type: "checkout", ref: "QUE-4", actor: "agent-1" });
+    const { status, body } = await http("/api/action", { type: "checkout", ref: "QUE-6", actor: "agent-1" });
     // Not a not_found, so 409 — the same mapping every other refusal gets.
     expect(status).toBe(httpStatusFor("out_of_order"));
     expect(tripleOf(body)).toEqual(expected);
@@ -302,7 +302,7 @@ describe("strict refuses the same way on every surface", () => {
   });
 
   it("--override without -m is refused", async () => {
-    const result = await cli("checkout", "QUE-4", "--override", "--ws", WS, "--json");
+    const result = await cli("checkout", "QUE-6", "--override", "--ws", WS, "--json");
     expect(result.status).toBe(CLI_EXIT_CODES.validation);
     expect(tripleOf(cliEnvelope(result))).toEqual(ERROR_CONTRACT.missingActor());
     expect(cliEnvelope(result).message).toContain("An override needs a reason");
@@ -311,7 +311,7 @@ describe("strict refuses the same way on every surface", () => {
   it("an override with a reason succeeds on every surface and is recorded", async () => {
     // The override runs as the CLI's own identity, which is also what releases
     // it between the three attempts — `release` is the holder's command.
-    expect((await cli("checkout", "QUE-4", "--override", "-m", "CI is red for everyone", "--ws", WS)).status).toBe(0);
+    expect((await cli("checkout", "QUE-6", "--override", "-m", "CI is red for everyone", "--ws", WS)).status).toBe(0);
     // `events --json` is NDJSON, one event per line, as it has always been.
     const log = await cli("events", "--ws", WS, "--json");
     expect(log.status).toBe(0);
@@ -323,86 +323,85 @@ describe("strict refuses the same way on every surface", () => {
     expect(overridden).toHaveLength(1);
     expect(overridden[0]).toMatchObject({
       actor: CONTRACT_AGENT,
-      payload: { identifier: "QUE-4", reason: "CI is red for everyone", policy: "strict", expected: ["QUE-2"] },
+      payload: { identifier: "QUE-6", reason: "CI is red for everyone", policy: "strict", expected: ["QUE-4"] },
     });
-    // The plan is unchanged and QUE-2 is still the head row for the next agent.
-    expect((await everySurface())[0]!.entries).toEqual(["QUE-1", "QUE-4"]);
+    // The plan is unchanged and QUE-4 is still the head row for the next agent.
+    expect((await everySurface())[0]!.entries).toEqual(["QUE-3", "QUE-6"]);
     expect(((await mcpJson("next_task", { actor: "agent-1" })).next as { identifier: string }).identifier).toBe(
-      "QUE-2",
+      "QUE-4",
     );
 
     // The MCP twin: override_reason on checkout_task, on a different row.
-    expect((await cli(...checkpointArgs("QUE-4"), "--ws", WS)).status).toBe(0);
-    expect((await cli("release", "QUE-4", "--ws", WS)).status).toBe(0);
+    expect((await cli(...checkpointArgs("QUE-6"), "--ws", WS)).status).toBe(0);
+    expect((await cli("release", "QUE-6", "--ws", WS)).status).toBe(0);
     const viaMcp = await mcp.call("checkout_task", {
       ws: WS,
-      ref: "QUE-4",
+      ref: "QUE-6",
       actor: CONTRACT_AGENT,
       override_reason: "same call, other surface",
     });
     expect(viaMcp.isError).toBeFalsy();
     // …and the HTTP twin, which is the UI's confirm dialog.
-    expect((await cli(...checkpointArgs("QUE-4"), "--ws", WS)).status).toBe(0);
-    expect((await cli("release", "QUE-4", "--ws", WS)).status).toBe(0);
+    expect((await cli(...checkpointArgs("QUE-6"), "--ws", WS)).status).toBe(0);
+    expect((await cli("release", "QUE-6", "--ws", WS)).status).toBe(0);
     const { status } = await http("/api/action", {
       type: "checkout",
-      ref: "QUE-4",
+      ref: "QUE-6",
       actor: CONTRACT_AGENT,
       overrideReason: "third surface",
     });
     expect(status).toBe(200);
-    expect((await cli(...checkpointArgs("QUE-4"), "--ws", WS)).status).toBe(0);
-    expect((await cli("release", "QUE-4", "--ws", WS)).status).toBe(0);
+    expect((await cli(...checkpointArgs("QUE-6"), "--ws", WS)).status).toBe(0);
+    expect((await cli("release", "QUE-6", "--ws", WS)).status).toBe(0);
   });
 });
 
 describe("the inbox is derived from the shared resolver", () => {
   it("READY is in effective order and carries positions", async () => {
-    // The plan is QUE-1 (the epic) then QUE-4. QUE-4's priority and created_at
+    // The plan is QUE-3 (the epic) then QUE-6. QUE-6's priority and created_at
     // would put it elsewhere under presentation sort; the plan wins.
-    expect((await cli("queue", "mv", "QUE-4", "--at", "1", "--ws", WS)).status).toBe(0);
+    expect((await cli("queue", "mv", "QUE-6", "--at", "1", "--ws", WS)).status).toBe(0);
     const inbox = (await mcpJson("inbox", {})) as {
       ready: Array<{ identifier: string; position: number | null; planPosition: number | null }>;
     };
-    expect(inbox.ready.map((row) => row.identifier)).toEqual(["QUE-4", "QUE-1", "QUE-2", "QUE-5"]);
+    expect(inbox.ready.map((row) => row.identifier)).toEqual(["QUE-6", "QUE-3", "QUE-4", "QUE-7"]);
     expect(inbox.ready.map((row) => [row.identifier, row.position, row.planPosition])).toEqual([
-      ["QUE-4", 1, 1],
+      ["QUE-6", 1, 1],
       // A container is in the inbox but is NOT an effective row, so it has no
       // position of its own; it ranks where its earliest descendant does.
-      ["QUE-1", null, 2],
-      ["QUE-2", 2, 2],
+      ["QUE-3", null, 2],
+      ["QUE-4", 2, 2],
       // Unqueued work keeps presentation sort, after the plan.
-      ["QUE-5", 4, null],
+      ["QUE-7", 4, null],
     ]);
-    expect((await cli("queue", "mv", "QUE-4", "--at", "2", "--ws", WS)).status).toBe(0);
+    expect((await cli("queue", "mv", "QUE-6", "--at", "2", "--ws", WS)).status).toBe(0);
   });
 
   it("a queued-but-gated row stays in QUEUED with its plan position", async () => {
-    expect((await cli("gate", "QUE-1", "--owner", "vp", "--ws", WS)).status).toBe(0);
+    expect((await cli("gate", "QUE-3", "--owner", "vp", "--ws", WS)).status).toBe(0);
     const inbox = (await mcpJson("inbox", {})) as {
       ready: Array<{ identifier: string }>;
       queued: Array<{ identifier: string; planPosition: number | null; queuedBy: unknown }>;
     };
     // Membership is unchanged by the queue: the gate still decides the bucket.
-    expect(inbox.queued.map((row) => row.identifier)).toEqual(["QUE-1", "QUE-2", "QUE-3"]);
-    expect(inbox.queued.find((row) => row.identifier === "QUE-2")).toMatchObject({ planPosition: 1 });
-    expect(inbox.ready.map((row) => row.identifier)).toEqual(["QUE-4", "QUE-5"]);
-    expect((await cli("approve", "QUE-1", "--ws", WS)).status).toBe(0);
+    expect(inbox.queued.map((row) => row.identifier)).toEqual(["QUE-3", "QUE-4", "QUE-5"]);
+    expect(inbox.queued.find((row) => row.identifier === "QUE-4")).toMatchObject({ planPosition: 1 });
+    expect(inbox.ready.map((row) => row.identifier)).toEqual(["QUE-6", "QUE-7"]);
+    expect((await cli("approve", "QUE-3", "--ws", WS)).status).toBe(0);
   });
 });
 
 /**
- * STA-174 (R3d) — the two path fields, last on purpose: this suite adds the
- * `milestone` kind and a milestone to the fixture, and every describe above it
- * pins an exact issue list.
+ * STA-174 (R3d) — the two path fields, last on purpose: this suite adds a
+ * milestone to the fixture, and every describe above it pins an exact issue list.
+ * QUE-1 and QUE-2 are the workspace's default Now and Next horizons.
  */
 describe("the milestone and epic path ride on every effective row", () => {
   it("reports the milestone and epic path for every effective row on every surface", async () => {
-    // QUE-1 is the epic over QUE-2/QUE-3; a milestone holds it, so both leaves
+    // QUE-3 is the epic over QUE-4/QUE-5; a milestone holds it, so both leaves
     // inherit the milestone and name the epic they came through. (R3d, STA-174.)
-    expect((await cli("kinds", "add", "milestone", "--label", "Milestone", "--ws", WS)).status).toBe(0);
     expect((await cli("milestone", "new", "October cut", "--ws", WS)).status).toBe(0);
-    expect((await cli("milestone", "add", "QUE-6", "QUE-1", "--ws", WS)).status).toBe(0);
+    expect((await cli("milestone", "add", "QUE-8", "QUE-3", "--ws", WS)).status).toBe(0);
 
     const paths = (view: Record<string, unknown>): Array<[string, string[], string[]]> =>
       (view.effective as Array<{ identifier: string; milestonePath: string[]; epicPath: string[] }>).map((row) => [
@@ -412,28 +411,28 @@ describe("the milestone and epic path ride on every effective row", () => {
       ]);
     const fromCli = paths(await cliJson("queue", "--ws", WS));
     expect(fromCli).toEqual([
-      ["QUE-2", ["QUE-6"], ["QUE-1"]],
-      ["QUE-3", ["QUE-6"], ["QUE-1"]],
+      ["QUE-4", ["QUE-8"], ["QUE-3"]],
+      ["QUE-5", ["QUE-8"], ["QUE-3"]],
       // Work outside every epic and every milestone carries two empty paths
       // rather than nulls: the fields are always there to read.
-      ["QUE-4", [], []],
-      ["QUE-5", [], []],
+      ["QUE-6", [], []],
+      ["QUE-7", [], []],
     ]);
     expect(paths(await mcpJson("list_queue", {}))).toEqual(fromCli);
     expect(paths(await httpJson(`/api/queue?ws=${WS}`))).toEqual(fromCli);
     // `next` is the same row on the same shape, path fields included.
-    expect(((await mcpJson("next_task", {})).next as { milestonePath: string[] }).milestonePath).toEqual(["QUE-6"]);
+    expect(((await mcpJson("next_task", {})).next as { milestonePath: string[] }).milestonePath).toEqual(["QUE-8"]);
     // The milestone is a container: it is never itself an effective row.
-    expect(fromCli.map(([identifier]) => identifier)).not.toContain("QUE-6");
+    expect(fromCli.map(([identifier]) => identifier)).not.toContain("QUE-8");
   });
 });
 
 describe("fresh pickup contract", () => {
   it("CLI and MCP exclude review and held rows, expose claim context, and return a checkoutable leaf", async () => {
-    // The existing queue has QUE-2 before QUE-4, with QUE-3 blocked. A review
+    // The existing queue has QUE-4 before QUE-6, with QUE-5 blocked. A review
     // status and a same-actor claim must both be skipped under strict policy.
-    expect((await cli("status", "QUE-2", "in_review", "--ws", WS)).status).toBe(0);
-    expect((await cli("checkout", "QUE-4", "--agent", "agent-1", "--override", "-m", "fixture", "--ws", WS)).status).toBe(0);
+    expect((await cli("status", "QUE-4", "in_review", "--ws", WS)).status).toBe(0);
+    expect((await cli("checkout", "QUE-6", "--agent", "agent-1", "--override", "-m", "fixture", "--ws", WS)).status).toBe(0);
 
     const cliView = await cliJson("queue", "--actor", "agent-1", "--ws", WS);
     const mcpView = await mcpJson("list_queue", { actor: "agent-1" });
@@ -441,30 +440,30 @@ describe("fresh pickup contract", () => {
     const actionable = (cliView.effective as Array<{ identifier: string; eligibility: string }>)
       .filter((row) => row.eligibility === "eligible")
       .map((row) => row.identifier);
-    expect(actionable).toEqual(["QUE-5"]);
+    expect(actionable).toEqual(["QUE-7"]);
 
     const fromCli = await cliJson("queue", "next", "--actor", "agent-1", "--ws", WS);
     const fromMcp = await mcpJson("next_task", { actor: "agent-1" });
     expect(normalize(fromMcp, [home])).toEqual(normalize(fromCli, [home]));
     const skipped = fromCli.skipped as Array<Record<string, unknown>>;
-    expect(skipped.find((row) => row.identifier === "QUE-2")).toMatchObject({
+    expect(skipped.find((row) => row.identifier === "QUE-4")).toMatchObject({
       eligibility: "unavailable",
       claim: null,
     });
-    expect(skipped.find((row) => row.identifier === "QUE-3")).toMatchObject({ eligibility: "blocked" });
-    expect(skipped.find((row) => row.identifier === "QUE-4")).toMatchObject({
+    expect(skipped.find((row) => row.identifier === "QUE-5")).toMatchObject({ eligibility: "blocked" });
+    expect(skipped.find((row) => row.identifier === "QUE-6")).toMatchObject({
       eligibility: "claimed",
       claim: { heldBy: "agent-1", scope: "local", lease: null },
     });
     const next = fromCli.next as { identifier: string; kind: string; eligibility: string; claim: unknown };
-    expect(next).toMatchObject({ identifier: "QUE-5", kind: "task", eligibility: "eligible", claim: null });
+    expect(next).toMatchObject({ identifier: "QUE-7", kind: "task", eligibility: "eligible", claim: null });
     const viaMcp = await mcp.call("checkout_task", { ws: WS, ref: next.identifier, actor: "agent-1" });
     expect(viaMcp.isError, JSON.stringify(viaMcp.content)).toBeFalsy();
     expect((await cli(...checkpointArgs(next.identifier), "--agent", "agent-1", "--ws", WS)).status).toBe(0);
     expect((await cli("release", next.identifier, "--agent", "agent-1", "--ws", WS)).status).toBe(0);
     expect((await cli("checkout", next.identifier, "--agent", "agent-1", "--ws", WS)).status).toBe(0);
     // Checkout keeps its separate crash-recovery contract.
-    expect((await cli("checkout", "QUE-4", "--agent", "agent-1", "--ws", WS)).status).toBe(0);
+    expect((await cli("checkout", "QUE-6", "--agent", "agent-1", "--ws", WS)).status).toBe(0);
   });
 });
 

@@ -106,9 +106,9 @@ describe("walk-up resolution", () => {
     // for `.tasks`, this nested repository would resolve to its parent.
     const parent = makeLegacyRepo("walk-parent");
     const childDir = nestedDir(parent, "packages", "child");
-    const init = cli(parent, ["init", "--no-planning"], {});
+    const init = cli(parent, ["init"], {});
     expect(init.status).toBe(0);
-    const childInit = cli({ ...parent, repo: childDir }, ["init", "--no-planning"], {});
+    const childInit = cli({ ...parent, repo: childDir }, ["init"], {});
     expect(childInit.status).toBe(0);
 
     const found = findWorkspace(childDir);
@@ -180,7 +180,7 @@ describe("ambiguity — the forked workspace", () => {
 
   it("refuses to init, before writing anything", () => {
     const box = fork("ambig-init");
-    const result = cli(box, ["init", "--no-planning"]);
+    const result = cli(box, ["init"]);
     expect(result.status).toBe(4);
     expect(existsSync(box.journal)).toBe(false);
   });
@@ -194,12 +194,13 @@ describe("init adoption", () => {
     const box = makeLegacyRepo("adopt");
     seedIssues(box, 3, "kept");
 
-    const result = cli(box, ["init", "--no-planning"]);
+    const result = cli(box, ["init"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(box.legacyDb);
     expect(result.stdout).toContain("legacy .tasks/ layout");
     expect(existsSync(box.currentDb)).toBe(false);
-    expect(issueTitles(box)).toEqual(["kept 1", "kept 2", "kept 3"]);
+    // Every workspace carries the horizons Now and Next beside its own issues.
+    expect(issueTitles(box)).toEqual(["Next", "Now", "kept 1", "kept 2", "kept 3"]);
   });
 
   it("creates the current layout in a fresh repository", () => {
@@ -233,7 +234,7 @@ describe("migration", () => {
 
     expect(existsSync(box.currentDb)).toBe(true);
     expect(existsSync(box.legacyDb)).toBe(false); // two canonical paths cannot coexist
-    expect(issueTitles(box)).toEqual([...titles].sort());
+    expect(issueTitles(box)).toEqual(["Next", "Now", ...titles].sort());
 
     const journal = readJournal(box.repo);
     expect(journal?.state).toBe("complete");
@@ -285,7 +286,8 @@ describe("migration", () => {
     expect(journal.source.prefix).toBeTruthy();
     expect(journal.source.schemaVersion).toBeGreaterThan(0);
     expect(journal.source.identity.ino).toBeGreaterThan(0);
-    expect(journal.source.rowCounts.issues).toBe(2);
+    // The two seeded issues plus the default horizons Now and Next.
+    expect(journal.source.rowCounts.issues).toBe(4);
     expect(journal.snapshotSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(journal.history.map((h) => h.state)).toEqual([
       "planned",
@@ -358,7 +360,8 @@ describe("migration", () => {
     };
     expect(payload.action).toBe("migrate");
     expect(payload.targetPath).toBe(box.currentDb);
-    expect(payload.rowCounts.issues).toBe(2);
+    // The two seeded issues plus the default horizons Now and Next.
+    expect(payload.rowCounts.issues).toBe(4);
     expect(payload.changed).toBe(true);
     expect(payload.warnings).toEqual([]);
   });

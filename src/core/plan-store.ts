@@ -33,6 +33,7 @@ import { SCAFFOLD_ORIGIN_KIND, SPARKED_ORIGIN_KIND, scaffoldOriginId, scaffoldTa
 import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, rankBetween, renumberedRanks } from "./milestones.js";
 import {
   DEFAULT_HORIZONS,
+  defaultHorizonId,
   DELIVERED_NOTE_KEY,
   MATURITY_READ,
   SHAPE_PROPOSAL_KEY,
@@ -716,13 +717,6 @@ const PROPOSAL_DEFAULT_NOTE = "Ready to be marked shaped.";
 
 export { scaffoldTaskId };
 
-/** Stable within a repository, separate from user-created horizons and scaffolded work. */
-function defaultHorizonId(repositoryId: string, name: string): string {
-  const hex = createHash("sha256").update(`staple:default-horizon:${repositoryId}:${name}`).digest("hex");
-  const variant = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
 /** A short digest of a value, as previews and the breakdown name what they showed. */
 function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
@@ -1009,50 +1003,45 @@ export class PlanStore {
     this.store.rederivePlanHolds("plan", actor);
   }
 
-  // ---------- enabling ----------
+  // ---------- setting up ----------
 
   /**
-   * Turn planning on: the `idea` and `milestone` kinds when missing, and the horizons Now, Next
-   * and Later, which are milestones. Refused while an issue uses the `idea` kind for other work.
-   * Run again on a workspace where planning is on, it numbers what an earlier build left: an
-   * idea with no idea number, and a promoted one that kept none (`numberIdeas`).
+   * Planning is part of every workspace: one that is not set up for it yet (a new one, or one an
+   * earlier build left without it) is, the next time it is opened or synchronized (`upgradeRecords`).
+   *
+   * Passed over, to be tried on the next open, where setting up cannot or must not happen now:
+   * - issues use the reserved `idea` kind for other work (`initialize` refuses; a person re-kinds
+   *   them first, and planning stays unavailable until then);
+   * - the workspace is connected and its device is not bound yet, so the records could not be
+   *   journaled (the rule `migrateLegacyLater` follows).
+   *
+   * Two devices that set up the same workspace before hearing of each other make the same
+   * records (the default horizons take the repository's stable ids), and a device that joins a
+   * repository which plans already gives up its untouched defaults (`seed.ts`).
    */
-  enable(actor: string | null, options: PlanWriteOptions = {}): PlanView {
-    this.store.setSetting("features.planning", true, actor, options.person);
-    return this.view();
-  }
-
-  /** Only the feature-setting transaction calls this structural upgrade. */
-  initialize(actor: string | null): void {
-    if (this.store.planningInitialized()) {
-      this.store.journaled(() => {
-        this.migrateLegacyLater();
-        this.numberIdeas();
-        this.settleMembership(actor);
-      });
-      return;
-    }
-    const unrelated = this.db.prepare("SELECT identifier FROM issues WHERE kind = ? ORDER BY identifier").all(IDEA_KIND) as Array<{ identifier: string }>;
-    if (unrelated.length > 0) {
-      const names = unrelated.map((row) => row.identifier);
-      throw new StapleError(
-        "validation",
-        `Planning uses the kind "idea", and ${names.slice(0, 10).join(", ")}${names.length > 10 ? ` and ${names.length - 10} more` : ""} already use it for other work. The idea kind is reserved; these legacy records are kept intact and generic kind migration is refused. A person must resolve the legacy vocabulary before enabling planning.`,
-        { issues: names },
-      );
-    }
+  private setUp(): void {
+    if (this.store.planningInitialized()) return;
+    // An earlier build's own `idea` kind, used for work that is not a plan record.
+    if (this.db.prepare("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_maturity IS NULL LIMIT 1").get(IDEA_KIND) !== undefined) return;
+    const sync = this.db.prepare("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
+    if ((sync?.epoch ?? 0) > 0 && !this.store.journal.deviceIdentity()) return;
     this.store.journaled(() => {
       const ids = this.store.getKinds().map((kind) => kind.id);
-      if (!ids.includes(IDEA_KIND)) this.store.addKind({ id: IDEA_KIND, label: "Idea" }, actor);
-      if (!ids.includes(MILESTONE_KIND)) this.store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, actor);
+      if (!ids.includes(IDEA_KIND)) this.store.addKind({ id: IDEA_KIND, label: "Idea" }, null);
+      if (!ids.includes(MILESTONE_KIND)) this.store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, null);
+      // A workspace that kept its horizons and lost a kind takes the kind back, not a second set:
+      // any ranked milestone counts, a removed (cancelled) horizon too, as `planningInitialized` reads it.
+      if (this.db.prepare("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_rank IS NOT NULL LIMIT 1").get(MILESTONE_KIND) !== undefined) return;
       const repositoryId = readStoredRepositoryId(this.db);
+      const exists = this.db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?");
       DEFAULT_HORIZONS.forEach((name, index) => {
-        // Concurrent first enables create the same records, including before either syncs.
+        // Two devices that set up before hearing of each other make the same records.
         // Isolated in-memory stores without repository identity keep independent random ids.
         const id = repositoryId === null ? undefined : defaultHorizonId(repositoryId, name);
-        this.insertHorizon(name, null, (index + 1) * RANK_STEP, actor, id);
+        // A record already under that id (an unranked one) is the person's; it is not made twice.
+        if (id !== undefined && exists.get(id) !== undefined) return;
+        this.insertHorizon(name, null, (index + 1) * RANK_STEP, null, id);
       });
-      return this.view();
     });
   }
 
@@ -1079,10 +1068,12 @@ export class PlanStore {
   }
 
   /**
-   * The structural upgrades a workspace owes whenever it is opened or synchronized: the old
-   * default horizon (`migrateLegacyLater`) and the idea numbers (`numberIdeas`).
+   * The structural upgrades a workspace owes whenever it is opened or synchronized: planning
+   * itself (`setUp`), the old default horizon (`migrateLegacyLater`) and the idea numbers
+   * (`numberIdeas`).
    */
   upgradeRecords(): void {
+    this.setUp();
     this.migrateLegacyLater();
     this.numberIdeas();
   }
@@ -1292,7 +1283,7 @@ export class PlanStore {
     return new Map(facts.horizons.map((row) => [row.id, (facts.carried.get(row.id) ?? []).filter((record) => record.holds).length]));
   }
 
-  /** One horizon's plan steps in plan order (`plan-steps.ts`); [] with planning off or for an issue that is not a horizon. */
+  /** One horizon's plan steps in plan order (`plan-steps.ts`); [] while planning is not set up, or for an issue that is not a horizon. */
   planStepsOf(horizonId: string): PlanStep[] {
     return this.pickupSteps([horizonId]);
   }
@@ -1300,7 +1291,7 @@ export class PlanStore {
   /**
    * The plan steps a pickup answer carries (design/plan.md, "Plan steps"): those of the horizon it
    * is scoped to, of the horizon of the ticket it answers, and, unscoped, of every queued horizon;
-   * each horizon once, in the plan's horizon order. Undefined with planning off, so the answer
+   * each horizon once, in the plan's horizon order. Undefined while planning is not set up, so the answer
    * carries no field at all.
    */
   pickupPlanSteps(input: { scope: string | null; next: string | null }): PlanStep[] | undefined {

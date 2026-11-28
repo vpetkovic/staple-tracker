@@ -12,7 +12,7 @@ it("uses server counts and late warnings in the horizon's header on a phone", ()
   const db = openDb(":memory:");
   migrateWorkspace(db);
   const store = new WorkspaceStore(db, "test", "LAR");
-  store.plan().enable("person", { person: { via: "settings" } });
+  store.plan().upgradeRecords();
   const plan = store.plan().view();
   Object.assign(plan.horizons[0], { ideaCount: 7, records: { leaves: 7, shipped: 0, started: 0, shaped: 7, exploring: 0, parentCount: 0 }, memberCount: 9, lateCount: 4 });
   const html = renderToStaticMarkup(<HorizonsBoard plan={plan} write={async () => true} onOpen={() => {}} selected={null} />);
@@ -25,7 +25,7 @@ it("uses singular idea and member wording in the horizon's header on a phone", (
   const db = openDb(":memory:");
   migrateWorkspace(db);
   const store = new WorkspaceStore(db, "test", "LAR");
-  store.plan().enable("person", { person: { via: "settings" } });
+  store.plan().upgradeRecords();
   const plan = store.plan().view();
   Object.assign(plan.horizons[0], { ideaCount: 1, records: { leaves: 1, shipped: 0, started: 0, shaped: 1, exploring: 0, parentCount: 0 }, memberCount: 1 });
   const html = renderToStaticMarkup(<HorizonsBoard plan={plan} write={async () => true} onOpen={() => {}} selected={null} />);

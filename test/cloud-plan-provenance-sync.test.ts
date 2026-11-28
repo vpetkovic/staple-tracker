@@ -54,7 +54,7 @@ for (const fold of ["service", "tail"] as const) {
     it("reads the same on the device that made it, a second device and a hydrated one, and two offline scaffolds raise no conflict", async () => {
       fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) }), REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const idea = a.store.plan().capture({ title: "Idea", maturity: "shaped", plan: PLAN }, "vp", PERSON).id;
       const ticket = a.store.createIssue({ title: "Report screen" }).id;
       await sync(a);

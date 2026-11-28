@@ -57,8 +57,7 @@ does not authorize claiming work. Do not fetch a whole workspace tree for one ti
 
 ## Decide idea or ticket
 
-With planning on, decide what a new piece of work is before you file it. First
-match wins. The CLI column leaves out the leading `staple`.
+Decide what a new piece of work is before you file it. First match wins. The CLI column leaves out the leading `staple`.
 
 | You have | File it as | MCP | CLI |
 |---|---|---|---|
@@ -77,9 +76,7 @@ even when it extends what the epic builds. For example, while working one rung o
 catalogue you find that every exercise needs a structural key naming its family.
 Nobody planned that, so it is an idea sparked by the rung's ticket. Never file a
 ticket to hold a brainstorm. A ticket that should have been an idea and that nobody
-has started becomes one with `convert_to_idea`. With planning off, ideas are
-hidden and none can be captured: use tickets, and bring a brainstorm to the person
-instead of filing it as work they did not ask for.
+has started becomes one with `convert_to_idea`.
 
 An idea's maturity is raw, exploring or shaped (or dropped):
 
@@ -102,8 +99,8 @@ An idea's maturity is raw, exploring or shaped (or dropped):
 
 ## Record, claim and work
 
-1. Search for an existing ticket that owns the requested outcome. With planning on,
-   decide idea or ticket first (above). Before durable changes, create one if needed
+1. Search for an existing ticket that owns the requested outcome. Decide idea or
+   ticket first (above). Before durable changes, create one if needed
    with context, acceptance criteria, a plan-time estimate and the appropriate kind.
    Use `bug` for observed incorrect behavior, `chore` for upkeep, `spike` for
    investigation and `task` for other defined outcomes.
@@ -194,9 +191,9 @@ provider, and a link never changes the ticket's status.
 - `out_of_order`: take the expected eligible ticket; do not send an override yourself.
 - Blocked work remains blocked until its real dependency resolves. Do not mark the
   blocker done or rewrite the queue just to make a checkout pass.
-- Planning is on in a new workspace; one an older build made keeps it off. Read `get_setting`
-  for `features.planning` before using idea or horizon tools. Only a person changes it.
-  Ideas are plans, not claimable tickets; name one by its number (`I-STA-12`). If pickup returns `planSteps`, take only
+- Every workspace has planning; nobody turns it on or off. Where issues use the reserved
+  `idea` kind for other work it is not set up and plan tools refuse: use tickets there and tell
+  the person. Ideas are plans, not claimable tickets; name one by its number (`I-STA-12`). If pickup returns `planSteps`, take only
   steps whose `who` is `agent`; surface person-owned decisions and questions.
 - For an authorized autopilot run, call `continue_run` after each ticket and obey
   `take`, `wait` or `stop`. Do not turn ordinary ticket work into an unrequested run.

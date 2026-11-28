@@ -13,6 +13,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { unitPercent } from "../src/core/plan-accounting.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
+import { hidePlanning } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 
@@ -24,7 +25,7 @@ beforeEach(() => {
   store = new WorkspaceStore(db, "test", "TST");
   plan = store.plan();
   plan.clock = () => new Date("2026-11-07T12:00:00.000Z");
-  plan.enable("vp", { person: { via: "settings" } });
+  plan.upgradeRecords();
 });
 
 function horizon(name: string): string {
@@ -122,7 +123,7 @@ describe("a horizon's units", () => {
 
   it("is absent with planning off: the milestone view counts ticket leaves only, as before", () => {
     const { now } = mixedHorizon();
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
+    hidePlanning(store);
     const progress = store.milestones().get(now).progress;
     expect(Object.keys(progress).sort()).toEqual(["complete", "countable", "counts", "percent", "total"]);
     expect(progress).toMatchObject({ countable: 4, percent: 75 });
@@ -183,7 +184,7 @@ describe("a horizon is not shipped while a scheduled idea is not", () => {
 
   it("holds in both flag states: protection keys on what the records are", () => {
     const { now, tasks } = mixedHorizon();
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
+    hidePlanning(store);
     finish(tasks[2]!);
     expect(categoryOf(now)).not.toBe("done");
   });
@@ -320,14 +321,14 @@ describe("a horizon held with planning off", () => {
   it("names its hold where a write to it is refused, and on its milestone view", () => {
     const { now, tasks } = mixedHorizon();
     finish(tasks[2]!);
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
-    expect(() => store.updateIssue(now, { status: "done" }, "vp")).toThrow(/Planning is off in this workspace.* is held by 3 scheduled ideas that have not shipped; turn planning on to see them\./);
+    hidePlanning(store);
+    expect(() => store.updateIssue(now, { status: "done" }, "vp")).toThrow(/Planning is not set up in this workspace yet.* is held by 3 scheduled ideas that have not shipped, shown once planning is set up\./);
     expect(store.milestones().get(now).heldByPlan).toBe(3);
     // A plain milestone, and a horizon nothing holds, read exactly as before.
     const plain = store.createIssue({ title: "Release train", kind: "milestone" });
     expect(store.milestones().get(plain.identifier)).not.toHaveProperty("heldByPlan");
     expect(store.milestones().get(horizon2(store, "Next"))).not.toHaveProperty("heldByPlan");
-    expect(() => store.updateIssue(horizon2(store, "Next"), { title: "Soon" }, "vp")).toThrow(/^Planning is off in this workspace; a person turns it on in Settings → Features or with `staple settings set features.planning true --person`\.$/);
+    expect(() => store.updateIssue(horizon2(store, "Next"), { title: "Soon" }, "vp")).toThrow(/^Planning is not set up in this workspace yet\. .*planning stays unavailable there\.$/);
   });
 });
 

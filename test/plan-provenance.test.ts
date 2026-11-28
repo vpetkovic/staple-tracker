@@ -13,6 +13,7 @@ import type { PlanStore } from "../src/core/plan-store.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
+import { hidePlanning, restorePlanning } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 
@@ -24,7 +25,7 @@ beforeEach(() => {
   store = new WorkspaceStore(db, "test", "TST");
   plan = store.plan();
   plan.clock = () => new Date("2026-11-27T12:00:00.000Z");
-  plan.enable("vp", { person: { via: "settings" } });
+  plan.upgradeRecords();
 });
 
 function refusal(fn: () => unknown, code = "validation"): string {
@@ -169,11 +170,11 @@ describe("planning off", () => {
     const ticket = store.createIssue({ title: "Report screen" });
     plan.capture({ title: "Sparked", sparkedBy: ticket.identifier }, "agent");
     const task = tasks.get("R1")!;
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
+    hidePlanning(store);
     expect(store.context(task.id)).toMatchObject({ scaffoldedFrom: null, sparkedBy: null, sparked: [] });
     expect(store.context(ticket.id).sparked).toEqual([]);
     expect(origin(task.id).origin_kind).toBe(SCAFFOLD_ORIGIN_KIND);
-    store.setSetting("features.planning", true, "vp", { via: "settings" });
+    restorePlanning(store);
     expect(store.context(task.id).scaffoldedFrom?.rowKey).toBe("R1");
     expect(store.context(ticket.id).sparked).toHaveLength(1);
   });

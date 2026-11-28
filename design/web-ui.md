@@ -2338,8 +2338,8 @@ Unscheduled is the absence of a horizon. Optional-date named horizons remain ava
 in Plan, Tasks grouping, chip and filter; only dated horizons list in Milestones. Plain
 milestones retain their existing listing behavior. The rules are in
 [plan.md](plan.md#unscheduled-and-optional-dates), and the synchronized upgrade of an earlier
-build's Later column in [plan.md](plan.md#upgrade-from-the-later-column). All of it shows only
-while the `features.planning` setting is on.
+build's Later column in [plan.md](plan.md#upgrade-from-the-later-column). All of it shows once the
+workspace is set up for planning, which every workspace is when it opens.
 
 Milestones and horizon drawers link each planned idea directly to its Plan drawer, by stable id.
 Promoted epics link back to that same original idea. Both layouts use the same links.

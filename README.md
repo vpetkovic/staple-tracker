@@ -124,7 +124,7 @@ The [documentation](https://github.com/vpetkovic/staple-tracker/blob/master/docs
   [Configuration](https://github.com/vpetkovic/staple-tracker/blob/master/docs/configuration.md), [Errors and exit codes](https://github.com/vpetkovic/staple-tracker/blob/master/docs/errors.md)
 
 **Planning:** capture ideas, shape them into plans, schedule them on horizons and scaffold the
-epic and its tasks. On in a new workspace; a person turns it on or off per workspace. See
+epic and its tasks. Part of every workspace. See
 [Planning, from idea to shipped](https://github.com/vpetkovic/staple-tracker/blob/master/docs/plan.md).
 
 The design documents behind the code live in

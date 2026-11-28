@@ -33,7 +33,7 @@ beforeAll(async () => {
   const ws = initWorkspace({ global: true, slug: "larkspur" });
   const plan = ws.store.plan();
   const person = { person: { via: "plan_view" } } as const;
-  plan.enable("Mira", { person: { via: "settings" } });
+  plan.upgradeRecords();
   const launch = plan.view().horizons[0]!;
   horizonName = launch.name;
   // One idea whose planned start has passed with no work linked (not started), one still ahead.
@@ -44,7 +44,7 @@ beforeAll(async () => {
   // A second workspace whose toolbar carries all three pills, the widest it gets.
   const crowded = initWorkspace({ global: true, slug: "fernhill" });
   const other = crowded.store.plan();
-  other.enable("Mira", { person: { via: "settings" } });
+  other.upgradeRecords();
   const past = other.createHorizon({ name: "Spring", date: "2026-01-01" }, "Mira", person);
   const late = other.capture({ title: "Gift cards", maturity: "shaped", plan: READY_PLAN, horizon: past.id }, "Mira", person).id;
   other.adopt(late, crowded.store.createIssue({ title: "Open work" }).identifier, "agent");

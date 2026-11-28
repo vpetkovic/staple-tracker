@@ -74,7 +74,7 @@ beforeAll(async () => {
   emptyDir = mkdtempSync(join(tmpdir(), "staple-plan-cwd-"));
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
+  expect((await cli("init", "--global", WS)).status).toBe(0);
   expect((await cli("new", "Existing epic", "--kind", "epic", "--ws", WS)).status).toBe(0);
   mcp = await startMcpClient({ home, cwd: emptyDir, agent: CONTRACT_AGENT });
   ui = startUiServer({ port: 0, hub: true });
@@ -91,16 +91,12 @@ afterAll(async () => {
 });
 
 describe("the plan on every surface", () => {
-  it("is off until enabled, and every surface says so the same way", async () => {
-    expect((await cli("plan", "show", "--ws", WS)).status).toBe(2);
-    expect((await mcpCall("list_ideas", {})).isError).toBe(true);
-    expect((await http(`/api/plan?ws=${WS}`)).status).toBe(409);
-    const refused = await mcpCall("capture_idea", { title: "too early" });
-    expect(refused.isError).toBe(true);
-    expect(JSON.stringify(refused.content)).toContain("features.planning");
-    expect((await http("/api/settings", { target: "settings", ops: [{ op: "set", key: "features.planning", value: true }] })).status).toBe(200);
+  it("is on from the start on every surface", async () => {
     expect((await cliJson("plan", "show")) as Plan).toMatchObject({ enabled: true });
+    expect((await mcpCall("list_ideas", {})).isError).toBeFalsy();
+    expect((await http(`/api/plan?ws=${WS}`)).status).toBe(200);
   });
+
 
   it("captures on every surface and reads the same plan three ways", async () => {
     await cliJson("idea", "new", "From the CLI");

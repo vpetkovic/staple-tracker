@@ -52,15 +52,15 @@ function writer(person: boolean | undefined): { actor: string; options: PlanWrit
   return { actor: name, options: { person: { via: "cli" } } };
 }
 
-function planFor(values: { db?: string; ws?: string }, enabling = false) {
-  return planAndRootFor(values, enabling).plan;
+function planFor(values: { db?: string; ws?: string }) {
+  return planAndRootFor(values).plan;
 }
 
 /** The plan and the workspace root its plan files are found under (null for a global workspace). */
-function planAndRootFor(values: { db?: string; ws?: string }, enabling = false) {
+function planAndRootFor(values: { db?: string; ws?: string }) {
   const opened = resolveWorkspace({ db: values.db, ws: values.ws });
   const plan = opened.store.plan();
-  if (!enabling) plan.assertEnabled();
+  plan.assertEnabled();
   return { plan, root: workspaceRootOf(opened.dbPath) };
 }
 
@@ -188,19 +188,8 @@ function offeredLine(actions: IdeaDetail["idea"]["actions"]): string {
 export function runPlanCommand(rest: string[]): void {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: COMMON });
   const [sub = "show"] = positionals;
-  const plan = planFor(values, sub === "enable");
-  const { actor, options } = writer(values.person);
-  let view: PlanView;
-  switch (sub) {
-    case "enable":
-      view = plan.enable(actor, options);
-      break;
-    case "show":
-      view = plan.view();
-      break;
-    default:
-      throw new StapleError("validation", `Unknown plan verb "${sub}". Use: enable, show`);
-  }
+  if (sub !== "show") throw new StapleError("validation", `Unknown plan verb "${sub}". Use: show`);
+  const view: PlanView = planFor(values).view();
   if (values.json) return console.log(JSON.stringify(view));
   for (const horizon of view.horizons) console.log(horizonLine(horizon));
   console.log(`${view.ideas.length} ${view.ideas.length === 1 ? "idea" : "ideas"} · today ${view.today}`);

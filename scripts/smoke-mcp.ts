@@ -294,7 +294,7 @@ try {
       arguments: { title: "Smoke: implement feature", assignee: "smoke-agent", priority: "high" },
     })),
   );
-  assert(created.identifier === "SMO-1", `create_task minted ${created.identifier}`);
+  assert(created.identifier === "SMO-3", `create_task minted ${created.identifier}`);
   assert(
     created.replayed === false && created.createdBy === "smoke-agent",
     "fresh create is replayed:false and attributed to STAPLE_AGENT",
@@ -321,12 +321,12 @@ try {
     "idempotent create replay is visible as replayed:true",
   );
 
-  const claimedResult = await rpc("tools/call", { name: "checkout_task", arguments: { ref: "SMO-1" } });
+  const claimedResult = await rpc("tools/call", { name: "checkout_task", arguments: { ref: "SMO-3" } });
   const claimed = JSON.parse(toolText(claimedResult));
   assert(claimed.status === "in_progress" && claimed.checkoutAgent === "smoke-agent", "checkout claims atomically");
 
   assert(
-    claimedResult.structuredContent?.identifier === "SMO-1" &&
+    claimedResult.structuredContent?.identifier === "SMO-3" &&
       claimedResult.structuredContent.status === "in_progress",
     "checkout_task emits structuredContent (validated against its outputSchema)",
   );
@@ -336,20 +336,20 @@ try {
   );
   assert(!toolText(claimedResult).includes("\n  "), "text block is compact, not pretty-printed");
   assert(
-    claimedResult._meta?.ui?.resourceUri === "ui://staple/ticket" && claimedResult.structuredContent?.ticket?.identifier === "SMO-1",
+    claimedResult._meta?.ui?.resourceUri === "ui://staple/ticket" && claimedResult.structuredContent?.ticket?.identifier === "SMO-3",
     "checkout_task's result carries the ticket view and the card it draws",
   );
 
-  const shownTicket = await rpc("tools/call", { name: "show_ticket", arguments: { ref: "SMO-1" } });
+  const shownTicket = await rpc("tools/call", { name: "show_ticket", arguments: { ref: "SMO-3" } });
   assert(
     shownTicket._meta?.ui?.resourceUri === "ui://staple/ticket" &&
-      shownTicket.structuredContent?.ticket?.identifier === "SMO-1" &&
+      shownTicket.structuredContent?.ticket?.identifier === "SMO-3" &&
       shownTicket.structuredContent.ticket.attempt?.agent === "smoke-agent" &&
-      toolText(shownTicket).startsWith("SMO-1 Smoke: implement feature\n"),
+      toolText(shownTicket).startsWith("SMO-3 Smoke: implement feature\n"),
     "show_ticket answers with the card and in text for hosts without views",
   );
-  await rpc("tools/call", { name: "record_attempt_event", arguments: { ref: "SMO-1", event: "milestone", label: "Smoke milestone" } });
-  const shownProgress = await rpc("tools/call", { name: "show_progress", arguments: { ref: "SMO-1" } });
+  await rpc("tools/call", { name: "record_attempt_event", arguments: { ref: "SMO-3", event: "milestone", label: "Smoke milestone" } });
+  const shownProgress = await rpc("tools/call", { name: "show_progress", arguments: { ref: "SMO-3" } });
   assert(
     shownProgress._meta?.ui?.resourceUri === "ui://staple/progress" &&
       shownProgress.structuredContent?.progress?.live === true &&
@@ -361,7 +361,7 @@ try {
   const nextForQueue = await rpc("tools/call", { name: "next_task", arguments: {} });
   assert(
     shownQueue._meta?.ui?.resourceUri === "ui://staple/queue" &&
-      shownQueue.structuredContent?.queue?.inProgress?.some((row: any) => row.identifier === "SMO-1" && row.milestoneCount === 1) &&
+      shownQueue.structuredContent?.queue?.inProgress?.some((row: any) => row.identifier === "SMO-3" && row.milestoneCount === 1) &&
       shownQueue.structuredContent.queue.next === (nextForQueue.structuredContent?.next?.identifier ?? null) &&
       toolText(shownQueue).startsWith("Queue (advisory)") &&
       toolText(shownQueue).includes("In progress:"),
@@ -370,7 +370,7 @@ try {
 
   const conflict = await rpc("tools/call", {
     name: "checkout_task",
-    arguments: { ref: "SMO-1", agent: "other-agent" },
+    arguments: { ref: "SMO-3", agent: "other-agent" },
   });
   assert(conflict.isError && toolText(conflict).includes("Pick a different task"), "second claim conflicts with guidance");
 
@@ -386,11 +386,11 @@ try {
 
   await rpc("tools/call", {
     name: "put_document",
-    arguments: { ref: "SMO-1", key: "plan", body: "# plan\n- step 1" },
+    arguments: { ref: "SMO-3", key: "plan", body: "# plan\n- step 1" },
   });
   const staleDoc = await rpc("tools/call", {
     name: "put_document",
-    arguments: { ref: "SMO-1", key: "plan", body: "# stale", base_revision: 0 },
+    arguments: { ref: "SMO-3", key: "plan", body: "# stale", base_revision: 0 },
   });
   assert(staleDoc.isError && toolText(staleDoc).includes("revision_conflict"), "stale document write rejected");
 
@@ -407,7 +407,7 @@ try {
   });
   const dupError = toolError(dup);
   assert(
-    dupError.code === "duplicate" && dupError.detail.identifier === "SMO-1" && dupError.retryable === false,
+    dupError.code === "duplicate" && dupError.detail.identifier === "SMO-3" && dupError.retryable === false,
     "duplicate detail exposes the colliding identifier",
   );
 
@@ -420,7 +420,7 @@ try {
 
   const commentResult = await rpc("tools/call", {
     name: "add_comment",
-    arguments: { ref: "SMO-1", body: "done with step 1", idempotency_key: "c-1", actor: "commenter" },
+    arguments: { ref: "SMO-3", body: "done with step 1", idempotency_key: "c-1", actor: "commenter" },
   });
   const comment = JSON.parse(toolText(commentResult));
   assert(
@@ -434,7 +434,7 @@ try {
   const commentRetry = JSON.parse(
     toolText(await rpc("tools/call", {
       name: "add_comment",
-      arguments: { ref: "SMO-1", body: "a retry with a different body", idempotency_key: "c-1" },
+      arguments: { ref: "SMO-3", body: "a retry with a different body", idempotency_key: "c-1" },
     })),
   );
   assert(
@@ -444,16 +444,16 @@ try {
     "same idempotency_key replays the original comment instead of double-posting",
   );
   // The holder hands its ticket on only with a current worklog.
-  const unlogged = await rpc("tools/call", { name: "update_task", arguments: { ref: "SMO-1", status: "done" } });
+  const unlogged = await rpc("tools/call", { name: "update_task", arguments: { ref: "SMO-3", status: "done" } });
   assert(
-    unlogged.isError && toolError(unlogged).code === "validation" && toolText(unlogged).includes("staple checkpoint SMO-1"),
+    unlogged.isError && toolError(unlogged).code === "validation" && toolText(unlogged).includes("staple checkpoint SMO-3"),
     "the holder's handoff without a worklog is refused, naming the checkpoint",
   );
-  await rpc("tools/call", { name: "checkpoint", arguments: { ref: "SMO-1", done: "Smoke-tested the tools.", next: "none", filesTouched: "none" } });
+  await rpc("tools/call", { name: "checkpoint", arguments: { ref: "SMO-3", done: "Smoke-tested the tools.", next: "none", filesTouched: "none" } });
   const updated = JSON.parse(
     toolText(await rpc("tools/call", {
       name: "update_task",
-      arguments: { ref: "SMO-1", status: "done", comment: "shipping" },
+      arguments: { ref: "SMO-3", status: "done", comment: "shipping" },
     })),
   );
   assert(updated.status === "done" && updated.completedAt, "update_task done stamps completedAt");
@@ -465,7 +465,7 @@ try {
     "set_estimate is flagged idempotent and not destructive",
   );
   const estimated = JSON.parse(
-    toolText(await rpc("tools/call", { name: "set_estimate", arguments: { ref: "SMO-1", estimate_seconds: 5400 } })),
+    toolText(await rpc("tools/call", { name: "set_estimate", arguments: { ref: "SMO-3", estimate_seconds: 5400 } })),
   );
   assert(
     estimated.status === "done" &&
@@ -475,7 +475,7 @@ try {
     "set_estimate sets the estimate without touching the status",
   );
   const estimatedAgain = JSON.parse(
-    toolText(await rpc("tools/call", { name: "set_estimate", arguments: { ref: "SMO-1", estimate_seconds: 5400 } })),
+    toolText(await rpc("tools/call", { name: "set_estimate", arguments: { ref: "SMO-3", estimate_seconds: 5400 } })),
   );
   assert(
     estimatedAgain.estimateChange?.changed === false && estimatedAgain.updatedAt === estimated.updatedAt,
@@ -579,7 +579,7 @@ try {
   );
 
   const firstComments = JSON.parse(
-    toolText(await rpc("tools/call", { name: "list_comments", arguments: { ref: "SMO-1", limit: 1 } })),
+    toolText(await rpc("tools/call", { name: "list_comments", arguments: { ref: "SMO-3", limit: 1 } })),
   );
   assert(
     firstComments.items.length === 1 && firstComments.hasMore === true,
@@ -588,7 +588,7 @@ try {
   const restComments = JSON.parse(
     toolText(await rpc("tools/call", {
       name: "list_comments",
-      arguments: { ref: "SMO-1", limit: 1, cursor: firstComments.nextCursor },
+      arguments: { ref: "SMO-3", limit: 1, cursor: firstComments.nextCursor },
     })),
   );
   assert(
@@ -598,7 +598,7 @@ try {
     "the second comment page continues where the first stopped",
   );
 
-  const contextResult = await rpc("tools/call", { name: "get_task", arguments: { ref: "SMO-1" } });
+  const contextResult = await rpc("tools/call", { name: "get_task", arguments: { ref: "SMO-3" } });
   const context = JSON.parse(toolText(contextResult));
   assert(
     Array.isArray(context.crossBlockers),
@@ -612,7 +612,7 @@ try {
   const withDocs = JSON.parse(
     toolText(await rpc("tools/call", {
       name: "get_task",
-      arguments: { ref: "SMO-1", include_documents: true },
+      arguments: { ref: "SMO-3", include_documents: true },
     })),
   );
   assert(
@@ -651,19 +651,17 @@ try {
     toolText(await rpc("tools/call", { name: "list_kinds", arguments: {} })),
   ).kinds;
   assert(
-    seededKinds.map((k: any) => k.id).join(",") === "epic,task,bug,chore,spike",
+    seededKinds.map((k: any) => k.id).join(",") === "epic,task,bug,chore,spike,idea,milestone",
     "list_kinds returns the seeded kind vocabulary",
   );
 
-  // Planning is readable but person-controlled, and absent until enabled.
-  const planningFlag = JSON.parse(toolText(await rpc("tools/call", { name: "get_setting", arguments: { key: "features.planning" } })));
-  assert(planningFlag.value === false && planningFlag.source === "default", "planning is off where the workspace never stored it");
-  const flagRefused = await rpc("tools/call", { name: "set_setting", arguments: { key: "features.planning", value: true, actor: "smoke-agent" } });
-  assert(flagRefused.isError === true && toolText(flagRefused).includes("Only a person"), "an agent cannot change the planning flag");
+  // Planning is part of every workspace: no switch to read or set, and its tools answer at once.
+  const planningFlag = await rpc("tools/call", { name: "get_setting", arguments: { key: "features.planning" } });
+  assert(planningFlag.isError === true, "features.planning is no setting");
   for (const name of ["list_ideas", "list_horizons"]) {
-    assert(byName.get(name).description.startsWith("Only when features.planning is on."), `${name} describes the feature gate`);
-    const refused = await rpc("tools/call", { name, arguments: {} });
-    assert(refused.isError === true && toolText(refused).includes("Planning is off in this workspace"), `${name} refuses when planning is off`);
+    assert(!byName.get(name).description.includes("features.planning"), `${name} names no feature gate`);
+    const answered = await rpc("tools/call", { name, arguments: {} });
+    assert(answered.isError !== true, `${name} answers in a new workspace`);
   }
 
   // ── registered workspace settings (R6d, STA-179) ──────────────────────────
@@ -701,14 +699,14 @@ try {
     "list_queue answers an empty plan at revision 0 with the unqueued band already resolved",
   );
   const enqueued = JSON.parse(
-    toolText(await rpc("tools/call", { name: "enqueue_task", arguments: { ref: "SMO-1", all: true, actor: "smoke-agent" } })),
+    toolText(await rpc("tools/call", { name: "enqueue_task", arguments: { ref: "SMO-3", all: true, actor: "smoke-agent" } })),
   );
   assert(
-    enqueued.revision === 1 && enqueued.entries[0].identifier === "SMO-1" && enqueued.replayed === false,
-    "enqueue_task puts SMO-1 in the plan and bumps the revision once",
+    enqueued.revision === 1 && enqueued.entries[0].identifier === "SMO-3" && enqueued.replayed === false,
+    "enqueue_task puts SMO-3 in the plan and bumps the revision once",
   );
   const replayed = JSON.parse(
-    toolText(await rpc("tools/call", { name: "enqueue_task", arguments: { ref: "SMO-1", all: true, actor: "smoke-agent" } })),
+    toolText(await rpc("tools/call", { name: "enqueue_task", arguments: { ref: "SMO-3", all: true, actor: "smoke-agent" } })),
   );
   assert(
     replayed.replayed === true && replayed.revision === 1,
@@ -723,14 +721,14 @@ try {
   );
   const staleQueue = await rpc("tools/call", {
     name: "dequeue_task",
-    arguments: { ref: "SMO-1", base_revision: 0, actor: "smoke-agent" },
+    arguments: { ref: "SMO-3", base_revision: 0, actor: "smoke-agent" },
   });
   assert(
     staleQueue.isError === true && toolError(staleQueue).code === "revision_conflict" && toolError(staleQueue).retryable === true,
     "a stale base_revision is the one retryable refusal, and the order stands",
   );
   const dequeued = JSON.parse(
-    toolText(await rpc("tools/call", { name: "dequeue_task", arguments: { ref: "SMO-1", all: true, actor: "smoke-agent" } })),
+    toolText(await rpc("tools/call", { name: "dequeue_task", arguments: { ref: "SMO-3", all: true, actor: "smoke-agent" } })),
   );
   assert(
     dequeued.entries.length === 0 && dequeued.revision === 2,
@@ -914,7 +912,7 @@ try {
   const parked = JSON.parse(
     toolText(await rpc("tools/call", {
       name: "update_task",
-      arguments: { ref: "SMO-2", status: "needs_qa" },
+      arguments: { ref: "SMO-4", status: "needs_qa" },
     })),
   );
   assert(
@@ -954,7 +952,7 @@ try {
     "remove --migrate-to drops the status and the list comes back without it",
   );
   assert(
-    JSON.parse(toolText(await rpc("tools/call", { name: "get_task", arguments: { ref: "SMO-2" } })))
+    JSON.parse(toolText(await rpc("tools/call", { name: "get_task", arguments: { ref: "SMO-4" } })))
       .issue.status === "todo",
     "every issue that carried the removed status was migrated onto the target",
   );
@@ -1304,7 +1302,7 @@ try {
 
   const anonWrite = await anon.rpc("tools/call", {
     name: "update_task",
-    arguments: { ref: "SMO-1", priority: "low" },
+    arguments: { ref: "SMO-3", priority: "low" },
   });
   assert(anonWrite.isError, "a write with no actor and no STAPLE_AGENT is refused");
   const anonError = toolError(anonWrite);

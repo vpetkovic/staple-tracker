@@ -12,7 +12,7 @@
  * The page is the person: the server records every write here as the person's, which is what
  * lets it set maturity, horizons, dates and the baseline that an agent may not.
  */
-import { Lightbulb, Plus, Search, X } from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
@@ -159,7 +159,7 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
 
   const plan = written ?? resource.data;
   if (!plan) return resource.error ? <ErrorState error={resource.error} /> : <PlanSkeleton lens={lens} />;
-  if (!plan.enabled) return <PlanOff workspace={workspace} onTurnOn={() => void write("enable", {})} refusal={refusal} />;
+  if (!plan.enabled) return <PlanNotSetUp workspace={workspace} />;
 
   // An idea opens by its idea number, a promoted one by its ticket number, both in the shared drawer; by its id only while unnumbered.
   const open = (id: string) => {
@@ -275,28 +275,24 @@ export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<Bo
   return lens === "ideas" ? <IdeasBoard {...props} /> : lens === "horizons" ? <HorizonsBoard {...props} /> : <PlanTimeline {...props} />;
 }
 
-function PlanOff({ workspace, onTurnOn, refusal }: { workspace: string; onTurnOn: () => void; refusal: Refusal | null }) {
+/** Planning is in every workspace; this shows only until it is set up, or where issues hold the idea kind for other work. */
+function PlanNotSetUp({ workspace }: { workspace: string }) {
   return (
     <div className="h-full overflow-y-auto" data-plan-off={workspace}>
       <div className="mx-auto max-w-2xl px-4 py-5">
         <PlainCard
           title="Plan"
-          headline={`Planning is not turned on in ${workspace}.`}
+          headline={`Planning is not set up in ${workspace} yet.`}
           help={
             <>
-              The plan keeps ideas out of the task list. Capture an idea, let it mature from raw
-              to shaped, give it a horizon such as Now or Next, and promote it to an epic when
-              it is ready. Turning planning on adds the <span className="font-mono">idea</span> and{" "}
-              <span className="font-mono">milestone</span> kinds and two horizons, Now and Next, which are milestones.
+              The plan sets itself up the next time the workspace is opened or synchronized: the{" "}
+              <span className="font-mono">idea</span> and <span className="font-mono">milestone</span> kinds and two
+              horizons, Now and Next, which are milestones. A workspace whose issues already use the{" "}
+              <span className="font-mono">idea</span> kind for other work keeps them as they are, and planning stays
+              unavailable there.
             </>
           }
-        >
-          <Button variant="outline" className="min-h-11 self-start" data-plan-turn-on={workspace} onClick={onTurnOn}>
-            <Lightbulb aria-hidden />
-            Turn on planning
-          </Button>
-          {refusal ? <GuardRefusal refusal={refusal} /> : null}
-        </PlainCard>
+        />
       </div>
     </div>
   );

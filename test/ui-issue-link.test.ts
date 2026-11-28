@@ -172,23 +172,23 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
   }, 30_000);
 
   it("the link dialog opens on the field, remembers the last filter, and says when nothing is set up to search", async () => {
-    const { page, context, errors } = await open(single, "/?issue=ALP-1");
+    const { page, context, errors } = await open(single, "/?issue=ALP-3");
     const dialog = page.locator("[data-link-external]");
     const pressed = (name: string) => dialog.getByRole("button", { name, exact: true }).getAttribute("aria-pressed");
     await page.getByRole("button", { name: "Link pull request", exact: true }).click();
     await expect.poll(() => dialog.getByText("Nothing is set up to search yet.").count()).toBe(1);
     expect(await page.evaluate(() => document.activeElement?.getAttribute("placeholder"))).toBe("Search issues and pull requests, or paste a link");
     expect(await pressed("Pull requests")).toBe("true");
-    expect(await dialog.getByRole("button", { name: /^Link to ALP-1/ }).count()).toBe(1);
+    expect(await dialog.getByRole("button", { name: /^Link to ALP-3/ }).count()).toBe(1);
     expect(await dialog.locator("select, details, input[type=checkbox]").count()).toBe(0);
     // The task can be taken back off: the chip returns to asking for one, and a task can be chosen again.
-    await dialog.getByRole("button", { name: /^Link to ALP-1/ }).click();
+    await dialog.getByRole("button", { name: /^Link to ALP-3/ }).click();
     await page.getByRole("option", { name: /^No task/ }).click();
     expect(await dialog.getByRole("button", { name: "Choose a task", exact: true }).count()).toBe(1);
     await dialog.getByRole("button", { name: "Choose a task", exact: true }).click();
     expect(await page.getByRole("option", { name: /^No task/ }).count()).toBe(0);
-    await page.getByRole("option", { name: /ALP-1/ }).click();
-    expect(await dialog.getByRole("button", { name: /^Link to ALP-1/ }).count()).toBe(1);
+    await page.getByRole("option", { name: /ALP-3/ }).click();
+    expect(await dialog.getByRole("button", { name: /^Link to ALP-3/ }).count()).toBe(1);
     await dialog.getByRole("button", { name: "Issues", exact: true }).click();
     expect(await page.evaluate(() => localStorage.getItem("staple:link-kind:v1"))).toBe("issue");
     await page.keyboard.press("Escape");
@@ -203,7 +203,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
   it("survives a long link typed with no delay between keys", async () => {
     // Each keystroke used to leave a synchronous "searching" update behind; past 50 in a row React
     // stopped with error #185 (maximum update depth), so a long link typed fast crashed the dialog.
-    const { page, context, errors } = await open(single, "/?issue=ALP-1");
+    const { page, context, errors } = await open(single, "/?issue=ALP-3");
     await page.getByRole("button", { name: "Link pull request", exact: true }).click();
     const field = page.getByRole("combobox", { name: "Search issues and pull requests, or paste a link" });
     await field.waitFor();
@@ -263,7 +263,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       await expect.poll(()=>page.getByRole("option",{name:/Engineering \(ENG\).*chosen/}).count()).toBe(1);
       await page.keyboard.press("Escape");
       await expect.poll(()=>page.getByRole("button",{name:"Remove Engineering (ENG) from alpha",exact:true}).count()).toBe(1);
-      await page.goto(`${at(single)}/?issue=ALP-1&token=${single.token}`,{waitUntil:"networkidle"});
+      await page.goto(`${at(single)}/?issue=ALP-3&token=${single.token}`,{waitUntil:"networkidle"});
       // The phone summary has one way to link, for both kinds.
       await page.getByRole("button",{name:"Link an issue or pull request",exact:true}).click();
       const dialog=page.locator("[data-link-external]");
@@ -359,7 +359,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       await expect.poll(() => page.getByRole("option", { name: /Fabrikam Web.*chosen/ }).count()).toBe(1);
       await page.keyboard.press("Escape");
       await expect.poll(() => page.getByRole("button", { name: "Remove Fabrikam Web from alpha", exact: true }).count()).toBe(1);
-      await page.goto(`${at(single)}/?issue=ALP-2&token=${single.token}`, { waitUntil: "networkidle" });
+      await page.goto(`${at(single)}/?issue=ALP-4&token=${single.token}`, { waitUntil: "networkidle" });
       await page.getByRole("button", { name: "Link an issue or pull request", exact: true }).click();
       const dialog = page.locator("[data-link-external]");
       // The fixture answers every prefix with the same item, so wait for the answer to the whole
@@ -397,16 +397,16 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
   }, 45_000);
 
   it("loading an address with issue opens that ticket, and a reload keeps it open", async () => {
-    const { page, context, errors } = await open(single, "/?issue=ALP-2");
+    const { page, context, errors } = await open(single, "/?issue=ALP-4");
     await expect.poll(() => detail(page).count()).toBe(1);
     await expect.poll(() => heading(page).innerText()).toContain("Write the README (alpha)");
-    expect(param(page, "issue")).toBe("ALP-2");
+    expect(param(page, "issue")).toBe("ALP-4");
     // `view` is not needed on the way in; the page writes it once it has started.
     await expect.poll(() => param(page, "view")).toBe("tasks");
     await page.reload({ waitUntil: "networkidle" });
     await settle(page);
     await expect.poll(() => heading(page).innerText()).toContain("Write the README (alpha)");
-    expect(param(page, "issue")).toBe("ALP-2");
+    expect(param(page, "issue")).toBe("ALP-4");
     expect(errors).toEqual([]);
     await context.close();
   }, 30_000);
@@ -437,9 +437,9 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
 
   it("Back closes a ticket opened from the page, and Forward opens it again", async () => {
     const { page, context } = await open(single, "/?view=tasks");
-    await page.locator('[data-testid="task-row"][data-identifier="ALP-3"]').first().click();
+    await page.locator('[data-testid="task-row"][data-identifier="ALP-5"]').first().click();
     await settle(page);
-    expect(param(page, "issue")).toBe("ALP-3");
+    expect(param(page, "issue")).toBe("ALP-5");
     await page.goBack();
     await settle(page);
     expect(await detail(page).count()).toBe(0);
@@ -452,7 +452,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
 
   it("closing a ticket that arrived with the address, or after a reload, clears the parameter", async () => {
     const { page, context } = await open(single, "/?view=tasks");
-    await page.locator('[data-testid="task-row"][data-identifier="ALP-1"]').first().click();
+    await page.locator('[data-testid="task-row"][data-identifier="ALP-3"]').first().click();
     await settle(page);
     await page.reload({ waitUntil: "networkidle" });
     await settle(page);
@@ -478,7 +478,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
   }, 30_000);
 
   it("hub mode: ws says where the ticket lives, and a ticket from elsewhere carries issue-ws", async () => {
-    const { page, context, errors } = await open(hub, "/?ws=beta&issue=BET-3");
+    const { page, context, errors } = await open(hub, "/?ws=beta&issue=BET-5");
     await expect.poll(() => heading(page).innerText()).toContain("Fix the login (beta)");
     expect(param(page, "ws")).toBe("beta");
     expect(param(page, "issue-ws")).toBeNull();
@@ -487,16 +487,16 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
 
     // All workspaces: opening a row writes the ticket's workspace beside it.
     const all = await open(hub, "/?view=tasks");
-    await all.page.locator('[data-testid="task-row"][data-identifier="BET-1"]').first().click();
+    await all.page.locator('[data-testid="task-row"][data-identifier="BET-3"]').first().click();
     await settle(all.page);
-    expect(param(all.page, "issue")).toBe("BET-1");
+    expect(param(all.page, "issue")).toBe("BET-3");
     expect(param(all.page, "issue-ws")).toBe("beta");
     await all.page.reload({ waitUntil: "networkidle" });
     await settle(all.page);
     await expect.poll(() => heading(all.page).innerText()).toContain("Set up the repository (beta)");
 
     // No workspace named: the ref's prefix finds it.
-    const bare = await open(hub, "/?issue=BET-2");
+    const bare = await open(hub, "/?issue=BET-4");
     await expect.poll(() => heading(bare.page).innerText()).toContain("Write the README (beta)");
 
     // A workspace this hub does not have: not found, and it says why.
@@ -508,7 +508,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
   }, 45_000);
 
   it("going to another view or workspace closes a ticket that arrived with the address, and Back does not reopen it", async () => {
-    const { page, context } = await open(single, "/?view=tasks&issue=ALP-1");
+    const { page, context } = await open(single, "/?view=tasks&issue=ALP-3");
     await expect.poll(() => detail(page).count()).toBe(1);
     await page.keyboard.press("ControlOrMeta+k");
     await settle(page, 400);
@@ -525,7 +525,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
     expect(await detail(page).count()).toBe(0);
     await context.close();
 
-    const hubPage = await open(hub, "/?ws=beta&issue=BET-3");
+    const hubPage = await open(hub, "/?ws=beta&issue=BET-5");
     await expect.poll(() => heading(hubPage.page).innerText()).toContain("Fix the login (beta)");
     await hubPage.page.keyboard.press("ControlOrMeta+k");
     await settle(hubPage.page, 400);
@@ -548,14 +548,14 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
     await gone.context.close();
 
     // A single-workspace page given a short link with ws: no extra entry either.
-    const short = await open(single, "/?ws=alpha&issue=ALP-2");
+    const short = await open(single, "/?ws=alpha&issue=ALP-4");
     await expect.poll(() => heading(short.page).innerText()).toContain("Write the README (alpha)");
     expect(await short.page.evaluate(() => history.length)).toBe(2);
     await short.context.close();
   }, 30_000);
 
   it("on a phone the sheet opens from the link and Back to the list clears it", async () => {
-    const { page, context } = await open(single, "/?view=tasks&issue=ALP-1", PHONE);
+    const { page, context } = await open(single, "/?view=tasks&issue=ALP-3", PHONE);
     await expect.poll(() => detail(page).count()).toBe(1);
     await page.locator("[data-detail-back]").tap();
     await settle(page);
@@ -574,7 +574,6 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       expect(response.status).toBe(200);
       return await response.json();
     };
-    await post("/api/settings", { target: "settings", ops: [{ op: "set", key: "features.planning", value: true }] });
     const captured = await post("/api/plan/capture", { title: "Larkspur visitor welcome" });
     const id = captured.idea.idea.id as string;
     for (const colorScheme of ["light", "dark"] as const) {

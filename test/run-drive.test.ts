@@ -77,7 +77,7 @@ function lines(stdout: string): Array<Record<string, unknown>> {
 async function workspace(titles: string[]): Promise<{ dir: string; refs: string[] }> {
   const dir = tempDir("run-drive-ws");
   cleanup.push(dir);
-  const init = await cli(dir, ["init", "--no-planning", "--json"], "vp");
+  const init = await cli(dir, ["init", "--json"], "vp");
   expect(init.status, init.stderr).toBe(0);
   const refs: string[] = [];
   for (const title of titles) {
@@ -767,7 +767,6 @@ describe("run drive options", () => {
 
   it("--dry-run --scope <milestone> shows the goal section the goal run's brief would carry, and opens no gate", async () => {
     const { dir, refs } = await workspace(["member"]);
-    expect((await cli(dir, ["kinds", "add", "milestone", "--json"], "vp")).status).toBe(0);
     const made = await cli(dir, ["milestone", "new", "Goal", "--criteria", "Docs written;Tests pass", "--json"], "vp");
     expect(made.status, made.stderr).toBe(0);
     const milestone = String((JSON.parse(made.stdout) as { milestone: { identifier: string } }).milestone.identifier);

@@ -5020,7 +5020,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         // an op means or about which of them is refused. `settings` (R6a) writes
         // registered WORKSPACE values the same way; a global key is refused by the
         // store with the sentence that names `staple config set`.
-        if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], actor, { via: "settings" });
+        if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], actor);
         else if (target === "statuses") writeHandle.store.applyStatusOps(ops as VocabularyOp[], actor);
         else writeHandle.store.applyKindOps(ops as VocabularyOp[], actor);
         json(res, 200, envelope(writeHandle));

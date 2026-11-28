@@ -17,6 +17,7 @@ import { Fleet, type Machine } from "./fixtures/sync-machines.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { DatabaseSync } from "node:sqlite";
 import { WORKSPACE_TARGET } from "../src/core/migrations/workspace/index.js";
+import { hidePlanning, restorePlanning } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 const REPO = "5eed0000-0000-4000-8000-0000000005a8";
@@ -55,7 +56,7 @@ describe("an exploration link on one device", () => {
     store = new WorkspaceStore(db, "test", "TST");
     plan = store.plan();
     plan.clock = () => new Date("2026-11-07T12:00:00.000Z");
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
   });
 
   const now = () => plan.view().horizons.find((h) => h.name === "Now")!;
@@ -166,10 +167,10 @@ describe("an exploration link on one device", () => {
     const idea = exploringOnNow();
     const spike = store.createIssue({ title: "Spike" }).identifier;
     plan.adopt(idea, spike, "agent", { purpose: "exploration" });
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
+    hidePlanning(store);
     expect(refused(() => plan.detail(idea)).message).toMatch(/[Pp]lanning/);
     expect(refused(() => plan.adopt(idea, spike, "agent", { purpose: "exploration" })).message).toMatch(/[Pp]lanning/);
-    store.setSetting("features.planning", true, "vp", { via: "settings" });
+    restorePlanning(store);
     expect(plan.detail(idea).exploration.map((l) => l.identifier)).toEqual([spike]);
   });
 
@@ -221,7 +222,7 @@ describe("an exploration link over sync", () => {
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
     const plan = a.store.plan();
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
     const now = plan.view().horizons[0]!.id;
     const idea = plan.capture({ title: "Passkey auth", maturity: "exploring", horizon: now, plan: READY_PLAN }, "vp", PERSON).id;
     const x = a.store.createIssue({ title: "Spike X" }).identifier;
@@ -243,7 +244,7 @@ describe("an exploration link over sync", () => {
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
       const plan = a.store.plan();
-      plan.enable("vp", { person: { via: "settings" } });
+      plan.upgradeRecords();
       const now = plan.view().horizons[0]!.id;
       const idea = plan.capture({ title: "Passkey auth", maturity: "exploring", horizon: now, plan: READY_PLAN }, "vp", PERSON).id;
       const x = a.store.createIssue({ title: "Spike X" }).identifier;
@@ -285,7 +286,7 @@ describe("an exploration link over sync", () => {
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
       const plan = a.store.plan();
-      plan.enable("vp", { person: { via: "settings" } });
+      plan.upgradeRecords();
       const now = plan.view().horizons[0]!.id;
       const idea = plan.capture({ title: "Passkey auth", maturity: "shaped", horizon: now, plan: READY_PLAN }, "vp", PERSON).id;
       const x = a.store.createIssue({ title: "Ticket X" }).identifier;

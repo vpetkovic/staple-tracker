@@ -26,7 +26,7 @@ beforeEach(() => {
   store = new WorkspaceStore(db, "test", "TST");
   plan = store.plan();
   plan.clock = () => new Date("2026-11-08T12:00:00.000Z");
-  plan.enable("vp", { person: { via: "settings" } });
+  plan.upgradeRecords();
   ids = ["raw", "exploring", "shaped", "shaped"].map((maturity, at) => plan.capture({ title: `Idea ${at}`, maturity, brief: "b", plan: READY_PLAN }, "vp", PERSON).id);
 });
 
@@ -127,7 +127,7 @@ function world(records: number, extra: number) {
   const target = new WorkspaceStore(db, "test", "TST");
   const layer = target.plan();
   layer.clock = () => new Date("2026-11-08T12:00:00.000Z");
-  layer.enable("vp", { person: { via: "settings" } });
+  layer.upgradeRecords();
   const [now, next] = layer.view().horizons.map((h) => h.id);
   for (let at = 0; at < extra; at += 1) layer.createHorizon({ name: `Later ${at + 1}` }, "vp", PERSON);
   const ticket = target.createIssue({ title: "Ledger" });

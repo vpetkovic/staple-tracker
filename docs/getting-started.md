@@ -25,7 +25,7 @@ instead: the same setup with the defaults, and no UI.
 Created workspace "app" (prefix APP) at /work/app/.staple/staple.db — registered in hub.
 Wrote the agent protocol guide to /work/app/.staple/AGENTS.md — read it before working this repo.
 Wrote /work/app/.staple/.gitignore so the database stays out of git; AGENTS.md is deliberately NOT ignored.
-Planning is on: ideas, and the horizons Now and Next, which are milestones. A person turns it off in Settings → Features; `staple init --no-planning` starts a workspace without it.
+Planning is set up: ideas, and the horizons Now and Next, which are milestones.
 ```
 
 The prefix is the first three letters of the directory name, in capitals: tickets in

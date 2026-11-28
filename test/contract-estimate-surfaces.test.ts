@@ -88,7 +88,7 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
 
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
+  expect((await cli("init", "--global", WS)).status).toBe(0);
 
   mcp = await startMcpClient({ home, cwd: emptyDir, agent: CONTRACT_AGENT });
   ui = startUiServer({ port: 0, hub: false, ws: WS });
@@ -112,9 +112,9 @@ describe("an estimate written through one surface is readable through the others
 
     // 90m is 5400 seconds on every surface. A surface that parsed the duration
     // differently, or stored minutes, shows up right here.
-    expect((await cliShow("CON-1")).issue.estimatedSeconds).toBe(5400);
-    expect((await mcpGet("CON-1")).issue.estimatedSeconds).toBe(5400);
-    expect((await httpJson("/api/issue?ref=CON-1")).body.issue.estimatedSeconds).toBe(5400);
+    expect((await cliShow("CON-3")).issue.estimatedSeconds).toBe(5400);
+    expect((await mcpGet("CON-3")).issue.estimatedSeconds).toBe(5400);
+    expect((await httpJson("/api/issue?ref=CON-3")).body.issue.estimatedSeconds).toBe(5400);
   });
 
   it("MCP writes it; the CLI and HTTP both read the same number back", async () => {
@@ -126,8 +126,8 @@ describe("an estimate written through one surface is readable through the others
     expect(created.isError, JSON.stringify(created.content)).toBeFalsy();
     expect((toolPayload(created) as Record<string, any>).estimatedSeconds).toBe(7200);
 
-    expect((await cliShow("CON-2")).issue.estimatedSeconds).toBe(7200);
-    expect((await httpJson("/api/issue?ref=CON-2")).body.issue.estimatedSeconds).toBe(7200);
+    expect((await cliShow("CON-4")).issue.estimatedSeconds).toBe(7200);
+    expect((await httpJson("/api/issue?ref=CON-4")).body.issue.estimatedSeconds).toBe(7200);
   });
 
   it("HTTP writes it; the CLI and MCP both read the same number back", async () => {
@@ -139,8 +139,8 @@ describe("an estimate written through one surface is readable through the others
     expect(created.status).toBe(200);
     expect(created.body.estimatedSeconds).toBe(1800);
 
-    expect((await cliShow("CON-3")).issue.estimatedSeconds).toBe(1800);
-    expect((await mcpGet("CON-3")).issue.estimatedSeconds).toBe(1800);
+    expect((await cliShow("CON-5")).issue.estimatedSeconds).toBe(1800);
+    expect((await mcpGet("CON-5")).issue.estimatedSeconds).toBe(1800);
   });
 });
 
@@ -148,22 +148,22 @@ describe("an estimate written through one surface is readable through the others
 
 describe("absent leaves it alone, null clears it — on every surface", () => {
   it("MCP: an update with no estimate_seconds does not touch the estimate", async () => {
-    const before = (await mcpGet("CON-2")).issue.estimatedSeconds;
+    const before = (await mcpGet("CON-4")).issue.estimatedSeconds;
     expect(before).toBe(7200);
-    await mcp.call("update_task", { ref: "CON-2", priority: "high", ws: WS });
-    expect((await mcpGet("CON-2")).issue.estimatedSeconds).toBe(7200);
+    await mcp.call("update_task", { ref: "CON-4", priority: "high", ws: WS });
+    expect((await mcpGet("CON-4")).issue.estimatedSeconds).toBe(7200);
   });
 
   it("MCP: an explicit null clears it", async () => {
-    await mcp.call("update_task", { ref: "CON-2", estimate_seconds: null, ws: WS });
-    expect((await mcpGet("CON-2")).issue.estimatedSeconds).toBeNull();
+    await mcp.call("update_task", { ref: "CON-4", estimate_seconds: null, ws: WS });
+    expect((await mcpGet("CON-4")).issue.estimatedSeconds).toBeNull();
     // …and it can be set again afterwards, so clearing is not a one-way door.
-    await mcp.call("update_task", { ref: "CON-2", estimate_seconds: 3600, ws: WS });
-    expect((await mcpGet("CON-2")).issue.estimatedSeconds).toBe(3600);
+    await mcp.call("update_task", { ref: "CON-4", estimate_seconds: 3600, ws: WS });
+    expect((await mcpGet("CON-4")).issue.estimatedSeconds).toBe(3600);
   });
 
   it("HTTP: an update with no estimateSeconds key does not touch the estimate", async () => {
-    const patched = await httpAction({ type: "update", ref: "CON-3", title: "Renamed by HTTP" });
+    const patched = await httpAction({ type: "update", ref: "CON-5", title: "Renamed by HTTP" });
     expect(patched.status).toBe(200);
     expect(patched.body.estimatedSeconds).toBe(1800);
   });
@@ -175,35 +175,35 @@ describe("absent leaves it alone, null clears it — on every surface", () => {
      * 200 having done nothing. The refusal for an empty patch is what proves
      * the branch ran at all.
      */
-    const cleared = await httpAction({ type: "update", ref: "CON-3", estimateSeconds: null });
+    const cleared = await httpAction({ type: "update", ref: "CON-5", estimateSeconds: null });
     expect(cleared.status).toBe(200);
     expect(cleared.body.estimatedSeconds).toBeNull();
   });
 
   it("HTTP: estimateSeconds alone is a sufficient patch", async () => {
-    const only = await httpAction({ type: "update", ref: "CON-3", estimateSeconds: 2400 });
+    const only = await httpAction({ type: "update", ref: "CON-5", estimateSeconds: 2400 });
     expect(only.status).toBe(200);
     expect(only.body.estimatedSeconds).toBe(2400);
   });
 
   it("CLI: --no-estimate clears it, and --estimate sets it again", async () => {
-    expect((await cli("status", "CON-1", "backlog", "--ws", WS, "--no-estimate")).status).toBe(0);
-    expect((await cliShow("CON-1")).issue.estimatedSeconds).toBeNull();
-    expect((await cli("status", "CON-1", "backlog", "--ws", WS, "--estimate", "2h")).status).toBe(0);
-    expect((await cliShow("CON-1")).issue.estimatedSeconds).toBe(7200);
+    expect((await cli("status", "CON-3", "backlog", "--ws", WS, "--no-estimate")).status).toBe(0);
+    expect((await cliShow("CON-3")).issue.estimatedSeconds).toBeNull();
+    expect((await cli("status", "CON-3", "backlog", "--ws", WS, "--estimate", "2h")).status).toBe(0);
+    expect((await cliShow("CON-3")).issue.estimatedSeconds).toBe(7200);
   });
 
   it("CLI: a status change with no estimate flag leaves the estimate alone", async () => {
-    expect((await cli("status", "CON-1", "todo", "--ws", WS)).status).toBe(0);
-    expect((await cliShow("CON-1")).issue.estimatedSeconds).toBe(7200);
+    expect((await cli("status", "CON-3", "todo", "--ws", WS)).status).toBe(0);
+    expect((await cliShow("CON-3")).issue.estimatedSeconds).toBe(7200);
   });
 
   it("CLI: --estimate accepts every duration shape parseDuration does", async () => {
     // Shared with --steal-if-stale/--if-stale, so a caller who learned the
     // vocabulary once does not have to learn a second one here.
     for (const [flag, seconds] of [["45s", 45], ["30m", 1800], ["12h", 43_200], ["3600", 3600]] as const) {
-      expect((await cli("status", "CON-1", "todo", "--ws", WS, "--estimate", flag)).status).toBe(0);
-      expect((await cliShow("CON-1")).issue.estimatedSeconds).toBe(seconds);
+      expect((await cli("status", "CON-3", "todo", "--ws", WS, "--estimate", flag)).status).toBe(0);
+      expect((await cliShow("CON-3")).issue.estimatedSeconds).toBe(seconds);
     }
   });
 });
@@ -236,16 +236,16 @@ describe("a bad estimate is refused identically wherever it arrives", () => {
   });
 
   it("CLI refuses --estimate and --no-estimate together rather than picking one", async () => {
-    const result = await cli("status", "CON-1", "todo", "--ws", WS, "--estimate", "1h", "--no-estimate", "--json");
+    const result = await cli("status", "CON-3", "todo", "--ws", WS, "--estimate", "1h", "--no-estimate", "--json");
     expect(result.status).toBe(2);
     expect(String(cliEnvelope(result).message)).toMatch(/cannot be used together/);
   });
 
   it("refuses the whole write — a bad estimate does not half-apply a patch", async () => {
-    const before = (await cliShow("CON-1")).issue;
-    const refused = await cli("status", "CON-1", "in_review", "--ws", WS, "--estimate", "xyz", "--json");
+    const before = (await cliShow("CON-3")).issue;
+    const refused = await cli("status", "CON-3", "in_review", "--ws", WS, "--estimate", "xyz", "--json");
     expect(refused.status).toBe(2);
-    const after = (await cliShow("CON-1")).issue;
+    const after = (await cliShow("CON-3")).issue;
     expect(after.status).toBe(before.status);
     expect(after.estimatedSeconds).toBe(before.estimatedSeconds);
   });
@@ -260,19 +260,19 @@ describe("the derived numbers reach every read surface", () => {
     // A small epic: one child estimated and finished, one estimated and running,
     // one with no estimate at all.
     expect((await cli("new", "Analytics epic", "--ws", WS, "--estimate", "4h")).status).toBe(0);
-    parent = "CON-4";
+    parent = "CON-6";
     expect((await cli("new", "Child done", "--ws", WS, "--parent", parent, "--estimate", "90m")).status).toBe(0);
     expect((await cli("new", "Child running", "--ws", WS, "--parent", parent, "--estimate", "2h")).status).toBe(0);
     expect((await cli("new", "Child unplanned", "--ws", WS, "--parent", parent)).status).toBe(0);
 
-    expect((await cli("start", "CON-5", "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
-    expect((await cli(...checkpointArgs("CON-5"), "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
-    expect((await cli("done", "CON-5", "--ws", WS)).status).toBe(0);
-    expect((await cli("start", "CON-6", "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
+    expect((await cli("start", "CON-7", "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
+    expect((await cli(...checkpointArgs("CON-7"), "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
+    expect((await cli("done", "CON-7", "--ws", WS)).status).toBe(0);
+    expect((await cli("start", "CON-8", "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
     // The running child needs evidence of work after its claim: STA-90 counts an
     // open interval through the HOLDER'S last activity, so a claim with nothing
     // after it is honestly worth zero seconds.
-    expect((await cli("comment", "CON-6", "working", "--author", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
+    expect((await cli("comment", "CON-8", "working", "--author", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
 
     /**
      * Backdate through the CLI's own database file. No clock injection in
@@ -297,16 +297,16 @@ describe("the derived numbers reach every read surface", () => {
         )
         .run(ago(secondsAgo), kind, identifier);
 
-    // CON-5: claimed 2h ago, finished 1h ago -> one closed interval of 1h.
-    setEvent("CON-5", "checkout", 7200);
-    setEvent("CON-5", "status_changed", 3600);
-    // CON-6: claimed 3h10m ago and still talking -> one open interval, counted
+    // CON-7: claimed 2h ago, finished 1h ago -> one closed interval of 1h.
+    setEvent("CON-7", "checkout", 7200);
+    setEvent("CON-7", "status_changed", 3600);
+    // CON-8: claimed 3h10m ago and still talking -> one open interval, counted
     // through the holder's comment.
-    setEvent("CON-6", "checkout", 11_400);
-    setEvent("CON-6", "comment_added", 0);
-    db.prepare("UPDATE issues SET checkout_at = ? WHERE identifier = 'CON-6'").run(ago(11_400));
+    setEvent("CON-8", "checkout", 11_400);
+    setEvent("CON-8", "comment_added", 0);
+    db.prepare("UPDATE issues SET checkout_at = ? WHERE identifier = 'CON-8'").run(ago(11_400));
     db.prepare(
-      "UPDATE comments SET created_at = ? WHERE issue_id = (SELECT id FROM issues WHERE identifier = 'CON-6')",
+      "UPDATE comments SET created_at = ? WHERE issue_id = (SELECT id FROM issues WHERE identifier = 'CON-8')",
     ).run(ago(0));
     db.close();
   }, 60_000);
@@ -321,17 +321,17 @@ describe("the derived numbers reach every read surface", () => {
     expect(payload.timing.ownActiveSeconds).toBeNull();
     expect(payload.timing.activeSeconds).toBe(15_000);
     expect(payload.timing.countedThrough).toBeNull();
-    expect(Object.keys(payload.childrenTiming).sort()).toEqual(["CON-5", "CON-6", "CON-7"]);
-    expect(payload.childrenTiming["CON-5"].activeSeconds).toBe(3600);
-    expect(payload.childrenTiming["CON-6"].activeSeconds).toBe(11_400);
+    expect(Object.keys(payload.childrenTiming).sort()).toEqual(["CON-7", "CON-8", "CON-9"]);
+    expect(payload.childrenTiming["CON-7"].activeSeconds).toBe(3600);
+    expect(payload.childrenTiming["CON-8"].activeSeconds).toBe(11_400);
     // The live child names where its open interval was counted through — and it
     // is the holder's own last activity, never `now`.
-    expect(payload.childrenTiming["CON-6"].countedThrough).toBe(
-      (await mcpGet("CON-6")).claim.lastActivityAt,
+    expect(payload.childrenTiming["CON-8"].countedThrough).toBe(
+      (await mcpGet("CON-8")).claim.lastActivityAt,
     );
     // The unplanned child reports null, not zero — "no estimate recorded".
-    expect(payload.childrenTiming["CON-7"].estimatedSeconds).toBeNull();
-    expect(payload.childrenTiming["CON-7"].activeSeconds).toBeNull();
+    expect(payload.childrenTiming["CON-9"].estimatedSeconds).toBeNull();
+    expect(payload.childrenTiming["CON-9"].activeSeconds).toBeNull();
     // Reconstructed from a real event log, so nothing here is an approximation.
     expect(payload.timing.approximate).toBe(false);
   });
@@ -340,19 +340,19 @@ describe("the derived numbers reach every read surface", () => {
     const { body } = await httpJson(`/api/issue?ref=${parent}`);
     expect(body.timing.childrenEstimatedSeconds).toBe(12_600);
     expect(body.timing.childrenActiveSeconds).toBe(15_000);
-    expect(body.childrenTiming["CON-5"].activeSeconds).toBe(3600);
+    expect(body.childrenTiming["CON-7"].activeSeconds).toBe(3600);
   });
 
   it("CLI show --json carries them too", async () => {
     const payload = await cliShow(parent);
     expect(payload.timing.childrenEstimatedSeconds).toBe(12_600);
     expect(payload.timing.childrenActiveSeconds).toBe(15_000);
-    expect(payload.childrenTiming["CON-6"].activeSeconds).toBe(11_400);
+    expect(payload.childrenTiming["CON-8"].activeSeconds).toBe(11_400);
   });
 
   it("CLI show renders the compact human line, and only when there is something to say", async () => {
     // The line the ticket asked for, verbatim in shape: `est <dur> · ran <dur>`.
-    const child = await cli("show", "CON-6", "--ws", WS);
+    const child = await cli("show", "CON-8", "--ws", WS);
     expect(child.status).toBe(0);
     expect(child.stdout).toContain("time   est 2h · ran 3h10m");
 
@@ -367,7 +367,7 @@ describe("the derived numbers reach every read surface", () => {
     // …and nothing at all on an issue with neither an estimate nor a start, so
     // every pinned `show` rendering that predates this feature is unchanged.
     expect((await cli("new", "Bare task", "--ws", WS)).status).toBe(0);
-    expect((await cli("show", "CON-8", "--ws", WS)).stdout).not.toContain("time   ");
+    expect((await cli("show", "CON-10", "--ws", WS)).stdout).not.toContain("time   ");
   });
 
   it("list surfaces carry the scalar estimate but not the rollup object", async () => {
@@ -379,7 +379,7 @@ describe("the derived numbers reach every read surface", () => {
      */
     const listed = await mcp.call("list_tasks", { ws: WS, limit: 50 });
     const items = (toolPayload(listed) as { items: Record<string, any>[] }).items;
-    const child = items.find((item) => item.identifier === "CON-6")!;
+    const child = items.find((item) => item.identifier === "CON-8")!;
     expect(child.estimatedSeconds).toBe(7200);
     expect(child).not.toHaveProperty("timing");
     expect(child).not.toHaveProperty("childrenTiming");
@@ -397,21 +397,21 @@ describe("the derived numbers reach every read surface", () => {
      * demonstrated the other way round: move the HISTORY and the answer moves
      * with it, while `now` moving on its own changes nothing.
      */
-    const first = (await mcpGet("CON-6")).timing.activeSeconds as number;
-    expect((await mcpGet("CON-6")).timing.activeSeconds).toBe(first);
+    const first = (await mcpGet("CON-8")).timing.activeSeconds as number;
+    expect((await mcpGet("CON-8")).timing.activeSeconds).toBe(first);
 
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(join(home, "workspaces", `${WS}.db`));
     db.prepare(
       `UPDATE events SET created_at = ?
-        WHERE kind = 'checkout' AND issue_id = (SELECT id FROM issues WHERE identifier = 'CON-6')`,
+        WHERE kind = 'checkout' AND issue_id = (SELECT id FROM issues WHERE identifier = 'CON-8')`,
     ).run(new Date(Date.now() - 12_000 * 1000).toISOString());
-    db.prepare("UPDATE issues SET checkout_at = ? WHERE identifier = 'CON-6'").run(
+    db.prepare("UPDATE issues SET checkout_at = ? WHERE identifier = 'CON-8'").run(
       new Date(Date.now() - 12_000 * 1000).toISOString(),
     );
     db.close();
 
-    const second = (await mcpGet("CON-6")).timing.activeSeconds as number;
+    const second = (await mcpGet("CON-8")).timing.activeSeconds as number;
     expect(second).toBeGreaterThan(first);
   });
 

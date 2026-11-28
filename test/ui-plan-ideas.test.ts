@@ -33,7 +33,7 @@ beforeAll(async () => {
   const ws = initWorkspace({ global: true, slug: "larkspur" });
   const plan = ws.store.plan();
   const person = { person: { via: "plan_view" } } as const;
-  plan.enable("Mira", { person: { via: "settings" } });
+  plan.upgradeRecords();
   rawIdea = plan.capture({ title: "Raw to explore" }, "Mira", person).id;
   readyIdea = plan.capture({ title: "Ready to shape", maturity: "exploring", plan: READY_PLAN }, "Mira", person).id;
   thinIdea = plan.capture({ title: "Thin plan", maturity: "exploring" }, "Mira", person).id;

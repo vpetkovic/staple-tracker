@@ -7,7 +7,7 @@
  * names both. The parent's own come first, then its descendants' in tree order (children by
  * creation, then by number, depth first), each listing the tickets it is recorded on in that
  * order. Done and cancelled descendants count: a merged pull request on a finished child is part
- * of the feature's history. A hidden idea (planning off) and everything under it does not.
+ * of the feature's history. A hidden idea (planning not set up) and everything under it does not.
  *
  * Only a parent has a subtree set: a ticket with no visible child gets none, and its own pull
  * requests stay where they always were. Two queries for any number of parents, never one per child.

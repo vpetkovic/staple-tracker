@@ -40,17 +40,17 @@ beforeAll(() => {
   repo = join(root, "humanrepo");
   mkdirSync(repo, { recursive: true });
 
-  expect(cli("init", "--no-planning").status).toBe(0);
+  expect(cli("init").status).toBe(0);
   expect(cli("new", "Alpha", "-p", "high").status).toBe(0);
   expect(cli("new", "Beta").status).toBe(0);
   expect(cli("new", "Gamma", "-p", "critical", "--assignee", "someone").status).toBe(0);
-  expect(cli("new", "Delta", "-p", "low", "--parent", "HUM-1").status).toBe(0);
-  expect(cli("blocked-by", "HUM-2", "HUM-1").status).toBe(0);
-  expect(cli("block", "HUM-3", "--owner", "ops", "--action", "grant access").status).toBe(0);
+  expect(cli("new", "Delta", "-p", "low", "--parent", "HUM-3").status).toBe(0);
+  expect(cli("blocked-by", "HUM-4", "HUM-3").status).toBe(0);
+  expect(cli("block", "HUM-5", "--owner", "ops", "--action", "grant access").status).toBe(0);
 
   const doc = join(home, "doc.md");
   writeFileSync(doc, "body line one\n");
-  expect(cli("doc", "HUM-1", "plan", "--put", doc, "--summary", "first").status).toBe(0);
+  expect(cli("doc", "HUM-3", "plan", "--put", doc, "--summary", "first").status).toBe(0);
 }, 120_000);
 
 afterAll(() => {
@@ -83,14 +83,18 @@ describe("the shared issue line", () => {
     const out = cli("ls").stdout;
     // Rows come back critical -> high -> medium -> low, NOT in identifier order.
     // A script that assumes `ls` is chronological is already wrong today.
-    // Every fixture row is a `task`, so every row leads with `◇` — the seeded
-    // task fallback from src/core/kind-appearance.ts.
+    // Every fixture row is a `task`, so it leads with `◇` — the seeded task
+    // fallback from src/core/kind-appearance.ts.
     expect(out).toBe(
       [
-        "◇ ⊘!! HUM-3     blocked     Gamma @someone",
-        "◇ ◌! HUM-1     backlog     Alpha",
-        "◇ ◌  HUM-2     backlog     Beta",
-        "◇ ◌· HUM-4     backlog     Delta",
+        "◇ ⊘!! HUM-5     blocked     Gamma @someone",
+        "◇ ◌! HUM-3     backlog     Alpha",
+        // The two default horizons are milestones (`⚑`), medium priority, and
+        // sort among the medium rows by identifier.
+        "⚑ ◌  HUM-1     backlog     Now · milestone",
+        "⚑ ◌  HUM-2     backlog     Next · milestone",
+        "◇ ◌  HUM-4     backlog     Beta",
+        "◇ ◌· HUM-6     backlog     Delta",
         "",
       ].join("\n"),
     );
@@ -100,14 +104,14 @@ describe("the shared issue line", () => {
    * QUIRK (A6/A7): the priority column is NOT a fixed width. `critical` renders
    * "!!" where every other priority renders one character, so a critical row is
    * one column wider than its neighbours and every field after it shifts right
-   * (see HUM-3 above). Any script slicing by byte offset breaks on a critical
+   * (see HUM-5 above). Any script slicing by byte offset breaks on a critical
    * issue; `awk '{print $2}'` survives. Pinned as-is.
    */
   it("KNOWN: a critical row is one column wider than every other row", () => {
     const lines = cli("ls").stdout.split("\n");
-    const critical = lines.find((l) => l.includes("HUM-3"))!;
-    const normal = lines.find((l) => l.includes("HUM-1"))!;
-    expect(critical.indexOf("HUM-3")).toBe(normal.indexOf("HUM-1") + 1);
+    const critical = lines.find((l) => l.includes("HUM-5"))!;
+    const normal = lines.find((l) => l.includes("HUM-3"))!;
+    expect(critical.indexOf("HUM-5")).toBe(normal.indexOf("HUM-3") + 1);
   });
 
   it("renders (no issues) rather than nothing for an empty list", () => {
@@ -115,11 +119,11 @@ describe("the shared issue line", () => {
   });
 
   it("hides resolved work until --all", () => {
-    expect(cli("ls").stdout).not.toContain("HUM-5");
+    expect(cli("ls").stdout).not.toContain("HUM-7");
     expect(cli("new", "Epsilon").status).toBe(0);
-    expect(cli("done", "HUM-5").stdout).toBe("●  HUM-5     done        Epsilon\n");
-    expect(cli("ls").stdout).not.toContain("HUM-5");
-    expect(cli("ls", "--all").stdout).toContain("●  HUM-5     done        Epsilon");
+    expect(cli("done", "HUM-7").stdout).toBe("●  HUM-7     done        Epsilon\n");
+    expect(cli("ls").stdout).not.toContain("HUM-7");
+    expect(cli("ls", "--all").stdout).toContain("●  HUM-7     done        Epsilon");
   }, 60_000);
 });
 
@@ -127,28 +131,28 @@ describe("the shared issue line", () => {
 
 describe("read command renderings", () => {
   it("pins the `show` header block and its section labels", () => {
-    const out = cli("show", "HUM-1").stdout;
+    const out = cli("show", "HUM-3").stdout;
     expect(out).toBe(
       [
         // R5e (STA-185): the header leads with the kind glyph, like the child
         // rows below it — `◇` is the seeded `task` fallback.
-        "◇ HUM-1 · Alpha",
+        "◇ HUM-3 · Alpha",
         // STA-124 put `kind` on this line, unconditionally — `show` is the
         // detail surface, so it names the kind even when it is the default.
         // `ls`/`tree`/`inbox` rows deliberately do NOT: `line()` suppresses the
         // default kind, which is why every other golden in this file is
-        // unchanged by that ticket and HUM-1 still renders `◌! HUM-1 …` bare.
-        // Note HUM-1 is a `task` despite having a child: kind is DECLARED, and
+        // unchanged by that ticket and HUM-3 still renders `◌! HUM-3 …` bare.
+        // Note HUM-3 is a `task` despite having a child: kind is DECLARED, and
         // migration 005's parents-become-epics backfill only ever ran against
         // rows that predated it, not against issues a fixture creates.
         "status backlog (v0) · kind task · priority high",
-        // No `path` line: HUM-1 is a root, and the path line is emitted only
+        // No `path` line: HUM-3 is a root, and the path line is emitted only
         // when there is at least one ancestor — so a top-level issue and a
         // depth-1 child are formatted differently.
-        "blocks:     HUM-2(backlog)",
+        "blocks:     HUM-4(backlog)",
         "",
         "children:",
-        "  ◇ ◌· HUM-4     backlog     Delta",
+        "  ◇ ◌· HUM-6     backlog     Delta",
         "",
         "documents: plan@r1",
         "",
@@ -157,8 +161,8 @@ describe("read command renderings", () => {
   });
 
   it("pins the `show` path line for a child, which the root case omits", () => {
-    const out = cli("show", "HUM-4").stdout;
-    expect(out.split("\n")[2]).toBe("path   HUM-1 > HUM-4");
+    const out = cli("show", "HUM-6").stdout;
+    expect(out.split("\n")[2]).toBe("path   HUM-3 > HUM-6");
   });
 
   it("pins the `board` column order, header format, and per-row indent", () => {
@@ -166,10 +170,12 @@ describe("read command renderings", () => {
     expect(out).toBe(
       [
         "",
-        "◌ BACKLOG (3)",
-        "   HUM-1     Alpha",
-        "   HUM-2     Beta",
-        "   HUM-4     Delta",
+        "◌ BACKLOG (5)",
+        "   HUM-3     Alpha",
+        "   HUM-1     Now",
+        "   HUM-2     Next",
+        "   HUM-4     Beta",
+        "   HUM-6     Delta",
         "",
         "○ TODO (0)",
         "",
@@ -183,18 +189,18 @@ describe("read command renderings", () => {
         "⊙ AWAITING_APPROVAL (0)",
         "",
         "● DONE (1)",
-        "   HUM-5     Epsilon",
+        "   HUM-7     Epsilon",
         "",
         "⊘ BLOCKED (1)",
-        "   HUM-3     Gamma @someone",
+        "   HUM-5     Gamma @someone",
         "",
       ].join("\n"),
     );
   });
 
   it("pins the `tree` two-space indent per level", () => {
-    expect(cli("tree", "HUM-1").stdout).toBe(
-      ["◇ ◌! HUM-1     backlog     Alpha", "  ◇ ◌· HUM-4     backlog     Delta", ""].join("\n"),
+    expect(cli("tree", "HUM-3").stdout).toBe(
+      ["◇ ◌! HUM-3     backlog     Alpha", "  ◇ ◌· HUM-6     backlog     Delta", ""].join("\n"),
     );
   });
 
@@ -203,25 +209,30 @@ describe("read command renderings", () => {
     expect(out).toBe(
       [
         "READY (pickup order):",
-        "  ◌! HUM-1     backlog     Alpha",
-        "  ◌· HUM-4     backlog     Delta",
+        "  ◌! HUM-3     backlog     Alpha",
+        "  ◌· HUM-6     backlog     Delta",
         "BLOCKED:",
         // Blocked rows are priority-ordered too: the critical status-blocked
         // issue precedes the medium dependency-blocked one, and the two carry
         // DIFFERENT reason suffixes from the same `[...]` slot.
-        "  ⊘!! HUM-3     blocked     Gamma @someone  [ops must grant access]",
-        "  ◌  HUM-2     backlog     Beta  [waiting on HUM-1]",
+        "  ⊘!! HUM-5     blocked     Gamma @someone  [ops must grant access]",
+        "  ◌  HUM-4     backlog     Beta  [waiting on HUM-3]",
         "",
       ].join("\n"),
     );
   });
 
   it("pins the `events` line format: seq padded to 4, second-precision time, JSON payload", () => {
-    const first = cli("events").stdout.split("\n")[0]!;
+    // The workspace's own planning setup (the idea and milestone kinds, the
+    // Now and Next horizons) writes the first events, so the fixture's first
+    // issue is found by its payload: it is event 7, not event 1.
+    const first = cli("events")
+      .stdout.split("\n")
+      .find((l) => l.includes('{"identifier":"HUM-3","title":"Alpha"'))!;
     // kind is padEnd(18) followed by two literal spaces, so a 13-character kind
     // is trailed by exactly seven spaces before the payload.
     expect(first).toMatch(
-      /^ {3}1 {2}\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2} {2}issue_created {7}\{"identifier":"HUM-1","title":"Alpha","status":"backlog"\}$/,
+      /^ {3}7 {2}\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2} {2}issue_created {7}\{"identifier":"HUM-3","title":"Alpha","status":"backlog"\}$/,
     );
     // The timestamp is sliced to 19 chars, so it carries NO trailing Z and is
     // not a parseable ISO instant the way the --json form is.
@@ -229,17 +240,17 @@ describe("read command renderings", () => {
   });
 
   it("pins the `doc` read header and body separation", () => {
-    const out = cli("doc", "HUM-1", "plan").stdout;
+    const out = cli("doc", "HUM-3", "plan").stdout;
     expect(out).toMatch(/^# plan @ r1 \(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}\)\n\nbody line one\n\n$/);
   });
 
   it("pins the `doc --revisions` row format", () => {
-    const out = cli("doc", "HUM-1", "plan", "--revisions").stdout;
+    const out = cli("doc", "HUM-3", "plan", "--revisions").stdout;
     expect(out).toMatch(/^r1 {2}\d{4}-\d{2}-\d{2}T\d{2}:\d{2} {2}char-agent {2}first\n$/);
   });
 
   it("pins the `comment` acknowledgement, which reveals nothing about what was written", () => {
-    expect(cli("comment", "HUM-2", "a note").stdout).toBe("commented.\n");
+    expect(cli("comment", "HUM-4", "a note").stdout).toBe("commented.\n");
   });
 });
 
@@ -274,11 +285,11 @@ describe("write command feedback", () => {
   }, 60_000);
 
   it("pins the blocked-by suffixes for both the waiting and the clear case", () => {
-    expect(cli("blocked-by", "HUM-2", "--none").stdout).toBe(
-      "◌  HUM-2     backlog     Beta  [no unresolved blockers]\n",
+    expect(cli("blocked-by", "HUM-4", "--none").stdout).toBe(
+      "◌  HUM-4     backlog     Beta  [no unresolved blockers]\n",
     );
-    expect(cli("blocked-by", "HUM-2", "HUM-1").stdout).toBe(
-      "◌  HUM-2     backlog     Beta  [waiting on HUM-1]\n",
+    expect(cli("blocked-by", "HUM-4", "HUM-3").stdout).toBe(
+      "◌  HUM-4     backlog     Beta  [waiting on HUM-3]\n",
     );
   }, 60_000);
 
@@ -312,15 +323,17 @@ describe("write command feedback", () => {
     const guide = join(project, ".staple", "AGENTS.md");
     const ignore = join(project, ".staple", ".gitignore");
 
-    const first = runCliAt(project, ["init", "--no-planning"], { STAPLE_HOME: home });
+    const first = runCliAt(project, ["init"], { STAPLE_HOME: home });
     expect(first.status).toBe(0);
     expect(first.stdout).toBe(
       `Created workspace "freshrepo" (prefix FRE) at ${db} — registered in hub.\n` +
         `Wrote the agent protocol guide to ${guide} — read it before working this repo.\n` +
-        `Wrote ${ignore} so the database stays out of git; AGENTS.md is deliberately NOT ignored.\n`,
+        `Wrote ${ignore} so the database stays out of git; AGENTS.md is deliberately NOT ignored.\n` +
+        // Planning is part of every workspace: a CREATED workspace says so once.
+        "Planning is set up: ideas, and the horizons Now and Next, which are milestones.\n",
     );
 
-    const again = runCliAt(project, ["init", "--no-planning"], { STAPLE_HOME: home });
+    const again = runCliAt(project, ["init"], { STAPLE_HOME: home });
     expect(again.status).toBe(0);
     // "Opened", not "Created", and the guide is reported as kept — the only
     // signal a user gets that their edits survived. The ignore file was already
@@ -333,12 +346,13 @@ describe("write command feedback", () => {
   }, 60_000);
 
   it("pins the `init --global` second line, which explains the missing guide", () => {
-    const result = runCliAt(repo, ["init", "--no-planning", "--global", "charglobal"], { STAPLE_HOME: home });
+    const result = runCliAt(repo, ["init", "--global", "charglobal"], { STAPLE_HOME: home });
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(
       `Created workspace "charglobal" (prefix CHA) at ${join(home, "workspaces", "charglobal.db")} — registered in hub.\n` +
         // MOVED BY A5: the sentence names the current layout directory.
-        "Global workspace — no AGENTS.md guide (it belongs beside a repo's .staple).\n",
+        "Global workspace — no AGENTS.md guide (it belongs beside a repo's .staple).\n" +
+        "Planning is set up: ideas, and the horizons Now and Next, which are milestones.\n",
     );
   }, 30_000);
 });

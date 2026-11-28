@@ -39,11 +39,11 @@ import { attachmentPayload, byteSyncFor, readAttachment, readAttachmentBytes } f
 import { tx } from "../db.js";
 import { moveIdentifier } from "../identifier-moves.js";
 import { IDEA_COUNTER_KEY, formatIdeaNumber, isIdeaNumber, nextIdeaNumber, parseIdeaNumber } from "../idea-numbers.js";
-import { isDraftIdentifier } from "../plan.js";
+import { DEFAULT_HORIZONS, isDraftIdentifier } from "../plan.js";
 import { newId } from "../ids.js";
 import { replayOutboxFieldWrites, type Journal, type SeedIntent, type SyncEntity } from "../journal.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
-import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, holdsLiveOrigin, nowIso } from "../types.js";
+import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, holdsLiveOrigin, normalizeTitle, nowIso } from "../types.js";
 import { COMMENT_COLUMNS, ISSUE_COLUMNS, PROJECT_COLUMNS, applyToDatabase, payloadFromRow } from "./apply.js";
 import { settleOwedClaims } from "./claims.js";
 import { cloudError } from "./errors.js";
@@ -1023,6 +1023,82 @@ function escapeRegExp(text: string): string {
 }
 
 /**
+ * A joining device's horizons yield to the repository's. It gives up the default horizons it set
+ * itself up with, when the repository already plans (or keeps planning unavailable) and the person has
+ * done nothing with them here; and one it keeps under a name the repository uses is renamed.
+ *
+ * Every workspace is set up for planning when it opens (`PlanStore.upgradeRecords`), a join target
+ * and a fresh clone included, so a device often arrives with its own Now and Next. They take the
+ * repository's stable ids, so a repository set up the same way already holds them and its
+ * version is applied instead. A repository whose horizons were made before those ids existed, or
+ * that renamed or replaced them, holds others: sent, these would stand beside the repository's
+ * own on every device. So they go, before anything is claimed or sent.
+ *
+ * Untouched is `untouchedDefaultHorizons`. Anything else is the person's, and is sent as any
+ * other local record is. A repository with no horizon of its own gets them, which is what sets
+ * planning up for every device of it, unless its issues use an `idea` kind of their own: planning
+ * stays unavailable there, and the defaults go too.
+ */
+function yieldHorizonsToRepository(db: DatabaseSync, index: SurveyIndex, untouched: ReadonlySet<string>): void {
+  const live = index.liveOf("issue");
+  const plans = live.some((entity) => entity.state.kind === "milestone" && entity.state.planRank != null);
+  // A repository whose issues use an `idea` kind of their own keeps planning unavailable on every
+  // device (`PlanStore.upgradeRecords`); a joining device's horizons would set it up for all of them.
+  const legacy = live.some((entity) => entity.state.kind === "idea" && entity.state.planMaturity == null);
+  if (plans || legacy) {
+    for (const id of untouched) {
+      if (index.holds("issue", id)) continue;
+      db.prepare("DELETE FROM plan_members WHERE milestone_id = ?").run(id);
+      db.prepare("DELETE FROM events WHERE issue_id = ?").run(id);
+      db.prepare("DELETE FROM issues WHERE id = ?").run(id);
+    }
+  }
+  /**
+   * A horizon the person used here and the repository does not hold is sent, and a name names one
+   * horizon (`assertHorizonNameFree`): one that shares a repository horizon's name takes this
+   * device's mark, as an identifier the repository uses is renumbered (`yieldToRepository`).
+   */
+  const taken = new Set(
+    live
+      .filter((entity) => entity.state.kind === "milestone" && entity.state.planRank != null && typeof entity.state.title === "string")
+      .map((entity) => String(entity.state.title).trim().toLowerCase()),
+  );
+  const mine = db.prepare(`SELECT id, title FROM issues WHERE kind = 'milestone' AND plan_rank IS NOT NULL`).all() as Array<{ id: string; title: string }>;
+  for (const row of mine) {
+    if (index.holds("issue", row.id) || !taken.has(row.title.trim().toLowerCase())) continue;
+    let title = `${row.title} (before joining)`;
+    for (let n = 2; taken.has(title.toLowerCase()); n += 1) title = `${row.title} (before joining ${n})`;
+    taken.add(title.toLowerCase());
+    db.prepare("UPDATE issues SET title = ?, normalized_title = ? WHERE id = ?").run(title, normalizeTitle(title), row.id);
+  }
+}
+
+/**
+ * This device's default horizons the person has done nothing with: still a default name with no
+ * date or run mode, and nothing points at one (no idea scheduled on it, no child, member, queue
+ * entry, comment or document). Matched by name, whatever the id: one made where the workspace had
+ * no repository identity yet took a random id. Its values are setup's, not anybody's choice, so a
+ * join neither sends one where it would stand beside the repository's horizons
+ * (`yieldHorizonsToRepository`) nor reports one the repository holds as a value it replaced
+ * (`replacedValues`).
+ */
+function untouchedDefaultHorizons(db: DatabaseSync): Set<string> {
+  const rows = db
+    .prepare(
+      `SELECT id, title FROM issues i
+        WHERE kind = 'milestone' AND plan_rank IS NOT NULL AND plan_run_mode IS NULL
+          AND NOT EXISTS (SELECT 1 FROM milestone_meta WHERE issue_id = i.id AND (target_date IS NOT NULL OR start_date IS NOT NULL))
+          AND NOT EXISTS (SELECT 1 FROM issues WHERE plan_horizon_id = i.id OR parent_id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM milestone_members WHERE milestone_id = i.id OR issue_id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM queue_entries WHERE issue_id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM comments WHERE issue_id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM documents WHERE issue_id = i.id)`,
+    )
+    .all() as Array<{ id: string; title: string }>;
+  return new Set(rows.filter((row) => DEFAULT_HORIZONS.includes(row.title)).map((row) => row.id));
+}
+
+/**
  * Make every unique key of what this device is about to upload disjoint from the
  * repository's, by moving the LOCAL side.
  *
@@ -1294,7 +1370,7 @@ const BUILTIN_KIND = new Map(BUILTIN_KIND_SEED.map((kind) => [kind.id as string,
  * built-in status still carrying the label it was installed with says nothing about
  * what anybody wanted, and reporting it would bury the real ones.
  */
-function replacedValues(db: DatabaseSync, index: SurveyIndex): SeedReplaced[] {
+function replacedValues(db: DatabaseSync, index: SurveyIndex, setUpHere: ReadonlySet<string>): SeedReplaced[] {
   const out: SeedReplaced[] = [];
   const compareRow = (
     entity: SnapshotEntity,
@@ -1319,6 +1395,8 @@ function replacedValues(db: DatabaseSync, index: SurveyIndex): SeedReplaced[] {
     if (entity.deletedAt !== null || !isComplete(entity)) continue;
     switch (entity.entity) {
       case "issue":
+        // A default horizon this device's own setup made: no value of it was chosen here.
+        if (setUpHere.has(entity.entityId)) break;
         compareRow(entity, "issues", ISSUE_COLUMNS, (row) => String(row.identifier));
         break;
       case "comment":
@@ -1561,13 +1639,15 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
      * every number the repository uses, so the yield below has nothing left to renumber
      * for a prefix — only the numbers, if any, the repository and this workspace share.
      */
+    const setUpHere = mode === "join" ? untouchedDefaultHorizons(db) : new Set<string>();
+    if (mode === "join") yieldHorizonsToRepository(db, index, setUpHere);
     const prefixMove = mode === "join" && args.adoptPrefix ? adoptRepositoryPrefix(db, index, args.adoptPrefix, repositoryId, now, renamed) : null;
 
     yieldToRepository(db, index, willSeed, mode, repositoryId, now, { renamed, cleared });
 
     let before: Collections | null = null;
     if (mode === "join") {
-      replaced = replacedValues(db, index);
+      replaced = replacedValues(db, index, setUpHere);
       before = collections(db);
       /**
        * The repository's state, applied as a bootstrap: dependencies first, the ledger

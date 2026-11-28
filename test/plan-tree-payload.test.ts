@@ -47,7 +47,6 @@ async function http(path: string, body?: Record<string, unknown>) {
 }
 
 const tool = async (name: string, args: Record<string, unknown> = {}) => toolPayload(await mcp.call(name, { ws: WS, ...args })) as Record<string, unknown>;
-const planning = async (on: boolean) => expect((await http("/api/settings", { target: "settings", ops: [{ op: "set", key: "features.planning", value: on }] })).status).toBe(200);
 const captured = (response: { body: Record<string, unknown> }) => (response.body as { idea: { idea: { id: string } } }).idea.idea.id;
 
 interface TreeFields {
@@ -71,7 +70,6 @@ beforeAll(async () => {
 
   // Now carries an umbrella with two sub-ideas, one scheduled on no horizon (so carried through
   // its parent) and one on Later; a record with a question for the person; and nothing else.
-  await planning(true);
   now = ((await http(`/api/plan?ws=${WS}`)).body as unknown as { horizons: Array<{ id: string; identifier: string }> }).horizons[0]!;
   const created = await http("/api/plan/horizon-create", { name: "Later", date: "2099-06-30" });
   expect(created.status).toBe(200);
@@ -132,26 +130,5 @@ describe("the tree's fields, planning on", () => {
     expect(plan.ideas.map((idea) => idea.id).sort()).toEqual([ids.parent, ids.carried, ids.elsewhere, ids.question].sort());
     expect(plan.ideas.map((idea) => idea.id)).not.toContain(ids.other);
     expect(plan.horizons).toEqual(expect.arrayContaining([{ id: now.id, name: expect.any(String) }, { id: later.id, name: "Later" }]));
-  });
-});
-
-describe("planning off", () => {
-  it("carries none of the tree's fields on any surface that still answers", async () => {
-    await planning(false);
-    try {
-      const surfaces = [
-        (await http(`/api/issue?ws=${WS}&ref=${now.identifier}`)).body,
-        await tool("get_milestone", { ref: now.identifier }),
-        await cliJson("milestone", "show", now.identifier),
-        await tool("list_milestones"),
-        await cliJson("milestone", "ls"),
-      ];
-      for (const surface of surfaces) {
-        const text = JSON.stringify(surface);
-        for (const field of ['"own"', '"umbrella"', '"carriedBy"', '"needsYou"', '"horizonPlan"']) expect(text).not.toContain(field);
-      }
-    } finally {
-      await planning(true);
-    }
   });
 });

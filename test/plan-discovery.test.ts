@@ -19,6 +19,7 @@ import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
+import { hidePlanning } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 const REPO = "5eed0000-0000-4000-8000-000000000591";
@@ -238,7 +239,7 @@ describe("the Plan files tray", () => {
     migrateWorkspace(db);
     store = new WorkspaceStore(db, "test", "TST");
     plan = store.plan();
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
     layout();
   });
 
@@ -372,10 +373,10 @@ describe("the Plan files tray", () => {
   it("is refused with planning off, and keeps its marks for when it is on again", () => {
     plan.importDiscovered(root, ["roadmap.md"], {}, "VP", PERSON);
     plan.ignoreDiscovered(root, "Plans/research/mock.jsx", true, "VP", PERSON);
-    store.setSetting("features.planning", false, "vp", PERSON.person);
+    hidePlanning(store);
     expect(refused(() => plan.discoverFiles(root)).code).toBe("validation");
     expect(refused(() => plan.importDiscovered(root, ["Plans/active/passkeys.md"], {}, "VP", PERSON)).code).toBe("validation");
-    plan.enable("vp", PERSON);
+    plan.upgradeRecords();
     expect(states()).toMatchObject({ "roadmap.md": "imported", "Plans/research/mock.jsx": "ignored" });
   });
 
@@ -411,7 +412,7 @@ describe("plan file marks over sync", () => {
     const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     await a.sync();
     const b = fleet.machine("b");
     await b.sync();

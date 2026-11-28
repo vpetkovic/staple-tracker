@@ -58,7 +58,7 @@ beforeAll(async () => {
   const created = initWorkspace({ dir: root, slug: "files" });
   dbPath = created.dbPath;
   const opened = openWorkspace(dbPath);
-  opened.store.plan().enable("VP", { person: { via: "settings" } });
+  opened.store.plan().upgradeRecords();
   opened.store.db.close();
   expect((await runCliAsync(["config", "set", "humanName", "VP"], { STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT })).status).toBe(0);
   ui = startUiServer({ port: 0, hub: false, db: dbPath });
@@ -142,13 +142,5 @@ describe("plan files on every surface", () => {
     expect(bad.stderr).toContain("absolute");
     expect((await http("/api/settings", { target: "settings", ops: [{ op: "reset", key: "plan.discoveryPaths" }] })).status).toBe(200);
     expect(((await http("/api/plan-files")).body as unknown as FilesView).paths).toEqual(["*.md", "plans/**"]);
-  });
-
-  it("is refused on both with planning off", async () => {
-    expect((await http("/api/settings", { target: "settings", ops: [{ op: "set", key: "features.planning", value: false }] })).status).toBe(200);
-    expect((await http("/api/plan-files")).status).toBe(409);
-    expect((await cli("idea", "files")).status).not.toBe(0);
-    expect((await http("/api/settings", { target: "settings", ops: [{ op: "set", key: "features.planning", value: true }] })).status).toBe(200);
-    expect(((await http("/api/plan-files")).body as unknown as FilesView).counts).toEqual({ new: 1, changed: 1, imported: 2, ignored: 0 });
   });
 });

@@ -116,7 +116,7 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
 
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
+  expect((await cli("init", "--global", WS)).status).toBe(0);
 
   ({ settingValueIn } = (await import(UI_SETTINGS_MODULE)) as UiSettingsModule);
 
@@ -180,7 +180,6 @@ describe("the queue policy is the same object on every surface", () => {
       "queue.policy = strict  (workspace)",
       "queue.silentClaimMinutes = 30  (default)",
       "queue.requireEstimate = false  (default)",
-      "features.planning = false  (default)",
       // The Analytics cost model (STA-575) is structured, so each part prints as JSON.
       ...(["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => `analytics.${part} = ${JSON.stringify(DEFAULT_COST_MODEL[part])}  (default)`),
       'plan.discoveryPaths = ["*.md","plans/**"]  (default)',

@@ -1,7 +1,7 @@
 /**
  * Where a record came from (core/plan-provenance.ts): the "from I-STA-n · row K" chip on a ticket
  * Scaffold made, opening its idea in Plan; the ticket whose work sparked an idea; and the ideas a
- * ticket's work sparked. The server sends none of it while planning is off.
+ * ticket's work sparked. The server sends none of it while planning is not set up.
  */
 import { ArrowUpRight, Sparkles } from "lucide-react";
 import { StatusIcon } from "@/components/task-list";

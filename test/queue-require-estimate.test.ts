@@ -182,7 +182,7 @@ describe("queue.requireEstimate on", () => {
 
   it("judges a promoted epic whose only children are ideas by its own estimate", () => {
     const person = { via: "plan_view" } as const;
-    store.plan().enable("vp", { person });
+    store.plan().upgradeRecords();
     const idea = store.plan().capture({ title: "Parent idea", maturity: "shaped", plan: READY_PLAN }, "vp", { person }).id;
     const promoted = store.plan().promote(idea, "vp", { person }).identifier as string;
     store.plan().capture({ title: "Sub idea", parent: promoted }, "vp", { person });

@@ -77,7 +77,6 @@ describe("the registered set", () => {
       "queue.policy",
       "queue.silentClaimMinutes",
       "queue.requireEstimate",
-      "features.planning",
       // The Analytics cost model (STA-575): five parts, edited on the ROI page.
       "analytics.roles",
       "analytics.roleMapping",
@@ -97,7 +96,6 @@ describe("the registered set", () => {
       "statuses:workspace:statuses",
       "kinds:workspace:kinds",
       "queue:workspace:fields",
-      "features:workspace:fields",
       // Edited on its own page; `settingRegistryView` leaves it out of the Settings screen.
       "analytics:workspace:page",
       "plan:workspace:page",
@@ -310,10 +308,9 @@ describe("wire views", () => {
 
   it("serves the whole registry in shell order", () => {
     const view = settingRegistryView();
-    expect(view.categories.map((c) => c.id)).toEqual(["statuses", "kinds", "queue", "integrations", "features", "machine"]);
+    expect(view.categories.map((c) => c.id)).toEqual(["statuses", "kinds", "queue", "integrations", "machine"]);
     expect(view.definitions.map((d) => d.key)).toEqual([
       "integrations.mapping",
-      "features.planning",
       "integrations.repositories",
       "kinds.default",
       "machine.browser",
