@@ -30,6 +30,7 @@ export interface EffectiveConfig {
     port: SettingView<number>;
     setupComplete: SettingView<boolean>;
     humanName: SettingView<string>;
+    attentionNotifications: SettingView<boolean>;
   };
   connectors: Record<string, ConnectorReceipt>;
   /** Keys written by a newer staple that this binary preserves but cannot interpret. */
@@ -55,6 +56,7 @@ export function effectiveConfig(): EffectiveConfig {
       port: { value: loaded.config.port, source: sourceOf("port") },
       setupComplete: { value: loaded.config.setupComplete, source: sourceOf("setupComplete") },
       humanName: { value: loaded.config.humanName, source: sourceOf("humanName") },
+      attentionNotifications: { value: loaded.config.attentionNotifications, source: sourceOf("attentionNotifications") },
     },
     connectors: loaded.config.connectors,
     unknownKeys: loaded.unknownKeys,

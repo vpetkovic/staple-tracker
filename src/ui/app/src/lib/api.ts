@@ -927,8 +927,17 @@ export function putSettings(
   ops: readonly SettingOp[],
   params?: { ws?: string; actor?: string },
 ): Promise<WorkspaceSettingsEnvelope>;
+/**
+ * This machine's config.json, for the global settings the registry marks `browserWritable`
+ * (the Inbox notification). Every other global key is refused: its write path is `staple config set`.
+ */
 export function putSettings(
-  target: "statuses" | "kinds" | "settings",
+  target: "global",
+  ops: readonly SettingOp[],
+  params?: { ws?: string; actor?: string },
+): Promise<WorkspaceSettingsEnvelope>;
+export function putSettings(
+  target: "statuses" | "kinds" | "settings" | "global",
   ops: readonly (VocabularyOp | SettingOp)[],
   params: { ws?: string; actor?: string } = {},
 ): Promise<WorkspaceSettingsEnvelope> {

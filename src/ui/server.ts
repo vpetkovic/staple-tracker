@@ -44,7 +44,7 @@ import type { QueueVerb } from "../core/queue-store.js";
 import type { QueuePolicy } from "../core/settings-registry.js";
 // R6a (STA-176): the settings registry and the global values it defines, served
 // beside the workspace ones so the page can say which scope each setting has.
-import { settingDefinitionsFor, settingRegistryView, settingValueView } from "../core/settings-registry.js";
+import { coerceGlobalBrowserOps, settingDefinitionsFor, settingRegistryView, settingValueView } from "../core/settings-registry.js";
 import { contentDisposition, servedFileHeaders, sniffMediaType } from "../core/attachments.js";
 import { evidenceFilename, parseEvidenceDocument, summarizeEvidence } from "../core/legacy-evidence.js";
 import { sanitizeSvg } from "../core/svg-sanitize.js";
@@ -156,7 +156,7 @@ import { readConnection, setConsent } from "../core/cloud/connection.js";
 /** Settings → Members, the approval toast and the join card (`cloud-members-routes.ts`). */
 import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.js";
 import { membersCachePath } from "../core/cloud/members-cache.js";
-import { readConfig, stapleHome } from "../config/index.js";
+import { readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { readDriver } from "../core/run-attachment.js";
 import { LIVE_RUN_STATES, type RunStatus } from "../core/run-store.js";
@@ -4977,11 +4977,24 @@ export function startUiServer(options: UiOptions): UiHandle {
         const body = await readBody(req);
         const target = body.target;
         const ops = body.ops;
-        if (target !== "statuses" && target !== "kinds" && target !== "settings") {
-          throw new StapleError("validation", 'settings requires target "statuses", "kinds" or "settings"');
+        if (target !== "statuses" && target !== "kinds" && target !== "settings" && target !== "global") {
+          throw new StapleError("validation", 'settings requires target "statuses", "kinds", "settings" or "global"');
         }
         if (!Array.isArray(ops) || ops.length === 0) {
           throw new StapleError("validation", "settings requires a non-empty ops array");
+        }
+        /**
+         * `global` writes this machine's config.json, and only the settings the registry marks
+         * `browserWritable` (the Inbox notification, which only an open page can switch on with
+         * the browser permission it needs). Every other machine preference is refused with the
+         * sentence naming `staple config set`, exactly as before. The whole batch is checked
+         * before anything is written.
+         */
+        if (target === "global") {
+          const answer = handleFor((body.ws as string) ?? undefined);
+          updateConfig(stapleHome(), coerceGlobalBrowserOps(ops));
+          json(res, 200, envelope(answer));
+          return;
         }
         const writeHandle = handleFor((body.ws as string) ?? undefined);
         const actor = bodyActor(body);
