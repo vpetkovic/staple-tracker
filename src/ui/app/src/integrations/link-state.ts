@@ -48,30 +48,34 @@ export function providerName(providerId: string): string {
   if (providerId === "linear") return "Linear";
   if (providerId === "azure_devops") return "Azure DevOps";
   if (providerId === "clickup") return "ClickUp";
+  if (providerId === "monday") return "monday.com";
   return providerId.charAt(0).toUpperCase() + providerId.slice(1);
 }
 
 /**
  * `owner/repo` for a GitHub key, the project for an Azure DevOps one, the team key for a Linear one
- * (`ENG-4` → `ENG`). A ClickUp task's container is its whole workspace, which its key does not name:
- * the workspace's name when a connection here has read it, else "ClickUp".
+ * (`ENG-4` → `ENG`). A ClickUp task's container is its whole workspace, and a monday.com item's its
+ * account, which their keys do not name: that name when a connection here has read it, else the provider.
  */
 export function containerLabel(item: SourceItem, workspaces?: ReadonlyMap<string, string>): string {
-  if (item.ref.providerId === "clickup") return workspaces?.get(item.ref.scopeId) ?? providerName("clickup");
+  if (item.ref.providerId === "clickup" || item.ref.providerId === "monday") return workspaces?.get(workspaceKey(item.ref.providerId, item.ref.scopeId)) ?? providerName(item.ref.providerId);
   const hash = item.key.lastIndexOf("#");
   if (hash > 0) return item.key.slice(0, hash);
   const dash = item.key.lastIndexOf("-");
   return dash > 0 ? item.key.slice(0, dash) : item.key;
 }
 
-/** ClickUp workspace names by workspace id, from what each connection's last check read. */
-export function clickupWorkspaces(
+/** How `workspaceNames` keys a ClickUp workspace or a monday.com account: ids of the two may collide. */
+export const workspaceKey = (providerId: string, scopeId: string) => `${providerId}:${scopeId}`;
+
+/** ClickUp workspace and monday.com account names, keyed by `workspaceKey`, from what each connection's last check read. */
+export function workspaceNames(
   connections: ReadonlyArray<{ providerId: string; scopeId?: string; health?: { identity?: { organization?: string } | null } | null }>,
 ): Map<string, string> {
   const names = new Map<string, string>();
   for (const c of connections) {
     const name = c.health?.identity?.organization;
-    if (c.providerId === "clickup" && c.scopeId && name) names.set(c.scopeId, name);
+    if ((c.providerId === "clickup" || c.providerId === "monday") && c.scopeId && name) names.set(workspaceKey(c.providerId, c.scopeId), name);
   }
   return names;
 }

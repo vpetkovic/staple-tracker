@@ -11,16 +11,17 @@ const TRACKERS = [
   {name: 'Linear', shipped: true},
   {name: 'Azure DevOps', shipped: true},
   {name: 'ClickUp', shipped: true},
+  {name: 'monday.com', shipped: true},
 ];
 
 /** staple next to a team's tracker: what it reads today, and writing back marked as planned. */
 export default function TrackerSync({fade = 'bottom', ...options}: SceneOptions): ReactNode {
   return (
     <Scene
-      label="staple, the local execution layer, beside a team's tracker. staple reads from GitHub, Linear, Azure DevOps and ClickUp today, each marked Shipped. Writing back to the tracker is planned, marked Planned."
+      label="staple, the local execution layer, beside a team's tracker. staple reads from GitHub, Linear, Azure DevOps, ClickUp and monday.com today, each marked Shipped. Writing back to the tracker is planned, marked Planned."
       title="Next to your team's tracker"
       meta="read-only"
-      timeline={[350, 700, 1050, 1400, 2150, 2950]}
+      timeline={[350, 700, 1050, 1400, 1750, 2500, 3300]}
       fade={fade}
       {...options}>
       {(step) => (
@@ -41,9 +42,9 @@ export default function TrackerSync({fade = 'bottom', ...options}: SceneOptions)
             </div>
           </div>
 
-          <div className={clsx(styles.bridge, step >= 5 && styles.bridgeOn)}>
+          <div className={clsx(styles.bridge, step >= TRACKERS.length + 1 && styles.bridgeOn)}>
             <span className={styles.dash} />
-            <Reveal on={step >= 6} from="none" className={styles.bridgeLabels}>
+            <Reveal on={step >= TRACKERS.length + 2} from="none" className={styles.bridgeLabels}>
               <span className={styles.bridgeLabel}>
                 <span>Reads</span>
                 <Chip tone="accent">Shipped</Chip>
@@ -66,6 +67,7 @@ export default function TrackerSync({fade = 'bottom', ...options}: SceneOptions)
               <Row id="APP-3" status="backlog" title="Scope queries by tenant" dim />
               <Row id="APP-5" status="ready" title="Tenant-aware rate limits" />
               <Row id="APP-4" status="backlog" title="Tenant-aware billing" dim />
+              <Row id="APP-6" status="backlog" title="Tenant export" dim />
             </List>
           </div>
         </div>

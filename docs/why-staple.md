@@ -1,6 +1,6 @@
 ---
 title: Why staple
-description: The problem staple solves for development with coding agents, where it came from, and where it fits next to GitHub, Linear, Azure DevOps and ClickUp.
+description: The problem staple solves for development with coding agents, where it came from, and where it fits next to GitHub, Linear, Azure DevOps, ClickUp and monday.com.
 ---
 
 # Why staple
@@ -98,7 +98,7 @@ claiming work on their own matters less than the tickets themselves being
 first-class, so that each one carries the complete context an agent needs to move
 the work forward.
 
-## Next to GitHub, Linear, Azure DevOps and ClickUp
+## Next to GitHub, Linear, Azure DevOps, ClickUp and monday.com
 
 staple does not replace your team's tracker. It is the execution layer: the place
 where agents do the work, locally, ticket by ticket. Your team's board stays where
@@ -111,7 +111,7 @@ people plan, discuss and report.
 | Holds | Features, priorities, discussion | Epics, tickets, plans, worklogs, claims |
 
 A ticket can link to a GitHub issue or pull request, a Linear issue, an Azure DevOps work
-item or a ClickUp task. staple keeps a copy of its title and state beside the ticket and
+item, a ClickUp task or a monday.com item. staple keeps a copy of its title and state beside the ticket and
 refreshes it when you ask.
 The link is read-only: staple never changes anything in your tracker.
 [Provider integrations](integrations.md) covers connecting, choosing what each
@@ -135,9 +135,9 @@ It is less of a fit when:
 - a single short session finishes each task, so the harness's own to-do list is
   enough;
 - your team needs agents to write straight into a shared hosted board today, since
-  staple reads from GitHub, Linear, Azure DevOps and ClickUp and writes to no tracker yet;
+  staple reads from GitHub, Linear, Azure DevOps, ClickUp and monday.com and writes to no tracker yet;
 - you are looking for a hosted tracker for people, with notifications, permissions
-  and reporting. That is what GitHub, Linear, Azure DevOps and ClickUp are for.
+  and reporting. That is what GitHub, Linear, Azure DevOps, ClickUp and monday.com are for.
 
 To try it, [Install and first workspace](getting-started.md) takes one repository
 from nothing to an agent working a ticket in a few minutes.
