@@ -16,9 +16,11 @@ import {
   fuzzyScore,
   issueCommand,
   orderCommands,
+  pickSavedFilters,
   rankIssues,
   rememberCommand,
   RECENTS_LIMIT,
+  TEXT_PAGES,
   type PaletteContext,
 } from "./commands";
 
@@ -493,5 +495,57 @@ describe("a plan record's commands come from its lifecycle", () => {
     expect(labels).toContain("Stop working on it");
     expect(labels).toContain("Reset baseline to the plan");
     expect(labels).not.toContain("Open the epic");
+  });
+});
+
+describe("saved filters in the palette", () => {
+  const saved = [
+    { name: "In review", address: "?view=tasks&status=in_review" },
+    { name: "Silent claims", address: "?view=queue&claim=stale" },
+  ];
+  const ids = (overrides: Partial<PaletteContext>) => buildCommands(context(overrides)).map((command) => command.id);
+
+  it("offers one entry per saved filter that opens its address, named for it", () => {
+    const commands = buildCommands(context({ savedFilters: saved }));
+    const opens = commands.filter((command) => command.action.type === "savedFilter");
+    expect(opens.map((command) => [command.label, command.hint, command.action])).toEqual([
+      ["Saved filter: In review", "Tasks", { type: "savedFilter", name: "In review", address: "?view=tasks&status=in_review" }],
+      ["Saved filter: Silent claims", "Queue", { type: "savedFilter", name: "Silent claims", address: "?view=queue&claim=stale" }],
+    ]);
+    // Found by its name, as a person would type it.
+    expect(filterCommands(commands, "silent")[0]?.id).toBe("saved:open:silent claims");
+  });
+
+  it("offers save where the view is filtered, and rename and delete once there is something saved", () => {
+    expect(ids({ savedFilters: [] })).toContain("saved:save");
+    expect(ids({ savedFilters: [] })).not.toContain("saved:rename");
+    expect(ids({ savedFilters: [] })).not.toContain("saved:delete");
+    expect(ids({ savedFilters: saved })).toEqual(expect.arrayContaining(["saved:save", "saved:rename", "saved:delete"]));
+    // The Estimates report filters nothing: there is no filter on screen to save, but the
+    // saved ones still open, rename and delete from it.
+    const onReport = ids({ view: "calibration", savedFilters: saved });
+    expect(onReport).not.toContain("saved:save");
+    expect(onReport).toEqual(expect.arrayContaining(["saved:open:in review", "saved:rename", "saved:delete"]));
+  });
+
+  it("offers nothing about saved filters with no workspace to hold them (All workspaces)", () => {
+    expect(ids({ savedFilters: null }).filter((id) => id.startsWith("saved:"))).toEqual([]);
+    expect(ids({}).filter((id) => id.startsWith("saved:"))).toEqual([]);
+  });
+
+  it("does not offer to open an address naming a view this build does not have", () => {
+    const list = [...saved, { name: "From the future", address: "?view=someday" }];
+    expect(ids({ savedFilters: list })).not.toContain("saved:open:from the future");
+    expect(pickSavedFilters(list, "future").map((entry) => entry.name)).toEqual(["From the future"]);
+  });
+
+  it("the pick pages list every filter, then the ones matching what is typed", () => {
+    expect(pickSavedFilters(saved, "").map((entry) => entry.name)).toEqual(["In review", "Silent claims"]);
+    expect(pickSavedFilters(saved, "claim").map((entry) => entry.name)).toEqual(["Silent claims"]);
+    expect(pickSavedFilters(saved, "zzz")).toEqual([]);
+  });
+
+  it("submits typed text on the naming pages only: a pick page chooses a row", () => {
+    expect([...TEXT_PAGES].sort()).toEqual(["assignee", "checkout", "rename-filter-to", "save-filter"]);
   });
 });

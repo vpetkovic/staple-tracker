@@ -23,7 +23,7 @@
  * double every arrow key. So the row renders as a line with no role, no tabindex and no
  * hover paint of its own, and the host keeps everything it already owned.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { TaskRowLine, flatRow, resolveTaskListConfig } from "@/components/task-list";
 // Explicit: the palette is mounted beside the views, not inside one, and must not
@@ -48,10 +48,21 @@ import {
 import { SearchX } from "lucide-react";
 import { EmptyState } from "@/components/plain/States";
 import { personActor } from "@/detail/parts/person";
-import { action, getIssues, getPlan, planWrite } from "@/lib/api";
+import { action, getIssues, getPlan, planWrite, putSettings } from "@/lib/api";
 import { withDimension } from "@/lib/filters";
-import { navigateTo, useSession, type Selection } from "@/lib/session";
-import { workspaceSettings } from "@/lib/settings";
+import {
+  SAVED_FILTERS_KEY,
+  deleteFilter,
+  pageAddress,
+  readPageAddress,
+  renameFilter,
+  saveFilter,
+  savedFiltersOf,
+  type SavedFilter,
+  type SavedFilterChange,
+} from "@/lib/saved-filters";
+import { currentWorkspace, navigateTo, useSession, viewLabel, type Selection } from "@/lib/session";
+import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
 import { openLinkExternal, openSettings } from "@/lib/shell-events";
 import type { IssueStatus } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
@@ -63,11 +74,13 @@ import {
   filterCommands,
   issueCommand,
   orderCommands,
+  pickSavedFilters,
   rankIssues,
   rememberCommand,
   type CommandAction,
   type PaletteCommand,
   type PalettePage,
+  TEXT_PAGES,
   writeTarget,
 } from "./commands";
 
@@ -84,7 +97,16 @@ let recents: string[] = [];
 const PAGE_PLACEHOLDER: Record<PalettePage, string> = {
   checkout: "Who is working on it? Type a name…",
   assignee: "Show tasks assigned to… (leave empty to show everyone)",
+  "save-filter": "Name this filter…",
+  "rename-filter": "Which saved filter? Type to find it…",
+  "rename-filter-to": "Type its new name…",
+  "delete-filter": "Which saved filter? Type to find it…",
 };
+
+/** A refusal this palette words itself: a saved-filter change the list refused before any write. */
+function localRefusal(message: string): Refusal {
+  return { message, code: "validation", blockers: [], retryable: false, fromServer: false };
+}
 
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const session = useSession();
@@ -92,6 +114,21 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const [page, setPage] = useState<PalettePage | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The saved filter the rename page renames (its current name), set by the pick page. */
+  const [renaming, setRenaming] = useState<string | null>(null);
+
+  /**
+   * THE SAVED FILTERS of the workspace on screen, from the settings snapshot App keeps for it
+   * (lib/settings.ts), which refetches on the fingerprint poll a write from any device moves.
+   * Null on All workspaces, and while the snapshot is still another workspace's: no list is
+   * shown that is not the one a write would change.
+   */
+  const settingsSnapshot = useSyncExternalStore(subscribeWorkspaceSettings, workspaceSettings);
+  const savedWs = currentWorkspace(session)?.slug ?? null;
+  const savedFilters = useMemo<SavedFilter[] | null>(() => {
+    if (savedWs === null || settingsSnapshot.workspace !== savedWs) return null;
+    return savedFiltersOf(settingValueIn(settingsSnapshot, SAVED_FILTERS_KEY)?.value);
+  }, [savedWs, settingsSnapshot]);
 
   // Deliberately unfiltered by session.assignee: "jump to issue" has to reach an issue
   // the current filter is hiding, or it is not a jump, it is a scroll.
@@ -143,6 +180,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           // palette says "3 issues" before you commit to a board you cannot see yet.
           // The same rows the jump list already ranks — no second fetch.
           rows,
+          savedFilters,
         }),
         recents,
         selected !== null,
@@ -159,6 +197,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       session.workspaces,
       session.mode,
       session.version,
+      savedFilters,
     ],
   );
 
@@ -204,6 +243,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const close = useCallback(() => {
     setQuery("");
     setPage(null);
+    setRenaming(null);
     setRefusal(null);
     onOpenChange(false);
   }, [onOpenChange]);
@@ -211,9 +251,64 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   /** Back out of a sub-page without losing the palette. */
   const leavePage = useCallback(() => {
     setPage(null);
+    setRenaming(null);
     setQuery("");
     setRefusal(null);
   }, []);
+
+  /** The saved filters a pick page offers for what is typed. */
+  const pickable = useMemo(
+    () => (page === "rename-filter" || page === "delete-filter" ? pickSavedFilters(savedFilters ?? [], query) : []),
+    [page, query, savedFilters],
+  );
+
+  /**
+   * Write a changed saved-filter list into the workspace, or show why the change was refused.
+   * The whole list goes in one setting write, so the store's validator judges the list a
+   * person is left with; the envelope it answers is published, so the palette lists the new
+   * names at once rather than on the next poll.
+   */
+  const writeSavedFilters = useCallback(
+    async (change: SavedFilterChange) => {
+      if (!change.ok) {
+        setRefusal(localRefusal(change.problem));
+        return false;
+      }
+      if (savedWs === null) return false;
+      setBusy(true);
+      setRefusal(null);
+      try {
+        const envelope = await putSettings("settings", [{ op: "set", key: SAVED_FILTERS_KEY, value: change.list }], {
+          ws: savedWs,
+          actor: personActor() ?? "ui",
+        });
+        publishWorkspaceSettings(envelope);
+        session.refresh();
+        return true;
+      } catch (error) {
+        setRefusal(describeRefusal(error));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [savedWs, session],
+  );
+
+  /** A pick page's choice: rename asks for the new name next; delete deletes. */
+  const pick = useCallback(
+    async (saved: SavedFilter) => {
+      if (page === "rename-filter") {
+        setRenaming(saved.name);
+        setPage("rename-filter-to");
+        setQuery(saved.name);
+        setRefusal(null);
+        return;
+      }
+      if (page === "delete-filter" && (await writeSavedFilters(deleteFilter(savedFilters ?? [], saved.name)))) close();
+    },
+    [close, page, savedFilters, writeSavedFilters],
+  );
 
   /** One write, one place that decides what a failure means. */
   const write = useCallback(
@@ -280,6 +375,13 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           setQuery("");
           setRefusal(null);
           return;
+        case "savedFilter": {
+          // The address as it was saved; one this build cannot read is never offered.
+          const target = readPageAddress(next.address);
+          if (target) session.openAddress(target);
+          close();
+          return;
+        }
         case "status": {
           if (!selected) return;
           if (await write(selected, { type: "status", status: next.status })) close();
@@ -324,8 +426,18 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       // The UI server reads `actor` as the checkout agent, so no new action type and no
       // change to lib/api.ts is needed to check out as someone.
       if (await write({ ...selected, actor: value }, { type: "checkout" })) close();
+      return;
     }
-  }, [close, page, query, selected, session, write]);
+    if (page === "save-filter") {
+      // The page as it is on screen: its view, its filters and its search.
+      const address = pageAddress(session.view, session.filters);
+      if (await writeSavedFilters(saveFilter(savedFilters ?? [], value, address))) close();
+      return;
+    }
+    if (page === "rename-filter-to" && renaming !== null) {
+      if (await writeSavedFilters(renameFilter(savedFilters ?? [], renaming, value))) close();
+    }
+  }, [close, page, query, renaming, savedFilters, selected, session, write, writeSavedFilters]);
 
   return (
     // Dialog + Command composed here rather than via ui/command.tsx's CommandDialog,
@@ -391,7 +503,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 leavePage();
                 return;
               }
-              if (page && event.key === "Enter") {
+              if (page && TEXT_PAGES.has(page) && event.key === "Enter") {
                 event.preventDefault();
                 void submitPage();
               }
@@ -414,12 +526,46 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 </CommandItem>
               </CommandGroup>
             ) : null}
-            {page ? (
+            {page && !TEXT_PAGES.has(page) ? (
+              <>
+                {pickable.length > 0 ? (
+                  <CommandGroup heading={page === "rename-filter" ? "Rename which saved filter?" : "Delete which saved filter?"}>
+                    {pickable.map((saved) => {
+                      const target = readPageAddress(saved.address);
+                      return (
+                        <CommandItem
+                          key={saved.name}
+                          value={`saved:${saved.name.toLowerCase()}`}
+                          disabled={busy}
+                          onSelect={() => void pick(saved)}
+                          className="max-md:min-h-11"
+                        >
+                          <span className="truncate">{saved.name}</span>
+                          {target ? (
+                            <CommandShortcut className="text-caption tracking-normal text-text-tertiary normal-case">{viewLabel(target.view)}</CommandShortcut>
+                          ) : null}
+                        </CommandItem>
+                      );
+                    })}
+                  </CommandGroup>
+                ) : (
+                  <div className="px-3 py-4 text-reading text-muted-foreground">No saved filter matches “{query}”.</div>
+                )}
+                <div className="px-2.5 pt-1 pb-2 text-label text-text-tertiary">
+                  {page === "delete-filter" ? "Choosing one deletes it for every device of this workspace. " : ""}
+                  Backspace on an empty line or Esc goes back.
+                </div>
+              </>
+            ) : page ? (
               <div className="px-3 py-4 text-reading">
                 <div className="text-muted-foreground">
                   {page === "checkout"
                     ? `Type who is working on ${selected?.ref ?? "this task"}, then press Enter.`
-                    : "Type a name and press Enter. Leave it empty to show everyone again."}
+                    : page === "save-filter"
+                      ? `Type a name and press Enter. It saves ${viewLabel(session.view)} with the filters and search on screen, for every device of this workspace.`
+                      : page === "rename-filter-to"
+                        ? `Type the new name for “${renaming ?? ""}” and press Enter.`
+                        : "Type a name and press Enter. Leave it empty to show everyone again."}
                 </div>
                 <div className="mt-2 text-label text-text-tertiary">
                   Backspace on an empty line or Esc goes back.

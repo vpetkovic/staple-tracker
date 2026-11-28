@@ -13,6 +13,7 @@
  */
 import { planActionItems, type OfferedPlanAction } from "../../detail/plain-actions";
 import { HANDOFF_RISKS, handoffRiskOf, type HandoffRisk } from "../../lib/filters";
+import { readPageAddress, type SavedFilter } from "../../lib/saved-filters";
 import { UNLISTED_VIEWS, selectionTarget, viewLabel, viewUsesIssueFilters, type Selection, type ViewName } from "../../lib/session";
 import { SEED_SETTINGS } from "../../lib/settings";
 import { NAV_GROUPS } from "../nav/nav-model";
@@ -74,9 +75,19 @@ export type CommandAction =
    */
   | { type: "settings"; section?: string }
   /** A plan write (`/api/plan/<verb>`), one of the actions a plan record's lifecycle state offers. */
-  | { type: "plan"; verb: string; body: Record<string, unknown> };
+  | { type: "plan"; verb: string; body: Record<string, unknown> }
+  /** Open a saved filter: go to the view its address names, with its filters and search. */
+  | { type: "savedFilter"; name: string; address: string };
 
-export type PalettePage = "checkout" | "assignee";
+/**
+ * The palette's sub-pages. `checkout`, `assignee`, `save-filter` and `rename-filter-to` are
+ * free-text prompts the palette submits on Enter; `rename-filter` and `delete-filter` list the
+ * saved filters to choose one from (`pickSavedFilters`).
+ */
+export type PalettePage = "checkout" | "assignee" | "save-filter" | "rename-filter" | "rename-filter-to" | "delete-filter";
+
+/** The pages whose typed text is their argument: Enter submits it. */
+export const TEXT_PAGES: ReadonlySet<PalettePage> = new Set(["checkout", "assignee", "save-filter", "rename-filter-to"]);
 
 export type CommandGroup = "issue" | "actions" | "view" | "filter";
 
@@ -231,6 +242,12 @@ export interface PaletteContext {
    * keystroke rather than two.
    */
   rows?: readonly IssueRow[];
+  /**
+   * The workspace's saved filters (`filters.saved`), or null when the page is on no one
+   * workspace (All workspaces in a hub) and there is no workspace to hold them. Absent is
+   * null: the commands exist only where a list was handed over.
+   */
+  savedFilters?: readonly SavedFilter[] | null;
 }
 
 /**
@@ -407,6 +424,7 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
    * list, and the header hides the same controls there (`viewUsesIssueFilters`).
    */
   if (viewUsesIssueFilters(context.view)) pushIssueFilters(commands, context);
+  pushSavedFilters(commands, context);
 
   /*
    * The workspace vocabulary editor — O7b (STA-141). In the `view` group rather than in
@@ -558,4 +576,65 @@ function pushIssueFilters(commands: PaletteCommand[], context: PaletteContext): 
       action: { type: "dimension", dimension: "handoff", values: [risk] },
     });
   }
+}
+
+/**
+ * The saved filters: one entry per filter that opens it, then saving the page as one and
+ * renaming or deleting one. Save is offered only where the view is filtered (the address of a
+ * report is not a filter); opening, renaming and deleting are offered from every view.
+ * An entry whose address this build cannot read (a view it does not have) gets no open
+ * command, but can still be renamed or deleted.
+ */
+function pushSavedFilters(commands: PaletteCommand[], context: PaletteContext): void {
+  const list = context.savedFilters;
+  if (!list) return;
+  for (const saved of list) {
+    const target = readPageAddress(saved.address);
+    if (!target) continue;
+    commands.push({
+      id: `saved:open:${saved.name.toLowerCase()}`,
+      group: "filter",
+      label: `Saved filter: ${saved.name}`,
+      hint: viewLabel(target.view),
+      keywords: `saved filter named view open ${saved.name}`,
+      action: { type: "savedFilter", name: saved.name, address: saved.address },
+    });
+  }
+  if (viewUsesIssueFilters(context.view)) {
+    commands.push({
+      id: "saved:save",
+      group: "filter",
+      label: "Save current filter as…",
+      hint: viewLabel(context.view),
+      keywords: "save filter name view bookmark remember search",
+      action: { type: "page", page: "save-filter" },
+    });
+  }
+  if (list.length > 0) {
+    commands.push({
+      id: "saved:rename",
+      group: "filter",
+      label: "Rename a saved filter…",
+      keywords: "rename saved filter name",
+      action: { type: "page", page: "rename-filter" },
+    });
+    commands.push({
+      id: "saved:delete",
+      group: "filter",
+      label: "Delete a saved filter…",
+      keywords: "delete remove forget saved filter",
+      action: { type: "page", page: "delete-filter" },
+    });
+  }
+}
+
+/** The saved filters a pick page lists for the typed text, best match first; all of them for none. */
+export function pickSavedFilters(list: readonly SavedFilter[], query: string): SavedFilter[] {
+  const trimmed = query.trim();
+  if (trimmed === "") return [...list];
+  return list
+    .map((saved, index) => ({ saved, index, score: fuzzyScore(trimmed, saved.name) }))
+    .filter((entry): entry is { saved: SavedFilter; index: number; score: number } => entry.score !== null)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((entry) => entry.saved);
 }

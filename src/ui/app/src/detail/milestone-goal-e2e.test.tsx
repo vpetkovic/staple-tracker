@@ -73,6 +73,7 @@ function session(): StapleSession {
     projects: { data: [], error: undefined, loading: false, reload: noop },
     focusProject: noop,
     showAllTasks: noop,
+    openAddress: noop,
     ws: "goal",
     setWs: noop,
     issues: { data: issues, error: undefined, loading: false, reload: noop },
