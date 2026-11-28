@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { row } from "@/components/task-list/fixtures";
-import { batchItems, cancelConfirmation, plainReason, selectedRows, summarize } from "./selection-actions";
+import { batchActor, batchItems, cancelConfirmation, plainReason, selectedRows, summarize } from "./selection-actions";
 
 const a = row({ id: "id-a", identifier: "STA-1" });
 const b = { ...row({ id: "id-b", identifier: "MAR-1" }), workspace: "marketing" };
@@ -97,6 +97,18 @@ describe("cancelConfirmation", () => {
     const confirm = cancelConfirmation(many);
     expect(confirm.title).toBe("Cancel 7 tasks?");
     expect(confirm.description).toMatch(/^STA-1, STA-2, STA-3, STA-4, STA-5 and 2 more will be marked cancelled/);
-    expect(confirm.description).toContain("Finished work is left as it is.");
+  });
+});
+
+describe("batchActor", () => {
+  it("signs priority and label with the person's name, as the drawer's editors do", () => {
+    expect(batchActor({ op: "priority", priority: "high" }, "vp")).toBe("vp");
+    expect(batchActor({ op: "label", label: "docs" }, "vp")).toBe("vp");
+    expect(batchActor({ op: "label", label: "docs" }, undefined)).toBeUndefined();
+  });
+
+  it("signs queue and cancel as the page, as the row's queue and status menus do", () => {
+    expect(batchActor({ op: "queue" }, "vp")).toBeUndefined();
+    expect(batchActor({ op: "cancel" }, "vp")).toBeUndefined();
   });
 });

@@ -26,7 +26,7 @@ interface BatchAnswer {
   unchanged: Array<{ ref: string; reason: string }>;
 }
 
-async function post(path: string, body: Record<string, unknown>, init: { origin?: string; method?: string } = {}) {
+async function post(path: string, body: unknown, init: { origin?: string; method?: string } = {}) {
   const headers = asForeignPage({ "x-staple-token": ui.token, "content-type": "application/json", origin: init.origin ?? origin }, origin);
   const res = await fetch(`${origin}${path}`, {
     method: init.method ?? "POST",
@@ -93,6 +93,8 @@ describe("the route is a write, gated like /api/action", () => {
       { op: "priority", priority: "urgent", items: [{ ref }] },
       { op: "label", label: "   ", items: [{ ref }] },
       { op: "cancel", items: [] },
+      null,
+      [],
     ]) {
       const res = await post("/api/batch", body);
       expect(res.status, JSON.stringify(body)).toBe(409);
@@ -103,28 +105,29 @@ describe("the route is a write, gated like /api/action", () => {
 });
 
 describe("a mixed selection: rows that can change do, the others are named", () => {
-  it("cancel skips finished work and a gated parent, and cancels the rest", async () => {
+  it("cancel names an already cancelled row and a gated parent, and cancels the rest, done work included", async () => {
     const open = create("open work");
     const claimed = create("claimed work");
     const done = create("finished work");
+    const gone = create("already cancelled work");
     const epic = create("parked epic", { kind: "epic" });
     withStore((store) => {
       store.checkoutIssue(claimed, "agent-1");
       store.updateIssue(done, { status: "done" }, "vp");
+      store.updateIssue(gone, { status: "cancelled" }, "vp");
       store.createIssue({ title: "child of the parked epic", parent: epic });
       store.gateIssue(epic, { owner: "vp" }, "vp");
     });
 
-    const answer = await batch("cancel", [open, done, epic, claimed]);
+    const answer = await batch("cancel", [open, gone, done, epic, claimed]);
 
-    expect(answer.changed).toEqual([open, claimed]);
-    expect(answer.unchanged.map((row) => row.ref)).toEqual([done, epic]);
-    expect(answer.unchanged[0]!.reason).toBe("already done");
+    // A done task can be cancelled from its status menu, so it is from a selection too.
+    expect(answer.changed).toEqual([open, done, claimed]);
+    expect(answer.unchanged.map((row) => row.ref)).toEqual([gone, epic]);
+    expect(answer.unchanged[0]!.reason).toBe("already cancelled");
     expect(answer.unchanged[1]!.reason).toMatch(/review gate/i);
     withStore((store) => {
-      expect(store.getIssue(open).status).toBe("cancelled");
-      expect(store.getIssue(claimed).status).toBe("cancelled");
-      expect(store.getIssue(done).status).toBe("done");
+      for (const ref of [open, claimed, done, gone]) expect(store.getIssue(ref).status).toBe("cancelled");
       expect(store.getIssue(epic).status).not.toBe("cancelled");
     });
   });
@@ -211,6 +214,18 @@ describe("a one-row selection does what the single-row action does", () => {
     expect(res.status).toBe(200);
     expect(await batch("cancel", [batched])).toEqual({ changed: [batched], unchanged: [] });
     expect(footprint(batched)).toEqual(footprint(single));
+  });
+
+  it("cancel of a done task: the same as moving it to Cancelled from its status menu", async () => {
+    const [single, batched] = [create("done, cancelled alone"), create("done, cancelled in a batch")];
+    withStore((store) => {
+      store.updateIssue(single, { status: "done" }, "vp");
+      store.updateIssue(batched, { status: "done" }, "vp");
+    });
+    expect((await post("/api/action", { type: "status", status: "cancelled", ref: single, actor: "vp" })).status).toBe(200);
+    expect(await batch("cancel", [batched])).toEqual({ changed: [batched], unchanged: [] });
+    expect(footprint(batched)).toEqual(footprint(single));
+    expect(withStore((store) => store.getIssue(batched).status)).toBe("cancelled");
   });
 
   it("priority: the same update as the drawer's priority editor", async () => {

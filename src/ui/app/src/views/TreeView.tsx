@@ -62,7 +62,8 @@ import { buildPickupIndex, EMPTY_PICKUP_INDEX } from "./tree/pickup-model";
 import { rowQueueMenu, type RowQueue } from "./tree/row-queue";
 import { TreeGrid } from "./tree/TreeGrid";
 import { SelectionBar, SelectionSummary } from "./tree/SelectionBar";
-import { batchItems, selectedRows, summarize, type BatchSummary } from "./tree/selection-actions";
+import { batchActor, batchItems, selectedRows, summarize, type BatchSummary } from "./tree/selection-actions";
+import { personActor } from "@/detail/parts/person";
 import { EmptyState, ViewState } from "./ViewChrome";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { MineToggle } from "@/components/members/MineToggle";
@@ -548,6 +549,14 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
    * answer stays on screen until it is dismissed; the selection stays too, for the next action.
    */
   const chosen = useMemo(() => selectedRows(rows, selected, session.visibleOrder), [rows, selected, session.visibleOrder]);
+  /*
+   * A selected row the list stops showing (cancelled under "Done hidden", filtered away) leaves
+   * the selection, so it can neither hold the selection invisibly nor come back selected later.
+   */
+  useEffect(() => {
+    const shown = new Set(rows.map((row) => row.issue.id));
+    setSelected((prev) => ([...prev].every((id) => shown.has(id)) ? prev : new Set([...prev].filter((id) => shown.has(id)))));
+  }, [rows]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [summary, setSummary] = useState<BatchSummary | null>(null);
   const actOnSelection = useCallback(
@@ -558,7 +567,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
       setQueueRefusal(null);
       setBatchBusy(true);
       try {
-        const result = await batchAction(batchItems(chosen), op);
+        const result = await batchAction(batchItems(chosen), op, batchActor(op, personActor()));
         setSummary(summarize(op, result));
         session.refresh();
       } catch (error) {

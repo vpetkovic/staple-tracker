@@ -30,6 +30,15 @@ export function selectedRows(
     .map(({ row }) => row);
 }
 
+/**
+ * Who the write is signed by, as the single-row path signs it: the drawer's priority and label
+ * editors sign with the person's name when the page knows it; the row's status menu and queue
+ * menu sign as the page ("ui").
+ */
+export function batchActor(op: BatchOp, person: string | undefined): string | undefined {
+  return op.op === "priority" || op.op === "label" ? person : undefined;
+}
+
 /** What the server is sent for each row: its own workspace, and its id rather than a number that can move. */
 export function batchItems(rows: readonly IssueRow[]): Array<{ ws: string; ref: string }> {
   return rows.map((row) => ({ ws: row.workspace, ref: row.issue.id }));
@@ -60,7 +69,7 @@ export function cancelConfirmation(rows: readonly IssueRow[]): { title: string; 
   const more = rows.length > 5 ? ` and ${rows.length - 5} more` : "";
   return {
     title: rows.length === 1 ? `Cancel ${rows[0]!.issue.identifier}?` : `Cancel ${tasks(rows.length)}?`,
-    description: `${named}${more} will be marked cancelled: not going to be done. Finished work is left as it is.`,
+    description: `${named}${more} will be marked cancelled: not going to be done.`,
   };
 }
 

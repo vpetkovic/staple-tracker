@@ -872,11 +872,11 @@ export interface BatchResult {
  * Apply one action to many tasks. Each row is written on its own, in its own workspace, with
  * the single-row write; a refused row comes back in `unchanged` rather than failing the request.
  */
-export const batchAction = (items: ReadonlyArray<{ ws: string; ref: string }>, op: BatchOp) =>
+export const batchAction = (items: ReadonlyArray<{ ws: string; ref: string }>, op: BatchOp, actor?: string) =>
   request<BatchResult>("/api/batch", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ actor: "ui", items, ...op }),
+    body: JSON.stringify({ actor: actor ?? "ui", items, ...op }),
   });
 
 /**

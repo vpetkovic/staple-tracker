@@ -8,13 +8,13 @@
  * The answer lists both, in the order the rows were sent.
  *
  * A row is also "not changed" when it already is what was asked (already queued, already at that
- * priority, already wearing the label, already resolved), so the summary never counts a row as
- * changed that the write left exactly as it was. Cancel leaves finished work alone: a row in the
- * done or cancelled category is reported, not rewritten.
+ * priority, already wearing the label, already cancelled), so the summary never counts a row as
+ * changed that the write left exactly as it was. Otherwise the store decides, as it does for one
+ * row: a done task can be cancelled from its status menu, so it can be from a selection too.
  */
 import { notifyHubResolvedSafe } from "../core/hub.js";
 import type { WorkspaceStore } from "../core/store.js";
-import { assertPriority, RESOLVED_CATEGORIES, StapleError, type Issue, type IssuePriority, type IssueStatus } from "../core/types.js";
+import { assertPriority, StapleError, type Issue, type IssuePriority, type IssueStatus } from "../core/types.js";
 
 /** What the batch needs of a workspace handle. */
 export interface BatchHandle {
@@ -63,16 +63,21 @@ export function writeRowStatus(
 }
 
 /** Read and check the request body's `op`. A bad op refuses the whole request, before any row. */
-export function parseBatchOp(body: Record<string, unknown>): BatchOp {
-  const type = body.op;
+export function parseBatchOp(body: unknown): BatchOp {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw new StapleError("validation", "The batch write must be a JSON object: { op, items }.");
+  }
+  const type = (body as Record<string, unknown>).op;
   if (type === "queue" || type === "cancel") return { type };
   if (type === "priority") {
-    const priority = typeof body.priority === "string" ? body.priority : "";
+    const value = (body as Record<string, unknown>).priority;
+    const priority = typeof value === "string" ? value : "";
     assertPriority(priority);
     return { type, priority };
   }
   if (type === "label") {
-    const label = typeof body.label === "string" ? body.label.trim() : "";
+    const value = (body as Record<string, unknown>).label;
+    const label = typeof value === "string" ? value.trim() : "";
     if (label === "") throw new StapleError("validation", "Name the label to set.");
     return { type, label };
   }
@@ -103,10 +108,20 @@ export function applyBatch(
   actor: string,
 ): BatchResult {
   const result: BatchResult = { changed: [], unchanged: [] };
+  // One handle per workspace for the whole batch: in hub mode resolving one opens the hub.
+  const handles = new Map<string | undefined, BatchHandle>();
+  const handleOf = (ws: string | undefined): BatchHandle => {
+    let handle = handles.get(ws);
+    if (handle === undefined) {
+      handle = handleFor(ws);
+      handles.set(ws, handle);
+    }
+    return handle;
+  };
   for (const item of items) {
     let name = item.ref;
     try {
-      const handle = handleFor(item.ws);
+      const handle = handleOf(item.ws);
       const issue = handle.store.getIssue(item.ref);
       name = issue.identifier;
       const reason = applyOne(handle, issue, op, actor);
@@ -135,14 +150,9 @@ function applyOne(handle: BatchHandle, issue: Issue, op: BatchOp, actor: string)
       if (issue.labels.includes(op.label)) return `already labelled ${op.label}`;
       store.updateIssue(issue.id, { labels: [...issue.labels, op.label] }, actor);
       return null;
-    case "cancel": {
-      const category = store.categoryOf(issue.status);
-      if (category !== null && RESOLVED_CATEGORIES.includes(category)) {
-        const label = store.getStatuses().find((status) => status.id === issue.status)?.label ?? issue.status;
-        return `already ${label.toLowerCase()}`;
-      }
+    case "cancel":
+      if (store.categoryOf(issue.status) === "cancelled") return "already cancelled";
       writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, actor);
       return null;
-    }
   }
 }

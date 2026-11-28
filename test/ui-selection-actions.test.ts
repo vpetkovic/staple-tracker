@@ -189,6 +189,23 @@ describe.skipIf(Boolean(reason))("acting on a keyboard selection", () => {
         expect(store.getIssue(open).status).toBe("cancelled");
         expect(store.getIssue(epic).status).not.toBe("cancelled");
       });
+      // The cancelled row left the list (Done hidden), so it left the selection; the epic stays.
+      await expect.poll(() => bar.getAttribute("data-selection-bar")).toBe("1");
+      // Focus is on the answer, not lost to the page.
+      expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-selection-summary"))).toBe(true);
+
+      // Cancel the last selected row too: nothing selected stays behind, invisibly.
+      const last = withStore((store) => store.createIssue({ title: "Remove the billing banner" }).identifier);
+      await page.locator("[data-selection-clear]").click();
+      await row(page, last).waitFor();
+      await row(page, last).focus();
+      await page.keyboard.press("Space");
+      await page.locator('[data-selection-action="cancel"]').click();
+      await page.locator("[data-confirm-dialog]").getByRole("button", { name: "Cancel task" }).click();
+      await bar.waitFor({ state: "detached" });
+      await row(page, last).waitFor({ state: "detached" });
+      expect(await page.locator(".staple-row-selecting").count()).toBe(0);
+      expect(await page.locator('[aria-selected="true"]').count()).toBe(0);
       expect(errors).toEqual([]);
     } finally {
       await context.close();

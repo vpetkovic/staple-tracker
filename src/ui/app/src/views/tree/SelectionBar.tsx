@@ -7,7 +7,7 @@
  * did not change and why.
  */
 import { ListPlus, Tag, X, XCircle, ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -139,8 +139,21 @@ export function SelectionBar({
 
 /** The answer: what was asked, every row that changed, and every row that did not with why. */
 export function SelectionSummary({ summary, onDismiss }: { summary: BatchSummary; onDismiss: () => void }) {
+  /*
+   * Focus lands on the answer: it is read out, and a keyboard user whose trigger went away with
+   * the rows (a Cancel under "Done hidden") keeps a place on the page.
+   */
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.focus(), [summary]);
   return (
-    <div role="status" data-selection-summary="" className="mx-4 mt-3 rounded-lg border bg-card px-3 py-2.5">
+    <div
+      ref={ref}
+      tabIndex={-1}
+      role="status"
+      aria-label={`${summary.heading}: ${summary.counts}`}
+      data-selection-summary=""
+      className="focus-ring mx-4 mt-3 rounded-lg border bg-card px-3 py-2.5"
+    >
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <p className="text-body font-medium text-foreground">
@@ -155,8 +168,8 @@ export function SelectionSummary({ summary, onDismiss }: { summary: BatchSummary
             <div className="mt-1">
               <p className="text-[13px] text-text-secondary">Not changed:</p>
               <ul data-selection-unchanged="" className="mt-0.5 space-y-0.5">
-                {summary.unchanged.map((row) => (
-                  <li key={row.ref} data-unchanged-ref={row.ref} className="text-[13px] leading-snug wrap-anywhere">
+                {summary.unchanged.map((row, index) => (
+                  <li key={`${index}:${row.ref}`} data-unchanged-ref={row.ref} className="text-[13px] leading-snug wrap-anywhere">
                     <span className="font-medium text-foreground">{row.ref}</span>
                     <span className="text-text-secondary">: {row.reason}</span>
                   </li>
