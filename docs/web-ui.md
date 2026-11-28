@@ -121,7 +121,7 @@ open from the Inbox, the drawer's previous and next walk the list, and it moves 
 the next row when the one you were on leaves.
 
 **A notification when a row arrives.** Off until you turn it on, in *Settings → This
-machine → Notify me when the Inbox gains a row* (or `staple config set
+computer → Notify me when the Inbox gains a row* (or `staple config set
 attentionNotifications true`). With it on, an open Staple page raises a desktop
 notification for each new row, titled with the ticket and the kind of row, and
 clicking it brings the tab forward with the ticket open. A poll, a reload or a
