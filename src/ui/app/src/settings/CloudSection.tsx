@@ -83,6 +83,7 @@ import {
 import { describeRefusal } from "@/lib/refusal";
 import { SyncNowRow } from "@/components/SyncNowRow";
 import { offersSyncNow, syncFailingSentence, syncThisWorkspace, type SyncNowState } from "@/lib/sync-now";
+import { onCloudStatusChanged } from "@/lib/shell-events";
 import type {
   CloudSurfaceReport,
   ConnectPreview,
@@ -1876,18 +1877,23 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
   useEffect(() => {
     let live = true;
     // `ws` so a per-workspace section reads ITS workspace, not whichever the server defaults to.
-    getCloudStatus({ ws })
-      .then((next) => {
-        if (live) {
-          setReport(next);
-          setLoadError(null);
-        }
-      })
-      .catch((caught: unknown) => {
-        if (live) setLoadError(describeRefusal(caught).message);
-      });
+    const read = () =>
+      getCloudStatus({ ws })
+        .then((next) => {
+          if (live) {
+            setReport(next);
+            setLoadError(null);
+          }
+        })
+        .catch((caught: unknown) => {
+          if (live) setLoadError(describeRefusal(caught).message);
+        });
+    void read();
+    // And again when a Sync now finishes, here or in the sync card.
+    const off = onCloudStatusChanged(() => void read());
     return () => {
       live = false;
+      off();
     };
   }, [ws]);
 
@@ -2482,10 +2488,9 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       syncNow={syncNow}
       onSyncNow={() => {
         setSyncNow({ phase: "running" });
-        void syncThisWorkspace(report, ws, workspaces).then((result) => {
+        void syncThisWorkspace(report, ws ?? "", workspaces).then((result) => {
           if (!alive.current) return;
           setSyncNow(result.state);
-          if (result.report) setReport(result.report);
           if (result.hub) setWorkspaces(result.hub);
         });
       }}

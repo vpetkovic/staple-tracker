@@ -5,14 +5,20 @@
  * It is `POST /api/cloud/workspace/sync`, the per-row route the workspace list already
  * uses, so a press here and a press on the list are the same request with the same answer.
  * That route names its workspace by SLUG and on purpose has no spelling for "the current
- * one"; the report names it by repository id, so the slug is read off this computer's list
- * (a local read) rather than guessed from the URL, which says nothing on a one-workspace
- * server.
+ * one". On a hub page the page's own `ws` is that slug. A one-workspace page has none, so
+ * the slug is read off this computer's list (a local read) by the report's repository id —
+ * and refused when two checkouts of one repository share it, rather than syncing whichever
+ * the list names first.
+ *
+ * It does not hand back a report. It announces that the status changed, and each surface
+ * reads its own workspace's status again, so an answer that lands after the person moved
+ * to another workspace cannot paint that workspace's pill (`cloud-status-watch.ts`).
  *
  * Pure apart from the three injected calls, so the flow is pinned without a browser.
  */
-import { getCloudStatus, getCloudWorkspaces, syncWorkspace } from "@/lib/api";
+import { getCloudWorkspaces, syncWorkspace } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
+import { announceCloudStatusChanged } from "@/lib/shell-events";
 import { plainAge } from "@/lib/plain-language";
 import type {
   AutoSyncFailing,
@@ -30,13 +36,12 @@ export type SyncNowState =
 export interface SyncNowDeps {
   workspaces: () => Promise<HubCloudReport>;
   sync: (target: { slug: string }) => Promise<HubActionResult>;
-  status: () => Promise<CloudSurfaceReport>;
+  /** Told once the press is over, however it went: the status may have moved. */
+  changed: () => void;
 }
 
 export interface SyncNowResult {
   state: Extract<SyncNowState, { phase: "done" }>;
-  /** The workspace's report read again after the sync, or null when that read failed. */
-  report: CloudSurfaceReport | null;
   /** The list as the sync route answered it, or null when it was never reached. */
   hub: HubCloudReport | null;
 }
@@ -54,21 +59,42 @@ export function syncNowWords(outcome: HubActionResult["outcome"]): SyncNowResult
   return { phase: "done", ok: false, text: `Sync failed: ${detail}.` };
 }
 
-export async function runSyncNow(report: CloudSurfaceReport, deps: SyncNowDeps): Promise<SyncNowResult> {
+/**
+ * The slug to sync, or why there is none: the page's own `ws` when it has one, else the one
+ * row holding this repository.
+ */
+function slugFor(report: CloudSurfaceReport, ws: string, list: HubCloudReport): string | { refused: string } {
+  if (ws !== "") {
+    return list.workspaces.some((row) => row.slug === ws)
+      ? ws
+      : { refused: "this workspace is not on this computer's list of workspaces." };
+  }
+  const rows = list.workspaces.filter(
+    (row) => row.repositoryId !== null && row.repositoryId === report.repositoryId,
+  );
+  if (rows.length === 1) return rows[0]!.slug;
+  return rows.length === 0
+    ? { refused: "this workspace is not on this computer's list of workspaces." }
+    : {
+        refused:
+          `${rows.map((row) => row.slug).join(" and ")} are checkouts of the same repository, so this page ` +
+          "cannot tell which one it is. Sync it from Settings → Workspaces on this computer.",
+      };
+}
+
+export async function runSyncNow(
+  report: CloudSurfaceReport,
+  ws: string,
+  deps: SyncNowDeps,
+): Promise<SyncNowResult> {
   let hub: HubCloudReport | null = null;
   let state: SyncNowResult["state"];
   try {
-    const row = (await deps.workspaces()).workspaces.find(
-      (candidate) => candidate.repositoryId !== null && candidate.repositoryId === report.repositoryId,
-    );
-    if (!row) {
-      state = {
-        phase: "done",
-        ok: false,
-        text: "Sync failed: this workspace is not on this computer's list of workspaces.",
-      };
+    const slug = slugFor(report, ws, await deps.workspaces());
+    if (typeof slug !== "string") {
+      state = { phase: "done", ok: false, text: `Sync failed: ${slug.refused}` };
     } else {
-      const answer = await deps.sync({ slug: row.slug });
+      const answer = await deps.sync({ slug });
       hub = answer.report;
       state = syncNowWords(answer.outcome);
     }
@@ -76,23 +102,23 @@ export async function runSyncNow(report: CloudSurfaceReport, deps: SyncNowDeps):
     state = { phase: "done", ok: false, text: `Sync failed: ${describeRefusal(error).message}` };
   }
   // The pill and the facts move with the result: a sync that worked ends "Sync failing".
-  const fresh = await deps.status().catch(() => null);
-  return { state, report: fresh, hub };
+  deps.changed();
+  return { state, hub };
 }
 
 /**
- * Sync now through the page's API: the list the caller already holds when it has one (the
- * settings panel does), else read; then the status of `ws`, as the caller shows it.
+ * Sync now through the page's API, with the list the caller already holds when it has one
+ * (the settings panel does), else read.
  */
 export function syncThisWorkspace(
   report: CloudSurfaceReport,
-  ws: string | undefined,
+  ws: string,
   known: HubCloudReport | null = null,
 ): Promise<SyncNowResult> {
-  return runSyncNow(report, {
+  return runSyncNow(report, ws, {
     workspaces: known === null ? getCloudWorkspaces : async () => known,
     sync: syncWorkspace,
-    status: () => getCloudStatus({ ws }),
+    changed: announceCloudStatusChanged,
   });
 }
 

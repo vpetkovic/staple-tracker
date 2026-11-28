@@ -36,30 +36,49 @@ function deps(over: Partial<SyncNowDeps> = {}, outcome: Partial<HubActionResult[
         report: answered,
       };
     },
-    status: async () => {
-      calls.push("status");
-      return report({ pending: 0, failure: null, autoSyncFailing: null });
-    },
+    changed: () => calls.push("changed"),
     ...over,
   };
   return { d, calls, answered };
 }
 
+/** Two checkouts of one repository, as `hub-repair.ts` allows. */
+const twoCheckouts = async () =>
+  hub([
+    { slug: "staple", repositoryId: REPO },
+    { slug: "staple-wt", repositoryId: REPO },
+  ]);
+
 describe("the Sync now flow", () => {
-  it("syncs THIS workspace by its slug, then reads the status again", async () => {
+  it("syncs THIS workspace by its slug, then says the status changed", async () => {
     const { d, calls, answered } = deps();
-    const result = await runSyncNow(report(), d);
-    expect(calls).toEqual(["workspaces", "sync staple", "status"]);
+    const result = await runSyncNow(report(), "", d);
+    expect(calls).toEqual(["workspaces", "sync staple", "changed"]);
     expect(result.state).toEqual({ phase: "done", ok: true, text: "Synced: pushed 435, applied 12." });
-    expect(result.report?.pending).toBe(0);
     expect(result.hub).toBe(answered);
   });
 
-  it("says a failed sync in the service's own words, and still refreshes", async () => {
+  it("on a hub page, syncs the page's own workspace even when another checkout shares its repository", async () => {
+    const { d, calls } = deps({ workspaces: twoCheckouts });
+    await runSyncNow(report(), "staple-wt", d);
+    expect(calls).toContain("sync staple-wt");
+    expect(calls).not.toContain("sync staple");
+  });
+
+  it("on a one-workspace page, refuses rather than guess between two checkouts of one repository", async () => {
+    const { d, calls } = deps({ workspaces: twoCheckouts });
+    const result = await runSyncNow(report(), "", d);
+    expect(calls.some((call) => call.startsWith("sync"))).toBe(false);
+    expect(result.state.ok).toBe(false);
+    expect(result.state.text).toContain("staple and staple-wt are checkouts of the same repository");
+    expect(calls).toContain("changed");
+  });
+
+  it("says a failed sync in the service's own words, and still says the status changed", async () => {
     const { d, calls } = deps({}, { status: "failed", detail: "The sync database is full." });
-    const result = await runSyncNow(report(), d);
+    const result = await runSyncNow(report(), "", d);
     expect(result.state).toEqual({ phase: "done", ok: false, text: "Sync failed: The sync database is full." });
-    expect(calls).toContain("status");
+    expect(calls).toContain("changed");
   });
 
   it("reports a refused request as a failure rather than throwing", async () => {
@@ -68,27 +87,16 @@ describe("the Sync now flow", () => {
         throw new ApiError(409, { code: "conflict", message: "Another sync is running." });
       },
     });
-    const result = await runSyncNow(report(), d);
+    const result = await runSyncNow(report(), "", d);
     expect(result.state.ok).toBe(false);
     expect(result.state.text).toMatch(/^Sync failed: /);
   });
 
   it("does not sync another workspace when this one is not on the list", async () => {
     const { d, calls } = deps({ workspaces: async () => hub([{ slug: "other", repositoryId: "x" }]) });
-    const result = await runSyncNow(report(), d);
+    const result = await runSyncNow(report(), "", d);
     expect(calls.some((call) => call.startsWith("sync"))).toBe(false);
     expect(result.state.ok).toBe(false);
-  });
-
-  it("keeps the result when the status read after it fails", async () => {
-    const { d } = deps({
-      status: async () => {
-        throw new Error("gone");
-      },
-    });
-    const result = await runSyncNow(report(), d);
-    expect(result.state.ok).toBe(true);
-    expect(result.report).toBeNull();
   });
 });
 
