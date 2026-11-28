@@ -37,7 +37,7 @@
  * It is a REFUSAL TO OFFER, not a permission check: the store's dequeue does not look at
  * the holder, and refuses only a write built on a stale plan revision.
  */
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpRight, ArrowUpToLine, CircleDot, ListPlus, ListX, SquareArrowUp } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpRight, ArrowUpToLine, CircleDot, ListPlus, ListX, SquareArrowUp, SquareCheck, SquareMinus } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   DropdownMenu,
@@ -111,6 +111,8 @@ export function QueueRowMenu({
   onMoveUp,
   onMoveDown,
   statusSubmenu,
+  selected,
+  onToggleSelect,
   plan = false,
 }: {
   /** The ready-made `⋯` button `TaskRowLine` hands us. */
@@ -158,6 +160,13 @@ export function QueueRowMenu({
   /** "Change status", on the desk: the keyboard's and a finger's way to the row's status. */
   statusSubmenu?: ReactNode;
   /**
+   * The tree's selection, for a pointer or a finger (the keyboard has Space and Shift+Arrow):
+   * "Select" adds the row to the selection its actions act on, "Deselect" takes it out.
+   * Absent, no item is drawn.
+   */
+  selected?: boolean;
+  onToggleSelect?: () => void;
+  /**
    * The Queue page's wording: "Open", the four moves in order with their keys (an edge move
    * is shown disabled rather than missing), "Remove from the plan" and "Queue last". The tree
    * leaves it off and keeps its own words.
@@ -196,6 +205,12 @@ export function QueueRowMenu({
           {plan ? `Open ${identifier}` : "Open details"}
         </DropdownMenuItem>
         {statusSubmenu}
+        {onToggleSelect ? (
+          <DropdownMenuItem data-menu-item={selected ? "deselect" : "select"} onSelect={onToggleSelect}>
+            {selected ? <SquareMinus aria-hidden /> : <SquareCheck aria-hidden />}
+            {selected ? "Deselect" : "Select"}
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuSeparator />
         {queueWorkspace ? (
           <DropdownMenuLabel data-menu-queue-workspace={queueWorkspace} className="normal-case tracking-normal">

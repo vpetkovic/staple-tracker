@@ -14,7 +14,7 @@
  * WAVE 2: import from here. Adding an endpoint means adding a function here.
  */
 import { replaceUrl } from "./back-to-close";
-import type { AttentionList, AttentionRow } from "./types";
+import type { AttentionList, AttentionRow, IssuePriority } from "./types";
 import type { IdeaDetailData, PlanData, PlanFilesData, PlanFilesWriteResult, PlanWriteResult } from "./plan-types";
 import type {
   ActionPayload,
@@ -853,6 +853,30 @@ export const action = <T = unknown>(target: { ws?: string; ref?: string; actor?:
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ actor: "ui", ...target, ...payload }),
+  });
+
+/** One action over a tree selection: `POST /api/batch` (src/ui/batch-actions.ts). */
+export type BatchOp =
+  | { op: "queue" }
+  | { op: "priority"; priority: IssuePriority }
+  | { op: "label"; label: string }
+  | { op: "cancel" };
+
+/** Every row the action changed, and every row it did not with the reason. */
+export interface BatchResult {
+  changed: string[];
+  unchanged: Array<{ ref: string; reason: string }>;
+}
+
+/**
+ * Apply one action to many tasks. Each row is written on its own, in its own workspace, with
+ * the single-row write; a refused row comes back in `unchanged` rather than failing the request.
+ */
+export const batchAction = (items: ReadonlyArray<{ ws: string; ref: string }>, op: BatchOp, actor?: string) =>
+  request<BatchResult>("/api/batch", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ actor: actor ?? "ui", items, ...op }),
   });
 
 /**

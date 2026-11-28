@@ -90,6 +90,15 @@ The **quick filters** (*My tasks*, *In progress*, *Blocked*, *High priority*),
 **Filter**, **Group**, **Sort** and search shape the list. Change a status from its
 icon, and click a ticket to open it (step 7).
 
+To act on many tickets at once, select them: Space selects the focused row,
+Shift-↑ and Shift-↓ extend the selection, and **Select** in a row's `⋯` menu adds
+it without the keyboard. A bar above the list then offers **Queue**, **Priority**,
+**Label** and **Cancel…** (Cancel asks once for the whole selection). Each ticket
+is changed on its own, as if you had changed it alone. The summary lists the
+tickets that changed and the ones that did not, with the reason: already queued,
+already that priority, already labelled, already cancelled, or the store's refusal.
+Escape or **Clear** empties the selection.
+
 To keep a filter, on Tasks or the Graph press `⌘K` and choose *Save current
 filter as…*, then type a name. It keeps the view, its filters and the search
 under that name, and every

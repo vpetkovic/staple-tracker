@@ -24,7 +24,7 @@
  * prev/next arrows would keep paging a list that is no longer on the page.
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { action, dequeueTask, enqueueTask, getInbox, getQueue, getSettings, isRevisionConflict, type AuthError } from "@/lib/api";
+import { action, batchAction, dequeueTask, enqueueTask, getInbox, getQueue, getSettings, isRevisionConflict, type AuthError, type BatchOp } from "@/lib/api";
 import { RowStatusMenu } from "@/components/task-list/RowStatusMenu";
 import { RowNotice } from "@/components/task-list/RowNotice";
 import { StatusSubmenu } from "@/components/QueueRowMenu";
@@ -61,6 +61,9 @@ import { useResource } from "@/lib/useStaple";
 import { buildPickupIndex, EMPTY_PICKUP_INDEX } from "./tree/pickup-model";
 import { rowQueueMenu, type RowQueue } from "./tree/row-queue";
 import { TreeGrid } from "./tree/TreeGrid";
+import { SelectionBar, SelectionSummary } from "./tree/SelectionBar";
+import { batchActor, batchItems, selectedRows, summarize, type BatchSummary } from "./tree/selection-actions";
+import { personActor } from "@/detail/parts/person";
 import { EmptyState, ViewState } from "./ViewChrome";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { MineToggle } from "@/components/members/MineToggle";
@@ -70,6 +73,20 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
   const session = useSession();
   const joinSlug = currentWorkspace(session)?.slug ?? "";
   const { mode, selection, filters, filterContext, groupBy, sort, publishVisibleOrder } = session;
+
+  /**
+   * THE SELECTED ROWS — TreeGrid's set of issue ids (Space, Shift+Arrow, Escape), held here so
+   * the selection's actions can act on it and a row's `⋯` menu can add it ("Select").
+   */
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleSelected = useCallback((id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   /**
    * THE PICKUP PLAN, JOINED ONTO THE ROWS — R4c (STA-188).
@@ -367,6 +384,8 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
             onQueueLast={() => void rowQueueWrite(ws, (baseRevision) => enqueueTask({ ws, ref: row.issue.id, baseRevision }))}
             onDequeue={() => void rowQueueWrite(ws, (baseRevision) => dequeueTask({ ws, ref: row.issue.id, baseRevision }))}
             statusSubmenu={statusSubmenu(row)}
+            selected={selected.has(row.issue.id)}
+            onToggleSelect={row.ghost ? undefined : () => toggleSelected(row.issue.id)}
           />
         );
       }
@@ -386,10 +405,12 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           onQueueLast={() => void queueWrite((baseRevision) => enqueueTask({ ws, ref: row.issue.id, baseRevision }))}
           onDequeue={() => void queueWrite((baseRevision) => dequeueTask({ ws, ref: row.issue.id, baseRevision }))}
           statusSubmenu={statusSubmenu(row)}
+          selected={selected.has(row.issue.id)}
+          onToggleSelect={row.ghost ? undefined : () => toggleSelected(row.issue.id)}
         />
       );
     },
-    [wantQueue, rowQueues, loadRowQueue, rowQueueWrite, queuedIds, queueBusy, queueRevision, queueWrite, session, statusSubmenu],
+    [wantQueue, rowQueues, loadRowQueue, rowQueueWrite, queuedIds, queueBusy, queueRevision, queueWrite, session, statusSubmenu, selected, toggleSelected],
   );
 
   /**
@@ -520,6 +541,45 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
   const captions = useMemo(() => buildGateCaptions(rows), [rows]);
 
   /**
+   * ACTING ON THE SELECTION — Queue, Set priority, Add label, Cancel (views/tree/selection-actions.ts).
+   *
+   * The action goes to the selected rows this list shows, in screen order, each to its own
+   * workspace, through `POST /api/batch`: every row is written on its own with the single-row
+   * write, so a row the store refuses is named in the answer and the others still change. The
+   * answer stays on screen until it is dismissed; the selection stays too, for the next action.
+   */
+  const chosen = useMemo(() => selectedRows(rows, selected, session.visibleOrder), [rows, selected, session.visibleOrder]);
+  /*
+   * A selected row the list stops showing (cancelled under "Done hidden", filtered away) leaves
+   * the selection, so it can neither hold the selection invisibly nor come back selected later.
+   */
+  useEffect(() => {
+    const shown = new Set(rows.map((row) => row.issue.id));
+    setSelected((prev) => ([...prev].every((id) => shown.has(id)) ? prev : new Set([...prev].filter((id) => shown.has(id)))));
+  }, [rows]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [summary, setSummary] = useState<BatchSummary | null>(null);
+  const actOnSelection = useCallback(
+    async (op: BatchOp) => {
+      if (chosen.length === 0) return;
+      setSummary(null);
+      setNotice(null);
+      setQueueRefusal(null);
+      setBatchBusy(true);
+      try {
+        const result = await batchAction(batchItems(chosen), op, batchActor(op, personActor()));
+        setSummary(summarize(op, result));
+        session.refresh();
+      } catch (error) {
+        setQueueRefusal(describeRefusal(error));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [chosen, session],
+  );
+
+  /**
    * Nothing on screen means nothing to navigate. TreeGrid publishes its own order and clears
    * it when it unmounts, but it never mounts at all in the loading and empty states — and
    * those are exactly the states where a stale order would be most confusing, because the
@@ -530,97 +590,112 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
   }, [rows.length, publishVisibleOrder]);
 
   return (
-    <div className="scrollbar-auto-hide h-full overflow-y-auto">
+    <div className="flex h-full flex-col">
       {/*
-        A queue write refused from the row menu. It renders HERE rather than over the row,
-        because the refusal is about the plan rather than about the task, and the row it came
-        from may have been filtered away by the time the answer lands.
+        The selection's actions and their answer, above the scroller rather than in it, so they
+        stay in reach wherever the list is scrolled and never sit under a sticky group header.
       */}
-      {members ? <MineToggle mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} /> : null}
-      {queueRefusal ? (
-        <div className="px-4 pt-3">
-          <GuardRefusal refusal={queueRefusal} onDismiss={() => setQueueRefusal(null)} />
+      {chosen.length > 0 ? (
+        <SelectionBar rows={chosen} busy={batchBusy} onAct={(op) => void actOnSelection(op)} onClear={() => setSelected(new Set())} />
+      ) : null}
+      {summary ? (
+        <div className="max-h-[40vh] shrink-0 overflow-y-auto pb-1">
+          <SelectionSummary summary={summary} onDismiss={() => setSummary(null)} />
         </div>
       ) : null}
-      {/*
-        "Join the shared workspace", for a clone whose committed manifest names a sync
-        service this computer is not connected to, and the one-time banner after joining. Above
-        the list rather than in its empty state, so the banner survives the board filling in.
-        The card decides from local files whether to show; usually it renders nothing.
-      */}
-      {joinSlug ? <JoinOfferCard ws={joinSlug} className="mx-4 mt-3" /> : null}
-      <ViewState resource={session.issues} empty="no open issues">
-        {(loaded) => {
-          if (loaded.length === 0) return <EmptyState>no issues yet</EmptyState>;
-          /*
-           * R4b (STA-187). The standard empty state, plus a sentence naming the dimensions
-           * responsible — including the combinations that cannot match anything at all. See
-           * components/filters/FilterEmptyState.tsx.
-           */
-          if (rows.length === 0) {
-            return <FilterEmptyState rows={all} state={filters} context={filterContext} />;
-          }
-          return (
-            // The fold's autopilot map, over `all`: the parent links as this list nests them.
-            <AutopilotTreeContext value={autopilotTree}>
-              <TreeGrid
-                rows={rows}
-                /*
-                 * O3b (STA-127). The UNFILTERED list, for the collapsed-parent rollup's counts
-                 * and nothing else — `rows` above still decides membership, order and
-                 * everything the keyboard walks.
-                 *
-                 * It has to be this array rather than `rows`, because `done` is hidden by the
-                 * default filter: a rollup computed from what is on screen would tell an epic
-                 * with three finished children and two open ones that it is `0/2`, which is
-                 * not a partial answer but the wrong one. No new fetch — `/api/issues` is
-                 * unpaged and `session.issues.data` IS the whole list.
-                 */
-                allRows={all}
-                mode={mode}
-                groupBy={groupBy}
-                /*
-                 * R4a (STA-186). The active sort for THIS workspace and view, resolved by App
-                 * from `staple:view:v1`. It reaches the model as `BuildOptions.sort` and does
-                 * nothing else — it cannot reach the queue, the inbox, or a write. See
-                 * `lib/sort-modes.ts` and design/queue.md's "Presentation sort is not the queue".
-                 */
-                sort={sort}
-                pickup={pickup}
-                captions={captions}
-                currentRef={selection?.ref ?? null}
-                /*
-                 * TRUE, and this is the rewiring the spec asked for rather than a
-                 * disabled gate. `lib/filters.ts` is now the single authority on whether
-                 * resolved work is on the page, and its rule is subtler than a boolean:
-                 * selecting the "Done" status is itself the opt-in. Re-applying a
-                 * hide-resolved default here would throw those rows away again and show
-                 * an empty list to someone who explicitly asked for done tasks.
-                 */
-                showResolved
-                hiddenParents={orphanedBy}
-                onOpen={session.open}
-                /*
-                 * R4c (STA-188). The milestone marker's destination — the Milestones view,
-                 * with that milestone focused. The routing is the session's, the same one the
-                 * header tabs and the palette's "Go to …" commands use; the row knows only
-                 * that it has somewhere to send a click.
-                 */
-                onOpenMilestone={(identifier, workspace, horizon) => openMilestoneMarker(session, workspace, identifier, horizon)}
-                /*
-                 * The `⋯` menu, built per row. Passed as a BUILDER rather than as data so the
-                 * grid never has to know what a menu is — see `TaskRowLine.actionsMenu`.
-                 */
-                rowActionsMenu={rowActionsMenu}
-                rowStatusMenu={rowStatusMenu}
-                rowNotice={rowNotice}
-                onCloseDrawer={session.close}
-                onVisibleOrder={publishVisibleOrder}
-              />
-            </AutopilotTreeContext>
-          );
-        }}
-      </ViewState>
+      <div className="scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto">
+        {/*
+          A queue write refused from the row menu. It renders HERE rather than over the row,
+          because the refusal is about the plan rather than about the task, and the row it came
+          from may have been filtered away by the time the answer lands.
+        */}
+        {members ? <MineToggle mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} /> : null}
+        {queueRefusal ? (
+          <div className="px-4 pt-3">
+            <GuardRefusal refusal={queueRefusal} onDismiss={() => setQueueRefusal(null)} />
+          </div>
+        ) : null}
+        {/*
+          "Join the shared workspace", for a clone whose committed manifest names a sync
+          service this computer is not connected to, and the one-time banner after joining. Above
+          the list rather than in its empty state, so the banner survives the board filling in.
+          The card decides from local files whether to show; usually it renders nothing.
+        */}
+        {joinSlug ? <JoinOfferCard ws={joinSlug} className="mx-4 mt-3" /> : null}
+        <ViewState resource={session.issues} empty="no open issues">
+          {(loaded) => {
+            if (loaded.length === 0) return <EmptyState>no issues yet</EmptyState>;
+            /*
+             * R4b (STA-187). The standard empty state, plus a sentence naming the dimensions
+             * responsible — including the combinations that cannot match anything at all. See
+             * components/filters/FilterEmptyState.tsx.
+             */
+            if (rows.length === 0) {
+              return <FilterEmptyState rows={all} state={filters} context={filterContext} />;
+            }
+            return (
+              // The fold's autopilot map, over `all`: the parent links as this list nests them.
+              <AutopilotTreeContext value={autopilotTree}>
+                <TreeGrid
+                  rows={rows}
+                  /*
+                   * O3b (STA-127). The UNFILTERED list, for the collapsed-parent rollup's counts
+                   * and nothing else — `rows` above still decides membership, order and
+                   * everything the keyboard walks.
+                   *
+                   * It has to be this array rather than `rows`, because `done` is hidden by the
+                   * default filter: a rollup computed from what is on screen would tell an epic
+                   * with three finished children and two open ones that it is `0/2`, which is
+                   * not a partial answer but the wrong one. No new fetch — `/api/issues` is
+                   * unpaged and `session.issues.data` IS the whole list.
+                   */
+                  allRows={all}
+                  mode={mode}
+                  groupBy={groupBy}
+                  /*
+                   * R4a (STA-186). The active sort for THIS workspace and view, resolved by App
+                   * from `staple:view:v1`. It reaches the model as `BuildOptions.sort` and does
+                   * nothing else — it cannot reach the queue, the inbox, or a write. See
+                   * `lib/sort-modes.ts` and design/queue.md's "Presentation sort is not the queue".
+                   */
+                  sort={sort}
+                  pickup={pickup}
+                  captions={captions}
+                  currentRef={selection?.ref ?? null}
+                  /*
+                   * TRUE, and this is the rewiring the spec asked for rather than a
+                   * disabled gate. `lib/filters.ts` is now the single authority on whether
+                   * resolved work is on the page, and its rule is subtler than a boolean:
+                   * selecting the "Done" status is itself the opt-in. Re-applying a
+                   * hide-resolved default here would throw those rows away again and show
+                   * an empty list to someone who explicitly asked for done tasks.
+                   */
+                  showResolved
+                  hiddenParents={orphanedBy}
+                  onOpen={session.open}
+                  /*
+                   * R4c (STA-188). The milestone marker's destination — the Milestones view,
+                   * with that milestone focused. The routing is the session's, the same one the
+                   * header tabs and the palette's "Go to …" commands use; the row knows only
+                   * that it has somewhere to send a click.
+                   */
+                  onOpenMilestone={(identifier, workspace, horizon) => openMilestoneMarker(session, workspace, identifier, horizon)}
+                  /*
+                   * The `⋯` menu, built per row. Passed as a BUILDER rather than as data so the
+                   * grid never has to know what a menu is — see `TaskRowLine.actionsMenu`.
+                   */
+                  rowActionsMenu={rowActionsMenu}
+                  rowStatusMenu={rowStatusMenu}
+                  rowNotice={rowNotice}
+                  onCloseDrawer={session.close}
+                  onVisibleOrder={publishVisibleOrder}
+                  selection={{ selected, setSelected }}
+                />
+              </AutopilotTreeContext>
+            );
+          }}
+        </ViewState>
+      </div>
     </div>
   );
 }
