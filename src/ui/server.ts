@@ -1,5 +1,6 @@
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
+import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
 import { IntegrationOperations, INTEGRATION_READ_ACTIONS, INTEGRATION_WRITE_ACTIONS, INTEGRATION_CONFIG_ACTIONS, type AdapterFactory } from "../core/integrations/operations.js";
 import { branchDiscoveryNotice, DISCOVERY_ACTOR, type DiscoveryReport, discoveryOutcome, discoveryRuns, rowPullRequests } from "../core/integrations/pr-discovery.js";
 import { subtreePullRequestsField, subtreePullRequestsFor } from "../core/subtree-pull-requests.js";
@@ -22,7 +23,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Hub, describeAbsentRow, notifyHubResolvedSafe } from "../core/hub.js";
+import { Hub, describeAbsentRow } from "../core/hub.js";
 import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
@@ -1784,6 +1785,8 @@ export function startUiServer(options: UiOptions): UiHandle {
          */
         const expected =
           url.pathname === "/api/action" ||
+          /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
+          url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
           url.pathname.startsWith("/api/gate/") ||
           url.pathname.startsWith("/api/milestone/") ||
@@ -4997,6 +5000,23 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
+      /**
+       * `POST /api/batch` `{ op, priority?, label?, items: [{ ws, ref }], actor? }`: one action over
+       * a tree selection, each row on its own with the single-row write (batch-actions.ts). A bad
+       * op or an empty selection refuses the request; a row the store refuses is named in
+       * `unchanged` with its reason, and the others still change.
+       */
+      if (url.pathname === "/api/batch") {
+        const body = await readBody(req);
+        const op = parseBatchOp(body);
+        const items = parseBatchItems(body);
+        const result = applyBatch(handleFor, items, op, bodyActor(body));
+        // Every workspace a row lives in syncs after the write, not only the query string's.
+        syncTargets(res, options.hub ? [...new Set(items.map((item) => item.ws))] : [undefined]);
+        json(res, 200, result);
+        return;
+      }
+
       // Method and Origin were already enforced by the gate above.
       if (url.pathname === "/api/action") {
         const body = await readBody(req);
@@ -5006,13 +5026,10 @@ export function startUiServer(options: UiOptions): UiHandle {
         const type = body.type as string;
         let result: unknown;
         if (type === "status") {
-          const status = body.status as IssueStatus;
-          const updated = handle.store.updateIssue(ref, { status, comment: body.comment as string | undefined }, actor);
+          // The same write a selection's Cancel makes (batch-actions.ts), hub notice included.
+          const updated = writeRowStatus(handle, ref, body.status as IssueStatus, body.comment as string | undefined, actor);
           // The attempt this write opened, ended or kept, as the CLI and MCP return it: same store, same handle.
           result = { ...updated, attempt: handle.store.attempts().result() };
-          if (status === "done" || status === "cancelled") {
-            notifyHubResolvedSafe(handle.slug, handle.store.getIssue(ref).identifier);
-          }
         } else if (type === "checkout") {
           // Additive: absent stealIfIdleSeconds is exactly the old behaviour.
           const claimed = handle.store.checkoutIssue(ref, actor, undefined, {

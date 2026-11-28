@@ -1,0 +1,148 @@
+/**
+ * ACTING ON A SELECTION — `POST /api/batch`.
+ *
+ * The Tasks tree selects many rows; Queue, Set priority, Set label and Cancel then act on all
+ * of them. Each row is written on its own, with the single-row operation the page already
+ * sends for one task, in its own workspace. There is no transaction around the batch: a row
+ * the store refuses is named with the store's reason and the rows that can change still change.
+ * The answer lists both, in the order the rows were sent.
+ *
+ * A row is also "not changed" when it already is what was asked (already queued, already at that
+ * priority, already wearing the label, already resolved), so the summary never counts a row as
+ * changed that the write left exactly as it was. Cancel leaves finished work alone: a row in the
+ * done or cancelled category is reported, not rewritten.
+ */
+import { notifyHubResolvedSafe } from "../core/hub.js";
+import type { WorkspaceStore } from "../core/store.js";
+import { assertPriority, RESOLVED_CATEGORIES, StapleError, type Issue, type IssuePriority, type IssueStatus } from "../core/types.js";
+
+/** What the batch needs of a workspace handle. */
+export interface BatchHandle {
+  slug: string;
+  store: WorkspaceStore;
+}
+
+export type BatchOp =
+  | { type: "queue" }
+  | { type: "priority"; priority: IssuePriority }
+  | { type: "label"; label: string }
+  | { type: "cancel" };
+
+export interface BatchItem {
+  /** The row's own workspace; absent means the page's. */
+  ws?: string;
+  ref: string;
+}
+
+export interface BatchResult {
+  /** Every row the write changed, by identifier. */
+  changed: string[];
+  /** Every row it did not, by identifier, with the reason in one sentence. */
+  unchanged: Array<{ ref: string; reason: string }>;
+}
+
+/** The most rows one request may name. A tree selection is a person's, not a script's. */
+export const MAX_BATCH_ITEMS = 500;
+
+/**
+ * A status write, exactly as `/api/action` `type: "status"` does it: the store's update, then
+ * the hub told about a resolution. Shared so a batch cancel and a single-row cancel cannot drift.
+ */
+export function writeRowStatus(
+  handle: BatchHandle,
+  ref: string,
+  status: IssueStatus,
+  comment: string | undefined,
+  actor: string,
+): Issue {
+  const updated = handle.store.updateIssue(ref, { status, comment }, actor);
+  if (status === "done" || status === "cancelled") {
+    notifyHubResolvedSafe(handle.slug, handle.store.getIssue(ref).identifier);
+  }
+  return updated;
+}
+
+/** Read and check the request body's `op`. A bad op refuses the whole request, before any row. */
+export function parseBatchOp(body: Record<string, unknown>): BatchOp {
+  const type = body.op;
+  if (type === "queue" || type === "cancel") return { type };
+  if (type === "priority") {
+    const priority = typeof body.priority === "string" ? body.priority : "";
+    assertPriority(priority);
+    return { type, priority };
+  }
+  if (type === "label") {
+    const label = typeof body.label === "string" ? body.label.trim() : "";
+    if (label === "") throw new StapleError("validation", "Name the label to set.");
+    return { type, label };
+  }
+  throw new StapleError("validation", `Unknown batch op "${String(type)}". Use: queue, priority, label, cancel.`);
+}
+
+/** Read and check the request body's `items`. */
+export function parseBatchItems(body: Record<string, unknown>): BatchItem[] {
+  const raw = body.items;
+  if (!Array.isArray(raw) || raw.length === 0) throw new StapleError("validation", "Select at least one task.");
+  if (raw.length > MAX_BATCH_ITEMS) {
+    throw new StapleError("validation", `Select at most ${MAX_BATCH_ITEMS} tasks at once; ${raw.length} were sent.`);
+  }
+  return raw.map((item, index) => {
+    const entry = (item ?? {}) as Record<string, unknown>;
+    const ref = typeof entry.ref === "string" ? entry.ref.trim() : "";
+    if (ref === "") throw new StapleError("validation", `items[${index}] names no task.`);
+    const ws = typeof entry.ws === "string" && entry.ws !== "" ? entry.ws : undefined;
+    return { ws, ref };
+  });
+}
+
+/** Apply `op` to every item, each on its own. */
+export function applyBatch(
+  handleFor: (ws?: string) => BatchHandle,
+  items: readonly BatchItem[],
+  op: BatchOp,
+  actor: string,
+): BatchResult {
+  const result: BatchResult = { changed: [], unchanged: [] };
+  for (const item of items) {
+    let name = item.ref;
+    try {
+      const handle = handleFor(item.ws);
+      const issue = handle.store.getIssue(item.ref);
+      name = issue.identifier;
+      const reason = applyOne(handle, issue, op, actor);
+      if (reason === null) result.changed.push(name);
+      else result.unchanged.push({ ref: name, reason });
+    } catch (error) {
+      result.unchanged.push({ ref: name, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return result;
+}
+
+/** One row. Null when it changed; otherwise why it did not. A refusal throws the store's own error. */
+function applyOne(handle: BatchHandle, issue: Issue, op: BatchOp, actor: string): string | null {
+  const { store } = handle;
+  switch (op.type) {
+    case "queue":
+      // The row menu's "Queue last": appended, and a row already in the plan is a replay.
+      return store.queue().enqueue(issue.id, {}, actor).replayed ? "already queued" : null;
+    case "priority":
+      if (issue.priority === op.priority) return `already ${op.priority} priority`;
+      store.updateIssue(issue.id, { priority: op.priority }, actor);
+      return null;
+    case "label":
+      // The drawer's label editor: the label is added to the set the row already has.
+      if (issue.labels.includes(op.label)) return `already labelled ${op.label}`;
+      store.updateIssue(issue.id, { labels: [...issue.labels, op.label] }, actor);
+      return null;
+    case "cancel": {
+      const category = store.categoryOf(issue.status);
+      if (category !== null && RESOLVED_CATEGORIES.includes(category)) {
+        const label = store.getStatuses().find((status) => status.id === issue.status)?.label ?? issue.status;
+        return `already ${label.toLowerCase()}`;
+      }
+      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, actor);
+      return null;
+    }
+  }
+}
