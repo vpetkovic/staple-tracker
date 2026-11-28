@@ -63,7 +63,7 @@ export interface ResultGroup {
  * repository or team key; each group keeps the server's order.
  */
 export function groupResults(answers: ReadonlyArray<Pick<MixedResults, "cached" | "remote">>, targets: readonly MappingTarget[],
-  /** ClickUp workspace names by id, so two workspaces' saved copies are told apart. */
+  /** ClickUp workspace and monday.com account names (`workspaceNames`), so two workspaces' saved copies are told apart. */
   workspaces?: ReadonlyMap<string, string>): ResultGroup[] {
   const remote = answers.flatMap((a) => a.remote);
   const live = new Set(remote.map((h) => resourceKey(h.item)));
@@ -93,14 +93,15 @@ export function groupResults(answers: ReadonlyArray<Pick<MixedResults, "cached" 
 }
 
 /**
- * Whether a saved copy belongs to a mapped target: its repository, team or Azure DevOps project, or
- * for ClickUp the space or one of the lists it sat in when read. A Linear project is not known from a saved copy.
+ * Whether a saved copy belongs to a mapped target: its repository, team or Azure DevOps project, for
+ * ClickUp the space or one of the lists it sat in when read, for monday.com the board it sat on. A Linear project is not known from a saved copy.
  */
 function holds(target: MappingTarget, item: SearchHit["item"]): boolean {
   // A Linear project is a filter across teams; an Azure DevOps project is the item's own container.
   if (target.providerId === "linear" && target.kind === "project") return false;
   if (target.kind === "space") return "spaceId" in item && item.spaceId === target.containerId;
   if (target.kind === "list") return "listIds" in item && !!item.listIds?.includes(target.containerId);
+  if (target.kind === "board") return "boardId" in item && item.boardId === target.containerId;
   return target.containerId.toLowerCase() === item.ref.containerId.toLowerCase();
 }
 

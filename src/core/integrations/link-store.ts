@@ -19,6 +19,8 @@ export interface ExternalResource extends ResolvedExternalItem {
   /** ClickUp: where the task sat when last read on this machine, so a saved copy groups under its mapped space or list. */
   spaceId?: string;
   listIds?: string[];
+  /** monday.com: the board the item sat on when last read here, so a saved copy groups under its mapped board. */
+  boardId?: string;
   /** A pull request read with its head on this machine: the branch, the commit and its checks. */
   pullRequest?: PullRequestDetails;
 }
@@ -87,24 +89,26 @@ export function resourceFromRow(row: ResourceRow): ExternalResource {
 
 /**
  * `status_json` holds the native state and, for a ClickUp task, the space and lists it sat in when
- * read, and for a pull request read with its head, the head branch, commit and checks. Both stay
+ * read (for a monday.com item, its board), and for a pull request read with its head, the head branch, commit and checks. Both stay
  * with the saved copy on this machine: the wire carries only the state.
  */
-function statusJson(item: Pick<ExternalItem, "status" | "spaceId" | "listIds" | "pullRequest">): string | null {
-  if (!item.status) return null;
-  return JSON.stringify({ id: item.status.id, name: item.status.name, ...(item.status.category ? { category: item.status.category } : {}),
+function statusJson(item: Pick<ExternalItem, "status" | "spaceId" | "listIds" | "boardId" | "pullRequest">): string | null {
+  // A monday.com item can have no status column; its board is still worth keeping.
+  if (!item.status && !item.boardId) return null;
+  return JSON.stringify({ ...(item.status ? { id: item.status.id, name: item.status.name, ...(item.status.category ? { category: item.status.category } : {}) } : {}),
     ...(item.spaceId ? { spaceId: item.spaceId } : {}), ...(item.listIds?.length ? { listIds: item.listIds } : {}),
-    ...(item.pullRequest ? { pullRequest: item.pullRequest } : {}) });
+    ...(item.boardId ? { boardId: item.boardId } : {}), ...(item.pullRequest ? { pullRequest: item.pullRequest } : {}) });
 }
 function readStatus(json: string | null): ExternalItem["status"] {
   if (json === null) return null;
-  const { id, name, category } = JSON.parse(json) as { id: string; name: string; category?: unknown };
+  const { id, name, category } = JSON.parse(json) as { id?: unknown; name?: unknown; category?: unknown };
+  if (typeof id !== "string" || typeof name !== "string") return null;
   return { id, name, ...(isExternalStatusCategory(category) ? { category } : {}) };
 }
-function readExtras(json: string | null): Pick<ExternalResource, "spaceId" | "listIds" | "pullRequest"> {
+function readExtras(json: string | null): Pick<ExternalResource, "spaceId" | "listIds" | "boardId" | "pullRequest"> {
   if (json === null) return {};
-  const { spaceId, listIds, pullRequest } = JSON.parse(json) as { spaceId?: unknown; listIds?: unknown; pullRequest?: unknown };
-  return { ...(typeof spaceId === "string" ? { spaceId } : {}),
+  const { spaceId, listIds, boardId, pullRequest } = JSON.parse(json) as { spaceId?: unknown; listIds?: unknown; boardId?: unknown; pullRequest?: unknown };
+  return { ...(typeof spaceId === "string" ? { spaceId } : {}), ...(typeof boardId === "string" ? { boardId } : {}),
     ...(Array.isArray(listIds) && listIds.every(l => typeof l === "string") ? { listIds: listIds as string[] } : {}),
     ...(pullRequestDetails(pullRequest) ? { pullRequest: pullRequest as PullRequestDetails } : {}) };
 }
@@ -165,6 +169,7 @@ export class ExternalLinkStore {
       throw new StapleError("validation", "External context exceeds its size limits or has an invalid status");
     }
     if (full && ((input.spaceId !== undefined && (typeof input.spaceId !== "string" || input.spaceId.length > 64))
+      || (input.boardId !== undefined && (typeof input.boardId !== "string" || input.boardId.length > 64))
       || (input.listIds !== undefined && (!Array.isArray(input.listIds) || input.listIds.length > 1000 || input.listIds.some(l => typeof l !== "string" || l.length > 64))))) {
       throw new StapleError("validation", "External placement exceeds its size limits");
     }

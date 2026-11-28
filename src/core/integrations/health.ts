@@ -70,6 +70,17 @@ function action(connection: ProviderConnection, state: ConnectionState, health: 
       default: return "Check the connection again later.";
     }
   }
+  if (connection.providerId === "monday") {
+    switch (state) {
+      case "ready": return null;
+      case "unauthenticated": return `Set ${connection.credentialEnv} to a valid monday.com personal API token in the environment of the Staple process, then restart it.`;
+      case "account_mismatch": return `Set ${connection.credentialEnv} to the token of the monday.com user this connection was made with, or connect monday.com again${login ? ` as ${login}` : ""}.`;
+      case "forbidden": return "Use a token for a user of the monday.com account this connection was made with, who can read its boards.";
+      case "rate_limited": return "Wait for the monday.com rate limit to reset, then check again.";
+      case "offline": return "Check that the computer running Staple can reach api.monday.com.";
+      default: return "Check the connection again later; if the account's address changed, connect monday.com again.";
+    }
+  }
   switch (state) {
     case "ready": return null;
     case "unauthenticated": return `Set ${connection.credentialEnv} to a valid Linear personal API key in the environment of the Staple process, then restart it.`;

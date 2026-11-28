@@ -131,7 +131,7 @@ describe("connections", () => {
 });
 
 describe("connection forms", () => {
-  const form = (provider: "github" | "linear" | "clickup") =>
+  const form = (provider: "github" | "linear" | "clickup" | "monday") =>
     renderToStaticMarkup(<ConnectionForm provider={provider} onCancel={() => {}} onSaved={noop} onDirtyChange={() => {}} />);
   it("asks GitHub for a host and an account, with Save off until both are filled", () => {
     const html = form("github");
@@ -161,6 +161,17 @@ describe("connection forms", () => {
     expect(html).toContain("The number after app.clickup.com/ in any ClickUp page&#x27;s address.");
     expect(html).not.toContain(">Your user ID<");
     expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save/);
+    expect(html).not.toMatch(NO_NATIVE);
+  });
+  it("asks monday.com for the token variable only, ready to save with the suggested name", () => {
+    const html = form("monday");
+    expect(html).toContain("Connect monday.com");
+    expect(html).toContain(">API token variable<");
+    expect(html).toContain('value="STAPLE_MONDAY_API_TOKEN"');
+    expect(html).toContain("Staple reads your user and account from it when you save");
+    expect(html).not.toContain(">Workspace ID<");
+    expect(html).not.toContain(">Your user ID<");
+    expect(html).not.toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save/);
     expect(html).not.toMatch(NO_NATIVE);
   });
 });

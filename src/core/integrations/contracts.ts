@@ -52,6 +52,8 @@ export interface ExternalItem extends ResolvedExternalItem {
   /** ClickUp only: the task's space, and its home list followed by any other lists it is in. */
   spaceId?: string;
   listIds?: string[];
+  /** monday.com only: the board the item sits on. An item moved to another board keeps its identity. */
+  boardId?: string;
   /** A pull request read with its head, when the provider reads pull requests that way. */
   pullRequest?: PullRequestDetails;
 }
@@ -83,8 +85,8 @@ export interface ExternalContainer {
   url: string;
 }
 
-/** What a container is to its provider: a GitHub repository, a Linear team or project, an Azure DevOps project, a ClickUp space or list. */
-export type ContainerKind = "repository" | "team" | "project" | "space" | "list";
+/** What a container is to its provider: a GitHub repository, a Linear team or project, an Azure DevOps project, a ClickUp space or list, a monday.com board. */
+export type ContainerKind = "repository" | "team" | "project" | "space" | "list" | "board";
 
 export interface ExternalPage<T> {
   items: T[];
@@ -104,6 +106,8 @@ export interface ExternalSearch {
   /** ClickUp only: tasks in this space or this list. Exclusive with each other and containerId. */
   spaceId?: string;
   listId?: string;
+  /** monday.com only: items on this board. */
+  boardId?: string;
   cursor?: string;
 }
 
@@ -113,7 +117,7 @@ export type ExternalLocator = { url: string } | { key: string; containerId: stri
 /** The account a provider actually authenticated, when known. A display login, never a credential. */
 export interface ConnectionIdentity {
   login: string;
-  /** Linear: the organization the key belongs to; ClickUp: the workspace. For naming the connection. */
+  /** Linear: the organization the key belongs to; ClickUp: the workspace; monday.com: the account. For naming the connection. */
   organization?: string;
 }
 

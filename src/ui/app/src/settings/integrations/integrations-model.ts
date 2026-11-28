@@ -36,6 +36,7 @@ export const CONNECTION_CHOICES: ReadonlyArray<{ providerId: string; label: stri
   { providerId: "linear", label: "Linear workspace", available: true },
   { providerId: "azure_devops", label: "Azure DevOps organization", available: true },
   { providerId: "clickup", label: "ClickUp workspace", available: true },
+  { providerId: "monday", label: "monday.com account", available: true },
 ];
 
 /**
@@ -56,6 +57,8 @@ export function connectionMeta(connection: ConnectionView): string {
     // A personal workspace is often named after its owner: say the name once.
     return [login !== organization ? login : null, organization ?? `Workspace ${connection.scopeId}`, `API token in ${connection.credentialEnv}`].filter(Boolean).join(" · ");
   }
+  if (connection.providerId === "monday")
+    return [connection.health?.identity?.login ?? "monday.com user", connection.health?.identity?.organization ?? connection.host, `API token in ${connection.credentialEnv}`].filter(Boolean).join(" · ");
   if (connection.providerId === "azure_devops")
     return [connection.health?.identity?.login ?? "Azure DevOps account", azurePlaceName(connection), `token in ${connection.credentialEnv}`].filter(Boolean).join(" · ");
   return [connection.account, connection.host === "github.com" ? null : connection.host, "through GitHub CLI"].filter(Boolean).join(" · ");
@@ -139,7 +142,7 @@ export function azureOrganizationHint(found: readonly { name: string }[] | null,
 
 /** The kinds of source a connection offers, in picker order. */
 export function containerKinds(providerId: string): ContainerKind[] {
-  return providerId === "linear" ? ["team", "project"] : providerId === "azure_devops" ? ["project"] : providerId === "clickup" ? ["space", "list"] : ["repository"];
+  return providerId === "linear" ? ["team", "project"] : providerId === "azure_devops" ? ["project"] : providerId === "clickup" ? ["space", "list"] : providerId === "monday" ? ["board"] : ["repository"];
 }
 
 export interface PickerSection {

@@ -116,7 +116,7 @@ describe("merging and grouping", () => {
     const groups = groupResults(
       [{ cached: [saved("86a", "1", "10", ["99"]), saved("86b", "1", "11", ["20"]), saved("86c", "1", "11", ["21"]), saved("86d", "2", "30", ["31"]), saved("86e", "3")], remote: [] }],
       [space, list],
-      new Map([["1", "Acme"], ["2", "Side project"]]),
+      new Map([["clickup:1", "Acme"], ["clickup:2", "Side project"]]),
     );
     expect(groups.map((g) => [g.label, g.hits.map((h) => h.item.key)])).toEqual([
       ["Engineering", ["86a"]],
@@ -127,6 +127,19 @@ describe("merging and grouping", () => {
     ]);
     // Without names, two workspaces' saved copies still stay apart.
     expect(groupResults([{ cached: [saved("86d", "2"), saved("86e", "3")], remote: [] }], []).map((g) => g.hits.length)).toEqual([1, 1]);
+  });
+  it("puts a saved monday.com copy under the mapped board it sat on, and names other saved copies by account", () => {
+    const board: MappingTarget = { key: "acme.monday.com/9/board/18", providerId: "monday", host: "acme.monday.com", scopeId: "9", kind: "board", containerId: "18", name: "Engineering / Roadmap", url: null, connectionId: "md" };
+    const saved = (id: string, boardId?: string): SearchHit => ({
+      item: { ref: { providerId: "monday", host: "acme.monday.com", scopeId: "9", containerId: "9", id, kind: "issue" }, key: id, url: `https://acme.monday.com/boards/${boardId ?? 1}/pulses/${id}`,
+        title: `Item ${id}`, body: null, status: null, fetchedAt: null, createdAt: "", updatedAt: "", contextShared: false, id: `r${id}`, boardId } as SearchHit["item"],
+      associations: [],
+    });
+    const groups = groupResults([{ cached: [saved("1900000001", "18"), saved("1900000002", "19"), saved("1900000003")], remote: [] }], [board], new Map([["monday:9", "Acme"]]));
+    expect(groups.map((g) => [g.label, g.hits.map((h) => h.item.key)])).toEqual([
+      ["Engineering / Roadmap", ["1900000001"]],
+      ["Acme", ["1900000002", "1900000003"]],
+    ]);
   });
   it("puts a saved-only hit from a mapped repository under that repository's heading, after the live ones", () => {
     const groups = groupResults([{ cached: [hit("7")], remote: [{ ...hit("1"), targetKey: repo.key }] }], [repo]);

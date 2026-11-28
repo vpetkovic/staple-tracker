@@ -153,6 +153,15 @@ describe("a ClickUp connection row", () => {
   });
 });
 
+describe("a monday.com connection row", () => {
+  const monday = (h: ConnectionHealthSnapshot | null) =>
+    ({ id: "md", providerId: "monday", mode: "api", host: "acme.monday.com", account: "4401", scopeId: "9100001", credentialEnv: "STAPLE_MONDAY_API_TOKEN", health: h }) as ConnectionView;
+  it("names the user and account once checked, and the account's address before", () => {
+    expect(connectionMeta(monday(null))).toBe("monday.com user · acme.monday.com · API token in STAPLE_MONDAY_API_TOKEN");
+    expect(connectionMeta(monday(health("ready", { identity: { login: "Ada", organization: "Acme" } })))).toBe("Ada · Acme · API token in STAPLE_MONDAY_API_TOKEN");
+  });
+});
+
 describe("pickerPlaceholder", () => {
   it("names only what the readable connections list", () => {
     expect(pickerPlaceholder(["github", "linear"])).toBe("Find a repository, team or project");
@@ -160,6 +169,7 @@ describe("pickerPlaceholder", () => {
     expect(pickerPlaceholder(["github"])).toBe("Find a repository");
     expect(pickerPlaceholder(["clickup"])).toBe("Find a space or list");
     expect(pickerPlaceholder(["github", "clickup"])).toBe("Find a repository, space or list");
+    expect(pickerPlaceholder(["monday"])).toBe("Find a board");
   });
 });
 
@@ -207,6 +217,7 @@ describe("what Add connection offers", () => {
       ["linear", "Linear workspace", true],
       ["azure_devops", "Azure DevOps organization", true],
       ["clickup", "ClickUp workspace", true],
+      ["monday", "monday.com account", true],
     ]);
   });
 });
