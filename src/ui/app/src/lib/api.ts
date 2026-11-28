@@ -93,7 +93,7 @@ import type {
   CloudMembersResponse,
 } from "./types";
 // Type-only, so the cycle with lib/settings.ts (which imports `getSettings`) is erased.
-import type { SettingOp, WorkspaceSettingsEnvelope } from "./settings";
+import type { SettingExpectOp, SettingOp, WorkspaceSettingsEnvelope } from "./settings";
 
 const TOKEN_KEY = "staple:token";
 
@@ -952,12 +952,12 @@ export function putSettings(
  */
 export function putSettings(
   target: "settings" | "global",
-  ops: readonly SettingOp[],
+  ops: readonly (SettingOp | SettingExpectOp)[],
   params?: { ws?: string; actor?: string },
 ): Promise<WorkspaceSettingsEnvelope>;
 export function putSettings(
   target: "statuses" | "kinds" | "settings" | "global",
-  ops: readonly (VocabularyOp | SettingOp)[],
+  ops: readonly (VocabularyOp | SettingOp | SettingExpectOp)[],
   params: { ws?: string; actor?: string } = {},
 ): Promise<WorkspaceSettingsEnvelope> {
   return request<WorkspaceSettingsEnvelope>("/api/settings", {

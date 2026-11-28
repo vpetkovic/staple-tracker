@@ -201,6 +201,8 @@ export interface SettingValueView {
 
 /** One op in a `putSettings("settings", …)` batch — the mirror of the store's `SettingOp`. */
 export type SettingOp = { op: "set"; key: string; value: unknown } | { op: "reset"; key: string };
+/** A settings batch op that writes nothing: the batch is refused (`conflict`) unless the value is still `value`. */
+export type SettingExpectOp = { op: "expect"; key: string; value: unknown };
 
 /** What `/api/settings` answers: the vocabulary envelope plus the registry and both scopes' values. */
 export interface WorkspaceSettingsEnvelope extends WorkspaceSettings {
