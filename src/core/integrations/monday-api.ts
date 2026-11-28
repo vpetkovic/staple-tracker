@@ -62,14 +62,14 @@ const item = z.object({
   id: idish, name, state: z.string().max(32).nullable().optional(),
   board: z.object({ id: idish, name, workspace }).nullable().optional(),
   group: z.object({ id: z.string().max(256), title: name }).nullable().optional(),
-  parent_item: z.object({ id: idish, name }).nullable().optional(),
+  parent_item: z.object({ id: idish, name, board: z.object({ id: idish }).nullable().optional() }).nullable().optional(),
   subitems: z.array(z.object({ id: idish, name })).max(5000).nullable().optional(),
   column_values: z.array(columnValue).max(2000).nullable().optional(),
 });
 type Item = z.infer<typeof item>;
 const ME = "me { id name account { id name slug } }";
 const BOARD = "id name type state workspace { id name }";
-const ITEM = "id name state board { id name workspace { id name } } group { id title } parent_item { id name } subitems { id name }"
+const ITEM = "id name state board { id name workspace { id name } } group { id title } parent_item { id name board { id } } subitems { id name }"
   + " column_values { id type text column { title } ... on StatusValue { label index is_done } }";
 const itemsPage = z.object({ cursor: z.string().min(1).max(4096).nullable(), items: z.array(item).max(500) });
 
@@ -198,8 +198,8 @@ export class MondayApiAdapter implements IntegrationAdapter {
     const typed = ITEM_ID.exec(text)?.[1];
     if (search.cursor === undefined && typed && typed.length >= EXACT_DIGITS) {
       const exact = await this.items(typed, options);
-      if (exact?.board?.id === boardId) {
-        const found = this.item(exact);
+      const found = exact?.board ? this.item(exact) : null;
+      if (found?.boardId === boardId) {
         if (!items.some(i => i.ref.id === found.ref.id)) items.unshift(found);
         shown = found.ref.id;
       }
@@ -272,7 +272,8 @@ export class MondayApiAdapter implements IntegrationAdapter {
       key: source.id, url: `https://${this.scope.host}/boards/${where.id}/pulses/${source.id}`,
       title: source.name, body: itemBody(source, status),
       status: status ? statusOf(status) : null,
-      fetchedAt: this.now().toISOString(), boardId: where.id,
+      // A subitem sits on its parent's hidden subitems board; it belongs to the parent's board.
+      fetchedAt: this.now().toISOString(), boardId: source.parent_item?.board?.id ?? where.id,
     };
   }
 
@@ -331,23 +332,20 @@ async function mondayQuery<T extends z.ZodRawShape>(env: string, transport: Tran
         method: "POST", redirect: "error", signal, body,
         headers: { authorization: token, "content-type": "application/json", accept: "application/json", "api-version": MONDAY_API_VERSION },
       });
-      const wait = budget.observe(response.headers, response.status);
-      if (response.status === 429) {
-        await response.body?.cancel();
-        // One retry, and only when the provider's own reset is close; otherwise the next take refuses.
-        if (attempt === 0) continue;
-        throw new StapleError("rate_limited", "monday.com's rate limit is reached.", { retryAfterSeconds: Math.max(1, Math.ceil(wait / 1000)) });
-      }
+      // Learn the advertised limits. A 429's wait comes from its body (retry_in_seconds) as well as
+      // Retry-After, so it is decided below rather than by the budget's one-window fallback.
+      budget.observe(response.headers, response.status === 429 ? 200 : response.status);
       if (response.status === 401) { await response.body?.cancel(); throw new StapleError("auth", `monday.com rejected the API token in ${env}.`); }
       const text = await readBounded(response, MAX_BYTES);
       let payload: unknown = null;
       // An error status may carry no JSON; its status is then the whole answer.
       try { payload = JSON.parse(text); } catch { if (response.ok) throw new StapleError("unavailable", "monday.com returned an unsupported response"); }
-      const failure = graphqlFailure(payload, env, response.headers);
+      const failure = graphqlFailure(payload, env, response.headers, response.status);
       if (failure) {
         const retry = Number(failure.detail?.retryAfterSeconds);
         if (failure.code === "rate_limited" && retry > 0) {
-          // Teach the shared budget the server's wait, so other reads with this token wait too.
+          // Teach the shared budget the server's wait, so other reads with this token wait too;
+          // one retry, and only when that wait is short, otherwise the error says how long.
           budget.observe(new Headers({ "retry-after": String(retry) }), 429);
           if (attempt === 0 && retry <= SHORT_WAIT_SECONDS) continue;
         }
@@ -370,6 +368,7 @@ async function mondayQuery<T extends z.ZodRawShape>(env: string, transport: Tran
 
 const RATE_CODES = new Set(["COMPLEXITY_BUDGET_EXHAUSTED", "ComplexityException", "DAILY_LIMIT_EXCEEDED", "RATE_LIMIT_EXCEEDED", "Rate Limit Exceeded",
   "Minute limit rate exceeded", "maxConcurrencyExceeded", "Concurrency limit exceeded", "IP_RATE_LIMIT_EXCEEDED"]);
+const FORBIDDEN_CODES = new Set(["UserUnauthorizedException", "USER_UNAUTHORIZED", "USER_ACCESS_DENIED", "missingRequiredPermissions"]);
 const NOT_FOUND_CODES = new Set(["ResourceNotFoundException", "InvalidBoardIdException", "InvalidItemIdException"]);
 const errorShape = z.object({
   message: z.string().max(4096).optional(),
@@ -385,7 +384,7 @@ const errorShape = z.object({
  * GraphQL `errors[].extensions.code` and the older top-level `error_code`. Provider messages are
  * not passed on; each code has its own sentence.
  */
-function graphqlFailure(payload: unknown, env: string, headers: Headers): StapleError | null {
+function graphqlFailure(payload: unknown, env: string, headers: Headers, httpStatus: number): StapleError | null {
   const body = (payload ?? {}) as { errors?: unknown; error_code?: unknown; status_code?: unknown; error_data?: unknown };
   const listed = Array.isArray(body.errors) ? body.errors.slice(0, 20).map(e => errorShape.safeParse(e)).filter(e => e.success).map(e => e.data) : [];
   const top = typeof body.error_code === "string"
@@ -393,10 +392,13 @@ function graphqlFailure(payload: unknown, env: string, headers: Headers): Staple
         retry_in_seconds: Number((body.error_data as { retry_in_seconds?: unknown } | undefined)?.retry_in_seconds) || undefined, error_data: undefined } }]
     : [];
   const errors = [...listed, ...top];
+  // A 429 is a rate limit whatever its body says; its code, when there is one, says which.
+  if (httpStatus === 429 && !errors.some(e => rateLimited(e.extensions))) errors.unshift({ extensions: { code: errors[0]?.extensions?.code, status_code: 429 } } as (typeof errors)[number]);
   if (!errors.length) return Array.isArray(body.errors) && body.errors.length ? new StapleError("unavailable", "monday.com returned an unsupported response") : null;
   const first = errors.find(e => rateLimited(e.extensions)) ?? errors[0]!;
   const code = first.extensions?.code ?? "";
-  const status = first.extensions?.status_code;
+  // The error's own status, else the response's when that is not 200.
+  const status = first.extensions?.status_code ?? (httpStatus === 200 ? undefined : httpStatus);
   if (rateLimited(first.extensions)) {
     const header = Number(headers.get("retry-after"));
     const seconds = first.extensions?.retry_in_seconds ?? first.extensions?.error_data?.retry_in_seconds ?? (header > 0 ? header : 60);
@@ -406,7 +408,7 @@ function graphqlFailure(payload: unknown, env: string, headers: Headers): Staple
   if (code === "REQUEST_MAX_COMPLEXITY_EXCEEDED" || code === "maxComplexityExceeded") return new StapleError("unavailable", "This read is too large for monday.com; narrow the search");
   if (code === "CursorExpiredError" || code === "CursorException") return new StapleError("cursor_invalid", "monday.com search expired; start again");
   if (code === "Unauthorized" || code === "UNAUTHORIZED" || status === 401) return new StapleError("auth", `monday.com rejected the API token in ${env}.`);
-  if (code === "UserUnauthorizedException" || code === "USER_UNAUTHORIZED" || status === 403) return new StapleError("forbidden", `The API token in ${env} cannot read this on monday.com.`);
+  if (FORBIDDEN_CODES.has(code) || status === 403) return new StapleError("forbidden", `The API token in ${env} cannot read this on monday.com.`);
   if (NOT_FOUND_CODES.has(code) || status === 404) return new StapleError("not_found", "monday.com could not find this item, or the token cannot see it");
   if (code === "InvalidArgumentException" || code === "InvalidColumnIdException" || status === 400) return new StapleError("validation", "monday.com refused this request");
   return new StapleError("unavailable", "monday.com API is unavailable; try again later");
@@ -444,7 +446,7 @@ function capped(values: string[]): string {
 }
 
 /** Columns that say nothing about the item beyond what the record already holds. */
-const SKIPPED_COLUMNS = new Set(["name", "subtasks", "button", "doc", "long_text"]);
+const SKIPPED_COLUMNS = new Set(["name", "subtasks", "button", "doc"]);
 
 /**
  * The item's first long-text column as its description, then what monday.com knows around it:
@@ -453,7 +455,8 @@ const SKIPPED_COLUMNS = new Set(["name", "subtasks", "button", "doc", "long_text
  */
 function itemBody(source: Item, status: ColumnValue | null): string {
   const columns = source.column_values ?? [];
-  let description = (columns.find(c => c.type === "long_text" && c.text?.trim())?.text ?? "").trim();
+  const described = columns.find(c => c.type === "long_text" && c.text?.trim());
+  let description = (described?.text ?? "").trim();
   if (Buffer.byteLength(description) > DESCRIPTION_BYTES) {
     description = `${Buffer.from(description).subarray(0, DESCRIPTION_BYTES).toString("utf8").replace(/�+$/, "")}\n\n…`;
   }
@@ -463,7 +466,7 @@ function itemBody(source: Item, status: ColumnValue | null): string {
   const label = status && (status.label ?? status.text ?? "").trim();
   if (label) lines.push(`- ${plain(status!.column?.title || "Status", 80)}: ${plain(label)}${status!.is_done ? " (done)" : ""}`);
   if (source.state && source.state !== "active") lines.push(`- State: ${plain(source.state, 32)}`);
-  const rest = columns.filter(c => c !== status && !SKIPPED_COLUMNS.has(c.type) && c.text?.trim());
+  const rest = columns.filter(c => c !== status && c !== described && !SKIPPED_COLUMNS.has(c.type) && c.text?.trim());
   for (const c of rest.slice(0, CONTEXT_ITEMS)) lines.push(`- ${plain(c.column?.title || c.id, 80)}: ${plain(c.text!.trim())}`);
   if (rest.length > CONTEXT_ITEMS) lines.push(`- ${rest.length - CONTEXT_ITEMS} more columns`);
   if (source.parent_item) lines.push(`- Parent: ${plain(source.parent_item.id)} ${plain(source.parent_item.name, 120)}`);

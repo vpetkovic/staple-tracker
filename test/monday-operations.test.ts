@@ -135,6 +135,24 @@ describe("monday.com through the shared integration operations", () => {
     ws.store.db.close();
   });
 
+  it("links a pasted subitem when its parent's board is mapped", async () => {
+    const { service, ws, local, api } = setup();
+    await service.execute({ action: "configure", providerId: "monday", connectionId: "monday", credentialEnv: "STAPLE_MONDAY_API_TOKEN" });
+    await service.execute({ action: "map", connectionId: "monday", containerId: BOARD, actor: "ada" });
+    const inner = api.getMockImplementation()!;
+    api.mockImplementation(async (input: unknown, request?: RequestInit) => {
+      const { query, variables } = JSON.parse(String(request?.body)) as { query: string; variables: { id?: string[] } };
+      if (query.includes("items(ids:") && variables.id?.[0] === "1900000043") return Response.json({ data: {
+        me: { id: USER, name: "Ada", account: { id: ACCOUNT, name: "Acme", slug: "acme" } },
+        items: [{ id: "1900000043", name: "Write tests", state: "active", board: { id: "1600000001", name: "Subitems of Roadmap", workspace: null },
+          parent_item: { id: ITEM, name: "Ship the importer", board: { id: BOARD } }, column_values: [] }] } });
+      return inner(input, request);
+    });
+    await service.execute({ action: "link", url: `https://${HOST}/boards/1600000001/pulses/1900000043`, ref: local.id, confirmed: true, actor: "ada" });
+    expect(ws.store.externalLinks().list(local.id)[0]!.resource).toMatchObject({ key: "1900000043", boardId: BOARD });
+    ws.store.db.close();
+  });
+
   it("names the missing connection for a pasted item of an account not connected here", async () => {
     const { service, ws, local } = setup();
     await service.execute({ action: "configure", providerId: "monday", credentialEnv: "STAPLE_MONDAY_API_TOKEN" });

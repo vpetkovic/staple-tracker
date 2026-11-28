@@ -358,9 +358,10 @@ environment variable name, and save. That is the whole form: Staple asks monday.
 belongs to and binds the connection to that user, that account and the account's address
 (`<slug>.monday.com`). On every request it checks the token still belongs to that user (otherwise
 **Wrong account**) and that account (otherwise **No access**). Pass `--account USER_ID` or
-`--scope ACCOUNT_ID` to configure to refuse a token of anyone else. If the account's address
-changes, reads say so and ask you to connect again, because item links name the address. Add a
-connection per account; a pasted item URL is read through the connection for its address. Then add
+`--scope ACCOUNT_ID` to configure to refuse a token of anyone else. Item links and mapped boards name
+the account's address, so if an admin changes it, reads say so and ask you to connect again; links
+and boards saved under the old address then stop refreshing, and need linking and adding again under
+the new one. Add a connection per account; a pasted item URL is read through the connection for its address. Then add
 boards to a workspace under **Workspaces**.
 
 ```sh
@@ -379,17 +380,19 @@ links. Paste an item URL (`https://<slug>.monday.com/boards/<board>/pulses/<item
 its display key. Typing searches item names on each mapped board through monday.com's own
 `contains_text` filter, 25 items a page in the board's order, and **Show more** follows monday.com's
 cursor. A typed item id of six digits or more is also read directly and shown first when it is on
-that board, and not repeated on later pages. An empty field lists the board's items. Subitems and
-items outside the mapped boards are found by pasting their URL; linking one on an unmapped board is
-refused with the board to map.
+that board, and not repeated on later pages. An empty field lists the board's items. Search lists
+top-level items; paste a subitem's URL to link it. A subitem belongs to its parent's board, so it
+links wherever that board is mapped. Linking an item on an unmapped board is refused with the board
+to map.
 
-The source picker lists active boards, newest first, named `<workspace> / <board>`; subitem boards
-and docs are left out.
+The source picker lists active classic boards, newest first, named `<workspace> / <board>`; subitem
+boards, docs and multi-level boards are left out.
 
 The saved copy uses the item's first long-text column as its description and adds a short
 **monday.com** block under it: the board and group, the status (the column titled Status, else the
-first status column), every other filled column by its title (people, dates, numbers, dropdowns and
-so on), its parent item and its subitems. A status monday.com marks done reads as done. None of this
+first status column), every other column monday.com returns text for, by its title (people, dates,
+numbers, dropdowns, further long-text columns and so on; mirror and connect-board columns usually
+have none), its parent item and its subitems. A status monday.com marks done reads as done. None of this
 changes a Staple ticket's status or dependencies. Updates (comments) are not read.
 
 Requests are GraphQL queries to the fixed `https://api.monday.com/v2` endpoint with
@@ -398,9 +401,11 @@ per minute by plan and query complexity per minute per token, and a daily call c
 Staple keeps one budget per token on the computer running it, waits once when monday.com asks for a
 wait of five seconds or less, and otherwise reports **Rate limited** with monday.com's own retry time
 (`retry_in_seconds`, else `Retry-After`). monday.com answers many failures with HTTP 200 and an
-`errors` list; Staple reads its error code, never its message, so an unknown item reads as not
-found, a board the token cannot see as **No access**, an expired search as start again, and a missing
-or revoked token as **Sign-in needed**. No provider writes, automatic synchronization or status
+`errors` list, and rate limits with HTTP 429 and the same list; Staple reads its error code, never
+its message, so an unknown item or a board that is gone or hidden from the token reads as not found,
+an action the token's permissions refuse as **No access**, an expired search as start again, and a
+missing or revoked token as **Sign-in needed**. A response that carries any error fails whole, even
+when monday.com also returned part of the data. No provider writes, automatic synchronization or status
 projection are included.
 
 Sources: [API versioning](https://developer.monday.com/api-reference/docs/api-versioning),

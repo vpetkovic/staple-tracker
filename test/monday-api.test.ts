@@ -171,6 +171,24 @@ describe("read-only monday.com API adapter", () => {
     expect(moved).toMatchObject({ ref, boardId: OTHER_BOARD, url: `https://${HOST}/boards/${OTHER_BOARD}/pulses/${ITEM}` });
   });
 
+  it("files a subitem under its parent's board, not the hidden subitems board it sits on", async () => {
+    const subitem = item({ id: "1900000043", name: "Write tests", board: { id: "1600000001", name: "Subitems of Roadmap", workspace: null },
+      parent_item: { id: ITEM, name: "Ship the importer", board: { id: BOARD } }, subitems: [], column_values: [] });
+    const { reader } = setup(() => data({ items: [subitem] }));
+    const read = await reader.read({ providerId: "monday", host: HOST, scopeId: ACCOUNT, containerId: ACCOUNT, id: "1900000043", kind: "issue" });
+    expect(read).toMatchObject({ boardId: BOARD, url: `https://${HOST}/boards/1600000001/pulses/1900000043` });
+    expect(read.body).toContain(`- Parent: ${ITEM} Ship the importer`);
+  });
+
+  it("keeps a second long-text column as context beside the one used as the description", async () => {
+    const { reader } = setup(() => data({ items: [item({ subitems: [], column_values: [
+      column("long_text", "long_text", "Notes", "The description"), column("long_text2", "long_text", "Acceptance", "Imports 1 GB in a minute")] })] }));
+    const read = await reader.read({ providerId: "monday", host: HOST, scopeId: ACCOUNT, containerId: ACCOUNT, id: ITEM, kind: "issue" });
+    expect(read.body).toMatch(/^The description\n/);
+    expect(read.body).toContain("- Acceptance: Imports 1 GB in a minute");
+    expect(read.body).not.toContain("- Notes:");
+  });
+
   it("reads an item with no status column as having no status, and a missing item as not found", async () => {
     const { reader } = setup(s => data({ items: (s.variables.id as string[])[0] === ITEM ? [item({ column_values: [], subitems: [] })] : [] }));
     const ref = { providerId: "monday", host: HOST, scopeId: ACCOUNT, containerId: ACCOUNT, id: ITEM, kind: "issue" as const };
@@ -183,6 +201,8 @@ describe("read-only monday.com API adapter", () => {
     const cases: Array<[() => Response, string]> = [
       [() => new Response("{}", { status: 401 }), "auth"],
       [() => graphqlError("UserUnauthorizedException", { status_code: 403 }), "forbidden"],
+      [() => graphqlError("missingRequiredPermissions"), "forbidden"],
+      [() => Response.json({ errors: [{ message: "provider words", extensions: { code: "USER_ACCESS_DENIED" } }] }, { status: 403 }), "forbidden"],
       [() => graphqlError("ResourceNotFoundException", { status_code: 404 }), "not_found"],
       [() => graphqlError("InvalidArgumentException"), "validation"],
       [() => graphqlError("CursorExpiredError"), "cursor_invalid"],
@@ -216,6 +236,18 @@ describe("read-only monday.com API adapter", () => {
 
     const http = setup(() => new Response("{}", { status: 429, headers: { "retry-after": "40", "x-raw": "1" } }));
     expect(await http.adapter.validate()).toMatchObject({ state: "rate_limited", retryAfterSeconds: 40 });
+  });
+
+  it("reads monday's own retry time from the body of an HTTP 429, as monday.com sends rate limits today", async () => {
+    let calls = 0;
+    const brief = setup(() => (++calls === 1
+      ? Response.json({ errors: [{ message: "provider words", extensions: { code: "COMPLEXITY_BUDGET_EXHAUSTED", retry_in_seconds: 2 } }] }, { status: 429 })
+      : data({})));
+    // Waited the two seconds monday.com asked for, not a whole minute, and the retry succeeded.
+    expect(await brief.adapter.validate()).toMatchObject({ state: "ready" });
+    expect(brief.time.state.slept).toEqual([2000]);
+    const daily = setup(() => Response.json({ errors: [{ extensions: { code: "DAILY_LIMIT_EXCEEDED", retry_in_seconds: 3600 } }] }, { status: 429 }));
+    expect(await daily.adapter.validate()).toMatchObject({ state: "rate_limited", message: "monday.com's daily request limit is reached.", retryAfterSeconds: 3600 });
   });
 
   it("needs the token where Staple runs, never echoes it, and reports a network failure as offline", async () => {
