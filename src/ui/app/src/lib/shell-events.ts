@@ -102,3 +102,19 @@ export function onLinkExternal(handler: (request: LinkExternalRequest) => void):
   window.addEventListener(LINK_EXTERNAL,listener);
   return ()=>window.removeEventListener(LINK_EXTERNAL,listener);
 }
+
+/**
+ * Cloud status changed on this computer: a Sync now finished, in the sync card or in
+ * Settings. Whatever shows a workspace's sync state reads `/api/cloud/status` again (a
+ * local read), so the top-bar pill follows a press made in Settings.
+ */
+const CLOUD_STATUS_CHANGED = "staple:cloud-status-changed";
+
+export function announceCloudStatusChanged(): void {
+  window.dispatchEvent(new CustomEvent(CLOUD_STATUS_CHANGED));
+}
+
+export function onCloudStatusChanged(handler: () => void): () => void {
+  window.addEventListener(CLOUD_STATUS_CHANGED, handler);
+  return () => window.removeEventListener(CLOUD_STATUS_CHANGED, handler);
+}

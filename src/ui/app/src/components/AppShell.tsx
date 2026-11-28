@@ -63,6 +63,8 @@ import { SharedBadge } from "@/components/SharedBadge";
 import { refreshSharedWorkspaces } from "@/lib/shared-workspaces";
 import { RunStopNotices } from "@/components/autopilot/RunStopNotices";
 import { getCloudStatus, getCloudWorkspaces } from "@/lib/api";
+import { syncThisWorkspace, type SyncNowResult } from "@/lib/sync-now";
+import { watchCloudStatus } from "@/lib/cloud-status-watch";
 import type { CloudSurfaceReport, HubCloudReport } from "@/lib/types";
 import { FilterBar } from "@/components/filters/FilterBar";
 import { FilterChips } from "@/components/filters/FilterChips";
@@ -74,7 +76,7 @@ import { railKeyAction } from "@/components/nav/nav-model";
 import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
-import { openCommandPalette, openCreateIssue } from "@/lib/shell-events";
+import { onCloudStatusChanged, openCommandPalette, openCreateIssue } from "@/lib/shell-events";
 import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSession, viewControls, viewLabel } from "@/lib/session";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -125,11 +127,13 @@ export function TopBar({
   onToggleRail,
   cloud,
   hubCloud,
+  onSyncNow,
 }: {
   railMode: RailMode;
   onToggleRail: () => void;
   cloud: CloudSurfaceReport | null;
   hubCloud: HubCloudReport | null;
+  onSyncNow?: () => Promise<SyncNowResult>;
 }) {
   const session = useSession();
   const title = viewLabel(session.view);
@@ -177,7 +181,7 @@ export function TopBar({
         <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5")}>{title}</h1>
       </div>
       {machine ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} />}
-      {machine ? null : <CloudStrip report={cloud} hub={hubCloud} />}
+      {machine ? null : <CloudStrip report={cloud} hub={hubCloud} onSyncNow={onSyncNow} />}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {doneLivesInTopBar(viewControls(session.view)) ? <DoneToggle /> : null}
         <button
@@ -238,27 +242,33 @@ export function AppShell({ children }: { children: ReactNode }) {
    * be wrong; on All workspaces the hub's list is read instead and the pill counts.
    *
    * A failure leaves both null, which renders nothing: an unreachable local status route is
-   * not a reason to put an error on a page about tasks.
+   * not a reason to put an error on a page about tasks. Read again when a Sync now finishes,
+   * here or in Settings, and never applied once the scope has changed (`watchCloudStatus`).
    */
   const [cloud, setCloud] = useState<CloudSurfaceReport | null>(null);
   const [hubCloud, setHubCloud] = useState<HubCloudReport | null>(null);
   const ws = session.ws;
   useEffect(() => {
-    let live = true;
     setCloud(null);
     setHubCloud(null);
-    const read = all ? getCloudWorkspaces().then((report) => live && setHubCloud(report)) : getCloudStatus({ ws: ws || undefined }).then((report) => live && setCloud(report));
-    read.catch(() => {
-      /* Silence is the correct rendering of "this machine could not tell". */
-    });
-    return () => {
-      live = false;
-    };
+    return watchCloudStatus(
+      { all, ws },
+      {
+        status: (scope) => getCloudStatus({ ws: scope }),
+        workspaces: getCloudWorkspaces,
+        onReport: setCloud,
+        onHub: setHubCloud,
+        subscribe: onCloudStatusChanged,
+      },
+    );
   }, [all, ws]);
 
   useEffect(() => {
     void refreshSharedWorkspaces();
   }, [session.version, ws]);
+
+  /** Sync now from the sync card. The pill follows through `onCloudStatusChanged` above. */
+  const onSyncNow = cloud === null ? undefined : () => syncThisWorkspace(cloud, ws);
 
   const { mode: railMode, toggle: toggleRail } = useRailMode();
 
@@ -312,7 +322,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {wide ? (
           <>
             {/* ── the desk: where you are and the primary action; then which tasks and how ── */}
-            <TopBar railMode={railMode} onToggleRail={toggleRail} cloud={cloud} hubCloud={hubCloud} />
+            <TopBar railMode={railMode} onToggleRail={toggleRail} cloud={cloud} hubCloud={hubCloud} onSyncNow={onSyncNow} />
             <Toolbar />
           </>
         ) : (
@@ -326,7 +336,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <WorkspaceSwitcher variant="bar" />
               </div>
               {all ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} compact />}
-              <CloudStrip report={cloud} hub={hubCloud} compact />
+              <CloudStrip report={cloud} hub={hubCloud} compact onSyncNow={onSyncNow} />
               <BarButton label="Search and commands" onClick={openCommandPalette} data-bar-search>
                 <Search aria-hidden />
               </BarButton>

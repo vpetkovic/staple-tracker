@@ -1816,6 +1816,15 @@ export interface ProjectFieldsInput {
   source?: string | null;
 }
 
+/** Failed automatic runs in a row, since when, and what the last one said (`auto-state.ts`). */
+export interface AutoSyncFailing {
+  attempts: number;
+  since: string;
+  at: string;
+  code: string | null;
+  message: string;
+}
+
 /**
  * `GET /api/cloud/status` — mirrors `CloudSurfaceReport` in
  * src/core/cloud/surface.ts, the ONE contract the CLI, MCP, HTTP and this page
@@ -1857,10 +1866,12 @@ export interface CloudSurfaceReport {
   leases: { held: number };
   warnings: string[];
   failure: {
-    code: "offline" | "revoked" | "removed" | "auth_failed" | "no_identity";
+    code: "offline" | "revoked" | "removed" | "auth_failed" | "no_identity" | "sync_failing";
     summary: string;
     remedy: string;
   } | null;
+  /** Automatic sync failing on this device; null unless `failure.code` is `sync_failing`. */
+  autoSyncFailing: AutoSyncFailing | null;
   /**
    * Static text, and ONLY when disconnected.
    *
@@ -1950,6 +1961,8 @@ export interface HubWorkspaceReport {
   auto: boolean;
   /** When automatic sync next tries, if it is waiting; else null (`hub-surface.ts`). */
   autoWaitingUntil: string | null;
+  /** Automatic sync failing for this workspace on this device, else null. */
+  autoSyncFailing: AutoSyncFailing | null;
   backup: boolean;
   connectedAt: string | null;
   /**
@@ -1980,6 +1993,8 @@ export interface HubCloudReport {
      */
     actionable: number;
     automatic: number;
+    /** Of those, the ones whose automatic sync is failing. */
+    failing: number;
   };
   /**
    * The hub itself, as opposed to the workspaces under it. S18 (STA-279).
