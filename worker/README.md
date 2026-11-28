@@ -39,6 +39,7 @@ worker/
     push.ts            sequence reservation and idempotent insert
     pull.ts            cursor-paged read
     snapshot.ts        bootstrap; serves the fold at a pinned cutoff
+    blobs.ts           attachment bytes in R2: the blob routes, push offload, purge
     leases.ts          fenced, server-expired leases
     devices.ts         connect, list, revoke
     backups.ts         backup, epoch-safe restore, purge
@@ -54,6 +55,8 @@ worker/
     log.ts             THE ONLY console.* in this Worker
   test/                309 tests
   scripts/lint-logs.mjs
+  scripts/migrate-blobs.mjs   operator one-off: attachment bytes already in D1 -> R2
+  scripts/blob-migration.js   its work, shared with test/blob-migration.test.ts
   wrangler.toml        COMMITTED. Placeholders only.
   wrangler.local.toml  GITIGNORED. Real account and database ids.
 ```
@@ -67,6 +70,8 @@ worker/
 | `POST` | `/v1/repos/{repoId}/ops` | device token |
 | `GET` | `/v1/repos/{repoId}/ops?cursor=&limit=` | device token |
 | `GET` | `/v1/repos/{repoId}/snapshot?cursor=&limit=` | device token |
+| `PUT` | `/v1/repos/{repoId}/blobs/{sha256}` | device token; raw bytes, at most 32 MiB |
+| `GET` | `/v1/repos/{repoId}/blobs/{sha256}` | device token |
 | `POST` | `/v1/repos/{repoId}/leases` | device token |
 | `POST` | `/v1/repos/{repoId}/leases/{entityId}/renew` | device token |
 | `DELETE` | `/v1/repos/{repoId}/leases/{entityId}` | device token |
@@ -252,6 +257,41 @@ WORKSPACE's log](#if-a-registry-operation-lands-in-a-workspaces-log) is the clea
 repository that was contaminated before the migration ran.
 
 ---
+
+### Attachment bytes live in R2, never in D1
+
+An attachment create used to carry its file, base64, inside the operation. `ops` keeps every
+operation and `fold_versions` keeps a full copy of every create, so each file was stored twice
+in the database the free plan caps at 500 MB, and it filled. Now the bytes are one R2 object per
+file per repository, at `repos/<repoId>/blobs/<sha256>` (`src/blobs.ts`), and D1 holds only
+metadata:
+
+- **The blob routes.** `PUT` streams the body to R2 with its SHA-256 as R2's own integrity
+  check, so the Worker never hashes a file inside its CPU budget and bytes that do not match
+  their name are refused and stored nowhere. It is sized from `Content-Length` before
+  authentication, like every body, but against the 32 MiB file ceiling. `GET` streams the
+  object back, or answers `not_found`. A credential reads only its own repository's prefix.
+- **Capabilities.** `blobs: { maxBytes }` appears only when the `BLOBS` binding exists; without
+  it the blob routes answer `unavailable`, never `not_found`, so no client takes a file for gone. A
+  client uploads every file before pushing its create, sends the create without bytes, and
+  fetches the bytes of creates it receives, only from a service that says this. Against any
+  other it sends inline bytes as every earlier build did.
+- **Push offload.** A create that still arrives with `payload.bytes` (an older client) has the
+  bytes written to R2 and is stored without them. Its size is checked here and its hash by R2.
+  Bytes that do not match are dropped and the create is stored as `local` with its metadata,
+  and logged as `blob.mismatch`: refusing the batch would refuse it on every retry and wedge
+  that device's outbox.
+- **No delete on detach.** An object stays when an attachment is deleted: another attachment
+  may name the same hash, and a backup restored later names it again. A purge deletes the
+  repository's whole prefix first, 5,000 objects a request, and answers `unavailable` until
+  none are left, so a repository with more files stays reachable for the next try. **An
+  interrupted purge must be finished**: run the same `staple cloud purge` again until it
+  answers `purged`. Until then the repository's rows are all still there and some of its files
+  are not, and its devices see those files as missing.
+- **A full database says so.** D1's "Exceeded maximum DB size" (and the account-wide limit, and
+  SQLite's `SQLITE_FULL`) is logged as `code: "storage_full"`, still without the message, and
+  answered with a message saying the service is out of storage. The wire code stays
+  `unavailable`: a new code would be unknown to every released client.
 
 ### The fold checkpoint
 
@@ -590,6 +630,70 @@ A client before step 3 is safe on its own: it writes no stored orchestrator orph
 service whose capabilities do not list both reasons, and reads the end at read time
 instead. An older Worker would otherwise take such an end for a real one and could keep it
 over `coordination_ended` in its snapshots and, for good, in its backups.
+
+**Attachment bytes in R2 (the blob store)** — once per account, in order:
+
+1. Create the bucket. Its name is the one `wrangler.toml` binds; it is not a secret.
+
+   ```bash
+   export CLOUDFLARE_ACCOUNT_ID=<your account id>
+   npx wrangler r2 bucket create staple-sync-blobs
+   ```
+
+2. Add the binding to `wrangler.local.toml`, exactly as `wrangler.toml` has it (the migration
+   script finds the two bindings by these lines):
+
+   ```toml
+   [[r2_buckets]]
+   binding = "BLOBS"
+   bucket_name = "staple-sync-blobs"
+   ```
+
+3. `npm run test:worker` green, then `npx wrangler deploy -c wrangler.local.toml`. No D1
+   migration. Confirm `GET /v1/capabilities` lists `blobs: { "maxBytes": 33554432 }`. From here
+   no push stores attachment bytes in D1, and an older client's inline bytes go to R2.
+4. Move what D1 already holds. A dry run first: it reads, verifies and counts, and writes
+   nothing.
+
+   ```bash
+   npm run migrate:blobs -- -c wrangler.local.toml --remote            # dry run
+   npm run migrate:blobs -- -c wrangler.local.toml --remote --apply    # write
+   ```
+
+   For each attachment create in `ops`, each attachment in `fold_versions` and each attachment
+   inside an inline backup that still carries bytes, it checks them against the size and
+   SHA-256 the create claims, writes them to R2, and only then rewrites the row without them.
+   It prints the rows, files and an estimate of the payload MB removed per table (what the
+   rewritten rows no longer hold, not the size D1 reports). A row whose bytes do not match is left as it is
+   and named. It is idempotent and resumable: stop it anywhere and run it again, and it finds
+   only what is left. `--repo <repositoryId>` limits it to one repository. `--remote` writes a
+   copy of the config with `remote = true` on the two bindings beside it, and deletes it on
+   exit. Without `--remote` it runs against local state (`npm run dev`'s), which is how to
+   rehearse it.
+5. Merge the client. Devices then upload before they push and fetch the bytes they lack after
+   each sync, 20 files or 64 MiB a sync, the rest on the next one. A file the service does not
+   serve is asked for again on later syncs and taken for local after three misses.
+
+**Automatic sync and large files.** An automatic run has a budget of a few seconds, so it moves
+no file over 1 MiB either way: its push stops before the first create whose file is larger,
+leaving that create and everything queued behind it pending, and its download leaves large
+files for later. `staple cloud sync` and the UI's Sync now have no budget and move everything.
+A long-running surface (the UI or MCP server) runs such an unbudgeted sync by itself on its
+session tick when its budgeted run left a file behind. A machine that only ever runs CLI
+commands has no session tick: there the pending count says a create is waiting, and
+`staple cloud sync` sends it.
+
+D1 reports the freed pages: deleting about 9,000 rows from the production database dropped its
+reported size from 498.93 MB to 496.21 MB, so the size after the migration shows what it moved.
+
+A restore of a backup that still holds attachment bytes is refused with `conflict` until the
+migration has run: staging writes a backup's states straight into `ops`, past the push's
+offload, and would put the bytes back.
+
+**There is no per-repository quota on the bucket.** Objects are named by their SHA-256 and only
+an enrolled device can upload, so the bucket grows only with distinct files a repository's own
+devices attach; a client uploading distinct junk is the case nothing bounds. Watch the bucket's
+size in the dashboard alongside the database's.
 
 The repository is **public**. No account id, no database id, no token and no
 `workers.dev` URL containing the account subdomain may enter a committed file.

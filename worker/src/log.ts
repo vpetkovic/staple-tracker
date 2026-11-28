@@ -85,5 +85,18 @@ export function tokenFingerprint(digest: ArrayBuffer): string {
  * the rest is in the D1 error the platform records on its own side.
  */
 export function errorKind(err: unknown): string {
+  if (isStorageFull(err)) return "storage_full";
   return err instanceof Error ? err.name : typeof err;
+}
+
+/**
+ * D1 refusing a write because the database, or the account, is at its storage limit
+ * (https://developers.cloudflare.com/d1/observability/debug-d1/), or SQLite's own
+ * `SQLITE_FULL`. Read from the message, which is never logged: the classification is
+ * the only thing that leaves this function.
+ */
+const STORAGE_FULL = /exceeded maximum db size|maximum account storage limit|database or disk is full|sqlite_full/i;
+
+function isStorageFull(err: unknown): boolean {
+  return err instanceof Error && STORAGE_FULL.test(err.message);
 }

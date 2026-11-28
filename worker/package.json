@@ -9,7 +9,8 @@
     "typecheck": "wrangler types >/dev/null && tsc --noEmit",
     "dev": "wrangler dev --local --persist-to ./.wrangler/state",
     "migrate:local": "wrangler d1 migrations apply staple-sync-dev --local",
-    "lint:logs": "node ./scripts/lint-logs.mjs"
+    "lint:logs": "node ./scripts/lint-logs.mjs",
+    "migrate:blobs": "node ./scripts/migrate-blobs.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.1.4",

@@ -305,9 +305,9 @@ export class AutoSyncScheduler {
          */
         rateLimitWaitMs: 0,
         timeoutMs: decision.bound.budgetMs,
+        budgetMs: decision.bound.budgetMs,
         fetchImpl: this.guard(controller.signal),
       });
-
       const ms = this.now() - startedAt;
       this.persist(target.repositoryId, {
         lastAttemptAt: new Date(startedAt).toISOString(),
@@ -321,6 +321,21 @@ export class AutoSyncScheduler {
         `${trigger} synced in ${ms}ms — pushed ${report.pushed.applied}, pulled ` +
           `${report.pulled.operations}, pending ${report.pending}`,
       );
+      /**
+       * A file too large for the budget waits in the outbox (`blob-sync.ts`, "Budgeted runs").
+       * A long-running surface sends it now, in a run without the budget that `stop()` still
+       * cancels: nobody waits on a session tick, and otherwise only a person's sync would.
+       */
+      if (trigger === "session" && report.files?.deferred) {
+        const unbounded = new AbortController();
+        this.controller = unbounded;
+        try {
+          await sync(target.db, target.repositoryId, { home, attempts: 1, rateLimitWaitMs: 0, fetchImpl: this.guard(unbounded.signal) });
+        } catch (error) {
+          this.debug?.(`session follow-up for a large file stopped: ${messageOf(error)}`);
+        }
+      }
+
       return { status: "synced", report, ms };
     } catch (error) {
       const ms = this.now() - startedAt;

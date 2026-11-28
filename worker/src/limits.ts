@@ -139,6 +139,13 @@ export interface Capabilities {
    * says this.
    */
   members: true;
+  /**
+   * The blob store for attachment bytes (`blobs.ts`), present only when the Worker has its
+   * bucket. A client uploads every file before pushing its create, and fetches the bytes of a
+   * create that arrives without them, only from a service that says this. Additive, like
+   * `members`: the protocol range does not move.
+   */
+  blobs?: { maxBytes: number };
 }
 
 export function capabilities(env: Env): Capabilities {
@@ -151,8 +158,16 @@ export function capabilities(env: Env): Capabilities {
     maxSnapshotPageSize: MAX_SNAPSHOT_PAGE,
     orphanEndReasons: [...ORPHAN_END_REASONS].sort(),
     members: true,
+    ...(env.BLOBS ? { blobs: { maxBytes: BLOB_MAX_BYTES } } : {}),
   };
 }
+
+/**
+ * The largest attachment the blob store takes: the client's `ATTACH_MAX_BYTES`
+ * (`src/core/attachments.ts`), so every file a client may attach can travel. A blob upload is
+ * sized from `Content-Length` and streamed to R2, never parsed, so this ceiling costs no CPU.
+ */
+export const BLOB_MAX_BYTES = 32 * 1024 * 1024;
 
 /** Entities returned per snapshot page. Bounded and resumable, like a pull page. */
 export const MAX_SNAPSHOT_PAGE = 500;

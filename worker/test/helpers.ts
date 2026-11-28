@@ -18,6 +18,17 @@ export async function sha256Hex(input: string): Promise<number[]> {
   return [...new Uint8Array(digest)];
 }
 
+/** A file's SHA-256 as the blob store names it: 64 lowercase hex characters. */
+export async function hexDigest(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Bytes as an older client inlined them in an attachment create. */
+export function base64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
 /**
  * Provision a repository and a device credential directly in D1.
  *

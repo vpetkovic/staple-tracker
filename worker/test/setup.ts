@@ -53,4 +53,10 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM devices"),
     env.DB.prepare("DELETE FROM repos"),
   ]);
+  // And the blob store, which no table truncation reaches.
+  for (;;) {
+    const listed = await env.BLOBS.list({ limit: 1000 });
+    if (listed.objects.length > 0) await env.BLOBS.delete(listed.objects.map((o) => o.key));
+    if (!listed.truncated) break;
+  }
 });

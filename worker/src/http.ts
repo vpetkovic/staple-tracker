@@ -73,7 +73,11 @@ export function negotiateProtocol(request: Request): number {
  * and every legitimate Staple client sends a buffered body.
  */
 export function assertBodySize(request: Request, plan: Plan): void {
-  const max = maxBodyBytes(plan);
+  assertContentLength(request, maxBodyBytes(plan));
+}
+
+/** The same check against any ceiling: a blob upload's is one file's, not a batch's (`blobs.ts`). */
+export function assertContentLength(request: Request, max: number): void {
   const header = request.headers.get("Content-Length");
   if (header === null) {
     throw new SyncError("validation", "Content-Length is required", { maxBytes: max });

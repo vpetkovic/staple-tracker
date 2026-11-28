@@ -80,6 +80,7 @@ function report(): SyncReport {
     seed: null,
     withheld: [],
     caughtUp: null,
+    files: null,
     at: new Date().toISOString(),
   };
 }

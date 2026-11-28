@@ -72,6 +72,7 @@
  */
 
 import { type Session, sha256 } from "./auth.js";
+import { deleteRepositoryBlobs } from "./blobs.js";
 import { entityKey } from "./cursor.js";
 import type { Env } from "./env.js";
 import { protocolForEntities } from "./envelope.js";
@@ -620,6 +621,33 @@ async function stagedCount(env: Env, repoId: string, restore: RestoreRow): Promi
  * is that snapshot, it is an ordinary backup row, and it is restorable by exactly the
  * same route that is about to run — which is the only way to know it works.
  */
+/**
+ * Whether any attachment in this backup still carries its bytes: in the inline backup's own
+ * entities, or, for a fold backup, in the checkpoint at or below its cutoff or in the operations
+ * a fold not yet there would read. What `scripts/blob-migration.js` rewrites.
+ */
+async function holdsAttachmentBytes(env: Env, repoId: string, source: BackupRow): Promise<boolean> {
+  const hit =
+    source.content === "inline"
+      ? env.DB.prepare(
+          `SELECT 1 AS hit FROM backups b, json_each(b.state, '$.entities') e
+            WHERE b.repo_id = ?1 AND b.backup_id = ?2
+              AND json_extract(e.value, '$.entity') = 'attachment'
+              AND json_extract(e.value, '$.state.bytes') IS NOT NULL
+            LIMIT 1`,
+        ).bind(repoId, source.backup_id)
+      : env.DB.prepare(
+          `SELECT 1 AS hit WHERE
+             EXISTS (SELECT 1 FROM fold_versions
+                      WHERE repo_id = ?1 AND epoch = ?2 AND seq <= ?3 AND entity = 'attachment'
+                        AND json_extract(state, '$.bytes') IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM ops
+                         WHERE repo_id = ?1 AND epoch = ?2 AND seq <= ?3 AND entity = 'attachment'
+                           AND verb = 'create' AND json_extract(payload, '$.bytes') IS NOT NULL)`,
+        ).bind(repoId, source.epoch, source.cutoff_seq);
+  return (await hit.first()) !== null;
+}
+
 async function beginRestore(
   env: Env,
   session: Session,
@@ -703,6 +731,20 @@ async function beginRestore(
       "protocol_unsupported",
       "this backup contains operations this request's protocol cannot read; upgrade before restoring it",
       { min: PROTOCOL_MIN, max: PROTOCOL_MAX, requiredProtocol: source.protocol },
+    );
+  }
+
+  /**
+   * A backup that still holds attachment bytes in D1 is not staged while this Worker keeps them
+   * in R2 (`blobs.ts`): staging writes its states straight into `ops`, past the push's offload,
+   * and would put back what the blob migration took out. One statement, before anything else.
+   */
+  if (env.BLOBS && (await holdsAttachmentBytes(env, session.repoId, source))) {
+    throw new SyncError(
+      "conflict",
+      "this backup still holds attachment bytes in the sync database, which this service now keeps in its " +
+        "blob store. Its operator must run the blob migration (`npm run migrate:blobs` in worker/, " +
+        'README.md "Attachment bytes in R2") before it can be restored. Nothing was changed.',
     );
   }
 
@@ -1434,6 +1476,14 @@ export async function purgeRepository(
       "validation",
       "purge refused: `confirm` does not match this repository's id. Nothing was deleted.",
       { confirmation: "mismatch" },
+    );
+  }
+
+  // The files first, while the rows still exist (`deleteRepositoryBlobs`).
+  if (!(await deleteRepositoryBlobs(env, session.repoId))) {
+    throw new SyncError(
+      "unavailable",
+      "purge is still deleting this repository's files. Nothing else was deleted yet; run the same purge again to continue.",
     );
   }
 

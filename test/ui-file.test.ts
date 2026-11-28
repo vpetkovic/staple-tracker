@@ -44,10 +44,13 @@ beforeAll(async () => {
     text: ws.store.attachFile(issue.identifier, { filename: "build.log", bytes: text, author: "ada" }),
     pdf: ws.store.attachFile(issue.identifier, { filename: "notes.pdf", bytes: pdf, author: "ada" }),
     // Different bytes from the png, so deleting this blob leaves the image intact.
-    gap: ws.store.attachFile(issue.identifier, { filename: "remote.bin", bytes: Buffer.from("bytes that stayed on the other device"), author: "ada" }),
+    gap: ws.store.attachFile(issue.identifier, { filename: "remote.bin", bytes: Buffer.from("bytes still on their way from the service"), author: "ada" }),
+    local: ws.store.attachFile(issue.identifier, { filename: "kept.bin", bytes: Buffer.from("bytes that stayed on the other device"), author: "ada" }),
   };
   for (const [key, meta] of Object.entries(attached)) id[key] = meta.id;
   ws.store.db.prepare("DELETE FROM attachment_bytes WHERE sha256 = ?").run(attached.gap.sha256);
+  ws.store.db.prepare("DELETE FROM attachment_bytes WHERE sha256 = ?").run(attached.local.sha256);
+  ws.store.db.prepare("UPDATE attachments SET byte_sync = 'local' WHERE id = ?").run(attached.local.id);
   ws.store.db.close();
 
   ui = startUiServer({ port: 0, hub: false, db: ws.dbPath });
@@ -112,8 +115,16 @@ describe("GET /api/file", () => {
     }
   });
 
-  it("says when the bytes never arrived, and does not send an empty file", async () => {
+  it("says when the bytes have not arrived yet, and does not send an empty file", async () => {
     const res = await get(`/api/file?id=${id.gap}`);
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { code: string; message: string };
+    expect(body.code).toBe("not_found");
+    expect(body.message).toMatch(/has not been downloaded to this device yet/);
+  });
+
+  it("says when the bytes stayed on the device that attached them", async () => {
+    const res = await get(`/api/file?id=${id.local}`);
     expect(res.status).toBe(404);
     const body = (await res.json()) as { code: string; message: string };
     expect(body.code).toBe("not_found");

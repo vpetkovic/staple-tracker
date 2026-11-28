@@ -38,12 +38,13 @@ import {
   removeMember,
   renameMember,
 } from "./members.js";
+import { assertSha256, getBlob, putBlob } from "./blobs.js";
 import { scheduledCatchUp } from "./catch-up.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
-import { assertBodySize, assertRateLimit, assertTls, negotiateProtocol } from "./http.js";
+import { assertBodySize, assertContentLength, assertRateLimit, assertTls, negotiateProtocol } from "./http.js";
 import { acquireLease, releaseLease, renewLease } from "./leases.js";
-import { capabilities, planOf } from "./limits.js";
+import { BLOB_MAX_BYTES, capabilities, planOf } from "./limits.js";
 import { errorKind, log } from "./log.js";
 import { pull } from "./pull.js";
 import { push } from "./push.js";
@@ -70,17 +71,25 @@ export default {
       // never its message, never the request. A D1 failure can echo the statement that
       // failed, and while every statement here is parameterised and the credential
       // lookup binds a digest rather than a secret, "it would only leak a hash" is not
-      // a reason to emit one.
+      // a reason to emit one. A full database is the one failure named for what it is
+      // (`errorKind`), in the log and to the person reading the client's message.
+      const code = errorKind(err);
       log({
         event: "error",
         status: 503,
-        code: errorKind(err),
+        code,
         method: request.method,
         route: routeShape(request),
         duration_ms: Date.now() - startedAt,
       });
-      return new SyncError("unavailable", "the sync service could not complete this request")
-        .toResponse();
+      // Still `unavailable` on the wire: every released client maps a code it does not
+      // know to `unavailable` anyway (`vocabulary.ts`), and this one keeps the retry.
+      return new SyncError(
+        "unavailable",
+        code === "storage_full"
+          ? "the sync service is out of storage: its database is full, so nothing can be written until its operator frees space"
+          : "the sync service could not complete this request",
+      ).toResponse();
     }
   },
   /**
@@ -124,7 +133,7 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
   if (segments[1] !== "repos" || segments.length < 3) {
     throw new SyncError("not_found", "unknown route");
   }
-  const repoId = decodeURIComponent(segments[2]!);
+  const repoId = segment(segments[2]!);
   const tail = segments.slice(3);
 
   // Connect is repository-scoped but pre-credential: the caller does not have a device
@@ -144,7 +153,7 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
     return createJoinRequest(request, env, repoId, protocol, startedAt);
   }
   if (tail.length === 2 && tail[0] === "join-requests" && request.method === "GET") {
-    return collectJoinRequest(request, env, repoId, decodeURIComponent(tail[1]!), protocol, startedAt);
+    return collectJoinRequest(request, env, repoId, segment(tail[1]!), protocol, startedAt);
   }
 
   // Everything past here is authenticated, scoped and rate limited, in that order.
@@ -153,7 +162,11 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
   // without spending a database query on it, and from `Content-Length` rather than the
   // parsed body because the free plan's 10 ms of CPU is not enough to parse a
   // multi-megabyte body just to discover it was too big.
-  if (hasBody(request)) assertBodySize(request, planOf(env));
+  //
+  // A blob upload is one file, sized against the file ceiling rather than a batch's
+  // (`blobs.ts`), and checked here for the same reason.
+  if (tail.length === 2 && tail[0] === "blobs" && request.method === "PUT") assertContentLength(request, BLOB_MAX_BYTES);
+  else if (hasBody(request)) assertBodySize(request, planOf(env));
 
   const session = await authenticate(request, env);
   assertRepoScope(session, repoId);
@@ -180,6 +193,14 @@ async function route(
     throw new SyncError("validation", "method not allowed");
   }
 
+  // /v1/repos/{repoId}/blobs/{sha256} — attachment bytes (`blobs.ts`)
+  if (tail.length === 2 && tail[0] === "blobs") {
+    const sha256 = assertSha256(segment(tail[1]!));
+    if (method === "PUT") return putBlob(request, env, session, sha256);
+    if (method === "GET") return getBlob(env, session, sha256);
+    throw new SyncError("validation", "method not allowed");
+  }
+
   // /v1/repos/{repoId}/snapshot
   if (tail.length === 1 && tail[0] === "snapshot" && method === "GET") {
     return snapshot(request, env, session, protocol, startedAt);
@@ -191,11 +212,11 @@ async function route(
   }
   // /v1/repos/{repoId}/leases/{entityId}/renew
   if (tail.length === 3 && tail[0] === "leases" && tail[2] === "renew" && method === "POST") {
-    return renewLease(request, env, session, protocol, decodeURIComponent(tail[1]!));
+    return renewLease(request, env, session, protocol, segment(tail[1]!));
   }
   // /v1/repos/{repoId}/leases/{entityId}
   if (tail.length === 2 && tail[0] === "leases" && method === "DELETE") {
-    return releaseLease(request, env, session, protocol, decodeURIComponent(tail[1]!));
+    return releaseLease(request, env, session, protocol, segment(tail[1]!));
   }
 
   // Backup, restore and purge. Disaster recovery, not convergence — see backups.ts.
@@ -220,12 +241,12 @@ async function route(
 
   // /v1/repos/{repoId}/backups/{backupId}
   if (tail.length === 2 && tail[0] === "backups" && method === "DELETE") {
-    return deleteBackup(env, session, protocol, decodeURIComponent(tail[1]!));
+    return deleteBackup(env, session, protocol, segment(tail[1]!));
   }
 
   // /v1/repos/{repoId}/backups/{backupId}/restore — resumable; call until `done`
   if (tail.length === 3 && tail[0] === "backups" && tail[2] === "restore" && method === "POST") {
-    return restoreBackup(request, env, session, protocol, decodeURIComponent(tail[1]!), startedAt);
+    return restoreBackup(request, env, session, protocol, segment(tail[1]!), startedAt);
   }
 
   // /v1/repos/{repoId} — purge. A separate verb on the repository itself, never a
@@ -241,7 +262,7 @@ async function route(
   }
   // /v1/repos/{repoId}/devices/{deviceId}
   if (tail.length === 2 && tail[0] === "devices" && method === "DELETE") {
-    return revokeDevice(env, session, protocol, decodeURIComponent(tail[1]!));
+    return revokeDevice(env, session, protocol, segment(tail[1]!));
   }
 
   // Members and join requests. See members.ts for who may do what.
@@ -251,7 +272,7 @@ async function route(
   }
   // /v1/repos/{repoId}/join-requests/{code}/approve and /deny
   if (tail.length === 3 && tail[0] === "join-requests" && method === "POST") {
-    const code = decodeURIComponent(tail[1]!);
+    const code = segment(tail[1]!);
     if (tail[2] === "approve") return approveJoinRequest(request, env, session, protocol, code);
     if (tail[2] === "deny") return denyJoinRequest(env, session, protocol, code);
   }
@@ -261,7 +282,7 @@ async function route(
   }
   // /v1/repos/{repoId}/members/{memberId}
   if (tail.length === 2 && tail[0] === "members") {
-    const memberId = decodeURIComponent(tail[1]!);
+    const memberId = segment(tail[1]!);
     if (method === "PATCH") return renameMember(request, env, session, protocol, memberId);
     if (method === "DELETE") return removeMember(env, session, protocol, memberId);
     throw new SyncError("validation", "method not allowed");
@@ -283,6 +304,18 @@ function assertDeviceHeader(request: Request, session: Session): void {
   const header = request.headers.get("Staple-Device");
   if (header !== null && header !== session.deviceId) {
     throw new SyncError("forbidden", "Staple-Device does not match the credential's device");
+  }
+}
+
+/**
+ * A path segment, decoded. A malformed percent-encoding is the caller's mistake, refused as
+ * `validation`, not an unexpected throw answered as `unavailable` and retried.
+ */
+function segment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new SyncError("validation", "a path segment is not valid percent-encoding");
   }
 }
 

@@ -35,7 +35,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { resourcePayload, linkPayload, stackPayload, type ResourceRow, type LinkRow } from "../integrations/link-store.js";
-import { attachmentPayload, readAttachment, readAttachmentBytes } from "../attachments.js";
+import { attachmentPayload, byteSyncFor, readAttachment, readAttachmentBytes } from "../attachments.js";
 import { tx } from "../db.js";
 import { moveIdentifier } from "../identifier-moves.js";
 import { IDEA_COUNTER_KEY, formatIdeaNumber, isIdeaNumber, nextIdeaNumber, parseIdeaNumber } from "../idea-numbers.js";
@@ -720,19 +720,21 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
   }
 
   /**
-   * Files. Metadata always. Bytes only when this device still holds them and the
-   * file was inlined — a local file, or an inlined file whose blob is gone, seeds
-   * as local so a receiver is not told the bytes are coming.
+   * Files. Metadata always. A local file, or an inlined file whose blob is gone, seeds as local
+   * so a receiver is not told the bytes are coming. The bytes ride inside the create only when the
+   * file is small enough to inline (`byteSyncFor`): a file up to `ATTACH_MAX_BYTES` can be
+   * `inline` since the blob store, and its create goes without them, for the push to upload from
+   * this device's copy, or to send as local to a service without one (`blob-sync.ts`).
    */
   for (const row of db.prepare("SELECT id FROM attachments ORDER BY created_at, id").all() as Array<{ id: string }>) {
     const meta = readAttachment(db, row.id)!;
-    const bytes = meta.byteSync === "inline" ? readAttachmentBytes(db, meta.sha256) : null;
-    const seeded = bytes === null ? { ...meta, byteSync: "local" as const } : meta;
+    const held = meta.byteSync === "inline" ? readAttachmentBytes(db, meta.sha256) : null;
+    const seeded = held === null ? { ...meta, byteSync: "local" as const } : meta;
     out.push({
       entity: "attachment",
       entityId: meta.id,
       label: `${meta.filename} on ${identifierOf(db, meta.issueId)}`,
-      payload: attachmentPayload(seeded, bytes),
+      payload: attachmentPayload(seeded, held !== null && byteSyncFor(meta.size) === "inline" ? held : null),
       actor: meta.author,
       at: meta.createdAt,
     });

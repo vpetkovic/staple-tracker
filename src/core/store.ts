@@ -8550,9 +8550,12 @@ export class WorkspaceStore {
     if (!meta) throw new StapleError("not_found", `No file ${id}.`);
     const bytes = readAttachmentBytes(this.db, meta.sha256);
     if (!bytes) {
+      // An `inline` file's bytes travel; they have not arrived yet (`cloud/blob-sync.ts`).
       throw new StapleError(
         "not_found",
-        `File ${meta.filename} (${id}) has no bytes on this device. It was stored local-only and did not travel with sync.`,
+        meta.byteSync === "inline"
+          ? `File ${meta.filename} (${id}) has not been downloaded to this device yet. The next \`staple cloud sync\` fetches it.`
+          : `File ${meta.filename} (${id}) has no bytes on this device. It was stored local-only and did not travel with sync.`,
         { id, byteSync: meta.byteSync, sha256: meta.sha256 },
       );
     }

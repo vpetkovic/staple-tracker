@@ -30,6 +30,7 @@
  * nothing here is a network primitive.
  */
 import { randomUUID } from "node:crypto";
+import { ATTACH_MAX_BYTES, sha256Hex } from "../../src/core/attachments.js";
 import { isRetryable, type ErrorCode } from "../../worker/src/errors.js";
 import { columnSpellingWins } from "../../src/core/cloud/apply.js";
 import { settleRevisionCreate, writtenAs } from "../../src/core/cloud/revision-placement.js";
@@ -281,7 +282,14 @@ export interface FakeServerOptions {
    */
   pageWork?: number;
   restorePageWork?: number;
+  /**
+   * The blob store (`worker/src/blobs.ts`): advertised as `blobs` in capabilities, served at
+   * `PUT`/`GET /blobs/{sha256}`, and an inline attachment create's bytes moved into it at push.
+   * Off unless given, which is a Worker from before it, or one deployed without its bucket.
+   */
+  blobs?: boolean;
 }
+
 
 /** The Worker's step and read constants (`worker/src/limits.ts`), reproduced: that file reaches the Worker's types. */
 const FOLD_RETRY_MS = 1_000;
@@ -439,6 +447,9 @@ export class FakeSyncServer {
   readonly backups: FakeBackup[] = [];
   readonly restores: FakeRestore[] = [];
 
+  /** The blob store's objects, by SHA-256, when {@link FakeServerOptions.blobs} is on. */
+  readonly blobs = new Map<string, Buffer>();
+
   /**
    * `repos.vocabulary` (migration 0005): null until the first push or restore claims it,
    * and never changed afterwards. Public so a test can read what was claimed.
@@ -473,6 +484,7 @@ export class FakeSyncServer {
       pageBytes: 1024 * 1024,
       pageWork: 6_000_000,
       restorePageWork: 1_500_000,
+      blobs: false,
       ...options,
     };
     this.vocabulary = this.options.vocabulary;
@@ -629,7 +641,44 @@ export class FakeSyncServer {
       maxSnapshotPageSize: this.options.maxSnapshotPageSize,
       // `worker/src/limits.ts`: absent when a test plays a Worker from before the orchestrator lane.
       ...(this.options.orphanEndReasons !== null ? { orphanEndReasons: this.options.orphanEndReasons } : {}),
+      ...(this.options.blobs ? { blobs: { maxBytes: ATTACH_MAX_BYTES } } : {}),
     };
+  }
+
+  /** `worker/src/blobs.ts`: the bytes are checked against the name they are stored under. */
+  private blobRoute(method: string, sha256: string, body: unknown): Response {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) throw new ServerError(400, "validation", "a blob is named by its SHA-256");
+    if (method === "PUT") {
+      const bytes = Buffer.from(body as Uint8Array);
+      if (bytes.byteLength > ATTACH_MAX_BYTES) throw new ServerError(413, "payload_too_large", "too large", { maxBytes: ATTACH_MAX_BYTES });
+      if (sha256Hex(bytes) !== sha256) {
+        throw new ServerError(400, "validation", "the bytes do not match the SHA-256 they were named by");
+      }
+      this.blobs.set(sha256, bytes);
+      return this.json(200, { sha256, size: bytes.byteLength });
+    }
+    if (method === "GET") {
+      const held = this.blobs.get(sha256);
+      if (!held) throw new ServerError(404, "not_found", "this repository holds no file with that SHA-256");
+      return new Response(new Uint8Array(held), {
+        status: 200,
+        headers: { "content-type": "application/octet-stream", "content-length": String(held.byteLength) },
+      });
+    }
+    throw new ServerError(400, "validation", "method not allowed");
+  }
+
+  /** `offloadAttachmentBytes` in `worker/src/blobs.ts`: an older client's inline bytes go to the store. */
+  private offloadBytes<T extends { entity: string; verb: string; payload: unknown }>(op: T): T {
+    const payload = op.payload as Record<string, unknown>;
+    if (!this.options.blobs || op.entity !== "attachment" || op.verb !== "create" || typeof payload.bytes !== "string") return op;
+    const { bytes, ...metadata } = payload;
+    const raw = Buffer.from(bytes as string, "base64");
+    if (raw.byteLength !== metadata.size || sha256Hex(raw) !== metadata.sha256) {
+      throw new ServerError(400, "validation", "carries bytes that do not match its size or SHA-256");
+    }
+    this.blobs.set(metadata.sha256 as string, raw);
+    return { ...op, payload: metadata };
   }
 
   private async route(
@@ -667,6 +716,8 @@ export class FakeSyncServer {
     }
     if (tail === "/ops" && method === "GET") return this.pull(session, url, protocol);
     if (tail === "/snapshot" && method === "GET") return this.snapshot(session, url, protocol);
+    const blob = /^\/blobs\/([^/]+)$/.exec(tail);
+    if (blob && this.options.blobs) return this.blobRoute(method, decodeURIComponent(blob[1]!), body);
 
     // Backup, restore and purge. Modelled on worker/src/backups.ts, including the
     // property that matters most: a restore MATERIALISES the backup into the new
@@ -1048,7 +1099,7 @@ export class FakeSyncServer {
     }
 
     // Validated WHOLE, before a single row is written.
-    const ops = body.ops.map((raw, index) => this.validate(raw, index, session, protocol));
+    const ops = body.ops.map((raw, index) => this.offloadBytes(this.validate(raw, index, session, protocol)));
 
     /**
      * A batch may not mix the registry vocabulary with the workspace one — mirroring

@@ -540,8 +540,13 @@ describe("POST /v1/repos/{repoId}/ops — envelope validation", () => {
     const stored = await env.DB.prepare(`SELECT payload FROM ops WHERE repo_id = ?1 ORDER BY seq`)
       .bind(REPO)
       .all<{ payload: string }>();
+    // Verbatim, except an attachment's inline bytes, which go to the blob store (`blobs.ts`).
     expect(stored.results.map((row) => JSON.parse(row.payload))).toEqual(
-      EMITTED_PAYLOADS.map((recorded) => recorded.payload),
+      EMITTED_PAYLOADS.map(({ entity, verb, payload }) => {
+        if (entity !== "attachment" || verb !== "create") return payload;
+        const { bytes: _inR2, ...metadata } = payload;
+        return metadata;
+      }),
     );
   });
 
