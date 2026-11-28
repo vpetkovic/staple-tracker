@@ -48,6 +48,7 @@ import { kindAppearanceMapProblem, type KindAppearanceMap } from "./kind-appeara
 import { mappingProblem } from "./integrations/mapping-format.js";
 import { DEFAULT_DISCOVERY_PATHS, discoveryPathsProblem } from "./plan-discovery-paths.js";
 import { COST_MODEL_KEYS, DEFAULT_COST_MODEL, costModelPartProblem, type CostModelPart } from "./analytics/cost-model.js";
+import { savedFiltersProblem } from "./saved-filters.js";
 
 
 export type SettingScope = "workspace" | "global";
@@ -199,6 +200,14 @@ const categories: SettingCategory[] = [
     scope: "workspace",
     editor: "page",
     order: 60,
+  },
+  {
+    id: "filters",
+    label: "Saved filters",
+    description: "Named addresses of a view, its filters and its search, opened from the command palette. Shared with every device; saved, renamed and deleted from the palette.",
+    scope: "workspace",
+    editor: "page",
+    order: 70,
   },
   {
     id: "machine",
@@ -361,6 +370,12 @@ const definitions: SettingDefinition[] = [
     schema: { type: "json", validate: discoveryPathsProblem, hint: "a JSON list of repo-relative paths or globs, matched in any case" },
     default: [...DEFAULT_DISCOVERY_PATHS], version: 1, sensitivity: "normal",
     ui: { label: "Where to look for plan files", description: "Repo-relative paths or globs under the workspace root. * matches within a folder name, ** any depth; a plain path is that file or everything under that folder.", control: "text", order: 10 },
+  },
+  {
+    key: "filters.saved", category: "filters", scope: "workspace",
+    schema: { type: "json", validate: savedFiltersProblem, hint: 'a JSON list of {"name", "address"} entries; names are used once' },
+    default: Object.freeze([]) as readonly unknown[], version: 1, sensitivity: "normal",
+    ui: { label: "Saved filters", description: "Each a name and the address it opens: a view, its filters and its search, as the web UI writes them in the page's address.", control: "text", order: 10 },
   },
   {
     key: "machine.browser",

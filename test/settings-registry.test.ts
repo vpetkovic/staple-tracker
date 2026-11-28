@@ -86,6 +86,8 @@ describe("the registered set", () => {
       "analytics.company",
       // Where the Plan files tray looks (edited in the tray).
       "plan.discoveryPaths",
+      // The saved filters (opened, saved, renamed and deleted from the command palette).
+      "filters.saved",
     ]);
   });
 
@@ -99,6 +101,7 @@ describe("the registered set", () => {
       // Edited on its own page; `settingRegistryView` leaves it out of the Settings screen.
       "analytics:workspace:page",
       "plan:workspace:page",
+      "filters:workspace:page",
       "machine:global:fields",
     ]);
     expect(settingCategoriesFor("global").map((c) => c.id)).toEqual(["machine"]);

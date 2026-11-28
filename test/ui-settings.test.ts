@@ -501,6 +501,7 @@ describe("registered settings on /api/settings", () => {
       ),
       // Where the Plan files tray looks: served, edited in the tray.
       "plan.discoveryPaths": { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
+      "filters.saved": { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
     });
     expect(settings.unknownKeys).toEqual([]);
     expect(settings.global.path).toBe(join(home, "config.json"));

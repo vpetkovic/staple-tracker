@@ -585,8 +585,26 @@ export type VocabularyOp =
   | { op: "reorder"; ids: string[] }
   | { op: "remove"; id: string; migrateTo?: string | null };
 
-/** One op in a `target: "settings"` batch: set a registered workspace value, or clear it. */
-export type SettingOp = { op: "set"; key: string; value: unknown } | { op: "reset"; key: string };
+/**
+ * One op in a `target: "settings"` batch: set a registered workspace value, or clear it.
+ * `expect` writes nothing: it refuses the whole batch (`conflict`) unless the setting's
+ * effective value is still `value`. A client that edits a list by writing the whole list back
+ * (the saved filters) puts it first, so a change made on another device in between is never
+ * silently overwritten.
+ */
+export type SettingOp =
+  | { op: "set"; key: string; value: unknown }
+  | { op: "reset"; key: string }
+  | { op: "expect"; key: string; value: unknown };
+
+/** A value as canonical JSON: object keys sorted, so two equal values compare equal as strings. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, inner: unknown) =>
+    inner !== null && typeof inner === "object" && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : inner,
+  );
+}
 
 /**
  * SQL literal list for an `IN (…)` fragment.
@@ -2509,6 +2527,11 @@ export class WorkspaceStore {
             break;
           case "reset":
             this.resetSetting(op.key, actor, person);
+            break;
+          case "expect":
+            if (canonicalJson(this.getSetting(op.key)) !== canonicalJson(op.value)) {
+              throw new StapleError("conflict", `"${op.key}" changed since it was read; read it again and make the change on the current value`, { key: op.key });
+            }
             break;
           default:
             throw new StapleError("validation", `Unknown setting op "${(op as { op: string }).op}"`);

@@ -27,7 +27,13 @@ export function GuardRefusal({
   refusal,
   onDismiss,
   className,
+  heading = "refused by the store",
 }: {
+  /**
+   * What refused it. The store, unless the surface refused the change itself before any
+   * write (the palette's saved filters check a name against the list it holds).
+   */
+  heading?: string;
   refusal: Refusal;
   onDismiss?: () => void;
   className?: string;
@@ -76,7 +82,7 @@ export function GuardRefusal({
         />
         <div className="min-w-0 flex-1">
           <div className="text-[11px] font-medium tracking-[var(--tracking-eyebrow)] text-muted-foreground uppercase">
-            refused by the store
+            {heading}
           </div>
           {/* The store's own sentence. Verbatim, wrap-anywhere so a long blocker list
               does not widen whatever this is sitting in. */}

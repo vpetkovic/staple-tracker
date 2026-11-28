@@ -89,6 +89,7 @@ function session(over: Partial<StapleSession> = {}): StapleSession {
     projects: { data: [], error: undefined, loading: false, reload: noop },
     focusProject: noop,
     showAllTasks: noop,
+    openAddress: noop,
     ws: "staple",
     setWs: noop,
     issues: { data: BOARD, error: undefined, loading: false, reload: noop },

@@ -61,7 +61,7 @@ holds the search field and **New task**.
 
 | Keys | Does |
 | --- | --- |
-| `⌘K` / Ctrl-K | the command palette: jump to a view, a task or a setting |
+| `⌘K` / Ctrl-K | the command palette: jump to a view, a task, a saved filter or a setting |
 | `c` | New task |
 | `[` | shrink the rail to icons, or widen it again |
 | `j` / `k` | next or previous task while one is open |
@@ -89,6 +89,14 @@ shows its progress.
 The **quick filters** (*My tasks*, *In progress*, *Blocked*, *High priority*),
 **Filter**, **Group**, **Sort** and search shape the list. Change a status from its
 icon, and click a ticket to open it (step 7).
+
+To keep a filter, on Tasks or the Graph press `⌘K` and choose *Save current
+filter as…*, then type a name. It keeps the view, its filters and the search
+under that name, and every
+device of the workspace sees it: *Saved filter: In review* in the palette opens
+that view again, filtered as it was saved. *Rename a saved filter…* and *Delete a
+saved filter…* are in the palette too, and a name is used once. On *All
+workspaces* there is no workspace to keep one in, so pick a workspace first.
 
 ## 4. Queue: what agents take next
 

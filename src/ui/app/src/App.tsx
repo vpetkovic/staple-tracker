@@ -564,6 +564,19 @@ export function App() {
   const showAllTasks = useCallback(() => showTasksOf([]), [showTasksOf]);
 
   /**
+   * A saved filter opened from the palette (lib/session.ts `openAddress`): its filters replace
+   * that view's in this workspace, then the page goes there. Through `goToView`, so the trip
+   * is the same navigation any view switch is (a history step when the view changes).
+   */
+  const openAddress = useCallback(
+    (target: { view: ViewName; filters: FilterState }) => {
+      setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, target.view), target.filters));
+      goToView(target.view);
+    },
+    [ws, goToView],
+  );
+
+  /**
    * SWITCHING WORKSPACE KEEPS THE PAGE — `afterWorkspaceSwitch` in lib/session-url.ts. The
    * view stays (except Usage, which is in no workspace and gives way to Tasks); the milestone
    * focus (a milestone of the workspace being left) does not; the filters are the target
@@ -751,6 +764,7 @@ export function App() {
       projects,
       focusProject,
       showAllTasks,
+      openAddress,
       ws,
       setWs,
       issues,
@@ -790,6 +804,7 @@ export function App() {
     projects,
     focusProject,
     showAllTasks,
+    openAddress,
     ws,
     issues,
     filters,
