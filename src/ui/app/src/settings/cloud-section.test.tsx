@@ -502,7 +502,7 @@ describe("Workspace → Cloud sync shows a failing sync and offers Sync now", ()
     expect(html).toContain('data-cloud-failure="sync_failing"');
     expect(html).toContain("93 tries in a row");
     expect(html).toContain("The sync database is full.");
-    expect(html).toContain("data-cloud-sync-now");
+    expect(html).toContain("data-sync-now");
   });
 
   it("offers Sync now on a connected workspace in manual mode too, and shows how it went", () => {
@@ -511,13 +511,13 @@ describe("Workspace → Cloud sync shows a failing sync and offers Sync now", ()
       onSyncNow: NOOP,
       syncNow: { phase: "done", ok: true, text: "Synced: pushed 3, applied 0." },
     });
-    expect(html).toContain("data-cloud-sync-now");
-    expect(html).toContain('data-cloud-sync-result="ok"');
+    expect(html).toContain("data-sync-now");
+    expect(html).toContain('data-sync-result="ok"');
     expect(html).toContain("Synced: pushed 3, applied 0.");
   });
 
   it("offers nothing to sync on a disconnected workspace", () => {
-    expect(panel({ report: DISCONNECTED, onSyncNow: NOOP })).not.toContain("data-cloud-sync-now");
+    expect(panel({ report: DISCONNECTED, onSyncNow: NOOP })).not.toContain("data-sync-now");
   });
 });
 

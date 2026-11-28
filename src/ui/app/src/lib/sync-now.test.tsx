@@ -104,7 +104,7 @@ describe("where Sync now is offered", () => {
 
 describe("the button's three states", () => {
   const row = (state: Parameters<typeof SyncNowRow>[0]["state"]) =>
-    renderToStaticMarkup(<SyncNowRow attr="sync" state={state} onPress={() => {}} />);
+    renderToStaticMarkup(<SyncNowRow state={state} onPress={() => {}} />);
 
   it("idle: Sync now, pressable, no result", () => {
     const html = row({ phase: "idle" });

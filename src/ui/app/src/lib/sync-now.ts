@@ -11,6 +11,7 @@
  *
  * Pure apart from the three injected calls, so the flow is pinned without a browser.
  */
+import { getCloudStatus, getCloudWorkspaces, syncWorkspace } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import { plainAge } from "@/lib/plain-language";
 import type {
@@ -80,12 +81,28 @@ export async function runSyncNow(report: CloudSurfaceReport, deps: SyncNowDeps):
 }
 
 /**
+ * Sync now through the page's API: the list the caller already holds when it has one (the
+ * settings panel does), else read; then the status of `ws`, as the caller shows it.
+ */
+export function syncThisWorkspace(
+  report: CloudSurfaceReport,
+  ws: string | undefined,
+  known: HubCloudReport | null = null,
+): Promise<SyncNowResult> {
+  return runSyncNow(report, {
+    workspaces: known === null ? getCloudWorkspaces : async () => known,
+    sync: syncWorkspace,
+    status: () => getCloudStatus({ ws }),
+  });
+}
+
+/**
  * Automatic sync that keeps failing, in a person's words: since when, how many tries, the
  * cause, and the remedy. The core's `failure.summary` says the same with ISO times for a
  * terminal; a page says "9h".
  */
 export function syncFailingSentence(failing: AutoSyncFailing, now: number = Date.now()): string {
-  const age = (iso: string) => plainAge(Math.max(0, (now - Date.parse(iso)) / 1000));
+  const age = (iso: string) => plainAge((now - Date.parse(iso)) / 1000);
   const what =
     failing.attempts === 1
       ? `Automatic sync failed ${age(failing.at)} ago`

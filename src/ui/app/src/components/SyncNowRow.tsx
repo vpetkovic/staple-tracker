@@ -10,13 +10,10 @@ import { cn } from "@/lib/utils";
 export function SyncNowRow({
   state,
   onPress,
-  attr,
   disabled = false,
 }: {
   state: SyncNowState;
   onPress: () => void;
-  /** The data attribute prefix the surface's tests and screenshots select by. */
-  attr: "sync" | "cloud-sync";
   disabled?: boolean;
 }) {
   const running = state.phase === "running";
@@ -26,7 +23,7 @@ export function SyncNowRow({
         type="button"
         size="sm"
         variant="outline"
-        {...{ [`data-${attr}-now`]: "" }}
+        data-sync-now
         disabled={running || disabled}
         aria-busy={running}
         onClick={onPress}
@@ -37,7 +34,7 @@ export function SyncNowRow({
       {state.phase === "done" ? (
         <p
           role="status"
-          {...{ [`data-${attr}-result`]: state.ok ? "ok" : "failed" }}
+          data-sync-result={state.ok ? "ok" : "failed"}
           className={cn("min-w-0 text-[12px] leading-snug wrap-anywhere", state.ok ? "text-muted-foreground" : "text-[var(--status-task-icon-blocked)]")}
         >
           {state.text}

@@ -702,28 +702,29 @@ function reportFor(
     auto: connection.auto,
     backup: connection.backup,
     connectedAt: connection.connectedAt,
-    autoWaitingUntil: connection.auto ? autoWaitOf(home, workspace.repositoryId, options.now) : null,
-    autoSyncFailing:
-      connection.auto && state === "automatic" ? autoFailingOf(home, workspace.repositoryId) : null,
+    ...(connection.auto ? autoSyncOf(home, workspace.repositoryId, state, options.now) : {}),
   };
 }
 
-/** A wait automatic sync is keeping for this workspace, while it is still ahead. */
-function autoWaitOf(home: string, repositoryId: string, now: number = Date.now()): string | null {
+/**
+ * Automatic sync for this workspace, from one read of its clock: the wait it is keeping,
+ * while that is still ahead, and whether it is failing, as `staple cloud status` says both.
+ */
+function autoSyncOf(
+  home: string,
+  repositoryId: string,
+  state: HubConnectionState,
+  now: number = Date.now(),
+): { autoWaitingUntil: string | null; autoSyncFailing: AutoSyncFailing | null } {
   try {
-    const until = readAutoSyncState(home, repositoryId).nextEligibleAt;
-    return until !== null && Date.parse(until) > now ? until : null;
+    const clock = readAutoSyncState(home, repositoryId);
+    const until = clock.nextEligibleAt;
+    return {
+      autoWaitingUntil: until !== null && Date.parse(until) > now ? until : null,
+      autoSyncFailing: state === "automatic" ? autoSyncFailing(clock) : null,
+    };
   } catch {
-    return null;
-  }
-}
-
-/** Automatic sync that keeps failing for this workspace, as `staple cloud status` reports it. */
-function autoFailingOf(home: string, repositoryId: string): AutoSyncFailing | null {
-  try {
-    return autoSyncFailing(readAutoSyncState(home, repositoryId));
-  } catch {
-    return null;
+    return { autoWaitingUntil: null, autoSyncFailing: null };
   }
 }
 

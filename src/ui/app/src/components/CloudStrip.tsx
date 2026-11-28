@@ -218,7 +218,6 @@ export function CloudStrip({
   hub = null,
   compact = false,
   onSyncNow,
-  syncNow: initialSyncNow = { phase: "idle" },
 }: {
   report: CloudSurfaceReport | null;
   /** All workspaces: the hub's list, summarised. Used only when `report` is null. */
@@ -229,11 +228,9 @@ export function CloudStrip({
    * report. Without it the card offers no button: the card itself never reaches the network.
    */
   onSyncNow?: () => Promise<SyncNowResult>;
-  /** The control's starting state. Tests render each state through this. */
-  syncNow?: SyncNowState;
 }) {
   const [open, setOpen] = useState(false);
-  const [syncNow, setSyncNow] = useState<SyncNowState>(initialSyncNow);
+  const [syncNow, setSyncNow] = useState<SyncNowState>({ phase: "idle" });
   useBackToClose(open, () => setOpen(false));
   const summary = syncSummary(report) ?? (report === null ? hubSyncSummary(hub) : null);
   if (summary === null) return null;
@@ -291,14 +288,11 @@ export function CloudStrip({
         <Facts facts={summary.facts} />
         {onSyncNow && offersSyncNow(report) ? (
           <SyncNowRow
-            attr="sync"
             state={syncNow}
             onPress={() => {
               setSyncNow({ phase: "running" });
-              void onSyncNow().then(
-                (result) => setSyncNow(result.state),
-                () => setSyncNow({ phase: "done", ok: false, text: "Sync failed: the request did not complete." }),
-              );
+              // `runSyncNow` never rejects: a failure is a result.
+              void onSyncNow().then((result) => setSyncNow(result.state));
             }}
           />
         ) : null}

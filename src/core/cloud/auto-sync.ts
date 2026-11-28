@@ -386,18 +386,18 @@ export class AutoSyncScheduler {
           ? new Date(this.now() + Math.max(autoSyncBackoffMs(failures, this.random), asked)).toISOString()
           : null,
         lastOutcome: `${outcome.status} after ${ms}ms (${trigger})`,
-        lastFailure:
-          outcome.status === "failed" || outcome.status === "timeout"
-            ? {
-                code: outcome.status === "failed" ? outcome.code : null,
-                message:
-                  outcome.status === "failed"
-                    ? outcome.message
-                    : `Automatic sync did not finish within its ${decision.bound.budgetMs / 1000}s time limit.`,
-                at: attemptedAt,
-                since: before.lastFailure?.since ?? attemptedAt,
-              }
-            : null,
+        lastFailure: failed
+          ? {
+              ...(outcome.status === "failed"
+                ? { code: outcome.code, message: outcome.message }
+                : {
+                    code: null,
+                    message: `Automatic sync did not finish within its ${decision.bound.budgetMs / 1000}s time limit.`,
+                  }),
+              at: attemptedAt,
+              since: before.lastFailure?.since ?? attemptedAt,
+            }
+          : null,
       });
       this.debug?.(`${trigger} ${outcome.status} after ${ms}ms`);
       return outcome;

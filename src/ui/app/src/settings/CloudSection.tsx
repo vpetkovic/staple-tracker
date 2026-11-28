@@ -82,7 +82,7 @@ import {
 } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import { SyncNowRow } from "@/components/SyncNowRow";
-import { offersSyncNow, runSyncNow, syncFailingSentence, type SyncNowState } from "@/lib/sync-now";
+import { offersSyncNow, syncFailingSentence, syncThisWorkspace, type SyncNowState } from "@/lib/sync-now";
 import type {
   CloudSurfaceReport,
   ConnectPreview,
@@ -489,7 +489,6 @@ export function CloudPanel(props: CloudPanelProps & { part?: CloudPart; autoLock
         ) : null}
         {props.onSyncNow && offersSyncNow(report) ? (
           <SyncNowRow
-            attr="cloud-sync"
             state={props.syncNow ?? { phase: "idle" }}
             disabled={busy !== null}
             onPress={props.onSyncNow}
@@ -2483,11 +2482,7 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       syncNow={syncNow}
       onSyncNow={() => {
         setSyncNow({ phase: "running" });
-        void runSyncNow(report, {
-          workspaces: getCloudWorkspaces,
-          sync: syncWorkspace,
-          status: () => getCloudStatus({ ws }),
-        }).then((result) => {
+        void syncThisWorkspace(report, ws, workspaces).then((result) => {
           if (!alive.current) return;
           setSyncNow(result.state);
           if (result.report) setReport(result.report);
