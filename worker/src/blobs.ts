@@ -24,6 +24,7 @@ import { blobKey, blobPrefix } from "./blob-key.js";
 import type { Env } from "./env.js";
 import { SECURITY_HEADERS, SyncError, json } from "./errors.js";
 import type { Envelope } from "./envelope.js";
+import { log } from "./log.js";
 
 const SHA256 = /^[0-9a-f]{64}$/;
 
@@ -34,8 +35,12 @@ export function assertSha256(value: string): string {
   return value;
 }
 
+/**
+ * `unavailable`, not `not_found`, when the binding is missing: a Worker redeployed without its
+ * bucket has lost nothing, and a client told `not_found` would take the file for gone.
+ */
 function bucketOf(env: Env): R2Bucket {
-  if (!env.BLOBS) throw new SyncError("not_found", "this service has no blob store");
+  if (!env.BLOBS) throw new SyncError("unavailable", "this service has no blob store configured");
   return env.BLOBS;
 }
 
@@ -91,30 +96,34 @@ async function putChecked(
  * batch is stored, each such file is written to R2 and the create is kept without it, so the
  * log, and the fold that is built from the log, never hold attachment bytes again.
  *
- * Every create's bytes are checked against the size it claims before any is written, and against
- * its hash by R2, and a create whose bytes do not match refuses the batch before a row is stored,
- * as the client applier would refuse it on every device that received it. Without a bucket the
- * batch is stored as it came, which is what every Worker before this one did.
+ * Bytes that do not match the size or hash the create claims are dropped and the create is stored
+ * as `local`, its metadata intact: refusing the batch would refuse the same batch on every retry
+ * and wedge that device's outbox for good, while the bytes could never have been served anyway.
+ * Without a bucket the batch is stored as it came, which is what every Worker before this one did.
  */
 export async function offloadAttachmentBytes(env: Env, repoId: string, ops: Envelope[]): Promise<Envelope[]> {
   const bucket = env.BLOBS;
   if (!bucket) return ops;
-  const puts: Array<() => Promise<void>> = [];
-  const out = ops.map((op, index) => {
-    const payload = op.payload as Record<string, unknown>;
-    if (op.entity !== "attachment" || op.verb !== "create" || typeof payload.bytes !== "string") return op;
-    const { bytes: encoded, ...metadata } = payload;
-    const sha256 = typeof metadata.sha256 === "string" ? metadata.sha256 : "";
-    const bytes = Buffer.from(encoded as string, "base64");
-    const mismatch = () =>
-      new SyncError("validation", `ops[${index}] carries bytes that do not match its size or SHA-256. Nothing was written.`, { index });
-    if (!SHA256.test(sha256) || bytes.byteLength !== metadata.size) throw mismatch();
-    puts.push(() => putChecked(bucket, blobKey(repoId, sha256), bytes, sha256, mismatch));
-    return { ...op, payload: metadata };
-  });
   // Independent keys, so concurrently: a batch holds at most 25 operations.
-  await Promise.all(puts.map((put) => put()));
-  return out;
+  return Promise.all(
+    ops.map(async (op) => {
+      const payload = op.payload as Record<string, unknown>;
+      if (op.entity !== "attachment" || op.verb !== "create" || typeof payload.bytes !== "string") return op;
+      const { bytes: encoded, ...metadata } = payload;
+      const sha256 = typeof metadata.sha256 === "string" ? metadata.sha256 : "";
+      const bytes = Buffer.from(encoded as string, "base64");
+      const mismatch = new SyncError("validation", "bytes do not match");
+      try {
+        if (!SHA256.test(sha256) || bytes.byteLength !== metadata.size) throw mismatch;
+        await putChecked(bucket, blobKey(repoId, sha256), bytes, sha256, () => mismatch);
+        return { ...op, payload: metadata };
+      } catch (err) {
+        if (err !== mismatch) throw err;
+        log({ event: "blob.mismatch", status: 200, repo_id: repoId, code: "bytes_dropped" });
+        return { ...op, payload: { ...metadata, byteSync: "local" } };
+      }
+    }),
+  );
 }
 
 /** Objects listed and deleted per round; R2 lists at most 1,000 keys and deletes as many. */

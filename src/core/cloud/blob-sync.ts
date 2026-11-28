@@ -11,8 +11,19 @@
  *
  * A create that arrives without bytes is applied as metadata (`apply-attachments.ts`), and after
  * the pull this device fetches the bytes of every `inline` file it lacks, a bounded amount per
- * sync; the rest come on the next one. A file the service does not hold is marked `local`, which
- * is what it then is: its bytes stayed wherever they were attached.
+ * sync; the rest come on the next one. A file the service has not held, or served wrong, on
+ * {@link BLOB_MISS_LIMIT} syncs is marked `local`, which is what it then is: its bytes stayed
+ * wherever they were attached. Files with fewer misses go first, so they cannot starve the rest.
+ *
+ * ## Budgeted runs
+ *
+ * Automatic sync runs inside a wall-clock budget of a few seconds (`auto.ts`), which a large file
+ * cannot cross. In such a run a file over {@link BUDGETED_BLOB_BYTES} is neither uploaded nor
+ * downloaded: the push ends before the first create whose file is too large, so everything queued
+ * ahead of it still goes and it stays pending, and the download leaves large files for later. A
+ * sync without a budget (`staple cloud sync`, Sync now) moves everything, and a long-running
+ * surface's session trigger runs one by itself when its budgeted run had to leave an upload
+ * behind (`auto-sync.ts`), so a large file never waits on a person alone while such a surface is up.
  *
  * The network is passed in. Nothing here calls out on its own (`client.ts`, "the only outbound
  * call site").
@@ -26,12 +37,18 @@ import { cloudCodeOf } from "./errors.js";
 export const BLOB_FETCH_FILES = 20;
 /** Bytes fetched per sync, at most, though one file larger than this is still fetched. */
 export const BLOB_FETCH_BYTES = 64 * 1024 * 1024;
+/** The largest file a budgeted run moves either way, and the most it downloads in all. */
+export const BUDGETED_BLOB_BYTES = 1024 * 1024;
+/** Syncs on which the service did not serve a file's bytes before the file is taken for `local`. */
+export const BLOB_MISS_LIMIT = 3;
 
 export interface BlobUploads {
-  /** The batch as it goes out: attachment creates without bytes. */
+  /** The batch as it goes out: attachment creates without bytes, up to any deferred one. */
   readonly ops: OperationEnvelope[];
   /** Attachments whose bytes are now in the store, to mark `inline` once the push lands. */
   readonly uploaded: string[];
+  /** True when the batch ends early, before a create whose file a budgeted run cannot move. */
+  readonly deferred: boolean;
 }
 
 /**
@@ -39,12 +56,13 @@ export interface BlobUploads {
  *
  * A create whose bytes this device no longer holds, or holds only in a copy that does not match
  * its hash, goes out as it was journaled: nothing can be uploaded for it, and the service stores
- * what it is sent.
+ * what it is sent. In a budgeted run the batch ends before the first file over
+ * {@link BUDGETED_BLOB_BYTES} (see the module comment).
  */
 export async function uploadAttachmentBytes(
   db: DatabaseSync,
   ops: readonly OperationEnvelope[],
-  maxBytes: number,
+  limits: { maxBytes: number; budgeted: boolean },
   upload: (sha256: string, bytes: Uint8Array) => Promise<void>,
 ): Promise<BlobUploads> {
   const out: OperationEnvelope[] = [];
@@ -52,17 +70,30 @@ export async function uploadAttachmentBytes(
   const sent = new Set<string>();
   for (const op of ops) {
     const file = op.entity === "attachment" && op.verb === "create" ? fileOf(db, op.payload) : null;
-    if (file === null || file.bytes.byteLength > maxBytes) {
+    if (file === null || file.bytes.byteLength > limits.maxBytes) {
       out.push(op);
       continue;
     }
+    if (limits.budgeted && file.bytes.byteLength > BUDGETED_BLOB_BYTES) return { ops: out, uploaded, deferred: true };
     if (!sent.has(file.sha256)) await upload(file.sha256, file.bytes);
     sent.add(file.sha256);
     const { bytes: _sent, ...metadata } = op.payload;
     out.push({ ...op, payload: { ...metadata, byteSync: "inline" } });
     uploaded.push(op.entityId);
   }
-  return { ops: out, uploaded };
+  return { ops: out, uploaded, deferred: false };
+}
+
+/**
+ * The batch for a service without a blob store: a create that carries no bytes says `local`,
+ * because nothing will bring them. The seed sends a file too large to inline that way.
+ */
+export function withoutBlobStore(ops: readonly OperationEnvelope[]): OperationEnvelope[] {
+  return ops.map((op) =>
+    op.entity === "attachment" && op.verb === "create" && typeof op.payload.bytes !== "string" && op.payload.byteSync === "inline"
+      ? { ...op, payload: { ...op.payload, byteSync: "local" } }
+      : op,
+  );
 }
 
 function fileOf(db: DatabaseSync, payload: Record<string, unknown>): { sha256: string; bytes: Uint8Array } | null {
@@ -82,49 +113,89 @@ export function markUploaded(db: DatabaseSync, ids: readonly string[]): void {
 export interface BlobFetch {
   /** Files whose bytes arrived. */
   readonly fetched: number;
-  /** Files the service does not hold, now marked `local`. */
+  /** Files the service did not serve this time, to be asked for again. */
+  readonly missed: number;
+  /** Files given up on after {@link BLOB_MISS_LIMIT} misses, now marked `local`. */
   readonly unavailable: number;
   /** Files still without bytes, for a later sync. */
   readonly remaining: number;
 }
 
+/** What a sync moved through the blob store, both ways (`SyncReport.files`). */
+export interface BlobReport extends BlobFetch {
+  /** Files uploaded before their creates were pushed. */
+  readonly uploaded: number;
+  /** True when a budgeted run left a create unsent because its file is too large for the budget. */
+  readonly deferred: boolean;
+}
+
+/** A file's misses so far, kept beside the rest of this database's sync state. */
+const missKey = (sha256: string): string => `blob_miss:${sha256}`;
+
 /**
- * Fetch the bytes of `inline` files this device lacks, newest first, bounded by
- * {@link BLOB_FETCH_FILES} and {@link BLOB_FETCH_BYTES}.
+ * Fetch the bytes of `inline` files this device lacks, those missed least first and then newest
+ * first, bounded by {@link BLOB_FETCH_FILES} and {@link BLOB_FETCH_BYTES}, or in a budgeted run
+ * by {@link BUDGETED_BLOB_BYTES}.
  *
- * Best effort: the sync this runs in has already succeeded. A download that fails for any reason
- * but `not_found` stops the fetching, leaving the rest for the next sync, and bytes that do not
- * match their hash are not stored.
+ * Best effort: the sync this runs in has already succeeded. A download refused with anything but
+ * `not_found` stops the fetching, leaving the rest for the next sync, and counts against no file.
+ * A `not_found`, or bytes that do not match their hash, is a miss.
  */
 export async function fetchMissingAttachmentBytes(
   db: DatabaseSync,
   download: (sha256: string) => Promise<Uint8Array>,
+  options: { budgeted: boolean },
 ): Promise<BlobFetch> {
+  const sizeCap = options.budgeted ? BUDGETED_BLOB_BYTES : Number.MAX_SAFE_INTEGER;
+  const byteCap = options.budgeted ? BUDGETED_BLOB_BYTES : BLOB_FETCH_BYTES;
   const lacking = `FROM attachments a
     WHERE a.byte_sync = 'inline' AND NOT EXISTS (SELECT 1 FROM attachment_bytes b WHERE b.sha256 = a.sha256)`;
   const total = (db.prepare(`SELECT COUNT(DISTINCT a.sha256) AS n ${lacking}`).get() as { n: number }).n;
   const missing = db
-    .prepare(`SELECT a.sha256, MAX(a.size) AS size ${lacking} GROUP BY a.sha256 ORDER BY MAX(a.created_at) DESC, a.sha256 LIMIT ?`)
-    .all(BLOB_FETCH_FILES) as Array<{ sha256: string; size: number }>;
+    .prepare(
+      `SELECT a.sha256, MAX(a.size) AS size,
+              COALESCE((SELECT CAST(m.value AS INTEGER) FROM meta m WHERE m.key = 'blob_miss:' || a.sha256), 0) AS misses
+         ${lacking} AND a.size <= ?
+        GROUP BY a.sha256
+        ORDER BY misses, MAX(a.created_at) DESC, a.sha256
+        LIMIT ?`,
+    )
+    .all(sizeCap, BLOB_FETCH_FILES) as Array<{ sha256: string; size: number; misses: number }>;
   const markLocal = db.prepare("UPDATE attachments SET byte_sync = 'local' WHERE sha256 = ? AND byte_sync = 'inline'");
+  const writeMisses = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value");
+  const forget = db.prepare("DELETE FROM meta WHERE key = ?");
   let fetched = 0;
+  let missed = 0;
   let unavailable = 0;
   let spent = 0;
+  const miss = (file: { sha256: string; misses: number }): void => {
+    if (file.misses + 1 < BLOB_MISS_LIMIT) {
+      writeMisses.run(missKey(file.sha256), String(file.misses + 1));
+      missed += 1;
+      return;
+    }
+    markLocal.run(file.sha256);
+    forget.run(missKey(file.sha256));
+    unavailable += 1;
+  };
   for (const file of missing) {
-    if (fetched + unavailable > 0 && spent + file.size > BLOB_FETCH_BYTES) break;
+    if (fetched + missed + unavailable > 0 && spent + file.size > byteCap) break;
     let bytes: Uint8Array;
     try {
       bytes = await download(file.sha256);
     } catch (error) {
       if (cloudCodeOf(error) !== "not_found") break;
-      markLocal.run(file.sha256);
-      unavailable += 1;
+      miss(file);
       continue;
     }
     spent += bytes.byteLength;
-    if (bytes.byteLength !== file.size || sha256Hex(bytes) !== file.sha256) continue;
+    if (bytes.byteLength !== file.size || sha256Hex(bytes) !== file.sha256) {
+      miss(file);
+      continue;
+    }
     insertAttachmentBytes(db, file.sha256, bytes);
+    forget.run(missKey(file.sha256));
     fetched += 1;
   }
-  return { fetched, unavailable, remaining: total - fetched - unavailable };
+  return { fetched, missed, unavailable, remaining: total - fetched - unavailable };
 }

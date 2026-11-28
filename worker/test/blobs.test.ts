@@ -7,6 +7,7 @@
  * and `fold_versions` rows hold metadata only.
  */
 import { SELF, env } from "cloudflare:test";
+import worker from "../src/index.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { blobKey } from "../src/blob-key.js";
 import { BLOB_MAX_BYTES } from "../src/limits.js";
@@ -105,6 +106,10 @@ describe("PUT and GET /v1/repos/{repoId}/blobs/{sha256}", () => {
     await expectError(await call(`/v1/repos/${REPO}/blobs/ABC`, { token, protocol: 5 }), "validation", 400);
   });
 
+  it("refuses a malformed percent-encoding in the name as validation, not as a failure to retry", async () => {
+    await expectError(await call(`/v1/repos/${REPO}/blobs/%E0%A4%A`, { token, protocol: 5 }), "validation", 400);
+  });
+
   it("refuses a body past the ceiling from Content-Length, before reading it", async () => {
     const sha = await hex(FILE);
     const refused = await expectError(
@@ -174,13 +179,35 @@ describe("push takes an older client's inline bytes out of the operation", () =>
   it.each([
     ["size", new TextEncoder().encode("tampered")],
     ["hash", FILE.map((b, i) => (i === 0 ? b ^ 1 : b))],
-  ])("refuses inline bytes that do not match the %s the create claims, writing nothing", async (_what, bytes) => {
+  ])("stores a create whose bytes do not match its %s without them, as local, and takes the rest of the batch", async (_what, bytes) => {
     const op = await attachmentCreate(FILE, { inline: true });
     (op.payload as Record<string, unknown>).bytes = base64(bytes);
-    await expectError(await pushOps([op], { token, protocol: 4 }), "validation", 400);
-    const ops = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ops WHERE repo_id = ?1`).bind(REPO).first<{ n: number }>();
-    expect(ops!.n).toBe(0);
+    const after = envelope({ clientSeq: 2, protocol: 4 });
+    const pushed = await pushOps([op, after], { token, protocol: 4 });
+    expect(pushed.status).toBe(200);
+    expect((await jsonOf(pushed)).results.map((r: { status: string }) => r.status)).toEqual(["applied", "applied"]);
+    const stored = await env.DB.prepare(`SELECT payload FROM ops WHERE repo_id = ?1 AND entity = 'attachment'`)
+      .bind(REPO)
+      .first<{ payload: string }>();
+    const payload = JSON.parse(stored!.payload);
+    expect(payload).not.toHaveProperty("bytes");
+    expect(payload).toMatchObject({ byteSync: "local", sha256: await hex(FILE) });
     expect((await env.BLOBS.list({ prefix: `repos/${REPO}/` })).objects).toEqual([]);
+  });
+});
+
+describe("a Worker deployed without its bucket", () => {
+  const { BLOBS: _none, ...bare } = env;
+  const fetchBare = (path: string) =>
+    worker.fetch(
+      new Request(`${ORIGIN}${path}`, { headers: { Authorization: `Bearer ${token}`, "Staple-Protocol": "5", "Staple-Device": DEVICE } }),
+      bare as typeof env,
+    );
+
+  it("advertises no blob store and answers blob requests as unavailable, never as missing", async () => {
+    expect((await jsonOf(await fetchBare("/v1/capabilities"))).blobs).toBeUndefined();
+    const refused = await expectError(await fetchBare(`/v1/repos/${REPO}/blobs/${await hex(FILE)}`), "unavailable", 503);
+    expect(refused.retryable).toBe(true);
   });
 });
 

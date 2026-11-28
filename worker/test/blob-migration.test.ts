@@ -10,7 +10,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { migrateAttachmentBytes } from "../scripts/blob-migration.js";
 import { blobKey } from "../src/blob-key.js";
-import { OTHER_REPO, REPO, base64, envelope, hexDigest as hex, pushOps, seedRepo } from "./helpers.js";
+import { OTHER_REPO, REPO, base64, call, envelope, expectError, hexDigest as hex, jsonOf, pushOps, seedRepo } from "./helpers.js";
 
 const GOOD = new TextEncoder().encode("a screenshot, as bytes");
 // The same size as GOOD, so only the hash tells them apart.
@@ -60,8 +60,10 @@ async function blobKeys(): Promise<string[]> {
   return (await env.BLOBS.list()).objects.map((o) => o.key).sort();
 }
 
+let token: string;
+
 beforeEach(async () => {
-  const token = await seedRepo();
+  token = await seedRepo();
   const pushed = await pushOps([await create("file-good", GOOD, 1), await create("file-bad", BAD, 2)], { token, protocol: 4 });
   expect(pushed.status).toBe(200);
   await asBeforeMigration("file-good", GOOD);
@@ -138,5 +140,26 @@ describe("migrating attachment bytes out of D1", () => {
     const report = await migrateAttachmentBytes(env, { apply: true, repoId: OTHER_REPO });
     expect(report.bytesFreed).toBe(0);
     expect(await rowsWithBytes()).toEqual({ ops: 2, fold: 2, backups: 1 });
+  });
+
+  it("refuses to restore a backup that still holds bytes until the migration has run", async () => {
+    await env.DB.prepare(`UPDATE repos SET backup_enabled = 1 WHERE repo_id = ?1`).bind(REPO).run();
+    const taken = await jsonOf<{ backup: { backupId: string } }>(
+      await call(`/v1/repos/${REPO}/backups`, { method: "POST", token, protocol: 5, body: {} }),
+    );
+    const restore = (backupId: string) =>
+      call(`/v1/repos/${REPO}/backups/${backupId}/restore`, { method: "POST", token, protocol: 5, body: { confirm: REPO } });
+
+    for (const backupId of ["backup-1", taken.backup.backupId]) {
+      const refused = await expectError(await restore(backupId), "conflict", 409);
+      expect(refused.message).toMatch(/migrate:blobs/);
+    }
+    expect((await env.DB.prepare(`SELECT COUNT(*) AS n FROM restores`).first<{ n: number }>())!.n).toBe(0);
+
+    await migrateAttachmentBytes(env, { apply: true });
+    // The tampered row keeps its bytes; drop it so only the migrated state is left to stage.
+    await env.DB.prepare(`UPDATE ops SET payload = json_remove(payload, '$.bytes') WHERE entity_id = 'file-bad'`).run();
+    await env.DB.prepare(`UPDATE fold_versions SET state = json_remove(state, '$.bytes') WHERE entity_id = 'file-bad'`).run();
+    expect((await restore(taken.backup.backupId)).status).toBe(200);
   });
 });

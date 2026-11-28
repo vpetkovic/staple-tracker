@@ -133,7 +133,7 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
   if (segments[1] !== "repos" || segments.length < 3) {
     throw new SyncError("not_found", "unknown route");
   }
-  const repoId = decodeURIComponent(segments[2]!);
+  const repoId = segment(segments[2]!);
   const tail = segments.slice(3);
 
   // Connect is repository-scoped but pre-credential: the caller does not have a device
@@ -153,7 +153,7 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
     return createJoinRequest(request, env, repoId, protocol, startedAt);
   }
   if (tail.length === 2 && tail[0] === "join-requests" && request.method === "GET") {
-    return collectJoinRequest(request, env, repoId, decodeURIComponent(tail[1]!), protocol, startedAt);
+    return collectJoinRequest(request, env, repoId, segment(tail[1]!), protocol, startedAt);
   }
 
   // Everything past here is authenticated, scoped and rate limited, in that order.
@@ -195,7 +195,7 @@ async function route(
 
   // /v1/repos/{repoId}/blobs/{sha256} — attachment bytes (`blobs.ts`)
   if (tail.length === 2 && tail[0] === "blobs") {
-    const sha256 = assertSha256(decodeURIComponent(tail[1]!));
+    const sha256 = assertSha256(segment(tail[1]!));
     if (method === "PUT") return putBlob(request, env, session, sha256);
     if (method === "GET") return getBlob(env, session, sha256);
     throw new SyncError("validation", "method not allowed");
@@ -212,11 +212,11 @@ async function route(
   }
   // /v1/repos/{repoId}/leases/{entityId}/renew
   if (tail.length === 3 && tail[0] === "leases" && tail[2] === "renew" && method === "POST") {
-    return renewLease(request, env, session, protocol, decodeURIComponent(tail[1]!));
+    return renewLease(request, env, session, protocol, segment(tail[1]!));
   }
   // /v1/repos/{repoId}/leases/{entityId}
   if (tail.length === 2 && tail[0] === "leases" && method === "DELETE") {
-    return releaseLease(request, env, session, protocol, decodeURIComponent(tail[1]!));
+    return releaseLease(request, env, session, protocol, segment(tail[1]!));
   }
 
   // Backup, restore and purge. Disaster recovery, not convergence — see backups.ts.
@@ -241,12 +241,12 @@ async function route(
 
   // /v1/repos/{repoId}/backups/{backupId}
   if (tail.length === 2 && tail[0] === "backups" && method === "DELETE") {
-    return deleteBackup(env, session, protocol, decodeURIComponent(tail[1]!));
+    return deleteBackup(env, session, protocol, segment(tail[1]!));
   }
 
   // /v1/repos/{repoId}/backups/{backupId}/restore — resumable; call until `done`
   if (tail.length === 3 && tail[0] === "backups" && tail[2] === "restore" && method === "POST") {
-    return restoreBackup(request, env, session, protocol, decodeURIComponent(tail[1]!), startedAt);
+    return restoreBackup(request, env, session, protocol, segment(tail[1]!), startedAt);
   }
 
   // /v1/repos/{repoId} — purge. A separate verb on the repository itself, never a
@@ -262,7 +262,7 @@ async function route(
   }
   // /v1/repos/{repoId}/devices/{deviceId}
   if (tail.length === 2 && tail[0] === "devices" && method === "DELETE") {
-    return revokeDevice(env, session, protocol, decodeURIComponent(tail[1]!));
+    return revokeDevice(env, session, protocol, segment(tail[1]!));
   }
 
   // Members and join requests. See members.ts for who may do what.
@@ -272,7 +272,7 @@ async function route(
   }
   // /v1/repos/{repoId}/join-requests/{code}/approve and /deny
   if (tail.length === 3 && tail[0] === "join-requests" && method === "POST") {
-    const code = decodeURIComponent(tail[1]!);
+    const code = segment(tail[1]!);
     if (tail[2] === "approve") return approveJoinRequest(request, env, session, protocol, code);
     if (tail[2] === "deny") return denyJoinRequest(env, session, protocol, code);
   }
@@ -282,7 +282,7 @@ async function route(
   }
   // /v1/repos/{repoId}/members/{memberId}
   if (tail.length === 2 && tail[0] === "members") {
-    const memberId = decodeURIComponent(tail[1]!);
+    const memberId = segment(tail[1]!);
     if (method === "PATCH") return renameMember(request, env, session, protocol, memberId);
     if (method === "DELETE") return removeMember(env, session, protocol, memberId);
     throw new SyncError("validation", "method not allowed");
@@ -304,6 +304,18 @@ function assertDeviceHeader(request: Request, session: Session): void {
   const header = request.headers.get("Staple-Device");
   if (header !== null && header !== session.deviceId) {
     throw new SyncError("forbidden", "Staple-Device does not match the credential's device");
+  }
+}
+
+/**
+ * A path segment, decoded. A malformed percent-encoding is the caller's mistake, refused as
+ * `validation`, not an unexpected throw answered as `unavailable` and retried.
+ */
+function segment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new SyncError("validation", "a path segment is not valid percent-encoding");
   }
 }
 

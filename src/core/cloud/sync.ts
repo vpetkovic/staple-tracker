@@ -51,7 +51,7 @@ import {
   type RequestOptions,
 } from "./client.js";
 import { readAutoSyncState, writeAutoSyncState } from "./auto-state.js";
-import { type BlobFetch, fetchMissingAttachmentBytes, markUploaded, uploadAttachmentBytes } from "./blob-sync.js";
+import { type BlobReport, fetchMissingAttachmentBytes, markUploaded, uploadAttachmentBytes, withoutBlobStore } from "./blob-sync.js";
 import { noteRemoval, readConnection } from "./connection.js";
 import { refreshMembersCacheBestEffort } from "./members.js";
 import { credentialStoreFor } from "./credential-store.js";
@@ -152,7 +152,7 @@ export interface SyncReport {
    * The attachment bytes this sync fetched from the service's blob store (`blob-sync.ts`), or
    * null when the service has none.
    */
-  readonly files: BlobFetch | null;
+  readonly files: BlobReport | null;
   readonly at: string;
 }
 
@@ -185,6 +185,12 @@ export interface SyncOptions extends RequestOptions {
    * can say why a sync has paused.
    */
   onServiceWait?: (waitMs: number, code: string) => void;
+  /**
+   * The wall-clock budget this sync runs inside, set by automatic sync (`auto-sync.ts`). A
+   * budgeted sync moves no attachment file larger than `BUDGETED_BLOB_BYTES` either way and
+   * leaves those to a sync without one (`blob-sync.ts`, "Budgeted runs").
+   */
+  budgetMs?: number;
 }
 
 const DEFAULT_ATTEMPTS = 3;
@@ -579,16 +585,17 @@ async function syncRepositoryOnce(
    */
   let forcedBootstrap: BootstrapReport | null = null;
   const withheld: WithheldOperation[] = [];
+  const transfers = { uploaded: 0, deferred: false };
   const pushed = { attempted: 0, applied: 0, duplicate: 0 };
   const pushAll = async (): Promise<void> => {
     let sent: SyncReport["pushed"];
     try {
-      sent = await pushPending(db, journal, session, capabilities, options, withheld);
+      sent = await pushPending(db, journal, session, capabilities, options, withheld, transfers);
     } catch (error) {
       if (cloudCodeOf(error) !== "epoch_changed") throw error;
       beginBootstrap(db, epochFrom(error) ?? requireSyncState(db).epoch + 1);
       forcedBootstrap = await runBootstrap(db, journal, session, capabilities, options);
-      sent = await pushPending(db, journal, session, capabilities, options, withheld);
+      sent = await pushPending(db, journal, session, capabilities, options, withheld, transfers);
     }
     pushed.attempted += sent.attempted;
     pushed.applied += sent.applied;
@@ -728,19 +735,6 @@ async function syncRepositoryOnce(
   // And any identifier record an older build left open after applying its settlement.
   closeSettledIdentifierConflicts(db);
   await releaseOwedLeases(db, session, options);
-  /**
-   * And the bytes of the files this device has the metadata of and not the bytes: whatever the
-   * pull, a bootstrap or a join just brought, and whatever an earlier sync left for later.
-   */
-  const files = capabilities.blobs
-    ? await fetchMissingAttachmentBytes(db, (sha256) =>
-        getBlob(
-          session.endpoint,
-          { repositoryId: session.repositoryId, token: session.token, deviceId: session.deviceId, sha256 },
-          options,
-        ),
-      )
-    : null;
 
   const after = requireSyncState(db);
   recordSyncedAt(db);
@@ -766,6 +760,26 @@ async function syncRepositoryOnce(
   if (capabilities.members === true) {
     await refreshMembersCacheBestEffort(options.home, session, options);
   }
+  /**
+   * And last, so a budget spent on files never costs the member list: the bytes of the files this
+   * device has the metadata of and not the bytes, whatever the pull, a bootstrap or a join just
+   * brought, and whatever an earlier sync left for later.
+   */
+  const files: BlobReport | null = capabilities.blobs
+    ? {
+        ...transfers,
+        ...(await fetchMissingAttachmentBytes(
+          db,
+          (sha256) =>
+            getBlob(
+              session.endpoint,
+              { repositoryId: session.repositoryId, token: session.token, deviceId: session.deviceId, sha256 },
+              options,
+            ),
+          { budgeted: options.budgetMs !== undefined },
+        )),
+      }
+    : null;
 
   const conflicts = countOpenConflicts(db);
   const quarantined = countQuarantined(db);
@@ -998,6 +1012,7 @@ async function pushPending(
   capabilities: Capabilities,
   options: SyncOptions,
   withheld: WithheldOperation[],
+  transfers: { uploaded: number; deferred: boolean },
 ): Promise<SyncReport["pushed"]> {
   let attempted = 0;
   let applied = 0;
@@ -1104,7 +1119,7 @@ async function pushPending(
      * this batch is, so a batch re-read after a rebuild or a withholding uploads nothing twice.
      */
     const files = capabilities.blobs
-      ? await uploadAttachmentBytes(db, outbound, capabilities.blobs.maxBytes, (sha256, bytes) =>
+      ? await uploadAttachmentBytes(db, outbound, { maxBytes: capabilities.blobs.maxBytes, budgeted: options.budgetMs !== undefined }, (sha256, bytes) =>
           attempt(
             () =>
               putBlob(
@@ -1115,7 +1130,11 @@ async function pushPending(
             options,
           ),
         )
-      : { ops: outbound, uploaded: [] };
+      : { ops: withoutBlobStore(outbound), uploaded: [], deferred: false };
+    transfers.uploaded += files.uploaded.length;
+    // A budgeted run stops before a file it cannot move; it and what is queued behind it wait.
+    if (files.deferred) transfers.deferred = true;
+    if (files.ops.length === 0) break;
     const wire = files.ops.map((op) => toWireEnvelope(op));
 
     const response = (await attempt(
@@ -1134,7 +1153,7 @@ async function pushPending(
       options,
     )) as PushResponse;
 
-    attempted += batch.length;
+    attempted += wire.length;
 
     /**
      * One transaction for the whole acknowledgement.

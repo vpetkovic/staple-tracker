@@ -271,17 +271,23 @@ metadata:
   their name are refused and stored nowhere. It is sized from `Content-Length` before
   authentication, like every body, but against the 32 MiB file ceiling. `GET` streams the
   object back, or answers `not_found`. A credential reads only its own repository's prefix.
-- **Capabilities.** `blobs: { maxBytes }` appears only when the `BLOBS` binding exists. A
+- **Capabilities.** `blobs: { maxBytes }` appears only when the `BLOBS` binding exists; without
+  it the blob routes answer `unavailable`, never `not_found`, so no client takes a file for gone. A
   client uploads every file before pushing its create, sends the create without bytes, and
   fetches the bytes of creates it receives, only from a service that says this. Against any
   other it sends inline bytes as every earlier build did.
 - **Push offload.** A create that still arrives with `payload.bytes` (an older client) has the
   bytes written to R2 and is stored without them. Its size is checked here and its hash by R2.
-  A mismatch refuses the batch as `validation`, as the client applier would.
+  Bytes that do not match are dropped and the create is stored as `local` with its metadata,
+  and logged as `blob.mismatch`: refusing the batch would refuse it on every retry and wedge
+  that device's outbox.
 - **No delete on detach.** An object stays when an attachment is deleted: another attachment
   may name the same hash, and a backup restored later names it again. A purge deletes the
   repository's whole prefix first, 5,000 objects a request, and answers `unavailable` until
-  none are left, so a repository with more files stays reachable for the next try.
+  none are left, so a repository with more files stays reachable for the next try. **An
+  interrupted purge must be finished**: run the same `staple cloud purge` again until it
+  answers `purged`. Until then the repository's rows are all still there and some of its files
+  are not, and its devices see those files as missing.
 - **A full database says so.** D1's "Exceeded maximum DB size" (and the account-wide limit, and
   SQLite's `SQLITE_FULL`) is logged as `code: "storage_full"`, still without the message, and
   answered with a message saying the service is out of storage. The wire code stays
@@ -657,17 +663,37 @@ over `coordination_ended` in its snapshots and, for good, in its backups.
    For each attachment create in `ops`, each attachment in `fold_versions` and each attachment
    inside an inline backup that still carries bytes, it checks them against the size and
    SHA-256 the create claims, writes them to R2, and only then rewrites the row without them.
-   It prints the rows, files and MB per table. A row whose bytes do not match is left as it is
+   It prints the rows, files and an estimate of the payload MB removed per table (what the
+   rewritten rows no longer hold, not the size D1 reports). A row whose bytes do not match is left as it is
    and named. It is idempotent and resumable: stop it anywhere and run it again, and it finds
    only what is left. `--repo <repositoryId>` limits it to one repository. `--remote` writes a
    copy of the config with `remote = true` on the two bindings beside it, and deletes it on
    exit. Without `--remote` it runs against local state (`npm run dev`'s), which is how to
    rehearse it.
 5. Merge the client. Devices then upload before they push and fetch the bytes they lack after
-   each sync, 20 files or 64 MiB a sync, the rest on the next one.
+   each sync, 20 files or 64 MiB a sync, the rest on the next one. A file the service does not
+   serve is asked for again on later syncs and taken for local after three misses.
 
-The space the rewritten rows held is free for new writes once the migration has run. Check the
-database's reported size in the dashboard afterwards rather than assuming it drops at once.
+**Automatic sync and large files.** An automatic run has a budget of a few seconds, so it moves
+no file over 1 MiB either way: its push stops before the first create whose file is larger,
+leaving that create and everything queued behind it pending, and its download leaves large
+files for later. `staple cloud sync` and the UI's Sync now have no budget and move everything.
+A long-running surface (the UI or MCP server) runs such an unbudgeted sync by itself on its
+session tick when its budgeted run left a file behind. A machine that only ever runs CLI
+commands has no session tick: there the pending count says a create is waiting, and
+`staple cloud sync` sends it.
+
+D1 reports the freed pages: deleting about 9,000 rows from the production database dropped its
+reported size from 498.93 MB to 496.21 MB, so the size after the migration shows what it moved.
+
+A restore of a backup that still holds attachment bytes is refused with `conflict` until the
+migration has run: staging writes a backup's states straight into `ops`, past the push's
+offload, and would put the bytes back.
+
+**There is no per-repository quota on the bucket.** Objects are named by their SHA-256 and only
+an enrolled device can upload, so the bucket grows only with distinct files a repository's own
+devices attach; a client uploading distinct junk is the case nothing bounds. Watch the bucket's
+size in the dashboard alongside the database's.
 
 The repository is **public**. No account id, no database id, no token and no
 `workers.dev` URL containing the account subdomain may enter a committed file.

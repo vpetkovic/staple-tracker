@@ -61,7 +61,8 @@ try {
   for (const [name, table] of [["ops", report.ops], ["fold_versions", report.foldVersions], ["backups", report.backups]]) {
     console.log(`  ${name.padEnd(14)} rows ${table.rows}, files ${table.files}, skipped ${table.skipped}, ${mb(table.bytesFreed)}`);
   }
-  console.log(`${values.apply ? "Freed" : "Would free"} ${mb(report.bytesFreed)} of attachment bytes from D1.`);
+  // An estimate of the payload bytes the rewritten rows no longer hold, not D1's reported size.
+  console.log(`${values.apply ? "Freed" : "Would free"} about ${mb(report.bytesFreed)} of attachment payload (estimate) from D1 rows.`);
   if (!values.apply) console.log("Nothing was written. Run again with --apply to move them.");
 } finally {
   await proxy.dispose();
