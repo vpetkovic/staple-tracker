@@ -80,16 +80,20 @@ export function summarize(op: BatchOp, result: BatchResult): BatchSummary {
     heading: actionSentence(op),
     counts: parts.join(", "),
     changed: [...result.changed],
-    unchanged: result.unchanged.map((row) => ({ ref: row.ref, reason: plainReason(row.reason) })),
+    unchanged: result.unchanged.map((row) => ({ ref: row.ref, reason: plainReason(row.reason, row.ref) })),
   };
 }
 
 /**
- * The store writes its refusals for agents and logs, often with the commands that fix them; the
- * summary keeps the first sentence, which is the reason, and the row's drawer has the rest.
+ * The store writes its refusals for agents and logs, often with the commands that fix them and
+ * starting with the identifier the summary already prints. The summary keeps the first clause,
+ * which is the reason, without the repeated identifier; the row's drawer has the rest.
  */
-export function plainReason(reason: string): string {
-  const trimmed = reason.trim();
-  const first = /^(.+?[.!?])(\s|$)/.exec(trimmed)?.[1] ?? trimmed;
-  return first.replace(/\.$/, "");
+export function plainReason(reason: string, ref?: string): string {
+  let text = reason.trim();
+  text = (/^(.+?)(?:[.!?](?:\s|$)|;\s)/.exec(text)?.[1] ?? text).replace(/[.!?]$/, "");
+  if (ref && text.startsWith(`${ref} `)) {
+    text = text.slice(ref.length + 1).replace(/^is /, "");
+  }
+  return text;
 }

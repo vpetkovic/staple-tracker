@@ -64,13 +64,26 @@ describe("summarize", () => {
 });
 
 describe("plainReason", () => {
-  it("keeps the store's first sentence, which is the reason", () => {
+  it("keeps the store's first clause, which is the reason, without the identifier the summary prints", () => {
     expect(
       plainReason(
         "STA-9 has no estimate, and queue.requireEstimate is on. Estimate it first (staple estimate, MCP set_estimate), or ask a person.",
+        "STA-9",
       ),
-    ).toBe("STA-9 has no estimate, and queue.requireEstimate is on");
-    expect(plainReason("already queued")).toBe("already queued");
+    ).toBe("has no estimate, and queue.requireEstimate is on");
+    expect(
+      plainReason(
+        'ACM-4 is parked behind a review gate awaiting vp; resolve it with `staple approve ACM-4` or `staple request-changes ACM-4 -m "..."` before changing its status',
+        "ACM-4",
+      ),
+    ).toBe("parked behind a review gate awaiting vp");
+    expect(plainReason("already queued", "STA-1")).toBe("already queued");
+    expect(plainReason("Issue not found: STA-99", "STA-99")).toBe("Issue not found: STA-99");
+  });
+
+  it("is what the summary shows for an unchanged row", () => {
+    const summary = summarize({ op: "cancel" }, { changed: [], unchanged: [{ ref: "ACM-4", reason: "ACM-4 is parked behind a review gate awaiting vp; resolve it first" }] });
+    expect(summary.unchanged).toEqual([{ ref: "ACM-4", reason: "parked behind a review gate awaiting vp" }]);
   });
 });
 
