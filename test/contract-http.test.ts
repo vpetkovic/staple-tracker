@@ -429,6 +429,11 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // The attention list (core/attention.ts): the read, and the one dismissal write.
       "/api/attention",
       "/api/attention/dismiss",
+      /**
+       * One action over the Tasks tree's selection (src/ui/batch-actions.ts): POST-only, each
+       * row written with its single-row operation. `test/ui-batch-actions.test.ts` pins it.
+       */
+      "/api/batch",
       "/api/bootstrap",
       // `staple budget` / MCP `get_budget`: GET-only, a read of this machine's hub, no `ws`.
       "/api/budget",
