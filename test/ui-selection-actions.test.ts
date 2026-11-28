@@ -140,7 +140,7 @@ describe.skipIf(Boolean(reason))("acting on a keyboard selection", () => {
       const changed = await summary.locator("[data-selection-changed]").innerText();
       for (const ref of run.filter((ref) => ref !== b)) expect(changed).toContain(ref);
       expect(await summary.locator(`[data-unchanged-ref="${b}"]`).innerText()).toBe(`${b}: already high priority`);
-      expect(withStore((store) => [a, b, c].map((ref) => store.getIssue(ref).priority))).toEqual(["high", "high", "high"]);
+      expect(withStore((store) => [a, b, c].map((ref) => store.getIssue(ref!).priority))).toEqual(["high", "high", "high"]);
 
       // The selection stays for the next action; Escape on the row clears it and the bar goes.
       await row(page, run[2]!).focus();
