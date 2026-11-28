@@ -185,7 +185,8 @@ export interface SettingDefinitionView {
   version: number;
   sensitivity: "normal" | "sensitive";
   /** `resettable: false`: no Reset for it, and a section's Reset to defaults skips it. */
-  ui: { label: string; description: string; control: SettingControl; order: number; resettable?: false };
+  /** `browserWritable` (global only): this page may write it (`putSettings("global", …)`). */
+  ui: { label: string; description: string; control: SettingControl; order: number; resettable?: false; browserWritable?: true };
 }
 
 /** One effective value with its provenance. `value` is absent when `redacted`. */
@@ -212,7 +213,7 @@ export interface WorkspaceSettingsEnvelope extends WorkspaceSettings {
   values: Record<string, SettingValueView>;
   /** Stored keys this build has no definition for: preserved and reported, never rewritten. */
   unknownKeys: string[];
-  /** The machine's config.json — a DIFFERENT store, read-only on this route. */
+  /** The machine's config.json — a DIFFERENT store; written here only for `browserWritable` keys. */
   global: { path: string; present: boolean; values: Record<string, SettingValueView> };
 }
 

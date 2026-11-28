@@ -48,6 +48,7 @@ import {
 } from "@/lib/api";
 import { buildRunsState, RunsContext } from "@/lib/runs";
 import { AttentionContext } from "@/lib/attention";
+import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
 import { buildFilterContext, type MilestoneFacts, type ProjectFacts } from "@/lib/filter-dimensions";
 import {
@@ -883,6 +884,8 @@ export function App() {
         <MountBoundary label="Project settings" placement="overlay"><ProjectDialogMount /></MountBoundary>
         {/* `?join=<link>`: join a shared workspace from a link, on any page, even with no workspace. */}
         <LinkJoinMount hubMode={session.mode === "hub"} />
+        {/* The Inbox notification: raises a desktop notification for a new row while its setting is on. */}
+        <AttentionNotifier />
 
         <AppShell>
           <MountBoundary key={session.view} label="This view" placement="inline"><View onAuthError={onAuthError} /></MountBoundary>

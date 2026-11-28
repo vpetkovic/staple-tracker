@@ -791,7 +791,10 @@ function runConfigCommand(rest: string[]): void {
     console.log(
       configLine("human", effective.settings.humanName.value || "(unset: the gate's owner)", effective.settings.humanName.source),
     );
-    // Kept off stdout so the settings table stays a clean seven lines to parse.
+    console.log(
+      configLine("notify", effective.settings.attentionNotifications.value ? "on" : "off", effective.settings.attentionNotifications.source),
+    );
+    // Kept off stdout so the settings table stays a clean eight lines to parse.
     if (effective.unknownKeys.length > 0) {
       console.error(
         `note: ${effective.configPath} carries ${effective.unknownKeys.join(", ")} — written by a newer staple, preserved unread.`,
@@ -1046,7 +1049,9 @@ Workspace
   config [show]                         effective machine settings and where each came from
   config set <key> <value>              browser | port | setupComplete | humanName (your name:
               Approve and Request changes clicked in a Staple view are recorded
-              under it; empty falls back to the gate's owner)
+              under it; empty falls back to the gate's owner) |
+              attentionNotifications (true: an open web page notifies when the
+              Inbox gains a row; off by default)
   config home <path> --move --yes       relocate ~/.staple, verify, then repoint the
               bootstrap locator; the old home is retained until you delete it
               --home <path> targets a home other than the resolved one

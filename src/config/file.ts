@@ -47,6 +47,8 @@ export interface StapleConfig {
   setupComplete: boolean;
   /** The person on this machine (`machine.humanName`); empty when unset. */
   humanName: string;
+  /** Desktop notifications from an open page when the Inbox gains a row (`machine.attentionNotifications`). */
+  attentionNotifications: boolean;
   connectors: Record<string, ConnectorReceipt>;
   /**
    * Budget capture and its source bindings (design/execution-telemetry.md). A structured
@@ -76,6 +78,7 @@ export const SETTING_KEYS = GLOBAL_SETTINGS.map((definition) => definition.confi
   "port",
   "setupComplete",
   "humanName",
+  "attentionNotifications",
 ];
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
@@ -209,6 +212,7 @@ export interface ConfigPatch {
   port?: number;
   setupComplete?: boolean;
   humanName?: string;
+  attentionNotifications?: boolean;
   /** Merged key-by-key into the existing receipts rather than replacing them. */
   connectors?: Record<string, ConnectorReceipt>;
   /** Replaces the whole `telemetry` value; callers read, change and write it back. */

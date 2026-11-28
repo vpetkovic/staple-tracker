@@ -921,14 +921,18 @@ export function putSettings(
   ops: readonly VocabularyOp[],
   params?: { ws?: string; actor?: string },
 ): Promise<WorkspaceSettingsEnvelope>;
-/** R6a (STA-176): registered workspace values, same batch contract, same envelope back. */
+/**
+ * R6a (STA-176): registered workspace values, same batch contract, same envelope back. `global`:
+ * this machine's config.json, for the settings the registry marks `browserWritable` (the Inbox
+ * notification); every other global key is refused, its write path being `staple config set`.
+ */
 export function putSettings(
-  target: "settings",
+  target: "settings" | "global",
   ops: readonly (SettingOp | SettingExpectOp)[],
   params?: { ws?: string; actor?: string },
 ): Promise<WorkspaceSettingsEnvelope>;
 export function putSettings(
-  target: "statuses" | "kinds" | "settings",
+  target: "statuses" | "kinds" | "settings" | "global",
   ops: readonly (VocabularyOp | SettingOp | SettingExpectOp)[],
   params: { ws?: string; actor?: string } = {},
 ): Promise<WorkspaceSettingsEnvelope> {

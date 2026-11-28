@@ -24,6 +24,7 @@ These stay on this computer and never sync.
 | `port` | 1 to 65535 | `4400` | The port the web UI prefers; a busy one falls back to a free port |
 | `setupComplete` | `true`, `false` | `false` | Whether first-run setup has been done |
 | `humanName` | a name, up to 80 characters on one line | empty | Who you are on this computer: Approve and Request changes clicked in a [view in the thread](mcp-apps.md) are recorded under it. Empty means the gate's owner |
+| `attentionNotifications` | `true`, `false` | `false` | Whether an open web page raises a desktop notification when the [Inbox](web-ui.md#inbox-what-waits-on-you) gains a row. The one machine setting you can also switch in the web UI's Settings, where turning it on asks the browser for permission |
 
 ```bash
 staple config set port 4500

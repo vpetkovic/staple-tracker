@@ -14,7 +14,7 @@
  * with: their write path is `staple config set`, and a control that looks editable and
  * then is refused is worse than one that says so up front.
  */
-import { useMemo } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -46,6 +46,12 @@ export interface FieldsFormProps {
   settings: WorkspaceSettingsEnvelope;
   write: (ops: SettingOp[]) => Promise<Refusal | null>;
   onDirtyChange?: (dirty: boolean) => void;
+  /**
+   * A definition's own row in place of the generic one, or undefined for the generic one. The
+   * Inbox notification's toggle (AttentionNotificationsField) is the one so far: it writes
+   * straight away and asks the browser for permission, which a draft-and-save row cannot.
+   */
+  renderField?: (definition: SettingDefinitionView) => ReactNode | undefined;
 }
 
 const GLOBAL_NOTE = "Global settings are edited with `staple config set`.";
@@ -133,7 +139,7 @@ function Control({
   }
 }
 
-export function FieldsForm({ definitions, settings, write, onDirtyChange }: FieldsFormProps) {
+export function FieldsForm({ definitions, settings, write, onDirtyChange, renderField }: FieldsFormProps) {
   const served = useMemo(
     () => Object.fromEntries(definitions.map((d) => [d.key, settingValueIn(settings, d.key)])),
     [definitions, settings],
@@ -172,6 +178,8 @@ export function FieldsForm({ definitions, settings, write, onDirtyChange }: Fiel
 
       <div data-settings-fields className="space-y-4">
         {definitions.map((definition) => {
+          const own = renderField?.(definition);
+          if (own !== undefined) return <Fragment key={definition.key}>{own}</Fragment>;
           const current = served[definition.key];
           const editable = definition.scope === "workspace";
           const shown = shownValue(value, definition, current);
