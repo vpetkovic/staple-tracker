@@ -95,9 +95,6 @@ describe("a fleet driven at random", () => {
         }
       };
       for (const label of ["d1", "d2", "d3"]) await join(label);
-      const d1 = devices[0]!;
-      d1.use();
-      d1.store.addKind({ id: "milestone", label: "Milestone" }, "d1");
       await quiet();
 
       const wrong: string[] = [];
@@ -157,8 +154,10 @@ describe("a fleet driven at random", () => {
               } else if (roll < 0.74) {
                 machine.store.queue().enqueue(pick(issues).id, {}, machine.label);
               } else if (roll < 0.78) {
+                // The workspace's horizons are milestones too; a milestone of the fleet's own is made first.
                 const milestones = machine.db.prepare("SELECT issue_id FROM milestone_meta ORDER BY issue_id").all() as Array<{ issue_id: string }>;
-                if (milestones.length === 0) machine.store.milestones().create({ title: `M${n}`, targetDate: "2026-12-01" }, machine.label);
+                const made = machine.db.prepare("SELECT 1 AS hit FROM milestone_meta JOIN issues ON issues.id = milestone_meta.issue_id WHERE issues.plan_rank IS NULL LIMIT 1").get();
+                if (made === undefined) machine.store.milestones().create({ title: `M${n}`, targetDate: "2026-12-01" }, machine.label);
                 else machine.store.milestones().addMember(pick(milestones).issue_id, pick(issues).id, {}, machine.label);
               } else if (roll < 0.82) {
                 const projects = machine.db.prepare("SELECT slug FROM projects ORDER BY slug").all() as Array<{ slug: string }>;

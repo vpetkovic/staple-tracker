@@ -32,6 +32,10 @@ async function sync(...machines: Machine[]): Promise<void> {
   }
 }
 
+/** A milestone by its title: the workspace's default horizons are milestones too. */
+const milestoneNamed = (machine: Machine, title: string): string =>
+  (machine.db.prepare("SELECT m.issue_id FROM milestone_meta m JOIN issues i ON i.id = m.issue_id WHERE i.title = ?").get(title) as { issue_id: string }).issue_id;
+
 const members = (machine: Machine, milestone: string): string[] =>
   (machine.db.prepare("SELECT issue_id FROM milestone_members WHERE milestone_id = ? ORDER BY rank").all(milestone) as Array<{ issue_id: string }>).map(
     (row) => row.issue_id,
@@ -45,14 +49,13 @@ describe("a restore of a milestone whose membership the backup never saw written
         fleet = new Fleet(server, REPO);
         const a = fleet.machine("a");
         if (connectedFirst) await a.sync();
-        a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
         const e1 = a.store.createIssue({ title: "E1" });
         const e2 = a.store.createIssue({ title: "E2" });
         a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "a");
-        const m = (a.db.prepare("SELECT issue_id FROM milestone_meta").get() as { issue_id: string }).issue_id;
+        const m = milestoneNamed(a, "M");
         // A second milestone nobody gives a member.
         a.store.milestones().create({ title: "Quiet", targetDate: "2027-01-01" }, "a");
-        const quiet = (a.db.prepare("SELECT issue_id FROM milestone_meta WHERE issue_id <> ?").get(m) as { issue_id: string }).issue_id;
+        const quiet = milestoneNamed(a, "Quiet");
         await a.sync();
         const b = fleet.machine("b");
         await sync(b);
@@ -110,11 +113,10 @@ describe("a re-read of a milestone whose membership the log holds", () => {
   it("leaves the members a conflict here is still about as they were", async () => {
     fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
     const a = fleet.machine("a");
-    a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
     const e1 = a.store.createIssue({ title: "E1" });
     const e2 = a.store.createIssue({ title: "E2" });
     a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "a");
-    const m = (a.db.prepare("SELECT issue_id FROM milestone_meta").get() as { issue_id: string }).issue_id;
+    const m = milestoneNamed(a, "M");
     await a.sync();
     const b = fleet.machine("b");
     await sync(b);

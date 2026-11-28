@@ -202,7 +202,7 @@ describe("forgetting the fake status-line readings", () => {
       const { fakeIds } = scenario();
       mkdirSync(join(root, "ws"));
       store = initWorkspace({ dir: join(root, "ws"), slug: "ws" }).store;
-      const issue = store.createIssue({ title: "next", estimatedSeconds: 3600 });
+      const issue = store.createIssue({ title: "next up", estimatedSeconds: 3600 });
       const sevenDayOf = () => store!.forecast({ ref: issue.identifier }, NOW, home).budget.accounts.find((a) => a.accountRef === "claude-max")!.limits.find((l) => l.limitKey === "seven_day")!;
       expect(sevenDayOf()).toMatchObject({ status: "current", resetsAt: FAKE_SEVEN_DAY_RESET, remainingPercent: 70 });
       forget(fakeIds, true);

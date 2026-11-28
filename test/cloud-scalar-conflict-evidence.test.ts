@@ -470,7 +470,8 @@ describe("the evidence is bounded, and the apply owns it", () => {
 
     expect(columnOf(a, issueId, "assignee")).toBe("someone");
     expect(fieldWrites(a, issueId).map((row) => row.field)).toContain("assignee");
-    expect(count(a, "issues")).toBe(1);
+    // The relayed issue and the workspace's two default horizons; not the lost one.
+    expect(count(a, "issues")).toBe(3);
     expect(count(a, "comments"), "the comment waits for its issue").toBe(0);
     expect(countQuarantined(a.store.db)).toBe(1);
   });

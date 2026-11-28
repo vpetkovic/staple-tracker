@@ -84,7 +84,7 @@ async function claimFromLs(): Promise<Claim> {
 
 /** The claim as `show --json` reports it. */
 async function claimFromShow(): Promise<Claim> {
-  const result = await cli("show", "SCO-1", "--json");
+  const result = await cli("show", "SCO-3", "--json");
   expect(result.status, result.stderr).toBe(0);
   const body = JSON.parse(result.stdout) as { claim: Claim | null };
   expect(body.claim).not.toBeNull();
@@ -92,7 +92,7 @@ async function claimFromShow(): Promise<Claim> {
 }
 
 async function claimFromMcpGetTask(): Promise<Claim> {
-  const result = await mcp.call("get_task", { ref: "SCO-1" });
+  const result = await mcp.call("get_task", { ref: "SCO-3" });
   const body = result.structuredContent as { claim: Claim | null };
   expect(body.claim).not.toBeNull();
   return body.claim!;
@@ -105,13 +105,13 @@ async function claimFromMcpListTasks(): Promise<Claim> {
   const body = result.structuredContent as {
     items: Array<{ identifier: string; claim: Claim | null }>;
   };
-  const row = body.items.find((r) => r.identifier === "SCO-1");
+  const row = body.items.find((r) => r.identifier === "SCO-3");
   expect(row?.claim, "list_tasks reported no claim on a held issue").toBeTruthy();
   return row!.claim!;
 }
 
 async function claimFromHttpIssue(): Promise<Claim> {
-  const res = await fetch(`${origin}/api/issue?ref=SCO-1`, {
+  const res = await fetch(`${origin}/api/issue?ref=SCO-3`, {
     headers: { "x-staple-token": token },
   });
   expect(res.status).toBe(200);
@@ -191,12 +191,14 @@ beforeAll(async () => {
   const ws = initWorkspace({ dir: repoDir, slug: "scope" });
   const issue = ws.store.createIssue({ title: "A task somebody is working on" });
   issueId = issue.id;
+  // The workspace's two default planning horizons take SCO-1 and SCO-2.
+  expect(issue.identifier).toBe("SCO-3");
   repositoryId = readStoredRepositoryId(ws.store.db)!;
   ws.store.db.close();
   dbPath = join(repoDir, ".staple", "staple.db");
 
   // Held, because `claimActivity` is null for anything nobody holds.
-  expect((await cli("checkout", "SCO-1", "--agent", AGENT)).status).toBe(0);
+  expect((await cli("checkout", "SCO-3", "--agent", AGENT)).status).toBe(0);
 
   mcp = await startMcpClient({ home, cwd: repoDir, agent: AGENT });
   ui = startUiServer({ port: 0, hub: false, db: dbPath });

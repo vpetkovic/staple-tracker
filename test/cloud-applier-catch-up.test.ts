@@ -43,7 +43,6 @@ describe("a database an older build applied", () => {
   it("is re-read into the derived columns and the log's times this build computes", async () => {
     fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
     const a = fleet.machine("a");
-    a.store.addKind({ id: "milestone", label: "Milestone" });
     const issue = a.store.createIssue({ title: "Renamed later" });
     const view = a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "alice") as { milestone: { identifier: string } };
     const milestone = a.store.getIssue(view.milestone.identifier).id;

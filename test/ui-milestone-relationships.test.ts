@@ -34,7 +34,6 @@ beforeAll(async () => {
   process.env.NODE_NO_WARNINGS = "1";
 
   const ws = initWorkspace({ global: true, slug: "plans" });
-  ws.store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, "vp");
   const milestone = ws.store.createIssue({ title: "October cut", kind: MILESTONE_KIND });
   const epic = ws.store.createIssue({ title: "Autopilot", kind: "epic" });
   const task = ws.store.createIssue({ title: "Scoped pickup", parent: epic.identifier });

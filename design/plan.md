@@ -50,8 +50,10 @@ its id (one made where the workspace had no identity yet took a random one), wit
 mode, no idea scheduled on it, no child, member, queue entry, comment or document
 (`untouchedDefaultHorizons`, `yieldHorizonsToRepository` in `cloud/seed.ts`). Without that, a
 repository whose horizons predate the stable ids, or were renamed, would gain a second Now and
-Next on every device. The same values are not reported as replaced: setup chose them, not the
-person. A horizon the person used before joining is theirs and is sent, renamed `<name> (before
+Next on every device; one the repository holds under the same stable id goes too and comes back
+as the repository's own with the bootstrap, so nothing about it is renumbered or reported as
+replaced. Setup's records (the plan kinds and the default horizons under their stable ids) never
+count as data the repository holds, so the next device to join keeps its own vocabulary. A horizon the person used before joining is theirs and is sent, renamed `<name> (before
 joining)` when the repository has a horizon of that name. A repository with no horizon receives
 the device's defaults, which is what sets planning up for all of it, unless its issues use an
 `idea` kind of their own: there the defaults go too, and planning stays unavailable on every

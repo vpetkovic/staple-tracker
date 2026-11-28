@@ -85,7 +85,7 @@ describe("a verb missing its issue reference", () => {
   it("refuses gate, request-changes and link without their references", () => {
     expect(lastJson(staple("gate", "--owner", "vp", "--json").stderr)).toMatchObject({ code: "validation", message: "staple gate needs an issue reference." });
     expect(lastJson(staple("request-changes", "-m", "redo", "--json").stderr)).toMatchObject({ code: "validation", message: "staple request-changes needs an issue reference." });
-    for (const args of [["link"], ["link", "VOC-1"]]) {
+    for (const args of [["link"], ["link", "VOC-3"]]) {
       const result = staple(...args, "--json");
       expect(result.status).toBe(2);
       expect(lastJson(result.stderr)).toMatchObject({ code: "validation", message: "staple link needs two issue references: staple link <blocker> <blocked>." });
@@ -93,7 +93,7 @@ describe("a verb missing its issue reference", () => {
   });
 
   it("refuses doc with a reference but no document key", () => {
-    for (const args of [["doc", "VOC-1"], ["doc", "VOC-1", "--revisions"]]) {
+    for (const args of [["doc", "VOC-3"], ["doc", "VOC-3", "--revisions"]]) {
       const result = staple(...args, "--json");
       expect(result.status).toBe(2);
       expect(lastJson(result.stderr)).toMatchObject({ code: "validation", message: "staple doc needs a document key: staple doc <ref> <key>." });
@@ -106,7 +106,7 @@ describe("a verb missing its issue reference", () => {
       expect(result.status).toBe(2);
       expect(lastJson(result.stderr)).toMatchObject({ code: "validation", message: "staple comment needs an issue reference." });
     }
-    for (const args of [["status", " ", "todo"], ["status", "VOC-1", " "]]) {
+    for (const args of [["status", " ", "todo"], ["status", "VOC-3", " "]]) {
       const result = staple(...args, "--json");
       expect(result.status).toBe(2);
       expect(lastJson(result.stderr)).toMatchObject({ code: "validation", message: "usage: staple status <ref> <status>" });
@@ -114,16 +114,16 @@ describe("a verb missing its issue reference", () => {
   });
 
   it("still checks out an issue named by a valid reference", () => {
-    const result = staple("checkout", "VOC-1", "--json");
+    const result = staple("checkout", "VOC-3", "--json");
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ identifier: "VOC-1", status: "in_progress", checkoutAgent: "cli-test" });
+    expect(JSON.parse(result.stdout)).toMatchObject({ identifier: "VOC-3", status: "in_progress", checkoutAgent: "cli-test" });
   });
 });
 
 describe("staple block without a whole unblock descriptor", () => {
   const lastJson = (stderr: string) => JSON.parse(stderr.trim().split("\n").at(-1)!);
   const shown = () =>
-    JSON.parse(staple("show", "VOC-1", "--json").stdout).issue as { status: string; unblockOwner: string | null; unblockAction: string | null };
+    JSON.parse(staple("show", "VOC-3", "--json").stdout).issue as { status: string; unblockOwner: string | null; unblockAction: string | null };
 
   it.each([
     ["neither flag", [], "--owner and --action"],
@@ -132,7 +132,7 @@ describe("staple block without a whole unblock descriptor", () => {
     ["a blank owner", ["--owner", " ", "--action", "grant access"], "--owner"],
     ["an empty action", ["--owner", "ops", "--action", ""], "--action"],
   ])("refuses %s and does not block the ticket", (_label, flags, named) => {
-    const result = staple("block", "VOC-1", ...flags, "--json");
+    const result = staple("block", "VOC-3", ...flags, "--json");
     expect(result.status).toBe(2);
     expect(lastJson(result.stderr)).toMatchObject({
       code: "validation",
@@ -142,16 +142,16 @@ describe("staple block without a whole unblock descriptor", () => {
   });
 
   it("refuses a blank owner on a blocked ticket and keeps its whole descriptor", () => {
-    expect(staple("block", "VOC-1", "--owner", "vp", "--action", "decide").status).toBe(0);
-    const result = staple("block", "VOC-1", "--owner", "", "--json");
+    expect(staple("block", "VOC-3", "--owner", "vp", "--action", "decide").status).toBe(0);
+    const result = staple("block", "VOC-3", "--owner", "", "--json");
     expect(result.status).toBe(2);
     expect(lastJson(result.stderr)).toMatchObject({ code: "validation", message: expect.stringContaining("--owner and --action") });
     expect(shown()).toMatchObject({ status: "blocked", unblockOwner: "vp", unblockAction: "decide" });
   });
 
   it("re-running block with both replaces the descriptor", () => {
-    expect(staple("block", "VOC-1", "--owner", "vp", "--action", "decide").status).toBe(0);
-    const result = staple("block", "VOC-1", "--owner", "ops", "--action", "grant access");
+    expect(staple("block", "VOC-3", "--owner", "vp", "--action", "decide").status).toBe(0);
+    const result = staple("block", "VOC-3", "--owner", "ops", "--action", "grant access");
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("[unblock: ops → grant access]");
     expect(shown()).toMatchObject({ status: "blocked", unblockOwner: "ops", unblockAction: "grant access" });
@@ -161,15 +161,15 @@ describe("staple block without a whole unblock descriptor", () => {
 describe("staple blocked-by without a blocker list", () => {
   const lastJson = (stderr: string) => JSON.parse(stderr.trim().split("\n").at(-1)!);
   const blockers = () =>
-    (JSON.parse(staple("show", "VOC-3", "--json").stdout) as { blockedBy: Array<{ identifier: string }> }).blockedBy
+    (JSON.parse(staple("show", "VOC-5", "--json").stdout) as { blockedBy: Array<{ identifier: string }> }).blockedBy
       .map((b) => b.identifier)
       .sort();
 
   beforeEach(() => {
     staple("new", "Second");
     staple("new", "Third");
-    expect(staple("blocked-by", "VOC-3", "VOC-1,VOC-2").status).toBe(0);
-    expect(blockers()).toEqual(["VOC-1", "VOC-2"]);
+    expect(staple("blocked-by", "VOC-5", "VOC-3,VOC-4").status).toBe(0);
+    expect(blockers()).toEqual(["VOC-3", "VOC-4"]);
   });
 
   it.each([
@@ -177,29 +177,29 @@ describe("staple blocked-by without a blocker list", () => {
     ["an empty list", [""]],
     ["a list of only separators", [" , "]],
   ])("refuses %s and leaves the blockers as they were", (_label, list) => {
-    const result = staple("blocked-by", "VOC-3", ...list, "--json");
+    const result = staple("blocked-by", "VOC-5", ...list, "--json");
     expect(result.status).toBe(2);
     expect(lastJson(result.stderr)).toMatchObject({
       code: "validation",
       message: "staple blocked-by needs a blocker list or --none: staple blocked-by <ref> <R1,R2> | staple blocked-by <ref> --none.",
     });
-    expect(blockers()).toEqual(["VOC-1", "VOC-2"]);
+    expect(blockers()).toEqual(["VOC-3", "VOC-4"]);
   });
 
   it("refuses a list together with --none, and a second list, without touching the blockers", () => {
-    const both = staple("blocked-by", "VOC-3", "VOC-1", "--none", "--json");
+    const both = staple("blocked-by", "VOC-5", "VOC-3", "--none", "--json");
     expect(both.status).toBe(2);
     expect(lastJson(both.stderr)).toMatchObject({ code: "validation", message: "a blocker list and --none cannot be used together" });
-    const spaced = staple("blocked-by", "VOC-3", "VOC-1", "VOC-2", "--json");
+    const spaced = staple("blocked-by", "VOC-5", "VOC-3", "VOC-4", "--json");
     expect(spaced.status).toBe(2);
-    expect(lastJson(spaced.stderr)).toMatchObject({ code: "validation", message: expect.stringContaining('unexpected argument "VOC-2"') });
-    expect(blockers()).toEqual(["VOC-1", "VOC-2"]);
+    expect(lastJson(spaced.stderr)).toMatchObject({ code: "validation", message: expect.stringContaining('unexpected argument "VOC-4"') });
+    expect(blockers()).toEqual(["VOC-3", "VOC-4"]);
   });
 
   it("still clears them with --none", () => {
-    const result = staple("blocked-by", "VOC-3", "--none", "--json");
+    const result = staple("blocked-by", "VOC-5", "--none", "--json");
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ identifier: "VOC-3", unresolvedBlockers: [] });
+    expect(JSON.parse(result.stdout)).toMatchObject({ identifier: "VOC-5", unresolvedBlockers: [] });
     expect(blockers()).toEqual([]);
   });
 });
@@ -303,7 +303,7 @@ describe("staple statuses", () => {
 
   it("rm refuses while issues carry the status, then migrates them with --migrate-to", () => {
     expect(staple("statuses", "add", "on_hold", "--category", "blocked").status).toBe(0);
-    expect(staple("status", "VOC-1", "on_hold").status).toBe(0);
+    expect(staple("status", "VOC-3", "on_hold").status).toBe(0);
 
     const refused = staple("statuses", "rm", "on_hold");
     expect(refused.status).toBe(4); // conflict
@@ -312,7 +312,7 @@ describe("staple statuses", () => {
     const migrated = staple("statuses", "rm", "on_hold", "--migrate-to", "backlog");
     expect(migrated.status).toBe(0);
     expect(migrated.stdout).toContain("moved 1 issue(s) to backlog");
-    expect(JSON.parse(staple("show", "VOC-1", "--json").stdout).issue.status).toBe("backlog");
+    expect(JSON.parse(staple("show", "VOC-3", "--json").stdout).issue.status).toBe("backlog");
   });
 
   it("rm refuses to empty a category staple writes into", () => {
@@ -330,24 +330,31 @@ describe("staple statuses", () => {
 
 describe("staple kinds", () => {
   it("lists the seeded vocabulary O1a will consume", () => {
-    expect(ids(["kinds", "ls", "--json"])).toEqual(["epic", "task", "bug", "chore", "spike"]);
+    // The five work kinds, then the two planning sets up in every workspace.
+    expect(ids(["kinds", "ls", "--json"])).toEqual(["epic", "task", "bug", "chore", "spike", "idea", "milestone"]);
   });
 
   it("adds, renames, reorders and removes", () => {
-    expect(staple("kinds", "add", "milestone").status).toBe(0);
-    expect(ids(["kinds", "ls", "--json"])).toContain("milestone");
+    expect(staple("kinds", "add", "release").status).toBe(0);
+    expect(ids(["kinds", "ls", "--json"])).toContain("release");
 
-    expect(staple("kinds", "rename", "milestone", "--label", "Milestone").status).toBe(0);
+    expect(staple("kinds", "rename", "release", "--label", "Release").status).toBe(0);
     expect(
       (JSON.parse(staple("kinds", "ls", "--json").stdout) as Array<{ id: string; label: string }>)
-        .find((k) => k.id === "milestone")?.label,
-    ).toBe("Milestone");
+        .find((k) => k.id === "release")?.label,
+    ).toBe("Release");
 
-    expect(staple("kinds", "reorder", "task,epic,bug,chore,spike,milestone").status).toBe(0);
+    expect(staple("kinds", "reorder", "task,epic,bug,chore,spike,idea,milestone,release").status).toBe(0);
     expect(ids(["kinds", "ls", "--json"])[0]).toBe("task");
 
-    expect(staple("kinds", "rm", "milestone").status).toBe(0);
-    expect(ids(["kinds", "ls", "--json"])).not.toContain("milestone");
+    expect(staple("kinds", "rm", "release").status).toBe(0);
+    expect(ids(["kinds", "ls", "--json"])).not.toContain("release");
+  });
+
+  it("refuses to add a kind the workspace already has", () => {
+    const { status, stderr } = staple("kinds", "add", "milestone", "--json");
+    expect(status).toBe(5);
+    expect(JSON.parse(stderr.trim().split("\n").at(-1)!)).toMatchObject({ code: "duplicate" });
   });
 
   it("carries each kind's resolved appearance on --json, and leads the human list with its terminal fallback", () => {
@@ -364,22 +371,25 @@ describe("staple kinds", () => {
   });
 
   /**
-   * The one kind that carries a rule (design/milestones.md): `rm` is refused outright
-   * while a milestone still owns members or dates, and the refusal names it so the
-   * operator knows what to clear first.
+   * The kinds that carry a rule (design/milestones.md, design/plan.md): `rm` is refused
+   * outright while planning records of them exist, and the refusal names them. Every
+   * workspace holds its two default horizons, so neither the milestone nor the idea kind
+   * can be removed, not even after an ordinary milestone has given up its dates.
    */
-  it("refuses to remove the milestone kind while a milestone still owns dates", () => {
-    expect(staple("kinds", "add", "milestone").status).toBe(0);
+  it("refuses to remove the milestone and idea kinds while the plan's horizons exist", () => {
     expect(staple("milestone", "new", "October cut", "--target", "2026-10-31").status).toBe(0);
 
     const refused = staple("kinds", "rm", "milestone", "--migrate-to", "task");
     expect(refused.status).toBe(2);
-    expect(refused.stderr).toContain("Cannot remove the milestone kind while VOC-2 still has members or dates.");
+    expect(refused.stderr).toContain("Cannot remove the milestone kind while planning records Now (VOC-1), Next (VOC-2) still exist.");
     expect(ids(["kinds", "ls", "--json"])).toContain("milestone");
 
-    expect(staple("milestone", "set", "VOC-2", "--target", "none").status).toBe(0);
-    expect(staple("kinds", "rm", "milestone", "--migrate-to", "task").status).toBe(0);
-    expect(ids(["kinds", "ls", "--json"])).not.toContain("milestone");
+    expect(staple("milestone", "set", "VOC-4", "--target", "none").status).toBe(0);
+    expect(staple("kinds", "rm", "milestone", "--migrate-to", "task").status).toBe(2);
+    const idea = staple("kinds", "rm", "idea", "--migrate-to", "task");
+    expect(idea.status).toBe(2);
+    expect(idea.stderr).toContain("Cannot remove the idea kind while planning records Now (VOC-1), Next (VOC-2) still exist.");
+    expect(ids(["kinds", "ls", "--json"])).toEqual(expect.arrayContaining(["idea", "milestone"]));
   });
 
   it("has no categories, and refuses recategorize instead of ignoring it", () => {
@@ -392,7 +402,7 @@ describe("staple kinds", () => {
 describe("a configured status is a first-class status everywhere", () => {
   it("is settable, listable and boardable through the ordinary commands", () => {
     expect(staple("statuses", "add", "on_hold", "--category", "blocked").status).toBe(0);
-    expect(staple("status", "VOC-1", "on_hold").status).toBe(0);
+    expect(staple("status", "VOC-3", "on_hold").status).toBe(0);
 
     // ls prints it, with a glyph chosen by its CATEGORY rather than "?".
     const listed = staple("ls").stdout;
@@ -404,7 +414,7 @@ describe("a configured status is a first-class status everywhere", () => {
 
     // inbox parks it rather than offering it as ready work: `blocked` is not workable.
     const inbox = JSON.parse(staple("inbox", "--json").stdout);
-    expect(inbox.blocked.map((i: { identifier: string }) => i.identifier)).toContain("VOC-1");
+    expect(inbox.blocked.map((i: { identifier: string }) => i.identifier)).toContain("VOC-3");
     expect(inbox.ready).toHaveLength(0);
   });
 
@@ -428,25 +438,25 @@ describe("a configured status is a first-class status everywhere", () => {
     expect(ids(["statuses", "ls", "--json"])).not.toContain("awaiting_approval");
 
     // A parent with a child — the shape a gate needs.
-    expect(staple("new", "Child", "--parent", "VOC-1").status).toBe(0);
-    expect(staple("gate", "VOC-1", "--owner", "VP").status).toBe(0);
+    expect(staple("new", "Child", "--parent", "VOC-3").status).toBe(0);
+    expect(staple("gate", "VOC-3", "--owner", "VP").status).toBe(0);
 
-    const shown = staple("show", "VOC-1", "--json").stdout;
+    const shown = staple("show", "VOC-3", "--json").stdout;
     expect(JSON.parse(shown).issue.status).toBe("signoff");
 
     // Queued, not blocked, and never ready.
     const inbox = JSON.parse(staple("inbox", "--json").stdout);
-    expect(inbox.queued.map((i: { identifier: string }) => i.identifier)).toContain("VOC-1");
-    expect(inbox.ready.map((i: { identifier: string }) => i.identifier)).not.toContain("VOC-1");
+    expect(inbox.queued.map((i: { identifier: string }) => i.identifier)).toContain("VOC-3");
+    expect(inbox.ready.map((i: { identifier: string }) => i.identifier)).not.toContain("VOC-3");
 
     // And the boundary holds for the configured id exactly as for the built-in one.
-    const direct = staple("status", "VOC-2", "signoff");
+    const direct = staple("status", "VOC-4", "signoff");
     expect(direct.status).toBe(2);
     expect(direct.stderr).toMatch(/staple gate/);
   });
 
   it("refuses a status the workspace does not configure, naming the ones it has", () => {
-    const { status, stderr } = staple("status", "VOC-1", "shipped");
+    const { status, stderr } = staple("status", "VOC-3", "shipped");
     expect(status).toBe(2);
     expect(stderr).toMatch(/Unknown status "shipped"/);
     expect(stderr).toContain("in_progress");

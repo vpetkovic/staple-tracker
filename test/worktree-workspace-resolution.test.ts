@@ -160,7 +160,7 @@ describe("walk-up resolution in a linked git worktree", () => {
 
     expect(result.status).toBe(0);
     const titles = (JSON.parse(result.stdout) as Array<{ title: string }>).map((issue) => issue.title);
-    expect(titles).toEqual(["owned by the main checkout"]);
+    expect(titles).toEqual(["Now", "Next", "owned by the main checkout"]);
   });
 
   it("tells an MCP caller why a worktree is refused, and never to run init there", async () => {

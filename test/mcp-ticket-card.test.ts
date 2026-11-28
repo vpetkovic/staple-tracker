@@ -109,7 +109,6 @@ describe("ticketCard", () => {
   it("marks a milestone's criteria with its goal check", () => {
     const { store } = initWorkspace({ global: true, slug: "goals" });
     try {
-      store.addKind({ id: "milestone", label: "Milestone" }, "pat");
       const milestones = store.milestones();
       const created = milestones.create({ title: "Launch", acceptanceCriteria: ["Docs written", "Tests pass", "Announced"] }, "pat");
       if (created.preview) throw new Error("create returned a preview");

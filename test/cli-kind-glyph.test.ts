@@ -47,7 +47,7 @@ beforeAll(() => {
   // One issue per seeded kind, plus a kind the vocabulary did not ship with.
   ws.store.addKind({ id: "research", label: "Research" });
   ws.store.createIssue({ title: "The epic", kind: "epic" });
-  const task = ws.store.createIssue({ title: "The task", kind: "task", parent: "GLY-1" });
+  const task = ws.store.createIssue({ title: "The task", kind: "task", parent: "GLY-3" });
   ws.store.createIssue({ title: "The bug", kind: "bug" });
   ws.store.createIssue({ title: "The chore", kind: "chore" });
   ws.store.createIssue({ title: "The spike", kind: "spike" });
@@ -59,7 +59,7 @@ beforeAll(() => {
     bug: { source: "emoji", value: "🐞", label: "Defect", fallback: "!" },
     research: { source: "lucide", value: "flask-conical", label: "Research", fallback: "⚗" },
   });
-  expect(task.identifier).toBe("GLY-2");
+  expect(task.identifier).toBe("GLY-4");
   ws.store.db.close();
 });
 
@@ -88,21 +88,21 @@ describe("ls, tree and show lead each row with the kind's terminal fallback", ()
   });
 
   it("indents the glyph WITH the row in `tree`, so the hierarchy still reads", () => {
-    expect(staple("tree", "GLY-1").stdout).toBe(
-      ["◆ ◌  GLY-1     backlog     The epic · epic", "  ◇ ◌  GLY-2     backlog     The task", ""].join("\n"),
+    expect(staple("tree", "GLY-3").stdout).toBe(
+      ["◆ ◌  GLY-3     backlog     The epic · epic", "  ◇ ◌  GLY-4     backlog     The task", ""].join("\n"),
     );
   });
 
   it("leads `show`'s header and its child rows with the same mark the list used", () => {
-    const lines = staple("show", "GLY-1").stdout.split("\n");
-    expect(lines[0]).toBe("◆ GLY-1 · The epic");
-    expect(lines.find((l) => l.includes("GLY-2"))).toBe("  ◇ ◌  GLY-2     backlog     The task");
+    const lines = staple("show", "GLY-3").stdout.split("\n");
+    expect(lines[0]).toBe("◆ GLY-3 · The epic");
+    expect(lines.find((l) => l.includes("GLY-4"))).toBe("  ◇ ◌  GLY-4     backlog     The task");
   });
 
   it("leaves the non-list surfaces bare, which is why `line()` was not changed", () => {
     // `status` renders `line()` directly. If the glyph had gone into `line()` this row
     // would lead with `◇` too — and so would `new`, `done`, `checkout` and `board`.
-    expect(staple("status", "GLY-4", "todo").stdout).toBe("○  GLY-4     todo        The chore · chore\n");
+    expect(staple("status", "GLY-6", "todo").stdout).toBe("○  GLY-6     todo        The chore · chore\n");
   });
 });
 
@@ -127,7 +127,7 @@ describe("the canonical appearance is what `--json` carries", () => {
   });
 
   it("`show --json` carries the issue's own kind appearance beside the string `kind`", () => {
-    const body = JSON.parse(staple("show", "GLY-3", "--json").stdout) as {
+    const body = JSON.parse(staple("show", "GLY-5", "--json").stdout) as {
       issue: { kind: string };
       kindAppearance: { source: string; value: string; label: string; fallback: string };
     };

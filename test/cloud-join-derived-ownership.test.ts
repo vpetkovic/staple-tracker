@@ -65,14 +65,12 @@ describe("a derived status travels as derivation's", () => {
         fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
         const a = fleet.machine("a");
         a.use();
-        a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
         a.store.createIssue({ title: "already in the repository" });
         await sync(a);
 
         const j = fleet.machine("j");
         if (route === "hydrate") await sync(j);
         j.use();
-        if (route === "join") j.store.addKind({ id: "milestone", label: "Milestone" }, "j");
         const epic = j.store.createIssue({ title: "E", kind: "epic" }).id;
         const child = j.store.createIssue({ title: "C", parent: epic }).id;
         const t = j.store.createIssue({ title: "T" }).id;

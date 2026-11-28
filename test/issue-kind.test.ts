@@ -257,9 +257,10 @@ describe("staple new --kind / staple ls --kind", () => {
 
   it("names the kind on show even when it is the default", () => {
     staple("new", "Ordinary work");
-    expect(staple("show", "KIN-1").stdout).toContain("· kind task ·");
+    // KIN-1 and KIN-2 are the workspace's default horizons, Now and Next.
+    expect(staple("show", "KIN-3").stdout).toContain("· kind task ·");
     staple("new", "A big thing", "--kind", "epic");
-    expect(staple("show", "KIN-2").stdout).toContain("· kind epic ·");
+    expect(staple("show", "KIN-4").stdout).toContain("· kind epic ·");
   });
 
   it("refuses an unconfigured kind with the validation exit code", () => {
@@ -269,12 +270,12 @@ describe("staple new --kind / staple ls --kind", () => {
   });
 
   it("accepts a kind added through staple kinds add", () => {
-    expect(staple("kinds", "add", "milestone", "--label", "Milestone").status).toBe(0);
-    expect(staple("new", "GA", "--kind", "milestone").status).toBe(0);
-    const rows = JSON.parse(staple("ls", "--kind", "milestone", "--json").stdout) as Array<{
+    expect(staple("kinds", "add", "release", "--label", "Release").status).toBe(0);
+    expect(staple("new", "GA", "--kind", "release").status).toBe(0);
+    const rows = JSON.parse(staple("ls", "--kind", "release", "--json").stdout) as Array<{
       kind: string;
     }>;
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.kind).toBe("milestone");
+    expect(rows[0]!.kind).toBe("release");
   });
 });

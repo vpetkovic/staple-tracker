@@ -261,17 +261,22 @@ async function scenario(
   return { a: a.store, b: b.store };
 }
 
+/** An issue the scenario made, by its title: the workspace's horizons (Now, Next) are issues too. */
+function byTitle(store: WorkspaceStore, title: string) {
+  return store.listIssues({ includeResolved: true }).find((issue) => issue.title === title)!;
+}
+
 describe("two devices with non-conflicting offline edits converge", () => {
   const base = (store: WorkspaceStore): void => {
     store.createIssue({ title: "Shared", description: "the original", createdBy: "agent-base" });
   };
   const offlineA = (store: WorkspaceStore): void => {
-    const shared = store.listIssues({ includeResolved: true })[0]!;
+    const shared = byTitle(store, "Shared");
     store.updateIssue(shared.identifier, { priority: "high" });
     store.createIssue({ title: "Only on A", createdBy: "agent-a" });
   };
   const offlineB = (store: WorkspaceStore): void => {
-    const shared = store.listIssues({ includeResolved: true })[0]!;
+    const shared = byTitle(store, "Shared");
     // A DIFFERENT field of the same issue. Disjoint field sets are not a conflict.
     store.updateIssue(shared.identifier, { estimatedSeconds: 3600 });
     store.addComment(shared.identifier, "a note from B", "agent-b", "agent");
@@ -334,12 +339,12 @@ describe("convergence across the entities that are not issues", () => {
         store.createIssue({ title: "Two" });
       },
       (store) => {
-        const [one, two] = store.listIssues({ includeResolved: true });
+        const [one, two] = [byTitle(store, "One"), byTitle(store, "Two")];
         store.setBlockedBy(one!.identifier, [two!.identifier], "agent-a");
         store.putDocument(one!.identifier, "plan", "the plan body", { author: "agent-a" });
       },
       (store) => {
-        const [one, two] = store.listIssues({ includeResolved: true });
+        const [one, two] = [byTitle(store, "One"), byTitle(store, "Two")];
         store.addComment(two!.identifier, "B's comment", "agent-b", "agent");
         store.queue().enqueue(two!.identifier, {}, "agent-b");
       },

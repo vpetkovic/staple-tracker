@@ -103,11 +103,16 @@ describe("a built-in removed and added back", () => {
     a.store.removeStatus("in_review", { migrateTo: "todo" }, "alice");
     a.store.addStatus({ id: "in_review", category: "review", label: "In review" }, "alice");
     const creates = a.db
-      .prepare("SELECT entity, payload FROM sync_outbox WHERE verb = 'create' AND entity IN ('kind', 'status') ORDER BY client_seq")
-      .all() as Array<{ entity: string; payload: string }>;
-    expect(creates.map((row) => [row.entity, (JSON.parse(row.payload) as { isBuiltin?: unknown }).isBuiltin])).toEqual([
-      ["kind", false],
-      ["status", false],
+      .prepare("SELECT entity, entity_id, payload FROM sync_outbox WHERE verb = 'create' AND entity IN ('kind', 'status') ORDER BY client_seq")
+      .all() as Array<{ entity: string; entity_id: string; payload: string }>;
+    // The planning kinds every workspace is set up with come first, and are no built-ins either.
+    expect(
+      creates.map((row) => [row.entity, row.entity_id, (JSON.parse(row.payload) as { isBuiltin?: unknown }).isBuiltin]),
+    ).toEqual([
+      ["kind", "idea", false],
+      ["kind", "milestone", false],
+      ["kind", "spike", false],
+      ["status", "in_review", false],
     ]);
   });
 

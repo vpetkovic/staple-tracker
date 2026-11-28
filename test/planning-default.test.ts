@@ -142,6 +142,18 @@ describe("an existing workspace is set up when it opens", () => {
     withOpen(path, (store) => expect(planning(store)).toEqual(SET_UP));
   });
 
+  it("a workspace whose ticket counter is behind its issues opens, and its horizons take fresh numbers", () => {
+    const path = olderBuildWorkspace(dir("counter"), (db) => {
+      new WorkspaceStore(db, "older", "OLD").createIssue({ title: "Written by an older tool" });
+      db.prepare("DELETE FROM meta WHERE key = 'next_issue_number'").run();
+    });
+    withOpen(path, (store) => {
+      expect(planning(store)).toEqual(SET_UP);
+      expect(store.plan().view().horizons.map((horizon) => horizon.identifier)).toEqual(["OLD-2", "OLD-3"]);
+      expect(store.createIssue({ title: "Next task" }).identifier).toBe("OLD-4");
+    });
+  });
+
   it("a workspace a person had turned planning off in, whose stored value is no longer read", () => {
     const path = olderBuildWorkspace(dir("off"), (db) => {
       db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(settingMetaKey("features.planning"), JSON.stringify({ v: 1, value: false }));

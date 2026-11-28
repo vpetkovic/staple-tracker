@@ -103,14 +103,8 @@ describe("a fleet of this build", () => {
         devices.push(machine);
         return machine;
       };
+      // Every device sets itself up with the milestone kind and the same two horizons.
       for (const label of ["d1", "d2", "d3", "d4"]) await join(label);
-      const d1 = devices[0]!;
-      d1.use();
-      d1.store.addKind({ id: "milestone", label: "Milestone" }, "d1");
-      for (const machine of devices) {
-        machine.use();
-        await machine.sync();
-      }
 
       const syncOnce = async (machine: Machine): Promise<void> => {
         machine.use();

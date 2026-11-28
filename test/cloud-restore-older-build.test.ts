@@ -41,6 +41,7 @@ async function sync(...machines: Machine[]): Promise<void> {
   }
 }
 
+/** Every issue's title, the workspace's two horizons, Now and Next, among them. */
 const titles = (machine: Machine): string[] =>
   (machine.db.prepare("SELECT title FROM issues ORDER BY title").all() as Array<{ title: string }>).map((row) => row.title);
 
@@ -71,7 +72,7 @@ describe("a device that followed a restore on a build that did not rewind", () =
     ra.use();
     await restoreFromBackup(ra.db, ra.home, REPO, backup.backupId, { fetchImpl: server.fetch });
     await sync(ra, rb);
-    expect(titles(ra)).toEqual(["Backed up"]);
+    expect(titles(ra)).toEqual(["Backed up", "Next", "Now"]);
 
     // ro follows it on c7a49d6: a re-bootstrap that keeps everything, and records nothing of
     // this build's — the epoch it last reconciled against stays the old one.
@@ -90,7 +91,7 @@ describe("a device that followed a restore on a build that did not rewind", () =
     beginBootstrap(ro.db, server.epoch);
     ro.db.prepare("DELETE FROM meta WHERE key = 'sync_rewind'").run();
     await olderBuild();
-    expect(titles(ro)).toEqual(["ARR-4, ra's", "ARR-5, rb's", "ARR-6, ro's", "Backed up"]);
+    expect(titles(ro)).toEqual(["ARR-4, ra's", "ARR-5, rb's", "ARR-6, ro's", "Backed up", "Next", "Now"]);
 
     // And edits two of the rows the restore rewound, in the new epoch. Both are sent.
     ro.use();
@@ -113,7 +114,7 @@ describe("a device that followed a restore on a build that did not rewind", () =
     const want = stateOf(fresh.db);
     expect([ra, rb, ro, early].flatMap((machine) => differences(machine.label, want, stateOf(machine.db)))).toEqual([]);
     for (const machine of [ra, rb, ro, early, fresh]) {
-      expect(titles(machine), machine.label).toEqual(["ARR-5, rb's", "ARR-6, ro's", "Backed up"]);
+      expect(titles(machine), machine.label).toEqual(["ARR-5, rb's", "ARR-6, ro's", "Backed up", "Next", "Now"]);
       expect(countQuarantined(machine.db), machine.label).toBe(0);
       expect(machine.db.prepare("SELECT id FROM workspace_statuses WHERE id = 's2'").get(), machine.label).toBeUndefined();
       expect(machine.db.prepare("SELECT status FROM issues WHERE id = ?").get(arr6.id), machine.label).toEqual({ status: "todo" });

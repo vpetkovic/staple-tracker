@@ -46,47 +46,48 @@ export const NOVEMBER_TARGET = "2026-11-30";
  *
  * The shape, in one picture (`>` is parentage, never membership):
  *
- *   MSC-1  R programme (epic)
- *     > MSC-2  Q: queue (epic)          ← October member 1
- *         > MSC-3  Q1: resolver         (todo)
- *         > MSC-4  Q2: surfaces         (blocked by MSC-3)   ← October member 2, nested under MSC-2
- *         > MSC-5  Q3: docs             (todo)               ← NOVEMBER member 2 (cross-epic)
- *     > MSC-6  M: milestones (epic)     ← November member 1, GATED on VP
- *         > MSC-7  M1: store            (queued behind the gate)
- *         > MSC-8  M2: view             (queued behind the gate)
- *     > MSC-9  S: cloud continuity (epic)  ← in NO milestone: the create-from-epic subject
- *         > MSC-10 S1: tunnel
- *         > MSC-11 S2: auth
- *   MSC-12 Flake under load  (cancelled, no parent)          ← October member 4
- *   MSC-13 Cloud spike       (done, no parent)               ← October member 3
- *   MSC-14 October cut  (milestone, target 2026-10-31, start 2026-10-01)  plan row 2
- *   MSC-15 November cut (milestone, target 2026-11-30)                    plan row 1
+ *   MSC-3  R programme (epic)
+ *     > MSC-4  Q: queue (epic)          ← October member 1
+ *         > MSC-5  Q1: resolver         (todo)
+ *         > MSC-6  Q2: surfaces         (blocked by MSC-5)   ← October member 2, nested under MSC-4
+ *         > MSC-7  Q3: docs             (todo)               ← NOVEMBER member 2 (cross-epic)
+ *     > MSC-8  M: milestones (epic)     ← November member 1, GATED on VP
+ *         > MSC-9  M1: store            (queued behind the gate)
+ *         > MSC-10  M2: view             (queued behind the gate)
+ *     > MSC-11  S: cloud continuity (epic)  ← in NO milestone: the create-from-epic subject
+ *         > MSC-12 S1: tunnel
+ *         > MSC-13 S2: auth
+ *   MSC-14 Flake under load  (cancelled, no parent)          ← October member 4
+ *   MSC-15 Cloud spike       (done, no parent)               ← October member 3
+ *   MSC-16 October cut  (milestone, target 2026-10-31, start 2026-10-01)  plan row 2
+ *   MSC-17 November cut (milestone, target 2026-11-30)                    plan row 1
  *
- * THE OVERLAP IS THE POINT. October owns the epic MSC-2; November owns MSC-2's
- * own child MSC-5. So `nearestMilestone` has a real self-before-ancestor case,
+ * THE OVERLAP IS THE POINT. October owns the epic MSC-4; November owns MSC-4's
+ * own child MSC-7. So `nearestMilestone` has a real self-before-ancestor case,
  * the resolver has a row it reaches through one milestone while the row BELONGS
  * to another, and progress has a leaf reachable two ways.
  */
+/** MSC-1 and MSC-2 are the plan's horizons, Now and Next, which every workspace starts with. */
 export const SCENARIO = {
-  programme: "MSC-1",
-  queueEpic: "MSC-2",
-  q1: "MSC-3",
-  q2: "MSC-4",
-  q3: "MSC-5",
-  milestonesEpic: "MSC-6",
-  m1: "MSC-7",
-  m2: "MSC-8",
-  cloudEpic: "MSC-9",
-  s1: "MSC-10",
-  s2: "MSC-11",
-  flake: "MSC-12",
-  spike: "MSC-13",
-  october: "MSC-14",
-  november: "MSC-15",
+  programme: "MSC-3",
+  queueEpic: "MSC-4",
+  q1: "MSC-5",
+  q2: "MSC-6",
+  q3: "MSC-7",
+  milestonesEpic: "MSC-8",
+  m1: "MSC-9",
+  m2: "MSC-10",
+  cloudEpic: "MSC-11",
+  s1: "MSC-12",
+  s2: "MSC-13",
+  flake: "MSC-14",
+  spike: "MSC-15",
+  october: "MSC-16",
+  november: "MSC-17",
 } as const;
 
-/** The identifier `milestone new --from-epic` will mint next, after the fifteen above. */
-export const NEXT_IDENTIFIER = "MSC-16";
+/** The identifier `milestone new --from-epic` will mint next, after the horizons and the fifteen above. */
+export const NEXT_IDENTIFIER = "MSC-18";
 
 /** The slug and prefix `seedScenarioWorkspace` initialises. */
 export const SCENARIO_WS = "mscene";
@@ -156,7 +157,8 @@ function land(store: WorkspaceStore, ref: string, to: "done" | "cancelled"): voi
  * allocated by creation order, which is why `SCENARIO` can be a constant.
  */
 export function buildScenario(store: WorkspaceStore): typeof SCENARIO {
-  store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, SCENARIO_ACTOR);
+  // A store set up for planning has the kind already; a bare in-memory one does not.
+  if (!store.getKinds().some((kind) => kind.id === MILESTONE_KIND)) store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, SCENARIO_ACTOR);
 
   store.createIssue({ title: "R: work orchestration", kind: "epic", createdBy: SCENARIO_ACTOR });
   store.createIssue({ title: "Q: pickup queue", kind: "epic", parent: SCENARIO.programme, createdBy: SCENARIO_ACTOR });
@@ -184,7 +186,7 @@ export function buildScenario(store: WorkspaceStore): typeof SCENARIO {
 
   const milestones = store.milestones();
   // October: FROM the queue epic, so the fixture itself exercises the create
-  // path once; then the epic's own child MSC-4 nested under it, the done member
+  // path once; then the epic's own child MSC-6 nested under it, the done member
   // and the cancelled member.
   milestones.create(
     { title: "October cut", targetDate: OCTOBER_TARGET, startDate: OCTOBER_START, fromEpic: SCENARIO.queueEpic },
@@ -196,7 +198,7 @@ export function buildScenario(store: WorkspaceStore): typeof SCENARIO {
 
   milestones.create({ title: "November cut", targetDate: NOVEMBER_TARGET }, SCENARIO_ACTOR);
   milestones.addMember(SCENARIO.november, SCENARIO.milestonesEpic, {}, SCENARIO_ACTOR);
-  // The cross-epic manual member: MSC-5's ancestor belongs to October, MSC-5
+  // The cross-epic manual member: MSC-7's ancestor belongs to October, MSC-7
   // itself belongs to November, and neither membership moved a parent.
   milestones.addMember(SCENARIO.november, SCENARIO.q3, { note: "docs land in November" }, SCENARIO_ACTOR);
 

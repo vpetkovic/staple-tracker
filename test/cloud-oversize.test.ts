@@ -106,7 +106,8 @@ describe("at push time, for a queue written before the journal refused", () => {
 
     const b = fleet.machine("b");
     await b.sync();
-    expect(count(b.db, "SELECT COUNT(*) AS n FROM issues")).toBe(2);
+    // Before and After, beside the workspace's two default horizons.
+    expect(count(b.db, "SELECT COUNT(*) AS n FROM issues")).toBe(4);
   });
 
   it("refuses an oversized issue by name, and sends it once it has been edited below the limit", async () => {
@@ -120,7 +121,7 @@ describe("at push time, for a queue written before the journal refused", () => {
     expect(stopped?.detail?.cloudCode).toBe("payload_too_large");
     expect(stopped?.message).toContain(issue.identifier);
     expect(stopped?.message).toContain("update_task");
-    expect(server.ops.filter((op) => op.entity === "issue")).toHaveLength(0);
+    expect(server.ops.filter((op) => op.entity === "issue" && op.entityId === issue.id)).toHaveLength(0);
 
     a.store.updateIssue(issue.id, { description: "The log is attached elsewhere." });
     const report = await a.sync();

@@ -39,7 +39,7 @@ import { attachmentPayload, byteSyncFor, readAttachment, readAttachmentBytes } f
 import { tx } from "../db.js";
 import { moveIdentifier } from "../identifier-moves.js";
 import { IDEA_COUNTER_KEY, formatIdeaNumber, isIdeaNumber, nextIdeaNumber, parseIdeaNumber } from "../idea-numbers.js";
-import { DEFAULT_HORIZONS, isDraftIdentifier } from "../plan.js";
+import { DEFAULT_HORIZONS, defaultHorizonId, isDraftIdentifier } from "../plan.js";
 import { newId } from "../ids.js";
 import { replayOutboxFieldWrites, type Journal, type SeedIntent, type SyncEntity } from "../journal.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
@@ -356,6 +356,19 @@ function isComplete(entity: SnapshotEntity): boolean {
   }
 }
 
+/**
+ * What planning's setup makes on every device (`PlanStore.upgradeRecords`): the `idea` and
+ * `milestone` kinds and the default horizons under the repository's stable ids. Not data: an empty
+ * device that joined first sent them, and counted, its repository looked like one holding data, so
+ * the next device's join gave up its own vocabulary order and its removals of built-ins.
+ */
+function isPlanningSetup(entity: SnapshotEntity, repositoryId: string): boolean {
+  if (entity.entity === "kind") return entity.entityId === "idea" || entity.entityId === "milestone";
+  if (entity.entity !== "issue") return false;
+  const title = entity.state.title;
+  return typeof title === "string" && DEFAULT_HORIZONS.includes(title) && entity.entityId === defaultHorizonId(repositoryId, title);
+}
+
 class SurveyIndex {
   readonly byKey = new Map<string, SnapshotEntity>();
   /**
@@ -368,12 +381,13 @@ class SurveyIndex {
    */
   readonly live: number;
 
-  constructor(readonly survey: RepositorySurvey) {
+  constructor(readonly survey: RepositorySurvey, repositoryId: string) {
     let live = 0;
     for (const entity of survey.entities) {
       this.byKey.set(keyOf(entity.entity, entity.entityId), entity);
       if (entity.deletedAt !== null) continue;
       if (entity.entity === "setting" && entity.entityId === REPOSITORY_PREFIX_SETTING) continue;
+      if (isPlanningSetup(entity, repositoryId)) continue;
       live += 1;
     }
     this.live = live;
@@ -1028,11 +1042,11 @@ function escapeRegExp(text: string): string {
  * done nothing with them here; and one it keeps under a name the repository uses is renamed.
  *
  * Every workspace is set up for planning when it opens (`PlanStore.upgradeRecords`), a join target
- * and a fresh clone included, so a device often arrives with its own Now and Next. They take the
- * repository's stable ids, so a repository set up the same way already holds them and its
- * version is applied instead. A repository whose horizons were made before those ids existed, or
- * that renamed or replaced them, holds others: sent, these would stand beside the repository's
- * own on every device. So they go, before anything is claimed or sent.
+ * and a fresh clone included, so a device often arrives with its own Now and Next. Where the
+ * repository plans, they go before anything is claimed or sent: one the repository holds under the
+ * same stable id comes back as the repository's own with the bootstrap, and one it does not hold
+ * (its horizons predate the stable ids, or were renamed or replaced) would stand beside the
+ * repository's on every device.
  *
  * Untouched is `untouchedDefaultHorizons`. Anything else is the person's, and is sent as any
  * other local record is. A repository with no horizon of its own gets them, which is what sets
@@ -1046,8 +1060,9 @@ function yieldHorizonsToRepository(db: DatabaseSync, index: SurveyIndex, untouch
   // device (`PlanStore.upgradeRecords`); a joining device's horizons would set it up for all of them.
   const legacy = live.some((entity) => entity.state.kind === "idea" && entity.state.planMaturity == null);
   if (plans || legacy) {
+    // One the repository holds goes too: the bootstrap applies the repository's own, and kept, it
+    // would be renumbered into the repository's prefix as if it were this device's work.
     for (const id of untouched) {
-      if (index.holds("issue", id)) continue;
       db.prepare("DELETE FROM plan_members WHERE milestone_id = ?").run(id);
       db.prepare("DELETE FROM events WHERE issue_id = ?").run(id);
       db.prepare("DELETE FROM issues WHERE id = ?").run(id);
@@ -1078,9 +1093,7 @@ function yieldHorizonsToRepository(db: DatabaseSync, index: SurveyIndex, untouch
  * date or run mode, and nothing points at one (no idea scheduled on it, no child, member, queue
  * entry, comment or document). Matched by name, whatever the id: one made where the workspace had
  * no repository identity yet took a random id. Its values are setup's, not anybody's choice, so a
- * join neither sends one where it would stand beside the repository's horizons
- * (`yieldHorizonsToRepository`) nor reports one the repository holds as a value it replaced
- * (`replacedValues`).
+ * join gives it up where the repository plans (`yieldHorizonsToRepository`).
  */
 function untouchedDefaultHorizons(db: DatabaseSync): Set<string> {
   const rows = db
@@ -1370,7 +1383,7 @@ const BUILTIN_KIND = new Map(BUILTIN_KIND_SEED.map((kind) => [kind.id as string,
  * built-in status still carrying the label it was installed with says nothing about
  * what anybody wanted, and reporting it would bury the real ones.
  */
-function replacedValues(db: DatabaseSync, index: SurveyIndex, setUpHere: ReadonlySet<string>): SeedReplaced[] {
+function replacedValues(db: DatabaseSync, index: SurveyIndex): SeedReplaced[] {
   const out: SeedReplaced[] = [];
   const compareRow = (
     entity: SnapshotEntity,
@@ -1395,8 +1408,6 @@ function replacedValues(db: DatabaseSync, index: SurveyIndex, setUpHere: Readonl
     if (entity.deletedAt !== null || !isComplete(entity)) continue;
     switch (entity.entity) {
       case "issue":
-        // A default horizon this device's own setup made: no value of it was chosen here.
-        if (setUpHere.has(entity.entityId)) break;
         compareRow(entity, "issues", ISSUE_COLUMNS, (row) => String(row.identifier));
         break;
       case "comment":
@@ -1514,6 +1525,11 @@ interface Collections {
   readonly entries: Map<string, EntryFacts>;
 }
 
+/** A vocabulary's ids in this device's order. */
+function vocabularyIds(db: DatabaseSync, table: "workspace_statuses" | "workspace_kinds"): string[] {
+  return (db.prepare(`SELECT id FROM ${table} ORDER BY sort_order, id`).all() as Array<{ id: string }>).map((row) => row.id);
+}
+
 function collections(db: DatabaseSync): Collections {
   const entries = new Map<string, EntryFacts>();
   const planRows = db
@@ -1580,7 +1596,7 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
     if (!seedOwed(db, repositoryId)) return null;
     const mode = seedModeOf(db);
     const now = nowIso();
-    const index = new SurveyIndex(survey);
+    const index = new SurveyIndex(survey, repositoryId);
     const renamed: SeedRename[] = [];
     const cleared: SeedCleared[] = [];
     const skipped: SeedSkipped[] = [];
@@ -1639,15 +1655,24 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
      * every number the repository uses, so the yield below has nothing left to renumber
      * for a prefix — only the numbers, if any, the repository and this workspace share.
      */
-    const setUpHere = mode === "join" ? untouchedDefaultHorizons(db) : new Set<string>();
-    if (mode === "join") yieldHorizonsToRepository(db, index, setUpHere);
+    if (mode === "join") yieldHorizonsToRepository(db, index, untouchedDefaultHorizons(db));
     const prefixMove = mode === "join" && args.adoptPrefix ? adoptRepositoryPrefix(db, index, args.adoptPrefix, repositoryId, now, renamed) : null;
 
     yieldToRepository(db, index, willSeed, mode, repositoryId, now, { renamed, cleared });
 
     let before: Collections | null = null;
+    /**
+     * This device's vocabulary order as it stood before the bootstrap. A repository that holds
+     * nothing but planning's setup (`isPlanningSetup`) is empty, and the joining device's order
+     * is the one that travels; but the bootstrap's creates of the setup's kinds put them last
+     * here, so the order is read from before it.
+     */
+    const orderBefore = {
+      status: vocabularyIds(db, "workspace_statuses"),
+      kind: vocabularyIds(db, "workspace_kinds"),
+    };
     if (mode === "join") {
-      replaced = replacedValues(db, index, setUpHere);
+      replaced = replacedValues(db, index);
       before = collections(db);
       /**
        * The repository's state, applied as a bootstrap: dependencies first, the ledger
@@ -1740,10 +1765,13 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
      */
     const vocabularyOrder = (entity: "status" | "kind", seeded: string[]): SeedIntent | null => {
       const table = entity === "status" ? "workspace_statuses" : "workspace_kinds";
-      const local = (db.prepare(`SELECT id FROM ${table} ORDER BY sort_order, id`).all() as Array<{ id: string }>).map(
-        (row) => row.id,
-      );
+      let local = vocabularyIds(db, table);
       if (index.live === 0) {
+        const kept = [...orderBefore[entity].filter((id) => local.includes(id)), ...local.filter((id) => !orderBefore[entity].includes(id))];
+        if (!sameList(local, kept)) {
+          applyToDatabase(db, { entity, entityId: VOCABULARY_ORDER_ID, verb: "update", payload: { order: kept }, actor: null, deviceId: null, at: now, opId: null });
+          local = kept;
+        }
         /**
          * What a fresh device will hold after applying the creates above: the built-ins
          * nothing sent where its own migration put them, and every entry sent appended in

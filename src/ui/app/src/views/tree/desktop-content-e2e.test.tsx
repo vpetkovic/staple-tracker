@@ -205,7 +205,7 @@ describe("the desktop row's anatomy", () => {
   it("puts every right-hand cue in one cluster", () => {
     const m = markup();
     expect(count(m, "data-cue-cluster")).toBe(1);
-    // The blocker cue (MSC-4 waits on MSC-3) sits inside it, not beside it.
+    // The blocker cue (MSC-6 waits on MSC-5) sits inside it, not beside it.
     const cluster = m.slice(m.indexOf("data-cue-cluster"));
     expect(cluster).toContain("staple-dep-badge");
   });
@@ -306,8 +306,8 @@ describe("the queue in plain words", () => {
   it("counts the plan from the resolver's own verdicts", () => {
     const summary = queueSummary(queue.effective);
     const inPlan = queue.effective.filter((r) => !r.unqueued);
-    // MSC-3 is claimed (opus-a took it above), MSC-4 waits on MSC-3, MSC-5 is claimed by
-    // opus-b, November's gated epic holds MSC-7 and MSC-8 behind approval.
+    // MSC-5 is claimed (opus-a took it above), MSC-6 waits on MSC-5, MSC-7 is claimed by
+    // opus-b, November's gated epic holds MSC-9 and MSC-10 behind approval.
     expect(summary.planned).toBe(inPlan.length);
     expect(summary.counts.active).toBe(inPlan.filter((r) => r.eligibility === "claimed").length);
     expect(summary.counts.active).toBeGreaterThanOrEqual(2);
@@ -470,7 +470,7 @@ describe("the plan and blocker cues in plain words (single-workspace list)", () 
 
   it("gives the blocked task the strong, worded cue and the blocking task a neutral one", () => {
     const markup = list(DESK);
-    // MSC-4 waits on MSC-3.
+    // MSC-6 waits on MSC-5.
     expect(row(markup, SCENARIO.q2)).toMatch(/data-kind="blocked-by" data-words=""[\s\S]*?<span>Blocked by 1<\/span>/);
     expect(row(markup, SCENARIO.q1)).toMatch(/data-kind="blocks" data-words=""[\s\S]*?<span>Blocks 1<\/span>/);
     expect(row(markup, SCENARIO.q1)).not.toContain('data-kind="blocked-by"');

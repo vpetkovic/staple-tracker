@@ -181,22 +181,22 @@ describe("the issue carries the pointer", () => {
 
   it("assigns through the route and answers the refreshed detail, then shows on the list", async () => {
     const docs = ((await get("/api/projects?ws=alpha")).body as Array<{ project: { id: string } }>)[0]!.project;
-    const { status, body } = await post("/api/project/assign", { ws: "alpha", ref: "ALP-1", project: "docs" });
+    const { status, body } = await post("/api/project/assign", { ws: "alpha", ref: "ALP-3", project: "docs" });
     expect(status).toBe(200);
     expect(body.workspace).toBe("alpha");
-    expect((body.issue as Body).identifier).toBe("ALP-1");
+    expect((body.issue as Body).identifier).toBe("ALP-3");
     expect((body.issue as Body).projectId).toBe(docs.id);
 
     const list = (await get("/api/issues?ws=alpha")).body as Array<{ issue: { identifier: string; projectId: string | null } }>;
     expect(list.map((row) => [row.issue.identifier, row.issue.projectId])).toEqual([
-      ["ALP-1", docs.id],
-      ["ALP-2", null],
+      ["ALP-3", docs.id],
+      ["ALP-4", null],
     ]);
-    const detail = (await get("/api/issue?ws=alpha&ref=ALP-1")).body as { issue: { projectId: string | null } };
+    const detail = (await get("/api/issue?ws=alpha&ref=ALP-3")).body as { issue: { projectId: string | null } };
     expect(detail.issue.projectId).toBe(docs.id);
 
     // And `project: null` takes it out again.
-    const cleared = await post("/api/project/assign", { ws: "alpha", ref: "ALP-1", project: null });
+    const cleared = await post("/api/project/assign", { ws: "alpha", ref: "ALP-3", project: null });
     expect((cleared.body.issue as Body).projectId).toBeNull();
   });
 
@@ -210,11 +210,11 @@ describe("the issue carries the pointer", () => {
     expect(status).toBe(200);
     const docs = ((await get("/api/projects?ws=alpha")).body as Array<{ project: { id: string } }>)[0]!.project;
     expect(body.projectId).toBe(docs.id);
-    expect(body.identifier).toBe("ALP-3");
+    expect(body.identifier).toBe("ALP-5");
   });
 
   it("lets every issue go when the project is deleted", async () => {
-    expect((await post("/api/project/assign", { ws: "alpha", ref: "ALP-2", project: "docs" })).status).toBe(200);
+    expect((await post("/api/project/assign", { ws: "alpha", ref: "ALP-4", project: "docs" })).status).toBe(200);
     const { status, body } = await post("/api/project/delete", { ws: "alpha", ref: "docs" });
     expect(status).toBe(200);
     expect(body).toMatchObject({ workspace: "alpha", unassigned: 2, project: { slug: "docs" } });
@@ -251,7 +251,7 @@ describe("refusals arrive as refusals", () => {
     for (const [route, body] of [
       ["/api/project/update", { ws: "alpha", ref: "nowhere", name: "X" }],
       ["/api/project/delete", { ws: "alpha", ref: "nowhere" }],
-      ["/api/project/assign", { ws: "alpha", ref: "ALP-1", project: "nowhere" }],
+      ["/api/project/assign", { ws: "alpha", ref: "ALP-3", project: "nowhere" }],
       ["/api/project/assign", { ws: "alpha", ref: "ALP-99", project: null }],
       ["/api/action", { ws: "alpha", type: "create", title: "Lost", project: "nowhere" }],
     ] as Array<[string, Body]>) {
@@ -261,7 +261,7 @@ describe("refusals arrive as refusals", () => {
     }
     // The refused create spent no issue number.
     const list = (await get("/api/issues?ws=alpha")).body as Array<{ issue: { identifier: string } }>;
-    expect(list.map((row) => row.issue.identifier)).toEqual(["ALP-1", "ALP-2", "ALP-3"]);
+    expect(list.map((row) => row.issue.identifier)).toEqual(["ALP-3", "ALP-4", "ALP-5"]);
   });
 
   it("a missing or malformed ref, or an unsaid project on assign, is a validation refusal and never a 500", async () => {
@@ -271,8 +271,8 @@ describe("refusals arrive as refusals", () => {
       ["/api/project/delete", { ws: "alpha" }, "ref"],
       ["/api/project/delete", { ws: "alpha", ref: "  " }, "ref"],
       ["/api/project/assign", { ws: "alpha", project: null }, "ref"],
-      ["/api/project/assign", { ws: "alpha", ref: "ALP-1" }, "project"],
-      ["/api/project/assign", { ws: "alpha", ref: "ALP-1", project: 7 }, "project"],
+      ["/api/project/assign", { ws: "alpha", ref: "ALP-3" }, "project"],
+      ["/api/project/assign", { ws: "alpha", ref: "ALP-3", project: 7 }, "project"],
     ];
     for (const [route, body, field] of cases) {
       const { status, body: envelope } = await post(route, body);
@@ -323,7 +323,14 @@ describe("the database", () => {
     const alpha = openWorkspace(alphaDb);
     try {
       expect(alpha.store.projects().list()).toEqual([]);
-      expect(alpha.store.listIssues().map((issue) => issue.projectId)).toEqual([null, null, null]);
+      // The three tasks and the two default horizons, ALP-1 and ALP-2.
+      expect(alpha.store.listIssues().map((issue) => [issue.identifier, issue.projectId]).sort()).toEqual([
+        ["ALP-1", null],
+        ["ALP-2", null],
+        ["ALP-3", null],
+        ["ALP-4", null],
+        ["ALP-5", null],
+      ]);
     } finally {
       alpha.store.db.close();
     }

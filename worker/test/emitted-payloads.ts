@@ -236,7 +236,7 @@ export const EMITTED_PAYLOADS: ReadonlyArray<{
     "entity": "issue",
     "verb": "renumber",
     "payload": {
-      "identifier": "TST-14",
+      "identifier": "TST-16",
       "originEvents": []
     }
   },
@@ -265,7 +265,7 @@ export const EMITTED_PAYLOADS: ReadonlyArray<{
     "entity": "kind",
     "verb": "delete",
     "payload": {
-      "migrateTo": "milestone"
+      "migrateTo": "idea"
     }
   },
   {
@@ -438,11 +438,11 @@ export const EMITTED_PAYLOADS: ReadonlyArray<{
           "kind": "blockers_changed",
           "at": "2026-09-10T00:00:00.000Z",
           "actor": "emitter",
-          "seq": 22,
+          "seq": 27,
           "payload": {
-            "identifier": "TST-6",
+            "identifier": "TST-8",
             "blockedBy": [
-              "TST-7"
+              "TST-9"
             ],
             "blockedByIds": [
               "00000000-0000-4000-8000-000000000000"

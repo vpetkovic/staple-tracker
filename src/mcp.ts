@@ -4675,11 +4675,17 @@ server.registerTool(
     let workspace: { slug: string; prefix: string; total: number; statuses: Array<{ id: string; label: string; category: string; count: number }> } | null;
     try {
       const store = storeFor(ws);
+      // Tickets only: the plan's records (ideas, and the horizons every workspace has) are not.
+      const tickets = new Map(
+        (store.db
+          .prepare("SELECT status, COUNT(*) AS n FROM issues WHERE kind <> 'idea' AND NOT (kind = 'milestone' AND plan_rank IS NOT NULL) GROUP BY status")
+          .all() as Array<{ status: string; n: number }>).map((row) => [row.status, row.n]),
+      );
       const statuses = store.getStatuses().map((status) => ({
         id: status.id,
         label: status.label,
         category: status.category,
-        count: store.statusUsageCount(status.id),
+        count: tickets.get(status.id) ?? 0,
       }));
       workspace = { slug: store.slug, prefix: store.prefix, total: statuses.reduce((sum, status) => sum + status.count, 0), statuses };
     } catch (error) {

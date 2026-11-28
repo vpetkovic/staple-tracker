@@ -123,7 +123,8 @@ describe("a parent's subtree pull requests", () => {
     const { store, link } = setup();
     const epic = store.createIssue({ title: "Epic" });
     // Burn numbers so the children are SUB-9 and SUB-10: a text sort of identifiers would swap them.
-    for (let n = 0; n < 7; n++) store.createIssue({ title: `Filler ${n}` });
+    // The workspace's two default horizons take SUB-1 and SUB-2, so the epic is SUB-3.
+    for (let n = 0; n < 5; n++) store.createIssue({ title: `Filler ${n}` });
     // Inserted first, with the larger id and, after the swap below, the larger number: a tie-break
     // on id or on local insertion order (rowid, which differs between devices) would put it first.
     const ten = store.createIssue({ title: "Ten", parent: epic.id }, { id: "ffffffff-0000-4000-8000-000000000000" });
@@ -185,8 +186,9 @@ describe("a parent's subtree pull requests", () => {
     }
     prepare.mockClear();
     const sets = subtreePullRequestsFor(store, roots.map((r) => r.id));
-    // The subtree walk and the pull request read: one each, plus the planning flag.
-    expect(prepare.mock.calls.filter(([sql]) => /\b(?:issues|external_links)\b/.test(String(sql)))).toHaveLength(2);
+    // The subtree walk and the pull request read: one each, plus the planning check, which
+    // looks for a horizon in the issues table.
+    expect(prepare.mock.calls.filter(([sql]) => /\b(?:issues|external_links)\b/.test(String(sql)))).toHaveLength(3);
     expect(prepare).toHaveBeenCalledTimes(one);
     prepare.mockRestore();
     expect(sets.get(roots[0]!.id)).toHaveLength(20);

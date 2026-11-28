@@ -1021,6 +1021,8 @@ export class PlanStore {
    */
   private setUp(): void {
     if (this.store.planningInitialized()) return;
+    // A store opened without the workspace's prefix (one a sync builds) cannot number horizons.
+    if (!this.store.prefix) return;
     // An earlier build's own `idea` kind, used for work that is not a plan record.
     if (this.db.prepare("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_maturity IS NULL LIMIT 1").get(IDEA_KIND) !== undefined) return;
     const sync = this.db.prepare("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
@@ -1033,6 +1035,7 @@ export class PlanStore {
       // any ranked milestone counts, a removed (cancelled) horizon too, as `planningInitialized` reads it.
       if (this.db.prepare("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_rank IS NOT NULL LIMIT 1").get(MILESTONE_KIND) !== undefined) return;
       const repositoryId = readStoredRepositoryId(this.db);
+      this.keepIssueCounterPastExisting();
       const exists = this.db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?");
       DEFAULT_HORIZONS.forEach((name, index) => {
         // Two devices that set up before hearing of each other make the same records.
@@ -1043,6 +1046,25 @@ export class PlanStore {
         this.insertHorizon(name, null, (index + 1) * RANK_STEP, null, id);
       });
     });
+  }
+
+  /**
+   * Setting up runs on open, so it must never fail on a number: a database whose ticket counter is
+   * missing or behind its issues (one an older tool wrote rows into directly) would hand Now a
+   * number an issue holds. The counter moves past the highest number in use first, as the applier
+   * keeps it clear of every identifier it holds (`claims.ts`).
+   */
+  private keepIssueCounterPastExisting(): void {
+    const prefix = this.store.prefix;
+    if (!prefix) return;
+    const stored = this.db.prepare("SELECT value FROM meta WHERE key = 'next_issue_number'").get() as { value: string } | undefined;
+    let next = Number(stored?.value ?? "1");
+    for (const row of this.db.prepare("SELECT identifier FROM issues WHERE identifier LIKE ?").all(`${prefix}-%`) as Array<{ identifier: string }>) {
+      const number = Number(row.identifier.slice(prefix.length + 1));
+      if (Number.isInteger(number) && number >= next) next = number + 1;
+    }
+    if (String(next) === stored?.value) return;
+    this.db.prepare("INSERT INTO meta (key, value) VALUES ('next_issue_number', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(next));
   }
 
   /** Upgrade the old default bucket through ordinary synchronized issue updates.

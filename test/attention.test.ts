@@ -11,7 +11,6 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ATTENTION_KINDS, attentionList, attentionText, dismissAttention, personRule, workspaceAttention } from "../src/core/attention.js";
-import { MILESTONE_KIND } from "../src/core/milestones.js";
 import { Hub } from "../src/core/hub.js";
 import { databaseFile, writeDriver } from "../src/core/run-attachment.js";
 import { initWorkspace, type OpenedWorkspace } from "../src/core/workspace.js";
@@ -213,7 +212,6 @@ describe("workspaceAttention", () => {
 
   it("leaves out a goal run's own gate while the run works, and lists it once the run has ended", () => {
     const { store } = workspace("app");
-    store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, "vp");
     const created = store.milestones().create({ title: "October", acceptanceCriteria: ["Docs written"] }, "vp");
     if (created.preview) throw new Error("unreachable");
     const m = created.milestone.identifier;

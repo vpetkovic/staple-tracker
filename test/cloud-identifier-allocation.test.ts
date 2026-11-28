@@ -2,9 +2,9 @@
  * Two devices numbering issues alike offline end with two settled identifiers, the same
  * on every device, with nothing for a person to do (STA-254).
  *
- * Both devices mint the next number from their own allocator, so both create `TRA-2`.
- * Before this, each device kept its own issue at `TRA-2` and put the other's on a
- * provisional `TRA-2+1` with an open conflict: two devices in mirror-image states, and a
+ * Both devices mint the next number from their own allocator, so both create `TRA-4`.
+ * Before this, each device kept its own issue at `TRA-4` and put the other's on a
+ * provisional `TRA-4+1` with an open conflict: two devices in mirror-image states, and a
  * fresh device that sided with whichever issue its snapshot happened to apply first,
  * until a person resolved it. Now the earlier claim in the log keeps the number and the
  * device that made the later claim renumbers its own issue (`src/core/cloud/claims.ts`).
@@ -40,7 +40,7 @@ function openConflicts(db: DatabaseSync): number {
   return listConflicts(db).filter((conflict) => conflict.resolvedAt === null).length;
 }
 
-/** Two devices on one repository, both at `TRA-1`, both with the allocator at 2. */
+/** Two devices on one repository, both at `TRA-3` (after the horizons, `TRA-1` and `TRA-2`), both with the allocator at 4. */
 async function twoDevices(): Promise<{ a: Machine; b: Machine }> {
   const server = new FakeSyncServer({ repositoryId: REPO });
   fleet = new Fleet(server, REPO);
@@ -58,8 +58,8 @@ describe("two devices creating an issue offline under the same number", () => {
       const { a, b } = await twoDevices();
       const onA = a.store.createIssue({ title: "Created offline on A" });
       const onB = b.store.createIssue({ title: "Created offline on B" });
-      expect(onA.identifier).toBe("TRA-2");
-      expect(onB.identifier).toBe("TRA-2");
+      expect(onA.identifier).toBe("TRA-4");
+      expect(onB.identifier).toBe("TRA-4");
 
       const [first, second] = order === "a first" ? [a, b] : [b, a];
       await first.sync();
@@ -73,17 +73,17 @@ describe("two devices creating an issue offline under the same number", () => {
       for (const machine of [a, b, fresh]) {
         // The earlier claim in the log kept the number; the later one was renumbered by
         // the device that made it, to a number nobody else holds.
-        expect(identifierOf(machine.db, earlier.id), machine.label).toBe("TRA-2");
+        expect(identifierOf(machine.db, earlier.id), machine.label).toBe("TRA-4");
         expect(identifierOf(machine.db, later.id), machine.label).toMatch(/^TRA-\d+$/);
-        expect(identifierOf(machine.db, later.id), machine.label).not.toBe("TRA-2");
+        expect(identifierOf(machine.db, later.id), machine.label).not.toBe("TRA-4");
         expect(openConflicts(machine.db), machine.label).toBe(0);
       }
       const settled = identifierOf(a.db, later.id);
       expect(identifierOf(b.db, later.id)).toBe(settled);
       expect(identifierOf(fresh.db, later.id)).toBe(settled);
-      // Every device holds three issues and nothing is still queued anywhere.
+      // Every device holds three issues and the two horizons, and nothing is still queued anywhere.
       for (const machine of [a, b, fresh]) {
-        expect((machine.db.prepare("SELECT COUNT(*) AS n FROM issues").get() as { n: number }).n).toBe(3);
+        expect((machine.db.prepare("SELECT COUNT(*) AS n FROM issues").get() as { n: number }).n).toBe(5);
       }
       expect((await first.sync()).pending).toBe(0);
       expect((await second.sync()).pending).toBe(0);
@@ -106,29 +106,29 @@ describe("two devices creating an issue offline under the same number", () => {
     await b.sync();
     await a.sync();
 
-    // A met B's issue under a stand-in (`TRA-2+<seq of B's claim>`) before B settled it. That
+    // A met B's issue under a stand-in (`TRA-4+<seq of B's claim>`) before B settled it. That
     // stand-in may be in a handoff already; it still finds B's issue.
     a.use();
-    const standIn = standInOf(fleet!.server, onB.id, "TRA-2");
+    const standIn = standInOf(fleet!.server, onB.id, "TRA-4");
     expect(a.store.getIssue(standIn).id).toBe(onB.id);
     // And from anywhere on the machine: the hub finds the workspace by the prefix, suffix
-    // and all, which is how `staple show TRA-2+1` outside the repository resolves it.
+    // and all, which is how `staple show TRA-4+1` outside the repository resolves it.
     const hub = Hub.openAt(a.home);
     try {
       expect(hub.resolveIdentifier(standIn.toLowerCase())).toEqual(expect.objectContaining({ identifier: standIn }));
-      expect(() => hub.resolveIdentifier("TRA-2+x")).toThrow(/not an identifier/);
+      expect(() => hub.resolveIdentifier("TRA-4+x")).toThrow(/not an identifier/);
     } finally {
       hub.close();
     }
-    // On B, `TRA-2` is now A's issue — the number every device agrees on. B's own issue is
+    // On B, `TRA-4` is now A's issue — the number every device agrees on. B's own issue is
     // found by the number it was settled at, and its comment says what happened.
     b.use();
-    expect(b.store.getIssue("TRA-2").id).toBe(onA.id);
+    expect(b.store.getIssue("TRA-4").id).toBe(onA.id);
     const settled = identifierOf(b.db, onB.id);
     expect(b.store.getIssue(settled).id).toBe(onB.id);
     // And a search for the number it was created under finds it — `ls -q`, `list_tasks q`
     // — alongside the issue that holds that number now; on A, so does the stand-in.
-    expect(b.store.listIssues({ q: "tra-2" }).map((issue) => issue.id)).toEqual(expect.arrayContaining([onA.id, onB.id]));
+    expect(b.store.listIssues({ q: "tra-4" }).map((issue) => issue.id)).toEqual(expect.arrayContaining([onA.id, onB.id]));
     a.use();
     expect(a.store.listIssues({ q: standIn }).map((issue) => issue.id)).toEqual([onB.id]);
     b.use();
@@ -136,17 +136,17 @@ describe("two devices creating an issue offline under the same number", () => {
       .prepare("SELECT body, author_type FROM comments WHERE issue_id = ?")
       .get(onB.id) as { body: string; author_type: string };
     expect(note.author_type).toBe("system");
-    expect(note.body).toContain(`Renumbered from TRA-2 to ${settled}`);
+    expect(note.body).toContain(`Renumbered from TRA-4 to ${settled}`);
     // And the note is on every device, because it travelled as an operation — so every
-    // sentence of it is true on every device, A's included, where TRA-2 is A's own issue.
+    // sentence of it is true on every device, A's included, where TRA-4 is A's own issue.
     expect(a.db.prepare("SELECT COUNT(*) AS n FROM comments WHERE issue_id = ?").get(onB.id)).toEqual({ n: 1 });
     const noteOnA = (a.db.prepare("SELECT body FROM comments WHERE issue_id = ?").get(onB.id) as { body: string }).body;
     expect(noteOnA).toBe(note.body);
     expect(noteOnA).not.toContain("this machine");
-    expect(noteOnA).toContain("more than one device created TRA-2");
+    expect(noteOnA).toContain("more than one device created TRA-4");
     expect(noteOnA).toContain("on the device where this issue was created means this issue.");
-    // Nothing in it is false on a third device that also created a TRA-2 and has not
-    // settled its own yet: it says nothing of what TRA-2 means anywhere else.
+    // Nothing in it is false on a third device that also created a TRA-4 and has not
+    // settled its own yet: it says nothing of what TRA-4 means anywhere else.
     expect(noteOnA).not.toContain("anywhere else");
     // A's record of the stand-in was closed by the renumber that settled it — by B's actor,
     // at the settled number — as it applied, not left for the end of the sync to sweep.
@@ -161,7 +161,7 @@ describe("two devices creating an issue offline under the same number", () => {
     const server = fleet!.server;
     const onA = a.store.createIssue({ title: "A's second" });
     await a.sync();
-    // A peer on an older build pushes its own TRA-2 after A's, and A records the stand-in.
+    // A peer on an older build pushes its own TRA-4 after A's, and A records the stand-in.
     const sent = a.db
       .prepare("SELECT payload FROM sync_outbox WHERE entity = 'issue' AND entity_id = ? AND verb = 'create'")
       .get(onA.id) as { payload: string };
@@ -172,7 +172,7 @@ describe("two devices creating an issue offline under the same number", () => {
     ]);
     await a.sync();
     expect(openConflicts(a.db)).toBe(1);
-    expect(identifierOf(a.db, peer)).toBe(standInOf(server, peer, "TRA-2"));
+    expect(identifierOf(a.db, peer)).toBe(standInOf(server, peer, "TRA-4"));
 
     // The state an older build leaves when the peer's issue is settled: the issue moved, and
     // its applier — which had no rule to close the record — left it open. Reproduced here as

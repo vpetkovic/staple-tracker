@@ -533,10 +533,11 @@ describe("offline identifier collisions with a device on an older build", () => 
     await a.sync();
 
     const onA = a.store.createIssue({ title: "Created offline on A" });
-    expect(onA.identifier).toBe("TST-2");
+    // The first sync set the workspace up with its two horizons (Now, Next), which took the next two numbers.
+    expect(onA.identifier).toBe("TST-4");
     await a.sync();
 
-    // B minted TST-2 offline too, on an older build, and its create lands after A's.
+    // B minted TST-4 offline too, on an older build, and its create lands after A's.
     const sent = a.store.db
       .prepare("SELECT payload FROM sync_outbox WHERE entity = 'issue' AND entity_id = ? AND verb = 'create'")
       .get(onA.id) as { payload: string };
@@ -563,7 +564,7 @@ describe("offline identifier collisions with a device on an older build", () => 
     expect(conflict.entityId).toBe(onB);
     // B's issue is the one that landed here under a provisional number.
     expect(conflict.localValue).toBe(columnOf(a, onB, "identifier"));
-    expect(conflict.remoteValue).toBe("TST-2");
+    expect(conflict.remoteValue).toBe("TST-4");
     expect(conflict.remoteDeviceId).toBe("device-b");
     // The provisional identifier is one a person reads off `ls` and types back: it finds
     // the issue, although a `+` is not in the PREFIX-N grammar.
@@ -574,7 +575,7 @@ describe("offline identifier collisions with a device on an older build", () => 
   it("frees the contested number when the arriving issue is given it", async () => {
     const { a, onA, onB } = await collided();
     const conflict = open(a)[0]!;
-    expect(columnOf(a, onA, "identifier")).toBe("TST-2");
+    expect(columnOf(a, onA, "identifier")).toBe("TST-4");
 
     const outcome = resolveConflict(a.store.db, {
       id: conflict.id,
@@ -582,12 +583,12 @@ describe("offline identifier collisions with a device on an older build", () => 
       actor: "vp",
     });
 
-    expect(columnOf(a, onB, "identifier")).toBe("TST-2");
+    expect(columnOf(a, onB, "identifier")).toBe("TST-4");
     // The incumbent yielded it, and said so, rather than the write failing on a
     // UNIQUE index nobody can act on.
-    expect(columnOf(a, onA, "identifier")).not.toBe("TST-2");
+    expect(columnOf(a, onA, "identifier")).not.toBe("TST-4");
     expect(outcome.renumbered).toEqual([
-      { issueId: onA, from: "TST-2", to: columnOf(a, onA, "identifier") },
+      { issueId: onA, from: "TST-4", to: columnOf(a, onA, "identifier") },
     ]);
   });
 
@@ -607,7 +608,7 @@ describe("offline identifier collisions with a device on an older build", () => 
     for (const d of [a, c]) {
       expect(
         (d.store.db.prepare("SELECT COUNT(*) AS n FROM issues").get() as { n: number }).n,
-      ).toBe(3);
+      ).toBe(5);
       expect(columnOf(d, onB, "identifier")).toBe(columnOf(a, onB, "identifier"));
       expect(columnOf(d, onA, "identifier")).toBe(columnOf(a, onA, "identifier"));
     }

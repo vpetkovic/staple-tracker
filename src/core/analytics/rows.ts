@@ -40,6 +40,8 @@ export interface AnalyticsIssue {
   readonly completedAt: string | null;
   readonly cancelledAt: string | null;
   readonly estimatedSeconds: number | null;
+  /** A horizon of the plan: a milestone with a plan rank, which setup makes in every workspace. Not work. */
+  readonly horizon?: boolean;
 }
 
 /** How an attempt stands, as the reliability figures count it. */
@@ -96,6 +98,7 @@ interface IssueRow {
   completed_at: string | null;
   cancelled_at: string | null;
   estimated_seconds: number | null;
+  horizon: number;
 }
 
 function labelsOf(raw: string): string[] {
@@ -120,7 +123,8 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
   const rows = db
     .prepare(
       `SELECT i.id, i.identifier, i.title, i.kind, i.status, s.category, i.priority, i.parent_id, i.labels,
-              i.created_at, i.started_at, i.completed_at, i.cancelled_at, i.estimated_seconds
+              i.created_at, i.started_at, i.completed_at, i.cancelled_at, i.estimated_seconds,
+              (i.kind = 'milestone' AND i.plan_rank IS NOT NULL) AS horizon
          FROM issues i LEFT JOIN workspace_statuses s ON s.id = i.status
         ORDER BY i.created_at, i.id`,
     )
@@ -140,6 +144,7 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
     completedAt: row.completed_at,
     cancelledAt: row.cancelled_at,
     estimatedSeconds: row.estimated_seconds,
+    ...(row.horizon ? { horizon: true } : {}),
   }));
 
   const withAttempts = (db.prepare("SELECT DISTINCT issue_id AS id FROM attempts").all() as Array<{ id: string }>).map((row) => row.id);

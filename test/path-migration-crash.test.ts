@@ -47,9 +47,12 @@ const REACHABLE: JournalState[] = [
   "complete",
 ];
 
+/** Every workspace is set up for planning with these two horizons, which `ls --all` lists too. */
+const HORIZONS = ["Next", "Now"];
+
 function prepare(name: string, issues = 4): { box: Sandbox; titles: string[] } {
   const box = makeLegacyRepo(name);
-  const titles = seedIssues(box, issues, "work").sort();
+  const titles = [...HORIZONS, ...seedIssues(box, issues, "work")].sort();
   return { box, titles };
 }
 
@@ -188,7 +191,7 @@ describe("blocked recovery", () => {
 
     // The legacy workspace is still there and still authoritative.
     expect(existsSync(box.legacyDb)).toBe(true);
-    expect(issueTitles(box)).toEqual(["work 1", "work 2"]);
+    expect(issueTitles(box)).toEqual([...HORIZONS, "work 1", "work 2"]);
   });
 
   it("records rollback_required when something wrote to the installed target", () => {

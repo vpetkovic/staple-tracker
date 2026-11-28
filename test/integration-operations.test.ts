@@ -67,13 +67,16 @@ describe("shared integration operations",()=>{
   });
   it("keeps connection bindings local and searches without importing or caching provider work",async()=>{
     const {ws,service,adapter,task}=setup();
+    // The workspace's own issues (the task plus the default planning horizons) before any provider work.
+    const issuesBefore=ws.store.listIssues({includeResolved:true}).map(i=>i.id);
+    expect(issuesBefore).toContain(task.id);
     await service.execute({action:"configure",connectionId:"work",host:"github.com",account:"ada"});
     expect(await service.execute({action:"health",connectionId:"work"})).toMatchObject({health:[{connectionId:"work",state:"ready"}]});
     await service.execute({action:"map",connectionId:"work",containerId:"42",actor:"ada"});
     const result=await service.execute({action:"search",text:"search"}) as {local:unknown[];remote:unknown[]};
     expect(result.local).toHaveLength(1);expect(result.remote).toHaveLength(1);
     expect(ws.store.db.prepare("SELECT * FROM external_resources").all()).toEqual([]);
-    expect(ws.store.listIssues({includeResolved:true}).map(i=>i.id)).toEqual([task.id]);
+    expect(ws.store.listIssues({includeResolved:true}).map(i=>i.id)).toEqual(issuesBefore);
     expect(JSON.stringify(ws.store.db.prepare("SELECT * FROM meta").all())).not.toContain('"account"');
     await expect(service.execute({action:"configure",host:"github.com",account:"ada",token:"must-not-persist"})).rejects.toThrow();
     await expect(service.execute({action:"resolve",connectionId:"work",url:"https://untrusted.example/issues/1"})).rejects.toThrow();

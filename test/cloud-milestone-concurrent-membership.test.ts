@@ -33,12 +33,11 @@ describe("one issue added to two milestones offline", () => {
       const server = new FakeSyncServer({ repositoryId: REPO });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
       const issue = a.store.createIssue({ title: "I" });
       a.store.milestones().create({ title: "M1", targetDate: "2026-12-01" }, "a");
       a.store.milestones().create({ title: "M2", targetDate: "2027-01-01" }, "a");
-      // The two milestones, in the order a fresh device pages them.
-      const [m1, m2] = (a.db.prepare("SELECT issue_id FROM milestone_meta ORDER BY issue_id").all() as Array<{ issue_id: string }>).map((row) => row.issue_id);
+      // The two milestones, in the order a fresh device pages them (the workspace's default horizons aside).
+      const [m1, m2] = (a.db.prepare("SELECT m.issue_id FROM milestone_meta m JOIN issues i ON i.id = m.issue_id WHERE i.title IN ('M1', 'M2') ORDER BY m.issue_id").all() as Array<{ issue_id: string }>).map((row) => row.issue_id);
       await a.sync();
       const b = fleet.machine("b");
       await sync(b);

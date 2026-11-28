@@ -36,7 +36,6 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { MilestoneCreateResult } from "../src/core/milestone-store.js";
-import { MILESTONE_KIND } from "../src/core/milestones.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
 
@@ -93,7 +92,6 @@ beforeAll(async () => {
   process.env.NODE_NO_WARNINGS = "1";
   const { store } = initWorkspace({ global: true, slug: WS });
   try {
-    store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, null);
     // An open milestone: an epic with an open task (estimated), a cancelled one and a done one.
     const epic = store.createIssue({ title: "Release work", kind: "epic" });
     const open = store.createIssue({ title: "Write the notes", parent: epic.id, estimatedSeconds: 7200 });
@@ -170,24 +168,18 @@ beforeAll(async () => {
   } finally {
     store.db.close();
   }
-  // A second workspace that uses milestones and has none yet.
+  // A second workspace with no milestones of its own yet, only the two default horizons.
   const empty = initWorkspace({ global: true, slug: "beta" }).store;
-  try {
-    empty.addKind({ id: MILESTONE_KIND, label: "Milestone" }, null);
-  } finally {
-    empty.db.close();
-  }
-  // A workspace whose milestones are all finished, and one without the milestone kind.
+  empty.db.close();
+  // A workspace whose milestones are all finished.
   const past = initWorkspace({ global: true, slug: "gamma" }).store;
   try {
-    past.addKind({ id: MILESTONE_KIND, label: "Milestone" }, null);
     const old = past.milestones().create({ title: "Summer cut" }, null) as MilestoneCreateResult;
     past.updateIssue(old.milestone.id, { status: "done" }, "w");
     refs.summer = old.milestone.identifier;
   } finally {
     past.db.close();
   }
-  initWorkspace({ global: true, slug: "bare" }).store.db.close();
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   token = ui.token;
@@ -1031,19 +1023,6 @@ describe.skipIf(Boolean(reason))("All workspaces' Milestones, pressed in a real 
     expect(await order.evaluate((element) => getComputedStyle(element).minHeight)).toBe("0px");
     expect(await order.locator("> div").first().evaluate((element) => element.getBoundingClientRect().height)).toBeCloseTo(44, 0);
     expect(await order.locator("[data-milestone-facts-due]").count()).toBe(1);
-    await context.close();
-  });
-
-  it("says a workspace without the milestone kind is not turned on, with a 28px button and a 32px tap on a phone", async () => {
-    const { page, context } = await open("", "bare", { width: 390, height: 844 }, true);
-    const button = page.locator("[data-milestones-turn-on]");
-    const { drawn, tap } = await button.evaluate((element) => {
-      const box = element.getBoundingClientRect();
-      const before = getComputedStyle(element, "::before");
-      return { drawn: box.height, tap: before.position === "absolute" ? Math.max(box.height, parseFloat(before.height)) : box.height };
-    });
-    expect(drawn).toBeCloseTo(28, 0);
-    expect(tap).toBeGreaterThanOrEqual(32);
     await context.close();
   });
 });

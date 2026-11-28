@@ -42,8 +42,9 @@ describe("--json output", () => {
     expect(status).toBe(0);
     const issues = JSON.parse(stdout);
     expect(Array.isArray(issues)).toBe(true);
-    expect(issues).toHaveLength(2);
-    expect(issues[0].identifier).toBe("CLI-1");
+    // The two tasks plus the workspace's default horizons, Now and Next (CLI-1 and CLI-2).
+    expect(issues).toHaveLength(4);
+    expect(issues[0].identifier).toBe("CLI-3");
     expect(issues[0].title).toBe("First task");
   });
 
@@ -62,8 +63,8 @@ describe("--json output", () => {
   });
 
   it("show --json emits the full context object", () => {
-    const ctx = JSON.parse(staple("show", "CLI-1", "--json").stdout);
-    expect(ctx.issue.identifier).toBe("CLI-1");
+    const ctx = JSON.parse(staple("show", "CLI-3", "--json").stdout);
+    expect(ctx.issue.identifier).toBe("CLI-3");
     expect(Array.isArray(ctx.comments)).toBe(true);
     expect(Array.isArray(ctx.documents)).toBe(true);
   });
@@ -76,7 +77,8 @@ describe("--json output", () => {
 
   it("board --json keys issues by status without the terminal row cap", () => {
     const board = JSON.parse(staple("board", "--json").stdout);
-    expect(board.backlog.length + board.todo.length).toBe(2);
+    // The two tasks plus the two default horizons, all in backlog or todo.
+    expect(board.backlog.length + board.todo.length).toBe(4);
   });
 
   it("tree --json emits nested issue nodes", () => {
@@ -100,8 +102,8 @@ describe("typed exit codes", () => {
   });
 
   it("exits 4 on a checkout conflict and carries branchable detail", () => {
-    expect(staple("start", "CLI-2", "--agent", "one").status).toBe(0);
-    const { status, stderr } = staple("start", "CLI-2", "--agent", "two", "--json");
+    expect(staple("start", "CLI-4", "--agent", "one").status).toBe(0);
+    const { status, stderr } = staple("start", "CLI-4", "--agent", "two", "--json");
     expect(status).toBe(4);
     const err = JSON.parse(stderr);
     expect(err.code).toBe("conflict");
@@ -116,7 +118,7 @@ describe("typed exit codes", () => {
   });
 
   it("exits 2 on validation failure", () => {
-    const { status, stderr } = staple("status", "CLI-1", "not_a_status", "--json");
+    const { status, stderr } = staple("status", "CLI-3", "not_a_status", "--json");
     expect(status).toBe(2);
     expect(JSON.parse(stderr).code).toBe("validation");
   });
@@ -126,7 +128,7 @@ describe("human output is unaffected", () => {
   it("prints the glyph line when --json is absent", () => {
     const { status, stdout } = staple("ls");
     expect(status).toBe(0);
-    expect(stdout).toContain("CLI-1");
+    expect(stdout).toContain("CLI-3");
     expect(stdout).toContain("First task");
     expect(stdout).toMatch(/[◌○◐◑●⊘✕]/);
     expect(() => JSON.parse(stdout)).toThrow();
@@ -143,10 +145,10 @@ describe("review pins: retry contract stays honest", () => {
   it("exits 7 on a stale document write, the only retryable code", () => {
     const doc = join(home, "plan.md");
     writeFileSync(doc, "# plan v1\n");
-    expect(staple("doc", "CLI-1", "plan", "--put", doc).status).toBe(0);
+    expect(staple("doc", "CLI-3", "plan", "--put", doc).status).toBe(0);
     writeFileSync(doc, "# plan v2\n");
-    expect(staple("doc", "CLI-1", "plan", "--put", doc, "--base", "1").status).toBe(0);
-    const { status, stderr } = staple("doc", "CLI-1", "plan", "--put", doc, "--base", "1", "--json");
+    expect(staple("doc", "CLI-3", "plan", "--put", doc, "--base", "1").status).toBe(0);
+    const { status, stderr } = staple("doc", "CLI-3", "plan", "--put", doc, "--base", "1", "--json");
     expect(status).toBe(7);
     const err = JSON.parse(stderr);
     expect(err.code).toBe("revision_conflict");

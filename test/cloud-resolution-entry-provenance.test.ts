@@ -38,10 +38,10 @@ describe("a list resolved on one device while another holds its own record about
         const server = new FakeSyncServer({ repositoryId: REPO });
         fleet = new Fleet(server, REPO);
         const a = fleet.machine("a");
-        a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
         const [x, y, z, w] = ["X", "Y", "Z", "W"].map((title) => a.store.createIssue({ title }));
-        a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "a");
-        const m = (a.db.prepare("SELECT issue_id FROM milestone_meta").get() as { issue_id: string }).issue_id;
+        const created = a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "a") as { milestone: { identifier: string } };
+        // The workspace's horizons are milestones too: M is picked by what create returned.
+        const m = a.store.getIssue(created.milestone.identifier).id;
         await a.sync();
         const b = fleet.machine("b");
         const c = fleet.machine("c");

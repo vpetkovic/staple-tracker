@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MilestoneCreateResult } from "../src/core/milestone-store.js";
-import { MILESTONE_KIND } from "../src/core/milestones.js";
 import { setClock } from "../src/core/types.js";
 import { initWorkspace } from "../src/core/workspace.js";
 
@@ -35,7 +34,6 @@ beforeAll(() => {
   let clock = T0;
   const at = (minutes: number): void => void (clock = T0 + minutes * 60_000);
   setClock(() => clock);
-  store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, "vp");
   const epic = store.createIssue({ title: "Work", kind: "epic" });
   let t = 0;
   for (const minutes of [20, 30, 40, 60, 60]) {

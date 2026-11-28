@@ -52,6 +52,10 @@ describe("a sync that meets the rate limit", () => {
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
     await a.sync({ sleep: async (ms) => void (clock.now += ms) });
+    // That first sync sent the workspace's setup, its two horizons among the issues, and may
+    // have waited for it; what follows counts from here.
+    const refusedBefore = server.rateLimited;
+    const issueOpsBefore = server.ops.filter((op) => op.entity === "issue").length;
     for (let n = 1; n <= 12; n += 1) a.store.createIssue({ title: `Issue ${n}` });
 
     const waits: number[] = [];
@@ -62,13 +66,13 @@ describe("a sync that meets the rate limit", () => {
 
     // Six batches of two against four requests a minute: the service refused, and the
     // sync waited out every refusal instead of giving up on the first.
-    expect(server.rateLimited).toBeGreaterThan(0);
-    expect(waits.length).toBe(server.rateLimited);
+    expect(server.rateLimited - refusedBefore).toBeGreaterThan(0);
+    expect(waits.length).toBe(server.rateLimited - refusedBefore);
     expect(waits.every((ms) => ms === 60_000)).toBe(true);
     expect(report.pushed.applied).toBe(12);
     expect(report.pushed.duplicate).toBe(0);
     expect(pendingOf(a.db)).toBe(0);
-    expect(server.ops.filter((op) => op.entity === "issue")).toHaveLength(12);
+    expect(server.ops.filter((op) => op.entity === "issue")).toHaveLength(issueOpsBefore + 12);
   });
 
   it("with no budget to wait, stops with rate_limited and the next sync finishes the rest exactly once", async () => {
@@ -77,6 +81,8 @@ describe("a sync that meets the rate limit", () => {
     const a = fleet.machine("a");
     await a.sync({ sleep: async (ms) => void (clock.now += ms) });
     clock.now += 60_000;
+    // The first sync sent the workspace's two horizons; the issues counted below are the ten after them.
+    const issueOpsBefore = server.ops.filter((op) => op.entity === "issue").length;
     for (let n = 1; n <= 10; n += 1) a.store.createIssue({ title: `Issue ${n}` });
 
     const stopped = await a
@@ -86,14 +92,14 @@ describe("a sync that meets the rate limit", () => {
     expect((stopped as StapleError).detail?.cloudCode).toBe("rate_limited");
     // The service's own answer is in the detail, for a surface to schedule by.
     expect((stopped as StapleError).detail?.retryAfter).toBe("60");
-    const sentBefore = server.ops.filter((op) => op.entity === "issue").length;
+    const sentBefore = server.ops.filter((op) => op.entity === "issue").length - issueOpsBefore;
     expect(sentBefore).toBeGreaterThan(0);
     expect(pendingOf(a.db)).toBe(10 - sentBefore);
 
     clock.now += 60_000;
     const report = await a.sync({ sleep: async (ms) => void (clock.now += ms) });
     expect(report.pushed.duplicate).toBe(0);
-    expect(server.ops.filter((op) => op.entity === "issue")).toHaveLength(10);
+    expect(server.ops.filter((op) => op.entity === "issue")).toHaveLength(issueOpsBefore + 10);
     expect(pendingOf(a.db)).toBe(0);
   });
 });

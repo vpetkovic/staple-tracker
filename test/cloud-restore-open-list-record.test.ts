@@ -40,10 +40,9 @@ describe("a list record open across a restore that removed an issue it names", (
         const server = new FakeSyncServer({ repositoryId: REPO });
         fleet = new Fleet(server, REPO);
         const a = fleet.machine("a");
-        a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
         const [x, y] = ["X", "Y"].map((title) => a.store.createIssue({ title }));
         a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "a");
-        const m = (a.db.prepare("SELECT issue_id FROM milestone_meta").get() as { issue_id: string }).issue_id;
+        const m = (a.db.prepare("SELECT m.issue_id FROM milestone_meta m JOIN issues i ON i.id = m.issue_id WHERE i.title = 'M'").get() as { issue_id: string }).issue_id;
         const add = (machine: Machine, issue: string): void => {
           machine.use();
           if (what === "queue") machine.store.queue().enqueue(issue, {}, machine.label);

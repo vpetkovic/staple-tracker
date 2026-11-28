@@ -233,7 +233,6 @@ beforeAll(async () => {
   if (deepTake.action !== "take" || deepTake.ref !== leaf.identifier) throw new Error(`expected ${leaf.identifier}, got ${JSON.stringify(deepTake)}`);
 
   // A milestone whose parentless member epic a run works: the list nests the member under it.
-  store.addKind({ id: "milestone", label: "Milestone" });
   const milestone = store.milestones().create({ title: "The milestone" }, "vp") as { milestone: { id: string; identifier: string } };
   const member = store.createIssue({ title: "Member epic" });
   const memberLeaf = store.createIssue({ title: "Member leaf", parent: member.identifier, status: "todo" });

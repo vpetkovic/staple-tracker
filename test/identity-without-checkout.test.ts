@@ -253,7 +253,7 @@ describe("a workspace in a plain directory mints and keeps an identity", () => {
     const reopened = openWorkspace(dbPath);
     try {
       expect(reopened.store.slug).toBe("plain-broken-manifest");
-      expect(reopened.store.listIssues({}).length).toBe(0);
+      expect(reopened.store.listIssues({}).map((issue) => issue.title)).toEqual(["Now", "Next"]);
     } finally {
       reopened.store.db.close();
     }

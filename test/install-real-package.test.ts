@@ -131,9 +131,12 @@ describe("installing the built payload directory", () => {
     });
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
+    // LEG-3 and LEG-4 are the horizons Now and Next, set up as the workspace opens.
     expect((JSON.parse(run.stdout) as Array<{ identifier: string }>).map((i) => i.identifier).sort()).toEqual([
       "LEG-1",
       "LEG-2",
+      "LEG-3",
+      "LEG-4",
     ]);
     expect(existsSync(join(repo, ".staple", "snapshots"))).toBe(false);
   });

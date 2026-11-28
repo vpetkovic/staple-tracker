@@ -283,11 +283,11 @@ const DISCONNECTED_SCENARIOS: Array<[name: string, args: string[]]> = [
   ["ls", ["ls"]],
   ["ls --json", ["ls", "--json"]],
   ["new", ["new", "silent task"]],
-  ["show", ["show", "NET-1"]],
-  ["status", ["status", "NET-1", "in_progress"]],
-  ["checkout", ["checkout", "NET-1", "--agent", "netsilence"]],
-  ["release", ["release", "NET-1"]],
-  ["comment", ["comment", "NET-1", "a comment"]],
+  ["show", ["show", "NET-3"]],
+  ["status", ["status", "NET-3", "in_progress"]],
+  ["checkout", ["checkout", "NET-3", "--agent", "netsilence"]],
+  ["release", ["release", "NET-3"]],
+  ["comment", ["comment", "NET-3", "a comment"]],
   ["queue", ["queue"]],
   ["inbox", ["inbox"]],
   ["events", ["events"]],
@@ -324,8 +324,8 @@ const DISCONNECTED_SCENARIOS: Array<[name: string, args: string[]]> = [
    */
   ["cloud lease", ["cloud", "lease"]],
   ["cloud lease status --json", ["cloud", "lease", "status", "--json"]],
-  ["cloud lease acquire", ["cloud", "lease", "acquire", "NET-1", "--agent", "netsilence"]],
-  ["cloud lease release", ["cloud", "lease", "release", "NET-1"]],
+  ["cloud lease acquire", ["cloud", "lease", "acquire", "NET-3", "--agent", "netsilence"]],
+  ["cloud lease release", ["cloud", "lease", "release", "NET-3"]],
   /**
    * Backup and restore, for the same reason as `cloud sync` and one more.
    *
@@ -437,14 +437,14 @@ describe("disconnected: every ordinary command makes zero outbound calls", () =>
     const result = await mcp([
       { jsonrpc: "2.0", id: 1, method: "initialize", params: INITIALIZE_PARAMS },
       call(2, "create_task", { title: "a task made over MCP", actor: "network-silence" }),
-      call(3, "add_comment", { ref: "NET-1", body: "said over MCP", actor: "network-silence" }),
+      call(3, "add_comment", { ref: "NET-3", body: "said over MCP", actor: "network-silence" }),
       call(4, "put_document", {
-        ref: "NET-1",
+        ref: "NET-3",
         key: "plan",
         body: "written over MCP",
         actor: "network-silence",
       }),
-      call(5, "enqueue_task", { ref: "NET-1", actor: "network-silence" }),
+      call(5, "enqueue_task", { ref: "NET-3", actor: "network-silence" }),
     ]);
 
     // The anchor: four writes that worked, not four refusals that were silent.
@@ -503,7 +503,7 @@ describe("connected in manual mode: still zero", () => {
      */
     const db = new DatabaseSync(dbPath);
     try {
-      const issue = db.prepare("SELECT id FROM issues WHERE identifier = 'NET-1'").get() as
+      const issue = db.prepare("SELECT id FROM issues WHERE identifier = 'NET-3'").get() as
         | { id: string }
         | undefined;
       if (issue) {
@@ -521,9 +521,9 @@ describe("connected in manual mode: still zero", () => {
 
   for (const [name, args] of [
     ["ls", ["ls"]],
-    ["show", ["show", "NET-1"]],
-    ["checkout", ["checkout", "NET-1", "--agent", "netsilence"]],
-    ["release", ["release", "NET-1"]],
+    ["show", ["show", "NET-3"]],
+    ["checkout", ["checkout", "NET-3", "--agent", "netsilence"]],
+    ["release", ["release", "NET-3"]],
     ["inbox", ["inbox"]],
     ["doctor", ["doctor"]],
     ["cloud status", ["cloud", "status"]],
@@ -538,7 +538,7 @@ describe("connected in manual mode: still zero", () => {
      * verb"*. A `checkout` that validated the lease, or a `done` that released
      * it, would show up right here.
      */
-    ["done", ["done", "NET-1"]],
+    ["done", ["done", "NET-3"]],
     ["cloud lease status", ["cloud", "lease", "status"]],
     ["cloud lease status --json", ["cloud", "lease", "status", "--json"]],
     /**
@@ -770,7 +770,7 @@ describe("connected in AUTOMATIC mode: the trigger fires, at the endpoint and no
     expect(off.stdout).toContain("Still connected");
 
     freshDevice();
-    for (const args of [["ls"], ["new", "a task made after auto off"], ["show", "NET-1"]]) {
+    for (const args of [["ls"], ["new", "a task made after auto off"], ["show", "NET-3"]]) {
       const result = await staple(args);
       expect(
         result.violations,
