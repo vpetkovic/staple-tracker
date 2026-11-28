@@ -96,7 +96,7 @@ it without the keyboard. A bar above the list then offers **Queue**, **Priority*
 **Label** and **Cancel…** (Cancel asks once for the whole selection). Each ticket
 is changed on its own, as if you had changed it alone. The summary lists the
 tickets that changed and the ones that did not, with the reason: already queued,
-already that priority, already labelled, already finished, or the store's refusal.
+already that priority, already labelled, already cancelled, or the store's refusal.
 Escape or **Clear** empties the selection.
 
 ## 4. Queue: what agents take next
