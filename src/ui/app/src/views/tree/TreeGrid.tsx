@@ -38,7 +38,7 @@
  * relies on the same fact.
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { Dispatch, KeyboardEvent, ReactNode, SetStateAction } from "react";
 import { CircleDashed, Hourglass, Minus, PlayCircle, CheckCircle2, UserCheck } from "lucide-react";
 import {
   KindGlyph,
@@ -286,6 +286,7 @@ export function TreeGrid({
   rowNotice,
   onCloseDrawer,
   onVisibleOrder,
+  selection,
 }: {
   rows: IssueRow[];
   /**
@@ -377,6 +378,14 @@ export function TreeGrid({
   onCloseDrawer: () => void;
   /** R6's contract (STA-106): the visible rows, in screen order. See lib/session.ts. */
   onVisibleOrder: (order: readonly Selection[]) => void;
+  /**
+   * The selected issue ids, held by a container that acts on them (the Tasks view's selection
+   * actions). Absent, the grid keeps its own set, as it always did.
+   */
+  selection?: {
+    selected: ReadonlySet<string>;
+    setSelected: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  };
 }) {
   const expansion = useTreeExpansion();
   /**
@@ -385,7 +394,9 @@ export function TreeGrid({
    * the date and the one-line compact row cannot disagree about how wide the screen is.
    */
   const plan = useRowPlan();
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [ownSelected, setOwnSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const selected = selection?.selected ?? ownSelected;
+  const setSelected = selection?.setSelected ?? setOwnSelected;
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   /**
@@ -623,7 +634,7 @@ export function TreeGrid({
       else next.add(id);
       return next;
     });
-  }, []);
+  }, [setSelected]);
 
   const openIssue = useCallback(
     (row: TaskRow) => onOpen(row.workspace, row.issue.identifier),
@@ -735,7 +746,7 @@ export function TreeGrid({
           return;
       }
     },
-    [nav, expansion, focus, toggleSelect, openIssue, selected.size, onCloseDrawer],
+    [nav, expansion, focus, toggleSelect, openIssue, selected.size, setSelected, onCloseDrawer],
   );
 
   /**
