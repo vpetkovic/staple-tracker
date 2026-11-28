@@ -17,6 +17,9 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "isolatedModules": true,
+    // `scripts/blob-migration.js` is JavaScript so the operator CLI runs on plain Node; its JSDoc
+    // types reach the test that imports it.
+    "allowJs": true,
     "noEmit": true
   },
   "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts", "worker-configuration.d.ts"]

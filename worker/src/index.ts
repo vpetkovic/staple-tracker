@@ -38,6 +38,7 @@ import {
   removeMember,
   renameMember,
 } from "./members.js";
+import { assertBlobSize, assertSha256, getBlob, putBlob } from "./blobs.js";
 import { scheduledCatchUp } from "./catch-up.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
@@ -70,17 +71,25 @@ export default {
       // never its message, never the request. A D1 failure can echo the statement that
       // failed, and while every statement here is parameterised and the credential
       // lookup binds a digest rather than a secret, "it would only leak a hash" is not
-      // a reason to emit one.
+      // a reason to emit one. A full database is the one failure named for what it is
+      // (`errorKind`), in the log and to the person reading the client's message.
+      const code = errorKind(err);
       log({
         event: "error",
         status: 503,
-        code: errorKind(err),
+        code,
         method: request.method,
         route: routeShape(request),
         duration_ms: Date.now() - startedAt,
       });
-      return new SyncError("unavailable", "the sync service could not complete this request")
-        .toResponse();
+      // Still `unavailable` on the wire: every released client maps a code it does not
+      // know to `unavailable` anyway (`vocabulary.ts`), and this one keeps the retry.
+      return new SyncError(
+        "unavailable",
+        code === "storage_full"
+          ? "the sync service is out of storage: its database is full, so nothing can be written until its operator frees space"
+          : "the sync service could not complete this request",
+      ).toResponse();
     }
   },
   /**
@@ -153,7 +162,11 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
   // without spending a database query on it, and from `Content-Length` rather than the
   // parsed body because the free plan's 10 ms of CPU is not enough to parse a
   // multi-megabyte body just to discover it was too big.
-  if (hasBody(request)) assertBodySize(request, planOf(env));
+  //
+  // A blob upload is one file, sized against the file ceiling rather than a batch's
+  // (`blobs.ts`), and checked here for the same reason.
+  if (tail.length === 2 && tail[0] === "blobs" && request.method === "PUT") assertBlobSize(request);
+  else if (hasBody(request)) assertBodySize(request, planOf(env));
 
   const session = await authenticate(request, env);
   assertRepoScope(session, repoId);
@@ -177,6 +190,14 @@ async function route(
   if (tail.length === 1 && tail[0] === "ops") {
     if (method === "POST") return push(request, env, session, protocol, startedAt);
     if (method === "GET") return pull(request, env, session, protocol, startedAt);
+    throw new SyncError("validation", "method not allowed");
+  }
+
+  // /v1/repos/{repoId}/blobs/{sha256} — attachment bytes (`blobs.ts`)
+  if (tail.length === 2 && tail[0] === "blobs") {
+    const sha256 = assertSha256(decodeURIComponent(tail[1]!));
+    if (method === "PUT") return putBlob(request, env, session, sha256);
+    if (method === "GET") return getBlob(env, session, sha256);
     throw new SyncError("validation", "method not allowed");
   }
 

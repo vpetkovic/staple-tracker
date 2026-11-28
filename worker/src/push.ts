@@ -23,6 +23,7 @@ import type { Session } from "./auth.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
 import { REGISTRY_ENTITIES, type Envelope, validateEnvelope } from "./envelope.js";
+import { offloadAttachmentBytes } from "./blobs.js";
 import { advanceFold } from "./fold-store.js";
 import { serveWork } from "./fold-work.js";
 import { readJson } from "./http.js";
@@ -86,8 +87,12 @@ export async function push(
     throw vocabularyRefusal(session.vocabulary, vocabulary);
   }
 
+  // An older client's inline attachment bytes go to R2 before anything is stored, so the
+  // operation the log keeps, and the fold built from it, holds metadata only (`blobs.ts`).
+  const stored = await offloadAttachmentBytes(env, session.repoId, ops);
+
   const now = Date.now();
-  const results = await applyBatch(env, session, ops, vocabulary, now);
+  const results = await applyBatch(env, session, stored, vocabulary, now);
   const response = await describe(env, session, ops, results);
   await foldWhatWasWritten(env, session, request, response.serverHighWatermark);
 

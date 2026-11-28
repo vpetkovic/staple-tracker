@@ -72,6 +72,7 @@
  */
 
 import { type Session, sha256 } from "./auth.js";
+import { deleteRepositoryBlobs } from "./blobs.js";
 import { entityKey } from "./cursor.js";
 import type { Env } from "./env.js";
 import { protocolForEntities } from "./envelope.js";
@@ -1434,6 +1435,16 @@ export async function purgeRepository(
       "validation",
       "purge refused: `confirm` does not match this repository's id. Nothing was deleted.",
       { confirmation: "mismatch" },
+    );
+  }
+
+  // The repository's files first, a bounded amount per request, while its rows still exist:
+  // a repository with more files than one request can delete stays reachable, and the same
+  // purge, run again, carries on from where this one stopped.
+  if (!(await deleteRepositoryBlobs(env, session.repoId))) {
+    throw new SyncError(
+      "unavailable",
+      "purge is still deleting this repository's files. Nothing else was deleted yet; run the same purge again to continue.",
     );
   }
 

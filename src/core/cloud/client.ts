@@ -66,7 +66,16 @@ export interface Capabilities {
    * which this build then never asks for a member list or offers a join to.
    */
   members?: boolean;
+  /**
+   * The blob store for attachment bytes (`worker/src/blobs.ts`), and the largest file it takes.
+   * Absent on an older Worker, or one deployed without its bucket: this build then sends a
+   * file's bytes inside its create, as every build before it did.
+   */
+  blobs?: { maxBytes: number };
 }
+
+/** A blob upload or download carries up to 32 MiB, so it gets longer than a JSON call. */
+export const BLOB_TIMEOUT_MS = 120_000;
 
 export interface ConnectResult {
   protocol: number;
@@ -200,6 +209,10 @@ interface Call extends RequestOptions {
   /** Sent as `Staple-Device`, which the Worker checks against the credential. */
   deviceId?: string;
   body?: unknown;
+  /** Raw bytes sent as `application/octet-stream`, instead of a JSON `body`. */
+  bytes?: Uint8Array;
+  /** Answer the response's bytes rather than parsing JSON. */
+  binary?: boolean;
 }
 
 /**
@@ -235,13 +248,18 @@ async function request<T>(call: Call): Promise<T> {
      */
     headers["Content-Length"] = String(Buffer.byteLength(payload, "utf8"));
   }
+  if (call.bytes !== undefined) {
+    headers["Content-Type"] = "application/octet-stream";
+    headers["Content-Length"] = String(call.bytes.byteLength);
+  }
 
   let response: Response;
   try {
     response = await doFetch(url, {
       method: call.method,
       headers,
-      body: payload,
+      // A copy, typed over a plain ArrayBuffer as `BodyInit` requires; a Buffer's may be shared.
+      body: call.bytes ? new Uint8Array(call.bytes) : payload,
       signal: AbortSignal.timeout(call.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     });
   } catch (error) {
@@ -254,6 +272,7 @@ async function request<T>(call: Call): Promise<T> {
     );
   }
 
+  if (response.ok && call.binary) return new Uint8Array(await response.arrayBuffer()) as T;
   const text = await response.text();
   let parsed: unknown = undefined;
   if (text.length > 0) {
@@ -492,6 +511,45 @@ export function pushOperations(
     token: args.token,
     deviceId: args.deviceId,
     body,
+  });
+}
+
+/**
+ * `PUT /v1/repos/{repoId}/blobs/{sha256}` — store one attachment's bytes before its create is
+ * pushed. The service checks them against the hash; the same bytes again are harmless.
+ */
+export async function putBlob(
+  endpoint: CloudEndpoint,
+  args: RepoCall & { sha256: string; bytes: Uint8Array },
+  options: RequestOptions = {},
+): Promise<void> {
+  await request({
+    ...options,
+    timeoutMs: options.timeoutMs ?? BLOB_TIMEOUT_MS,
+    endpoint,
+    path: `/v1/repos/${encodeURIComponent(args.repositoryId)}/blobs/${args.sha256}`,
+    method: "PUT",
+    token: args.token,
+    deviceId: args.deviceId,
+    bytes: args.bytes,
+  });
+}
+
+/** `GET /v1/repos/{repoId}/blobs/{sha256}` — one attachment's bytes, or `not_found`. */
+export function getBlob(
+  endpoint: CloudEndpoint,
+  args: RepoCall & { sha256: string },
+  options: RequestOptions = {},
+): Promise<Uint8Array> {
+  return request<Uint8Array>({
+    ...options,
+    timeoutMs: options.timeoutMs ?? BLOB_TIMEOUT_MS,
+    endpoint,
+    path: `/v1/repos/${encodeURIComponent(args.repositoryId)}/blobs/${args.sha256}`,
+    method: "GET",
+    token: args.token,
+    deviceId: args.deviceId,
+    binary: true,
   });
 }
 

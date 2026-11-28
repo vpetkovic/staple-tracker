@@ -50,6 +50,14 @@ database_name = "staple-sync-dev"
 database_id = "00000000-0000-0000-0000-000000000000"  # PLACEHOLDER — real id lives in wrangler.local.toml
 migrations_dir = "migrations"
 
+# Attachment bytes (`src/blobs.ts`). D1 holds an attachment's metadata only: the bytes are one
+# object per file at `repos/<repoId>/blobs/<sha256>`. The bucket name is not a secret; the bucket
+# itself is created once by an operator (README.md, "Attachment bytes in R2"). Miniflare backs this
+# binding locally, so the tests and `wrangler dev --local` need no bucket at all.
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "staple-sync-blobs"
+
 [[ratelimits]]
 name = "SYNC_LIMITER"
 namespace_id = "1001"

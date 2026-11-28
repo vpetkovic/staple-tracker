@@ -41,14 +41,17 @@ import {
   cloudError,
   fetchCapabilities,
   fetchSnapshotPage,
+  getBlob,
   pullOperations,
   pushOperations,
+  putBlob,
   releaseRemoteLease,
   type Capabilities,
   type CloudErrorCode,
   type RequestOptions,
 } from "./client.js";
 import { readAutoSyncState, writeAutoSyncState } from "./auto-state.js";
+import { type BlobFetch, fetchMissingAttachmentBytes, markUploaded, uploadAttachmentBytes } from "./blob-sync.js";
 import { noteRemoval, readConnection } from "./connection.js";
 import { refreshMembersCacheBestEffort } from "./members.js";
 import { credentialStoreFor } from "./credential-store.js";
@@ -145,6 +148,11 @@ export interface SyncReport {
    * database's state, or null. See {@link APPLIER_VERSION}.
    */
   readonly caughtUp: BootstrapReport | null;
+  /**
+   * The attachment bytes this sync fetched from the service's blob store (`blob-sync.ts`), or
+   * null when the service has none.
+   */
+  readonly files: BlobFetch | null;
   readonly at: string;
 }
 
@@ -720,6 +728,19 @@ async function syncRepositoryOnce(
   // And any identifier record an older build left open after applying its settlement.
   closeSettledIdentifierConflicts(db);
   await releaseOwedLeases(db, session, options);
+  /**
+   * And the bytes of the files this device has the metadata of and not the bytes: whatever the
+   * pull, a bootstrap or a join just brought, and whatever an earlier sync left for later.
+   */
+  const files = capabilities.blobs
+    ? await fetchMissingAttachmentBytes(db, (sha256) =>
+        getBlob(
+          session.endpoint,
+          { repositoryId: session.repositoryId, token: session.token, deviceId: session.deviceId, sha256 },
+          options,
+        ),
+      )
+    : null;
 
   const after = requireSyncState(db);
   recordSyncedAt(db);
@@ -764,6 +785,7 @@ async function syncRepositoryOnce(
     seed,
     withheld,
     caughtUp,
+    files,
     at: nowIso(),
   };
 }
@@ -1076,7 +1098,25 @@ async function pushPending(
      */
     const known = requireSyncState(db).epoch;
     const epoch = known > 0 ? known : null;
-    const wire = outbound.map((op) => toWireEnvelope(op));
+    /**
+     * Against a service with a blob store, each attachment's file goes up before its create, and
+     * the create goes without it (`blob-sync.ts`). Here, after everything above has settled what
+     * this batch is, so a batch re-read after a rebuild or a withholding uploads nothing twice.
+     */
+    const files = capabilities.blobs
+      ? await uploadAttachmentBytes(db, outbound, capabilities.blobs.maxBytes, (sha256, bytes) =>
+          attempt(
+            () =>
+              putBlob(
+                session.endpoint,
+                { repositoryId: session.repositoryId, token: session.token, deviceId: session.deviceId, sha256, bytes },
+                options,
+              ),
+            options,
+          ),
+        )
+      : { ops: outbound, uploaded: [] };
+    const wire = files.ops.map((op) => toWireEnvelope(op));
 
     const response = (await attempt(
       () =>
@@ -1110,6 +1150,7 @@ async function pushPending(
         if (result.status === "duplicate") duplicate += 1;
         else applied += 1;
       }
+      markUploaded(db, files.uploaded);
       recordHeadSeq(db, response.serverHighWatermark, response.epoch);
     });
 

@@ -32,6 +32,13 @@ export interface Env {
   SYNC_LIMITER?: RateLimiter;
 
   /**
+   * Attachment bytes, one object per file (`blobs.ts`). Optional so a Worker deployed before
+   * its bucket exists still serves sync: without it the Worker advertises no blob store and
+   * stores an older client's inline bytes as it always did.
+   */
+  BLOBS?: R2Bucket;
+
+  /**
    * Test-only escape for the TLS requirement. Absent in every committed
    * configuration; see `assertTls` in http.ts for why loopback does not need it.
    */

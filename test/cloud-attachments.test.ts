@@ -169,7 +169,8 @@ describe("file attachments across devices", () => {
 
     db.prepare("DELETE FROM attachment_bytes").run();
     replay(other, "other.txt");
-    expect(() => store.readFile(meta.id)).toThrow(/did not travel/);
+    // An inline file without its bytes is one still to be fetched (`cloud/blob-sync.ts`).
+    expect(() => store.readFile(meta.id)).toThrow(/not been downloaded/);
 
     replay(original, "note.txt");
     expect(store.readFile(meta.id).bytes.equals(original)).toBe(true);
