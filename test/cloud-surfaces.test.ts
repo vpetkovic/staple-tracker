@@ -306,7 +306,7 @@ describe("the CLI's human output is the same report, rendered", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("Automatic sync has failed 93 times in a row since 2026-11-28T06:11:40.000Z");
     expect(result.stdout).toContain("The sync service is unavailable.");
-    expect(result.stdout).toContain("Sync now (or `staple cloud sync`)");
+    expect(result.stdout).toContain("Run `staple cloud sync` (Sync now in the app)");
     const json = await cliReport();
     expect((json.failure as { code: string }).code).toBe("sync_failing");
   });

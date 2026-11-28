@@ -228,8 +228,7 @@ describe("automatic sync that keeps failing is a failure, and a blip is not", ()
     expect(r.failure!.code).toBe("sync_failing");
     expect(r.failure!.summary).toContain("93 times in a row since 2026-11-28T06:11:40.000Z");
     expect(r.failure!.summary).toContain("The sync service is unavailable right now.");
-    expect(r.failure!.remedy).toContain("Sync now");
-    expect(r.failure!.remedy).toContain("staple cloud sync");
+    expect(r.failure!.remedy).toContain("Run `staple cloud sync` (Sync now in the app)");
     // The wait is not said a second time beside the failure that explains it.
     const before = Date.parse("2026-11-28T15:34:00.000Z"); // inside the wait the clock records
     expect(cloudSurfaceReport(localCloudStatus(home, repositoryId, { now: before }), db).warnings.join("\n")).not.toContain("waiting until");
@@ -256,6 +255,28 @@ describe("automatic sync that keeps failing is a failure, and a blip is not", ()
     expect(report().failure!.summary).toMatch(/^Automatic sync failed at 2026-11-28T15:33:16.519Z: /);
   });
 
+  it("three runs with no network are Offline, not Sync failing", () => {
+    connect({ auto: true });
+    failed(3, "offline");
+    const r = report();
+    expect(r.state).toBe("offline");
+    expect(r.mode).toBe("automatic");
+    expect(r.failure!.code).toBe("offline");
+    expect(r.autoSyncFailing).toBeNull();
+    failed(2, "offline");
+    expect(report().state).toBe("automatic");
+    expect(report().failure).toBeNull();
+  });
+
+  it("the wait is still said when another failure, not sync_failing, is the one reported", () => {
+    connect({ auto: true, credential: false });
+    failed(93, "unavailable");
+    const before = Date.parse("2026-11-28T15:34:00.000Z");
+    const r = cloudSurfaceReport(localCloudStatus(home, repositoryId, { now: before }), db);
+    expect(r.failure!.code).toBe("auth_failed");
+    expect(r.warnings.join("\n")).toContain("waiting until");
+  });
+
   it("manual mode does not read the automatic clock", () => {
     connect({ auto: false });
     failed(93, "unavailable");
@@ -276,7 +297,7 @@ describe("automatic sync that keeps failing is a failure, and a blip is not", ()
     failed(93, "unavailable");
     const text = describeReport(report());
     expect(text).toContain("! Automatic sync has failed 93 times in a row");
-    expect(text).toContain("Sync now (or `staple cloud sync`)");
+    expect(text).toContain("Run `staple cloud sync` (Sync now in the app)");
   });
 });
 

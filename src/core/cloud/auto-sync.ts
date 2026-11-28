@@ -368,7 +368,8 @@ export class AutoSyncScheduler {
        */
       const failed = outcome.status !== "cancelled";
       const before = readAutoSyncState(home, target.repositoryId);
-      const failures = failed ? before.consecutiveFailures + 1 : 0;
+      // A cancellation says nothing about the endpoint, so the streak it interrupted stands.
+      const failures = before.consecutiveFailures + (failed ? 1 : 0);
       const attemptedAt = new Date(startedAt).toISOString();
       /**
        * Never sooner than the service asked. The jittered backoff starts at five
@@ -395,9 +396,9 @@ export class AutoSyncScheduler {
                     message: `Automatic sync did not finish within its ${decision.bound.budgetMs / 1000}s time limit.`,
                   }),
               at: attemptedAt,
-              since: before.lastFailure?.since ?? attemptedAt,
+              since: before.lastFailure?.since ?? streakStart(decision.state, attemptedAt),
             }
-          : null,
+          : (before.lastFailure ?? null),
       });
       this.debug?.(`${trigger} ${outcome.status} after ${ms}ms`);
       return outcome;
@@ -445,6 +446,16 @@ export class AutoSyncScheduler {
       /* the clock is an optimization; the consent is not */
     }
   }
+}
+
+/**
+ * When a streak began, for one whose clock kept no failure: written by a build before the
+ * failure was kept, mid-streak. Its last success, else its last attempt, else now.
+ */
+function streakStart(previous: AutoSyncState, now: string): string {
+  if (previous.consecutiveFailures === 0) return now;
+  const known = [previous.lastOkAt, previous.lastAttemptAt].filter((at): at is string => at !== null);
+  return known.length === 0 ? now : known.reduce((a, b) => (Date.parse(a) <= Date.parse(b) ? a : b));
 }
 
 /** `post-write` outranks `session` outranks `startup`. See `queued`. */

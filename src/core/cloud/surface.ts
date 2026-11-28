@@ -254,8 +254,8 @@ function failureOf(status: CloudStatus): CloudFailure | null {
             : `Automatic sync has failed ${failing.attempts} times in a row since ${failing.since}`) +
           `: ${failing.message}`,
         remedy:
-          "Sync now (or `staple cloud sync`) tries again straight away; local work is unaffected " +
-          "and goes out with the first sync that succeeds.",
+          "Run `staple cloud sync` (Sync now in the app) to try again straight away; local work " +
+          "is unaffected and goes out with the first sync that succeeds.",
       };
     }
     default:

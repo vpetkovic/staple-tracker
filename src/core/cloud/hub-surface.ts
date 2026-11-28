@@ -739,8 +739,16 @@ export function describeHubReport(report: HubCloudReport): string {
 
   for (const row of report.workspaces) {
     const marks: string[] = [];
-    if (row.auto) marks.push(row.autoWaitingUntil ? `auto, waiting until ${row.autoWaitingUntil}` : "auto");
-    if (row.autoSyncFailing) marks.push(`sync failing since ${row.autoSyncFailing.since}`);
+    // A failing workspace says that, and not its wait as well: `staple cloud status` does the same.
+    if (row.auto) {
+      marks.push(
+        row.autoSyncFailing
+          ? `auto, sync failing since ${row.autoSyncFailing.since}`
+          : row.autoWaitingUntil
+            ? `auto, waiting until ${row.autoWaitingUntil}`
+            : "auto",
+      );
+    }
     if (row.backup) marks.push("backup");
     if (!row.available) marks.push("MISSING");
     if (row.state === "removed") marks.push(`removed by ${row.removedBy ?? "the owner"}; rejoin: staple cloud join`);

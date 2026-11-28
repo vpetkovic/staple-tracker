@@ -29,7 +29,12 @@
  * `GET /devices` is authenticated, is a read, mutates nothing, and returns
  * something worth having anyway.
  */
-import { autoSyncFailing, readAutoSyncState, type AutoSyncFailing } from "./auto-state.js";
+import {
+  autoSyncFailing,
+  autoSyncOffline,
+  readAutoSyncState,
+  type AutoSyncFailing,
+} from "./auto-state.js";
 import { clearRemoved, connectionIsPrivate, markRemoved, readConnection } from "./connection.js";
 import type { CredentialMechanism } from "./credential-store.js";
 import { credentialStoreFor, fileCredentialIsPrivate } from "./credential-store.js";
@@ -133,8 +138,9 @@ export interface LocalStatusOptions {
 /**
  * The state from local files alone. **Makes no network call, ever.**
  *
- * Can only ever return `disconnected`, `manual`, `automatic` or `auth_failed` —
- * and `auth_failed` only in the one case that is locally decidable: a connection
+ * Can only ever return `disconnected`, `manual`, `automatic`, `auth_failed`, the recorded
+ * `removed`, and `offline` only as automatic sync recorded it — and `auth_failed` only in
+ * the one case that is locally decidable: a connection
  * record exists but the credential it points at is gone, which happens when a
  * keychain item is deleted out from under staple or a `0600` file is removed by
  * hand. That is genuinely "there is no credential to present", and it needs no
@@ -176,10 +182,28 @@ export function localCloudStatus(
   if (connectionIsPrivate(home, repositoryId, options.platform) === false) {
     warnings.push("The connection record is readable by other users on this machine.");
   }
-  // A wait automatic sync is keeping — the service asked, or runs failed — shown, not silent.
-  // While it is failing outright, the failure says so with its remedy, and this would repeat it.
   const clock = connection.auto ? readAutoSyncState(home, repositoryId) : null;
-  const failing = clock === null ? null : autoSyncFailing(clock);
+
+  /**
+   * A recorded removal wins over everything else this file can see: the credential is
+   * useless whether or not it is still there, and the remedy is a join, not a re-connect.
+   * It was recorded when the service said so (`markRemoved`), so reporting it here is
+   * still a local read. So is `offline` here: automatic sync recorded that its runs keep
+   * finding no network (`autoSyncOffline`), which no probe was needed to learn.
+   */
+  const state: CloudState = connection.removed
+    ? "removed"
+    : credential === null
+      ? "auth_failed"
+      : clock === null
+        ? "manual"
+        : autoSyncOffline(clock)
+          ? "offline"
+          : "automatic";
+  const failing = state === "automatic" && clock !== null ? autoSyncFailing(clock) : null;
+
+  // A wait automatic sync is keeping — the service asked, or runs failed — shown, not silent;
+  // unless a `sync_failing` failure is reported, which says the same with its remedy.
   const waitingUntil = failing === null ? (clock?.nextEligibleAt ?? null) : null;
   if (waitingUntil !== null && Date.parse(waitingUntil) > (options.now ?? Date.now())) {
     warnings.push(
@@ -187,20 +211,6 @@ export function localCloudStatus(
         "`staple cloud sync` goes ahead now, and clears the wait when it succeeds.",
     );
   }
-
-  /**
-   * A recorded removal wins over everything else this file can see: the credential is
-   * useless whether or not it is still there, and the remedy is a join, not a re-connect.
-   * It was recorded when the service said so (`markRemoved`), so reporting it here is
-   * still a local read.
-   */
-  const state: CloudState = connection.removed
-    ? "removed"
-    : credential === null
-      ? "auth_failed"
-      : connection.auto
-        ? "automatic"
-        : "manual";
 
   return {
     state,

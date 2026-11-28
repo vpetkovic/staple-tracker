@@ -44,9 +44,11 @@ describe("automatic sync against a service that keeps refusing", () => {
       fetchImpl: server.fetch,
     });
     const report = () => cloudSurfaceReport(localCloudStatus(a.home, REPO, { now: clock.now }), a.db);
+    let waitingUntil = 0;
     const run = async () => {
       expect((await scheduler.request({ db: a.db, repositoryId: REPO }, "post-write")).status).toBe("failed");
-      clock.now = Date.parse(readAutoSyncState(a.home, REPO).nextEligibleAt!) + 1;
+      waitingUntil = Date.parse(readAutoSyncState(a.home, REPO).nextEligibleAt!);
+      clock.now = waitingUntil + 1;
     };
 
     await run();
@@ -66,7 +68,10 @@ describe("automatic sync against a service that keeps refusing", () => {
     const hub = hubCloudReport(a.home, { now: clock.now });
     expect(hub.counts.failing).toBe(1);
     expect(hub.workspaces.find((row) => row.repositoryId === REPO)!.autoSyncFailing?.attempts).toBe(3);
-    expect(describeHubReport(hub)).toContain("sync failing since 2026-11-28T06:11:00.000Z");
+    // Inside the wait, the line says failing, and not the wait as well.
+    const inWait = describeHubReport(hubCloudReport(a.home, { now: waitingUntil - 1_000 }));
+    expect(inWait).toContain("[auto, sync failing since 2026-11-28T06:11:00.000Z]");
+    expect(inWait).not.toContain("waiting until");
 
     // Sync now: a manual sync, and the service is answering again.
     await a.sync();

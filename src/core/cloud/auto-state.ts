@@ -145,6 +145,15 @@ export function readAutoSyncState(home: string, repositoryId: string): AutoSyncS
   };
 }
 
+/**
+ * Automatic sync that keeps finding no network: as many runs in a row as make a failure,
+ * the last of them `offline`. Reported as the `offline` state, never as failing — a red
+ * error for a train journey would lie about severity (`surface.ts`, `CloudFailure`).
+ */
+export function autoSyncOffline(state: AutoSyncState): boolean {
+  return state.lastFailure?.code === "offline" && state.consecutiveFailures >= AUTO_SYNC_FAILING_AFTER;
+}
+
 /** Failures in a row, all of them retryable, after which automatic sync reports failing. */
 export const AUTO_SYNC_FAILING_AFTER = 3;
 
@@ -172,7 +181,8 @@ export interface AutoSyncFailing {
  */
 export function autoSyncFailing(state: AutoSyncState): AutoSyncFailing | null {
   const failure = state.lastFailure ?? null;
-  if (failure === null || state.consecutiveFailures === 0) return null;
+  // No network is not a failure of anything a person can fix here: `autoSyncOffline`.
+  if (failure === null || state.consecutiveFailures === 0 || failure.code === "offline") return null;
   const retryable =
     failure.code === null || isRetryableErrorCode(failure.code as StapleErrorCode | "unknown");
   if (retryable && state.consecutiveFailures < AUTO_SYNC_FAILING_AFTER) return null;
