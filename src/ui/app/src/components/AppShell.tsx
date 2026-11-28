@@ -56,13 +56,14 @@
  * the view. `aria-current="page"` on a button is what this actually is.
  */
 import { ChevronRight, Monitor, PanelLeft, Plus, Search, SquarePen } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { CloudStrip } from "@/components/CloudStrip";
 import { JoinRequestWatcher } from "@/components/join/JoinRequestToast";
 import { SharedBadge } from "@/components/SharedBadge";
 import { refreshSharedWorkspaces } from "@/lib/shared-workspaces";
 import { RunStopNotices } from "@/components/autopilot/RunStopNotices";
-import { getCloudStatus, getCloudWorkspaces } from "@/lib/api";
+import { getCloudStatus, getCloudWorkspaces, syncWorkspace } from "@/lib/api";
+import { runSyncNow, type SyncNowResult } from "@/lib/sync-now";
 import type { CloudSurfaceReport, HubCloudReport } from "@/lib/types";
 import { FilterBar } from "@/components/filters/FilterBar";
 import { FilterChips } from "@/components/filters/FilterChips";
@@ -125,11 +126,13 @@ export function TopBar({
   onToggleRail,
   cloud,
   hubCloud,
+  onSyncNow,
 }: {
   railMode: RailMode;
   onToggleRail: () => void;
   cloud: CloudSurfaceReport | null;
   hubCloud: HubCloudReport | null;
+  onSyncNow?: () => Promise<SyncNowResult>;
 }) {
   const session = useSession();
   const title = viewLabel(session.view);
@@ -177,7 +180,7 @@ export function TopBar({
         <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5")}>{title}</h1>
       </div>
       {machine ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} />}
-      {machine ? null : <CloudStrip report={cloud} hub={hubCloud} />}
+      {machine ? null : <CloudStrip report={cloud} hub={hubCloud} onSyncNow={cloud ? onSyncNow : undefined} />}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {doneLivesInTopBar(viewControls(session.view)) ? <DoneToggle /> : null}
         <button
@@ -260,6 +263,21 @@ export function AppShell({ children }: { children: ReactNode }) {
     void refreshSharedWorkspaces();
   }, [session.version, ws]);
 
+  /**
+   * Sync now from the sync card: the per-row sync route for this workspace, then the status
+   * read again so the pill and facts show what the press did.
+   */
+  const onSyncNow = useCallback(async () => {
+    if (cloud === null) throw new Error("no workspace report to sync");
+    const result = await runSyncNow(cloud, {
+      workspaces: getCloudWorkspaces,
+      sync: syncWorkspace,
+      status: () => getCloudStatus({ ws: ws || undefined }),
+    });
+    if (result.report) setCloud(result.report);
+    return result;
+  }, [cloud, ws]);
+
   const { mode: railMode, toggle: toggleRail } = useRailMode();
 
   /**
@@ -312,7 +330,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {wide ? (
           <>
             {/* ── the desk: where you are and the primary action; then which tasks and how ── */}
-            <TopBar railMode={railMode} onToggleRail={toggleRail} cloud={cloud} hubCloud={hubCloud} />
+            <TopBar railMode={railMode} onToggleRail={toggleRail} cloud={cloud} hubCloud={hubCloud} onSyncNow={onSyncNow} />
             <Toolbar />
           </>
         ) : (
@@ -326,7 +344,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <WorkspaceSwitcher variant="bar" />
               </div>
               {all ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} compact />}
-              <CloudStrip report={cloud} hub={hubCloud} compact />
+              <CloudStrip report={cloud} hub={hubCloud} compact onSyncNow={cloud ? onSyncNow : undefined} />
               <BarButton label="Search and commands" onClick={openCommandPalette} data-bar-search>
                 <Search aria-hidden />
               </BarButton>

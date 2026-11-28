@@ -38,7 +38,7 @@ import type {
   HubWorkspaceReport,
   RemoteDevice,
 } from "@/lib/types";
-import { CloudPanel, type CloudPanelProps, type HubPanelState, type HubWideState } from "./CloudSection";
+import { CloudPanel, type CloudPanelProps, type CloudPart, type HubPanelState, type HubWideState } from "./CloudSection";
 import { IDLE_REGISTRY, type HubRegistryActions } from "./HubRegistryPanel";
 import {
   CLOUD_CATEGORY,
@@ -190,7 +190,11 @@ const REGISTRY_NOOPS: HubRegistryActions = {
   onDismissAdoption: NOOP,
 };
 
-function panel(overrides: Partial<CloudPanelProps> = {}, extra: { autoLocked?: boolean } = {}): string {
+function panel(
+  overrides: Partial<CloudPanelProps> = {},
+  extra: { autoLocked?: boolean } = {},
+  part?: CloudPart,
+): string {
   const props: CloudPanelProps = {
     report: DISCONNECTED,
     error: null,
@@ -240,7 +244,7 @@ function panel(overrides: Partial<CloudPanelProps> = {}, extra: { autoLocked?: b
     onDisconnect: NOOP,
     ...overrides,
   };
-  return renderToStaticMarkup(<CloudPanel {...props} {...extra} />);
+  return renderToStaticMarkup(<CloudPanel {...props} {...extra} part={part} />);
 }
 
 // ------------------------------------------------------ 1. it renders quietly
@@ -482,6 +486,40 @@ describe("the consent screen shows what consent is being given to", () => {
 });
 
 // ------------------------------------------------------ the connected surface
+
+describe("Workspace → Cloud sync shows a failing sync and offers Sync now", () => {
+  const FAILING: CloudSurfaceReport = {
+    ...CONNECTED,
+    state: "automatic",
+    mode: "automatic",
+    auto: true,
+    failure: { code: "sync_failing", summary: "Automatic sync has failed 93 times in a row since 2026-11-28T06:11:40.000Z: full", remedy: "Sync now (or `staple cloud sync`) tries again." },
+    autoSyncFailing: { attempts: 93, since: "2026-11-28T06:11:40.000Z", at: "2026-11-28T15:33:16.519Z", code: "unavailable", message: "The sync database is full." },
+  };
+
+  it("says the failure in words, with its cause, on the section a person lands on", () => {
+    const html = panel({ report: FAILING, onSyncNow: NOOP }, {}, "workspace");
+    expect(html).toContain('data-cloud-failure="sync_failing"');
+    expect(html).toContain("93 tries in a row");
+    expect(html).toContain("The sync database is full.");
+    expect(html).toContain("data-cloud-sync-now");
+  });
+
+  it("offers Sync now on a connected workspace in manual mode too, and shows how it went", () => {
+    const html = panel({
+      report: CONNECTED,
+      onSyncNow: NOOP,
+      syncNow: { phase: "done", ok: true, text: "Synced: pushed 3, applied 0." },
+    });
+    expect(html).toContain("data-cloud-sync-now");
+    expect(html).toContain('data-cloud-sync-result="ok"');
+    expect(html).toContain("Synced: pushed 3, applied 0.");
+  });
+
+  it("offers nothing to sync on a disconnected workspace", () => {
+    expect(panel({ report: DISCONNECTED, onSyncNow: NOOP })).not.toContain("data-cloud-sync-now");
+  });
+});
 
 describe("the connected surface", () => {
   it("reports identity and counters, including the zeroes", () => {

@@ -233,6 +233,50 @@ describe("a connected workspace shows one pill, and its card keeps every value",
   });
 });
 
+describe("automatic sync that keeps failing reads as an error, not as waiting", () => {
+  const NOW = Date.parse("2026-11-28T15:33:16.519Z");
+  const failing = connected({
+    state: "automatic",
+    mode: "automatic",
+    auto: true,
+    pending: 435,
+    lastSyncAt: "2026-11-28T06:11:03.485Z",
+    failure: { code: "sync_failing", summary: "Automatic sync has failed 93 times in a row since …", remedy: "Sync now …" },
+    autoSyncFailing: {
+      attempts: 93,
+      since: "2026-11-28T06:11:40.000Z",
+      at: "2026-11-28T15:33:16.519Z",
+      code: "unavailable",
+      message: "The sync database is full.",
+    },
+  });
+
+  it("the pill says Sync failing in the at-risk tone", () => {
+    const summary = syncSummary(failing, NOW)!;
+    expect(summary.tone).toBe("at_risk");
+    expect(summary.pill).toBe("Sync failing");
+    expect(renderToStaticMarkup(<CloudStrip report={failing} />)).toContain('data-sync-tone="at_risk"');
+  });
+
+  it("the card says the cause, since when, and Sync now; the facts keep last synced and waiting", () => {
+    const summary = syncSummary(failing, NOW)!;
+    expect(summary.headline).toContain("failing for 9h (93 tries in a row)");
+    expect(summary.headline).toContain("The sync database is full");
+    expect(summary.headline).toContain("Sync now");
+    expect(summary.facts).toEqual(
+      expect.arrayContaining([
+        { label: "Last synced", value: "9h ago" },
+        { label: "Changes waiting to send", value: "435" },
+      ]),
+    );
+  });
+
+  it("the same workspace without the failure is still just waiting", () => {
+    const quiet = { ...failing, failure: null, autoSyncFailing: null };
+    expect(syncSummary(quiet, NOW)!.pill).toBe("435 waiting to send");
+  });
+});
+
 describe("All workspaces counts the workspaces that sync, and says nothing when none do", () => {
   const hub = (connected: number, total: number): HubCloudReport =>
     ({ workspaces: [], counts: { total, connected, disconnected: total - connected, skipped: 0, actionable: total, automatic: connected } }) as unknown as HubCloudReport;
@@ -240,6 +284,21 @@ describe("All workspaces counts the workspaces that sync, and says nothing when 
   it("renders nothing for a hub with no connected workspace", () => {
     expect(hubSyncSummary(hub(0, 8))).toBeNull();
     expect(renderToStaticMarkup(<CloudStrip report={null} hub={hub(0, 8)} />)).toBe("");
+  });
+
+  it("says when a workspace is failing, by name, ahead of the count", () => {
+    const failing = {
+      ...hub(2, 3),
+      workspaces: [
+        { slug: "staple", autoSyncFailing: { attempts: 93 } },
+        { slug: "notes", autoSyncFailing: null },
+      ],
+    } as unknown as HubCloudReport;
+    const summary = hubSyncSummary(failing)!;
+    expect(summary.tone).toBe("at_risk");
+    expect(summary.pill).toBe("Sync failing");
+    expect(summary.headline).toContain("keeps failing for staple");
+    expect(summary.facts[0]).toEqual({ label: "Failing to sync", value: "1" });
   });
 
   it("counts, and never presents one workspace's state as the hub's", () => {

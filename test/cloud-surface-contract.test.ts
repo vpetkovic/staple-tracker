@@ -230,6 +230,9 @@ describe("automatic sync that keeps failing is a failure, and a blip is not", ()
     expect(r.failure!.summary).toContain("The sync service is unavailable right now.");
     expect(r.failure!.remedy).toContain("Sync now");
     expect(r.failure!.remedy).toContain("staple cloud sync");
+    // The wait is not said a second time beside the failure that explains it.
+    const before = Date.parse("2026-11-28T15:34:00.000Z"); // inside the wait the clock records
+    expect(cloudSurfaceReport(localCloudStatus(home, repositoryId, { now: before }), db).warnings.join("\n")).not.toContain("waiting until");
     expect(r.autoSyncFailing).toEqual({
       attempts: 93,
       since: "2026-11-28T06:11:40.000Z",
@@ -243,6 +246,7 @@ describe("automatic sync that keeps failing is a failure, and a blip is not", ()
     connect({ auto: true });
     failed(2, "unavailable");
     expect(report().failure).toBeNull();
+    expect(cloudSurfaceReport(localCloudStatus(home, repositoryId, { now: Date.parse("2026-11-28T15:34:00.000Z") }), db).warnings.join("\n")).toContain("waiting until");
     expect(report().autoSyncFailing).toBeNull();
   });
 

@@ -177,8 +177,10 @@ export function localCloudStatus(
     warnings.push("The connection record is readable by other users on this machine.");
   }
   // A wait automatic sync is keeping — the service asked, or runs failed — shown, not silent.
+  // While it is failing outright, the failure says so with its remedy, and this would repeat it.
   const clock = connection.auto ? readAutoSyncState(home, repositoryId) : null;
-  const waitingUntil = clock?.nextEligibleAt ?? null;
+  const failing = clock === null ? null : autoSyncFailing(clock);
+  const waitingUntil = failing === null ? (clock?.nextEligibleAt ?? null) : null;
   if (waitingUntil !== null && Date.parse(waitingUntil) > (options.now ?? Date.now())) {
     warnings.push(
       `Automatic sync is waiting until ${waitingUntil} before it tries again. A manual ` +
@@ -216,7 +218,7 @@ export function localCloudStatus(
     devices: null,
     removedBy: connection.removed?.by ?? null,
     shared: connection.removed ? null : sharedStatus(readMembersCache(home, repositoryId)),
-    autoSyncFailing: clock === null ? null : autoSyncFailing(clock),
+    autoSyncFailing: failing,
   };
 }
 
