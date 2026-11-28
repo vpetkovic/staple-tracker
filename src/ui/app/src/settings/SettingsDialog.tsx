@@ -144,7 +144,7 @@ export function SettingsDialog({
 
   const write = useCallback(
     async (
-      kind: "statuses" | "kinds" | "settings",
+      kind: "statuses" | "kinds" | "settings" | "global",
       ops: VocabularyOp[] | SettingOp[],
       forWorkspace?: string,
     ): Promise<Refusal | null> => {
@@ -153,7 +153,7 @@ export function SettingsDialog({
       const ws = forWorkspace ?? (session.ws || undefined);
       try {
         const next =
-          kind === "settings"
+          kind === "settings" || kind === "global"
             ? await putSettings(kind, ops as SettingOp[], { ws })
             : await putSettings(kind, ops as VocabularyOp[], { ws });
         if (forWorkspace !== undefined) targetSettings.replace(next as WorkspaceSettingsEnvelope);
@@ -175,12 +175,12 @@ export function SettingsDialog({
   );
   /** The write path as each kind of section sees it: global through the page, per-workspace through the target. */
   const applyGlobal = useMemo(
-    () => ((kind: "statuses" | "kinds" | "settings", ops: VocabularyOp[] | SettingOp[]) => write(kind, ops)) as ApplyTo,
+    () => ((kind: "statuses" | "kinds" | "settings" | "global", ops: VocabularyOp[] | SettingOp[]) => write(kind, ops)) as ApplyTo,
     [write],
   );
   const applyTarget = useMemo(
     () =>
-      ((kind: "statuses" | "kinds" | "settings", ops: VocabularyOp[] | SettingOp[]) => write(kind, ops, target)) as ApplyTo,
+      ((kind: "statuses" | "kinds" | "settings" | "global", ops: VocabularyOp[] | SettingOp[]) => write(kind, ops, target)) as ApplyTo,
     [write, target],
   );
 

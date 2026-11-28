@@ -4,6 +4,7 @@ import {
   SETTING_CATEGORIES,
   SETTING_DEFINITIONS,
   assertSettingRegistryConsistent,
+  coerceGlobalBrowserOps,
   coerceSettingInput,
   encodeStoredSetting,
   readStoredSetting,
@@ -60,12 +61,13 @@ describe("the registered set", () => {
     }
   });
 
-  it("registers the four machine preferences as global and five workspace field settings", () => {
+  it("registers the five machine preferences as global and five workspace field settings", () => {
     expect(settingDefinitionsFor("global").map((d) => [d.key, d.configKey])).toEqual([
       ["machine.browser", "browser"],
       ["machine.port", "port"],
       ["machine.setupComplete", "setupComplete"],
       ["machine.humanName", "humanName"],
+      ["machine.attentionNotifications", "attentionNotifications"],
     ]);
     expect(settingDefinitionsFor("workspace").map((d) => d.key)).toEqual([
       "integrations.repositories",
@@ -319,6 +321,7 @@ describe("wire views", () => {
       "machine.setupComplete",
       "queue.requireEstimate",
       "machine.humanName",
+      "machine.attentionNotifications",
     ]);
   });
 });
@@ -408,5 +411,31 @@ describe("repository search preferences", () => {
     for (const value of ["github.com/team/repo", "token=secret", "github.com/0", {account:"ada"}]) {
       expect(() => validateSettingValue(definition, value, "test")).toThrow();
     }
+  });
+});
+
+describe("machine.attentionNotifications, the one global the web page writes", () => {
+  it("is a global toggle, off by default, and the only browser-writable setting", () => {
+    const definition = requireSettingDefinition("machine.attentionNotifications", "global");
+    expect(definition).toMatchObject({ schema: { type: "boolean" }, default: false, configKey: "attentionNotifications" });
+    expect(settingDefinitionView(definition).ui.browserWritable).toBe(true);
+    expect(SETTING_DEFINITIONS.filter((d) => d.ui.browserWritable).map((d) => d.key)).toEqual(["machine.attentionNotifications"]);
+  });
+
+  it("refuses a workspace setting that claims to be browser-writable", () => {
+    const base = requireSettingDefinition("queue.requireEstimate", "workspace");
+    expect(() =>
+      assertSettingRegistryConsistent(SETTING_CATEGORIES, [{ ...base, ui: { ...base.ui, browserWritable: true } }]),
+    ).toThrow(/must not be browserWritable/);
+  });
+
+  it("turns a browser batch into a config patch, whole or not at all", () => {
+    expect(coerceGlobalBrowserOps([{ op: "set", key: "machine.attentionNotifications", value: true }])).toEqual({ attentionNotifications: true });
+    expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.port", value: 4500 }])).toThrow(
+      '"machine.port" is not set from the web page. Run `staple config set port <value>`.',
+    );
+    expect(() => coerceGlobalBrowserOps([{ op: "reset", key: "machine.attentionNotifications" }])).toThrow(/"op": "set"/);
+    expect(() => coerceGlobalBrowserOps([null])).toThrow(/"op": "set"/);
+    expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.attentionNotifications", value: 1 }])).toThrow(/true or false/);
   });
 });

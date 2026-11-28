@@ -120,6 +120,16 @@ a page narrowed to one workspace says how many more wait elsewhere. With a ticke
 open from the Inbox, the drawer's previous and next walk the list, and it moves to
 the next row when the one you were on leaves.
 
+**A notification when a row arrives.** Off until you turn it on, in *Settings → This
+computer → Notify me when the Inbox gains a row* (or `staple config set
+attentionNotifications true`). With it on, an open Staple page raises a desktop
+notification for each new row, titled with the ticket and the kind of row, and
+clicking it brings the tab forward with the ticket open. A poll, a reload or a
+second tab showing the same rows does not notify again; a row that leaves and comes
+back does. Turning it on asks the browser for permission; if the browser blocks
+notifications, Settings says so beside the toggle. The Inbox stays the record:
+turning the notification on or off never changes what is on it.
+
 | Keys | Does |
 | --- | --- |
 | `↑` `↓` or `k` `j` | move between rows |

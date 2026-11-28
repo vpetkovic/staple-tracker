@@ -21,7 +21,7 @@
  *     a screenshot three weeks later.
  */
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,7 +65,7 @@ async function read(): Promise<SettingsEnvelope> {
 
 /** Exactly the request lib/api.ts's `putSettings()` makes: same-origin POST, JSON body. */
 async function write(
-  target: "statuses" | "kinds" | "settings",
+  target: "statuses" | "kinds" | "settings" | "global",
   ops: unknown[],
   over: { origin?: string } = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -85,7 +85,7 @@ async function write(
 }
 
 /** A refusal as the dialog would render it — the envelope, through the shared primitive. */
-async function refuse(target: "statuses" | "kinds" | "settings", ops: unknown[]): Promise<{ http: number; refusal: Refusal }> {
+async function refuse(target: "statuses" | "kinds" | "settings" | "global", ops: unknown[]): Promise<{ http: number; refusal: Refusal }> {
   const { status, body } = await write(target, ops);
   return { http: status, refusal: describeRefusal(body) };
 }
@@ -477,6 +477,7 @@ describe("registered settings on /api/settings", () => {
       "machine.setupComplete:global",
       "queue.requireEstimate:workspace",
       "machine.humanName:global",
+      "machine.attentionNotifications:global",
     ]);
   });
 
@@ -549,9 +550,72 @@ describe("registered settings on /api/settings", () => {
     expect((await read()).global.values["machine.port"]!.value).toBe(4400);
   });
 
-  it("names the third target in the refusal for a target it does not know", async () => {
+  it("names every target in the refusal for a target it does not know", async () => {
     const { status, body } = await write("bogus" as never, [{ op: "set" }]);
     expect(status).toBe(409);
-    expect(body.message).toBe('settings requires target "statuses", "kinds" or "settings"');
+    expect(body.message).toBe('settings requires target "statuses", "kinds", "settings" or "global"');
+  });
+});
+
+/**
+ * The one browser write to this machine's config.json: the Inbox notification, which only an
+ * open page can switch on with the permission it needs. Every other machine preference stays
+ * `staple config set`, and a refused batch writes nothing.
+ */
+describe("the browser-writable global setting on /api/settings", () => {
+  const configFile = () => JSON.parse(readFileSync(join(home, "config.json"), "utf8")) as Record<string, unknown>;
+
+  it("is off by default and served beside the other globals", async () => {
+    const settings = await read();
+    expect(settings.global.values["machine.attentionNotifications"]).toMatchObject({ value: false, source: "default" });
+  });
+
+  it("turns on and off from the page, into config.json, and answers the same envelope", async () => {
+    const on = await write("global", [{ op: "set", key: "machine.attentionNotifications", value: true }]);
+    expect(on.status).toBe(200);
+    const posted = on.body as unknown as SettingsEnvelope;
+    expect(Object.keys(posted).sort()).toEqual(Object.keys(await read()).sort());
+    expect(posted.global.values["machine.attentionNotifications"]).toMatchObject({ value: true, source: "config" });
+    expect(configFile().attentionNotifications).toBe(true);
+    const off = await write("global", [{ op: "set", key: "machine.attentionNotifications", value: false }]);
+    expect(off.status).toBe(200);
+    expect((await read()).global.values["machine.attentionNotifications"]).toMatchObject({ value: false, source: "config" });
+    expect(configFile().attentionNotifications).toBe(false);
+  });
+
+  it("refuses every other machine preference, a workspace key, a reset and a bad value, writing nothing", async () => {
+    const before = readFileSync(join(home, "config.json"), "utf8");
+    const port = await refuse("global", [{ op: "set", key: "machine.port", value: 4500 }]);
+    expect(port.http).toBe(409);
+    expect(port.refusal.message).toBe('"machine.port" is not set from the web page. Run `staple config set port <value>`.');
+    const workspace = await refuse("global", [{ op: "set", key: "kinds.default", value: "bug" }]);
+    expect(workspace.refusal.message).toMatch(/workspace setting, not a global one/);
+    const reset = await refuse("global", [{ op: "reset", key: "machine.attentionNotifications" }]);
+    expect(reset.refusal.message).toMatch(/a global settings op is \{ "op": "set"/);
+    const bad = await refuse("global", [{ op: "set", key: "machine.attentionNotifications", value: "yes" }]);
+    expect(bad.refusal.message).toMatch(/"attentionNotifications" must be true or false/);
+    // All or nothing: the allowed op ahead of a refused one is not written either.
+    await refuse("global", [
+      { op: "set", key: "machine.attentionNotifications", value: true },
+      { op: "set", key: "machine.humanName", value: "Mira" },
+    ]);
+    expect(readFileSync(join(home, "config.json"), "utf8")).toBe(before);
+  });
+
+  it("moves the poll fingerprint when config.json changes, so an open page reads the new value", async () => {
+    const poll = async () => ((await (await fetch(`${origin}/api/poll`, { headers: { "x-staple-token": token } })).json()) as { fingerprint: string }).fingerprint;
+    const before = await poll();
+    expect(await poll()).toBe(before);
+    // mtime resolution: make sure the write lands on a later millisecond.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await write("global", [{ op: "set", key: "machine.attentionNotifications", value: true }]);
+    expect(await poll()).not.toBe(before);
+    await write("global", [{ op: "set", key: "machine.attentionNotifications", value: false }]);
+  });
+
+  it("refuses a cross-origin write", async () => {
+    const { status } = await write("global", [{ op: "set", key: "machine.attentionNotifications", value: true }], { origin: "http://evil.example" });
+    expect(status).toBe(403);
+    expect(configFile().attentionNotifications).toBe(false);
   });
 });

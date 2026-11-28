@@ -27,6 +27,8 @@ import { isCloudCategory } from "./cloud-settings";
 import { isTelemetryCategory } from "./telemetry-settings";
 import { TelemetrySection } from "./TelemetrySection";
 import { FieldsForm } from "./FieldsForm";
+import { AttentionNotificationsField } from "./AttentionNotificationsField";
+import { ATTENTION_NOTIFICATIONS_SETTING } from "@/lib/attention-notify";
 import { VocabularyList } from "./VocabularyList";
 import { servedGlyphMap } from "./glyph-picker/glyph-picker-model";
 import { sanitizeThroughServer } from "./glyph-picker/sanitize";
@@ -38,7 +40,7 @@ import { JoinOfferCard } from "@/components/join/JoinOffer";
 
 export interface ApplyTo {
   (target: "statuses" | "kinds", ops: VocabularyOp[]): Promise<Refusal | null>;
-  (target: "settings", ops: SettingOp[]): Promise<Refusal | null>;
+  (target: "settings" | "global", ops: SettingOp[]): Promise<Refusal | null>;
 }
 
 export interface CategoryContentProps {
@@ -129,6 +131,11 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           settings={settings}
           write={(ops) => applyTo("settings", ops)}
           onDirtyChange={onDirtyChange}
+          renderField={(definition) =>
+            definition.key === ATTENTION_NOTIFICATIONS_SETTING ? (
+              <AttentionNotificationsField definition={definition} settings={settings} write={(ops) => applyTo("global", ops)} />
+            ) : undefined
+          }
         />
       );
   }
