@@ -65,6 +65,8 @@ describe("reading", () => {
       setupComplete: false,
       // Nobody is named until the person says who they are: a view decision falls back to the gate's owner.
       humanName: "",
+      // The Inbox notification is opt-in: an open page stays quiet until the person turns it on.
+      attentionNotifications: false,
       connectors: {},
       // Budget capture is opt-in: off, and nothing bound, until the operator says so.
       telemetry: { budgetCapture: false, bindings: [] },

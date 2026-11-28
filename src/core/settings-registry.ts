@@ -95,6 +95,13 @@ export interface SettingUiMetadata {
    * would flip it (`features.planning`: on in a new workspace, off where never stored).
    */
   resettable?: false;
+  /**
+   * Global scope only: the web UI may write it (`POST /api/settings`, target `global`). For a
+   * preference about what the open page itself does, which only the page can switch on with the
+   * browser permission it needs (`machine.attentionNotifications`). Every other global setting's
+   * write path stays `staple config set`.
+   */
+  browserWritable?: true;
 }
 
 /**
@@ -423,6 +430,24 @@ const definitions: SettingDefinition[] = [
       order: 40,
     },
     configKey: "humanName",
+  },
+  {
+    key: "machine.attentionNotifications",
+    category: "machine",
+    scope: "global",
+    schema: { type: "boolean" },
+    default: false,
+    version: 1,
+    sensitivity: "normal",
+    ui: {
+      label: "Notify me when the Inbox gains a row",
+      description:
+        "An open Staple page raises a desktop notification naming the ticket and the kind of row when a new one waits on a person. The Inbox stays the record; the notification only taps your shoulder.",
+      control: "toggle",
+      order: 50,
+      browserWritable: true,
+    },
+    configKey: "attentionNotifications",
   },
 ];
 
@@ -760,6 +785,27 @@ export function settingRegistryView(): { categories: SettingCategory[]; definiti
   };
 }
 
+/**
+ * A browser's batch of writes to this machine's config.json (`POST /api/settings`, target
+ * `global`), checked whole before anything is written: only `set`, only registered global
+ * settings marked `browserWritable`, each value through its schema. Answers the config patch.
+ */
+export function coerceGlobalBrowserOps(ops: readonly unknown[]): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  for (const raw of ops) {
+    const op = (raw ?? {}) as { op?: unknown; key?: unknown; value?: unknown };
+    if (op.op !== "set" || typeof op.key !== "string") {
+      throw new StapleError("validation", 'a global settings op is { "op": "set", "key": <setting>, "value": <value> }');
+    }
+    const definition = requireSettingDefinition(op.key, "global");
+    if (!definition.ui.browserWritable) {
+      throw new StapleError("validation", `"${definition.key}" is not set from the web page. Run \`staple config set ${definition.configKey} <value>\`.`);
+    }
+    patch[definition.configKey!] = validateSettingValue(definition, op.value, "settings", definition.configKey);
+  }
+  return patch;
+}
+
 // ---------------------------------------------------------------- self-check
 
 /**
@@ -792,6 +838,9 @@ export function assertSettingRegistryConsistent(
     }
     if (definition.scope === "workspace" && definition.configKey) {
       throw new Error(`settings registry: workspace setting "${key}" must not carry a configKey`);
+    }
+    if (definition.scope === "workspace" && definition.ui.browserWritable) {
+      throw new Error(`settings registry: workspace setting "${key}" must not be browserWritable (every workspace setting is)`);
     }
     if (!Number.isInteger(definition.version) || definition.version < 1) {
       throw new Error(`settings registry: "${key}" needs a positive integer version`);

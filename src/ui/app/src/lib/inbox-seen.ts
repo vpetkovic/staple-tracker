@@ -14,7 +14,8 @@
  * new the moment it comes back.
  *
  * Kept in localStorage (`staple:inbox-seen:v1`) by lib/inbox-seen-store.ts. Pure and tested
- * (inbox-seen.test.ts). STA-380's notification keys on the same "unseen" set.
+ * (inbox-seen.test.ts). The Inbox notification (lib/attention-notify.ts) applies the same rules
+ * to its own list, under its own key: a row it announced is not a row the Inbox has shown.
  */
 import type { AttentionList } from "./types";
 

@@ -40,6 +40,7 @@ interface ShowJson {
     port: { value: unknown; source: string };
     setupComplete: { value: unknown; source: string };
     humanName: { value: unknown; source: string };
+    attentionNotifications: { value: unknown; source: string };
   };
   unknownKeys: string[];
 }
@@ -124,7 +125,7 @@ describe("config show", () => {
       .trimEnd()
       .split("\n")
       .map((l) => l.slice(0, 14).trimEnd());
-    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human"]);
+    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify"]);
   });
 
   it("lists unknown future keys instead of hiding them", () => {
@@ -162,6 +163,16 @@ describe("config set", () => {
     const home = freshHome("setbrowser");
     expect(config(home, ["set", "browser", "never"]).status).toBe(0);
     expect(showJson(home).settings.browser).toEqual({ value: "never", source: "config" });
+  });
+
+  it("turns the Inbox notification on and off; it is off by default", () => {
+    const home = freshHome("setnotify");
+    expect(showJson(home).settings.attentionNotifications).toEqual({ value: false, source: "default" });
+    expect(config(home, ["set", "attentionNotifications", "on"]).status).toBe(0);
+    expect(showJson(home).settings.attentionNotifications).toEqual({ value: true, source: "config" });
+    expect(config(home, []).stdout).toMatch(/^notify\s+on\s+\(config\)$/m);
+    expect(config(home, ["set", "attentionNotifications", "false"]).status).toBe(0);
+    expect(showJson(home).settings.attentionNotifications.value).toBe(false);
   });
 
   it("sets setupComplete from a boolean word", () => {
