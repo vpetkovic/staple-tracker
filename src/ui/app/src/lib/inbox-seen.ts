@@ -14,8 +14,8 @@
  * new the moment it comes back.
  *
  * Kept in localStorage (`staple:inbox-seen:v1`) by lib/inbox-seen-store.ts. Pure and tested
- * (inbox-seen.test.ts). The Inbox notification (lib/attention-notify.ts) keeps its own list
- * the same way, under its own key: a row it has announced is not one the Inbox has shown.
+ * (inbox-seen.test.ts). The Inbox notification (lib/attention-notify.ts) applies the same rules
+ * to its own list, under its own key: a row it announced is not a row the Inbox has shown.
  */
 import type { AttentionList } from "./types";
 
@@ -30,9 +30,9 @@ export interface InboxSeen {
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem">;
 
-export function loadInboxSeen(storage: Storage | null, key: string = INBOX_SEEN_KEY): InboxSeen {
+export function loadInboxSeen(storage: Storage | null): InboxSeen {
   try {
-    const raw = storage?.getItem(key);
+    const raw = storage?.getItem(INBOX_SEEN_KEY);
     const parsed = raw ? (JSON.parse(raw) as Partial<InboxSeen>) : null;
     if (parsed && parsed.started === true && Array.isArray(parsed.seen)) {
       return { started: true, seen: parsed.seen.filter((key): key is string => typeof key === "string") };
@@ -43,9 +43,9 @@ export function loadInboxSeen(storage: Storage | null, key: string = INBOX_SEEN_
   return { started: false, seen: [] };
 }
 
-export function saveInboxSeen(storage: Storage | null, state: InboxSeen, key: string = INBOX_SEEN_KEY): void {
+export function saveInboxSeen(storage: Storage | null, state: InboxSeen): void {
   try {
-    storage?.setItem(key, JSON.stringify(state));
+    storage?.setItem(INBOX_SEEN_KEY, JSON.stringify(state));
   } catch {
     // Private mode or a full quota: the marks still work for this page's life.
   }

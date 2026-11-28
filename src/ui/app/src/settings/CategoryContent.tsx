@@ -28,6 +28,7 @@ import { isTelemetryCategory } from "./telemetry-settings";
 import { TelemetrySection } from "./TelemetrySection";
 import { FieldsForm } from "./FieldsForm";
 import { AttentionNotificationsField } from "./AttentionNotificationsField";
+import { ATTENTION_NOTIFICATIONS_SETTING } from "@/lib/attention-notify";
 import { VocabularyList } from "./VocabularyList";
 import { servedGlyphMap } from "./glyph-picker/glyph-picker-model";
 import { sanitizeThroughServer } from "./glyph-picker/sanitize";
@@ -131,7 +132,7 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           write={(ops) => applyTo("settings", ops)}
           onDirtyChange={onDirtyChange}
           renderField={(definition) =>
-            definition.scope === "global" && definition.ui.browserWritable ? (
+            definition.key === ATTENTION_NOTIFICATIONS_SETTING ? (
               <AttentionNotificationsField definition={definition} settings={settings} write={(ops) => applyTo("global", ops)} />
             ) : undefined
           }

@@ -153,9 +153,7 @@ export function SettingsDialog({
       const ws = forWorkspace ?? (session.ws || undefined);
       try {
         const next =
-          kind === "global"
-            ? await putSettings(kind, ops as SettingOp[], { ws })
-            : kind === "settings"
+          kind === "settings" || kind === "global"
             ? await putSettings(kind, ops as SettingOp[], { ws })
             : await putSettings(kind, ops as VocabularyOp[], { ws });
         if (forWorkspace !== undefined) targetSettings.replace(next as WorkspaceSettingsEnvelope);

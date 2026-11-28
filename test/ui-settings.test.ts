@@ -602,6 +602,17 @@ describe("the browser-writable global setting on /api/settings", () => {
     expect(readFileSync(join(home, "config.json"), "utf8")).toBe(before);
   });
 
+  it("moves the poll fingerprint when config.json changes, so an open page reads the new value", async () => {
+    const poll = async () => ((await (await fetch(`${origin}/api/poll`, { headers: { "x-staple-token": token } })).json()) as { fingerprint: string }).fingerprint;
+    const before = await poll();
+    expect(await poll()).toBe(before);
+    // mtime resolution: make sure the write lands on a later millisecond.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await write("global", [{ op: "set", key: "machine.attentionNotifications", value: true }]);
+    expect(await poll()).not.toBe(before);
+    await write("global", [{ op: "set", key: "machine.attentionNotifications", value: false }]);
+  });
+
   it("refuses a cross-origin write", async () => {
     const { status } = await write("global", [{ op: "set", key: "machine.attentionNotifications", value: true }], { origin: "http://evil.example" });
     expect(status).toBe(403);

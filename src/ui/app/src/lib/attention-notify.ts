@@ -8,20 +8,24 @@
  * ticket and the kind of row), and the keys announced are kept in localStorage
  * (`staple:attention-notified:v1`) with the Inbox's own seen-list rules (lib/inbox-seen.ts):
  *
- *  - The first read after the setting is on is the baseline, not news: turning it on does not
- *    announce everything already waiting.
+ *  - A workspace's first good read after the setting is on is its baseline, not news: turning
+ *    it on, joining a workspace, or a workspace that could not be read until now does not
+ *    announce everything already waiting there.
  *  - A poll, a reload, or a second tab that reads the same rows announces nothing. Every tab
  *    reads and writes the stored list in one step under a Web Lock, so two tabs polling at once
- *    do not both announce; each notification also carries the row key as its `tag`, so a
- *    browser without locks replaces a duplicate rather than stacking it.
+ *    do not both announce, and a read older than one already handled is skipped, so a slow tab
+ *    cannot drop a row another tab announced. Each notification carries the row key as its
+ *    `tag`, so a browser without locks replaces a duplicate rather than stacking it.
  *  - A row that leaves (answered, dismissed) is forgotten, so if it comes back it is news again.
  *    A workspace the read could not reach keeps its keys.
  *  - Turning the setting off forgets the list, so turning it on again starts a new baseline.
+ *  - More than `NOTICE_LIMIT` new rows at once (a page opened after a day away) are one
+ *    notification that counts them and opens the Inbox, not a notification each.
  *
  * A row is counted as announced even when the browser does not let the page notify (no
  * permission yet, or none to give), so granting permission later does not release a backlog.
  */
-import { loadInboxSeen, reconciledInboxSeen, saveInboxSeen, unseenKeys, withInboxSeen, type InboxSeen } from "./inbox-seen";
+import { reconciledInboxSeen, unseenKeys, withInboxSeen } from "./inbox-seen";
 import type { AttentionList, AttentionRow } from "./types";
 
 export const ATTENTION_NOTIFIED_KEY = "staple:attention-notified:v1";
@@ -32,21 +36,53 @@ export const ATTENTION_NOTIFICATIONS_SETTING = "machine.attentionNotifications";
 /** The Web Lock every tab plans under, so two tabs do not announce the same row. */
 export const ATTENTION_NOTIFY_LOCK = "staple:attention-notify";
 
-const NOT_STARTED: InboxSeen = { started: false, seen: [] };
+/** Past this many new rows in one read, one notification counts them instead. */
+export const NOTICE_LIMIT = 3;
+
+/** The summary notification's tag: a newer summary replaces an older one. */
+export const SUMMARY_TAG = "staple:attention-summary";
+
+export interface NotifiedState {
+  /** False until the setting's first read set the baseline. */
+  started: boolean;
+  /** Row keys already announced (or taken as the baseline). */
+  seen: string[];
+  /** Workspaces whose baseline is set: a workspace not listed is baselined, not announced. */
+  workspaces: string[];
+  /** The `now` of the newest read handled; an older one is skipped. */
+  readAt: string;
+}
+
+const NOT_STARTED: NotifiedState = { started: false, seen: [], workspaces: [], readAt: "" };
 
 export interface NotifyPlan {
   /** The rows to announce, in the list's order. */
   notify: AttentionRow[];
   /** The announced list after this read; the same object when nothing changed. */
-  next: InboxSeen;
+  next: NotifiedState;
 }
 
+const workspaceOf = (key: string): string => key.slice(0, key.indexOf("/"));
+
 /** What one read of every workspace's rows announces, with the setting on. */
-export function planAttentionNotifications(state: InboxSeen, list: AttentionList): NotifyPlan {
+export function planAttentionNotifications(state: NotifiedState, list: AttentionList): NotifyPlan {
+  if (state.started && list.now < state.readAt) return { notify: [], next: state };
+  const failed = new Set(list.failed.map((failure) => failure.workspace));
+  const judged = list.workspaces.filter((workspace) => !failed.has(workspace));
+  if (!state.started) {
+    return { notify: [], next: { started: true, seen: list.rows.map((row) => row.key), workspaces: judged, readAt: list.now } };
+  }
+  const known = new Set(state.workspaces);
   const reconciled = reconciledInboxSeen(state, list);
-  if (!state.started) return { notify: [], next: reconciled };
-  const fresh = new Set(unseenKeys(list, reconciled));
-  return { notify: list.rows.filter((row) => fresh.has(row.key)), next: withInboxSeen(reconciled, [...fresh]) };
+  const unseen = unseenKeys(list, reconciled);
+  const news = new Set(unseen.filter((key) => known.has(workspaceOf(key))));
+  const added = judged.filter((workspace) => !known.has(workspace));
+  const seen = withInboxSeen(reconciled, unseen).seen;
+  if (seen === state.seen && added.length === 0 && list.now === state.readAt) return { notify: [], next: state };
+  return {
+    notify: list.rows.filter((row) => news.has(row.key)),
+    next: { started: true, seen, workspaces: [...state.workspaces, ...added], readAt: list.now },
+  };
 }
 
 export interface AttentionNotice {
@@ -67,6 +103,17 @@ export function attentionNotice(row: AttentionRow, showWorkspace: boolean): Atte
   };
 }
 
+/** Many new rows at once: one notification that counts them and names the first few. */
+export function summaryNotice(rows: readonly AttentionRow[]): AttentionNotice {
+  const named = rows.slice(0, NOTICE_LIMIT).map((row) => row.ref ?? row.title);
+  const rest = rows.length - named.length;
+  return {
+    title: `${rows.length} new rows in the Inbox`,
+    body: rest > 0 ? `${named.join(", ")} and ${rest} more` : named.join(", "),
+    tag: SUMMARY_TAG,
+  };
+}
+
 /** The setting's effective value: on, off, or not known yet (before the settings read). */
 export function notificationsSetting(value: unknown): "on" | "off" | "unknown" {
   if (value === true) return "on";
@@ -76,19 +123,42 @@ export function notificationsSetting(value: unknown): "on" | "off" | "unknown" {
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem">;
 
+function parseNotified(raw: string | null): NotifiedState {
+  try {
+    const parsed = raw ? (JSON.parse(raw) as Partial<NotifiedState>) : null;
+    if (parsed && parsed.started === true && Array.isArray(parsed.seen)) {
+      const strings = (values: unknown): string[] => (Array.isArray(values) ? values.filter((v): v is string => typeof v === "string") : []);
+      return { started: true, seen: strings(parsed.seen), workspaces: strings(parsed.workspaces), readAt: typeof parsed.readAt === "string" ? parsed.readAt : "" };
+    }
+  } catch {
+    // A corrupt value reads as not started and is replaced at the next write.
+  }
+  return NOT_STARTED;
+}
+
 /**
- * The stored list, read and written in one step. `memory` keeps the list for the page's life
- * when storage is unavailable (private mode), so a page that cannot store still dedupes.
+ * The stored list, read and written in one step. Storage is the record every tab shares; the
+ * page keeps its own copy (`memory`) only for when storage cannot be used at all (private mode),
+ * so a page that cannot store still dedupes, and a list another tab cleared stays cleared.
  */
 export function createNotifiedStore(storage: () => Storage | null) {
-  let memory: InboxSeen = NOT_STARTED;
-  const read = (): InboxSeen => {
-    const stored = loadInboxSeen(storage(), ATTENTION_NOTIFIED_KEY);
-    return stored.started ? stored : memory;
+  let memory: NotifiedState = NOT_STARTED;
+  const read = (): NotifiedState => {
+    const where = storage();
+    if (!where) return memory;
+    try {
+      return parseNotified(where.getItem(ATTENTION_NOTIFIED_KEY));
+    } catch {
+      return memory;
+    }
   };
-  const write = (next: InboxSeen): void => {
+  const write = (next: NotifiedState): void => {
     memory = next;
-    saveInboxSeen(storage(), next, ATTENTION_NOTIFIED_KEY);
+    try {
+      storage()?.setItem(ATTENTION_NOTIFIED_KEY, JSON.stringify(next));
+    } catch {
+      // A full quota or private mode: `memory` holds it for this page's life.
+    }
   };
   return {
     /** With the setting on: the rows this read announces, recorded as announced. */
@@ -100,7 +170,7 @@ export function createNotifiedStore(storage: () => Storage | null) {
     },
     /** With the setting off: forget what was announced. */
     forget(): void {
-      if (!memory.started && !loadInboxSeen(storage(), ATTENTION_NOTIFIED_KEY).started) return;
+      if (!memory.started && !read().started) return;
       write(NOT_STARTED);
     },
   };
@@ -119,18 +189,22 @@ export interface NotificationApi {
 }
 
 /**
- * One attention read, with the setting as it now stands: forget on off, nothing while the
- * setting is not known yet, and on: record what is new and raise one notification per new row
- * when the browser allows it. Answers the rows announced (raised or not).
+ * One attention read, with the setting as the page last read it: forget on off, nothing while
+ * it is not known yet, and on: record what is new and, when the browser allows it and the
+ * setting is STILL on (`stillOn` asks the server, so an off from the CLI or another tab that
+ * the page has not read yet is honoured), raise one notification per new row, or one summary
+ * past `NOTICE_LIMIT`. `open` gets the row clicked, or null for the summary (open the Inbox).
+ * Answers the rows announced (raised or not).
  */
-export function syncAttentionNotifications(input: {
+export async function syncAttentionNotifications(input: {
   setting: "on" | "off" | "unknown";
   list: AttentionList | undefined;
   store: NotifiedStore;
   api: NotificationApi;
-  open: (row: AttentionRow) => void;
-}): AttentionRow[] {
-  const { setting, list, store, api, open } = input;
+  stillOn: () => Promise<boolean>;
+  open: (row: AttentionRow | null) => void;
+}): Promise<AttentionRow[]> {
+  const { setting, list, store, api, stillOn, open } = input;
   if (setting === "off") {
     store.forget();
     return [];
@@ -138,6 +212,11 @@ export function syncAttentionNotifications(input: {
   if (setting !== "on" || !list) return [];
   const rows = store.plan(list);
   if (rows.length === 0 || api.permission() !== "granted") return rows;
+  if (!(await stillOn().catch(() => false))) return rows;
+  if (rows.length > NOTICE_LIMIT) {
+    api.show(summaryNotice(rows), () => open(null));
+    return rows;
+  }
   const showWorkspace = list.workspaces.length > 1;
   for (const row of rows) api.show(attentionNotice(row, showWorkspace), () => open(row));
   return rows;
@@ -175,11 +254,29 @@ export async function requestNotifyPermission(): Promise<NotifyPermission> {
 }
 
 /** Run `fn` under the cross-tab lock where the browser has one, else straight away. */
-export function underNotifyLock(fn: () => void): void {
+export function underNotifyLock(fn: () => Promise<unknown>): void {
   const locks = typeof navigator === "undefined" ? undefined : (navigator as Navigator & { locks?: LockManager }).locks;
   if (!locks) {
-    fn();
+    void fn().catch(() => undefined);
     return;
   }
   void locks.request(ATTENTION_NOTIFY_LOCK, () => fn()).catch(() => undefined);
+}
+
+/**
+ * Turning the setting on or off from Settings, in order: on asks the browser first (from the
+ * click; browsers only prompt from one), then writes. Answers the refusal's sentence, or null.
+ */
+export async function switchNotifications(
+  next: boolean,
+  deps: {
+    permission: () => NotifyPermission;
+    request: () => Promise<NotifyPermission>;
+    write: (on: boolean) => Promise<{ message: string } | null>;
+  },
+): Promise<{ permission: NotifyPermission; refusal: string | null }> {
+  let permission = deps.permission();
+  if (next && permission === "default") permission = await deps.request();
+  const refusal = await deps.write(next);
+  return { permission, refusal: refusal?.message ?? null };
 }

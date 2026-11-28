@@ -156,7 +156,7 @@ import { readConnection, setConsent } from "../core/cloud/connection.js";
 /** Settings → Members, the approval toast and the join card (`cloud-members-routes.ts`). */
 import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.js";
 import { membersCachePath } from "../core/cloud/members-cache.js";
-import { readConfig, stapleHome, updateConfig } from "../config/index.js";
+import { configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { readDriver } from "../core/run-attachment.js";
 import { LIVE_RUN_STATES, type RunStatus } from "../core/run-store.js";
@@ -1111,7 +1111,21 @@ export function startUiServer(options: UiOptions): UiHandle {
         const changes = (h.store.db.prepare("SELECT total_changes() AS n").get() as {n:number}).n;
         return `${h.slug}:db${dataVersion}:${changes}:${events.s}:${issues.c}:${issues.u}:${comments.c}:s${settings?.value ?? "0"}${driverFingerprint(h)}${clockFingerprint(h)}${membersFingerprint(h)}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
       })
-      .join("|");
+      .join("|") + configFingerprint();
+  }
+
+  /**
+   * When this computer's config.json last changed. A machine setting the page acts on (the
+   * Inbox notification) is switched by `staple config set` or another tab without a database
+   * write, so without this an open page would keep the old value until something else moved.
+   */
+  function configFingerprint(): string {
+    try {
+      const stat = statSync(configPath(stapleHome()), { throwIfNoEntry: false });
+      return stat ? `|c${Math.floor(stat.mtimeMs)}` : "";
+    } catch {
+      return "";
+    }
   }
 
   /**

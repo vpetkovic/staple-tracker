@@ -11,7 +11,7 @@
  */
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { requestNotifyPermission, type NotifyPermission } from "@/lib/attention-notify";
+import { requestNotifyPermission, switchNotifications, type NotifyPermission } from "@/lib/attention-notify";
 import type { Refusal } from "@/lib/refusal";
 import { settingValueIn, type SettingDefinitionView, type SettingOp, type WorkspaceSettingsEnvelope } from "@/lib/settings";
 import { Field } from "./form/primitives";
@@ -47,6 +47,8 @@ export function AttentionNotificationsField({
 }) {
   const served = settingValueIn(settings, definition.key);
   const [pending, setPending] = useState<boolean | null>(null);
+  /** A change is in flight (the browser's prompt may be open): the switch waits for it. */
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotifyPermission>(() => permissionApi.current());
   const on = pending ?? served?.value === true;
@@ -67,12 +69,21 @@ export function AttentionNotificationsField({
   const change = async (next: boolean) => {
     setError(null);
     setPending(next);
-    // Asked from this click, before the write: a browser only shows its prompt from a gesture.
-    if (next && permissionApi.current() === "default") await ask();
-    const refusal = await write([{ op: "set", key: definition.key, value: next }]);
-    if (refusal) {
-      setPending(null);
-      setError(refusal.message);
+    setBusy(true);
+    try {
+      // Asked from this click, before the write: a browser only shows its prompt from a gesture.
+      const result = await switchNotifications(next, {
+        permission: permissionApi.current,
+        request: permissionApi.request,
+        write: (on) => write([{ op: "set", key: definition.key, value: on }]),
+      });
+      setPermission(result.permission);
+      if (result.refusal) {
+        setPending(null);
+        setError(result.refusal);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -98,6 +109,7 @@ export function AttentionNotificationsField({
               role="switch"
               aria-checked={on}
               checked={on}
+              disabled={busy}
               onChange={(event) => void change(event.target.checked)}
               className="accent-primary size-4"
             />
@@ -109,7 +121,7 @@ export function AttentionNotificationsField({
             </p>
           ) : null}
           {on && permission === "default" ? (
-            <Button type="button" variant="outline" size="xs" className="pointer-coarse:min-h-11" onClick={() => void ask()}>
+            <Button type="button" variant="outline" size="xs" className="pointer-coarse:min-h-11" disabled={busy} onClick={() => void ask()}>
               Allow notifications in this browser
             </Button>
           ) : null}
