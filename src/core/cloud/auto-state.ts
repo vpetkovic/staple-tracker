@@ -38,7 +38,20 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../config/atomic.js";
+import { isRetryableErrorCode, type StapleErrorCode } from "../types.js";
 import { credentialDir } from "./credential-store.js";
+
+/** Why the last automatic run failed, kept so a surface can say it rather than "waiting". */
+export interface AutoSyncFailure {
+  /** The service's error code (`unavailable`, `auth`, …), or null when there was none. */
+  readonly code: string | null;
+  /** The error's own sentence. */
+  readonly message: string;
+  /** ISO 8601 of the run that failed. */
+  readonly at: string;
+  /** ISO 8601 of the first failure in this run of failures. */
+  readonly since: string;
+}
 
 export interface AutoSyncState {
   /** ISO 8601, or null when this device has never attempted an automatic sync. */
@@ -58,6 +71,12 @@ export interface AutoSyncState {
    * future surface. Never a decision input — the three fields above are.
    */
   readonly lastOutcome: string | null;
+  /**
+   * The last failure, while {@link consecutiveFailures} still counts it. Optional so a
+   * clock written by an older build, or spread from one (`syncRepository` resets the
+   * counter with `{ ...waiting }`), stays a valid clock; read back as null then.
+   */
+  readonly lastFailure?: AutoSyncFailure | null;
 }
 
 export const EMPTY_AUTO_SYNC_STATE: AutoSyncState = {
@@ -66,6 +85,7 @@ export const EMPTY_AUTO_SYNC_STATE: AutoSyncState = {
   consecutiveFailures: 0,
   nextEligibleAt: null,
   lastOutcome: null,
+  lastFailure: null,
 };
 
 export function autoSyncStatePath(home: string, repositoryId: string): string {
@@ -74,6 +94,16 @@ export function autoSyncStatePath(home: string, repositoryId: string): string {
 
 function isoOrNull(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function failureOrNull(value: unknown): AutoSyncFailure | null {
+  if (value === null || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const at = isoOrNull(record.at);
+  const since = isoOrNull(record.since);
+  if (typeof record.message !== "string" || at === null || since === null) return null;
+  const code = typeof record.code === "string" ? record.code : null;
+  return { code, message: record.message, at, since };
 }
 
 /**
@@ -102,13 +132,56 @@ export function readAutoSyncState(home: string, repositoryId: string): AutoSyncS
 
   const record = parsed as Record<string, unknown>;
   const failures = record.consecutiveFailures;
+  const consecutiveFailures =
+    typeof failures === "number" && Number.isInteger(failures) && failures >= 0 ? failures : 0;
   return {
     lastAttemptAt: isoOrNull(record.lastAttemptAt),
     lastOkAt: isoOrNull(record.lastOkAt),
-    consecutiveFailures:
-      typeof failures === "number" && Number.isInteger(failures) && failures >= 0 ? failures : 0,
+    consecutiveFailures,
     nextEligibleAt: isoOrNull(record.nextEligibleAt),
     lastOutcome: isoOrNull(record.lastOutcome),
+    // A failure the counter no longer counts is over: a sync since then worked.
+    lastFailure: consecutiveFailures > 0 ? failureOrNull(record.lastFailure) : null,
+  };
+}
+
+/** Failures in a row, all of them retryable, after which automatic sync reports failing. */
+export const AUTO_SYNC_FAILING_AFTER = 3;
+
+/** Automatic sync that keeps failing, as a surface reports it. */
+export interface AutoSyncFailing {
+  /** Failed runs in a row. */
+  attempts: number;
+  /** ISO 8601 of the first of them. */
+  since: string;
+  /** ISO 8601 of the last of them. */
+  at: string;
+  /** The last run's error code, or null when it had none (a run out of time, say). */
+  code: string | null;
+  /** The last run's error sentence. */
+  message: string;
+}
+
+/**
+ * Whether automatic sync is failing, as distinct from waiting out a blip.
+ *
+ * One or two retryable failures are the network being the network, and the next trigger
+ * is the retry; reporting them would be the nag `surface.ts` forbids. Three in a row, or
+ * one the protocol says retrying cannot fix (`auth`, `revoked`, …), is a state a person
+ * should hear about.
+ */
+export function autoSyncFailing(state: AutoSyncState): AutoSyncFailing | null {
+  const failure = state.lastFailure ?? null;
+  if (failure === null || state.consecutiveFailures === 0) return null;
+  const retryable =
+    failure.code === null || isRetryableErrorCode(failure.code as StapleErrorCode | "unknown");
+  if (retryable && state.consecutiveFailures < AUTO_SYNC_FAILING_AFTER) return null;
+  return {
+    attempts: state.consecutiveFailures,
+    since: failure.since,
+    at: failure.at,
+    code: failure.code,
+    message: failure.message,
   };
 }
 

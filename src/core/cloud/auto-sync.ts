@@ -315,6 +315,7 @@ export class AutoSyncScheduler {
         consecutiveFailures: 0,
         nextEligibleAt: null,
         lastOutcome: `synced in ${ms}ms (${trigger})`,
+        lastFailure: null,
       });
       this.debug?.(
         `${trigger} synced in ${ms}ms — pushed ${report.pushed.applied}, pulled ` +
@@ -351,6 +352,7 @@ export class AutoSyncScheduler {
           consecutiveFailures: 0,
           nextEligibleAt: asked > 0 ? new Date(this.now() + asked).toISOString() : null,
           lastOutcome: `progressed after ${ms}ms (${trigger}); the next run goes on from there`,
+          lastFailure: null,
         });
         this.debug?.(`${trigger} progressed after ${ms}ms`);
         return outcome;
@@ -365,20 +367,37 @@ export class AutoSyncScheduler {
        * budget exists.
        */
       const failed = outcome.status !== "cancelled";
-      const failures = failed ? readAutoSyncState(home, target.repositoryId).consecutiveFailures + 1 : 0;
+      const before = readAutoSyncState(home, target.repositoryId);
+      const failures = failed ? before.consecutiveFailures + 1 : 0;
+      const attemptedAt = new Date(startedAt).toISOString();
       /**
        * Never sooner than the service asked. The jittered backoff starts at five
        * seconds, and a rate-limited service says how long it wants — sixty, from the
        * deployed Worker — so the next trigger waits for whichever is later.
+       *
+       * And why, kept for a surface to say (`autoSyncFailing`): the code and sentence of
+       * this run, and when this run of failures began.
        */
       this.persist(target.repositoryId, {
-        lastAttemptAt: new Date(startedAt).toISOString(),
-        lastOkAt: readAutoSyncState(home, target.repositoryId).lastOkAt,
-        consecutiveFailures: failed ? failures : 0,
+        lastAttemptAt: attemptedAt,
+        lastOkAt: before.lastOkAt,
+        consecutiveFailures: failures,
         nextEligibleAt: failed
           ? new Date(this.now() + Math.max(autoSyncBackoffMs(failures, this.random), asked)).toISOString()
           : null,
         lastOutcome: `${outcome.status} after ${ms}ms (${trigger})`,
+        lastFailure:
+          outcome.status === "failed" || outcome.status === "timeout"
+            ? {
+                code: outcome.status === "failed" ? outcome.code : null,
+                message:
+                  outcome.status === "failed"
+                    ? outcome.message
+                    : `Automatic sync did not finish within its ${decision.bound.budgetMs / 1000}s time limit.`,
+                at: attemptedAt,
+                since: before.lastFailure?.since ?? attemptedAt,
+              }
+            : null,
       });
       this.debug?.(`${trigger} ${outcome.status} after ${ms}ms`);
       return outcome;

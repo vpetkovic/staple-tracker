@@ -51,7 +51,7 @@
  * click, which is precisely the "one human's page-open into a heartbeat"
  * failure `surface.ts` names.
  */
-import { readAutoSyncState } from "./auto-state.js";
+import { autoSyncFailing, readAutoSyncState, type AutoSyncFailing } from "./auto-state.js";
 import { readConnection } from "./connection.js";
 import { credentialStoreFor, type CredentialMechanism } from "./credential-store.js";
 import {
@@ -147,6 +147,8 @@ export interface HubWorkspaceReport {
    * for every one (`status.ts`).
    */
   autoWaitingUntil: string | null;
+  /** Automatic sync failing for this workspace on this device (`autoSyncFailing`), else null. */
+  autoSyncFailing: AutoSyncFailing | null;
   /** This device's backup consent for this workspace. */
   backup: boolean;
   connectedAt: string | null;
@@ -188,6 +190,8 @@ export interface HubCloudCounts {
   actionable: number;
   /** Of the connected rows, those with automatic sync on for this device. */
   automatic: number;
+  /** Of those, the ones whose automatic sync is failing. */
+  failing: number;
 }
 
 /**
@@ -420,6 +424,7 @@ export function hubCloudReport(home: string, options: HubReportOptions = {}): Hu
       skipped: rows.filter((row) => row.skip !== null).length,
       actionable: rows.filter((row) => row.actionable).length,
       automatic: rows.filter((row) => row.auto).length,
+      failing: rows.filter((row) => row.autoSyncFailing !== null).length,
     },
     self: {
       registered: rows.length,
@@ -579,6 +584,7 @@ function reportFor(
     skip,
     skipDetail,
     autoWaitingUntil: null as string | null,
+    autoSyncFailing: null as AutoSyncFailing | null,
   };
 
   /**
@@ -697,6 +703,8 @@ function reportFor(
     backup: connection.backup,
     connectedAt: connection.connectedAt,
     autoWaitingUntil: connection.auto ? autoWaitOf(home, workspace.repositoryId, options.now) : null,
+    autoSyncFailing:
+      connection.auto && state === "automatic" ? autoFailingOf(home, workspace.repositoryId) : null,
   };
 }
 
@@ -705,6 +713,15 @@ function autoWaitOf(home: string, repositoryId: string, now: number = Date.now()
   try {
     const until = readAutoSyncState(home, repositoryId).nextEligibleAt;
     return until !== null && Date.parse(until) > now ? until : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Automatic sync that keeps failing for this workspace, as `staple cloud status` reports it. */
+function autoFailingOf(home: string, repositoryId: string): AutoSyncFailing | null {
+  try {
+    return autoSyncFailing(readAutoSyncState(home, repositoryId));
   } catch {
     return null;
   }
@@ -722,6 +739,7 @@ export function describeHubReport(report: HubCloudReport): string {
   for (const row of report.workspaces) {
     const marks: string[] = [];
     if (row.auto) marks.push(row.autoWaitingUntil ? `auto, waiting until ${row.autoWaitingUntil}` : "auto");
+    if (row.autoSyncFailing) marks.push(`sync failing since ${row.autoSyncFailing.since}`);
     if (row.backup) marks.push("backup");
     if (!row.available) marks.push("MISSING");
     if (row.state === "removed") marks.push(`removed by ${row.removedBy ?? "the owner"}; rejoin: staple cloud join`);

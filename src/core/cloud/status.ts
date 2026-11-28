@@ -29,7 +29,7 @@
  * `GET /devices` is authenticated, is a read, mutates nothing, and returns
  * something worth having anyway.
  */
-import { readAutoSyncState } from "./auto-state.js";
+import { autoSyncFailing, readAutoSyncState, type AutoSyncFailing } from "./auto-state.js";
 import { clearRemoved, connectionIsPrivate, markRemoved, readConnection } from "./connection.js";
 import type { CredentialMechanism } from "./credential-store.js";
 import { credentialStoreFor, fileCredentialIsPrivate } from "./credential-store.js";
@@ -95,6 +95,12 @@ export interface CloudStatus {
    * literal statuses built elsewhere need not name it; `localCloudStatus` always sets it.
    */
   readonly shared?: SharedStatus | null;
+  /**
+   * Automatic sync that keeps failing on this device (`autoSyncFailing`), read off the
+   * machine-local clock; null in manual mode and while failures are still a blip. Optional
+   * for the same reason as `shared`.
+   */
+  readonly autoSyncFailing?: AutoSyncFailing | null;
 }
 
 function disconnected(repositoryId: string): CloudStatus {
@@ -171,7 +177,8 @@ export function localCloudStatus(
     warnings.push("The connection record is readable by other users on this machine.");
   }
   // A wait automatic sync is keeping — the service asked, or runs failed — shown, not silent.
-  const waitingUntil = connection.auto ? readAutoSyncState(home, repositoryId).nextEligibleAt : null;
+  const clock = connection.auto ? readAutoSyncState(home, repositoryId) : null;
+  const waitingUntil = clock?.nextEligibleAt ?? null;
   if (waitingUntil !== null && Date.parse(waitingUntil) > (options.now ?? Date.now())) {
     warnings.push(
       `Automatic sync is waiting until ${waitingUntil} before it tries again. A manual ` +
@@ -209,6 +216,7 @@ export function localCloudStatus(
     devices: null,
     removedBy: connection.removed?.by ?? null,
     shared: connection.removed ? null : sharedStatus(readMembersCache(home, repositoryId)),
+    autoSyncFailing: clock === null ? null : autoSyncFailing(clock),
   };
 }
 

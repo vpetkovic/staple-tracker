@@ -23,11 +23,13 @@ import {
   autoSyncGate,
 } from "../src/core/cloud/auto.js";
 import {
+  autoSyncFailing,
   autoSyncStatePath,
   clearAutoSyncState,
   readAutoSyncState,
   writeAutoSyncState,
 } from "../src/core/cloud/auto-state.js";
+import { cloudError } from "../src/core/cloud/errors.js";
 import { AutoSyncScheduler } from "../src/core/cloud/auto-sync.js";
 import {
   CLI_COMMAND_TRIGGERS,
@@ -574,6 +576,123 @@ describe("the scheduler: coalescing, bounds, cancellation", () => {
     expect(state.consecutiveFailures).toBe(0);
     expect(state.nextEligibleAt).toBeNull();
     expect(state.lastOkAt).not.toBeNull();
+  });
+});
+
+// ------------------------------------------------------- a failure that keeps happening
+
+describe("the last failure, kept on the clock", () => {
+  let clock = Date.parse("2026-11-28T06:11:00.000Z");
+  const now = () => clock;
+  const failing = (error: Error) =>
+    new AutoSyncScheduler({
+      home,
+      now,
+      random: () => 0.5,
+      syncImpl: async () => {
+        throw error;
+      },
+    });
+  /** One run, then past its backoff so the next trigger is allowed. */
+  async function fail(scheduler: AutoSyncScheduler): Promise<void> {
+    await scheduler.request({ db: FAKE_DB, repositoryId: REPO }, "post-write");
+    clock = Date.parse(readAutoSyncState(home, REPO).nextEligibleAt!) + 1;
+  }
+
+  beforeEach(() => {
+    clock = Date.parse("2026-11-28T06:11:00.000Z");
+    connect(true);
+  });
+
+  it("records the code, the message, and when the streak began", async () => {
+    const scheduler = failing(cloudError("unavailable", "the sync database is full"));
+    const first = clock;
+    await fail(scheduler);
+    await fail(scheduler);
+    const state = readAutoSyncState(home, REPO);
+    expect(state.consecutiveFailures).toBe(2);
+    expect(state.lastFailure).toEqual({
+      code: "unavailable",
+      message: "the sync database is full",
+      at: state.lastAttemptAt,
+      since: new Date(first).toISOString(),
+    });
+  });
+
+  it("stays quiet for one or two retryable failures, and reports the third", async () => {
+    const scheduler = failing(cloudError("unavailable", "the sync database is full"));
+    await fail(scheduler);
+    expect(autoSyncFailing(readAutoSyncState(home, REPO))).toBeNull();
+    await fail(scheduler);
+    expect(autoSyncFailing(readAutoSyncState(home, REPO))).toBeNull();
+    await fail(scheduler);
+    expect(autoSyncFailing(readAutoSyncState(home, REPO))).toMatchObject({
+      attempts: 3,
+      code: "unavailable",
+      message: "the sync database is full",
+      since: "2026-11-28T06:11:00.000Z",
+    });
+  });
+
+  it("reports a non-retryable failure on its first run", async () => {
+    await fail(failing(cloudError("auth", "the credential was rejected")));
+    expect(autoSyncFailing(readAutoSyncState(home, REPO))).toMatchObject({ attempts: 1, code: "auth" });
+  });
+
+  it("counts a run that ran out of time, with a sentence for it", async () => {
+    writeAutoSyncState(home, REPO, {
+      lastAttemptAt: null,
+      lastOkAt: null,
+      consecutiveFailures: 2,
+      nextEligibleAt: null,
+      lastOutcome: "failed",
+      lastFailure: { code: "offline", message: "no network", at: "2026-11-28T05:00:00.000Z", since: "2026-11-28T04:00:00.000Z" },
+    });
+    const scheduler = new AutoSyncScheduler({
+      home,
+      now: Date.now,
+      syncImpl: (_db, _id, options) =>
+        new Promise((_resolve, reject) =>
+          options.fetchImpl!("https://staple-sync-dev.example.workers.dev/v1/pull").catch(reject),
+        ),
+      fetchImpl: ((_input: unknown, init?: RequestInit) =>
+        new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as typeof fetch,
+    });
+    expect((await scheduler.request({ db: FAKE_DB, repositoryId: REPO }, "startup")).status).toBe("timeout");
+    const failingNow = autoSyncFailing(readAutoSyncState(home, REPO));
+    expect(failingNow).toMatchObject({ attempts: 3, code: null, since: "2026-11-28T04:00:00.000Z" });
+    expect(failingNow!.message).toMatch(/did not finish/);
+  });
+
+  it("clears the failure on a run that completes", async () => {
+    await fail(failing(cloudError("auth", "the credential was rejected")));
+    const scheduler = new AutoSyncScheduler({ home, now, syncImpl: async () => report() });
+    expect((await scheduler.request({ db: FAKE_DB, repositoryId: REPO }, "post-write")).status).toBe("synced");
+    // The file itself, not only the read: the success writes the failure away.
+    expect(JSON.parse(readFileSync(autoSyncStatePath(home, REPO), "utf8")).lastFailure).toBeNull();
+  });
+
+  it("forgets a failure the counter no longer counts, as a manual sync leaves it", () => {
+    // `syncRepository` resets the counter with `{ ...waiting, consecutiveFailures: 0 }`.
+    writeAutoSyncState(home, REPO, {
+      lastAttemptAt: null,
+      lastOkAt: null,
+      consecutiveFailures: 0,
+      nextEligibleAt: null,
+      lastOutcome: "failed",
+      lastFailure: { code: "auth", message: "rejected", at: "2026-11-28T05:00:00.000Z", since: "2026-11-28T05:00:00.000Z" },
+    });
+    expect(readAutoSyncState(home, REPO).lastFailure).toBeNull();
+    expect(autoSyncFailing(readAutoSyncState(home, REPO))).toBeNull();
+  });
+
+  it("reads a damaged failure as none", () => {
+    mkdirSync(dirname(autoSyncStatePath(home, REPO)), { recursive: true });
+    writeFileSync(
+      autoSyncStatePath(home, REPO),
+      JSON.stringify({ consecutiveFailures: 5, lastFailure: { code: 7, message: null } }),
+    );
+    expect(readAutoSyncState(home, REPO).lastFailure).toBeNull();
   });
 });
 

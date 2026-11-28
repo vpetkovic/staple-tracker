@@ -50,6 +50,7 @@ function report(over: Partial<CloudSurfaceReport> = {}): CloudSurfaceReport {
     leases: { held: 0 },
     warnings: [],
     failure: null,
+    autoSyncFailing: null,
     hint: "staple cloud connect",
     ...over,
   };

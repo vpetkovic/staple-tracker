@@ -108,6 +108,7 @@ const DISCONNECTED: CloudSurfaceReport = {
   leases: { held: 0 },
   warnings: [],
   failure: null,
+  autoSyncFailing: null,
   hint: "staple cloud connect",
 };
 
@@ -592,6 +593,7 @@ function hubRow(overrides: Partial<HubWorkspaceReport> = {}): HubWorkspaceReport
     credentialPresent: null,
     auto: false,
     autoWaitingUntil: null,
+    autoSyncFailing: null,
     backup: false,
     connectedAt: "2026-09-05T00:00:00.000Z",
     skip: null,
@@ -633,6 +635,7 @@ function hubReport(rows: HubWorkspaceReport[]): HubCloudReport {
       skipped: rows.filter((row) => row.skip !== null).length,
       actionable: rows.filter((row) => row.actionable).length,
       automatic: rows.filter((row) => row.auto).length,
+      failing: rows.filter((row) => row.autoSyncFailing !== null).length,
     },
     self: {
       registered: rows.length,
