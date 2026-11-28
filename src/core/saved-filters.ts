@@ -22,13 +22,22 @@ export interface SavedFilter {
 }
 
 const CONTROL = /[\x00-\x1f\x7f\u2028\u2029]/;
+/** Something a reader can see: a name of only zero-width or format characters is not a name. */
+const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
-/** A name in the one spelling it is stored and compared in: trimmed. */
+/**
+ * Parameters a page's address carries that are not a way of looking at the work: the
+ * workspace (the list belongs to one), the open ticket, the settings sheet, a milestone focus,
+ * a run, and the access token. A saved address never holds them.
+ */
+const NOT_A_FILTER = ["ws", "token", "issue", "issue-ws", "settings", "settings-ws", "focus", "run"] as const;
+
+/** A name in the one spelling it is stored and compared in: trimmed, Unicode NFC. */
 export function savedFilterName(name: string): string {
-  return name.trim();
+  return name.trim().normalize("NFC");
 }
 
-/** Two names are the same name when they differ only in case or padding. */
+/** Two names are the same name when they differ only in case, padding or Unicode spelling. */
 export function sameSavedFilterName(a: string, b: string): boolean {
   return savedFilterName(a).toLowerCase() === savedFilterName(b).toLowerCase();
 }
@@ -36,10 +45,10 @@ export function sameSavedFilterName(a: string, b: string): boolean {
 /** Why a name cannot name a saved filter, or null. */
 export function savedFilterNameProblem(name: string): string | null {
   const clean = savedFilterName(name);
-  if (clean === "") return "a saved filter needs a name";
+  if (clean === "" || !VISIBLE.test(clean)) return "a saved filter needs a name";
   if (clean.length > MAX_SAVED_FILTER_NAME) return `a saved filter's name is at most ${MAX_SAVED_FILTER_NAME} characters`;
   if (CONTROL.test(clean)) return "a saved filter's name is one line with no control characters";
-  if (clean !== name) return `"${clean}" has spaces at either end`;
+  if (clean !== name) return `"${clean}" is not in its one spelling (no spaces at either end, Unicode NFC)`;
   return null;
 }
 
@@ -48,28 +57,33 @@ export function savedFilterAddressProblem(address: string): string | null {
   if (!address.startsWith("?")) return "an address is a query string starting with ?";
   if (address.length > MAX_SAVED_FILTER_ADDRESS) return `an address is at most ${MAX_SAVED_FILTER_ADDRESS} characters`;
   if (CONTROL.test(address)) return "an address holds no control characters";
-  if (!new URLSearchParams(address).get("view")) return "an address names the view it opens (view=…)";
+  const params = new URLSearchParams(address);
+  if (!params.get("view")) return "an address names the view it opens (view=…)";
+  const extra = NOT_A_FILTER.find((key) => params.has(key));
+  if (extra) return `an address keeps only the view, its filters, the search and done; it carries "${extra}"`;
   return null;
 }
 
-/** Why a value is not a list of saved filters, or null: the setting's validator. */
+/**
+ * Why a value is not a list of saved filters, or null: the setting's validator. Worded to
+ * follow "must be", which is how the settings registry reports it.
+ */
 export function savedFiltersProblem(value: unknown): string | null {
   if (!Array.isArray(value)) return 'a JSON list of {"name", "address"} entries, such as [{"name":"In review","address":"?view=tasks&status=in_review"}]';
-  if (value.length > MAX_SAVED_FILTERS) return `at most ${MAX_SAVED_FILTERS} saved filters`;
+  if (value.length > MAX_SAVED_FILTERS) return `a list of at most ${MAX_SAVED_FILTERS} saved filters`;
   const seen = new Set<string>();
   for (const entry of value) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return 'every saved filter is a {"name", "address"} object';
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return 'a list of {"name", "address"} objects';
     const { name, address, ...rest } = entry as Record<string, unknown>;
-    if (typeof name !== "string") return "every saved filter has a name";
-    if (typeof address !== "string") return `"${name}" has no address`;
+    if (typeof name !== "string" || typeof address !== "string") return 'a list of {"name", "address"} objects, each with a string name and a string address';
     const extra = Object.keys(rest);
-    if (extra.length > 0) return `"${name}" carries ${extra.map((key) => `"${key}"`).join(", ")}; a saved filter is a name and an address`;
+    if (extra.length > 0) return `a list of {"name", "address"} objects and nothing else ("${name}" carries ${extra.map((key) => `"${key}"`).join(", ")})`;
     const nameProblem = savedFilterNameProblem(name);
-    if (nameProblem !== null) return nameProblem;
+    if (nameProblem !== null) return `a list of saved filters with usable names (${JSON.stringify(name)}: ${nameProblem})`;
     const addressProblem = savedFilterAddressProblem(address);
-    if (addressProblem !== null) return `"${name}": ${addressProblem}`;
+    if (addressProblem !== null) return `a list of saved filters with page addresses ("${name}": ${addressProblem})`;
     const key = name.toLowerCase();
-    if (seen.has(key)) return `two saved filters are named "${name}"; a name is used once`;
+    if (seen.has(key)) return `a list in which each name is used once ("${name}" is used twice, ignoring case)`;
     seen.add(key);
   }
   return null;

@@ -7,8 +7,8 @@
 import { describe, expect, it } from "vitest";
 import { savedFiltersProblem } from "../../../../core/saved-filters";
 import { applyFilters, emptyFilters, type FilterState } from "./filters";
-import { deleteFilter, pageAddress, readPageAddress, renameFilter, saveFilter, savedFiltersOf, type SavedFilter } from "./saved-filters";
-import { readShellUrl, withShellState } from "./session-url";
+import { deleteFilter, pageAddress, readPageAddress, renameFilter, saveFilter, savedFiltersOf, savedFiltersOps, type SavedFilter } from "./saved-filters";
+import { withShellState } from "./session-url";
 import type { IssueRow } from "./types";
 
 const filters = (over: Partial<FilterState> = {}): FilterState => ({ ...emptyFilters(), ...over });
@@ -79,9 +79,12 @@ describe("In review and Silent claims, saved and opened", () => {
     expect(ids(SILENT_CLAIMS)).toEqual(["APP-3"]);
   });
 
-  it("opening one is the page the address bar would show", () => {
+  it("opening one puts the saved address in the address bar, in the workspace it was saved in", () => {
     const address = pageAddress("tree", IN_REVIEW);
-    expect(readShellUrl(address)?.filters).toEqual(IN_REVIEW);
+    const opened = readPageAddress(address)!;
+    // What the page writes once it is on the opened view with the opened filters.
+    const written = withShellState("http://127.0.0.1:4400/?view=graph&label=zzz", { ws: "staple", ...opened, focus: null, run: null });
+    expect(new URL(written).search).toBe(`?ws=staple&${address.slice(1)}`);
   });
 });
 
@@ -138,5 +141,27 @@ describe("reading the setting", () => {
   it("keeps the entries it can read and drops the rest", () => {
     expect(savedFiltersOf([{ name: "A", address: "?view=tasks" }, { name: 3 }, null, "x"])).toEqual([{ name: "A", address: "?view=tasks" }]);
     expect(savedFiltersOf(undefined)).toEqual([]);
+  });
+});
+
+describe("the write", () => {
+  it("expects the list as it was read, then sets the new one", () => {
+    const read = [{ name: "In review", address: "?view=tasks&status=in_review" }];
+    const next = [...read, { name: "Mine", address: "?view=graph" }];
+    expect(savedFiltersOps(read, next)).toEqual([
+      { op: "expect", key: "filters.saved", value: read },
+      { op: "set", key: "filters.saved", value: next },
+    ]);
+  });
+});
+
+describe("names", () => {
+  it("are one name in either Unicode spelling", () => {
+    const list: SavedFilter[] = [{ name: "\u00C5se", address: "?view=tasks" }];
+    expect(saveFilter(list, "A\u030Ase", "?view=graph").ok).toBe(false);
+  });
+
+  it("need something visible", () => {
+    expect(saveFilter([], "\u200b", "?view=tasks")).toEqual({ ok: false, problem: "a saved filter needs a name" });
   });
 });

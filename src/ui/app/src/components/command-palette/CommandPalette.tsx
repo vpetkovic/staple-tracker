@@ -48,7 +48,7 @@ import {
 import { SearchX } from "lucide-react";
 import { EmptyState } from "@/components/plain/States";
 import { personActor } from "@/detail/parts/person";
-import { action, getIssues, getPlan, planWrite, putSettings } from "@/lib/api";
+import { ApiError, action, getIssues, getPlan, getSettings, planWrite, putSettings } from "@/lib/api";
 import { withDimension } from "@/lib/filters";
 import {
   SAVED_FILTERS_KEY,
@@ -58,6 +58,7 @@ import {
   renameFilter,
   saveFilter,
   savedFiltersOf,
+  savedFiltersOps,
   type SavedFilter,
   type SavedFilterChange,
 } from "@/lib/saved-filters";
@@ -103,9 +104,12 @@ const PAGE_PLACEHOLDER: Record<PalettePage, string> = {
   "delete-filter": "Which saved filter? Type to find it…",
 };
 
-/** A refusal this palette words itself: a saved-filter change the list refused before any write. */
-function localRefusal(message: string): Refusal {
-  return { message, code: "validation", blockers: [], retryable: false, fromServer: false };
+/** The code of a refusal this palette words itself: a saved-filter change it did not send. */
+const NOT_SAVED = "not_saved";
+
+/** A refusal this palette words itself: a saved-filter change it refused, or the store's conflict retold. */
+function localRefusal(message: string, retryable = false): Refusal {
+  return { message, code: NOT_SAVED, blockers: [], retryable, fromServer: false };
 }
 
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -125,10 +129,12 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
    */
   const settingsSnapshot = useSyncExternalStore(subscribeWorkspaceSettings, workspaceSettings);
   const savedWs = currentWorkspace(session)?.slug ?? null;
-  const savedFilters = useMemo<SavedFilter[] | null>(() => {
-    if (savedWs === null || settingsSnapshot.workspace !== savedWs) return null;
-    return savedFiltersOf(settingValueIn(settingsSnapshot, SAVED_FILTERS_KEY)?.value);
-  }, [savedWs, settingsSnapshot]);
+  /** The stored value as read: what a write `expect`s to still be there. */
+  const savedRead = savedWs !== null && settingsSnapshot.workspace === savedWs ? settingValueIn(settingsSnapshot, SAVED_FILTERS_KEY)?.value : undefined;
+  const savedFilters = useMemo<SavedFilter[] | null>(
+    () => (savedWs === null || settingsSnapshot.workspace !== savedWs ? null : savedFiltersOf(savedRead)),
+    [savedWs, settingsSnapshot, savedRead],
+  );
 
   // Deliberately unfiltered by session.assignee: "jump to issue" has to reach an issue
   // the current filter is hiding, or it is not a jump, it is a scroll.
@@ -278,7 +284,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       setBusy(true);
       setRefusal(null);
       try {
-        const envelope = await putSettings("settings", [{ op: "set", key: SAVED_FILTERS_KEY, value: change.list }], {
+        const envelope = await putSettings("settings", savedFiltersOps(savedRead, change.list), {
           ws: savedWs,
           actor: personActor() ?? "ui",
         });
@@ -286,13 +292,20 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         session.refresh();
         return true;
       } catch (error) {
+        if (error instanceof ApiError && error.code === "conflict") {
+          // Another device changed the list since this page read it. Nothing was written; the
+          // palette shows the current list and the person makes the change on that.
+          setRefusal(localRefusal("The saved filters changed on another device while this was open. Nothing was saved; the list is up to date now, so try again.", true));
+          void getSettings({ ws: savedWs }).then(publishWorkspaceSettings, () => undefined);
+          return false;
+        }
         setRefusal(describeRefusal(error));
         return false;
       } finally {
         setBusy(false);
       }
     },
-    [savedWs, session],
+    [savedRead, savedWs, session],
   );
 
   /** A pick page's choice: rename asks for the new name next; delete deletes. */
@@ -662,6 +675,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
             // which blockers, while the board two tabs over showed them as chips.
             <GuardRefusal
               refusal={refusal}
+              heading={refusal.code === NOT_SAVED ? "not saved" : undefined}
               onDismiss={() => setRefusal(null)}
               className="border-t border-[var(--status-task-blocked)]/40 bg-[var(--status-task-blocked)]/10 px-3 py-2.5"
             />

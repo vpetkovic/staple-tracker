@@ -501,7 +501,7 @@ describe("a plan record's commands come from its lifecycle", () => {
 describe("saved filters in the palette", () => {
   const saved = [
     { name: "In review", address: "?view=tasks&status=in_review" },
-    { name: "Silent claims", address: "?view=queue&claim=stale" },
+    { name: "Silent claims", address: "?view=graph&claim=stale" },
   ];
   const ids = (overrides: Partial<PaletteContext>) => buildCommands(context(overrides)).map((command) => command.id);
 
@@ -510,7 +510,7 @@ describe("saved filters in the palette", () => {
     const opens = commands.filter((command) => command.action.type === "savedFilter");
     expect(opens.map((command) => [command.label, command.hint, command.action])).toEqual([
       ["Saved filter: In review", "Tasks", { type: "savedFilter", name: "In review", address: "?view=tasks&status=in_review" }],
-      ["Saved filter: Silent claims", "Queue", { type: "savedFilter", name: "Silent claims", address: "?view=queue&claim=stale" }],
+      ["Saved filter: Silent claims", "Graph", { type: "savedFilter", name: "Silent claims", address: "?view=graph&claim=stale" }],
     ]);
     // Found by its name, as a person would type it.
     expect(filterCommands(commands, "silent")[0]?.id).toBe("saved:open:silent claims");

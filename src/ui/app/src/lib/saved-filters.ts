@@ -20,6 +20,7 @@ import {
   type SavedFilter,
 } from "../../../../core/saved-filters";
 import type { FilterState } from "./filters";
+import type { SettingExpectOp, SettingOp } from "./settings";
 import { readShellUrl, withShellState } from "./session-url";
 import type { ViewName } from "./session";
 
@@ -91,4 +92,16 @@ export function deleteFilter(list: readonly SavedFilter[], name: string): SavedF
   const current = find(list, name);
   if (!current) return { ok: false, problem: `There is no saved filter named “${savedFilterName(name)}”.` };
   return { ok: true, list: list.filter((entry) => entry !== current) };
+}
+
+/**
+ * The settings batch that replaces the list: first `expect` the value it was read as, then
+ * `set` the new one. The store refuses the batch (`conflict`) when another device changed the
+ * list in between, so a save, rename or delete never silently undoes somebody else's.
+ */
+export function savedFiltersOps(read: unknown, next: readonly SavedFilter[]): [SettingExpectOp, SettingOp] {
+  return [
+    { op: "expect", key: SAVED_FILTERS_KEY, value: read },
+    { op: "set", key: SAVED_FILTERS_KEY, value: next },
+  ];
 }
