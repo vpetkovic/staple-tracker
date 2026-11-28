@@ -303,7 +303,7 @@ describe("a restore materialises the restored state into the new epoch", () => {
 
     await fresh.sync();
 
-    expect(titles(fresh.store)).toEqual(["Next", "Now", "also kept", "kept by the backup"]);
+    expect(titles(fresh.store)).toEqual(["also kept", "kept by the backup"]);
   });
 
   it("restores the state as of the backup, discarding what was synchronized after it", async () => {
@@ -320,7 +320,7 @@ describe("a restore materialises the restored state into the new epoch", () => {
 
     const fresh = device("device-fresh", "token-fresh");
     await fresh.sync();
-    expect(titles(fresh.store)).toEqual(["Next", "Now", "before the backup"]);
+    expect(titles(fresh.store)).toEqual(["before the backup"]);
   });
 
   it("forces every OTHER device through a bounded re-bootstrap onto the restored timeline", async () => {
@@ -329,7 +329,7 @@ describe("a restore materialises the restored state into the new epoch", () => {
     a.store.createIssue({ title: "shared" });
     await a.sync();
     await b.sync();
-    expect(titles(b.store)).toEqual(["Next", "Now", "shared"]);
+    expect(titles(b.store)).toEqual(["shared"]);
 
     await enable(a);
     const backup = await createBackup(a.home, REPO_ID, null, opts());
@@ -359,14 +359,14 @@ describe("a restore materialises the restored state into the new epoch", () => {
 
     const afterRestore = device("device-check-1", "token-check-1");
     await afterRestore.sync();
-    expect(titles(afterRestore.store)).toEqual(["Next", "Now", "original"]);
+    expect(titles(afterRestore.store)).toEqual(["original"]);
 
     // Undo the restore by restoring its own pre-restore backup.
     await restoreFromBackup(a.store.db, a.home, REPO_ID, report.preRestoreBackupId!, opts());
 
     const afterUndo = device("device-check-2", "token-check-2");
     await afterUndo.sync();
-    expect(titles(afterUndo.store)).toEqual(["Next", "Now", "original", "would be lost"]);
+    expect(titles(afterUndo.store)).toEqual(["original", "would be lost"]);
   });
 
   it("takes more than one turn when the backup is larger than one turn stages", async () => {
@@ -384,8 +384,7 @@ describe("a restore materialises the restored state into the new epoch", () => {
 
     const fresh = device("device-fresh", "token-fresh");
     await fresh.sync();
-    // The 230 issues and the two horizons (Now, Next) every workspace is set up with.
-    expect(titles(fresh.store)).toHaveLength(232);
+    expect(titles(fresh.store)).toHaveLength(230);
   });
 });
 
