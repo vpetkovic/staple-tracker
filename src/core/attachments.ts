@@ -246,10 +246,13 @@ export function insertAttachment(db: DatabaseSync, meta: AttachmentMeta, bytes: 
       meta.byteSync,
       meta.createdAt,
     );
-  if (bytes !== null) {
-    db.prepare("INSERT OR IGNORE INTO attachment_bytes (sha256, bytes) VALUES (?, ?)").run(meta.sha256, Buffer.from(bytes));
-  }
+  if (bytes !== null) insertAttachmentBytes(db, meta.sha256, bytes);
   return Number(inserted.changes) > 0;
+}
+
+/** Store a file's bytes under its hash. The same file again changes nothing. */
+export function insertAttachmentBytes(db: DatabaseSync, sha256: string, bytes: Uint8Array): void {
+  db.prepare("INSERT OR IGNORE INTO attachment_bytes (sha256, bytes) VALUES (?, ?)").run(sha256, bytes);
 }
 
 /**

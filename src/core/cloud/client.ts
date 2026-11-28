@@ -208,9 +208,8 @@ interface Call extends RequestOptions {
   token?: string;
   /** Sent as `Staple-Device`, which the Worker checks against the credential. */
   deviceId?: string;
+  /** JSON, or raw bytes sent as `application/octet-stream`. */
   body?: unknown;
-  /** Raw bytes sent as `application/octet-stream`, instead of a JSON `body`. */
-  bytes?: Uint8Array;
   /** Answer the response's bytes rather than parsing JSON. */
   binary?: boolean;
 }
@@ -234,8 +233,12 @@ async function request<T>(call: Call): Promise<T> {
   if (call.token) headers.Authorization = `Bearer ${call.token}`;
   if (call.deviceId) headers["Staple-Device"] = call.deviceId;
 
-  let payload: string | undefined;
-  if (call.body !== undefined) {
+  let payload: string | Uint8Array | undefined;
+  if (call.body instanceof Uint8Array) {
+    payload = call.body;
+    headers["Content-Type"] = "application/octet-stream";
+    headers["Content-Length"] = String(payload.byteLength);
+  } else if (call.body !== undefined) {
     payload = JSON.stringify(call.body);
     headers["Content-Type"] = "application/json";
     /**
@@ -248,18 +251,14 @@ async function request<T>(call: Call): Promise<T> {
      */
     headers["Content-Length"] = String(Buffer.byteLength(payload, "utf8"));
   }
-  if (call.bytes !== undefined) {
-    headers["Content-Type"] = "application/octet-stream";
-    headers["Content-Length"] = String(call.bytes.byteLength);
-  }
 
   let response: Response;
   try {
     response = await doFetch(url, {
       method: call.method,
       headers,
-      // A copy, typed over a plain ArrayBuffer as `BodyInit` requires; a Buffer's may be shared.
-      body: call.bytes ? new Uint8Array(call.bytes) : payload,
+      // A Uint8Array is sent by its own offset and length, so a Buffer over shared memory is fine.
+      body: payload as BodyInit | undefined,
       signal: AbortSignal.timeout(call.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     });
   } catch (error) {
@@ -527,11 +526,11 @@ export async function putBlob(
     ...options,
     timeoutMs: options.timeoutMs ?? BLOB_TIMEOUT_MS,
     endpoint,
-    path: `/v1/repos/${encodeURIComponent(args.repositoryId)}/blobs/${args.sha256}`,
+    path: repoPath(args.repositoryId, `/blobs/${args.sha256}`),
     method: "PUT",
     token: args.token,
     deviceId: args.deviceId,
-    bytes: args.bytes,
+    body: args.bytes,
   });
 }
 
@@ -545,7 +544,7 @@ export function getBlob(
     ...options,
     timeoutMs: options.timeoutMs ?? BLOB_TIMEOUT_MS,
     endpoint,
-    path: `/v1/repos/${encodeURIComponent(args.repositoryId)}/blobs/${args.sha256}`,
+    path: repoPath(args.repositoryId, `/blobs/${args.sha256}`),
     method: "GET",
     token: args.token,
     deviceId: args.deviceId,

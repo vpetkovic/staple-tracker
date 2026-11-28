@@ -18,7 +18,7 @@
  * call site").
  */
 import type { DatabaseSync } from "node:sqlite";
-import { readAttachmentBytes, sha256Hex } from "../attachments.js";
+import { insertAttachmentBytes, readAttachmentBytes, sha256Hex } from "../attachments.js";
 import type { OperationEnvelope } from "../journal.js";
 import { cloudCodeOf } from "./errors.js";
 
@@ -49,13 +49,15 @@ export async function uploadAttachmentBytes(
 ): Promise<BlobUploads> {
   const out: OperationEnvelope[] = [];
   const uploaded: string[] = [];
+  const sent = new Set<string>();
   for (const op of ops) {
     const file = op.entity === "attachment" && op.verb === "create" ? fileOf(db, op.payload) : null;
     if (file === null || file.bytes.byteLength > maxBytes) {
       out.push(op);
       continue;
     }
-    await upload(file.sha256, file.bytes);
+    if (!sent.has(file.sha256)) await upload(file.sha256, file.bytes);
+    sent.add(file.sha256);
     const { bytes: _sent, ...metadata } = op.payload;
     out.push({ ...op, payload: { ...metadata, byteSync: "inline" } });
     uploaded.push(op.entityId);
@@ -73,7 +75,7 @@ function fileOf(db: DatabaseSync, payload: Record<string, unknown>): { sha256: s
 
 /** This device's rows for attachments whose bytes are now in the store. */
 export function markUploaded(db: DatabaseSync, ids: readonly string[]): void {
-  const mark = db.prepare("UPDATE attachments SET byte_sync = 'inline' WHERE id = ? AND byte_sync <> 'inline'");
+  const mark = db.prepare("UPDATE attachments SET byte_sync = 'inline' WHERE id = ?");
   for (const id of ids) mark.run(id);
 }
 
@@ -98,34 +100,31 @@ export async function fetchMissingAttachmentBytes(
   db: DatabaseSync,
   download: (sha256: string) => Promise<Uint8Array>,
 ): Promise<BlobFetch> {
+  const lacking = `FROM attachments a
+    WHERE a.byte_sync = 'inline' AND NOT EXISTS (SELECT 1 FROM attachment_bytes b WHERE b.sha256 = a.sha256)`;
+  const total = (db.prepare(`SELECT COUNT(DISTINCT a.sha256) AS n ${lacking}`).get() as { n: number }).n;
   const missing = db
-    .prepare(
-      `SELECT a.sha256, MAX(a.size) AS size FROM attachments a
-        WHERE a.byte_sync = 'inline'
-          AND NOT EXISTS (SELECT 1 FROM attachment_bytes b WHERE b.sha256 = a.sha256)
-        GROUP BY a.sha256
-        ORDER BY MAX(a.created_at) DESC, a.sha256`,
-    )
-    .all() as Array<{ sha256: string; size: number }>;
+    .prepare(`SELECT a.sha256, MAX(a.size) AS size ${lacking} GROUP BY a.sha256 ORDER BY MAX(a.created_at) DESC, a.sha256 LIMIT ?`)
+    .all(BLOB_FETCH_FILES) as Array<{ sha256: string; size: number }>;
+  const markLocal = db.prepare("UPDATE attachments SET byte_sync = 'local' WHERE sha256 = ? AND byte_sync = 'inline'");
   let fetched = 0;
   let unavailable = 0;
   let spent = 0;
   for (const file of missing) {
-    if (fetched + unavailable >= BLOB_FETCH_FILES) break;
     if (fetched + unavailable > 0 && spent + file.size > BLOB_FETCH_BYTES) break;
     let bytes: Uint8Array;
     try {
       bytes = await download(file.sha256);
     } catch (error) {
       if (cloudCodeOf(error) !== "not_found") break;
-      db.prepare("UPDATE attachments SET byte_sync = 'local' WHERE sha256 = ? AND byte_sync = 'inline'").run(file.sha256);
+      markLocal.run(file.sha256);
       unavailable += 1;
       continue;
     }
     spent += bytes.byteLength;
     if (bytes.byteLength !== file.size || sha256Hex(bytes) !== file.sha256) continue;
-    db.prepare("INSERT OR IGNORE INTO attachment_bytes (sha256, bytes) VALUES (?, ?)").run(file.sha256, Buffer.from(bytes));
+    insertAttachmentBytes(db, file.sha256, bytes);
     fetched += 1;
   }
-  return { fetched, unavailable, remaining: missing.length - fetched - unavailable };
+  return { fetched, unavailable, remaining: total - fetched - unavailable };
 }

@@ -1438,9 +1438,7 @@ export async function purgeRepository(
     );
   }
 
-  // The repository's files first, a bounded amount per request, while its rows still exist:
-  // a repository with more files than one request can delete stays reachable, and the same
-  // purge, run again, carries on from where this one stopped.
+  // The files first, while the rows still exist (`deleteRepositoryBlobs`).
   if (!(await deleteRepositoryBlobs(env, session.repoId))) {
     throw new SyncError(
       "unavailable",

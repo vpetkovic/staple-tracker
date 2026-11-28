@@ -8,22 +8,13 @@
  */
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { blobKey as scriptKey, migrateAttachmentBytes } from "../scripts/blob-migration.js";
-import { blobKey } from "../src/blobs.js";
-import { OTHER_REPO, REPO, envelope, pushOps, seedRepo } from "./helpers.js";
+import { migrateAttachmentBytes } from "../scripts/blob-migration.js";
+import { blobKey } from "../src/blob-key.js";
+import { OTHER_REPO, REPO, base64, envelope, hexDigest as hex, pushOps, seedRepo } from "./helpers.js";
 
 const GOOD = new TextEncoder().encode("a screenshot, as bytes");
 // The same size as GOOD, so only the hash tells them apart.
 const BAD = GOOD.map((b, i) => (i === 0 ? b ^ 1 : b));
-
-async function hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function base64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
 
 async function create(entityId: string, bytes: Uint8Array, clientSeq: number) {
   return envelope({
@@ -97,10 +88,6 @@ beforeEach(async () => {
 });
 
 describe("migrating attachment bytes out of D1", () => {
-  it("keys files where the Worker serves them from", () => {
-    expect(scriptKey(REPO, "ab")).toBe(blobKey(REPO, "ab"));
-  });
-
   it("changes nothing on a dry run, and says what it would free", async () => {
     const skipped: string[] = [];
     const report = await migrateAttachmentBytes(env, { apply: false, onSkip: (table) => skipped.push(table) });

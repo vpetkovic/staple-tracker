@@ -38,13 +38,13 @@ import {
   removeMember,
   renameMember,
 } from "./members.js";
-import { assertBlobSize, assertSha256, getBlob, putBlob } from "./blobs.js";
+import { assertSha256, getBlob, putBlob } from "./blobs.js";
 import { scheduledCatchUp } from "./catch-up.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
-import { assertBodySize, assertRateLimit, assertTls, negotiateProtocol } from "./http.js";
+import { assertBodySize, assertContentLength, assertRateLimit, assertTls, negotiateProtocol } from "./http.js";
 import { acquireLease, releaseLease, renewLease } from "./leases.js";
-import { capabilities, planOf } from "./limits.js";
+import { BLOB_MAX_BYTES, capabilities, planOf } from "./limits.js";
 import { errorKind, log } from "./log.js";
 import { pull } from "./pull.js";
 import { push } from "./push.js";
@@ -165,7 +165,7 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
   //
   // A blob upload is one file, sized against the file ceiling rather than a batch's
   // (`blobs.ts`), and checked here for the same reason.
-  if (tail.length === 2 && tail[0] === "blobs" && request.method === "PUT") assertBlobSize(request);
+  if (tail.length === 2 && tail[0] === "blobs" && request.method === "PUT") assertContentLength(request, BLOB_MAX_BYTES);
   else if (hasBody(request)) assertBodySize(request, planOf(env));
 
   const session = await authenticate(request, env);

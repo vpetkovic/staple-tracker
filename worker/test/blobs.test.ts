@@ -8,20 +8,11 @@
  */
 import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { blobKey } from "../src/blobs.js";
+import { blobKey } from "../src/blob-key.js";
 import { BLOB_MAX_BYTES } from "../src/limits.js";
-import { DEVICE, ORIGIN, OTHER_REPO, REPO, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";
+import { DEVICE, ORIGIN, OTHER_REPO, REPO, base64, call, envelope, expectError, hexDigest as hex, jsonOf, pushOps, seedRepo } from "./helpers.js";
 
 const FILE = new TextEncoder().encode("evidence: the screenshot bytes");
-
-async function hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function base64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
 
 async function attachmentCreate(bytes: Uint8Array, options: { inline: boolean; clientSeq?: number; entityId?: string }) {
   const payload: Record<string, unknown> = {

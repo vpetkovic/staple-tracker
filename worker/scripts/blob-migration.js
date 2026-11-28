@@ -1,10 +1,9 @@
 /**
  * Move the attachment bytes a sync database already holds into the blob store.
  *
- * A Worker that has its bucket never stores attachment bytes again (`src/blobs.ts`), but every
- * create pushed before it still carries its file, base64, in three places: the operation in
- * `ops`, the entity in `fold_versions`, and the entity inside any backup taken before the fold
- * checkpoint (`backups.content = 'inline'`). This finds each one, checks the bytes against the
+ * A Worker that has its bucket never stores attachment bytes again (`src/blobs.ts`, README.md
+ * "Attachment bytes live in R2"), but every create pushed before it still carries its file in
+ * `ops`, in `fold_versions`, and inside any inline backup. This finds each one, checks the bytes against the
  * size and SHA-256 the create claims, writes them to R2 at the key the Worker serves them from,
  * and only then rewrites the row without them. A row whose bytes do not match is left exactly as
  * it is and counted.
@@ -18,6 +17,7 @@
  * runs on any Node without a build step.
  */
 import { Buffer } from "node:buffer";
+import { blobKey } from "../src/blob-key.js";
 
 /**
  * @typedef {object} MigrationOptions
@@ -30,7 +30,7 @@ import { Buffer } from "node:buffer";
 /**
  * @typedef {object} TableReport
  * @property {number} rows Rows found carrying attachment bytes.
- * @property {number} files Files written to (or, in a dry run, that would be written to) R2.
+ * @property {number} files Files the rows carried, each written to R2 unless a dry run.
  * @property {number} skipped Rows left alone because their bytes did not match what the create claims.
  * @property {number} bytesFreed UTF-8 bytes the rewritten rows no longer hold.
  */
@@ -45,22 +45,15 @@ import { Buffer } from "node:buffer";
  */
 
 /**
- * Where the Worker serves a file from. Must stay `blobKey` in `src/blobs.ts`.
- * @param {string} repoId
- * @param {string} sha256
- */
-export function blobKey(repoId, sha256) {
-  return `repos/${repoId}/blobs/${sha256}`;
-}
-
-/**
  * @param {{ DB: D1Database, BLOBS: R2Bucket }} env
  * @param {MigrationOptions} options
  * @returns {Promise<MigrationReport>}
  */
 export async function migrateAttachmentBytes(env, options) {
   const page = options.pageSize ?? 10;
-  const ops = await migrateTable(env, options, {
+  // One put per file per run: the same file is usually in all three tables.
+  const written = new Set();
+  const ops = await migrateTable(env, options, written, {
     table: "ops",
     page,
     select: `SELECT repo_id, seq, payload AS json FROM ops
@@ -71,10 +64,10 @@ export async function migrateAttachmentBytes(env, options) {
               ORDER BY repo_id, seq LIMIT ?4`,
     start: ["", -1],
     keyOf: (row) => [row.repo_id, row.seq],
-    strip: (json) => stripEntity(json),
+    strip: stripEntity,
     update: `UPDATE ops SET payload = ?3 WHERE repo_id = ?1 AND seq = ?2`,
   });
-  const foldVersions = await migrateTable(env, options, {
+  const foldVersions = await migrateTable(env, options, written, {
     table: "fold_versions",
     page,
     select: `SELECT repo_id, epoch, ord, seq, state AS json FROM fold_versions
@@ -85,10 +78,10 @@ export async function migrateAttachmentBytes(env, options) {
               ORDER BY repo_id, epoch, ord, seq LIMIT ?6`,
     start: ["", -1, "", -1],
     keyOf: (row) => [row.repo_id, row.epoch, row.ord, row.seq],
-    strip: (json) => stripEntity(json),
+    strip: stripEntity,
     update: `UPDATE fold_versions SET state = ?5 WHERE repo_id = ?1 AND epoch = ?2 AND ord = ?3 AND seq = ?4`,
   });
-  const backups = await migrateTable(env, options, {
+  const backups = await migrateTable(env, options, written, {
     table: "backups",
     page: 1,
     select: `SELECT repo_id, backup_id, state AS json FROM backups b
@@ -101,7 +94,7 @@ export async function migrateAttachmentBytes(env, options) {
               ORDER BY repo_id, backup_id LIMIT ?4`,
     start: ["", ""],
     keyOf: (row) => [row.repo_id, row.backup_id],
-    strip: (json) => stripBackup(json),
+    strip: stripBackup,
     update: `UPDATE backups SET state = ?3 WHERE repo_id = ?1 AND backup_id = ?2`,
   });
   return {
@@ -135,10 +128,11 @@ export async function migrateAttachmentBytes(env, options) {
 /**
  * @param {{ DB: D1Database, BLOBS: R2Bucket }} env
  * @param {MigrationOptions} options
+ * @param {Set<string>} written R2 keys this run has put
  * @param {Table} t
  * @returns {Promise<TableReport>}
  */
-async function migrateTable(env, options, t) {
+async function migrateTable(env, options, written, t) {
   const report = { rows: 0, files: 0, skipped: 0, bytesFreed: 0 };
   let after = t.start;
   for (;;) {
@@ -146,38 +140,37 @@ async function migrateTable(env, options, t) {
       .bind(...after, options.repoId ?? null, t.page)
       .all();
     if (rows.results.length === 0) return report;
+    const updates = [];
     for (const row of rows.results) {
       const key = t.keyOf(/** @type {Record<string, string | number>} */ (row));
       after = key;
       report.rows += 1;
-      const repoId = String(row.repo_id);
       const stripped = t.strip(String(row.json));
-      /** @type {Array<{ sha256: string, bytes: Uint8Array }>} */
       const files = [];
-      let bad = null;
       for (const file of stripped.files) {
         const bytes = Buffer.from(file.encoded, "base64");
-        if (typeof file.sha256 !== "string" || bytes.byteLength !== file.size || (await sha256Hex(bytes)) !== file.sha256) {
-          bad = "bytes do not match the size or SHA-256 the create claims";
-          break;
-        }
-        files.push({ sha256: file.sha256, bytes });
+        const matches = typeof file.sha256 === "string" && bytes.byteLength === file.size && (await sha256Hex(bytes)) === file.sha256;
+        if (!matches) break;
+        files.push({ key: blobKey(String(row.repo_id), /** @type {string} */ (file.sha256)), sha256: file.sha256, bytes });
       }
-      if (bad !== null) {
+      if (files.length < stripped.files.length) {
         report.skipped += 1;
-        options.onSkip?.(t.table, key.join(" "), bad);
+        options.onSkip?.(t.table, key.join(" "), "bytes do not match the size or SHA-256 the create claims");
         continue;
       }
       if (options.apply) {
         for (const file of files) {
-          await env.BLOBS.put(blobKey(repoId, file.sha256), file.bytes, { sha256: file.sha256 });
+          if (written.has(file.key)) continue;
+          await env.BLOBS.put(file.key, file.bytes, { sha256: /** @type {string} */ (file.sha256) });
+          written.add(file.key);
         }
-        // After every file is in R2, never before: an interrupted run leaves the row whole.
-        await env.DB.prepare(t.update).bind(...key, stripped.json).run();
+        updates.push(env.DB.prepare(t.update).bind(...key, stripped.json));
       }
       report.files += files.length;
-      report.bytesFreed += utf8Length(String(row.json)) - utf8Length(stripped.json);
+      report.bytesFreed += Buffer.byteLength(String(row.json), "utf8") - Buffer.byteLength(stripped.json, "utf8");
     }
+    // After every file of the page is in R2, never before: an interrupted run leaves its rows whole.
+    if (updates.length > 0) await env.DB.batch(updates);
   }
 }
 
@@ -214,9 +207,4 @@ function stripBackup(json) {
 async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/** @param {string} text */
-function utf8Length(text) {
-  return Buffer.byteLength(text, "utf8");
 }

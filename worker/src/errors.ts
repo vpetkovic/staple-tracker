@@ -92,6 +92,17 @@ export class SyncError extends Error {
   }
 }
 
+/** On every response this Worker sends, JSON or bytes. */
+export const SECURITY_HEADERS = {
+  // The contract requires TLS and this Worker refuses plaintext, so tell the
+  // browser and any intermediary the same thing rather than relying on it.
+  "strict-transport-security": "max-age=31536000",
+  // A sync endpoint is not a document. Nothing here should ever be sniffed,
+  // framed, or cached by an intermediary.
+  "x-content-type-options": "nosniff",
+  "cache-control": "no-store",
+} as const;
+
 export function json(
   body: unknown,
   status = 200,
@@ -101,13 +112,7 @@ export function json(
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      // The contract requires TLS and this Worker refuses plaintext, so tell the
-      // browser and any intermediary the same thing rather than relying on it.
-      "strict-transport-security": "max-age=31536000",
-      // A sync endpoint is not a document. Nothing here should ever be sniffed,
-      // framed, or cached by an intermediary.
-      "x-content-type-options": "nosniff",
-      "cache-control": "no-store",
+      ...SECURITY_HEADERS,
       ...headers,
     },
   });

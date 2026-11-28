@@ -7,11 +7,11 @@
  * Against an older service nothing changes: the bytes ride inside the create when they fit.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { ATTACH_INLINE_MAX_BYTES, ATTACH_MAX_BYTES, readAttachment, sha256Hex } from "../src/core/attachments.js";
+import { ATTACH_INLINE_MAX_BYTES, readAttachment, sha256Hex } from "../src/core/attachments.js";
 import { BLOB_FETCH_FILES } from "../src/core/cloud/blob-sync.js";
 import { pushOperations } from "../src/core/cloud/client.js";
 import { parseEndpoint } from "../src/core/cloud/endpoint.js";
-import { FAKE_BLOB_MAX_BYTES, FakeSyncServer } from "./fixtures/fake-sync-server.js";
+import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
 
 const REPO = "a77a0000-0000-4000-8000-000000000597";
@@ -42,10 +42,6 @@ describe("attachment bytes through the blob store", () => {
     const issue = writer.store.createIssue({ title: "Evidence" });
     return { server, writer, reader, issue };
   }
-
-  it("takes every file the client may attach", () => {
-    expect(FAKE_BLOB_MAX_BYTES).toBe(ATTACH_MAX_BYTES);
-  });
 
   it("uploads each file before its create and pushes the create without bytes", async () => {
     const { server, writer, issue } = await pair(true);

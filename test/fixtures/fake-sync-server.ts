@@ -29,7 +29,8 @@
  * client as a `fetchImpl`, so `test/fixtures/network-spy.ts` stays satisfied:
  * nothing here is a network primitive.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { ATTACH_MAX_BYTES, sha256Hex } from "../../src/core/attachments.js";
 import { isRetryable, type ErrorCode } from "../../worker/src/errors.js";
 import { columnSpellingWins } from "../../src/core/cloud/apply.js";
 import { settleRevisionCreate, writtenAs } from "../../src/core/cloud/revision-placement.js";
@@ -289,8 +290,6 @@ export interface FakeServerOptions {
   blobs?: boolean;
 }
 
-/** `BLOB_MAX_BYTES` in `worker/src/limits.ts`, reproduced for the same reason as the constants below. */
-export const FAKE_BLOB_MAX_BYTES = 32 * 1024 * 1024;
 
 /** The Worker's step and read constants (`worker/src/limits.ts`), reproduced: that file reaches the Worker's types. */
 const FOLD_RETRY_MS = 1_000;
@@ -642,7 +641,7 @@ export class FakeSyncServer {
       maxSnapshotPageSize: this.options.maxSnapshotPageSize,
       // `worker/src/limits.ts`: absent when a test plays a Worker from before the orchestrator lane.
       ...(this.options.orphanEndReasons !== null ? { orphanEndReasons: this.options.orphanEndReasons } : {}),
-      ...(this.options.blobs ? { blobs: { maxBytes: FAKE_BLOB_MAX_BYTES } } : {}),
+      ...(this.options.blobs ? { blobs: { maxBytes: ATTACH_MAX_BYTES } } : {}),
     };
   }
 
@@ -651,8 +650,8 @@ export class FakeSyncServer {
     if (!/^[0-9a-f]{64}$/.test(sha256)) throw new ServerError(400, "validation", "a blob is named by its SHA-256");
     if (method === "PUT") {
       const bytes = Buffer.from(body as Uint8Array);
-      if (bytes.byteLength > FAKE_BLOB_MAX_BYTES) throw new ServerError(413, "payload_too_large", "too large", { maxBytes: FAKE_BLOB_MAX_BYTES });
-      if (createHash("sha256").update(bytes).digest("hex") !== sha256) {
+      if (bytes.byteLength > ATTACH_MAX_BYTES) throw new ServerError(413, "payload_too_large", "too large", { maxBytes: ATTACH_MAX_BYTES });
+      if (sha256Hex(bytes) !== sha256) {
         throw new ServerError(400, "validation", "the bytes do not match the SHA-256 they were named by");
       }
       this.blobs.set(sha256, bytes);
@@ -675,7 +674,7 @@ export class FakeSyncServer {
     if (!this.options.blobs || op.entity !== "attachment" || op.verb !== "create" || typeof payload.bytes !== "string") return op;
     const { bytes, ...metadata } = payload;
     const raw = Buffer.from(bytes as string, "base64");
-    if (raw.byteLength !== metadata.size || createHash("sha256").update(raw).digest("hex") !== metadata.sha256) {
+    if (raw.byteLength !== metadata.size || sha256Hex(raw) !== metadata.sha256) {
       throw new ServerError(400, "validation", "carries bytes that do not match its size or SHA-256");
     }
     this.blobs.set(metadata.sha256 as string, raw);
