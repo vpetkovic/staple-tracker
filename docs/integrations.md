@@ -4,7 +4,7 @@ Staple links existing provider issues and pull requests to local tickets. A link
 provider URL and scoped identity; it does not merge tickets. Multiple tickets can reference the
 same source, and one ticket can reference sources from several providers.
 
-GitHub CLI, the Linear GraphQL API, the Azure DevOps REST API and the ClickUp REST API support live reads.
+GitHub CLI, the Linear GraphQL API, the Azure DevOps REST API, the ClickUp REST API and the monday.com GraphQL API support live reads.
 
 ## Connect GitHub
 
@@ -24,7 +24,7 @@ with the command to copy where there is one. Checking a connection does not chan
 ## Choose what each workspace searches
 
 Under **Workspaces** on the same screen, each workspace lists its sources: GitHub repositories,
-Linear teams and Linear projects, Azure DevOps projects, and ClickUp spaces and lists. **Add** opens
+Linear teams and Linear projects, Azure DevOps projects, ClickUp spaces and lists, and monday.com boards. **Add** opens
 a searchable list of what your connections can read; adding or removing a source saves at once and syncs with that workspace. Search and linking
 follow these sources:
 
@@ -346,6 +346,70 @@ dependency projection are included.
 Sources: [API reference](https://developer.clickup.com/reference/getfilteredteamtasks),
 [rate limits](https://developer.clickup.com/docs/rate-limits), [errors](https://developer.clickup.com/docs/common_errors).
 
+## Connect monday.com
+
+Create a personal API token in monday.com from your avatar under **Developers → My access tokens**
+(admins also find it under **Administration → Connections → Personal API token**). Set it in the
+environment of the process running Staple, then restart that process. Staple only reads with it.
+Never pass the token as a CLI argument or paste it into a connection form.
+
+In **Settings → Integrations**, choose **Add connection → monday.com account**, keep or change the
+environment variable name, and save. That is the whole form: Staple asks monday.com who the token
+belongs to and binds the connection to that user, that account and the account's address
+(`<slug>.monday.com`). On every request it checks the token still belongs to that user (otherwise
+**Wrong account**) and that account (otherwise **No access**). Pass `--account USER_ID` or
+`--scope ACCOUNT_ID` to configure to refuse a token of anyone else. If the account's address
+changes, reads say so and ask you to connect again, because item links name the address. Add a
+connection per account; a pasted item URL is read through the connection for its address. Then add
+boards to a workspace under **Workspaces**.
+
+```sh
+staple integrations configure --provider monday --credential-env STAPLE_MONDAY_API_TOKEN --json
+staple integrations containers --connection CONNECTION_ID --json               # boards, newest first
+staple integrations containers --connection CONNECTION_ID --text roadmap --json
+staple integrations map --ws my-workspace --connection CONNECTION_ID --container BOARD_ID --json
+staple integrations search --ws my-workspace --text importer --json
+staple integrations preview --ws my-workspace --connection CONNECTION_ID --container ACCOUNT_ID --key ITEM_ID --json
+staple integrations link --ws my-workspace --ref ABC-12 --url https://acme.monday.com/boards/BOARD_ID/pulses/ITEM_ID --confirmed --json
+```
+
+An item is identified by its account and item id, so moving it to another board or group keeps its
+links. Paste an item URL (`https://<slug>.monday.com/boards/<board>/pulses/<item>`, with or without a
+`/views/<view>` part), or type the item id. monday.com has no keys like `ENG-42`, so the item id is
+its display key. Typing searches item names on each mapped board through monday.com's own
+`contains_text` filter, 25 items a page in the board's order, and **Show more** follows monday.com's
+cursor. A typed item id of six digits or more is also read directly and shown first when it is on
+that board, and not repeated on later pages. An empty field lists the board's items. Subitems and
+items outside the mapped boards are found by pasting their URL; linking one on an unmapped board is
+refused with the board to map.
+
+The source picker lists active boards, newest first, named `<workspace> / <board>`; subitem boards
+and docs are left out.
+
+The saved copy uses the item's first long-text column as its description and adds a short
+**monday.com** block under it: the board and group, the status (the column titled Status, else the
+first status column), every other filled column by its title (people, dates, numbers, dropdowns and
+so on), its parent item and its subitems. A status monday.com marks done reads as done. None of this
+changes a Staple ticket's status or dependencies. Updates (comments) are not read.
+
+Requests are GraphQL queries to the fixed `https://api.monday.com/v2` endpoint with
+`API-Version: 2026-10`, a 15-second timeout and an 8 MB response limit. monday.com limits requests
+per minute by plan and query complexity per minute per token, and a daily call count on some plans.
+Staple keeps one budget per token on the computer running it, waits once when monday.com asks for a
+wait of five seconds or less, and otherwise reports **Rate limited** with monday.com's own retry time
+(`retry_in_seconds`, else `Retry-After`). monday.com answers many failures with HTTP 200 and an
+`errors` list; Staple reads its error code, never its message, so an unknown item reads as not
+found, a board the token cannot see as **No access**, an expired search as start again, and a missing
+or revoked token as **Sign-in needed**. No provider writes, automatic synchronization or status
+projection are included.
+
+Sources: [API versioning](https://developer.monday.com/api-reference/docs/api-versioning),
+[items_page](https://developer.monday.com/api-reference/reference/items-page),
+[name column filters](https://developer.monday.com/api-reference/reference/name),
+[boards](https://developer.monday.com/api-reference/reference/boards),
+[rate limits](https://developer.monday.com/api-reference/docs/rate-limits),
+[errors](https://developer.monday.com/api-reference/docs/errors).
+
 ## Local execution and cached context
 
 Staple remains authoritative for execution status, claims, descriptions, gates and queue order.
@@ -396,7 +460,7 @@ staple integrations discover --ws my-workspace --json
 staple integrations discover --ws my-workspace --ref ABC-12 --json
 ```
 
-A workspace with a mapping searches and links only its mapped repositories, teams, projects, spaces and lists. A
+A workspace with a mapping searches and links only its mapped repositories, teams, projects, spaces, lists and boards. A
 workspace with no mapping, and `--all-workspaces`, cover everything mapped on this computer. With
 nothing mapped anywhere, search reads cached context only and an exact URL still links. Search runs
 once per mapped source; a source that fails is reported in `failures` beside the others' results.
