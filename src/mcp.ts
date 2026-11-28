@@ -4503,12 +4503,22 @@ const cloudStatusShape = {
   warnings: z.array(z.string()),
   failure: z
     .object({
-      code: z.enum(["offline", "revoked", "removed", "auth_failed", "no_identity"]),
+      code: z.enum(["offline", "revoked", "removed", "auth_failed", "no_identity", "sync_failing"]),
       summary: z.string(),
       remedy: z.string().describe("The command that fixes it"),
     })
     .nullable()
     .describe("Present only when there is something to be done about it"),
+  autoSyncFailing: z
+    .object({
+      attempts: z.number(),
+      since: z.string(),
+      at: z.string(),
+      code: z.string().nullable(),
+      message: z.string(),
+    })
+    .nullable()
+    .describe("Automatic sync failing on this device: failed runs in a row, since when, and the last run's error. Null unless failure.code is sync_failing"),
   hint: z
     .string()
     .nullable()

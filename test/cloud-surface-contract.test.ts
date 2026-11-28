@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
+import { writeAutoSyncState } from "../src/core/cloud/auto-state.js";
 import { localCloudStatus } from "../src/core/cloud/status.js";
 import { recordLocalLease } from "../src/core/cloud/lease-store.js";
 import {
@@ -110,6 +111,7 @@ describe("the report is one shape in every state", () => {
     "leases",
     "warnings",
     "failure",
+    "autoSyncFailing",
     "hint",
   ];
 
@@ -199,6 +201,103 @@ describe("failures name a remedy, because a failure without one is a complaint",
   it("a healthy connected repository has no failure at all", () => {
     connect();
     expect(report().failure).toBeNull();
+  });
+});
+
+describe("automatic sync that keeps failing is a failure, and a blip is not", () => {
+  const failed = (consecutiveFailures: number, code: string | null) =>
+    writeAutoSyncState(home, repositoryId, {
+      lastAttemptAt: "2026-11-28T15:33:16.519Z",
+      lastOkAt: "2026-11-28T06:11:03.485Z",
+      consecutiveFailures,
+      nextEligibleAt: "2026-11-28T15:39:20.695Z",
+      lastOutcome: "failed after 664ms (session)",
+      lastFailure: {
+        code,
+        message: "The sync service is unavailable right now.",
+        at: "2026-11-28T15:33:16.519Z",
+        since: "2026-11-28T06:11:40.000Z",
+      },
+    });
+
+  it("93 failures in a row: the cause, since when, and Sync now as the remedy", () => {
+    connect({ auto: true });
+    failed(93, "unavailable");
+    const r = report();
+    expect(r.state).toBe("automatic");
+    expect(r.failure!.code).toBe("sync_failing");
+    expect(r.failure!.summary).toContain("93 times in a row since 2026-11-28T06:11:40.000Z");
+    expect(r.failure!.summary).toContain("The sync service is unavailable right now.");
+    expect(r.failure!.remedy).toContain("Run `staple cloud sync` (Sync now in the app)");
+    // The wait is not said a second time beside the failure that explains it.
+    const before = Date.parse("2026-11-28T15:34:00.000Z"); // inside the wait the clock records
+    expect(cloudSurfaceReport(localCloudStatus(home, repositoryId, { now: before }), db).warnings.join("\n")).not.toContain("waiting until");
+    expect(r.autoSyncFailing).toEqual({
+      attempts: 93,
+      since: "2026-11-28T06:11:40.000Z",
+      at: "2026-11-28T15:33:16.519Z",
+      code: "unavailable",
+      message: "The sync service is unavailable right now.",
+    });
+  });
+
+  it("two retryable failures stay quiet", () => {
+    connect({ auto: true });
+    failed(2, "unavailable");
+    expect(report().failure).toBeNull();
+    expect(cloudSurfaceReport(localCloudStatus(home, repositoryId, { now: Date.parse("2026-11-28T15:34:00.000Z") }), db).warnings.join("\n")).toContain("waiting until");
+    expect(report().autoSyncFailing).toBeNull();
+  });
+
+  it("one non-retryable failure is reported at once", () => {
+    connect({ auto: true });
+    failed(1, "auth");
+    expect(report().failure!.summary).toMatch(/^Automatic sync failed at 2026-11-28T15:33:16.519Z: /);
+  });
+
+  it("three runs with no network are Offline, not Sync failing", () => {
+    connect({ auto: true });
+    failed(3, "offline");
+    const r = report();
+    expect(r.state).toBe("offline");
+    expect(r.mode).toBe("automatic");
+    expect(r.failure!.code).toBe("offline");
+    expect(r.autoSyncFailing).toBeNull();
+    failed(2, "offline");
+    expect(report().state).toBe("automatic");
+    expect(report().failure).toBeNull();
+  });
+
+  it("the wait is still said when another failure, not sync_failing, is the one reported", () => {
+    connect({ auto: true, credential: false });
+    failed(93, "unavailable");
+    const before = Date.parse("2026-11-28T15:34:00.000Z");
+    const r = cloudSurfaceReport(localCloudStatus(home, repositoryId, { now: before }), db);
+    expect(r.failure!.code).toBe("auth_failed");
+    expect(r.warnings.join("\n")).toContain("waiting until");
+  });
+
+  it("manual mode does not read the automatic clock", () => {
+    connect({ auto: false });
+    failed(93, "unavailable");
+    expect(localCloudStatus(home, repositoryId).autoSyncFailing).toBeNull();
+    expect(report().failure).toBeNull();
+    expect(report().autoSyncFailing).toBeNull();
+  });
+
+  it("a state that is its own failure wins over the clock", () => {
+    connect({ auto: true, credential: false });
+    failed(93, "unavailable");
+    expect(report().failure!.code).toBe("auth_failed");
+    expect(report().autoSyncFailing).toBeNull();
+  });
+
+  it("the CLI prints it with its remedy", () => {
+    connect({ auto: true });
+    failed(93, "unavailable");
+    const text = describeReport(report());
+    expect(text).toContain("! Automatic sync has failed 93 times in a row");
+    expect(text).toContain("Run `staple cloud sync` (Sync now in the app)");
   });
 });
 

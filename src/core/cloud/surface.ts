@@ -61,6 +61,7 @@ import {
   isCheckoutBacked,
   workspaceIdentityDir,
 } from "../repo-identity.js";
+import type { AutoSyncFailing } from "./auto-state.js";
 import { describeState, type CloudState, type CloudStatus } from "./status.js";
 import { pendingCount, readSyncState } from "./sync-state.js";
 import { sharedLine, type SharedStatus } from "./shared-status.js";
@@ -94,7 +95,7 @@ export type CloudMode = "disconnected" | "manual" | "automatic";
  * field every consumer has to re-check.
  */
 export interface CloudFailure {
-  code: "offline" | "revoked" | "removed" | "auth_failed" | "no_identity";
+  code: "offline" | "revoked" | "removed" | "auth_failed" | "no_identity" | "sync_failing";
   /** One sentence naming what is wrong. */
   summary: string;
   /** One sentence naming the command that fixes it. Never empty. */
@@ -177,6 +178,12 @@ export interface CloudSurfaceReport {
   /** Present only when there is something to do about it. */
   failure: CloudFailure | null;
   /**
+   * The values behind a `sync_failing` failure — how many runs, since when, and what the
+   * last one said — so a surface words "since when" itself. Null whenever the failure is
+   * not that one.
+   */
+  autoSyncFailing: AutoSyncFailing | null;
+  /**
    * The ONE static hint, and only where `design/sync.md` permits one: *"Before
    * connect — render 'not connected' and a static hint naming `staple cloud
    * connect`. Static text."* Null in every other state, so a connected
@@ -236,6 +243,21 @@ function failureOf(status: CloudStatus): CloudFailure | null {
           "The credential was rejected, or there is no credential on this machine to present.",
         remedy: `Re-connect with \`${CONNECT}\` to store a working credential.`,
       };
+    case "automatic": {
+      const failing = status.autoSyncFailing ?? null;
+      if (failing === null) return null;
+      return {
+        code: "sync_failing",
+        summary:
+          (failing.attempts === 1
+            ? `Automatic sync failed at ${failing.at}`
+            : `Automatic sync has failed ${failing.attempts} times in a row since ${failing.since}`) +
+          `: ${failing.message}`,
+        remedy:
+          "Run `staple cloud sync` (Sync now in the app) to try again straight away; local work " +
+          "is unaffected and goes out with the first sync that succeeds.",
+      };
+    }
     default:
       return null;
   }
@@ -304,6 +326,7 @@ export function cloudSurfaceReport(status: CloudStatus, db: DatabaseSync): Cloud
     },
     warnings: [...status.warnings, ...copiedHomeWarning(db)],
     failure: failureOf(status),
+    autoSyncFailing: status.state === "automatic" ? (status.autoSyncFailing ?? null) : null,
     hint: status.state === "disconnected" ? CONNECT : null,
   };
 }
@@ -415,6 +438,7 @@ export function noIdentityReport(dbPath?: string): CloudSurfaceReport {
     quarantined: 0,
     leases: { held: 0 },
     warnings: [],
+    autoSyncFailing: null,
     failure: {
       code: "no_identity",
       summary:

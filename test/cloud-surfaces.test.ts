@@ -85,6 +85,7 @@ function connect(over: { auto?: boolean; backup?: boolean; credential?: boolean 
   const dir = join(home, "cloud");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tokenPath = join(dir, `${repositoryId}.token`);
+  rmSync(join(dir, `${repositoryId}.autosync`), { force: true });
   if (over.credential === false) rmSync(tokenPath, { force: true });
   else writeFileSync(tokenPath, "stpl_fake\n", { mode: 0o600 });
   writeFileSync(
@@ -100,6 +101,23 @@ function connect(over: { auto?: boolean; backup?: boolean; credential?: boolean 
       protocol: 1,
       auto: over.auto === true,
       backup: over.backup === true,
+    }),
+    { mode: 0o600 },
+  );
+}
+
+/** Automatic sync on, and its clock showing 93 failed runs in a row. */
+function failing(): void {
+  connect({ auto: true });
+  writeFileSync(
+    join(home, "cloud", `${repositoryId}.autosync`),
+    JSON.stringify({
+      lastAttemptAt: "2026-11-28T15:33:16.519Z",
+      lastOkAt: "2026-11-28T06:11:03.485Z",
+      consecutiveFailures: 93,
+      nextEligibleAt: "2026-11-28T15:39:20.695Z",
+      lastOutcome: "failed after 664ms (session)",
+      lastFailure: { code: "unavailable", message: "The sync service is unavailable.", at: "2026-11-28T15:33:16.519Z", since: "2026-11-28T06:11:40.000Z" },
     }),
     { mode: 0o600 },
   );
@@ -161,6 +179,7 @@ const STATES: Array<[name: string, arrange: () => void, expected: string, mode: 
   ["manual", () => connect(), "manual", "manual"],
   ["automatic", () => connect({ auto: true }), "automatic", "automatic"],
   ["auth_failed", () => connect({ credential: false }), "auth_failed", "manual"],
+  ["automatic, failing", () => failing(), "automatic", "automatic"],
 ];
 
 describe("every surface reports the same state", () => {
@@ -279,6 +298,17 @@ describe("the CLI's human output is the same report, rendered", () => {
     expect(result.stdout).toContain("staple cloud connect");
     // `checked` false is the assertion that nothing was asked of anybody.
     expect(result.stdout).toContain("local files only");
+  });
+
+  it("automatic sync that keeps failing prints the cause and Sync now", async () => {
+    failing();
+    const result = await cli("cloud", "status");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Automatic sync has failed 93 times in a row since 2026-11-28T06:11:40.000Z");
+    expect(result.stdout).toContain("The sync service is unavailable.");
+    expect(result.stdout).toContain("Run `staple cloud sync` (Sync now in the app)");
+    const json = await cliReport();
+    expect((json.failure as { code: string }).code).toBe("sync_failing");
   });
 
   it("an actionable failure prints its remedy, not just its name", async () => {

@@ -81,6 +81,9 @@ import {
   unregisterWorkspace,
 } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
+import { SyncNowRow } from "@/components/SyncNowRow";
+import { offersSyncNow, syncFailingSentence, syncThisWorkspace, type SyncNowState } from "@/lib/sync-now";
+import { onCloudStatusChanged } from "@/lib/shell-events";
 import type {
   CloudSurfaceReport,
   ConnectPreview,
@@ -185,6 +188,9 @@ export interface CloudPanelProps {
   onRevoke: (deviceId: string) => void;
   onAskDisconnect: (asking: boolean) => void;
   onDisconnect: () => void;
+  /** Sync now for this workspace, and how the last press went. Absent: no button. */
+  syncNow?: SyncNowState;
+  onSyncNow?: () => void;
   /** The per-row half. Every one takes the slug it acts on; none defaults. */
   hubActions: HubActions;
   /** The hub's own leg to a sync service — STA-289. Drawn below the hub panel. */
@@ -473,10 +479,21 @@ export function CloudPanel(props: CloudPanelProps & { part?: CloudPart; autoLock
         error={props.error}
       >
         <Facts facts={connectionFacts(report)} />
-        {report.failure ? (
+        {report.autoSyncFailing ? (
+          <p role="status" data-cloud-failure="sync_failing" className="text-[12px] leading-relaxed">
+            {syncFailingSentence(report.autoSyncFailing)}
+          </p>
+        ) : report.failure ? (
           <p role="status" data-cloud-failure className="text-[12px] leading-relaxed">
             {report.failure.summary} {report.failure.remedy}
           </p>
+        ) : null}
+        {props.onSyncNow && offersSyncNow(report) ? (
+          <SyncNowRow
+            state={props.syncNow ?? { phase: "idle" }}
+            disabled={busy !== null}
+            onPress={props.onSyncNow}
+          />
         ) : null}
         {report.warnings.map((warning) => (
           <InlineError key={warning}>{warning}</InlineError>
@@ -1800,6 +1817,7 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
   const [revoking, setRevoking] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [workspaces, setWorkspaces] = useState<HubCloudReport | null>(null);
+  const [syncNow, setSyncNow] = useState<SyncNowState>({ phase: "idle" });
   /**
    * Whether the list read has come back, either way. `workspaces` alone cannot
    * say: a failed read is swallowed to `null`, which is also its value while
@@ -1859,18 +1877,23 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
   useEffect(() => {
     let live = true;
     // `ws` so a per-workspace section reads ITS workspace, not whichever the server defaults to.
-    getCloudStatus({ ws })
-      .then((next) => {
-        if (live) {
-          setReport(next);
-          setLoadError(null);
-        }
-      })
-      .catch((caught: unknown) => {
-        if (live) setLoadError(describeRefusal(caught).message);
-      });
+    const read = () =>
+      getCloudStatus({ ws })
+        .then((next) => {
+          if (live) {
+            setReport(next);
+            setLoadError(null);
+          }
+        })
+        .catch((caught: unknown) => {
+          if (live) setLoadError(describeRefusal(caught).message);
+        });
+    void read();
+    // And again when a Sync now finishes, here or in the sync card.
+    const off = onCloudStatusChanged(() => void read());
     return () => {
       live = false;
+      off();
     };
   }, [ws]);
 
@@ -2462,6 +2485,15 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
         })
       }
       onAskDisconnect={setConfirmDisconnect}
+      syncNow={syncNow}
+      onSyncNow={() => {
+        setSyncNow({ phase: "running" });
+        void syncThisWorkspace(report, ws ?? "", workspaces).then((result) => {
+          if (!alive.current) return;
+          setSyncNow(result.state);
+          if (result.hub) setWorkspaces(result.hub);
+        });
+      }}
       onDisconnect={() =>
         void run("disconnect", async () => {
           const answer = await cloudDisconnect({ ws });

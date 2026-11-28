@@ -78,7 +78,7 @@ const DISCLOSURE =
 function report(registry: Partial<HubCloudReport["self"]["registry"]> = {}): HubCloudReport {
   return {
     workspaces: [],
-    counts: { total: 0, connected: 0, disconnected: 0, skipped: 0, actionable: 0, automatic: 0 },
+    counts: { total: 0, connected: 0, disconnected: 0, skipped: 0, actionable: 0, automatic: 0, failing: 0 },
     self: {
       registered: 0,
       present: 0,

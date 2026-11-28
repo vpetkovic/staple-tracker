@@ -22,7 +22,9 @@
  *
  * ## Why this component cannot cause a network call
  *
- * It takes a report as a prop and performs no fetch. `AppShell` reads `/api/cloud/status`
+ * It takes a report as a prop and performs no fetch of its own. The one request it can
+ * start is Sync now, a person's press, through the `onSyncNow` the shell hands it
+ * (`lib/sync-now.ts`). `AppShell` reads `/api/cloud/status`
  * (same-origin loopback, three files and a local database, no `refresh` parameter) once per
  * workspace it shows, never on the 1.5s poll. On All workspaces it reads the hub's list
  * once instead and the pill counts the workspaces that sync (`hubSyncSummary`).
@@ -36,9 +38,11 @@
 import { CircleCheck, CircleHelp, CloudOff, OctagonAlert, RefreshCw, TriangleAlert, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { ShowDetails } from "@/components/plain/PlainCard";
+import { SyncNowRow } from "@/components/SyncNowRow";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { plainAge, type PlainStatus } from "@/lib/plain-language";
 import { openSettings } from "@/lib/shell-events";
+import { offersSyncNow, syncFailingSentence, type SyncNowResult, type SyncNowState } from "@/lib/sync-now";
 import type { CloudSurfaceReport, HubCloudReport } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useBackToClose } from "@/lib/back-to-close";
@@ -97,6 +101,16 @@ export function syncSummary(report: CloudSurfaceReport | null, now: number = Dat
   // The exact time, for whoever needs it; the card's facts say it as "5 min ago".
   if (report.lastSyncAt) details.push({ label: "Last synced at", value: report.lastSyncAt });
 
+  // Automatic sync that keeps failing: an error, with its cause and since when, not "waiting".
+  if (report.failure?.code === "sync_failing" && report.autoSyncFailing) {
+    return {
+      tone: "at_risk",
+      pill: "Sync failing",
+      headline: syncFailingSentence(report.autoSyncFailing, now),
+      facts,
+      details: [...details, { label: "Last error", value: report.autoSyncFailing.code ?? "none" }],
+    };
+  }
   if (report.failure) {
     const tone: PlainStatus = report.failure.code === "offline" ? "tight" : "at_risk";
     return {
@@ -137,10 +151,28 @@ export function syncSummary(report: CloudSurfaceReport | null, now: number = Dat
   };
 }
 
-/** The same pill for All workspaces: how many of them sync. `null` when none do. */
+/**
+ * The same pill for All workspaces: how many of them sync, or that some are failing — a
+ * workspace whose automatic sync keeps failing is said here, by name, rather than counted
+ * among the ones that sync. `null` when none sync.
+ */
 export function hubSyncSummary(hub: HubCloudReport | null): SyncSummary | null {
   if (hub === null || hub.counts.connected === 0) return null;
   const { connected, total, automatic } = hub.counts;
+  const failing = hub.workspaces.filter((row) => row.autoSyncFailing !== null).map((row) => row.slug);
+  if (failing.length > 0) {
+    return {
+      tone: "at_risk",
+      pill: failing.length === 1 ? "Sync failing" : `${failing.length} failing to sync`,
+      headline: `Automatic sync keeps failing for ${failing.join(", ")}. Pick ${failing.length === 1 ? "it" : "one"} to see why and to sync it now.`,
+      facts: [
+        { label: "Failing to sync", value: String(failing.length) },
+        { label: "Workspaces that sync", value: String(connected) },
+        { label: "Workspaces on this computer", value: String(total) },
+      ],
+      details: [],
+    };
+  }
   return {
     tone: "on_track",
     pill: `${connected} of ${total} syncing`,
@@ -185,13 +217,20 @@ export function CloudStrip({
   report,
   hub = null,
   compact = false,
+  onSyncNow,
 }: {
   report: CloudSurfaceReport | null;
   /** All workspaces: the hub's list, summarised. Used only when `report` is null. */
   hub?: HubCloudReport | null;
   compact?: boolean;
+  /**
+   * Runs Sync now for `report`'s workspace (`runSyncNow`) and hands the shell the fresh
+   * report. Without it the card offers no button: the card itself never reaches the network.
+   */
+  onSyncNow?: () => Promise<SyncNowResult>;
 }) {
   const [open, setOpen] = useState(false);
+  const [syncNow, setSyncNow] = useState<SyncNowState>({ phase: "idle" });
   useBackToClose(open, () => setOpen(false));
   const summary = syncSummary(report) ?? (report === null ? hubSyncSummary(hub) : null);
   if (summary === null) return null;
@@ -204,7 +243,14 @@ export function CloudStrip({
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        // A result belongs to the press it answered; reopening the card starts clean.
+        if (next && syncNow.phase === "done") setSyncNow({ phase: "idle" });
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -240,6 +286,16 @@ export function CloudStrip({
           {summary.headline}
         </p>
         <Facts facts={summary.facts} />
+        {onSyncNow && offersSyncNow(report) ? (
+          <SyncNowRow
+            state={syncNow}
+            onPress={() => {
+              setSyncNow({ phase: "running" });
+              // `runSyncNow` never rejects: a failure is a result.
+              void onSyncNow().then((result) => setSyncNow(result.state));
+            }}
+          />
+        ) : null}
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           {summary.details.length > 0 ? (
             <ShowDetails>
