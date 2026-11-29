@@ -384,6 +384,8 @@ const definitions: SettingDefinition[] = [
       description: "Whether `staple open` launches a browser: auto, always, or never.",
       control: "select",
       order: 10,
+      // Changes only what the next `staple open` does; nothing running depends on it.
+      browserWritable: true,
     },
     configKey: "browser",
   },
@@ -437,6 +439,8 @@ const definitions: SettingDefinition[] = [
         "Approve and Request changes clicked in a Staple view inside an agent's thread are recorded under this name, not the agent's. Empty means the gate's owner.",
       control: "text",
       order: 40,
+      // The same schema check as `staple config set humanName` (the reserved goal-run: prefix included).
+      browserWritable: true,
     },
     configKey: "humanName",
   },
