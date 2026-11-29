@@ -40,6 +40,13 @@ import {
   rememberScroll,
   resolveCategory,
   repointMoves,
+  canonicalCategory,
+  landingCategory,
+  navOrder,
+  placementOf,
+  settingsNav,
+  type SettingsGroup,
+  type SettingsPlacement,
   scopeSummaryText,
   settingsFrameClass,
   withSettingsRoute,
@@ -401,5 +408,80 @@ describe("a second open while Settings is open", () => {
     // "Open Settings" from the palette over an open sheet keeps the section on screen.
     expect(repointMoves({ category: "", workspace: "" }, current)).toBeNull();
     expect(repointMoves({ category: "statuses", workspace: "alpha" }, current)).toBeNull();
+  });
+});
+
+describe("the navigation is the placement table", () => {
+  /** The registry as the server serves it today, before the client adds its own sections. */
+  const SERVED: SettingCategoryView[] = [
+    category("integrations", { order: 35 }),
+    category("statuses", { editor: "statuses", order: 10 }),
+    category("kinds", { editor: "kinds", order: 20 }),
+    category("queue", { order: 30 }),
+    category("machine", { scope: "global", order: 90 }),
+  ];
+  const sheet = () => withShellCategories([...SERVED, CLOUD_CATEGORY, TELEMETRY_CATEGORY]);
+
+  it("keeps today's order and groups exactly", () => {
+    expect(settingsNav(sheet()).map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
+      ["global", ["cloud", "hub-registry", "integrations", "telemetry", "machine"]],
+      ["workspace", ["statuses", "kinds", "queue", "workspace-cloud", "members"]],
+    ]);
+    // And the flat list is the nav read top to bottom, so "the first section" means the first one shown.
+    expect(sheet().map((c) => c.id)).toEqual([
+      "cloud", "hub-registry", "integrations", "telemetry", "machine",
+      "statuses", "kinds", "queue", "workspace-cloud", "members",
+    ]);
+  });
+
+  it("regroups as data: N groups, a mixed-scope group, labels from the table", () => {
+    const groups: SettingsGroup[] = [
+      { id: "workspace", heading: "Workspace", picker: true },
+      { id: "sync", heading: "Sync & sharing" },
+      { id: "computer", heading: "This computer" },
+    ];
+    const table: Record<string, SettingsPlacement> = {
+      statuses: { group: "workspace", order: 1 },
+      kinds: { group: "workspace", order: 2, label: "Task types" },
+      cloud: { group: "sync", order: 1 },
+      "workspace-cloud": { group: "sync", order: 2 },
+      machine: { group: "computer", order: 1 },
+    };
+    const nav = settingsNav(sheet(), table, groups);
+    expect(nav.map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
+      // Unplaced workspace sections close their scope's group, in registry order.
+      ["workspace", ["statuses", "kinds", "queue", "members"]],
+      ["sync", ["cloud", "workspace-cloud"]],
+      // No group is called "global" here: unplaced computer sections close the last group.
+      ["computer", ["machine", "hub-registry", "integrations", "telemetry"]],
+    ]);
+    // Nothing the registry serves is ever dropped from the nav.
+    expect(nav.flatMap(({ categories }) => categories).length).toBe(sheet().length);
+    // Scope stays physical: a mixed group keeps each section's own scope.
+    expect(nav[1]!.categories.map((c) => c.scope)).toEqual(["global", "workspace"]);
+  });
+
+  it("puts a section the table does not name at the end of its scope's group, in registry order", () => {
+    const groups: SettingsGroup[] = [{ id: "global", heading: "G" }, { id: "workspace", heading: "W" }];
+    const table: Record<string, SettingsPlacement> = { statuses: { group: "workspace", order: 1 } };
+    const late = category("pigeons", { order: 5 });
+    expect(placementOf(late, table, groups)).toEqual({ group: "workspace", order: 1_005 });
+    expect(navOrder([late, category("statuses", { order: 10 })], table, groups).map((c) => c.id)).toEqual(["statuses", "pigeons"]);
+    // A table row naming a group that does not exist is treated as unplaced, not dropped.
+    expect(placementOf(category("kinds", { order: 20 }), { kinds: { group: "nope", order: 1 } }, groups).group).toBe("workspace");
+  });
+
+  it("lands on the first workspace section with a target, else the first section about the computer", () => {
+    expect(landingCategory(sheet(), true)).toBe("statuses");
+    expect(landingCategory(sheet(), false)).toBe("cloud");
+    expect(resolveCategory(sheet(), "", false)).toBe("cloud");
+    expect(resolveCategory(sheet(), "nope", true)).toBe("statuses");
+    // Before the registry loads there is nothing to land on.
+    expect(landingCategory([], true)).toBeNull();
+  });
+
+  it("answers a renamed id with the new one", () => {
+    expect(canonicalCategory("kinds")).toBe("kinds");
+    expect(canonicalCategory("vocab", { vocab: "statuses" })).toBe("statuses");
   });
 });

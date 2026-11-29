@@ -75,6 +75,7 @@ import {
   STACKED_QUERY,
   needsWorkspaceChoice,
   otherShellMode,
+  canonicalCategory,
   repointMoves,
   resolveCategory,
   scopeSummaryOf,
@@ -249,7 +250,7 @@ export function SettingsDialog({
    * registry: nothing they hold ever travels on `/api/settings`.
    */
   const categories = withShellCategories(withTelemetryCategory(withCloudCategory(page.registry.categories)));
-  const active = resolveCategory(categories, category);
+  const active = resolveCategory(categories, category, target !== "");
 
   const stacked = useStacked();
   const layout = stacked ? "stacked" : "two-pane";
@@ -292,6 +293,14 @@ export function SettingsDialog({
     answeredLeave.current = leaveRequest;
     close();
   }, [leaveRequest, close]);
+
+  /**
+   * A renamed section's old id (`SETTINGS_ID_REDIRECTS`): the address is rewritten in place to
+   * the id it landed on, so a bookmark taken now carries the current one.
+   */
+  useEffect(() => {
+    if (category && active && canonicalCategory(category) === active && category !== active) onCategoryChange(active);
+  }, [category, active, onCategoryChange]);
 
   /** A second open while open: the same moves a click would make, behind the same guard. */
   const answeredRepoint = useRef(repoint?.seq ?? 0);
