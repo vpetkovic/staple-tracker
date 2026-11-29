@@ -48,6 +48,7 @@ import {
   DialogPortal,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiError, putSettings } from "@/lib/api";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
@@ -74,12 +75,14 @@ import {
   STACKED_QUERY,
   needsWorkspaceChoice,
   otherShellMode,
+  repointMoves,
   resolveCategory,
   scopeSummaryOf,
   settingsFrameClass,
   settingsTarget,
   withShellCategories,
   type ShellMode,
+  type SettingsRoute,
   type ShellPane,
   settingsName,
 } from "./settings-shell";
@@ -111,6 +114,29 @@ function usePageSettings(): WorkspaceSettingsEnvelope {
   return useSyncExternalStore(subscribeWorkspaceSettings, workspaceSettings, workspaceSettings);
 }
 
+/**
+ * A read of the edited workspace failed. `stale`: the section is still shown from the last good
+ * read (its draft intact) and this says so; otherwise nothing could be loaded. Either way Retry
+ * reads again now rather than waiting for the next change somewhere to tick the poll.
+ */
+function ReadProblem({ error, stale = false, onRetry }: { error: Error; stale?: boolean; onRetry: () => void }) {
+  return (
+    <div data-settings-read-problem={stale ? "stale" : "blocking"} className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="min-w-0 flex-1">
+        <ErrorState error={stale ? new Error(`Couldn't refresh these settings: ${error.message}`) : error} />
+      </div>
+      <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
+/** An `openSettings` that arrived while the sheet was open; a new `seq` is a new request. */
+export interface RepointRequest extends SettingsRoute {
+  seq: number;
+}
+
 export function SettingsDialog({
   open,
   category,
@@ -119,6 +145,7 @@ export function SettingsDialog({
   onWorkspaceChange = () => {},
   onOpenChange,
   leaveRequest = 0,
+  repoint = null,
 }: {
   open: boolean;
   /** The category the URL asked for; `""` for "whichever is first". */
@@ -134,6 +161,8 @@ export function SettingsDialog({
    * each new value asks to close, through the same guard as the X.
    */
   leaveRequest?: number;
+  /** Move the open sheet to another section or workspace, through the unsaved-changes guard. */
+  repoint?: RepointRequest | null;
 }) {
   const session = useSession();
   const page = usePageSettings();
@@ -156,7 +185,7 @@ export function SettingsDialog({
           kind === "settings" || kind === "global"
             ? await putSettings(kind, ops as SettingOp[], { ws })
             : await putSettings(kind, ops as VocabularyOp[], { ws });
-        if (forWorkspace !== undefined) targetSettings.replace(next as WorkspaceSettingsEnvelope);
+        if (forWorkspace !== undefined) targetSettings.replace(forWorkspace, next as WorkspaceSettingsEnvelope);
         // The page's snapshot takes the answer only when it is the page's own workspace. On
         // All workspaces the snapshot is the union of every workspace's vocabulary, which
         // one workspace's answer must not replace: the refresh below re-reads the union.
@@ -264,6 +293,23 @@ export function SettingsDialog({
     close();
   }, [leaveRequest, close]);
 
+  /** A second open while open: the same moves a click would make, behind the same guard. */
+  const answeredRepoint = useRef(repoint?.seq ?? 0);
+  useEffect(() => {
+    if (!repoint || repoint.seq === answeredRepoint.current) return;
+    answeredRepoint.current = repoint.seq;
+    const moves = repointMoves(repoint, { category: active, workspace: target });
+    if (!moves) {
+      if (repoint.category) setPane("content");
+      return;
+    }
+    guard(() => {
+      if (moves.workspace) onWorkspaceChange(moves.workspace);
+      if (moves.category) onCategoryChange(moves.category);
+      if (repoint.category) setPane("content");
+    });
+  }, [repoint, active, target, guard, onWorkspaceChange, onCategoryChange]);
+
   const fallback = <LoadingState rows={5} />;
   const chooseWorkspace = useCallback(
     (slug: string) => {
@@ -354,11 +400,18 @@ export function SettingsDialog({
               if (needsWorkspaceChoice(shown, target)) {
                 return <WorkspaceChooser section={settingsName(shown)} workspaces={session.workspaces} onChoose={chooseWorkspace} />;
               }
-              if (perWorkspace && targetSettings.error) return <ErrorState error={targetSettings.error} />;
+              // Blocking only when nothing was ever loaded; a failed refetch keeps the form and its draft.
+              if (perWorkspace && targetSettings.error && !targetSettings.settings) {
+                return <ReadProblem error={targetSettings.error} onRetry={targetSettings.reload} />;
+              }
               const envelope = perWorkspace ? targetSettings.settings : page;
               if (!envelope) return <LoadingState rows={4} />;
               return (
-                <CategoryContent
+                <>
+                  {perWorkspace && targetSettings.stale && targetSettings.error ? (
+                    <ReadProblem error={targetSettings.error} stale onRetry={targetSettings.reload} />
+                  ) : null}
+                  <CategoryContent
                   key={`${shown.id}:${perWorkspace ? target : ""}:${formKey}`}
                   category={shown}
                   settings={envelope}
@@ -366,7 +419,8 @@ export function SettingsDialog({
                   onDirtyChange={setDirty}
                   ws={perWorkspace ? target : session.ws || undefined}
                   joinWs={target || undefined}
-                />
+                  />
+                </>
               );
             }}
           />

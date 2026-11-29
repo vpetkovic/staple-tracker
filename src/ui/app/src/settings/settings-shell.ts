@@ -119,6 +119,23 @@ export function closeAction(pushed: boolean): "history-back" | "replace-url" {
   return pushed ? "history-back" : "replace-url";
 }
 
+/**
+ * WHAT A SECOND OPEN ASKS OF AN OPEN SHEET. The palette (Cmd-K works over the dialog) or any
+ * other `openSettings` caller can ask for a section or a workspace while Settings is already
+ * open; the sheet moves in place. Only what differs is a move, and an empty request ("open
+ * Settings") moves nothing, so the section on screen stays. The dialog runs the moves through
+ * its unsaved-changes guard, as it does for a click in the nav or the picker.
+ */
+export function repointMoves(
+  request: SettingsRoute,
+  current: { category: string | null; workspace: string },
+): { category?: string; workspace?: string } | null {
+  const moves: { category?: string; workspace?: string } = {};
+  if (request.workspace && request.workspace !== current.workspace) moves.workspace = request.workspace;
+  if (request.category && request.category !== current.category) moves.category = request.category;
+  return moves.workspace !== undefined || moves.category !== undefined ? moves : null;
+}
+
 // ---------------------------------------------------------------- scope
 
 export interface ScopeSummary {

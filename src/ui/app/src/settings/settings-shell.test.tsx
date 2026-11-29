@@ -39,6 +39,7 @@ import {
   recallScroll,
   rememberScroll,
   resolveCategory,
+  repointMoves,
   scopeSummaryText,
   settingsFrameClass,
   withSettingsRoute,
@@ -385,5 +386,20 @@ describe("the sections split out of Cloud", () => {
     expect(html).toMatch(/data-settings-group="global"[\s\S]*data-settings-category="integrations"[\s\S]*data-settings-group="workspace"/);
     expect(html).not.toContain("Applies to staple only");
     expect(html).not.toContain("data-settings-workspace-picker");
+  });
+});
+
+describe("a second open while Settings is open", () => {
+  const current = { category: "statuses", workspace: "alpha" };
+  it("moves only what the request changes, so the dialog can guard it", () => {
+    expect(repointMoves({ category: "cloud", workspace: "" }, current)).toEqual({ category: "cloud" });
+    expect(repointMoves({ category: "members", workspace: "beta" }, current)).toEqual({ category: "members", workspace: "beta" });
+    expect(repointMoves({ category: "statuses", workspace: "beta" }, current)).toEqual({ workspace: "beta" });
+  });
+
+  it("moves nothing for a plain open or a request for what is already shown", () => {
+    // "Open Settings" from the palette over an open sheet keeps the section on screen.
+    expect(repointMoves({ category: "", workspace: "" }, current)).toBeNull();
+    expect(repointMoves({ category: "statuses", workspace: "alpha" }, current)).toBeNull();
   });
 });

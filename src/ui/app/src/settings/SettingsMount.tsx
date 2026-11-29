@@ -44,7 +44,7 @@ import {
 } from "@/lib/back-to-close";
 import { onOpenSettings } from "@/lib/shell-events";
 import { rememberWorkspace } from "@/lib/session-workspace";
-import { SettingsDialog } from "./SettingsDialog";
+import { SettingsDialog, type RepointRequest } from "./SettingsDialog";
 import { closeAction, readSettingsRoute, withSettingsRoute, type SettingsRoute } from "./settings-shell";
 
 export function SettingsMount() {
@@ -59,6 +59,8 @@ export function SettingsMount() {
   held.current = route;
   /** Bumped when Back was held; the dialog decides through its own guard (`leaveRequest`). */
   const [leaveRequest, setLeaveRequest] = useState(0);
+  /** A request to move the open sheet; each new `seq` is one request (SettingsDialog). */
+  const [repoint, setRepoint] = useState<RepointRequest | null>(null);
 
   useEffect(
     () =>
@@ -68,10 +70,10 @@ export function SettingsMount() {
         // Queued behind whatever was closing when this was asked for — the drawer the gear
         // sits in, the palette — so the entry lands on top of the page, not under a Back.
         whenHistoryIsFree(() => {
-          // Already open (the palette re-dispatching over an open shell): re-point it in place.
+          // Already open (the palette re-dispatching over an open shell): the dialog re-points
+          // itself, through its unsaved-changes guard (`repointMoves`).
           if (readSettingsRoute(window.location.search)) {
-            replaceUrl(withSettingsRoute(window.location.href, category, workspace || undefined));
-            setRoute(readSettingsRoute(window.location.search));
+            setRepoint((previous) => ({ category, workspace, seq: (previous?.seq ?? 0) + 1 }));
             return;
           }
           entry.current = pushOverlayEntry(withSettingsRoute(window.location.href, category, workspace || null));
@@ -165,6 +167,7 @@ export function SettingsMount() {
       onWorkspaceChange={focusWorkspace}
       onOpenChange={onOpenChange}
       leaveRequest={leaveRequest}
+      repoint={repoint}
     />
   );
 }
