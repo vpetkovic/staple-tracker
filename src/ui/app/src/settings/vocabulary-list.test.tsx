@@ -193,7 +193,7 @@ describe("the Task types editor is the same rows in one group, with the default 
 
   it("marks the default type, and offers Set as default on every other one", () => {
     expect(kinds).toMatch(/data-vocabulary-row="task"[\s\S]*?>Default</);
-    expect(kinds).not.toMatch(/data-vocabulary-row="epic"[^]*?data-vocabulary-row="task"[^]*?>Default<[^]*?data-vocabulary-row="epic"/);
+    expect([...kinds.matchAll(/>Default</g)]).toHaveLength(1);
     const task = kindList.find((row) => row.id === "task")!;
     const bug = kindList.find((row) => row.id === "bug")!;
     expect(rowMenu({ row: task, rows: kindList, isDefault: true, glyphs: true }).setDefault).toBe(false);

@@ -243,6 +243,13 @@ export function defaultAfterRemoval(input: { removing: string; draftDefault: str
 
 const NO_MIGRATE = "__none__";
 
+/**
+ * 44px touch targets for the controls this page composes itself, drawn at 24px and 28px: the
+ * invisible area grows on a coarse pointer, never the control (the blocks' `TAP` is for 32px).
+ */
+const TAP_24 = "relative before:absolute before:inset-x-0 before:-inset-y-1 pointer-coarse:before:-inset-y-2.5";
+const TAP_28 = "relative before:absolute before:inset-x-0 before:-inset-y-1 pointer-coarse:before:-inset-y-2";
+
 interface KindSettingsDraft {
   glyphs: GlyphMap;
   defaultKind: string;
@@ -425,7 +432,11 @@ export function VocabularyList({
         key={row.id}
         data-vocabulary-row={row.id}
         data-invalid={refusedRow === row.id ? "" : undefined}
-        className={cn("group/row hover:bg-surface-hover", refusedRow === row.id && "bg-[var(--plain-risk-bg)]")}
+        className={cn(
+          // The title's own clipping would cut the label field's touch area to its line.
+          "hover:bg-surface-hover [&_span:has(>label[data-tap])]:overflow-visible",
+          refusedRow === row.id && "bg-[var(--plain-risk-bg)]",
+        )}
         icon={
           kindSettings ? (
             <button
@@ -437,7 +448,7 @@ export function VocabularyList({
               title="Change icon"
               disabled={disabled}
               onClick={() => setPicking((open) => (open === row.id ? null : row.id))}
-              className={cn(ICON_BUTTON, "before:absolute before:-inset-1.5 text-foreground")}
+              className={cn(ICON_BUTTON, "text-foreground")}
             >
               <GlyphPreview kind={row.id} appearance={draftAppearance(settings.glyphs, row)} size={PREVIEW_SIZES.row} />
             </button>
@@ -544,7 +555,7 @@ export function VocabularyList({
             disabled={disabled}
             onClick={() => undo(row.id)}
             aria-label={`Undo deleting ${row.label}`}
-            className={cn("h-6 min-h-0 rounded-md px-2 text-label text-foreground hover:bg-surface-active focus-ring", TAP)}
+            className={cn("h-6 min-h-0 rounded-md px-2 text-label text-foreground hover:bg-surface-active focus-ring", TAP_24)}
           >
             Undo
           </button>
@@ -672,27 +683,30 @@ function LabelField({
     else setLabel(row.label);
   };
   return (
-    <input
-      value={label}
-      data-vocabulary-label
-      aria-label={`Label for ${row.id}`}
-      disabled={disabled}
-      size={Math.max(label.length, 4)}
-      onChange={(event) => setLabel(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        onKeyDown(event);
-        if (event.defaultPrevented) return;
-        if (event.key === "Enter") {
-          event.preventDefault();
-          commit();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          setLabel(row.label);
-        }
-      }}
-      className="-mx-1 h-6 min-h-0 max-w-full rounded-md border border-transparent bg-transparent px-1 text-body text-foreground [field-sizing:content] outline-none hover:border-input focus:border-ring focus:bg-background disabled:opacity-100"
-    />
+    // The label element carries the touch area: a press on it focuses the field inside.
+    <label data-tap="" className={cn("inline-flex max-w-full", TAP_24)}>
+      <input
+        value={label}
+        data-vocabulary-label
+        aria-label={`Label for ${row.id}`}
+        disabled={disabled}
+        size={Math.max(label.length, 4)}
+        onChange={(event) => setLabel(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          onKeyDown(event);
+          if (event.defaultPrevented) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            setLabel(row.label);
+          }
+        }}
+        className="-mx-1 h-6 min-h-0 max-w-full rounded-md border border-transparent bg-transparent px-1 text-body text-foreground [field-sizing:content] outline-none hover:border-input focus:border-ring focus:bg-background disabled:opacity-100"
+      />
+    </label>
   );
 }
 
@@ -730,7 +744,7 @@ function RowMenu({
           data-vocabulary-more={row.id}
           disabled={disabled}
           onKeyDown={onKeyDown}
-          className={cn(ICON_BUTTON, "before:absolute before:-inset-1.5")}
+          className={ICON_BUTTON}
         >
           <Ellipsis className="size-4" aria-hidden />
         </button>
@@ -818,7 +832,7 @@ function RemoveConfirm({
       <span className="text-label text-text-secondary">{message}</span>
       {needsMigrate ? (
         <Select value={migrateTo} onValueChange={setMigrateTo} disabled={disabled}>
-          <SelectTrigger size="sm" aria-label={`Move tasks from ${row.id} to`} className="h-7 min-h-0 w-[11rem] text-body">
+          <SelectTrigger size="sm" aria-label={`Move tasks from ${row.id} to`} className={cn("h-7 min-h-0 w-[11rem] text-body", TAP_28)}>
             <SelectValue placeholder="Choose one" />
           </SelectTrigger>
           <SelectContent>
@@ -831,14 +845,14 @@ function RemoveConfirm({
         </Select>
       ) : null}
       <span className="ml-auto flex items-center gap-1.5">
-        <Button type="button" variant="ghost" size="sm" className="h-7 min-h-0 text-body" onClick={onCancel} disabled={disabled}>
+        <Button type="button" variant="ghost" size="sm" className={cn("h-7 min-h-0 text-body", TAP_28)} onClick={onCancel} disabled={disabled}>
           Cancel
         </Button>
         <Button
           type="button"
           variant="destructive"
           size="sm"
-          className="h-7 min-h-0 text-body"
+          className={cn("h-7 min-h-0 text-body", TAP_28)}
           disabled={disabled || (needsMigrate && migrateTo === NO_MIGRATE)}
           onClick={() => onRemove(migrateTo === NO_MIGRATE ? null : migrateTo)}
         >
@@ -892,7 +906,7 @@ function AddRow({
           type="button"
           disabled={disabled}
           onClick={onOpen}
-          className="flex h-8 min-h-0 w-full items-center gap-2.5 px-3 text-left text-body text-text-tertiary hover:bg-surface-hover hover:text-foreground focus-ring disabled:opacity-50"
+          className={cn("flex h-8 min-h-0 w-full items-center gap-2.5 px-3 text-left text-body text-text-tertiary hover:bg-surface-hover hover:text-foreground focus-ring disabled:opacity-50", TAP)}
         >
           <Plus aria-hidden className="size-4" />
           {empty ? `No ${noun} in this group yet. Add one` : `Add ${noun}`}
@@ -906,7 +920,7 @@ function AddRow({
     onAdd(effectiveId, label);
     reset();
   };
-  const fieldClass = "h-7 min-h-0 min-w-0 rounded-md border bg-background px-2 text-body focus-ring outline-none";
+  const fieldClass = "h-7 min-h-0 w-full min-w-0 rounded-md border bg-background px-2 text-body focus-ring outline-none";
   return (
     <li data-vocabulary-add={groupKey} data-open="" className="px-3 py-2">
       <form
@@ -924,34 +938,38 @@ function AddRow({
         }}
       >
         <Plus aria-hidden className="size-4 shrink-0 text-text-tertiary" />
-        <input
-          // A deliberate press on "Add" opened this; the field it opened is where typing goes.
-          autoFocus
-          aria-label={`New ${noun} name`}
-          placeholder="Name"
-          value={label}
-          disabled={disabled}
-          onChange={(event) => setLabel(event.target.value)}
-          className={cn(fieldClass, "w-40 flex-1 basis-32")}
-        />
-        <input
-          aria-label={`New ${noun} id`}
-          aria-invalid={idError ? true : undefined}
-          placeholder="id"
-          value={effectiveId}
-          disabled={disabled}
-          onChange={(event) => {
-            setIdEdited(true);
-            setId(event.target.value);
-          }}
-          className={cn(fieldClass, "w-36 basis-28 font-mono text-label text-text-secondary")}
-        />
+        <label className={cn("min-w-0 flex-1 basis-32", TAP_28)}>
+          <input
+            // A deliberate press on "Add" opened this; the field it opened is where typing goes.
+            autoFocus
+            aria-label={`New ${noun} name`}
+            placeholder="Name"
+            value={label}
+            disabled={disabled}
+            onChange={(event) => setLabel(event.target.value)}
+            className={fieldClass}
+          />
+        </label>
+        <label className={cn("w-36 basis-28", TAP_28)}>
+          <input
+            aria-label={`New ${noun} id`}
+            aria-invalid={idError ? true : undefined}
+            placeholder="id"
+            value={effectiveId}
+            disabled={disabled}
+            onChange={(event) => {
+              setIdEdited(true);
+              setId(event.target.value);
+            }}
+            className={cn(fieldClass, "font-mono text-label text-text-secondary")}
+          />
+        </label>
         <span className="ml-auto flex items-center gap-1.5">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-7 min-h-0 text-body"
+            className={cn("h-7 min-h-0 text-body", TAP_28)}
             onClick={() => {
               reset();
               onCancel();
@@ -959,7 +977,7 @@ function AddRow({
           >
             Cancel
           </Button>
-          <Button type="submit" size="sm" className="h-7 min-h-0 text-body" disabled={disabled || effectiveId.trim() === "" || idError !== null}>
+          <Button type="submit" size="sm" className={cn("h-7 min-h-0 text-body", TAP_28)} disabled={disabled || effectiveId.trim() === "" || idError !== null}>
             Add
           </Button>
         </span>

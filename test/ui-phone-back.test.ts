@@ -869,7 +869,9 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     }
   }, 60_000);
 
-  it("a phone edits statuses as cards: a wide label, 44px controls, nothing off the side", async () => {
+  // DELIBERATELY CHANGED: a phone edits statuses in the desk's rows (no card per entry), with
+  // controls at the desk's drawn size and 44px touch targets through their invisible area.
+  it("a phone edits statuses in the same rows: desk-size controls, 44px targets, nothing off the side", async () => {
     const { page: p, context } = await page("/?view=tasks&settings=statuses&settings-ws=alpha");
     await settle(p, 600);
     const m = await p.evaluate(() => {
@@ -879,20 +881,18 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
         return { w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right) };
       };
       return {
-        layout: document.querySelector("[data-vocabulary-layout]")?.getAttribute("data-vocabulary-layout"),
+        cards: document.querySelectorAll("[data-vocabulary-card]").length,
         label: box('input[aria-label="Label for todo"]'),
-        category: box('[aria-label="Category for todo"]'),
-        more: box('[aria-label="More for To do"], [aria-label^="More for"]'),
+        more: box('[data-vocabulary-more="todo"]'),
         overflow: pane.scrollWidth - pane.clientWidth,
       };
     });
-    expect(m.layout).toBe("cards");
-    expect(m.label.w).toBeGreaterThanOrEqual(200);
-    expect(m.label.h).toBeGreaterThanOrEqual(44);
-    expect(m.category.h).toBeGreaterThanOrEqual(44);
-    expect(Math.min(m.more.w, m.more.h)).toBeGreaterThanOrEqual(44);
+    expect(m.cards).toBe(0);
+    expect(m.label.h).toBeLessThan(40);
+    expect(m.more.h).toBeLessThan(40);
     expect(m.more.right).toBeLessThanOrEqual(390);
     expect(m.overflow).toBeLessThanOrEqual(1);
+    await atLeast44(p, '[data-vocabulary-more="todo"]');
     await context.close();
   }, 30_000);
 
@@ -920,7 +920,8 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     const label = p.getByRole("textbox", { name: "Label for todo" });
     await label.fill("Ready to start");
     await label.press("Enter");
-    await p.getByRole("button", { name: "Save changes" }).click();
+    // DELIBERATELY CHANGED: the Statuses footer names its button "Save".
+    await p.getByRole("button", { name: "Save", exact: true }).click();
     // Past two poll intervals: a second reload would have happened by now.
     await settle(p, 4000);
     expect(reads).toHaveLength(1);
