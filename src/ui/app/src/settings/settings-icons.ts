@@ -9,7 +9,7 @@ const ICONS: Record<string, LucideIcon> = {
   integrations: Plug,
   cloud: Cloud,
   "hub-registry": HardDrive,
-  telemetry: Plug, BatteryMedium,
+  telemetry: BatteryMedium,
   machine: Monitor,
   statuses: CircleDashed,
   kinds: Shapes,

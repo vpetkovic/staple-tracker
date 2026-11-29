@@ -25,8 +25,11 @@
  * to the service on every visit to settings.
  */
 import { useCallback, useRef, useEffect, useState, type ReactNode } from "react";
+import { AlertTriangle, Check, MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 import {
   adoptHubIdentity,
   adoptHubRegistry,
@@ -54,7 +57,7 @@ import type {
 } from "@/lib/types";
 import { ConnectFields, EMPTY_DRAFT, Facts, type ConnectDraft } from "./cloud-fields";
 import { connectFormProblem, hubRegistryControl } from "./cloud-settings";
-import { DestructiveConfirm, Field, InlineError, Section } from "./form/primitives";
+import { DestructiveConfirm, Field, InlineError } from "./form/primitives";
 import {
   HUB_CONNECT_DISCLOSURE,
   HUB_DISCONNECT_WARNING,
@@ -74,6 +77,18 @@ import {
   showsReason,
   type HubRegistryAction,
 } from "./hub-registry-settings";
+import {
+  CONTROL,
+  Details,
+  Facts as FactList,
+  ICON_BUTTON,
+  Notice,
+  PageGroup,
+  Row,
+  Rows,
+  StateChip,
+  TAP,
+} from "./page/blocks";
 
 /** What an identity press ended in. `notice` is the core's orphan sentence, or null. */
 export interface HubIdentityOutcome {
@@ -176,26 +191,43 @@ export interface HubRegistryPanelProps {
   locked: boolean;
 }
 
-/** A block of the panel: a small heading and its contents. */
-function Block({ name, title, children }: { name: string; title: string; children: ReactNode }) {
+/** Where a step is: done, the next thing to do, or waiting on an earlier step. */
+type StepState = "done" | "ready" | "waiting";
+
+/** The step's number in a small circle, or a check once it is done. */
+function StepMarker({ step, state }: { step: number; state: StepState }) {
+  if (state === "done") return <Check aria-hidden className="text-[var(--plain-ok-fg)]" />;
   return (
-    <div data-hub-registry-block={name} className="space-y-2 border-t pt-3">
-      <h5 className="text-[12px] font-medium text-muted-foreground">{title}</h5>
-      {children}
-    </div>
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-4 items-center justify-center rounded-full border text-[10px] leading-none font-medium tabular-nums",
+        state === "ready" ? "border-border-strong text-foreground" : "text-text-tertiary",
+      )}
+    >
+      {step}
+    </span>
   );
 }
 
-/** One line saying why a control is unavailable. Rendered, not only a tooltip. */
-function Blocked({ reason }: { reason: string | null }) {
-  if (reason === null) return null;
-  return <p className="text-[11px] leading-relaxed text-muted-foreground">{reason}</p>;
+/** A step's title: muted while it waits, and numbered for a screen reader as it is on screen. */
+function StepTitle({ step, state, children }: { step: number; state: StepState; children: ReactNode }) {
+  return (
+    <span className={cn(state === "waiting" && "text-text-tertiary")}>
+      <span className="sr-only">Step {step}: </span>
+      {children}
+    </span>
+  );
+}
+
+/** The state chip a step that cannot be acted on yet carries: which step it waits for. */
+function Waiting({ step }: { step: number }) {
+  return <StateChip>After step {step}</StateChip>;
 }
 
 /**
- * A press button. `title` carries the reason for a pointer; the reason is also
- * rendered beside the controls by the caller, because a tooltip is not an
- * explanation on a phone.
+ * A press button. `title` carries the reason it is unavailable; the step's chip says
+ * which step it waits for, so the page does not repeat a sentence per button.
  */
 function Press({
   action,
@@ -221,6 +253,7 @@ function Press({
       type="button"
       size="sm"
       variant={variant}
+      className={cn(CONTROL, TAP)}
       data-hub-registry-action={action}
       data-disabled={blocked !== null ? "true" : "false"}
       disabled={blocked !== null || locked || state.busy !== null}
@@ -232,57 +265,115 @@ function Press({
   );
 }
 
-/** The four facts about the hub's registry, as tiles — the same shape as the hub's counts. */
-function RegistryTiles({ report }: { report: HubCloudReport }) {
-  const { hubId, endpoint, connected, consent, backup } = report.self.registry;
-  const host = endpoint === null ? null : endpoint.replace(/^https?:\/\//, "");
-  const tiles = [
-    { label: "Registry id", value: hubId === null ? "None" : shortId(hubId) },
-    { label: "Service", value: connected && host !== null ? host : "Not connected" },
-    { label: "Publishing", value: consent ? "On" : "Off" },
-    { label: "Hub backups", value: backup ? "On" : "Off" },
-  ];
+/** A plain button inside a step's `below`: a form's submit, a cancel, a close. */
+const SMALL = cn(CONTROL, TAP);
+
+/**
+ * The page's switch, drawn over a real checkbox. The input stays the control: the
+ * publish consent's evidence travels through its `onChange`, and a screen reader and
+ * the suite both read it as the input it is. The thumb is its picture.
+ */
+function SwitchBox({ children }: { children: ReactNode }) {
   return (
-    <dl data-hub-registry-tiles className="grid grid-cols-2 gap-2 md:grid-cols-4">
-      {tiles.map((tile) => (
-        <div key={tile.label} className="flex min-w-0 flex-col-reverse rounded-md border px-3 py-2">
-          <dt className="text-[11px] leading-snug text-muted-foreground">{tile.label}</dt>
-          <dd className="truncate text-[15px] leading-tight font-semibold" title={tile.value}>
-            {tile.value}
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <label className="relative inline-flex shrink-0 cursor-pointer before:absolute before:-inset-2 pointer-coarse:before:-inset-x-1.5 pointer-coarse:before:-inset-y-[13px] has-disabled:cursor-not-allowed">
+      {children}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute top-[2px] left-[2px] size-3.5 rounded-full bg-background shadow-sm transition-transform peer-checked:translate-x-[14px]"
+      />
+    </label>
+  );
+}
+
+/** The input's own classes: the track. Pair with `SwitchBox`. */
+const SWITCH_INPUT =
+  "peer m-0 h-[18px] min-h-0 w-8 cursor-pointer appearance-none rounded-full bg-surface-active transition-colors checked:bg-primary focus-ring disabled:cursor-not-allowed disabled:opacity-50";
+
+/**
+ * A step's buttons sit on its row while the list is wide, and drop under the row when
+ * it is narrow, so a phone keeps the title and the state chip readable. The list is the
+ * container (`Rows` carries `@container`); each set is rendered in both places and the
+ * other is `display: none`, so only one is ever reachable.
+ */
+const WIDE_ONLY = "hidden @min-[40rem]:contents";
+const NARROW_ONLY = "@min-[40rem]:hidden";
+/** On a row whose `below` holds nothing but the narrow copy: no empty gap when wide. */
+const BELOW_IS_NARROW_ONLY = "@min-[40rem]:[&>div:last-child]:hidden";
+
+/** A small group of buttons under a step. */
+function Actions({ children }: { children: ReactNode }) {
+  return <div className="flex flex-wrap items-center gap-2">{children}</div>;
+}
+
+/** What a step opens — a form, a preview, a list — on a sunken surface with no second border. */
+function Opened({ children, className, ...rest }: { children: ReactNode; className?: string } & Record<`data-${string}`, string | undefined>) {
+  return (
+    <div className={cn("space-y-3 rounded-md bg-surface-sunken px-3 py-3", className)} {...rest}>
+      {children}
+    </div>
   );
 }
 
 /**
- * A native disclosure that opens itself when it mounts holding a draft — the shape
- * the workspace connect form uses, for its reason. The summary carries no display
- * utility, so the marker triangle survives; on a phone it is the only sign this opens.
+ * Step 2 while there is nothing to review yet: the connect form, closed until asked
+ * for. It opens itself when it mounts holding a draft, the shape the workspace connect
+ * form uses, for its reason.
  */
-function Disclosure({
-  name,
-  summary,
+function ConnectFormStep({
+  state: stepState,
   hasDraft,
-  children,
+  disabledReason,
+  chip,
+  secondary,
+  form,
 }: {
-  name: string;
-  summary: string;
+  state: StepState;
   hasDraft: boolean;
-  children: ReactNode;
+  /** Why the form cannot be opened yet, or null. */
+  disabledReason: string | null;
+  chip: ReactNode;
+  secondary: ReactNode;
+  form: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(hasDraft);
-  return (
-    <details
-      data-hub-registry-disclosure={name}
-      className="rounded-md border px-3 py-2"
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
+  const opener = (
+    <Button
+      type="button"
+      size="sm"
+      className={SMALL}
+      aria-expanded={false}
+      data-hub-registry-connect-open
+      disabled={disabledReason !== null}
+      title={disabledReason ?? undefined}
+      onClick={() => setOpen(true)}
     >
-      <summary className="cursor-pointer py-1.5 text-[13px] font-medium [@media(pointer:coarse)]:py-0 [@media(pointer:coarse)]:leading-[44px]">{summary}</summary>
-      {children}
-    </details>
+      Connect
+    </Button>
+  );
+  return (
+    <Row
+      className={open ? undefined : BELOW_IS_NARROW_ONLY}
+      data-hub-registry-step="connection"
+      data-step-state={stepState}
+      icon={<StepMarker step={2} state={stepState} />}
+      title={<StepTitle step={2} state={stepState}>Connect to your sync service</StepTitle>}
+      secondary={secondary}
+      trailing={
+        <>
+          {chip}
+          {open ? null : <span className={WIDE_ONLY}>{opener}</span>}
+        </>
+      }
+      below={
+        open ? (
+          <div data-hub-registry-disclosure="connect">{form(() => setOpen(false))}</div>
+        ) : (
+          <div className={NARROW_ONLY}>
+            <Actions>{opener}</Actions>
+          </div>
+        )
+      }
+    />
   );
 }
 
@@ -302,29 +393,27 @@ export function AdoptionView({
   const clears = (id: string | null) => id !== null && retiring.includes(id);
   return (
     <div data-hub-registry-adoption={report.dryRun ? "preview" : "applied"} className="space-y-2">
-      <p className="text-[12px] leading-relaxed">{adoptionSummary(report)}</p>
-      <ul className="m-0 list-none space-y-1 p-0">
+      <p className="text-label">{adoptionSummary(report)}</p>
+      <ul className="m-0 list-none divide-y rounded-md border bg-surface-raised p-0">
         {report.decisions.map((decision) => (
           <li
             key={`${decision.entry.repositoryId ?? "none"}:${decision.entry.slug}`}
             data-hub-registry-decision={decision.entry.slug}
             data-outcome={decision.outcome}
-            className="rounded-md border px-2 py-1"
+            className="px-3 py-1.5"
           >
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="text-[12px] font-medium">{decision.entry.slug}</span>
-              <span className="text-[11px] text-muted-foreground">{decision.entry.prefix}</span>
-              <span className="text-[10px] uppercase text-muted-foreground">
-                {decisionLabel(decision, report.dryRun)}
-              </span>
+              <span className="text-body">{decision.entry.slug}</span>
+              <span className="text-label text-text-tertiary">{decision.entry.prefix}</span>
+              <span className="ml-auto text-label text-text-secondary">{decisionLabel(decision, report.dryRun)}</span>
               {clears(decision.entry.repositoryId) ? (
-                <span className="text-[10px] uppercase text-muted-foreground">
+                <span className="text-label text-text-secondary">
                   {report.dryRun ? "opt-out to clear" : "opt-out cleared"}
                 </span>
               ) : null}
             </div>
             {showsReason(decision.outcome) || clears(decision.entry.repositoryId) ? (
-              <p className="text-[11px] leading-relaxed wrap-anywhere text-muted-foreground">{decision.reason}</p>
+              <p className="text-label wrap-anywhere text-text-tertiary">{decision.reason}</p>
             ) : null}
           </li>
         ))}
@@ -333,18 +422,16 @@ export function AdoptionView({
             key={`${decision.link.blockerIdentifier}>${decision.link.blockedIdentifier}`}
             data-hub-registry-link={`${decision.link.blockerIdentifier}>${decision.link.blockedIdentifier}`}
             data-outcome={decision.outcome}
-            className="rounded-md border px-2 py-1"
+            className="px-3 py-1.5"
           >
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="text-[12px] font-medium">
+              <span className="text-body">
                 {decision.link.blockerIdentifier} blocks {decision.link.blockedIdentifier}
               </span>
-              <span className="text-[10px] uppercase text-muted-foreground">
-                {linkLabel(decision, report.dryRun)}
-              </span>
+              <span className="ml-auto text-label text-text-secondary">{linkLabel(decision, report.dryRun)}</span>
             </div>
             {showsReason(decision.outcome) ? (
-              <p className="text-[11px] leading-relaxed wrap-anywhere text-muted-foreground">{decision.reason}</p>
+              <p className="text-label wrap-anywhere text-text-tertiary">{decision.reason}</p>
             ) : null}
           </li>
         ))}
@@ -357,13 +444,13 @@ export function AdoptionView({
 export function PublishView({ report }: { report: PublishReport }) {
   return (
     <div data-hub-registry-publish-report className="space-y-2">
-      <p className="text-[12px] leading-relaxed">{publishSummary(report)}</p>
+      <p className="text-label">{publishSummary(report)}</p>
       {publishGroups(report).map((group) => (
         <div key={group.key} data-hub-registry-publish-group={group.key}>
-          <p className="text-[11px] font-medium">{group.title}</p>
+          <p className="text-label font-medium">{group.title}</p>
           <ul className="m-0 mt-0.5 list-disc space-y-0.5 pl-4">
             {group.lines.map((line, index) => (
-              <li key={`${index}:${line}`} className="text-[11px] leading-relaxed wrap-anywhere text-muted-foreground">
+              <li key={`${index}:${line}`} className="text-label wrap-anywhere text-text-tertiary">
                 {line}
               </li>
             ))}
@@ -376,7 +463,7 @@ export function PublishView({ report }: { report: PublishReport }) {
 
 /**
  * THE HUB'S PUBLISH CONSENT — S22 (STA-283), moved here from the hub panel by STA-289
- * so it sits with the Publish button it unlocks.
+ * so it sits with the Publish button it unlocks. Step 3 of the page.
  *
  * The disclosure is rendered from the report, never retyped: `REGISTRY_DISCLOSURE` —
  * *"a machine that publishes its registry tells the service the
@@ -386,51 +473,86 @@ export function PublishView({ report }: { report: PublishReport }) {
  * hands back the sentence it rendered, which is what `setRegistryConsent` requires
  * as evidence a surface displayed it.
  */
-function RegistryConsent({
+function PublishStep({
   report,
-  busy,
+  state,
   locked,
+  blocks,
   onConsent,
-  reasonStated,
+  onPublish,
 }: {
   report: HubCloudReport;
-  busy: boolean;
+  state: HubRegistryState;
   locked: boolean;
+  blocks: Record<HubRegistryAction, string | null>;
   onConsent: (enabled: boolean, disclosure: string) => void;
-  /** The panel already says, once, that nothing here works until the hub is connected. */
-  reasonStated: boolean;
+  onPublish: () => void;
 }) {
   const control = hubRegistryControl(report);
   const disabled = control.disabledReason !== null;
+  const busy = state.busy === "consent";
+  const stepState: StepState = disabled ? "waiting" : control.value ? "done" : "ready";
+  const publishNow = (
+    <Press
+      action="publish"
+      label="Publish now"
+      busyLabel="Publishing…"
+      state={state}
+      locked={locked}
+      blocked={blocks.publish}
+      onPress={onPublish}
+    />
+  );
   return (
-    <div data-cloud-hub-registry>
-      <Field id="cloud-hub-registry" label={control.label} description={control.description}>
-        {(aria) => (
-          <label className="flex min-h-8 items-center gap-2 text-[13px] [@media(pointer:coarse)]:min-h-11">
+    <Row
+      className={state.publish === null ? BELOW_IS_NARROW_ONLY : undefined}
+      data-hub-registry-step="publish"
+      data-step-state={stepState}
+      data-cloud-hub-registry=""
+      icon={<StepMarker step={3} state={stepState} />}
+      title={<StepTitle step={3} state={stepState}>Publish the list</StepTitle>}
+      secondary={
+        <span data-cloud-hub-registry-disclosure>
+          {report.self.registry.disclosure.charAt(0).toUpperCase()}
+          {report.self.registry.disclosure.slice(1)}
+        </span>
+      }
+      trailing={
+        <>
+          {busy ? (
+            <StateChip>Saving…</StateChip>
+          ) : disabled ? (
+            <Waiting step={2} />
+          ) : (
+            <StateChip tone={control.value ? "ok" : "neutral"}>{control.value ? "On" : "Off"}</StateChip>
+          )}
+          <span className={WIDE_ONLY}>{publishNow}</span>
+          <SwitchBox>
             <input
-              {...aria}
+              id="cloud-hub-registry"
               type="checkbox"
               role="switch"
+              aria-label="Publish this computer's workspace list"
               data-cloud-hub-registry-toggle
               aria-checked={control.value}
               checked={control.value}
-              disabled={disabled || locked}
+              disabled={disabled || locked || state.busy !== null}
               title={control.disabledReason ?? control.description}
               onChange={(event) => onConsent(event.target.checked, report.self.registry.disclosure)}
-              className="accent-primary size-4"
+              className={SWITCH_INPUT}
             />
-            <span>{busy ? "Saving…" : control.value ? "On" : "Off"}</span>
-          </label>
-        )}
-      </Field>
-      <p data-cloud-hub-registry-disclosure className="mt-1 text-[12px] leading-relaxed">
-        {report.self.registry.disclosure.charAt(0).toUpperCase()}
-        {report.self.registry.disclosure.slice(1)}
-      </p>
-      {disabled && !reasonStated ? (
-        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{control.disabledReason}</p>
-      ) : null}
-    </div>
+          </SwitchBox>
+        </>
+      }
+      below={
+        <div className="space-y-2">
+          <div className={NARROW_ONLY}>
+            <Actions>{publishNow}</Actions>
+          </div>
+          {state.publish !== null ? <PublishView report={state.publish} /> : null}
+        </div>
+      }
+    />
   );
 }
 
@@ -441,14 +563,6 @@ export function HubRegistryPanel(props: HubRegistryPanelProps) {
   const blocks = hubRegistryBlocks(report);
   const locked = props.locked;
   const registry = report.self.registry;
-  /**
-   * The reason every block below the connection shares while the hub is not
-   * connected, stated ONCE under the connection rather than under each of three
-   * blocks — the grouping every other part of this page does for a reason several
-   * controls share. A block's own line is kept only for a reason that is its own.
-   */
-  const shared = blocks.disconnect;
-  const beyondConnection = (reason: string | null) => (reason === shared ? null : reason);
   const press = (action: HubRegistryAction, label: string, busyLabel: string, onPress: () => void, variant?: "outline" | "default" | "ghost") => (
     <Press
       action={action}
@@ -462,164 +576,243 @@ export function HubRegistryPanel(props: HubRegistryPanelProps) {
     />
   );
 
-  return (
-    <Section title="Workspaces on this computer" error={state.error}>
-      <div data-hub-registry data-stage={stage} className="space-y-3">
-        <RegistryTiles report={report} />
+  const identityState: StepState = registry.hubId === null ? "ready" : "done";
+  const connectionState: StepState = stage === "connected" ? "done" : stage === "no_identity" ? "waiting" : "ready";
+  const backupState: StepState = blocks.backupConsent !== null ? "waiting" : registry.backup ? "done" : "ready";
+  const restoreState: StepState = blocks.adopt !== null ? "waiting" : state.applied !== null ? "done" : "ready";
 
-        {/* ─── IDENTITY ─────────────────────────────────────────────────── */}
-        <Block name="identity" title="Identity">
-          {registry.hubId !== null ? (
-            <p data-hub-registry-id className="font-mono text-[12px] wrap-anywhere">
-              {registry.hubId}
-            </p>
-          ) : (
-            <p className="text-[12px] text-muted-foreground">
-              None yet. Mint one for a new registry, or take on the id another machine published under.
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            {registry.hubId === null ? press("mint", "Mint an id", "Minting…", actions.onMint, "default") : null}
-            {state.identity.open ? null : (
-              <Press
-                action="identity"
-                label={registry.hubId === null ? "Take on an existing id" : "Take on another id"}
-                busyLabel="Working…"
-                state={state}
-                locked={locked}
-                blocked={blocks.identity}
-                onPress={() => actions.onIdentityOpen(true)}
+  const backupPresses = (
+    <>
+      {press("backups", state.backups === null ? "Show backups" : "Refresh", "Asking…", actions.onBackups)}
+      {press("backupCreate", "Take a backup", "Backing up…", actions.onBackupCreate)}
+    </>
+  );
+  const identityForm =
+    state.identity.open && state.identity.confirm === null ? (
+      <Opened data-hub-registry-identity-form="">
+        <Field
+          id="hub-registry-identity"
+          label="Id"
+          description="The id another computer published under, kept with its enrollment secret."
+        >
+          {(aria) => (
+            /* The wrapping label is the field's 44px target on a touch screen; the field stays 32px. */
+            <label className="relative block before:absolute before:inset-x-0 before:-inset-y-1 pointer-coarse:before:-inset-y-1.5">
+              <Input
+                {...aria}
+                value={state.identity.draft}
+                autoComplete="off"
+                spellCheck={false}
+                className={cn(CONTROL, "font-mono")}
+                onChange={(event) => actions.onIdentityDraft(event.target.value)}
               />
-            )}
-          </div>
-          <Blocked reason={blocks.identity} />
+            </label>
+          )}
+        </Field>
+        <Actions>
+          <Button
+            type="button"
+            size="sm"
+            className={SMALL}
+            data-hub-registry-identity-submit
+            disabled={locked || state.busy !== null || state.identity.draft.trim() === ""}
+            onClick={actions.onIdentitySubmit}
+          >
+            {state.busy === "identity" ? "Working…" : "Use this id"}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" className={SMALL} disabled={state.busy !== null} onClick={() => actions.onIdentityOpen(false)}>
+            Cancel
+          </Button>
+        </Actions>
+      </Opened>
+    ) : null;
 
-          {state.identity.open && state.identity.confirm === null ? (
-            <div data-hub-registry-identity-form className="space-y-2 rounded-md border px-3 py-3">
-              <Field
-                id="hub-registry-identity"
-                label="Hub id"
-                description="The id another machine published under, kept with its enrollment secret."
-              >
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    value={state.identity.draft}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="font-mono"
-                    onChange={(event) => actions.onIdentityDraft(event.target.value)}
-                  />
-                )}
-              </Field>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  data-hub-registry-identity-submit
-                  disabled={locked || state.busy !== null || state.identity.draft.trim() === ""}
-                  onClick={actions.onIdentitySubmit}
-                >
-                  {state.busy === "identity" ? "Working…" : "Take on this id"}
-                </Button>
-                <Button type="button" size="sm" variant="ghost" disabled={state.busy !== null} onClick={() => actions.onIdentityOpen(false)}>
-                  Cancel
-                </Button>
-              </div>
-            </div>
-          ) : null}
+  const identityPrimary = registry.hubId === null ? press("mint", "Create an id", "Creating…", actions.onMint, "default") : null;
+  const identitySecondary = state.identity.open ? null : (
+    <Press
+      action="identity"
+      label={registry.hubId === null ? "Use an existing id" : "Use another id"}
+      busyLabel="Working…"
+      state={state}
+      locked={locked}
+      blocked={blocks.identity}
+      onPress={() => actions.onIdentityOpen(true)}
+    />
+  );
+  const identityExtras = identityForm !== null || state.identity.confirm !== null || state.identity.outcome !== null;
+  const adoptPreview = press("adopt", "Preview", "Reading…", actions.onAdoptPreview);
 
-          {/*
-            THE ORPHAN NOTICE, before the yes. Its text is the server's
-            `describeIdentityReplacement` — stated whenever there is a previous id,
-            never branched on whether that id was used, because a disconnect leaves
-            no evidence either way.
-          */}
-          {state.identity.confirm !== null ? (
-            <DestructiveConfirm
-              message={state.identity.confirm.notice}
-              confirmLabel={state.busy === "identity" ? "Working…" : `Take on ${shortId(state.identity.confirm.hubId)}`}
-              disabled={locked || state.busy !== null}
-              onConfirm={actions.onIdentityConfirm}
-              onCancel={() => actions.onIdentityOpen(false)}
-            />
-          ) : null}
 
-          {state.identity.outcome !== null ? (
-            <div data-hub-registry-identity-outcome={state.identity.outcome.kind} className="space-y-1">
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {state.identity.outcome.kind === "minted"
-                  ? "Minted and stored on this machine. It is not a secret: give it to whoever runs the sync service so they can create its repository row."
-                  : state.identity.outcome.kind === "existing"
-                    ? "This hub already had an id; nothing was minted."
-                    : state.identity.outcome.kind === "unchanged"
-                      ? "That is already this hub's id. Nothing changed."
-                      : `This hub is now ${state.identity.outcome.hubId}. Connect it below.`}
-              </p>
-              {state.identity.outcome.notice !== null ? (
-                <p data-hub-registry-orphan-notice className="text-[12px] leading-relaxed">
-                  {state.identity.outcome.notice}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-        </Block>
+  return (
+    <div data-hub-registry data-stage={stage} className="space-y-6 [&_[data-destructive-confirm]_button]:min-h-0">
+      {state.error ? (
+        <Notice tone="danger" icon={AlertTriangle} data-section-error="">
+          {state.error}
+        </Notice>
+      ) : null}
 
-        {/* ─── CONNECTION ───────────────────────────────────────────────── */}
-        <Block name="connection" title="Connection">
+      <PageGroup title="Set up">
+        <Rows className="@container">
+          {/* ─── 1. IDENTITY ──────────────────────────────────────────────── */}
+          <Row
+            className={identityExtras ? undefined : BELOW_IS_NARROW_ONLY}
+            data-hub-registry-step="identity"
+            data-step-state={identityState}
+            icon={<StepMarker step={1} state={identityState} />}
+            title={<StepTitle step={1} state={identityState}>Identity</StepTitle>}
+            secondary="This computer's id for its workspace list."
+            trailing={
+              <>
+                <StateChip tone={registry.hubId === null ? "neutral" : "ok"}>{registry.hubId === null ? "Not set" : "Set"}</StateChip>
+                <span className={WIDE_ONLY}>
+                  {identitySecondary}
+                  {identityPrimary}
+                </span>
+              </>
+            }
+            below={
+              identityPrimary !== null || identitySecondary !== null || identityExtras ? (
+                <div className="space-y-2">
+                  {identityPrimary !== null || identitySecondary !== null ? (
+                    <div className={NARROW_ONLY}>
+                      <Actions>
+                        {identityPrimary}
+                        {identitySecondary}
+                      </Actions>
+                    </div>
+                  ) : null}
+                  {identityForm}
+                  {/*
+                    THE ORPHAN NOTICE, before the yes. Its text is the server's
+                    `describeIdentityReplacement` — stated whenever there is a previous id,
+                    never branched on whether that id was used, because a disconnect leaves
+                    no evidence either way.
+                  */}
+                  {state.identity.confirm !== null ? (
+                    <DestructiveConfirm
+                      message={state.identity.confirm.notice}
+                      confirmLabel={state.busy === "identity" ? "Working…" : `Use ${shortId(state.identity.confirm.hubId)}`}
+                      disabled={locked || state.busy !== null}
+                      onConfirm={actions.onIdentityConfirm}
+                      onCancel={() => actions.onIdentityOpen(false)}
+                    />
+                  ) : null}
+                  {state.identity.outcome !== null ? (
+                    <div data-hub-registry-identity-outcome={state.identity.outcome.kind} className="space-y-1">
+                      <p className="text-label text-text-secondary">
+                        {state.identity.outcome.kind === "minted"
+                          ? "Created and stored on this computer. It is not a secret: give it to whoever runs the sync service so they can set it up there."
+                          : state.identity.outcome.kind === "existing"
+                            ? "This computer already had an id; nothing was created."
+                            : state.identity.outcome.kind === "unchanged"
+                              ? "That is already this computer's id. Nothing changed."
+                              : "This computer now uses that id. Connect it in step 2."}
+                      </p>
+                      {state.identity.outcome.notice !== null ? (
+                        <p data-hub-registry-orphan-notice className="text-label">
+                          {state.identity.outcome.notice}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : undefined
+            }
+          />
+
+          {/* ─── 2. CONNECTION ────────────────────────────────────────────── */}
           {stage === "connected" ? (
-            <>
-              <p className="text-[12px] wrap-anywhere">Connected to {registry.endpoint}.</p>
-              {state.disconnecting ? (
-                <DestructiveConfirm
-                  message={HUB_DISCONNECT_WARNING}
-                  confirmLabel={state.busy === "disconnect" ? "Disconnecting…" : "Disconnect the hub"}
-                  disabled={locked || state.busy !== null}
-                  onConfirm={actions.onDisconnect}
-                  onCancel={() => actions.onAskDisconnect(false)}
-                />
-              ) : (
-                <div>{press("disconnect", "Disconnect the hub", "Disconnecting…", () => actions.onAskDisconnect(true))}</div>
-              )}
-            </>
+            <Row
+              data-hub-registry-step="connection"
+              data-step-state={connectionState}
+              icon={<StepMarker step={2} state={connectionState} />}
+              title={<StepTitle step={2} state={connectionState}>Connect to your sync service</StepTitle>}
+              secondary="This computer's own connection, separate from each workspace's."
+              trailing={
+                <>
+                  <StateChip tone="ok">Connected</StateChip>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button type="button" aria-label="More for the connection" className={ICON_BUTTON}>
+                        <MoreHorizontal aria-hidden />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        variant="destructive"
+                        data-hub-registry-action="disconnect"
+                        disabled={blocks.disconnect !== null || locked || state.busy !== null}
+                        reason={blocks.disconnect ?? undefined}
+                        onSelect={() => actions.onAskDisconnect(true)}
+                      >
+                        {state.busy === "disconnect" ? "Disconnecting…" : "Disconnect"}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              }
+              below={
+                state.disconnecting ? (
+                  <DestructiveConfirm
+                    message={HUB_DISCONNECT_WARNING}
+                    confirmLabel={state.busy === "disconnect" ? "Disconnecting…" : "Disconnect"}
+                    disabled={locked || state.busy !== null}
+                    onConfirm={actions.onDisconnect}
+                    onCancel={() => actions.onAskDisconnect(false)}
+                  />
+                ) : undefined
+              }
+            />
           ) : state.connectPending !== null ? (
-            /*
-              THE CONSENT SCREEN, never collapsed. The facts are the workspace
-              connect's own renderer; the confirm carries only the ticket.
-            */
-            <div data-hub-registry-consent className="space-y-3 rounded-md border px-3 py-3">
-              <h5 className="text-sm font-semibold">
-                {state.connectPending.preview.alreadyConnected ? "Re-connect this hub" : "Connect this hub"}
-              </h5>
-              <Facts facts={hubPreviewFacts(state.connectPending.preview)} />
-              <ul className="list-disc space-y-1 pl-5 text-[12px] leading-relaxed text-muted-foreground">
-                {HUB_CONNECT_DISCLOSURE.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  data-hub-registry-connect-confirm
-                  disabled={locked || state.busy !== null}
-                  onClick={actions.onConnect}
-                >
-                  {state.busy === "connect" ? "Connecting…" : "Connect"}
-                </Button>
-                <Button type="button" size="sm" variant="ghost" disabled={state.busy !== null} onClick={actions.onConnectCancel}>
-                  Cancel
-                </Button>
-              </div>
-            </div>
+            <Row
+              data-hub-registry-step="connection"
+              data-step-state={connectionState}
+              icon={<StepMarker step={2} state={connectionState} />}
+              title={<StepTitle step={2} state={connectionState}>Connect to your sync service</StepTitle>}
+              secondary="Check what connecting does, then confirm."
+              trailing={<StateChip>Not connected</StateChip>}
+              below={
+                /*
+                  THE CONSENT SCREEN, never collapsed. The facts are the workspace
+                  connect's own renderer; the confirm carries only the ticket.
+                */
+                <Opened data-hub-registry-consent="">
+                  <p className="text-body font-medium">
+                    {state.connectPending.preview.alreadyConnected ? "Connect this computer again" : "Connect this computer"}
+                  </p>
+                  <Facts facts={hubPreviewFacts(state.connectPending.preview)} />
+                  <ul className="m-0 list-disc space-y-1 pl-5 text-label text-text-secondary">
+                    {HUB_CONNECT_DISCLOSURE.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                  <Actions>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className={SMALL}
+                      data-hub-registry-connect-confirm
+                      disabled={locked || state.busy !== null}
+                      onClick={actions.onConnect}
+                    >
+                      {state.busy === "connect" ? "Connecting…" : "Connect"}
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" className={SMALL} disabled={state.busy !== null} onClick={actions.onConnectCancel}>
+                      Cancel
+                    </Button>
+                  </Actions>
+                </Opened>
+              }
+            />
           ) : (
-            <>
-              <Disclosure
-                name="connect"
-                summary="Connect the hub to a sync service"
-                hasDraft={state.connectDraft.endpoint !== "" || state.connectDraft.enrollment !== ""}
-              >
-                <div className="mt-3 space-y-3">
+            <ConnectFormStep
+              state={connectionState}
+              hasDraft={state.connectDraft.endpoint !== "" || state.connectDraft.enrollment !== ""}
+              disabledReason={blocks.connect}
+              chip={connectionState === "waiting" ? <Waiting step={1} /> : <StateChip>Not connected</StateChip>}
+              secondary="This computer's own connection, separate from each workspace's."
+              form={(close) => (
+                <Opened className="[&_input:not([type=checkbox])]:h-8 [&_input:not([type=checkbox])]:min-h-0">
                   <ConnectFields
                     idPrefix="hub-registry"
                     draft={state.connectDraft}
@@ -628,12 +821,13 @@ export function HubRegistryPanel(props: HubRegistryPanelProps) {
                       token: state.connectDraft.enrollment,
                     })}
                     onDraft={actions.onConnectDraft}
-                    enrollmentDescription="The secret whoever runs the service created with the hub's repository row, or an existing device token from a machine already connected to this hub."
+                    enrollmentDescription="The secret whoever runs the service created for this computer's list, or an existing device token from a computer already connected to it."
                   />
-                  <div className="flex flex-wrap items-center gap-2">
+                  <Actions>
                     <Button
                       type="button"
                       size="sm"
+                      className={SMALL}
                       data-hub-registry-connect-preview
                       disabled={
                         blocks.connect !== null ||
@@ -648,190 +842,228 @@ export function HubRegistryPanel(props: HubRegistryPanelProps) {
                     >
                       {state.busy === "connect" ? "Reading…" : "Review connection"}
                     </Button>
-                    <span className="text-[12px] text-muted-foreground">Nothing is sent until you confirm.</span>
-                  </div>
-                </div>
-              </Disclosure>
-            </>
+                    <Button type="button" size="sm" variant="ghost" className={SMALL} disabled={state.busy !== null} onClick={close}>
+                      Cancel
+                    </Button>
+                    <span className="text-label text-text-tertiary">Nothing is sent until you confirm.</span>
+                  </Actions>
+                </Opened>
+              )}
+            />
           )}
-          {shared !== null ? (
-            <p data-hub-registry-shared-block className="text-[11px] leading-relaxed text-muted-foreground">
-              {stage === "no_identity"
-                ? "Connecting, publishing, hub backups, restore and adopt need a registry identity first."
-                : "Publishing, hub backups, restore and adopt need the hub connected first."}
-            </p>
-          ) : null}
-        </Block>
 
-        {/* ─── PUBLISH ──────────────────────────────────────────────────── */}
-        <Block name="publish" title="Publish">
-          {/* The switch's value is its receipt; a sentence saying "it is on" under an "On" is noise. */}
-          <RegistryConsent
+          {/* ─── 3. PUBLISH ───────────────────────────────────────────────── */}
+          <PublishStep
             report={report}
-            busy={state.busy === "consent"}
-            locked={locked || state.busy !== null}
+            state={state}
+            locked={locked}
+            blocks={blocks}
             onConsent={actions.onConsent}
-            reasonStated={shared !== null}
+            onPublish={actions.onPublish}
           />
-          <div>{press("publish", "Publish now", "Publishing…", actions.onPublish, "default")}</div>
-          <Blocked reason={beyondConnection(blocks.publish)} />
-          {state.publish !== null ? <PublishView report={state.publish} /> : null}
-        </Block>
 
-        {/* ─── BACKUPS ON THE SERVICE ───────────────────────────────────── */}
-        <Block name="backups" title="Backups on the service">
-          <Field
-            id="hub-registry-backup"
-            label="Keep hub backups on the service"
-            description="Point-in-time copies of the registry, so a lost machine can be restored to a moment. Its own decision, separate from publishing."
-          >
-            {(aria) => (
-              <label className="flex min-h-8 items-center gap-2 text-[13px] [@media(pointer:coarse)]:min-h-11">
-                <input
-                  {...aria}
-                  type="checkbox"
-                  role="switch"
-                  data-hub-registry-backup-toggle
-                  aria-checked={registry.backup}
-                  checked={registry.backup}
-                  disabled={blocks.backupConsent !== null || locked || state.busy !== null}
-                  title={blocks.backupConsent ?? undefined}
-                  onChange={(event) => actions.onBackupConsent(event.target.checked)}
-                  className="accent-primary size-4"
-                />
-                <span>{state.busy === "backupConsent" ? "Asking the service…" : registry.backup ? "On" : "Off"}</span>
-              </label>
-            )}
-          </Field>
-          {state.backupWarning !== null ? <InlineError>{state.backupWarning}</InlineError> : null}
-          <div className="flex flex-wrap items-center gap-2">
-            {press("backups", state.backups === null ? "Show backups" : "Refresh", "Asking the service…", actions.onBackups)}
-            {press("backupCreate", "Take a backup", "Backing up…", actions.onBackupCreate)}
-          </div>
-          <Blocked reason={beyondConnection(blocks.backups)} />
-          {state.backups !== null && state.backups.length === 0 ? (
-            <p className="text-[12px] text-muted-foreground">The service holds no hub backups yet.</p>
-          ) : null}
-          {state.backups !== null && state.backups.length > 0 ? (
-            <ul data-hub-registry-backups className="m-0 list-none space-y-1.5 p-0">
-              {state.backups.map((backup) => (
-                <li
-                  key={backup.backupId}
-                  data-hub-registry-backup={backup.backupId}
-                  data-kind={backup.kind}
-                  className="rounded-md border px-2 py-1.5"
-                >
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="font-mono text-[12px]">{shortId(backup.backupId)}</span>
-                    <span className="rounded border px-1 text-[10px] text-muted-foreground">
-                      {backup.backupId === state.restored?.preRestoreBackupId ? "undo" : backup.kind}
-                    </span>
-                    <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">{backupFacts(backup)}</span>
-                    {state.restoring?.backupId === backup.backupId ? null : (
-                      <Press
-                        action="restore"
-                        label="Restore…"
-                        busyLabel="Restoring…"
-                        state={state}
-                        locked={locked}
-                        blocked={blocks.restore}
-                        onPress={() => actions.onAskRestore(backup)}
-                      />
-                    )}
-                  </div>
-                  {/*
-                    THE RESTORE CONFIRMATION. The CLI's disclosure, from the server,
-                    then a button whose label IS the enumeration — which backup,
-                    which epoch, how many entities. The server compares those three
-                    with its own list and restores nothing if they differ.
-                  */}
-                  {state.restoring?.backupId === backup.backupId && state.restoreNotice !== null ? (
-                    <div data-hub-registry-restore-confirm className="mt-2 space-y-2 rounded-md border border-dashed px-2 py-2">
-                      <p className="text-[12px] font-medium">{state.restoreNotice.headline}</p>
-                      <ul className="list-disc space-y-0.5 pl-5 text-[12px] leading-relaxed text-muted-foreground">
-                        {state.restoreNotice.bullets.map((line) => (
-                          <li key={line}>{line}</li>
-                        ))}
-                      </ul>
-                      <p className="font-mono text-[11px] wrap-anywhere text-muted-foreground">{backup.backupId}</p>
-                      <div className="flex flex-wrap items-center gap-2">
+          {/* ─── 4. BACKUPS ON THE SERVICE ────────────────────────────────── */}
+          <Row
+            className={state.backupWarning === null && state.backups === null && state.restored === null ? BELOW_IS_NARROW_ONLY : undefined}
+            data-hub-registry-step="backups"
+            data-step-state={backupState}
+            icon={<StepMarker step={4} state={backupState} />}
+            title={<StepTitle step={4} state={backupState}>Keep backups</StepTitle>}
+            secondary="Point-in-time copies, so a lost computer can be restored to a moment. Separate from publishing."
+            trailing={
+              <>
+                {state.busy === "backupConsent" ? (
+                  <StateChip>Saving…</StateChip>
+                ) : backupState === "waiting" ? (
+                  <Waiting step={2} />
+                ) : (
+                  <StateChip tone={registry.backup ? "ok" : "neutral"}>{registry.backup ? "On" : "Off"}</StateChip>
+                )}
+                <span className={WIDE_ONLY}>{backupPresses}</span>
+                <SwitchBox>
+                  <input
+                    id="hub-registry-backup"
+                    type="checkbox"
+                    role="switch"
+                    aria-label="Keep backups of the list on the service"
+                    data-hub-registry-backup-toggle
+                    aria-checked={registry.backup}
+                    checked={registry.backup}
+                    disabled={blocks.backupConsent !== null || locked || state.busy !== null}
+                    title={blocks.backupConsent ?? undefined}
+                    onChange={(event) => actions.onBackupConsent(event.target.checked)}
+                    className={SWITCH_INPUT}
+                  />
+                </SwitchBox>
+              </>
+            }
+            below={
+              <div className="space-y-2">
+                {state.backupWarning !== null ? <InlineError>{state.backupWarning}</InlineError> : null}
+                <div className={NARROW_ONLY}>
+                  <Actions>{backupPresses}</Actions>
+                </div>
+                {state.backups !== null && state.backups.length === 0 ? (
+                  <p className="text-label text-text-tertiary">The service holds no backups of the list yet.</p>
+                ) : null}
+                {state.backups !== null && state.backups.length > 0 ? (
+                  <ul data-hub-registry-backups className="m-0 list-none divide-y rounded-md bg-surface-sunken p-0">
+                    {state.backups.map((backup) => (
+                      <li key={backup.backupId} data-hub-registry-backup={backup.backupId} data-kind={backup.kind} className="px-3 py-1.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="font-mono text-label">{shortId(backup.backupId)}</span>
+                          <StateChip>{backup.backupId === state.restored?.preRestoreBackupId ? "undo" : backup.kind}</StateChip>
+                          <span className="min-w-[13rem] flex-1 text-label text-text-tertiary">{backupFacts(backup)}</span>
+                          {state.restoring?.backupId === backup.backupId ? null : (
+                            <Press
+                              action="restore"
+                              label="Restore…"
+                              busyLabel="Restoring…"
+                              state={state}
+                              locked={locked}
+                              blocked={blocks.restore}
+                              onPress={() => actions.onAskRestore(backup)}
+                            />
+                          )}
+                        </div>
+                        {/*
+                          THE RESTORE CONFIRMATION. The CLI's disclosure, from the server,
+                          then a button whose label IS the enumeration — which backup,
+                          which epoch, how many entities. The server compares those three
+                          with its own list and restores nothing if they differ.
+                        */}
+                        {state.restoring?.backupId === backup.backupId && state.restoreNotice !== null ? (
+                          <div data-hub-registry-restore-confirm className="mt-2 space-y-2 rounded-md border border-dashed px-3 py-2">
+                            <p className="text-body font-medium">{state.restoreNotice.headline}</p>
+                            <ul className="m-0 list-disc space-y-0.5 pl-5 text-label text-text-secondary">
+                              {state.restoreNotice.bullets.map((line) => (
+                                <li key={line}>{line}</li>
+                              ))}
+                            </ul>
+                            <p className="font-mono text-label wrap-anywhere text-text-tertiary">{backup.backupId}</p>
+                            <Actions>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                className={SMALL}
+                                data-hub-registry-restore-confirm-button
+                                disabled={locked || state.busy !== null}
+                                onClick={() => actions.onRestore(backup)}
+                              >
+                                {state.busy === "restore" ? "Restoring…" : restoreConfirmLabel(backup)}
+                              </Button>
+                              <Button type="button" size="sm" variant="ghost" className={SMALL} disabled={state.busy !== null} onClick={() => actions.onAskRestore(null)}>
+                                Cancel
+                              </Button>
+                            </Actions>
+                          </div>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {state.restored !== null ? (
+                  <Opened data-hub-registry-restored="" className="space-y-1">
+                    <p className="text-label">{restoreSummary(state.restored)}</p>
+                    {state.restored.preRestoreBackupId !== null ? (
+                      <p data-hub-registry-undo className="text-label wrap-anywhere text-text-tertiary">
+                        Undo: restore {state.restored.preRestoreBackupId}, the copy taken just before. It is in the list above.
+                      </p>
+                    ) : null}
+                    <p className="text-label text-text-tertiary">
+                      {state.adoption !== null && applyLabel(state.adoption.report, state.adoption.retiring) !== null
+                        ? "This machine's hub is unchanged until you apply the adoption below. No workspace is removed from it either way."
+                        : "No workspace is removed from this machine's list by a restore."}
+                    </p>
+                  </Opened>
+                ) : null}
+              </div>
+            }
+          />
+
+          {/* ─── 5. RESTORE ON ANOTHER COMPUTER (ADOPT) ───────────────────── */}
+          <Row
+            className={state.adoption === null && state.applied === null ? BELOW_IS_NARROW_ONLY : undefined}
+            data-hub-registry-step="adopt"
+            data-step-state={restoreState}
+            icon={<StepMarker step={5} state={restoreState} />}
+            title={<StepTitle step={5} state={restoreState}>Restore on another computer</StepTitle>}
+            secondary="Bring the list the service holds onto this computer."
+            trailing={
+              <>
+                {restoreState === "waiting" ? (
+                  <Waiting step={2} />
+                ) : state.applied !== null ? (
+                  <StateChip tone="ok">Applied</StateChip>
+                ) : state.adoption !== null ? (
+                  <StateChip>Previewed</StateChip>
+                ) : null}
+                <span className={WIDE_ONLY}>{adoptPreview}</span>
+              </>
+            }
+            below={
+              <div className="space-y-2">
+                <div className={NARROW_ONLY}>
+                  <Actions>{adoptPreview}</Actions>
+                </div>
+                {state.adoption !== null ? (
+                  <Opened data-hub-registry-adopt-preview="">
+                    <AdoptionView report={state.adoption.report} retiring={state.adoption.retiring} />
+                    <Actions>
+                      {applyLabel(state.adoption.report, state.adoption.retiring) === null ? (
+                        <p className="text-label text-text-tertiary">Nothing to apply: this machine already has all it can take.</p>
+                      ) : (
                         <Button
                           type="button"
                           size="sm"
-                          variant="destructive"
-                          data-hub-registry-restore-confirm-button
+                          className={SMALL}
+                          data-hub-registry-apply
                           disabled={locked || state.busy !== null}
-                          onClick={() => actions.onRestore(backup)}
+                          onClick={actions.onApply}
                         >
-                          {state.busy === "restore" ? "Restoring…" : restoreConfirmLabel(backup)}
+                          {state.busy === "apply" ? "Applying…" : applyLabel(state.adoption.report, state.adoption.retiring)}
                         </Button>
-                        <Button type="button" size="sm" variant="ghost" disabled={state.busy !== null} onClick={() => actions.onAskRestore(null)}>
-                          Cancel
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {state.restored !== null ? (
-            <div data-hub-registry-restored className="space-y-1 rounded-md border px-2 py-2">
-              <p className="text-[12px] leading-relaxed">{restoreSummary(state.restored)}</p>
-              {state.restored.preRestoreBackupId !== null ? (
-                <p data-hub-registry-undo className="text-[11px] leading-relaxed wrap-anywhere text-muted-foreground">
-                  Undo: restore {state.restored.preRestoreBackupId}, the copy taken just before. It is in the list above.
-                </p>
-              ) : null}
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {state.adoption !== null && applyLabel(state.adoption.report, state.adoption.retiring) !== null
-                  ? "This machine's hub is unchanged until you apply the adoption below. No workspace is removed from it either way."
-                  : "No workspace is removed from this machine's list by a restore."}
-              </p>
-            </div>
-          ) : null}
-        </Block>
-
-        {/* ─── ADOPT ────────────────────────────────────────────────────── */}
-        <Block name="adopt" title="Adopt what the service holds">
-          <div>{press("adopt", "Preview adoption", "Reading the service…", actions.onAdoptPreview)}</div>
-          <Blocked reason={beyondConnection(blocks.adopt)} />
-          {state.adoption !== null ? (
-            <div data-hub-registry-adopt-preview className="space-y-2">
-              <AdoptionView report={state.adoption.report} retiring={state.adoption.retiring} />
-              <div className="flex flex-wrap items-center gap-2">
-                {applyLabel(state.adoption.report, state.adoption.retiring) === null ? (
-                  <p className="text-[12px] text-muted-foreground">Nothing to apply: this machine already has all it can take.</p>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    data-hub-registry-apply
-                    disabled={locked || state.busy !== null}
-                    onClick={actions.onApply}
-                  >
-                    {state.busy === "apply" ? "Applying…" : applyLabel(state.adoption.report, state.adoption.retiring)}
-                  </Button>
-                )}
-                <Button type="button" size="sm" variant="ghost" disabled={state.busy !== null} onClick={actions.onDismissAdoption}>
-                  Close
-                </Button>
+                      )}
+                      <Button type="button" size="sm" variant="ghost" className={SMALL} disabled={state.busy !== null} onClick={actions.onDismissAdoption}>
+                        Close
+                      </Button>
+                    </Actions>
+                  </Opened>
+                ) : state.applied !== null ? (
+                  <Opened data-hub-registry-applied="">
+                    <AdoptionView report={state.applied.report} retiring={state.applied.retiring} />
+                    <Actions>
+                      <Button type="button" size="sm" variant="ghost" className={SMALL} onClick={actions.onDismissAdoption}>
+                        Close
+                      </Button>
+                    </Actions>
+                  </Opened>
+                ) : null}
               </div>
-            </div>
-          ) : null}
-          {state.applied !== null ? (
-            <div data-hub-registry-applied className="space-y-2">
-              <AdoptionView report={state.applied.report} retiring={state.applied.retiring} />
-              <Button type="button" size="sm" variant="ghost" onClick={actions.onDismissAdoption}>
-                Close
-              </Button>
-            </div>
-          ) : null}
-        </Block>
-      </div>
-    </Section>
+            }
+          />
+        </Rows>
+      </PageGroup>
+
+      <Details summary="Details">
+        <FactList
+          items={[
+            {
+              label: "Registry id",
+              value: registry.hubId === null ? "None" : <span data-hub-registry-id>{registry.hubId}</span>,
+              mono: registry.hubId !== null,
+            },
+            { label: "Service", value: registry.endpoint ?? "Not connected", mono: registry.endpoint !== null },
+            { label: "Publishing", value: registry.consent ? "On" : "Off" },
+            { label: "Backups on the service", value: registry.backup ? "On" : "Off" },
+          ]}
+        />
+      </Details>
+    </div>
   );
 }
+
 
 /**
  * The state and the calls. `onReport` hands each response's refreshed hub report

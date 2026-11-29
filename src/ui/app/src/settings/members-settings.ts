@@ -11,7 +11,7 @@
  * the service would refuse.
  */
 import type { SettingCategoryView } from "@/lib/settings";
-import type { CloudMember, CloudMemberList, CloudSurfaceReport } from "@/lib/types";
+import type { CloudJoinRequest, CloudMember, CloudMemberList, CloudSurfaceReport } from "@/lib/types";
 
 /**
  * The per-workspace category. Synthetic, like Cloud sync: members live on the sync service
@@ -170,4 +170,28 @@ export function serviceName(endpoint: string): string {
   } catch {
     return endpoint;
   }
+}
+
+/**
+ * The pending requests after an answer. The answer's list when it carried one; otherwise the
+ * held list without the request just approved or denied. The server re-lists after an
+ * approval but swallows a failed re-list and answers without `requests`, and keeping the old
+ * list then left the approved card on screen, where pressing it again could only be refused.
+ */
+export function requestsAfter(
+  held: readonly CloudJoinRequest[],
+  answered: readonly CloudJoinRequest[] | undefined,
+  acted?: string,
+): CloudJoinRequest[] {
+  if (answered) return [...answered];
+  return acted === undefined ? [...held] : held.filter((request) => request.code !== acted);
+}
+
+/**
+ * May an answer for `slug` set the rail's pending-join badge? Only for the workspace the page
+ * is on, which is the one the badge (and the toast's poll) counts. Members can be opened for
+ * any workspace from the picker, and publishing that one's count replaced the page's.
+ */
+export function publishesPendingCount(slug: string, pageSlug: string | null | undefined): boolean {
+  return slug !== "" && slug === pageSlug;
 }

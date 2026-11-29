@@ -134,7 +134,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
 
   return (
     <Command shouldFilter={false} loop value={active} onValueChange={setActive} className="min-h-0 flex-1 rounded-lg">
-      <CommandInput autoFocus value={text} onValueChange={setText} placeholder={pickerPlaceholder(readable.map((c) => c.providerId))} className="pointer-coarse:h-11 pointer-coarse:text-base" />
+      <CommandInput autoFocus value={text} onValueChange={setText} placeholder={pickerPlaceholder(readable.map((c) => c.providerId))} className="min-h-0" />
       {writeError ? (
         <div className="border-b px-3 py-2">
           <InlineError>{writeError}</InlineError>
@@ -171,7 +171,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
                           key={item.key}
                           value={item.key}
                           onSelect={() => void toggle(connection, item)}
-                          className="h-8 gap-2 rounded-md px-2 text-body pointer-coarse:h-11"
+                          className="h-8 gap-2 rounded-md px-2 text-body pointer-coarse:h-9"
                         >
                           <span className="min-w-0 flex-1 truncate" title={item.name}>
                             {item.name}
@@ -204,7 +204,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
                         <CommandItem
                           value={`${connection.id}:${section.kind}:more`}
                           onSelect={() => load(connection, section.kind, text.trim(), section.nextCursor, generation.current)}
-                          className={cn("h-8 rounded-md px-2 text-label text-muted-foreground pointer-coarse:h-11")}
+                          className={cn("h-8 rounded-md px-2 text-label text-muted-foreground pointer-coarse:h-9")}
                         >
                           Show more
                         </CommandItem>

@@ -18,7 +18,7 @@
  * the category's editor is the vocabulary list rather than `FieldsForm` — so the row's
  * glyph picker is its control, and this is where the two are joined.
  */
-import type { SettingCategoryView, SettingOp, WorkspaceSettingsEnvelope } from "@/lib/settings";
+import { settingValueIn, type SettingCategoryView, type SettingOp, type WorkspaceSettingsEnvelope } from "@/lib/settings";
 import type { Refusal } from "@/lib/refusal";
 import type { VocabularyOp } from "@/lib/types";
 import { IntegrationsSection } from "./IntegrationsSection";
@@ -30,13 +30,25 @@ import { FieldsForm } from "./FieldsForm";
 import { AttentionNotificationsField } from "./AttentionNotificationsField";
 import { ATTENTION_NOTIFICATIONS_SETTING } from "@/lib/attention-notify";
 import { VocabularyList } from "./VocabularyList";
-import { servedGlyphMap } from "./glyph-picker/glyph-picker-model";
+import { DEFAULT_KIND_SETTING_KEY, servedGlyphMap } from "./glyph-picker/glyph-picker-model";
 import { sanitizeThroughServer } from "./glyph-picker/sanitize";
 import { kindRows, statusRows } from "./settings-ops";
 import { INTEGRATIONS_CATEGORY_ID, isHubRegistryCategory, isWorkspaceCloudCategory } from "./settings-shell";
 import { isMembersCategory } from "./members-settings";
 import { MembersSection } from "./MembersSection";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
+
+/**
+ * The type a new task really gets, which is what the page marks Default. The stored choice
+ * counts only while it names a configured type; otherwise the store falls back to `task`, then
+ * to the first type (`defaultKind()` in src/core/store.ts), and the page shows that same answer
+ * rather than marking nothing.
+ */
+export function effectiveDefaultKind(chosen: string, kinds: ReadonlyArray<{ id: string }>): string {
+  if (kinds.some((kind) => kind.id === chosen)) return chosen;
+  if (kinds.some((kind) => kind.id === "task")) return "task";
+  return kinds[0]?.id ?? "";
+}
 
 export interface ApplyTo {
   (target: "statuses" | "kinds", ops: VocabularyOp[]): Promise<Refusal | null>;
@@ -116,8 +128,9 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           rows={kindRows(settings.kinds)}
           usage={settings.usage.kinds}
           write={(ops) => applyTo("kinds", ops)}
-          glyphs={{
-            served: servedGlyphMap(settings),
+          kindSettings={{
+            glyphs: servedGlyphMap(settings),
+            defaultKind: effectiveDefaultKind(String(settingValueIn(settings, DEFAULT_KIND_SETTING_KEY)?.value ?? ""), settings.kinds),
             write: (ops) => applyTo("settings", ops),
             sanitize: sanitizeThroughServer,
           }}
@@ -130,10 +143,15 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           definitions={settings.registry.definitions.filter((d) => d.category === category.id)}
           settings={settings}
           write={(ops) => applyTo("settings", ops)}
+          writeGlobal={(ops) => applyTo("global", ops)}
           onDirtyChange={onDirtyChange}
           renderField={(definition) =>
             definition.key === ATTENTION_NOTIFICATIONS_SETTING ? (
-              <AttentionNotificationsField definition={definition} settings={settings} write={(ops) => applyTo("global", ops)} />
+              <AttentionNotificationsField
+                definition={definition}
+                settings={settings}
+                write={(ops) => applyTo("global", ops)}
+              />
             ) : undefined
           }
         />

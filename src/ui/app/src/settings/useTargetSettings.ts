@@ -12,46 +12,54 @@
  * `""` means no workspace has been chosen (All workspaces, nothing remembered): nothing is
  * fetched and `settings` is null, and the section asks which workspace instead.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuthError, getSettings } from "@/lib/api";
 import type { WorkspaceSettingsEnvelope } from "@/lib/settings";
+import { NOTHING_HELD, settleRead, settleWrite, targetView, type HeldTarget } from "./target-settings";
 
 export interface TargetSettings {
   settings: WorkspaceSettingsEnvelope | null;
+  /** The latest read failed. With `settings` null nothing could be loaded; otherwise see `stale`. */
   error: Error | undefined;
-  /** Replace the held envelope with a write's answer, so the form shows it in the same frame. */
-  replace: (next: WorkspaceSettingsEnvelope) => void;
+  /** `settings` is the last good envelope and the latest read of it failed (target-settings.ts). */
+  stale: boolean;
+  /** Replace the held envelope with a write's answer for `target`, so the form shows it in the same frame. */
+  replace: (target: string, next: WorkspaceSettingsEnvelope) => void;
+  /** Read again now: the Retry of an error. */
+  reload: () => void;
 }
 
 export function useTargetSettings(target: string, version: number): TargetSettings {
-  const [held, setHeld] = useState<{ target: string; settings: WorkspaceSettingsEnvelope } | null>(null);
-  const [error, setError] = useState<Error | undefined>(undefined);
+  const [held, setHeld] = useState<HeldTarget>(NOTHING_HELD);
+  const [nonce, setNonce] = useState(0);
+  /** `held`, for the read's start: which write it was issued after (target-settings.ts, rule 3). */
+  const latest = useRef(held);
+  latest.current = held;
 
   useEffect(() => {
     if (target === "") return;
     let alive = true;
+    const read = { target, writes: latest.current.target === target ? latest.current.writes : 0 };
     getSettings({ ws: target })
       .then((next) => {
-        if (!alive) return;
-        setError(undefined);
-        setHeld({ target, settings: next as WorkspaceSettingsEnvelope });
+        if (alive) setHeld((current) => settleRead(current, read, { settings: next as WorkspaceSettingsEnvelope }));
       })
       .catch((caught: unknown) => {
         // An AuthError is re-broadcast by lib/api and swaps in the token screen.
         if (!alive || caught instanceof AuthError) return;
-        setError(caught instanceof Error ? caught : new Error(String(caught)));
+        const error = caught instanceof Error ? caught : new Error(String(caught));
+        setHeld((current) => settleRead(current, read, { error }));
       });
     return () => {
       alive = false;
     };
-  }, [target, version]);
+  }, [target, version, nonce]);
 
   const replace = useCallback(
-    (next: WorkspaceSettingsEnvelope) => setHeld((current) => (current ? { ...current, settings: next } : current)),
+    (written: string, next: WorkspaceSettingsEnvelope) => setHeld((current) => settleWrite(current, written, next)),
     [],
   );
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
 
-  // A held envelope for a previous target is never shown as this one's.
-  const settings = target !== "" && held?.target === target ? held.settings : null;
-  return { settings, error: target === "" ? undefined : error, replace };
+  return { ...targetView(held, target), replace, reload };
 }

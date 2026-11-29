@@ -165,7 +165,7 @@ describe("every breakpoint holds both kinds of category", () => {
       expect(html, which).not.toContain('aria-label="Back to categories"');
     }
     expect(at.fields).toContain('data-settings-field="setting-queue.policy"');
-    expect(at.vocabulary).toContain('data-reorder-row="todo"');
+    expect(at.vocabulary).toContain('data-vocabulary-row="todo"');
   });
 
   /**
@@ -199,7 +199,8 @@ describe("every breakpoint holds both kinds of category", () => {
       expect(html, which).toContain("overflow-x-auto overflow-y-auto");
     }
     expect(content.fields).toContain('data-settings-field="setting-queue.limit"');
-    expect(content.vocabulary).toContain('aria-label="Move Todo up"');
+    // DELIBERATELY CHANGED: moving is in the row's ⋯ menu, whose trigger is what renders.
+    expect(content.vocabulary).toContain('aria-label="More for Todo"');
   });
 
   /**
@@ -211,7 +212,7 @@ describe("every breakpoint holds both kinds of category", () => {
     for (const [which, html] of Object.entries({ fields: at.fields, vocabulary: at.vocabulary })) {
       expect(html, which).toContain('data-layout="two-pane"');
       // The nav is the fixed-width left column, the content the flexible right one.
-      expect(html, which).toContain("w-64 flex-col border-r bg-surface-canvas");
+      expect(html, which).toContain("w-60 flex-col border-r bg-surface-canvas");
       expect(html, which).toContain('data-settings-content="true"');
       expect(html, which).not.toContain(NAV_HIDDEN);
       expect(html, which).not.toContain(CONTENT_HIDDEN);
@@ -219,7 +220,8 @@ describe("every breakpoint holds both kinds of category", () => {
       for (const category of CATEGORIES) expect(html, `${which}/${category.id}`).toContain(`data-settings-category="${category.id}"`);
     }
     expect(at.fields).toContain('data-settings-fields="true"');
-    expect(at.vocabulary).toContain('aria-label="Remove Todo"');
+    // DELIBERATELY CHANGED: Delete is in the row's ⋯ menu, whose trigger is what renders.
+    expect(at.vocabulary).toContain('aria-label="More for Todo"');
   });
 
   /**
@@ -268,7 +270,12 @@ describe("nothing the user typed is lost without them choosing to lose it", () =
     expect(dialog).toMatch(/const close = useCallback\(\(\) => guard\(\(\) => onOpenChange\(false\)\)/);
     // …and there is no fourth, unguarded, way out.
     expect(dialog.match(/onOpenChange\(false\)/g)).toHaveLength(1);
-    expect(dialog.match(/onCategoryChange\(/g)).toHaveLength(1);
+    // Three calls: the click above; a second open while open (the palette), inside the same
+    // guard; and a renamed id's address rewrite, which only ever names the section already
+    // shown, so nothing is left.
+    expect(dialog.match(/onCategoryChange\(/g)).toHaveLength(3);
+    expect(dialog).toMatch(/guard\(\(\) => \{\s*if \(moves\.workspace\) onWorkspaceChange\(moves\.workspace\);\s*if \(moves\.category\) onCategoryChange\(moves\.category\);/);
+    expect(dialog).toMatch(/canonicalCategory\(category\) === active && category !== active\) onCategoryChange\(active\)/);
     // The one other `setPane("nav")` is the phone's system Back from a section to the list.
     // It LOSES NOTHING, which is why it needs no guard: the list and the section are two
     // panes of one mounted form, the draft stays mounted (and dirty) behind the list, and
@@ -344,13 +351,14 @@ describe("nothing the user typed is lost without them choosing to lose it", () =
     expect(source("FieldsForm.tsx")).toMatch(
       /<ConflictBanner[\s\S]*?onReload=\{draft\.cancel\}[\s\S]*?onKeep=\{draft\.keep\}/,
     );
-    // R5d gave the Kinds editor a SECOND draft (the glyph map), so its banner
-    // hands off to a fan-out rather than to one draft — still exactly cancel and
-    // keep, on both halves, and still nothing that reloads on its own.
+    // R5d gave the Kinds editor a SECOND draft (the glyph map, now with the default type),
+    // so its notice hands off to a fan-out rather than to one draft — still exactly cancel
+    // and keep, on both halves, and still nothing that reloads on its own.
+    // DELIBERATELY CHANGED: the banner is the page's conflict `Notice` with Keep and Reload.
     const vocabulary = source("VocabularyList.tsx");
-    expect(vocabulary).toMatch(/<ConflictBanner[\s\S]*?onReload=\{cancelAll\}[\s\S]*?onKeep=\{keepAll\}/);
-    expect(vocabulary).toMatch(/const cancelAll = useCallback\(\(\) => \{\s*draft\.cancel\(\);\s*glyphDraft\.cancel\(\);\s*\}/);
-    expect(vocabulary).toMatch(/const keepAll = useCallback\(\(\) => \{\s*draft\.keep\(\);\s*glyphDraft\.keep\(\);\s*\}/);
+    expect(vocabulary).toMatch(/data-conflict-banner[\s\S]*?onClick=\{keepAll\}[\s\S]*?onClick=\{discardAll\}[\s\S]*?Reload/);
+    expect(vocabulary).toMatch(/const discardAll = useCallback\(\(\) => \{\s*draft\.cancel\(\);\s*settingsDraft\.cancel\(\);/);
+    expect(vocabulary).toMatch(/const keepAll = useCallback\(\(\) => \{\s*draft\.keep\(\);\s*settingsDraft\.keep\(\);\s*\}/);
   });
 
   /**
@@ -363,26 +371,27 @@ describe("nothing the user typed is lost without them choosing to lose it", () =
     const kinds = render({ active: "kinds" });
 
     for (const [which, html] of Object.entries({ statuses, kinds })) {
-      // Every row has a named Remove…
-      expect(html, which).toMatch(/aria-label="Remove [A-Z]/);
+      // DELIBERATELY CHANGED: every row has a named ⋯ menu that holds Delete…
+      expect(html, which).toMatch(/aria-label="More for [A-Z]/);
       // …and pressing it is not the removal: nothing is confirmed, and nothing is queued.
       expect(html, which).not.toContain("data-destructive-confirm");
-      expect(html, which).toMatch(/<button[^>]*disabled=""[^>]*>Save changes<\/button>/);
+      expect(html, which).not.toContain("data-page-footer");
     }
-    expect(statuses).toContain('aria-label="Remove Todo"');
-    expect(kinds).toContain('aria-label="Remove Task"');
+    expect(statuses).toContain('aria-label="More for Todo"');
+    expect(kinds).toContain('aria-label="More for Task"');
     // The usage count that decides whether a target is required is on the row.
-    expect(statuses).toContain(">3<");
+    expect(statuses).toContain(">3 tasks<");
 
     // The confirmation's own contract, where the component builds it.
     const list = source("VocabularyList.tsx");
-    expect(list).toContain('still carry "${row.label}". Move them to:');
-    expect(list).toMatch(/confirmDisabled=\{needsMigrate && migrateTo === NO_MIGRATE\}/);
-    expect(list).toMatch(/aria-label=\{`Migrate \$\{row\.id\} to`\}/);
+    expect(list).toContain('tasks use"} "${row.label}". Move ${usageCount === 1 ? "it" : "them"} to:');
+    expect(list).toMatch(/disabled=\{disabled \|\| \(needsMigrate && migrateTo === NO_MIGRATE\)\}/);
+    expect(list).toMatch(/aria-label=\{`Move tasks from \$\{row\.id\} to`\}/);
     // Unknown usage means ask anyway — the safe direction.
     expect(list).toMatch(/needsMigrate=\{\(value\.usage\[row\.id\] \?\? 1\) > 0\}/);
-    // The op carries the target the picker chose, and only after Remove is pressed.
-    expect(list).toMatch(/onRemove=\{\(id, migrateTo\) => \{\s*edit\(removeOp\(id, migrateTo\)\);/);
+    // The op carries the target the picker chose, and only after Delete is pressed.
+    expect(list).toMatch(/onRemove=\{\(migrateTo\) => remove\(row\.id, migrateTo\)\}/);
+    expect(list).toMatch(/edit\(removeOp\(id, migrateTo\)\);/);
   });
 });
 
@@ -422,16 +431,18 @@ describe("what a screen reader is given", () => {
    * value lives in, and — when there is an error — an `aria-describedby` that names
    * an element that exists, plus `aria-invalid`.
    */
-  it("every rendered field has a label, a scope, and error wiring that points at something real", () => {
+  it("every rendered field has a label, no per-field scope tag, and error wiring that points at something real", () => {
     const html = render({ active: "queue" });
     const ids = fieldIds(html);
     expect(ids).toEqual(["setting-queue.policy", "setting-queue.limit"]);
     for (const id of ids) {
-      expect(html, id).toContain(`for="${id}"`);
-      // The scope tag sits inside this field's block, before the next field starts.
+      // A label points at the control; a described choice (a radio group) is labelled by its heading.
+      expect(html.includes(`for="${id}"`) || html.includes(`aria-labelledby="${id}-label"`), id).toBe(true);
       const marker = `data-settings-field="${id}"`;
       const block = html.slice(html.indexOf(marker) + marker.length).split("data-settings-field=")[0]!;
-      expect(block, id).toMatch(/data-scope-tag="(workspace|global)"/);
+      // DELIBERATELY CHANGED: the page header says once where the page's values live, so no field
+      // carries a scope tag any more (it was "Workspace · workspace" beside every label).
+      expect(block, id).not.toContain("data-scope-tag");
       expect(block, id).toContain(`id="${id}-description"`);
       expect(block, id).toMatch(new RegExp(`aria-describedby="[^"]*${id.replace(".", "\\.")}-description`));
       // Clean, so no error element and no invalid marker. (`aria-invalid:` appears
@@ -466,11 +477,13 @@ describe("what a screen reader is given", () => {
         expect(button.named, `${active}: <button${button.tag}>`).toBe(true);
       }
     }
-    // The action bar's three, by name, on every category.
+    // DELIBERATELY CHANGED: every drafted page (Queue, Statuses, Task types) shows its Save bar
+    // only while there is something to save, so a clean render has none to name. The bar's own
+    // names are pinned where it is rendered dirty (fields-form.test.tsx, vocabulary-list.test.tsx).
     for (const active of ["queue", "statuses", "kinds"]) {
       const html = render({ active });
-      const bar = html.slice(html.indexOf('data-action-bar="true"'));
-      for (const name of ["Save changes", "Cancel"]) expect(bar, `${active}/${name}`).toContain(`>${name}</button>`);
+      expect(html, active).not.toContain("data-settings-footer");
+      expect(html, active).not.toContain('data-action-bar="true"');
     }
   });
 

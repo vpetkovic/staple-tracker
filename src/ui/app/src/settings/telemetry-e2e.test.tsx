@@ -220,7 +220,8 @@ describe("automatic collection, through the section's handlers", () => {
   it("a machine with nothing set up reads Off, with the privacy note", async () => {
     const page = await section();
     const markup = html(page);
-    expect(markup).toContain('data-status="unknown"');
+    // DELIBERATELY CHANGED: the state is the Usage tracking row's chip (StateChip), not a card's corner pill.
+    expect(/>Usage tracking<[\s\S]*?<span data-tone="(\w+)"[^>]*><span[^>]*><\/span>([^<]*)<\/span>/.exec(markup)?.slice(1)).toEqual(["neutral", "Off"]);
     expect(text(markup)).toContain("Usage tracking is off. Nothing is being recorded.");
     expect(text(markup)).toContain(PRIVACY_NOTE);
     expect(markup).not.toContain('data-action="unsetup-plan"');
@@ -562,9 +563,10 @@ describe("live checks", () => {
     expect(on).toContain("Live checks are on. The next check runs within 5 minutes");
     expect(on).toContain("asks chatgpt.com");
     expect(on).toContain("not checked yet");
-    // The privacy line no longer says nothing is sent.
-    expect(on).toContain(LIVE_PRIVACY_NOTE);
-    expect(on).not.toContain(PRIVACY_NOTE);
+    // The privacy line no longer says nothing is sent. DELIBERATELY CHANGED: it sits behind the
+    // row's "What this records" disclosure, so it is read from the whole markup.
+    expect(text(html(page))).toContain(LIVE_PRIVACY_NOTE);
+    expect(text(html(page))).not.toContain(PRIVACY_NOTE);
     page.handlers.onLiveAsk();
     await page.handlers.onLiveConfirm();
     expect((await getBudgetCollection()).polling.livePolling).toBe(false);
