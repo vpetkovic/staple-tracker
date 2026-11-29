@@ -51,6 +51,7 @@ import {
 import {
   actionBarState,
   attributeRefusal,
+  type ActionBarState,
   parseFieldInput,
   sameValue,
   snapshotSignature,
@@ -79,12 +80,14 @@ export interface FieldsFormProps {
 
 export const ANOTHER_DEVICE_NOTICE = "You're viewing this from another device, so changes are off here.";
 const ANOTHER_DEVICE_REASON = "Changes are off on another device";
+/** With `TAP` on a 24px (`xs`) button: its touch area reaches 44px. */
+export const SMALL_TAP = "pointer-coarse:before:-inset-y-2.5";
 
 /** Text with `code` spans. */
 function withCode(text: string): ReactNode {
   const parts = text.split("`");
   if (parts.length < 3) return text;
-  return parts.map((part, index) => (index % 2 === 1 ? <code key={index} className="font-mono text-[0.95em]">{part}</code> : part));
+  return parts.map((part, index) => (index % 2 === 1 ? <code key={index} className="font-mono text-[0.95em] whitespace-nowrap">{part}</code> : part));
 }
 
 function ariaFor(id: string, hasError: boolean): FieldAria {
@@ -104,7 +107,7 @@ function isDescribedChoice(definition: SettingDefinitionView): boolean {
 
 function ResetButton({ label, disabled, onReset }: { label: string; disabled: boolean; onReset: () => void }) {
   return (
-    <button type="button" className={cn(ICON_BUTTON, TAP)} title="Reset to default" aria-label={`Reset ${label} to default`} disabled={disabled} onClick={onReset}>
+    <button type="button" className={ICON_BUTTON} title="Reset to default" aria-label={`Reset ${label} to default`} disabled={disabled} onClick={onReset}>
       <RotateCcw aria-hidden className="size-3.5" />
     </button>
   );
@@ -140,7 +143,7 @@ function Control({
     case "integer": {
       const unit = fieldCopy(definition.key).unit;
       return (
-        <span className="flex items-center gap-2">
+        <label className={cn(TAP, "flex items-center gap-2")}>
           <Input
             {...aria}
             {...typing}
@@ -152,23 +155,26 @@ function Control({
             value={typeof value === "number" || typeof value === "string" ? value : ""}
             disabled={disabled}
             onChange={(event) => onChange(parseFieldInput(schema, event.target.value))}
-            className={cn(CONTROL, "w-20 px-2 font-mono tabular-nums")}
+            className={cn(CONTROL, "w-20 px-2 font-mono tabular-nums md:text-body")}
           />
           {unit ? <span className="text-label text-muted-foreground">{unit}</span> : null}
-        </span>
+        </label>
       );
     }
     case "string":
       return (
-        <Input
+        // A label around the field carries the touch area an <input> cannot draw itself.
+        <label className={cn(TAP, "block w-full")}>
+          <Input
           {...aria}
           {...typing}
           type="text"
           value={typeof value === "string" ? value : ""}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
-          className={cn(CONTROL, "w-full px-2.5")}
+          className={cn(CONTROL, "w-full px-2.5 md:text-body")}
         />
+        </label>
       );
     case "enum":
       return (
@@ -178,7 +184,7 @@ function Control({
             aria-describedby={aria["aria-describedby"]}
             aria-invalid={aria["aria-invalid"]}
             size="sm"
-            className={cn(CONTROL, "w-full px-2.5")}
+            className={cn(CONTROL, TAP, "w-full px-2.5 md:text-body")}
           >
             <SelectValue />
           </SelectTrigger>
@@ -215,14 +221,14 @@ function Choice({
   const id = `setting-${definition.key}`;
   const copy = fieldCopy(definition.key);
   return (
-    <div id={id} role="radiogroup" aria-labelledby={`${id}-label`} aria-describedby={describedBy} className="space-y-0.5">
+    <div id={id} role="radiogroup" aria-labelledby={`${id}-label`} aria-describedby={describedBy} className="min-w-0 flex-1 space-y-0.5">
       {definition.schema.values.map((option) => {
         const words = copy.options?.[option];
         return (
           <label
             key={option}
             title={disabled ? ANOTHER_DEVICE_REASON : undefined}
-            className={cn("flex items-baseline gap-2 rounded-md py-1 text-body", disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer")}
+            className={cn("flex items-baseline gap-2 rounded-md py-1 text-body pointer-coarse:py-3", disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer")}
           >
             <input
               type="radio"
@@ -242,52 +248,6 @@ function Choice({
       })}
       {copy.optionsNote ? <p className="pt-1 text-label text-text-tertiary">{copy.optionsNote}</p> : null}
     </div>
-  );
-}
-
-/**
- * A `FieldRow` whose control sits under its label at every width, for a choice whose options are
- * the content. Same spacing and type as `FieldRow`; kept here until the block offers it.
- */
-function StackedFieldRow({
-  id,
-  label,
-  description,
-  control,
-  error,
-  changed,
-  actions,
-  ...rest
-}: {
-  id: string;
-  label: ReactNode;
-  description: ReactNode;
-  control: ReactNode;
-  error?: ReactNode;
-  changed: boolean;
-  actions?: ReactNode;
-} & Record<`data-${string}`, string | undefined>) {
-  return (
-    <li className="px-3 py-2.5" {...rest}>
-      <div className="flex min-h-6 flex-wrap items-center gap-x-2">
-        <span id={`${id}-label`} className="text-body font-medium">
-          {label}
-        </span>
-        {changed ? (
-          <span className="text-label text-text-tertiary" title="Differs from the default">
-            Changed
-          </span>
-        ) : null}
-        {actions ? <span className="ml-auto flex items-center gap-2">{actions}</span> : null}
-      </div>
-      <p className="max-w-readable text-label text-muted-foreground">{description}</p>
-      <div className="pt-2">{control}</div>
-      {error ? (
-        <p role="alert" className="pt-1.5 text-label text-destructive">
-          {error}
-        </p>
-      ) : null}
-    </li>
   );
 }
 
@@ -390,7 +350,7 @@ function AtOnceRow({
       note={words.note ? withCode(words.note) : undefined}
       error={error ? <span id={`${id}-error`}>{error}</span> : null}
       changed={changed}
-      actions={<span aria-live="polite" className="flex items-center">{status}</span>}
+      actions={<span aria-live="polite" className="contents">{status}</span>}
     />
   );
 }
@@ -413,6 +373,36 @@ function ReadOnlyRow({ definition, served }: { definition: SettingDefinitionView
       }
       note={withCode(words.note ?? READ_ONLY_NOTE)}
     />
+  );
+}
+
+/** The pinned bar, while a draft has something to save: how many changes, Discard, Save. */
+export function UnsavedFooter({
+  count,
+  state,
+  onDiscard,
+  onSave,
+}: {
+  count: number;
+  state: Pick<ActionBarState, "canSave" | "canCancel" | "saving">;
+  onDiscard: () => void;
+  onSave: () => void;
+}) {
+  return (
+    <PageFooter data-settings-footer="">
+      <span data-dirty-summary aria-live="polite" className="text-label text-muted-foreground">
+        {count} unsaved {count === 1 ? "change" : "changes"}
+      </span>
+      <span className="ml-auto flex items-center gap-2">
+        <Button type="button" variant="ghost" size="sm" className={cn("min-h-0", TAP)} disabled={!state.canCancel} onClick={onDiscard}>
+          Discard
+        </Button>
+        <Button type="button" size="sm" className={cn("min-h-0", TAP)} disabled={!state.canSave} aria-busy={state.saving} onClick={onSave}>
+          {state.saving ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
+          {state.saving ? "Saving…" : "Save"}
+        </Button>
+      </span>
+    </PageFooter>
   );
 }
 
@@ -480,11 +470,11 @@ export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyC
     };
     if (isDescribedChoice(definition)) {
       return (
-        <StackedFieldRow
+        <FieldRow
           key={definition.key}
           {...marks}
-          id={id}
-          label={words.label}
+          stacked
+          label={<span id={`${id}-label`}>{words.label}</span>}
           description={description}
           control={
             <Choice
@@ -545,7 +535,7 @@ export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyC
             title={group.title}
             action={
               resettable.length > 0 ? (
-                <Button type="button" variant="ghost" size="xs" className={cn("min-h-0", TAP)} disabled={locked} onClick={() => resetRows(group.definitions)}>
+                <Button type="button" variant="ghost" size="xs" className={cn("min-h-0", TAP, SMALL_TAP)} disabled={locked} onClick={() => resetRows(group.definitions)}>
                   Reset all to defaults
                 </Button>
               ) : undefined
@@ -556,22 +546,7 @@ export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyC
         );
       })}
 
-      {dirty ? (
-        <PageFooter data-settings-footer="">
-          <span data-dirty-summary aria-live="polite" className="text-label text-muted-foreground">
-            {unsaved} unsaved {unsaved === 1 ? "change" : "changes"}
-          </span>
-          <span className="ml-auto flex items-center gap-2">
-            <Button type="button" variant="ghost" size="sm" className={cn("min-h-0", TAP)} disabled={!bar.canCancel} onClick={draft.cancel}>
-              Discard
-            </Button>
-            <Button type="button" size="sm" className={cn("min-h-0", TAP)} disabled={!bar.canSave} aria-busy={bar.saving} onClick={() => void draft.save()}>
-              {bar.saving ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
-              {bar.saving ? "Saving…" : "Save"}
-            </Button>
-          </span>
-        </PageFooter>
-      ) : null}
+      {dirty ? <UnsavedFooter count={unsaved} state={bar} onDiscard={draft.cancel} onSave={() => void draft.save()} /> : null}
     </div>
   );
 }

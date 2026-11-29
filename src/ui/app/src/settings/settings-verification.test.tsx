@@ -427,16 +427,18 @@ describe("what a screen reader is given", () => {
    * value lives in, and — when there is an error — an `aria-describedby` that names
    * an element that exists, plus `aria-invalid`.
    */
-  it("every rendered field has a label, a scope, and error wiring that points at something real", () => {
+  it("every rendered field has a label, no per-field scope tag, and error wiring that points at something real", () => {
     const html = render({ active: "queue" });
     const ids = fieldIds(html);
     expect(ids).toEqual(["setting-queue.policy", "setting-queue.limit"]);
     for (const id of ids) {
-      expect(html, id).toContain(`for="${id}"`);
-      // The scope tag sits inside this field's block, before the next field starts.
+      // A label points at the control; a described choice (a radio group) is labelled by its heading.
+      expect(html.includes(`for="${id}"`) || html.includes(`aria-labelledby="${id}-label"`), id).toBe(true);
       const marker = `data-settings-field="${id}"`;
       const block = html.slice(html.indexOf(marker) + marker.length).split("data-settings-field=")[0]!;
-      expect(block, id).toMatch(/data-scope-tag="(workspace|global)"/);
+      // DELIBERATELY CHANGED: the page header says once where the page's values live, so no field
+      // carries a scope tag any more (it was "Workspace · workspace" beside every label).
+      expect(block, id).not.toContain("data-scope-tag");
       expect(block, id).toContain(`id="${id}-description"`);
       expect(block, id).toMatch(new RegExp(`aria-describedby="[^"]*${id.replace(".", "\\.")}-description`));
       // Clean, so no error element and no invalid marker. (`aria-invalid:` appears
@@ -471,8 +473,11 @@ describe("what a screen reader is given", () => {
         expect(button.named, `${active}: <button${button.tag}>`).toBe(true);
       }
     }
-    // The action bar's three, by name, on every category.
-    for (const active of ["queue", "statuses", "kinds"]) {
+    // DELIBERATELY CHANGED: a fields page shows its Save bar only while there is something to
+    // save (the footer's names are pinned in fields-form.test.tsx), so a clean Queue has none.
+    expect(render({ active: "queue" })).not.toContain("data-settings-footer");
+    // The action bar's three, by name, on the vocabulary categories.
+    for (const active of ["statuses", "kinds"]) {
       const html = render({ active });
       const bar = html.slice(html.indexOf('data-action-bar="true"'));
       for (const name of ["Save changes", "Cancel"]) expect(bar, `${active}/${name}`).toContain(`>${name}</button>`);

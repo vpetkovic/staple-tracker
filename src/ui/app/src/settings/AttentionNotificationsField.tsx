@@ -16,6 +16,7 @@ import type { Refusal } from "@/lib/refusal";
 import { settingValueIn, type SettingDefinitionView, type SettingOp, type WorkspaceSettingsEnvelope } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import { fieldWords } from "./field-copy";
+import { SMALL_TAP } from "./FieldsForm";
 import { FieldRow, Switch, TAP } from "./page/blocks";
 
 /** What the row says about this browser beside the toggle; null when there is nothing to say. */
@@ -116,7 +117,7 @@ export function AttentionNotificationsField({
               </span>
             ) : null}
             {offerAsk ? (
-              <Button type="button" variant="outline" size="xs" className={cn("mt-1 min-h-0", TAP)} disabled={busy || disabled} onClick={() => void ask()}>
+              <Button type="button" variant="outline" size="xs" className={cn("mt-1 min-h-0", TAP, SMALL_TAP)} disabled={busy || disabled} onClick={() => void ask()}>
                 Allow notifications in this browser
               </Button>
             ) : null}

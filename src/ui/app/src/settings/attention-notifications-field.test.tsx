@@ -1,6 +1,6 @@
 /**
- * The Inbox notification's row in This machine: the toggle, and what this browser allows said
- * plainly beside it (AttentionNotificationsField.tsx).
+ * The Inbox notification's row in General: the toggle, and what this browser allows said
+ * plainly under it (AttentionNotificationsField.tsx).
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -47,19 +47,39 @@ const render = (value: boolean | undefined, permission: NotifyPermission) =>
 describe("the Inbox notification's Settings row", () => {
   it("is off by default, an enabled switch, with nothing to say about a browser that allows it", () => {
     const html = render(undefined, "granted");
-    expect(html).toContain('role="switch"');
-    expect(html).toContain('aria-checked="false"');
-    expect(html).not.toMatch(/<input[^>]* disabled=/);
-    expect(html).toContain(">Off<");
-    expect(html).toMatch(/data-scope-tag="global"[^>]*>Global<span> · default<\/span>/);
+    // DELIBERATELY CHANGED: the page blocks' Switch (a button) replaces the checkbox with an
+    // On/Off caption; its state is aria-checked, and no scope tag sits beside the label any more.
+    expect(html).toMatch(/<button type="button" role="switch" id="setting-machine\.attentionNotifications" aria-checked="false"/);
+    expect(html).not.toMatch(/<button[^>]*role="switch"[^>]* disabled=/);
+    expect(html).toContain('for="setting-machine.attentionNotifications"');
+    expect(html).not.toContain("data-scope-tag");
     expect(html).not.toContain("data-notify-permission");
   });
 
-  it("on, in a browser that allows it: On, and no note", () => {
+  it("on, in a browser that allows it: on, and no note", () => {
     const html = render(true, "granted");
     expect(html).toContain('aria-checked="true"');
-    expect(html).toContain(">On<");
     expect(html).not.toContain("data-notify-permission");
+  });
+
+  it("speaks the page's words, not the registry's", () => {
+    const html = render(false, "granted");
+    expect(html).toContain("A desktop notification names the ticket when something new waits on a person.");
+    expect(html).not.toContain("An open Staple page notifies.");
+  });
+
+  it("viewed from another device, the switch and the ask are off", () => {
+    const html = renderToStaticMarkup(
+      <AttentionNotificationsField
+        definition={definition}
+        settings={envelope(true)}
+        write={async () => null}
+        permissionApi={{ current: () => "default", request: async () => "default" }}
+        disabled
+      />,
+    );
+    expect(html).toMatch(/<button[^>]*role="switch"[^>]* disabled=""/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Allow notifications in this browser<\/button>/);
   });
 
   it("says plainly beside the toggle that this browser blocks them, on or off", () => {
