@@ -21,6 +21,8 @@ export interface ExternalResource extends ResolvedExternalItem {
   listIds?: string[];
   /** monday.com: the board the item sat on when last read here, so a saved copy groups under its mapped board. */
   boardId?: string;
+  /** Jira (and Linear): the project the issue sat in when last read here, so a saved copy groups under its mapped project. */
+  projectId?: string;
   /** A pull request read with its head on this machine: the branch, the commit and its checks. */
   pullRequest?: PullRequestDetails;
 }
@@ -89,15 +91,15 @@ export function resourceFromRow(row: ResourceRow): ExternalResource {
 
 /**
  * `status_json` holds the native state and, for a ClickUp task, the space and lists it sat in when
- * read (for a monday.com item, its board), and for a pull request read with its head, the head branch, commit and checks. Both stay
+ * read (for a monday.com item, its board; for a Jira or Linear issue, its project), and for a pull request read with its head, the head branch, commit and checks. Both stay
  * with the saved copy on this machine: the wire carries only the state.
  */
-function statusJson(item: Pick<ExternalItem, "status" | "spaceId" | "listIds" | "boardId" | "pullRequest">): string | null {
+function statusJson(item: Pick<ExternalItem, "status" | "spaceId" | "listIds" | "boardId" | "projectId" | "pullRequest">): string | null {
   // A monday.com item can have no status column; its board is still worth keeping.
-  if (!item.status && !item.boardId) return null;
+  if (!item.status && !item.boardId && !item.projectId) return null;
   return JSON.stringify({ ...(item.status ? { id: item.status.id, name: item.status.name, ...(item.status.category ? { category: item.status.category } : {}) } : {}),
     ...(item.spaceId ? { spaceId: item.spaceId } : {}), ...(item.listIds?.length ? { listIds: item.listIds } : {}),
-    ...(item.boardId ? { boardId: item.boardId } : {}), ...(item.pullRequest ? { pullRequest: item.pullRequest } : {}) });
+    ...(item.boardId ? { boardId: item.boardId } : {}), ...(item.projectId ? { projectId: item.projectId } : {}), ...(item.pullRequest ? { pullRequest: item.pullRequest } : {}) });
 }
 function readStatus(json: string | null): ExternalItem["status"] {
   if (json === null) return null;
@@ -105,10 +107,10 @@ function readStatus(json: string | null): ExternalItem["status"] {
   if (typeof id !== "string" || typeof name !== "string") return null;
   return { id, name, ...(isExternalStatusCategory(category) ? { category } : {}) };
 }
-function readExtras(json: string | null): Pick<ExternalResource, "spaceId" | "listIds" | "boardId" | "pullRequest"> {
+function readExtras(json: string | null): Pick<ExternalResource, "spaceId" | "listIds" | "boardId" | "projectId" | "pullRequest"> {
   if (json === null) return {};
-  const { spaceId, listIds, boardId, pullRequest } = JSON.parse(json) as { spaceId?: unknown; listIds?: unknown; boardId?: unknown; pullRequest?: unknown };
-  return { ...(typeof spaceId === "string" ? { spaceId } : {}), ...(typeof boardId === "string" ? { boardId } : {}),
+  const { spaceId, listIds, boardId, projectId, pullRequest } = JSON.parse(json) as { spaceId?: unknown; listIds?: unknown; boardId?: unknown; projectId?: unknown; pullRequest?: unknown };
+  return { ...(typeof spaceId === "string" ? { spaceId } : {}), ...(typeof boardId === "string" ? { boardId } : {}), ...(typeof projectId === "string" ? { projectId } : {}),
     ...(Array.isArray(listIds) && listIds.every(l => typeof l === "string") ? { listIds: listIds as string[] } : {}),
     ...(pullRequestDetails(pullRequest) ? { pullRequest: pullRequest as PullRequestDetails } : {}) };
 }
@@ -170,6 +172,7 @@ export class ExternalLinkStore {
     }
     if (full && ((input.spaceId !== undefined && (typeof input.spaceId !== "string" || input.spaceId.length > 64))
       || (input.boardId !== undefined && (typeof input.boardId !== "string" || input.boardId.length > 64))
+      || (input.projectId !== undefined && (typeof input.projectId !== "string" || input.projectId.length > 64))
       || (input.listIds !== undefined && (!Array.isArray(input.listIds) || input.listIds.length > 1000 || input.listIds.some(l => typeof l !== "string" || l.length > 64))))) {
       throw new StapleError("validation", "External placement exceeds its size limits");
     }

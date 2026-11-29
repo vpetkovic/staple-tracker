@@ -134,6 +134,13 @@ export function ProviderMark({ providerId, className }: { providerId: string; cl
         <circle cx="12.4" cy="10.6" r="1.1" fill="currentColor" stroke="none" />
       </svg>
     );
+  if (providerId === "jira")
+    return (
+      <svg aria-hidden viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" data-provider="jira" className={cn("size-3.5 shrink-0", className)}>
+        <path d="M8 1.8 14.2 8 8 14.2 1.8 8Z" />
+        <path d="M8 5.4 10.6 8 8 10.6 5.4 8Z" fill="currentColor" stroke="none" />
+      </svg>
+    );
   return (
     <span aria-hidden data-provider={providerId} className={cn("inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] bg-surface-sunken text-[9px] font-semibold uppercase", className)}>
       {providerId.charAt(0)}

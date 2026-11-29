@@ -47,7 +47,7 @@ export interface ExternalItem extends ResolvedExternalItem {
   status: ExternalStatus | null;
   /** When the source was actually read, not when the local ticket was modified. */
   fetchedAt: string;
-  /** Linear only, when the issue belongs to a project: the project, for project-mapped scopes. */
+  /** Linear, when the issue belongs to a project, and Jira: the project, for project-mapped scopes. An issue moved to another Jira project keeps its identity. */
   projectId?: string;
   /** ClickUp only: the task's space, and its home list followed by any other lists it is in. */
   spaceId?: string;
@@ -85,7 +85,7 @@ export interface ExternalContainer {
   url: string;
 }
 
-/** What a container is to its provider: a GitHub repository, a Linear team or project, an Azure DevOps project, a ClickUp space or list, a monday.com board. */
+/** What a container is to its provider: a GitHub repository, a Linear team or project, an Azure DevOps project, a ClickUp space or list, a monday.com board, a Jira project. */
 export type ContainerKind = "repository" | "team" | "project" | "space" | "list" | "board";
 
 export interface ExternalPage<T> {
@@ -101,7 +101,7 @@ export interface ProviderReadOptions {
 export interface ExternalSearch {
   text: string;
   containerId?: string;
-  /** Linear only: issues in this project, whatever their team. Exclusive with containerId. */
+  /** Linear: issues in this project, whatever their team. Exclusive with containerId. Jira: the project to search. */
   projectId?: string;
   /** ClickUp only: tasks in this space or this list. Exclusive with each other and containerId. */
   spaceId?: string;
@@ -117,7 +117,7 @@ export type ExternalLocator = { url: string } | { key: string; containerId: stri
 /** The account a provider actually authenticated, when known. A display login, never a credential. */
 export interface ConnectionIdentity {
   login: string;
-  /** Linear: the organization the key belongs to; ClickUp: the workspace; monday.com: the account. For naming the connection. */
+  /** Linear: the organization the key belongs to; ClickUp: the workspace; monday.com: the account; Jira: the site. For naming the connection. */
   organization?: string;
 }
 

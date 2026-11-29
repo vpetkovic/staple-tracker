@@ -35,6 +35,11 @@ export const storedTargetSchema = z.discriminatedUnion("providerId", [
     kind: z.literal("board"), containerId: z.string().regex(/^[1-9][0-9]{0,19}$/),
     name: z.string().min(1).max(512).nullable(), url: z.string().url().max(2048).nullable(),
   }).strict(),
+  z.object({
+    providerId: z.literal("jira"), host: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}\.atlassian\.net$/), scopeId: z.string().regex(uuid),
+    kind: z.literal("project"), containerId: z.string().regex(/^[1-9][0-9]{0,19}$/),
+    name: z.string().min(1).max(512).nullable(), url: z.string().url().max(2048).nullable(),
+  }).strict(),
 ]);
 export type StoredTarget = z.infer<typeof storedTargetSchema>;
 
@@ -44,6 +49,7 @@ export function targetKey(t: Pick<StoredTarget, "providerId" | "host" | "scopeId
   if (t.providerId === "azure_devops") return `${t.host}/${t.scopeId}/project/${t.containerId}`;
   if (t.providerId === "clickup") return `app.clickup.com/${t.scopeId}/${t.kind}/${t.containerId}`;
   if (t.providerId === "monday") return `${t.host}/${t.scopeId}/board/${t.containerId}`;
+  if (t.providerId === "jira") return `${t.host}/${t.scopeId}/project/${t.containerId}`;
   return t.kind === "project" ? `linear.app/${t.scopeId}/project/${t.containerId}` : `linear.app/${t.scopeId}/${t.containerId}`;
 }
 

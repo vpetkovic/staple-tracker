@@ -5,6 +5,7 @@ import {
   chipLabel,
   CONNECTION_CHOICES,
   linearIdProblem,
+  jiraFormProblem,
   clickupIdProblem,
   commandIn,
   connectionMeta,
@@ -162,6 +163,23 @@ describe("a monday.com connection row", () => {
   });
 });
 
+describe("a Jira connection row", () => {
+  const jira = (h: ConnectionHealthSnapshot | null) =>
+    ({ id: "jira", providerId: "jira", mode: "api", host: "acme.atlassian.net", account: "712020:abc", scopeId: "3f2c1a9e-5b6d-4e7f-8a9b-0c1d2e3f4a5b", email: "ada@example.com", credentialEnv: "STAPLE_JIRA_API_TOKEN", health: h }) as ConnectionView;
+  it("names the user once checked, and always the site, never the cloud id or the email", () => {
+    expect(connectionMeta(jira(null))).toBe("Jira user · acme.atlassian.net · API token in STAPLE_JIRA_API_TOKEN");
+    expect(connectionMeta(jira(health("ready", { identity: { login: "Ada", organization: "acme.atlassian.net" } })))).toBe("Ada · acme.atlassian.net · API token in STAPLE_JIRA_API_TOKEN");
+  });
+  it("checks the site and email before the server is asked", () => {
+    expect(jiraFormProblem("", "")).toBeNull();
+    expect(jiraFormProblem("acme", "ada@example.com")).toBeNull();
+    expect(jiraFormProblem("https://acme.atlassian.net/jira/your-work", "")).toBeNull();
+    expect(jiraFormProblem("acme.atlassian.net/jira/your-work", "")).toBeNull();
+    expect(jiraFormProblem("jira.example.com", "")).toContain("Site is your Jira Cloud address");
+    expect(jiraFormProblem("acme", "ada")).toContain("Email is the address");
+  });
+});
+
 describe("pickerPlaceholder", () => {
   it("names only what the readable connections list", () => {
     expect(pickerPlaceholder(["github", "linear"])).toBe("Find a repository, team or project");
@@ -170,6 +188,7 @@ describe("pickerPlaceholder", () => {
     expect(pickerPlaceholder(["clickup"])).toBe("Find a space or list");
     expect(pickerPlaceholder(["github", "clickup"])).toBe("Find a repository, space or list");
     expect(pickerPlaceholder(["monday"])).toBe("Find a board");
+    expect(pickerPlaceholder(["jira"])).toBe("Find a project");
   });
 });
 
@@ -218,6 +237,7 @@ describe("what Add connection offers", () => {
       ["azure_devops", "Azure DevOps organization", true],
       ["clickup", "ClickUp workspace", true],
       ["monday", "monday.com account", true],
+      ["jira", "Jira Cloud site", true],
     ]);
   });
 });

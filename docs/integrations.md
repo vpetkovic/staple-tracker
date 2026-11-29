@@ -4,7 +4,7 @@ Staple links existing provider issues and pull requests to local tickets. A link
 provider URL and scoped identity; it does not merge tickets. Multiple tickets can reference the
 same source, and one ticket can reference sources from several providers.
 
-GitHub CLI, the Linear GraphQL API, the Azure DevOps REST API, the ClickUp REST API and the monday.com GraphQL API support live reads.
+GitHub CLI, the Linear GraphQL API, the Azure DevOps REST API, the ClickUp REST API, the monday.com GraphQL API and the Jira Cloud REST API support live reads.
 
 ## Connect GitHub
 
@@ -24,7 +24,7 @@ with the command to copy where there is one. Checking a connection does not chan
 ## Choose what each workspace searches
 
 Under **Workspaces** on the same screen, each workspace lists its sources: GitHub repositories,
-Linear teams and Linear projects, Azure DevOps projects, ClickUp spaces and lists, and monday.com boards. **Add** opens
+Linear teams and Linear projects, Azure DevOps projects, ClickUp spaces and lists, monday.com boards, and Jira projects. **Add** opens
 a searchable list of what your connections can read; adding or removing a source saves at once and syncs with that workspace. Search and linking
 follow these sources:
 
@@ -414,6 +414,66 @@ Sources: [API versioning](https://developer.monday.com/api-reference/docs/api-ve
 [boards](https://developer.monday.com/api-reference/reference/boards),
 [rate limits](https://developer.monday.com/api-reference/docs/rate-limits),
 [errors](https://developer.monday.com/api-reference/docs/errors).
+
+## Connect Jira
+
+Staple reads Jira Cloud sites (`<site>.atlassian.net`). Jira Data Center and Server are not read yet.
+
+Create an API token for your Atlassian account at **id.atlassian.com → Security → API tokens**. A
+classic token works, and so does a scoped one (**Create API token with scopes**, app Jira) with the
+classic scopes `read:jira-work` and `read:jira-user`. Set it in the environment of the process
+running Staple, then restart that process. Staple only reads with it. Never pass the token as a CLI
+argument or paste it into a connection form.
+
+In **Settings → Integrations**, choose **Add connection → Jira Cloud site** and enter the site (`acme`,
+`acme.atlassian.net` or any address on it, with or without `https://`), the email of the Atlassian account the token belongs to,
+and the token's variable name. Staple asks the site for its cloud id (a public read that sends no
+credential) and asks Jira whose token it is, then binds the connection to that site and that account.
+Authenticated requests go to the Atlassian gateway, `https://api.atlassian.com/ex/jira/<cloud id>`,
+which is the only address that accepts a scoped token. If the gateway refuses the token when you save,
+Staple tries the site's own address once and, if that accepts it, reads through the site from then on.
+The token goes to no other host. Each command
+checks once that the token still belongs to that account (otherwise **Wrong account**). Pass
+`--account ACCOUNT_ID` or `--scope CLOUD_ID` to configure to refuse anything else. If the site's
+address changes, the connection check says so and asks you to connect again. Add a connection per site.
+
+```sh
+staple integrations configure --provider jira --host acme --email you@example.com --credential-env STAPLE_JIRA_API_TOKEN --json
+staple integrations containers --connection CONNECTION_ID --json               # projects, by name
+staple integrations map --ws my-workspace --connection CONNECTION_ID --container PROJECT_ID --json
+staple integrations search --ws my-workspace --text importer --json
+staple integrations preview --ws my-workspace --connection CONNECTION_ID --container CLOUD_ID --key ENG-42 --json
+staple integrations link --ws my-workspace --ref ABC-12 --url https://acme.atlassian.net/browse/ENG-42 --confirmed --json
+```
+
+An issue is identified by its site and its numeric id, so moving it to another project keeps its
+links; the saved copy then shows its new key. Paste a `https://<site>/browse/ENG-42` URL, any page on
+the site with `?selectedIssue=ENG-42` (a board or backlog with the issue open), or type the key.
+Typing searches each mapped project with JQL (`project = <id> AND text ~ "<words>"`, newest update
+first), 25 issues a page, and **Show more** follows Jira's page token. Typing searches words only:
+JQL syntax, wildcards and the operators AND, OR and NOT are not passed on. A typed key in a mapped project is also
+read directly once and shown first. An empty field lists the project's issues. Linking an issue in an
+unmapped project is refused with the project to map.
+
+The saved copy turns the issue's description (Atlassian Document Format) into markdown: paragraphs,
+headings, lists, code blocks, quotes, links and the usual text marks; images and attachments are left
+out, and other blocks keep their text. A **Jira** block under it adds the project, type, status,
+resolution, priority, assignee, reporter, labels, components, fix versions, due date, parent,
+subtasks and issue links. The status carries its Jira category: To Do, In Progress and Done read as
+not started, started and done. None of this changes a Staple ticket's status or dependencies.
+Comments and worklogs are not read.
+
+Requests use Jira's REST API v3 (`/rest/api/3/search/jql` for search), a 15-second timeout and an
+8 MB response limit. Jira Cloud limits requests by cost per account and site. Staple keeps one budget
+per token on the computer running it, waits once when Jira asks for a short wait, and otherwise
+reports **Rate limited** with Jira's `Retry-After`. A rejected token or email reads as **Sign-in
+needed**, a project the account cannot browse as **No access**, and an issue Jira does not show (it
+answers the same way whether the issue is missing or hidden) as not found.
+
+Sources: [API tokens](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/),
+[REST API v3](https://developer.atlassian.com/cloud/jira/platform/rest/v3/),
+[JQL search](https://confluence.atlassian.com/jirakb/run-jql-search-query-using-jira-cloud-rest-api-1289424308.html),
+[rate limiting](https://developer.atlassian.com/cloud/jira/platform/rate-limiting/).
 
 ## Local execution and cached context
 

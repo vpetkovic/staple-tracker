@@ -141,6 +141,19 @@ describe("merging and grouping", () => {
       ["Acme", ["1900000002", "1900000003"]],
     ]);
   });
+  it("puts a saved Jira copy under the mapped project it sat in, whatever its key now says", () => {
+    const project: MappingTarget = { key: "acme.atlassian.net/cloud/project/10001", providerId: "jira", host: "acme.atlassian.net", scopeId: "cloud", kind: "project", containerId: "10001", name: "ENG · Engineering", url: null, connectionId: "jira" };
+    const saved = (id: string, key: string, projectId?: string): SearchHit => ({
+      item: { ref: { providerId: "jira", host: "acme.atlassian.net", scopeId: "cloud", containerId: "cloud", id, kind: "issue" }, key, url: `https://acme.atlassian.net/browse/${key}`,
+        title: `Issue ${key}`, body: null, status: null, fetchedAt: null, createdAt: "", updatedAt: "", contextShared: false, id: `r${id}`, projectId } as SearchHit["item"],
+      associations: [],
+    });
+    const groups = groupResults([{ cached: [saved("1", "ENG-1", "10001"), saved("2", "OPS-2", "10002")], remote: [] }], [project]);
+    expect(groups.map((g) => [g.label, g.hits.map((h) => h.item.key)])).toEqual([
+      ["ENG · Engineering", ["ENG-1"]],
+      ["OPS", ["OPS-2"]],
+    ]);
+  });
   it("puts a saved-only hit from a mapped repository under that repository's heading, after the live ones", () => {
     const groups = groupResults([{ cached: [hit("7")], remote: [{ ...hit("1"), targetKey: repo.key }] }], [repo]);
     expect(groups.map((g) => [g.label, g.hits.map((h) => h.item.key)])).toEqual([

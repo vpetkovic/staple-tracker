@@ -156,7 +156,7 @@ export interface SettingDefinition<T = unknown> {
  * it is `registerSettingCategory`, which also grows the index (R6f, STA-243).
  */
 const categories: SettingCategory[] = [
-  { id: "integrations", label: "Integrations", description: "Connect GitHub, Linear, Azure DevOps, ClickUp and monday.com on this computer and choose what each workspace searches.", scope: "workspace", editor: "fields", order: 35 },
+  { id: "integrations", label: "Integrations", description: "Connect GitHub, Linear, Azure DevOps, ClickUp, monday.com and Jira on this computer and choose what each workspace searches.", scope: "workspace", editor: "fields", order: 35 },
   {
     id: "statuses",
     label: "Statuses",
@@ -253,7 +253,7 @@ const definitions: SettingDefinition[] = [
     key: "integrations.mapping", category: "integrations", scope: "workspace",
     schema: { type: "string", validate: mappingProblem, patternHint: "a JSON list of mapped repositories, teams, projects, spaces, lists or boards" },
     default: "", version: 1, sensitivity: "normal",
-    ui: { label: "Mapped sources", description: "The GitHub repositories, Linear teams or projects, Azure DevOps projects, ClickUp spaces or lists and monday.com boards this workspace searches and links. Shared with the workspace; each machine reads them through its own connections.", control: "text", order: 5 },
+    ui: { label: "Mapped sources", description: "The GitHub repositories, Linear teams or projects, Azure DevOps projects, ClickUp spaces or lists, monday.com boards and Jira projects this workspace searches and links. Shared with the workspace; each machine reads them through its own connections.", control: "text", order: 5 },
   },
   {
     key: "kinds.default",

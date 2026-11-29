@@ -125,6 +125,7 @@ describe("the shared parts", () => {
   });
   it("marks known providers and falls back to a letter", () => {
     expect(renderToStaticMarkup(<ProviderMark providerId="github" />)).toContain('data-provider="github"');
-    expect(renderToStaticMarkup(<ProviderMark providerId="jira" />)).toContain(">j<");
+    expect(renderToStaticMarkup(<ProviderMark providerId="jira" />)).toContain('data-provider="jira"');
+    expect(renderToStaticMarkup(<ProviderMark providerId="youtrack" />)).toContain(">y<");
   });
 });

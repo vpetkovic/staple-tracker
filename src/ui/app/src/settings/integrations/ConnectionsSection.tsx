@@ -24,9 +24,9 @@ import type { Connections } from "@/integrations/useConnections";
 import type { DetectedConnection } from "../../../../../core/integrations/contracts";
 import { ConfirmDialog } from "../form/ConfirmDialog";
 import { InlineError, Section } from "../form/primitives";
-import { azureOrganizationHint, azureOrganizationProblem, clickupIdProblem, commandIn, CONNECTION_CHOICES, connectionMeta, linearIdProblem, offeredDetections } from "./integrations-model";
+import { azureOrganizationHint, azureOrganizationProblem, clickupIdProblem, commandIn, CONNECTION_CHOICES, connectionMeta, jiraFormProblem, linearIdProblem, offeredDetections } from "./integrations-model";
 
-type Provider = "github" | "linear" | "azure_devops" | "clickup" | "monday";
+type Provider = "github" | "linear" | "azure_devops" | "clickup" | "monday" | "jira";
 const message = (caught: unknown) => (caught instanceof Error ? caught.message : String(caught));
 
 /** Icon buttons at the end of a row: 32px, 44px under a finger. */
@@ -230,6 +230,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
           {form === "azure_devops" ? formRow("azure_devops") : null}
           {form === "clickup" ? formRow("clickup") : null}
           {form === "monday" ? formRow("monday") : null}
+          {form === "jira" ? formRow("jira") : null}
         </ListFrame>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -479,7 +480,7 @@ function DetectedRow({ detected: d, ws, reload }: { detected: DetectedConnection
   );
 }
 
-const DEFAULT_ENV: Record<Exclude<Provider, "github">, string> = { linear: "STAPLE_LINEAR_API_KEY", azure_devops: "STAPLE_AZURE_DEVOPS_PAT", clickup: "STAPLE_CLICKUP_API_TOKEN", monday: "STAPLE_MONDAY_API_TOKEN" };
+const DEFAULT_ENV: Record<Exclude<Provider, "github">, string> = { linear: "STAPLE_LINEAR_API_KEY", azure_devops: "STAPLE_AZURE_DEVOPS_PAT", clickup: "STAPLE_CLICKUP_API_TOKEN", monday: "STAPLE_MONDAY_API_TOKEN", jira: "STAPLE_JIRA_API_TOKEN" };
 
 /**
  * An add form, as a row of the list. Save stays off until the required fields are filled; a
@@ -555,12 +556,15 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
   const idProblem =
     provider === "linear" ? linearIdProblem(organization, user)
     : provider === "azure_devops" ? azureOrganizationProblem(organization, server)
-    : provider === "clickup" ? clickupIdProblem(organization) : null;
+    : provider === "clickup" ? clickupIdProblem(organization)
+    : provider === "jira" ? jiraFormProblem(organization, user) : null;
   const complete =
     provider === "github"
       ? host.trim() !== "" && account.trim() !== ""
       // monday.com: the token names its user, account and address; only its variable is asked for.
       : provider === "monday" ? /^[A-Z][A-Z0-9_]{0,127}$/.test(credentialEnv.trim())
+      // Jira: the site and the token's email; the token names its account and the site its cloud id.
+      : provider === "jira" ? /^[A-Z][A-Z0-9_]{0,127}$/.test(credentialEnv.trim()) && organization.trim() !== "" && user.trim() !== "" && !idProblem
       : credentialEnv.trim() !== "" && organization.trim() !== "" && (provider === "azure_devops" || provider === "clickup" || user.trim() !== "") && !idProblem;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -577,6 +581,8 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
             ? { action: "configure", providerId: "clickup", scopeId: organization.trim(), credentialEnv: credentialEnv.trim() }
           : provider === "monday"
             ? { action: "configure", providerId: "monday", credentialEnv: credentialEnv.trim() }
+          : provider === "jira"
+            ? { action: "configure", providerId: "jira", host: organization.trim(), email: user.trim(), credentialEnv: credentialEnv.trim() }
             : { action: "configure", providerId: "linear", account: user.trim(), scopeId: organization.trim(), credentialEnv: credentialEnv.trim() },
         ws,
       );
@@ -593,7 +599,7 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
       <div className="flex items-center gap-3">
         <ProviderTile providerId={provider} />
         <p id={`${id}-title`} className="mt-1 text-body font-medium">
-          {provider === "github" ? "Add a GitHub account" : provider === "azure_devops" ? "Connect Azure DevOps" : provider === "clickup" ? "Connect ClickUp" : provider === "monday" ? "Connect monday.com" : "Connect Linear"}
+          {provider === "github" ? "Add a GitHub account" : provider === "azure_devops" ? "Connect Azure DevOps" : provider === "clickup" ? "Connect ClickUp" : provider === "monday" ? "Connect monday.com" : provider === "jira" ? "Connect Jira" : "Connect Linear"}
         </p>
       </div>
       <div className={cn(TEXT_INDENT, "space-y-3 @max-[30rem]:ml-0")}>
@@ -616,6 +622,33 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
               Staple reads your user and account from it when you save, and only reads with it. Restart Staple after setting it.
             </p>
           </div>
+        ) : provider === "jira" ? (
+          <>
+            <div className="space-y-1.5">
+              <div className="grid gap-3 @min-[30rem]:grid-cols-2">
+                <FormField id={`${id}-site`} label="Site">
+                  <Input id={`${id}-site`} value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="acme.atlassian.net" autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-site-help`} className="min-h-0" />
+                </FormField>
+                <FormField id={`${id}-email`} label="Email">
+                  <Input id={`${id}-email`} type="email" value={user} onChange={(e) => setUser(e.target.value)} placeholder="The email you sign in to Atlassian with" autoComplete="off" spellCheck={false} aria-describedby={`${id}-site-help`} className="min-h-0" />
+                </FormField>
+              </div>
+              {idProblem ? (
+                <InlineError id={`${id}-site-help`}>{idProblem}</InlineError>
+              ) : (
+                <p id={`${id}-site-help`} className="text-label text-muted-foreground">
+                  Your Jira Cloud address, and the email of the Atlassian account the API token belongs to.
+                </p>
+              )}
+            </div>
+            <FormField
+              id={`${id}-env`}
+              label="API token variable"
+              help="The name of the environment variable that holds an Atlassian API token (id.atlassian.com → Security → API tokens), in the environment Staple runs in. A scoped token needs read:jira-work and read:jira-user. Staple reads your account from it when you save, and only reads with it. Restart Staple after setting it."
+            >
+              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-env-help`} className="min-h-0" />
+            </FormField>
+          </>
         ) : provider === "azure_devops" ? (
           <>
             <FormField
