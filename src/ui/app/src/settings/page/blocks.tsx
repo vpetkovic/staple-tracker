@@ -16,7 +16,8 @@
  * tap grows to 44px through an invisible area (`TAP`), never through a taller control. Text is
  * `text-body` (13px) for rows and `text-label` (12px) for secondary lines.
  */
-import { useId, type ComponentType, type ReactNode } from "react";
+import { createContext, useContext, useId, type ComponentType, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -330,17 +331,27 @@ export function Facts({ items, className }: { items: ReadonlyArray<{ label: stri
 }
 
 /**
- * The bar pinned to the bottom edge of the section's pane: flush with the edge and as wide as
- * the pane, whatever the pane's padding is (the shell publishes it as `--settings-pad-x` and
- * `--settings-pad-b`). Render it as the LAST child of the page, and only while there is
- * something to save.
+ * Where a page's footer is drawn. The shell provides an element under the section's scroll
+ * area, so the bar sits at the pane's bottom edge whether the page is long or short. With no
+ * slot (a page rendered on its own, a string render in a test) the footer falls back to a
+ * sticky bar at the end of the page.
+ */
+export const PageFooterSlot = createContext<HTMLElement | null>(null);
+
+/**
+ * The bar at the bottom edge of the section's pane (Save / Discard): as wide as the pane and
+ * flush with its edge. Render it as the LAST child of the page, and only while there is
+ * something to save. The pane's padding reaches it as `--settings-pad-x` / `--settings-pad-b`.
  */
 export function PageFooter({ children, className, ...rest }: { children: ReactNode; className?: string } & Record<`data-${string}`, string | undefined>) {
-  return (
+  const slot = useContext(PageFooterSlot);
+  const bar = (
     <div
       className={cn(
-        "sticky bottom-0 z-[1] mt-4 -mx-[var(--settings-pad-x,0px)] -mb-[var(--settings-pad-b,0px)] flex flex-wrap items-center gap-2 border-t bg-surface-raised px-[var(--settings-pad-x,0px)] py-2.5",
+        "z-[1] flex flex-wrap items-center gap-2 border-t bg-surface-raised px-[var(--settings-pad-x,0px)] py-2.5",
         "pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-8px_12px_-10px_var(--elevation)]",
+        // In the shell's slot it is simply the pane's last row; on its own it sticks to the scroll edge.
+        !slot && "sticky bottom-0 mt-4 -mx-[var(--settings-pad-x,0px)] -mb-[var(--settings-pad-b,0px)]",
         className,
       )}
       {...rest}
@@ -348,4 +359,5 @@ export function PageFooter({ children, className, ...rest }: { children: ReactNo
       {children}
     </div>
   );
+  return slot ? createPortal(bar, slot) : bar;
 }

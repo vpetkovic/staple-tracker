@@ -34,7 +34,7 @@
  * ELEMENT is a prop and the TEXT is the constant `SETTINGS_TITLE` — "Settings", which never
  * claims a workspace.
  */
-import { useEffect, useLayoutEffect, useRef, type ElementType, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ElementType, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, Folder, Maximize2, Minimize2, Monitor, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { SettingCategoryView } from "@/lib/settings";
@@ -54,6 +54,7 @@ import {
   type ShellPane,
 } from "./settings-shell";
 import { settingsIcon } from "./settings-icons";
+import { PageFooterSlot } from "./page/blocks";
 import { isMembersCategory } from "./members-settings";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 
@@ -120,6 +121,8 @@ export function SettingsShell({
    * disappeared.
    */
   const contentRef = useRef<HTMLDivElement>(null);
+  /** Where a page pins its Save bar: under the scroll area, at the pane's bottom edge (page/blocks.tsx). */
+  const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null);
   const memory = useRef<ScrollMemory>(new Map());
 
   useLayoutEffect(() => {
@@ -190,8 +193,8 @@ export function SettingsShell({
       aria-label="Settings categories"
       hidden={!showNav}
       className={cn(
-        "staple-momentum min-h-0 shrink-0 overflow-y-auto",
-        stacked ? "w-full pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]" : "flex w-60 flex-col border-r bg-surface-canvas pb-3",
+        "staple-momentum min-h-0 overflow-y-auto",
+        stacked ? "w-full flex-1 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]" : "flex shrink-0 w-60 flex-col border-r bg-surface-canvas pb-3",
       )}
     >
       {stacked ? null : (
@@ -300,7 +303,7 @@ export function SettingsShell({
         </div>
         <p className="mt-1 max-w-readable text-body text-muted-foreground">{settingsDescription(current)}</p>
       </div>
-      {renderCategory(current)}
+      <PageFooterSlot.Provider value={footerSlot}>{renderCategory(current)}</PageFooterSlot.Provider>
     </section>
   ) : (
     fallback
@@ -310,7 +313,7 @@ export function SettingsShell({
     return (
       <div data-settings-shell data-layout={layout} data-pane={pane} data-mode={mode} className="flex h-full min-h-0">
         {nav}
-        <div className="relative flex min-w-0 flex-1 flex-col bg-surface-raised">
+        <div className="relative flex min-w-0 flex-1 flex-col bg-surface-raised [--settings-pad-b:2rem] [--settings-pad-x:2rem]">
           <div className="absolute top-3 right-3 z-10 flex items-center gap-1" data-settings-actions>
             <Button
               variant="ghost"
@@ -330,10 +333,11 @@ export function SettingsShell({
             onScroll={onContentScroll}
             data-settings-content
             // No bottom padding of its own: the section carries it, so a pinned footer reaches the edge.
-            className="staple-momentum min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto px-[var(--settings-pad-x)] pt-5 [--settings-pad-b:2rem] [--settings-pad-x:2rem]"
+            className="staple-momentum min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto px-[var(--settings-pad-x)] pt-5"
           >
             {section}
           </div>
+          <div ref={setFooterSlot} data-settings-pinned-slot className="shrink-0" />
         </div>
       </div>
     );
@@ -377,7 +381,7 @@ export function SettingsShell({
         {closeButton}
       </header>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col [--settings-pad-b:max(1rem,env(safe-area-inset-bottom))] [--settings-pad-x:1rem]">
         {nav}
         <div
           ref={contentRef}
@@ -386,10 +390,11 @@ export function SettingsShell({
           data-settings-content
           // `overflow-x-auto` is deliberate: a row wider than a phone scrolls sideways inside
           // this pane rather than being cut off, so every control on it stays reachable.
-          className="staple-momentum min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto px-[var(--settings-pad-x)] pt-3 [--settings-pad-b:max(1rem,env(safe-area-inset-bottom))] [--settings-pad-x:1rem]"
+          className="staple-momentum min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto px-[var(--settings-pad-x)] pt-3"
         >
           {section}
         </div>
+        <div ref={setFooterSlot} hidden={!showContent} data-settings-pinned-slot className="shrink-0" />
       </div>
     </div>
   );

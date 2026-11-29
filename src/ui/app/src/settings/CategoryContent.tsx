@@ -131,10 +131,16 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           definitions={settings.registry.definitions.filter((d) => d.category === category.id)}
           settings={settings}
           write={(ops) => applyTo("settings", ops)}
+          writeGlobal={(ops) => applyTo("global", ops)}
           onDirtyChange={onDirtyChange}
-          renderField={(definition) =>
+          renderField={(definition, { disabled }) =>
             definition.key === ATTENTION_NOTIFICATIONS_SETTING ? (
-              <AttentionNotificationsField definition={definition} settings={settings} write={(ops) => applyTo("global", ops)} />
+              <AttentionNotificationsField
+                definition={definition}
+                settings={settings}
+                write={(ops) => applyTo("global", ops)}
+                disabled={disabled}
+              />
             ) : undefined
           }
         />

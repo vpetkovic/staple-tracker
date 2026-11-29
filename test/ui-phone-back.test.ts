@@ -679,7 +679,8 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     // A switch in Settings (This machine): the line it sits on is the target.
     const machine = await page("/?view=tasks&settings=machine");
     await settle(machine.page, 600);
-    await atLeast44(machine.page, '[data-settings-content] input[role="switch"]');
+    // DELIBERATELY CHANGED: the switch is the page blocks' button (it was a checkbox); still a 44px target.
+    await atLeast44(machine.page, '[data-settings-content] button[role="switch"]');
     await machine.context.close();
 
     // A desk with a mouse keeps every one of them at its drawn size.

@@ -395,8 +395,9 @@ describe("a category nothing was written for reaches the page by being registere
     // workspace's name) instead of the sentence "Applies to <workspace> only".
     expect(markup).toMatch(/data-settings-category-scope="true"[^>]*>[^<]+<\/span>/);
     expect(markup).not.toMatch(/data-settings-category-scope="true"[^>]*>(This computer|No workspace chosen)</);
-    // …and its control, chosen from the value schema alone.
-    expect(markup).toMatch(/<input[^>]*id="setting-verification\.enabled"[^>]*type="checkbox"[^>]*role="switch"/);
+    // …and its control, chosen from the value schema alone. DELIBERATELY CHANGED: a boolean is
+    // the page blocks' Switch, a button with role="switch" (it was a checkbox with that role).
+    expect(markup).toMatch(/<button[^>]*role="switch"[^>]*id="setting-verification\.enabled"/);
     expect(markup).toContain("Fixture switch");
     expect(markup).toContain("Exists only while this suite runs.");
 
