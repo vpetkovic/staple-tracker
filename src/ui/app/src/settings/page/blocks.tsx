@@ -16,7 +16,7 @@
  * tap grows to 44px through an invisible area (`TAP`), never through a taller control. Text is
  * `text-body` (13px) for rows and `text-label` (12px) for secondary lines.
  */
-import { createContext, useContext, useId, type ComponentType, type ReactNode } from "react";
+import { createContext, useContext, useId, useLayoutEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -194,6 +194,9 @@ export function Switch({
   id?: string;
   /** The accessible name when no visible label points at `id`. */
   label?: string;
+  /** The ids of the sentences that describe it (what it does, why it was refused). */
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean;
 } & Record<`data-${string}`, string | undefined>) {
   return (
     <button
@@ -345,8 +348,25 @@ export const PageFooterSlot = createContext<HTMLElement | null>(null);
  */
 export function PageFooter({ children, className, ...rest }: { children: ReactNode; className?: string } & Record<`data-${string}`, string | undefined>) {
   const slot = useContext(PageFooterSlot);
+  const ref = useRef<HTMLDivElement>(null);
+  /**
+   * The bar exists only while there is something to save, so pressing Save or Discard removes
+   * the very button that has focus. Hand focus to the section's heading instead of letting it
+   * fall to the dialog: the next Tab then starts at the top of the page that was just saved.
+   */
+  useLayoutEffect(() => {
+    const bar = ref.current;
+    return () => {
+      const active = document.activeElement;
+      // Save disables itself while it writes, which already dropped focus to the dialog.
+      const dropped = active === document.body || (active instanceof HTMLElement && active.matches("[data-settings-dialog]"));
+      if (!bar || !(bar.contains(active) || dropped)) return;
+      document.querySelector<HTMLElement>('[data-settings-content]:not([hidden]) [id^="settings-category-"]')?.focus({ preventScroll: true });
+    };
+  }, []);
   const bar = (
     <div
+      ref={ref}
       className={cn(
         "z-[1] flex flex-wrap items-center gap-2 border-t bg-surface-raised px-[var(--settings-pad-x,0px)] py-2.5",
         "pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-8px_12px_-10px_var(--elevation)]",

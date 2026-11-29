@@ -38,6 +38,18 @@ import { isMembersCategory } from "./members-settings";
 import { MembersSection } from "./MembersSection";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
 
+/**
+ * The type a new task really gets, which is what the page marks Default. The stored choice
+ * counts only while it names a configured type; otherwise the store falls back to `task`, then
+ * to the first type (`defaultKind()` in src/core/store.ts), and the page shows that same answer
+ * rather than marking nothing.
+ */
+export function effectiveDefaultKind(chosen: string, kinds: ReadonlyArray<{ id: string }>): string {
+  if (kinds.some((kind) => kind.id === chosen)) return chosen;
+  if (kinds.some((kind) => kind.id === "task")) return "task";
+  return kinds[0]?.id ?? "";
+}
+
 export interface ApplyTo {
   (target: "statuses" | "kinds", ops: VocabularyOp[]): Promise<Refusal | null>;
   (target: "settings" | "global", ops: SettingOp[]): Promise<Refusal | null>;
@@ -118,7 +130,7 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           write={(ops) => applyTo("kinds", ops)}
           kindSettings={{
             glyphs: servedGlyphMap(settings),
-            defaultKind: String(settingValueIn(settings, DEFAULT_KIND_SETTING_KEY)?.value ?? ""),
+            defaultKind: effectiveDefaultKind(String(settingValueIn(settings, DEFAULT_KIND_SETTING_KEY)?.value ?? ""), settings.kinds),
             write: (ops) => applyTo("settings", ops),
             sanitize: sanitizeThroughServer,
           }}
@@ -133,13 +145,12 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           write={(ops) => applyTo("settings", ops)}
           writeGlobal={(ops) => applyTo("global", ops)}
           onDirtyChange={onDirtyChange}
-          renderField={(definition, { disabled }) =>
+          renderField={(definition) =>
             definition.key === ATTENTION_NOTIFICATIONS_SETTING ? (
               <AttentionNotificationsField
                 definition={definition}
                 settings={settings}
                 write={(ops) => applyTo("global", ops)}
-                disabled={disabled}
               />
             ) : undefined
           }

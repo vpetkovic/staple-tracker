@@ -110,7 +110,6 @@ import { LoadingState } from "@/views/ViewChrome";
 import { DestructiveConfirm, InlineError, Section } from "./form/primitives";
 import { ConnectFieldRows, EMPTY_DRAFT, type ConnectDraft } from "./cloud-fields";
 import { HubRegistryPanel, useHubRegistry, type HubRegistryPanelProps } from "./HubRegistryPanel";
-import { useViewedFromAnotherDevice } from "./another-device";
 import {
   CONTROL,
   Details,
@@ -396,10 +395,6 @@ export type CloudPart = "all" | "machine" | "registry" | "workspace";
 /** Why the automatic-sync switch cannot be turned off in a shared workspace. */
 export const AUTO_LOCKED_REASON = "Shared workspaces always sync automatically. Leave or disconnect to stop.";
 
-/** The one line both sync pages lead with when they are read from another device. */
-export const VIEWED_REMOTELY =
-  "You're viewing this from another device. This computer refuses changes made from here.";
-
 // ------------------------------------------------------------------ small pieces
 
 /** A Button at the desk's height everywhere, with a 44px tap on a touch screen. */
@@ -513,18 +508,14 @@ export function CloudLoading({ title, rows = 3 }: { title?: string; rows?: numbe
  * — and never parses `detail` or `failure.summary`, which are rendered as
  * sentences for a human and are never inputs to a decision.
  */
-export function CloudPanel(props: CloudPanelProps & { part?: CloudPart; autoLocked?: boolean; viewedRemotely?: boolean }) {
+export function CloudPanel(props: CloudPanelProps & { part?: CloudPart; autoLocked?: boolean }) {
   const { report, part = "all" } = props;
   const showsHub = part === "all" || part === "machine";
   const showsRegistry = part === "all" || part === "registry";
   const showsWorkspace = part === "all" || part === "workspace";
-  const remote = props.viewedRemotely === true && part !== "registry" ? (
-    <Notice data-cloud-viewed-remotely="">{VIEWED_REMOTELY}</Notice>
-  ) : null;
 
   return (
     <div data-cloud-section data-mode={report.mode} className="space-y-6">
-      {remote}
       {/*
         The machine's half first: the list people come for, then the hub it hangs off.
         `HubWorkspaceList` and `HubSelfPanel` render nothing until the list has been read.
@@ -1768,7 +1759,6 @@ const IDLE_WIDE: HubWideState = {
 export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPart }) {
   const [report, setReport] = useState<CloudSurfaceReport | null>(null);
   const pageSession = useOptionalSession();
-  const viewedRemotely = useViewedFromAnotherDevice();
   const hasReport = useRef(false);
   hasReport.current = report !== null;
   // A shared workspace locks automatic sync on (local: this machine's member list).
@@ -2452,7 +2442,6 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
     <CloudPanel
       part={part}
       autoLocked={autoLocked}
-      viewedRemotely={viewedRemotely}
       report={report}
       pageRepositoryId={pageSession && isAllWorkspaces(pageSession) ? null : report.repositoryId}
       error={error}

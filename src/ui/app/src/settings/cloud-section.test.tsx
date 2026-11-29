@@ -40,7 +40,6 @@ import type {
 } from "@/lib/types";
 import {
   CloudPanel,
-  VIEWED_REMOTELY,
   agoWords,
   cloudBusyWrites,
   rowMenuEntries,
@@ -203,7 +202,7 @@ const REGISTRY_NOOPS: HubRegistryActions = {
 
 function panel(
   overrides: Partial<CloudPanelProps> = {},
-  extra: { autoLocked?: boolean; viewedRemotely?: boolean } = {},
+  extra: { autoLocked?: boolean } = {},
   part?: CloudPart,
 ): string {
   const props: CloudPanelProps = {
@@ -2554,16 +2553,14 @@ describe("the sync pages read as the settings page system", () => {
     expect(rowMenuEntries(hubRow(), hubRowControls(hubRow())).find((entry) => entry.action === "open")!.reason).toBeNull();
   });
 
-  it("says once, at the top of both pages, that changes from another device are refused", () => {
+  // DELIBERATELY CHANGED: this used to pin a notice saying this computer refuses changes made
+  // from another device. It does not: a page holding the UI token writes from anywhere.
+  it("says nothing about another device, and reads no such flag", () => {
     for (const part of ["workspace", "machine"] as const) {
-      const html = panel({ report: CONNECTED, workspaces: hubReport([hubRow(), hubRow({ slug: "bravo", repositoryId: "b" })]) }, { viewedRemotely: true }, part);
-      expect(html.match(/data-cloud-viewed-remotely/g)).toHaveLength(1);
-      expect(html.indexOf("data-cloud-viewed-remotely")).toBeLessThan(html.indexOf("<section"));
+      const html = panel({ report: CONNECTED, workspaces: hubReport([hubRow(), hubRow({ slug: "bravo", repositoryId: "b" })]) }, {}, part);
+      expect(html).not.toContain("another device");
     }
-    expect(VIEWED_REMOTELY).toContain("refuses changes made from here");
-    expect(panel({ report: CONNECTED }, { viewedRemotely: false }, "workspace")).not.toContain("data-cloud-viewed-remotely");
-    // The Notice is words only: no `disabled` condition reads it.
-    expect(code_("CloudSection.tsx")).not.toMatch(/disabled=\{[^}]*viewedRemotely/);
+    expect(code_("CloudSection.tsx")).not.toMatch(/useViewedFromAnotherDevice|viewedRemotely/);
   });
 
   it("says a time as words, with nothing below a minute pretending to precision", () => {

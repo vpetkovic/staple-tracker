@@ -62,7 +62,6 @@ import { cn } from "@/lib/utils";
 import type { Refusal } from "@/lib/refusal";
 import type { SettingOp } from "@/lib/settings";
 import { STATUS_CATEGORIES, type StatusCategory, type VocabularyOp } from "@/lib/types";
-import { useViewedFromAnotherDevice } from "./another-device";
 import { actionBarState, attributeRefusal, snapshotSignature } from "./form/form-model";
 import { GlyphPicker, type SanitizeSvg } from "./glyph-picker/GlyphPicker";
 import { GlyphPreview, PREVIEW_SIZES } from "./glyph-picker/GlyphPreview";
@@ -304,9 +303,8 @@ export function VocabularyList({
   });
   const settings = settingsDraft.value;
 
-  const remote = useViewedFromAnotherDevice();
   const pending = status === "pending" || settingsDraft.status === "pending";
-  const disabled = pending || remote;
+  const disabled = pending;
   const anyDirty = dirty || settingsDraft.dirty;
   const anyConflict = conflict || settingsDraft.conflict;
 
@@ -572,7 +570,6 @@ export function VocabularyList({
 
   return (
     <div ref={root} data-vocabulary-page={target} className="@container space-y-4">
-      {remote ? <Notice>You're viewing this from another device, so changes are off here.</Notice> : null}
       {anyConflict ? (
         <Notice
           tone="warn"
@@ -648,7 +645,7 @@ export function VocabularyList({
                 type="button"
                 size="sm"
                 className={cn(CONTROL, TAP)}
-                disabled={!bar.canSave || remote}
+                disabled={!bar.canSave}
                 aria-busy={bar.saving}
                 onClick={() => void saveAll()}
               >

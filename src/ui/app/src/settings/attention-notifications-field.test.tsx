@@ -68,18 +68,21 @@ describe("the Inbox notification's Settings row", () => {
     expect(html).not.toContain("An open Staple page notifies.");
   });
 
-  it("viewed from another device, the switch and the ask are off", () => {
+  // DELIBERATELY CHANGED: this used to pin a "viewed from another device" lock. The server takes
+  // a write from any page that holds the UI token, so the switch works wherever the page is open.
+  it("ties the switch to what it does and to what this browser allows", () => {
     const html = renderToStaticMarkup(
       <AttentionNotificationsField
         definition={definition}
         settings={envelope(true)}
         write={async () => null}
         permissionApi={{ current: () => "default", request: async () => "default" }}
-        disabled
       />,
     );
-    expect(html).toMatch(/<button[^>]*role="switch"[^>]* disabled=""/);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Allow notifications in this browser<\/button>/);
+    expect(html).not.toMatch(/<button[^>]*role="switch"[^>]* disabled=/);
+    const described = html.match(/<button[^>]*role="switch"[^>]*aria-describedby="([^"]+)"/)?.[1] ?? "";
+    for (const id of described.split(" ")) expect(html, id).toContain(`id="${id}"`);
+    expect(described.split(" ").length).toBeGreaterThanOrEqual(1);
   });
 
   it("says plainly beside the toggle that this browser blocks them, on or off", () => {

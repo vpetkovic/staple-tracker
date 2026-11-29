@@ -20,7 +20,7 @@ import {
   type WorkspaceSettingsEnvelope,
 } from "@/lib/settings";
 import { CategoryContent } from "./CategoryContent";
-import { ANOTHER_DEVICE_NOTICE, FieldsForm, UnsavedFooter } from "./FieldsForm";
+import { FieldsForm, UnsavedFooter } from "./FieldsForm";
 
 /** The first button whose opening tag contains `marker` (an attribute, or the text right after the tag). */
 function buttonTag(html: string, marker: string): string {
@@ -300,23 +300,26 @@ describe("a global setting applies at once where the page may write it, and is a
   });
 });
 
-describe("viewed from another device", () => {
+describe("opened from another device", () => {
   const where = globalThis.location;
   afterEach(() => {
     (globalThis as { location?: unknown }).location = where;
   });
 
-  it("says so once, and every control is off", () => {
+  // DELIBERATELY CHANGED: this used to pin a read-only page with every control off. That was a
+  // regression: the server takes a write from any page holding the UI token (a phone on the
+  // tailnet), so the page stays editable and says nothing about another device.
+  it("stays editable, with no notice, on a tailnet origin", () => {
     (globalThis as { location?: unknown }).location = { hostname: "100.64.0.9", origin: "http://100.64.0.9:4440" };
     const queue = renderToStaticMarkup(<FieldsForm definitions={DEFINITIONS} settings={STORED} write={async () => null} />);
     const machine = renderToStaticMarkup(
       <FieldsForm definitions={GLOBALS} settings={envelope({}, GLOBALS)} write={async () => null} writeGlobal={async () => null} />,
     );
     for (const [which, page] of Object.entries({ queue, machine })) {
-      expect(page.split(ANOTHER_DEVICE_NOTICE.replace("'", "&#x27;")), which).toHaveLength(2);
+      expect(page, which).not.toContain("another device");
       const controls = [...page.matchAll(/<(input|button)[^>]*>/g)].map((m) => m[0]);
       expect(controls.length, which).toBeGreaterThan(0);
-      for (const tag of controls) expect(tag, which).toContain('disabled=""');
+      for (const tag of controls) expect(tag, which).not.toContain('disabled=""');
     }
   });
 });

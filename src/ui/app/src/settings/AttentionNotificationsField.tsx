@@ -42,14 +42,11 @@ export function AttentionNotificationsField({
   settings,
   write,
   permissionApi = browserPermission,
-  disabled = false,
 }: {
   definition: SettingDefinitionView;
   settings: WorkspaceSettingsEnvelope;
   write: (ops: SettingOp[]) => Promise<Refusal | null>;
   permissionApi?: NotifyPermissionApi;
-  /** Viewed from another device: the page says so once; the switch is off here. */
-  disabled?: boolean;
 }) {
   const served = settingValueIn(settings, definition.key);
   const [pending, setPending] = useState<boolean | null>(null);
@@ -104,9 +101,14 @@ export function AttentionNotificationsField({
       htmlFor={id}
       description={<span id={`${id}-description`}>{words.description}</span>}
       control={
-        <span className="contents" title={disabled ? "Changes are off on another device" : undefined}>
-          <Switch id={id} checked={on} disabled={busy || disabled} onCheckedChange={(next) => void change(next)} />
-        </span>
+        <Switch
+          id={id}
+          // What it does, and what this browser allows: both belong to the switch.
+          aria-describedby={note ? `${id}-description ${id}-browser` : `${id}-description`}
+          checked={on}
+          disabled={busy}
+          onCheckedChange={(next) => void change(next)}
+        />
       }
       note={
         note || offerAsk ? (
@@ -117,7 +119,7 @@ export function AttentionNotificationsField({
               </span>
             ) : null}
             {offerAsk ? (
-              <Button type="button" variant="outline" size="xs" className={cn("mt-1 min-h-0", TAP, SMALL_TAP)} disabled={busy || disabled} onClick={() => void ask()}>
+              <Button type="button" variant="outline" size="xs" className={cn("mt-1 min-h-0", TAP, SMALL_TAP)} disabled={busy} onClick={() => void ask()}>
                 Allow notifications in this browser
               </Button>
             ) : null}

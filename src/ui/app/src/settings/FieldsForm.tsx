@@ -18,10 +18,12 @@
  *     Any other global setting is a read-only fact with the command that changes it.
  *
  * A row whose value differs from the default says Changed and offers its own Reset; a row at its
- * default shows neither. Viewed from another device, the page says so once and every control is
- * off (the server would refuse the writes anyway).
+ * default shows neither.
+ *
+ * The page is editable wherever it is open: the server takes a write from any page that holds
+ * the UI token (a phone on the tailnet included), so there is no read-only "another device" state.
  */
-import { Fragment, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check, Loader2, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,7 +37,6 @@ import {
   type WorkspaceSettingsEnvelope,
 } from "@/lib/settings";
 import { cn } from "@/lib/utils";
-import { useViewedFromAnotherDevice } from "./another-device";
 import { fieldCopy, fieldWords, groupDefinitions, READ_ONLY_NOTE, valueWords } from "./field-copy";
 import {
   fieldsDraftErrors,
@@ -75,11 +76,9 @@ export interface FieldsFormProps {
    * it asks the browser for permission, which no generic row does. `disabled` is the page's
    * answer to "can anything be changed here".
    */
-  renderField?: (definition: SettingDefinitionView, context: { disabled: boolean }) => ReactNode | undefined;
+  renderField?: (definition: SettingDefinitionView) => ReactNode | undefined;
 }
 
-export const ANOTHER_DEVICE_NOTICE = "You're viewing this from another device, so changes are off here.";
-const ANOTHER_DEVICE_REASON = "Changes are off on another device";
 /** With `TAP` on a 24px (`xs`) button: its touch area reaches 44px. */
 export const SMALL_TAP = "pointer-coarse:before:-inset-y-2.5";
 
@@ -139,7 +138,7 @@ function Control({
   };
   switch (schema.type) {
     case "boolean":
-      return <Switch id={aria.id} checked={value === true} disabled={disabled} onCheckedChange={onChange} />;
+      return <Switch id={aria.id} aria-describedby={aria["aria-describedby"]} aria-invalid={aria["aria-invalid"]} checked={value === true} disabled={disabled} onCheckedChange={onChange} />;
     case "integer": {
       const unit = fieldCopy(definition.key).unit;
       return (
@@ -227,7 +226,6 @@ function Choice({
         return (
           <label
             key={option}
-            title={disabled ? ANOTHER_DEVICE_REASON : undefined}
             className={cn("flex items-baseline gap-2 rounded-md py-1 text-body pointer-coarse:py-3", disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer")}
           >
             <input
@@ -256,12 +254,10 @@ function AtOnceRow({
   definition,
   served,
   write,
-  disabled,
 }: {
   definition: SettingDefinitionView;
   served: SettingValueView | undefined;
   write: (ops: SettingOp[]) => Promise<Refusal | null>;
-  disabled: boolean;
 }) {
   const id = `setting-${definition.key}`;
   const words = fieldWords(definition);
@@ -272,6 +268,10 @@ function AtOnceRow({
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** What was typed while a write was in flight: written next, never dropped. */
+  const queued = useRef<{ value: unknown } | null>(null);
+  /** The last value the store refused: not posted again until the field changes. */
+  const refused = useRef<{ value: unknown } | null>(null);
 
   // The served value catches up after the write; the written one stands until then.
   useEffect(() => setPending(null), [served?.value]);
@@ -285,7 +285,11 @@ function AtOnceRow({
   const shown = typed !== undefined ? typed : current;
 
   const commit = async (next: unknown) => {
-    if (busy) return;
+    if (busy) {
+      queued.current = { value: next };
+      return;
+    }
+    if (refused.current && sameValue(next, refused.current.value)) return;
     if (sameValue(next, current)) {
       setTyped(undefined);
       setError(null);
@@ -305,28 +309,40 @@ function AtOnceRow({
       if (refusal) {
         setPending(null);
         setError(refusal.message);
+        refused.current = { value: next };
         return;
       }
-      setTyped(undefined);
+      // Only what was written is cleared: text typed since stays in the field.
+      setTyped((now: unknown) => (now === undefined || sameValue(now, next) ? undefined : now));
       setSaved(true);
     } finally {
       setBusy(false);
     }
   };
+  // A write that finished with something typed meanwhile: write that too.
+  useEffect(() => {
+    if (busy || !queued.current) return;
+    const next = queued.current.value;
+    queued.current = null;
+    void commit(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
 
   const typing = definition.schema.type === "string" || definition.schema.type === "integer";
   const changed = !sameValue(current, definition.default);
   const control = (
-    <span className="contents" title={disabled ? ANOTHER_DEVICE_REASON : undefined}>
-      <Control
-        definition={definition}
-        value={served?.redacted ? "" : shown}
-        aria={ariaFor(id, error !== null)}
-        disabled={disabled}
-        onChange={(next) => (typing ? setTyped(next) : void commit(next))}
-        onCommit={typing ? () => typed !== undefined && void commit(typed) : undefined}
-      />
-    </span>
+    <Control
+      definition={definition}
+      value={served?.redacted ? "" : shown}
+      aria={ariaFor(id, error !== null)}
+      disabled={false}
+      onChange={(next) => {
+        if (!typing) return void commit(next);
+        refused.current = null;
+        setTyped(next);
+      }}
+      onCommit={typing ? () => typed !== undefined && void commit(typed) : undefined}
+    />
   );
   const status = busy ? (
     <Loader2 aria-label="Saving" className="size-3.5 animate-spin text-text-tertiary" />
@@ -336,7 +352,7 @@ function AtOnceRow({
       Saved
     </span>
   ) : changed && definition.ui.resettable !== false ? (
-    <ResetButton label={words.label} disabled={disabled} onReset={() => void commit(definition.default)} />
+    <ResetButton label={words.label} disabled={false} onReset={() => void commit(definition.default)} />
   ) : null;
 
   return (
@@ -407,7 +423,6 @@ export function UnsavedFooter({
 }
 
 export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyChange, renderField }: FieldsFormProps) {
-  const remote = useViewedFromAnotherDevice();
   const served = useMemo(
     () => Object.fromEntries(definitions.map((d) => [d.key, settingValueIn(settings, d.key)])),
     [definitions, settings],
@@ -421,7 +436,7 @@ export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyC
     onDirtyChange,
   });
   const { value, dirty, status, refusal, conflict } = draft;
-  const locked = status === "pending" || remote;
+  const locked = status === "pending";
 
   const errors = fieldsDraftErrors(value, definitions);
   const refusedKey = refusal ? attributeRefusal(refusal.message, fieldsRefusalTargets(definitions)) : null;
@@ -499,9 +514,7 @@ export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyC
         htmlFor={id}
         description={description}
         control={
-          <span className="contents" title={remote ? ANOTHER_DEVICE_REASON : undefined}>
-            <Control definition={definition} value={shown} aria={ariaFor(id, error !== null)} disabled={locked} onChange={onChange} />
-          </span>
+          <Control definition={definition} value={shown} aria={ariaFor(id, error !== null)} disabled={locked} onChange={onChange} />
         }
         note={words.note ? withCode(words.note) : undefined}
         error={errorLine}
@@ -512,18 +525,17 @@ export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyC
   };
 
   const row = (definition: SettingDefinitionView) => {
-    const own = renderField?.(definition, { disabled: remote });
+    const own = renderField?.(definition);
     if (own !== undefined) return <Fragment key={definition.key}>{own}</Fragment>;
     if (drafted(definition)) return draftedRow(definition);
     if (definition.ui.browserWritable && writeGlobal) {
-      return <AtOnceRow key={definition.key} definition={definition} served={served[definition.key]} write={writeGlobal} disabled={remote} />;
+      return <AtOnceRow key={definition.key} definition={definition} served={served[definition.key]} write={writeGlobal} />;
     }
     return <ReadOnlyRow key={definition.key} definition={definition} served={served[definition.key]} />;
   };
 
   return (
     <div data-settings-fields className="space-y-6">
-      {remote ? <Notice data-another-device="">{ANOTHER_DEVICE_NOTICE}</Notice> : null}
       {conflict ? <ConflictBanner what="settings" onReload={draft.cancel} onKeep={draft.keep} /> : null}
       {pageError ? <Notice tone="danger">{pageError}</Notice> : null}
 

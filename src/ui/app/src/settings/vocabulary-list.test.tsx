@@ -20,6 +20,7 @@ import {
   usageText,
   VocabularyList,
 } from "./VocabularyList";
+import { effectiveDefaultKind } from "./CategoryContent";
 import { kindRows, removeOp, renameOp, statusRows, type VocabularyRow } from "./settings-ops";
 import { applyDraftOp, emptyDraft } from "./form/vocabulary-draft";
 import { SEED_SETTINGS } from "@/lib/settings";
@@ -203,6 +204,18 @@ describe("the Task types editor is the same rows in one group, with the default 
 
   it("with no usage known, the count is blank rather than zero", () => {
     expect(kinds).not.toMatch(/data-vocabulary-row="epic"[\s\S]*?data-vocabulary-usage/);
+  });
+});
+
+describe("the type marked Default is the one a new task really gets", () => {
+  it("is the stored choice while it names a configured type, else task, else the first type", () => {
+    const kinds = [{ id: "feature" }, { id: "bug" }];
+    expect(effectiveDefaultKind("bug", kinds)).toBe("bug");
+    // The registry's default is `task`; a workspace without it falls back to its first type,
+    // exactly as the store does when it creates a task, so one row is always marked.
+    expect(effectiveDefaultKind("task", kinds)).toBe("feature");
+    expect(effectiveDefaultKind("", [{ id: "bug" }, { id: "task" }])).toBe("task");
+    expect(effectiveDefaultKind("task", [])).toBe("");
   });
 });
 
