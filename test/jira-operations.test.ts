@@ -103,7 +103,10 @@ describe("Jira through the shared integration operations", () => {
 
     state.denied = true;
     await expect(service.execute({ action: "refresh", resourceId: resource.id, actor: "ada" })).rejects.toMatchObject({ code: "auth" });
-    expect(await service.execute({ action: "health", connectionId: "jira" })).toMatchObject({ health: [{ state: "unauthenticated", action: expect.stringContaining("STAPLE_JIRA_API_TOKEN") }] });
+    const unauthenticated = await service.execute({ action: "health", connectionId: "jira" }) as { health: Array<{ state: string; action: string }> };
+    expect(unauthenticated).toMatchObject({ health: [{ state: "unauthenticated", action: expect.stringContaining("STAPLE_JIRA_API_TOKEN") }] });
+    // The account's email stays in the connection; health and errors never repeat it.
+    expect(JSON.stringify(unauthenticated)).not.toContain(EMAIL);
     expect(JSON.stringify(await service.execute({ action: "connections" }))).not.toContain(TOKEN);
     ws.store.db.close();
   });

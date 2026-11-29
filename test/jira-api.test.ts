@@ -72,6 +72,7 @@ describe("Jira sites", () => {
     expect(jiraSite("acme")).toBe(HOST);
     expect(jiraSite(" Acme.Atlassian.net ")).toBe(HOST);
     expect(jiraSite("https://acme.atlassian.net/jira/software/projects/ENG/boards/1")).toBe(HOST);
+    expect(jiraSite("acme.atlassian.net/jira/software/projects/ENG")).toBe(HOST);
     for (const bad of ["", "acme.example.com", "https://acme.atlassian.net.evil.com", "http://acme.atlassian.net", "a b", "https://user:pw@acme.atlassian.net"]) {
       expect(() => jiraSite(bad), bad).toThrow(/Atlassian site/);
     }
@@ -94,7 +95,7 @@ describe("read-only Jira Cloud API adapter", () => {
 
   it("discovers the site's cloud id and the token's user", async () => {
     const { deps, sent } = setup(fallthrough);
-    expect(await discoverJira("acme", EMAIL, "STAPLE_JIRA_API_TOKEN", deps)).toEqual({ host: HOST, scopeId: CLOUD, account: USER, login: "Ada Lovelace" });
+    expect(await discoverJira("acme", EMAIL, "STAPLE_JIRA_API_TOKEN", deps)).toEqual({ host: HOST, scopeId: CLOUD, account: USER, login: "Ada Lovelace", route: "gateway" });
     expect(sent[0]!.url.href).toBe(`https://${HOST}/_edge/tenant_info`);
     await expect(discoverJira("acme", EMAIL, "lower case", deps)).rejects.toMatchObject({ code: "validation" });
     await expect(discoverJira("acme", "not an email", "STAPLE_JIRA_API_TOKEN", deps)).rejects.toMatchObject({ code: "validation" });
@@ -226,7 +227,7 @@ describe("read-only Jira Cloud API adapter", () => {
     const page = await reader.search("issue", { text: "ENG-42", projectId: PROJECT });
     expect(page.items.map(i => i.key)).toEqual(["ENG-42", "ENG-44"]);
     const jql = sent.find(s => s.url.pathname.endsWith("/search/jql"))!.url.searchParams;
-    expect(jql.get("jql")).toBe(`project = ${PROJECT} AND text ~ "ENG 42" ORDER BY updated DESC`);
+    expect(jql.get("jql")).toBe(`project = ${PROJECT} AND text ~ "eng 42" ORDER BY updated DESC`);
     expect(jql.get("maxResults")).toBe("25");
     expect(jql.get("fields")).toContain("status");
     const next = await reader.search("issue", { text: "ENG-42", projectId: PROJECT, cursor: page.nextCursor! });
@@ -241,7 +242,7 @@ describe("read-only Jira Cloud API adapter", () => {
     await reader.search("issue", { text: 'a "quoted" (x) OR y* \\ z', projectId: PROJECT });
     await reader.search("issue", { text: "  ", projectId: PROJECT });
     const jqls = sent.filter(s => s.url.pathname.endsWith("/search/jql")).map(s => s.url.searchParams.get("jql"));
-    expect(jqls).toEqual([`project = ${PROJECT} AND text ~ "a quoted x OR y z" ORDER BY updated DESC`, `project = ${PROJECT} ORDER BY updated DESC`]);
+    expect(jqls).toEqual([`project = ${PROJECT} AND text ~ "a quoted x or y z" ORDER BY updated DESC`, `project = ${PROJECT} ORDER BY updated DESC`]);
     await expect(reader.search("issue", { text: "x" })).rejects.toMatchObject({ code: "validation" });
     await expect(reader.search("issue", { text: "x", projectId: "ENG" })).rejects.toMatchObject({ code: "validation" });
     await expect(reader.search("issue", { text: "x", projectId: PROJECT, boardId: "1" })).rejects.toMatchObject({ code: "validation" });
@@ -249,6 +250,50 @@ describe("read-only Jira Cloud API adapter", () => {
     // An issue the search returned from another project is not this project's.
     const leaky = setup(s => s.url.pathname.endsWith("/search/jql") ? Response.json({ issues: [issue({}, { project: { id: OTHER_PROJECT, key: "OPS", name: "Ops" } })], isLast: true }) : fallthrough());
     await expect(leaky.reader.search("issue", { text: "x", projectId: PROJECT })).rejects.toMatchObject({ code: "unavailable" });
+  });
+});
+
+describe("review fixes", () => {
+  it("falls back to the site's own address for a token the gateway refuses, and reads through it from then on", async () => {
+    const gatewayRefuses = (s: Sent) => s.url.host === "api.atlassian.com" ? new Response("{}", { status: 401 })
+      : s.url.href === `https://${HOST}/rest/api/3/myself` ? Response.json(MYSELF)
+      : s.url.href.startsWith(`https://${HOST}/rest/api/3/project/search`) ? Response.json({ values: [], isLast: true }) : fallthrough();
+    const { deps, sent } = setup(gatewayRefuses);
+    expect(await discoverJira("acme", EMAIL, "STAPLE_JIRA_API_TOKEN", deps)).toMatchObject({ account: USER, route: "site" });
+    const site = new JiraApiAdapter({ ...config, route: "site" }, deps);
+    await new IntegrationReader(site).listContainers();
+    expect(sent.filter(s => s.headers.authorization).map(s => s.url.host)).toEqual(["api.atlassian.com", HOST, HOST, HOST]);
+    // Refused at both: the gateway's answer stands. Unset: nothing is tried twice.
+    const both = setup(s => s.url.pathname.endsWith("/myself") ? new Response("{}", { status: 401 }) : fallthrough());
+    await expect(discoverJira("acme", EMAIL, "STAPLE_JIRA_API_TOKEN", both.deps)).rejects.toMatchObject({ code: "auth", message: expect.stringContaining("Jira rejected the API token") });
+    const unset = setup(fallthrough, { token: undefined });
+    await expect(discoverJira("acme", EMAIL, "STAPLE_JIRA_API_TOKEN", unset.deps)).rejects.toMatchObject({ code: "auth" });
+    expect(unset.sent.filter(s => s.url.pathname.endsWith("/myself"))).toHaveLength(0);
+  });
+
+  it("reads a typed key once for a search across several projects", async () => {
+    const { reader, sent } = setup(s => s.url.pathname.endsWith("/search/jql") ? Response.json({ issues: [], isLast: true })
+      : s.url.pathname.endsWith("/issue/ENG-42") ? Response.json(issue()) : fallthrough());
+    await reader.search("issue", { text: "ENG-42", projectId: PROJECT });
+    await reader.search("issue", { text: "ENG-42", projectId: OTHER_PROJECT });
+    expect(sent.filter(s => s.url.pathname.endsWith("/issue/ENG-42"))).toHaveLength(1);
+  });
+
+  it("keeps a saved copy under the store's body limit however large the issue's context", async () => {
+    // Every value at its length cap and made of characters that are escaped or take two bytes.
+    const loud = (n: number) => "*ж".repeat(n);
+    const huge = issue({}, {
+      description: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "é".repeat(150_000) }] }] },
+      labels: Array.from({ length: 5000 }, () => loud(60)),
+      components: Array.from({ length: 5000 }, () => ({ name: loud(60) })),
+      fixVersions: Array.from({ length: 5000 }, () => ({ name: loud(60) })),
+      subtasks: Array.from({ length: 5000 }, () => ({ key: "*".repeat(100), fields: { summary: loud(100), status: { name: loud(40) } } })),
+      issuelinks: Array.from({ length: 5000 }, (_, i) => ({ type: { inward: "in", outward: `out ${i % 50}` }, outwardIssue: { key: "*".repeat(100) } })),
+    });
+    const { reader } = setup(s => s.url.pathname.endsWith(`/issue/${ISSUE}`) ? Response.json(huge) : fallthrough());
+    const item = await reader.read({ providerId: "jira", host: HOST, scopeId: CLOUD, containerId: CLOUD, id: ISSUE, kind: "issue" });
+    expect(Buffer.byteLength(item.body!)).toBeLessThan(256 * 1024);
+    expect(item.body).toContain("**Jira**");
   });
 });
 

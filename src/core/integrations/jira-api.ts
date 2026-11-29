@@ -16,18 +16,25 @@ const email = z.string().max(254).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/);
 const credentialEnv = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);
 /**
  * `scopeId` is the site's cloud id, `account` the Atlassian account the token belonged to when the
- * connection was made, and `email` the Basic-auth user name that goes with the token.
+ * connection was made, and `email` the Basic-auth user name that goes with the token. `route` is
+ * where that token was accepted: the Atlassian gateway (absent, the default) or the site itself.
  */
 export const jiraConnectionSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/), providerId: z.literal("jira"), mode: z.literal("api"),
   host: z.string().regex(JIRA_HOST), scopeId: uuid, account: accountId, email, credentialEnv,
+  route: z.enum(["gateway", "site"]).optional(),
 }).strict();
 export type JiraApiConnection = z.infer<typeof jiraConnectionSchema>;
 /** Who a token answers for on which site, for configure to bind. */
-export interface JiraIdentity { host: string; scopeId: string; account: string; login: string | null }
+export interface JiraIdentity { host: string; scopeId: string; account: string; login: string | null; route: JiraRoute }
+type JiraRoute = "gateway" | "site";
+type JiraTarget = Pick<JiraApiConnection, "host" | "scopeId" | "email" | "credentialEnv"> & { route?: JiraRoute };
 type Transport = { fetch?: typeof fetch; credential?: () => string | undefined; budget?: (token: string) => RequestBudget };
 
-/** Every authenticated request goes through the gateway: it takes classic and scoped API tokens alike. */
+/**
+ * Scoped API tokens are accepted only through the gateway; configure tries it first and falls back
+ * to the site's own address for a token the gateway refuses, then remembers which one answered.
+ */
 const GATEWAY = "https://api.atlassian.com/ex/jira";
 /** A cautious per-minute floor; Jira Cloud's limits are cost-based and its 429 Retry-After governs beyond it. */
 const RATE_FLOOR = 100;
@@ -37,14 +44,18 @@ const MAX_START = 100_000;
 const MAX_BYTES = 8_000_000;
 const TIMEOUT_MS = 15_000;
 const CONTEXT_ITEMS = 50;
+/** Description and context block each stay under these, so a saved copy fits the store's 256 KiB body. */
+const DESCRIPTION_BYTES = 200_000;
+const CONTEXT_BYTES = 50_000;
 const KEY = /^([A-Z][A-Z0-9_]{0,49})-([1-9][0-9]{0,11})$/;
 const FIELDS = "summary,status,description,issuetype,priority,resolution,assignee,reporter,labels,components,fixVersions,duedate,parent,subtasks,issuelinks,project";
 
-/** `acme`, `acme.atlassian.net` or any https URL on it, as the site's host. Anything else is refused. */
+/** `acme`, `acme.atlassian.net` or any https address on it, with or without the scheme, as the site's host. Anything else is refused. */
 export function jiraSite(input: string): string {
   const typed = input.trim().toLowerCase();
   let host = typed;
-  if (typed.includes("/") || typed.includes(":")) {
+  if (!typed.includes("://") && typed.includes("/")) host = typed.slice(0, typed.indexOf("/"));
+  else if (typed.includes("/") || typed.includes(":")) {
     try {
       const url = new URL(typed);
       if (url.protocol !== "https:" || url.username || url.password || url.port) throw new Error();
@@ -83,14 +94,26 @@ type Project = z.infer<typeof project>;
 const myself = z.object({ accountId, displayName: z.string().max(512).nullable().optional() });
 type Myself = z.infer<typeof myself>;
 
-/** The site's cloud id (asked without a credential), then the token's user through the gateway. */
+/**
+ * The site's cloud id (asked without a credential), then the token's user: through the gateway,
+ * else, for a token the gateway refuses, through the site itself.
+ */
 export async function discoverJira(site: string, address: string, env: string, dependencies: Transport = {}): Promise<JiraIdentity> {
   const host = jiraSite(site);
   if (!credentialEnv.safeParse(env).success) throw new StapleError("validation", "Name the Jira API token variable in capitals, like STAPLE_JIRA_API_TOKEN");
   if (!email.safeParse(address.trim()).success) throw new StapleError("validation", "Use the email address of the Atlassian account the API token belongs to");
   const scopeId = await tenantOf(host, dependencies);
-  const found = await jiraGet({ scopeId, email: address.trim(), credentialEnv: env }, dependencies, "/myself", null, myself);
-  return { host, scopeId, account: found.accountId, login: found.displayName || null };
+  const target = { host, scopeId, email: address.trim(), credentialEnv: env };
+  let route: JiraRoute = "gateway";
+  let found: Myself;
+  try { found = await jiraGet(target, dependencies, "/myself", null, myself); }
+  catch (error) {
+    if (!(error instanceof StapleError) || error.code !== "auth" || !(dependencies.credential ?? (() => process.env[env]))()) throw error;
+    // Only the site's own address answers for a classic token on some accounts. If it refuses too, the gateway's answer stands.
+    try { found = await jiraGet({ ...target, route: "site" }, dependencies, "/myself", null, myself); route = "site"; }
+    catch { throw error; }
+  }
+  return { host, scopeId, account: found.accountId, login: found.displayName || null, route };
 }
 
 /**
@@ -115,6 +138,8 @@ export class JiraApiAdapter implements IntegrationAdapter {
   private readonly transport: Transport;
   private readonly now: () => Date;
   private user: Promise<Myself> | null = null;
+  /** Issues read by key in this operation: one search over several projects reads a typed key once. */
+  private readonly keys = new Map<string, Promise<Issue | null>>();
   constructor(config: JiraApiConnection, dependencies: Transport & { now?: () => Date } = {}) {
     const parsed = jiraConnectionSchema.safeParse(config);
     if (!parsed.success) throw new StapleError("validation", "Configure Jira with its site, your Atlassian email and the name of the environment variable holding the API token");
@@ -168,7 +193,8 @@ export class JiraApiAdapter implements IntegrationAdapter {
     const projectId = search.projectId;
     if (projectId === undefined) throw new StapleError("validation", "Choose a Jira project to search");
     if (!numericId.safeParse(projectId).success) throw new StapleError("validation", "Jira project ids are numbers");
-    const words = search.text.replace(/[+\-&|!(){}[\]^~*?\\:"'/]/g, " ").replace(/\s+/g, " ").trim();
+    // Words only: syntax characters go, and lower case keeps AND, OR and NOT from reading as operators.
+    const words = search.text.replace(/[+\-&|!(){}[\]^~*?\\:"'/]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
     const jql = `project = ${projectId}${words ? ` AND text ~ "${words}"` : ""} ORDER BY updated DESC`;
     const binding = JSON.stringify(["issues", search.text.trim().toLowerCase(), projectId]);
     // The cursor carries Jira's page token and the issue the first page showed by exact key.
@@ -233,9 +259,16 @@ export class JiraApiAdapter implements IntegrationAdapter {
   }
 
   /** An issue by key; Jira follows a moved issue's old key. Null when it is not there or not visible. */
-  private async byKey(key: string, options?: ProviderReadOptions): Promise<Issue | null> {
-    try { return await this.get(`/issue/${encodeURIComponent(key)}`, new URLSearchParams({ fields: FIELDS }), issue, options); }
-    catch (error) { if (error instanceof StapleError && error.code === "not_found") return null; throw error; }
+  private byKey(key: string, options?: ProviderReadOptions): Promise<Issue | null> {
+    let held = this.keys.get(key);
+    if (!held) {
+      held = this.get(`/issue/${encodeURIComponent(key)}`, new URLSearchParams({ fields: FIELDS }), issue, options)
+        .catch((error: unknown) => { if (error instanceof StapleError && error.code === "not_found") return null; throw error; });
+      const kept = held;
+      kept.catch(() => { if (this.keys.get(key) === kept) this.keys.delete(key); });
+      this.keys.set(key, held);
+    }
+    return held;
   }
 
   /** GET /myself once per adapter, which is built per operation: the check every command makes. */
@@ -301,15 +334,16 @@ async function tenantOf(host: string, transport: Transport, options?: ProviderRe
   return body.cloudId;
 }
 
-/** One authenticated GET through the gateway for the connection's site. */
-function jiraGet<S extends z.ZodTypeAny>(config: Pick<JiraApiConnection, "scopeId" | "email" | "credentialEnv">, transport: Transport, path: string,
+/** One authenticated GET for the connection's site, through the gateway or the site as configure found. */
+function jiraGet<S extends z.ZodTypeAny>(config: JiraTarget, transport: Transport, path: string,
   params: URLSearchParams | null, shape: S, options?: ProviderReadOptions): Promise<z.infer<S>> {
   options?.signal?.throwIfAborted();
   const env = config.credentialEnv;
   const token = (transport.credential ?? (() => process.env[env]))();
   if (!token || token.length > 4096 || /\s/.test(token)) return Promise.reject(new StapleError("auth", `${env} isn't set where Staple runs.`));
   const budget = (transport.budget ?? (t => sharedBudget(createHash("sha256").update(`jira\0${t}`).digest("hex"), "Jira", RATE_FLOOR)))(token);
-  const url = `${GATEWAY}/${config.scopeId}/rest/api/3${path}${params?.size ? `?${params}` : ""}`;
+  const base = config.route === "site" ? `https://${config.host}` : `${GATEWAY}/${config.scopeId}`;
+  const url = `${base}/rest/api/3${path}${params?.size ? `?${params}` : ""}`;
   return request(url, `Basic ${Buffer.from(`${config.email}:${token}`).toString("base64")}`, transport, budget, options, shape, {
     401: () => new StapleError("auth", `Jira rejected the API token in ${env}, or it does not belong to that email address.`),
     403: () => new StapleError("forbidden", `The API token in ${env} cannot read this on Jira.`),
@@ -388,7 +422,7 @@ function capped(values: string[]): string {
  */
 function issueBody(source: Issue): string {
   const f = source.fields;
-  const description = adfToMarkdown(f.description);
+  const description = adfToMarkdown(f.description, DESCRIPTION_BYTES);
   const lines: string[] = [`- Project: ${plain(`${f.project.key} · ${f.project.name}`)}`];
   if (f.issuetype?.name) lines.push(`- Type: ${plain(f.issuetype.name)}`);
   if (f.status) lines.push(`- Status: ${plain(f.status.name)}`);
@@ -409,6 +443,7 @@ function issueBody(source: Issue): string {
     if (verb && other) links.set(verb, [...(links.get(verb) ?? []), plain(other, 64)]);
   }
   for (const [verb, keys] of [...links].slice(0, CONTEXT_ITEMS)) lines.push(`- ${plain(verb, 80)}: ${capped(keys)}`);
-  const context = `**Jira**\n\n${lines.join("\n")}`;
+  let context = `**Jira**\n\n${lines.join("\n")}`;
+  if (Buffer.byteLength(context) > CONTEXT_BYTES) context = `${Buffer.from(context).subarray(0, CONTEXT_BYTES).toString("utf8").replace(/\n[^\n]*$/, "")}\n- …`;
   return description ? `${description}\n\n---\n\n${context}` : context;
 }

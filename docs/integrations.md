@@ -426,11 +426,13 @@ running Staple, then restart that process. Staple only reads with it. Never pass
 argument or paste it into a connection form.
 
 In **Settings → Integrations**, choose **Add connection → Jira Cloud site** and enter the site (`acme`,
-`acme.atlassian.net` or any address on it), the email of the Atlassian account the token belongs to,
+`acme.atlassian.net` or any address on it, with or without `https://`), the email of the Atlassian account the token belongs to,
 and the token's variable name. Staple asks the site for its cloud id (a public read that sends no
 credential) and asks Jira whose token it is, then binds the connection to that site and that account.
-Every authenticated request goes to the Atlassian gateway, `https://api.atlassian.com/ex/jira/<cloud id>`,
-which takes classic and scoped tokens alike, so the token never goes to any other host. Each command
+Authenticated requests go to the Atlassian gateway, `https://api.atlassian.com/ex/jira/<cloud id>`,
+which is the only address that accepts a scoped token. If the gateway refuses the token when you save,
+Staple tries the site's own address once and, if that accepts it, reads through the site from then on.
+The token goes to no other host. Each command
 checks once that the token still belongs to that account (otherwise **Wrong account**). Pass
 `--account ACCOUNT_ID` or `--scope CLOUD_ID` to configure to refuse anything else. If the site's
 address changes, the connection check says so and asks you to connect again. Add a connection per site.
@@ -448,9 +450,9 @@ An issue is identified by its site and its numeric id, so moving it to another p
 links; the saved copy then shows its new key. Paste a `https://<site>/browse/ENG-42` URL, any page on
 the site with `?selectedIssue=ENG-42` (a board or backlog with the issue open), or type the key.
 Typing searches each mapped project with JQL (`project = <id> AND text ~ "<words>"`, newest update
-first), 25 issues a page, and **Show more** follows Jira's page token. JQL operators and wildcards in
-the typed text are dropped, so typing searches words only. A typed key in a mapped project is also
-read directly and shown first. An empty field lists the project's issues. Linking an issue in an
+first), 25 issues a page, and **Show more** follows Jira's page token. Typing searches words only:
+JQL syntax, wildcards and the operators AND, OR and NOT are not passed on. A typed key in a mapped project is also
+read directly once and shown first. An empty field lists the project's issues. Linking an issue in an
 unmapped project is refused with the project to map.
 
 The saved copy turns the issue's description (Atlassian Document Format) into markdown: paragraphs,

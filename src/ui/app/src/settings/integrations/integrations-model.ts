@@ -121,7 +121,8 @@ export function clickupIdProblem(workspace: string): string | null {
 export function jiraFormProblem(site: string, email: string): string | null {
   const typed = site.trim().toLowerCase();
   let host = typed;
-  if (/[/:]/.test(typed)) {
+  if (!typed.includes("://") && typed.includes("/")) host = typed.slice(0, typed.indexOf("/"));
+  else if (/[/:]/.test(typed)) {
     try { const url = new URL(typed); host = url.protocol === "https:" && !url.username && !url.password && !url.port ? url.host : ""; } catch { host = ""; }
   } else if (typed && !typed.includes(".")) host = `${typed}.atlassian.net`;
   if (typed && !/^[a-z0-9][a-z0-9-]{0,62}\.atlassian\.net$/.test(host)) return "Site is your Jira Cloud address, like acme or acme.atlassian.net.";

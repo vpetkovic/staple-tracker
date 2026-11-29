@@ -161,7 +161,8 @@ export class IntegrationOperations {
       checkJiraIdentity(found,expected,credentialEnv);
       // Without an id, the same site, account and variable update the binding they already have.
       const same=c.connectionId===undefined ? this.connections.list().find(x=>x.providerId==="jira" && x.scopeId===found.scopeId && x.account===found.account && x.credentialEnv===credentialEnv) : undefined;
-      const saved=this.connections.save({...candidate,id:edited?.id ?? c.connectionId ?? same?.id,host:found.host,account:found.account,scopeId:found.scopeId});
+      const saved=this.connections.save({...candidate,id:edited?.id ?? c.connectionId ?? same?.id,host:found.host,account:found.account,scopeId:found.scopeId,
+        ...(found.route==="site" ? {route:"site" as const} : {})});
       // The token just answered: a failure health remembered for this binding is out of date.
       this.caches.health.expire(this.healthKey(saved));
       return saved;

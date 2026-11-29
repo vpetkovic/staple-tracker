@@ -174,6 +174,7 @@ describe("a Jira connection row", () => {
     expect(jiraFormProblem("", "")).toBeNull();
     expect(jiraFormProblem("acme", "ada@example.com")).toBeNull();
     expect(jiraFormProblem("https://acme.atlassian.net/jira/your-work", "")).toBeNull();
+    expect(jiraFormProblem("acme.atlassian.net/jira/your-work", "")).toBeNull();
     expect(jiraFormProblem("jira.example.com", "")).toContain("Site is your Jira Cloud address");
     expect(jiraFormProblem("acme", "ada")).toContain("Email is the address");
   });
