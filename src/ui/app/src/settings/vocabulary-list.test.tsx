@@ -214,7 +214,8 @@ describe("deleting the default type moves the default", () => {
   ];
 
   it("back to the served default when the draft default goes and the served one stays", () => {
-    expect(defaultAfterRemoval({ removing: "bug", draftDefault: "bug", servedDefault: "task", rows })).toBe("task");
+    // The served default is not the first type, so "first left" would answer differently.
+    expect(defaultAfterRemoval({ removing: "bug", draftDefault: "bug", servedDefault: "chore", rows })).toBe("chore");
   });
 
   it("to the first type left when the served default itself goes", () => {
