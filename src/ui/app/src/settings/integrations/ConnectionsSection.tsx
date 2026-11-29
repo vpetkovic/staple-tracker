@@ -627,10 +627,10 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
             <div className="space-y-1.5">
               <div className="grid gap-3 @min-[30rem]:grid-cols-2">
                 <FormField id={`${id}-site`} label="Site">
-                  <Input id={`${id}-site`} value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="acme.atlassian.net" autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-site-help`} className="pointer-coarse:h-11" />
+                  <Input id={`${id}-site`} value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="acme.atlassian.net" autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-site-help`} className="min-h-0" />
                 </FormField>
                 <FormField id={`${id}-email`} label="Email">
-                  <Input id={`${id}-email`} type="email" value={user} onChange={(e) => setUser(e.target.value)} placeholder="The email you sign in to Atlassian with" autoComplete="off" spellCheck={false} aria-describedby={`${id}-site-help`} className="pointer-coarse:h-11" />
+                  <Input id={`${id}-email`} type="email" value={user} onChange={(e) => setUser(e.target.value)} placeholder="The email you sign in to Atlassian with" autoComplete="off" spellCheck={false} aria-describedby={`${id}-site-help`} className="min-h-0" />
                 </FormField>
               </div>
               {idProblem ? (
@@ -646,7 +646,7 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
               label="API token variable"
               help="The name of the environment variable that holds an Atlassian API token (id.atlassian.com → Security → API tokens), in the environment Staple runs in. A scoped token needs read:jira-work and read:jira-user. Staple reads your account from it when you save, and only reads with it. Restart Staple after setting it."
             >
-              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-env-help`} className="pointer-coarse:h-11" />
+              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-env-help`} className="min-h-0" />
             </FormField>
           </>
         ) : provider === "azure_devops" ? (
