@@ -2022,8 +2022,10 @@ describe("the hub's publish consent (S22/STA-283)", () => {
     expect(html).toContain("data-cloud-hub-registry-toggle");
     const toggle = html.slice(html.lastIndexOf("<input", html.indexOf("data-cloud-hub-registry-toggle")));
     expect(toggle.slice(0, toggle.indexOf(">"))).toMatch(/\sdisabled(=""|[\s>])/);
-    expect(html).toContain("data-hub-registry-shared-block");
-    expect(html).toContain("need a registry identity first");
+    // DELIBERATELY CHANGED: the shared sentence became each waiting step's chip, naming
+    // the step it waits for; the reason stays in each control's title.
+    expect(html).toContain("After step 1");
+    expect(html).toContain("After step 2");
   });
 
   it("binds to the VALUE on the report, never to a sentence", () => {
