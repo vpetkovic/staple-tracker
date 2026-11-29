@@ -20,6 +20,13 @@ describe("the edited workspace's settings", () => {
     expect(targetView(recovered, "alpha")).toEqual({ settings: envelope("alpha", "Open"), error: undefined, stale: false });
   });
 
+  it("blocks with the error when the first read after switching workspaces fails", () => {
+    const alpha = settleRead(NOTHING_HELD, { target: "alpha", writes: 0 }, { settings: envelope("alpha", "To do") });
+    // The picker moved to beta and beta's first read failed: beta says so (with Retry), never a skeleton forever.
+    const failed = settleRead(alpha, { target: "beta", writes: 0 }, { error: boom }, "beta");
+    expect(targetView(failed, "beta")).toEqual({ settings: null, error: boom, stale: false });
+  });
+
   it("blocks only when the very first read fails", () => {
     const failed = settleRead(NOTHING_HELD, { target: "alpha", writes: 0 }, { error: boom });
     expect(targetView(failed, "alpha")).toEqual({ settings: null, error: boom, stale: false });
@@ -34,7 +41,7 @@ describe("the edited workspace's settings", () => {
     expect(targetView(alpha, "beta").settings).toBeNull();
     // A late failure for alpha after beta loaded does not touch beta.
     const beta = settleRead(alpha, { target: "beta", writes: 0 }, { settings: envelope("beta", "Backlog") });
-    const late = settleRead(beta, { target: "alpha", writes: 0 }, { error: boom });
+    const late = settleRead(beta, { target: "alpha", writes: 0 }, { error: boom }, "beta");
     expect(targetView(late, "beta").error).toBeUndefined();
     expect(targetView(late, "beta").settings).toEqual(envelope("beta", "Backlog"));
   });

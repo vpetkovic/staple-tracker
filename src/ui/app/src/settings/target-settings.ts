@@ -28,17 +28,21 @@ export interface HeldTarget {
 
 export const NOTHING_HELD: HeldTarget = { target: "", settings: null, error: undefined, writes: 0 };
 
-/** A read for `target`, started while `writes` was the held count, has settled. */
+/**
+ * A read for `target`, started while `writes` was the held count, has settled. `current` is the
+ * workspace the sheet edits now: an answer for any other one is late and changes nothing (rule
+ * 2), whether it succeeded or failed. An answer for the current one replaces what is held, so
+ * the first read after a switch failing is that workspace's error, not a skeleton forever.
+ */
 export function settleRead(
   held: HeldTarget,
   read: { target: string; writes: number },
   outcome: { settings: WorkspaceSettingsEnvelope } | { error: Error },
+  current: string = read.target,
 ): HeldTarget {
+  if (read.target !== current) return held;
   if (read.target === held.target && read.writes !== held.writes) return held;
   const same = read.target === held.target;
-  // A failure for a workspace other than the one held never replaces it (rule 2): only a good
-  // answer moves the held workspace, the way the picker moving does.
-  if (!same && "error" in outcome && held.target !== "") return held;
   if ("settings" in outcome) return { target: read.target, settings: outcome.settings, error: undefined, writes: same ? held.writes : 0 };
   return { target: read.target, settings: same ? held.settings : null, error: outcome.error, writes: same ? held.writes : 0 };
 }
