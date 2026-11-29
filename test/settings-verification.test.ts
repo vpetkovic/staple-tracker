@@ -385,10 +385,10 @@ describe("a category nothing was written for reaches the page by being registere
     // It is in the navigation, under the scope its category declared…
     expect(markup).toContain('data-settings-category="verification"');
     expect(markup).toContain("Verification");
-    // Settings is global now: the global group leads ("Across all workspaces") and a
-    // workspace category is listed under "Per workspace", after it.
-    expect(markup.indexOf("Verification")).toBeGreaterThan(markup.indexOf(">Per workspace<"));
-    expect(markup.indexOf(">Across all workspaces<")).toBeLessThan(markup.indexOf(">Per workspace<"));
+    // A workspace category the placement table does not name closes the Workspace group,
+    // before the computer's sections: registering it is all it takes to be listed.
+    expect(markup.indexOf("Verification")).toBeGreaterThan(markup.indexOf('data-settings-group="workspace"'));
+    expect(markup.indexOf("Verification")).toBeLessThan(markup.indexOf('data-settings-group="computer"'));
     // …selected, with its scope line naming the workspace it applies to…
     expect(markup).toContain('data-settings-category="verification" aria-current="page"');
     expect(markup).toMatch(/data-settings-category-scope="true"[^>]*>Applies to [^<]+ only<\/span>/);

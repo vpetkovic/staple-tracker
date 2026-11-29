@@ -78,7 +78,7 @@ function slugFor(report: CloudSurfaceReport, ws: string, list: HubCloudReport): 
     : {
         refused:
           `${rows.map((row) => row.slug).join(" and ")} are checkouts of the same repository, so this page ` +
-          "cannot tell which one it is. Sync it from Settings → Workspaces on this computer.",
+          "cannot tell which one it is. Sync it from Settings → All workspaces.",
       };
 }
 
