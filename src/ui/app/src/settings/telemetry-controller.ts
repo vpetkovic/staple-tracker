@@ -193,7 +193,12 @@ export function createTelemetryController(api: TelemetryApi, options: { remote: 
     try {
       set({ status: await api.status(), loadError: null });
     } catch (error) {
-      set({ loadError: describeRefusal(error).message });
+      const message = describeRefusal(error).message;
+      // Before the first read the section draws `loadError` with a Try again. After it, the
+      // panel stays on the last status, so the failure has to be said where the panel speaks,
+      // and it replaces any "done" notice the action before it left, which it would contradict.
+      if (state.status === null) set({ loadError: message });
+      else set({ loadError: message, notice: { tone: "error", text: `Couldn't read Usage again, so what is shown may be out of date. ${message}` } });
     }
   };
 
