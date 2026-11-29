@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 export const CONTROL = "h-8 min-h-0 text-body";
 /** A small icon button inside a row (24px drawn). */
 export const ICON_BUTTON =
-  "relative inline-flex size-6 min-h-0 shrink-0 items-center justify-center rounded-md text-text-tertiary before:absolute before:-inset-1 pointer-coarse:before:-inset-2.5 hover:bg-surface-active hover:text-foreground focus-ring disabled:pointer-events-none disabled:opacity-50";
+  "relative inline-flex size-6 min-h-0 shrink-0 items-center justify-center rounded-md text-text-tertiary before:absolute before:-inset-1 pointer-coarse:before:-inset-3 hover:bg-surface-active hover:text-foreground focus-ring disabled:pointer-events-none disabled:opacity-50";
 /** Grows the tap area without growing the control. The element must be `relative`. */
 export const TAP = "relative before:absolute before:-inset-y-1 before:inset-x-0 pointer-coarse:before:-inset-y-2";
 
@@ -207,7 +207,7 @@ export function Switch({
       className={cn(
         // No border: `before:` insets are measured from the padding box, and a border would shrink the 44px target.
         "relative inline-flex h-[18px] min-h-0 w-8 shrink-0 items-center rounded-full px-px transition-colors focus-ring",
-        "before:absolute before:-inset-2 pointer-coarse:before:-inset-x-1.5 pointer-coarse:before:-inset-y-[13px]",
+        "before:absolute before:-inset-2 pointer-coarse:before:-inset-y-[14px]",
         checked ? "bg-primary" : "bg-surface-active",
         disabled && "cursor-not-allowed opacity-50",
       )}
