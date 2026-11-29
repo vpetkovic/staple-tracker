@@ -49,6 +49,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { AlertTriangle, RefreshCw } from "lucide-react";
+import { Notice } from "./page/blocks";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiError, putSettings } from "@/lib/api";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
@@ -64,7 +66,7 @@ import { asksForWorkspace, loadRememberedWorkspace } from "@/lib/session-workspa
 import type { VocabularyOp } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useBackToClose } from "@/lib/back-to-close";
-import { ErrorState, LoadingState } from "@/views/ViewChrome";
+import { LoadingState } from "@/views/ViewChrome";
 import { CategoryContent, type ApplyTo } from "./CategoryContent";
 import { withCloudCategory } from "./cloud-settings";
 import { withTelemetryCategory } from "./telemetry-settings";
@@ -123,15 +125,23 @@ function usePageSettings(): WorkspaceSettingsEnvelope {
  * reads again now rather than waiting for the next change somewhere to tick the poll.
  */
 function ReadProblem({ error, stale = false, onRetry }: { error: Error; stale?: boolean; onRetry: () => void }) {
+  const retry = (
+    <Button type="button" variant="outline" size="sm" onClick={onRetry} className="relative h-7 min-h-0 before:absolute before:-inset-y-1.5 before:inset-x-0">
+      Retry
+    </Button>
+  );
+  // Stale: the section still works from the last good read, so this is a notice, not a failure.
+  if (stale) {
+    return (
+      <Notice data-settings-read-problem="stale" tone="warn" icon={RefreshCw} action={retry} className="mb-3">
+        Couldn't refresh these settings, so you are looking at the last copy. {error.message}
+      </Notice>
+    );
+  }
   return (
-    <div data-settings-read-problem={stale ? "stale" : "blocking"} className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
-      <div className="min-w-0 flex-1">
-        <ErrorState error={stale ? new Error(`Couldn't refresh these settings: ${error.message}`) : error} />
-      </div>
-      <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-        Retry
-      </Button>
-    </div>
+    <Notice data-settings-read-problem="blocking" tone="danger" icon={AlertTriangle} action={retry}>
+      <span className="font-medium">These settings couldn't be loaded.</span> {error.message}
+    </Notice>
   );
 }
 
@@ -333,26 +343,24 @@ export function SettingsDialog({
     },
     [guard, onWorkspaceChange, target],
   );
+  // Compact: it sits in the Workspace group's heading on a desk and heads the page on a phone.
   const workspacePicker = asksForWorkspace(session) ? (
-    <label className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-      <span className="text-[13px] text-muted-foreground">Workspace</span>
-      <Select value={target || undefined} onValueChange={chooseWorkspace}>
-        <SelectTrigger
-          data-settings-target
-          aria-label="Workspace these settings change"
-          className="h-11 min-w-[12rem] flex-1 text-[15px] sm:h-9 sm:max-w-xs sm:flex-none sm:text-sm"
-        >
-          <SelectValue placeholder="Choose a workspace" />
-        </SelectTrigger>
-        <SelectContent position="popper" align="start">
-          {session.workspaces.map((entry) => (
-            <SelectItem key={entry.slug} value={entry.slug} className="min-h-11 sm:min-h-8">
-              {entry.slug}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </label>
+    <Select value={target || undefined} onValueChange={chooseWorkspace}>
+      <SelectTrigger
+        data-settings-target
+        aria-label="Workspace these settings change"
+        className="relative h-7 min-h-0 w-full gap-1 px-2 text-body before:absolute before:-inset-y-1.5 before:inset-x-0 data-[size=default]:h-7"
+      >
+        <SelectValue placeholder="Choose…" />
+      </SelectTrigger>
+      <SelectContent position="popper" align="start">
+        {session.workspaces.map((entry) => (
+          <SelectItem key={entry.slug} value={entry.slug} className="min-h-8">
+            {entry.slug}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   ) : null;
   const returnFocus = useReturnFocus(open);
 
