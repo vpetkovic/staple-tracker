@@ -289,15 +289,19 @@ describe("identity", () => {
     const html = render(report());
     expect(hubRegistryStage(report())).toBe("no_identity");
     expect(html).toContain('data-stage="no_identity"');
-    expect(html).toContain("None yet.");
+    // DELIBERATELY CHANGED: the identity step's chip carries "none yet" as its state.
+    expect(html).toContain(">Not set<");
     expect(html).not.toContain("data-hub-registry-id");
     expect(button(html, 'data-hub-registry-action="mint"')).not.toMatch(DISABLED);
     expect(button(html, 'data-hub-registry-action="identity"')).not.toMatch(DISABLED);
     // Connecting is offered, disabled, with its reason — never hidden — and the
-    // reason is said once for everything that waits on an identity.
-    expect(button(html, "data-hub-registry-connect-preview")).toMatch(DISABLED);
-    expect(html).toContain("need a registry identity first");
-    expect(html.match(/need a registry identity first/g)).toHaveLength(1);
+    // step says once which step it waits for.
+    // DELIBERATELY CHANGED: the form opens from step 2's Connect button, so the offer
+    // checked here is that button; the reason is its title, and the step's chip names step 1.
+    const opener = button(html, "data-hub-registry-connect-open");
+    expect(opener).toMatch(DISABLED);
+    expect(opener).toContain(`title="${hubRegistryBlocks(report()).connect}"`);
+    expect(html.match(/After step 1/g)).toHaveLength(1);
     // The publish switch's own copy of that reason is not repeated underneath it.
     // (It stays in the switch's `title`, for a pointer; it is not a second paragraph.)
     expect(html).not.toMatch(/<p[^>]*>[^<]*no connection for this consent to be recorded against/);
@@ -307,7 +311,8 @@ describe("identity", () => {
     const html = render(report({ hubId: HUB_ID }));
     expect(html).toContain(HUB_ID);
     expect(html).not.toContain('data-hub-registry-action="mint"');
-    expect(html).toContain("Take on another id");
+    // DELIBERATELY CHANGED: the button's words, "Take on" became "Use".
+    expect(html).toContain("Use another id");
   });
 
   it("refuses to take on another id while connected, with the reason", () => {
@@ -328,7 +333,8 @@ describe("identity", () => {
     });
     expect(html).toContain("data-destructive-confirm");
     expect(html).toContain(notice);
-    expect(html).toContain("Take on other-id");
+    // DELIBERATELY CHANGED: the confirm's words, "Take on" became "Use".
+    expect(html).toContain("Use other-id");
   });
 
   it("states the orphan notice after a replacement whenever the server sent one", () => {
@@ -379,14 +385,23 @@ const PREVIEW: ConnectPreview = {
 };
 
 describe("connect", () => {
-  it("collapses the form behind a summary that keeps its triangle", () => {
+  /**
+   * DELIBERATELY CHANGED: the form was a native disclosure whose triangle had to survive;
+   * it now opens from step 2's Connect button, which says it opens something
+   * (`aria-expanded`), and a draft in progress still opens it on mount.
+   */
+  it("keeps the form closed behind a Connect button until asked, and open while it holds a draft", () => {
     const html = render(report({ hubId: HUB_ID }));
-    expect(html).toContain('data-hub-registry-disclosure="connect"');
-    const summary = html.slice(html.indexOf("<summary", html.indexOf('data-hub-registry-disclosure="connect"')));
-    const classes = summary.slice(summary.indexOf('class="') + 7, summary.indexOf('"', summary.indexOf('class="') + 7));
-    for (const utility of ["flex", "inline-flex", "block", "inline-block", "grid", "hidden", "contents"]) {
-      expect(classes.split(/\s+/)).not.toContain(utility);
-    }
+    expect(html).not.toContain('data-hub-registry-disclosure="connect"');
+    const opener = button(html, "data-hub-registry-connect-open");
+    expect(opener).toContain('aria-expanded="false"');
+    expect(opener).not.toMatch(DISABLED);
+    const drafted = render(report({ hubId: HUB_ID }), {
+      connectDraft: { ...IDLE_REGISTRY.connectDraft, endpoint: "https://sync.example.com" },
+    });
+    expect(drafted).toContain('data-hub-registry-disclosure="connect"');
+    expect(drafted).toContain("data-hub-registry-connect-preview");
+    expect(drafted).not.toContain("data-hub-registry-connect-open");
   });
 
   it("shows the hub's own preview before the yes, naming the hub id and the service", () => {
@@ -432,7 +447,8 @@ describe("publish", () => {
 
   it("keeps the publish switch, with the disclosure from the report, beside Publish now", () => {
     const html = render(CONNECTED);
-    const block = html.slice(html.indexOf('data-hub-registry-block="publish"'));
+    // DELIBERATELY CHANGED: the publish block is now step 3's row.
+    const block = html.slice(html.indexOf('data-hub-registry-step="publish"'));
     expect(block).toContain("data-cloud-hub-registry-toggle");
     expect(block.indexOf("names, prefixes and identities")).toBeLessThan(
       block.indexOf('data-hub-registry-action="publish"'),
@@ -649,9 +665,15 @@ describe("adopt", () => {
 // ----------------------------------------------------------------- the page
 
 describe("on the page", () => {
-  it("states the shared reason once while the hub is not connected", () => {
+  /**
+   * DELIBERATELY CHANGED: the one shared sentence became each waiting step's chip naming
+   * the step it waits for (the reason itself is each control's title), so it is still
+   * said once per step and never as a paragraph per button.
+   */
+  it("says on each waiting step which step it waits for while the hub is not connected", () => {
     const html = render(report({ hubId: HUB_ID }));
-    expect(html.match(/data-hub-registry-shared-block/g)).toHaveLength(1);
+    expect(html.match(/After step 2/g)).toHaveLength(3);
+    expect(html).not.toContain("After step 1");
     expect(html).not.toContain(">The hub is not connected to a service.<");
     for (const action of ["publish", "backups", "backupCreate", "adopt"]) {
       expect(button(html, `data-hub-registry-action="${action}"`)).toMatch(DISABLED);
