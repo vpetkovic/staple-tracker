@@ -55,8 +55,19 @@
  * page somebody opened to READ their cloud state would be a false alarm on the
  * common path to prevent a small loss on the rare one.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, Archive, Cloud, CloudOff, MoreHorizontal, RefreshCw, Server } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import { sharedRow, useSharedWorkspaces } from "@/lib/shared-workspaces";
 import { isAllWorkspaces, useOptionalSession } from "@/lib/session";
 import {
@@ -82,9 +93,8 @@ import {
   unregisterWorkspace,
 } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
-import { SyncNowRow } from "@/components/SyncNowRow";
 import { offersSyncNow, syncFailingSentence, syncThisWorkspace, type SyncNowState } from "@/lib/sync-now";
-import { announceCloudStatusChanged, onCloudStatusChanged } from "@/lib/shell-events";
+import { announceCloudStatusChanged, onCloudStatusChanged, openSettings } from "@/lib/shell-events";
 import type {
   CloudSurfaceReport,
   ConnectPreview,
@@ -97,9 +107,26 @@ import type {
   RemoteDevice,
 } from "@/lib/types";
 import { LoadingState } from "@/views/ViewChrome";
-import { DestructiveConfirm, Field, InlineError, Section } from "./form/primitives";
-import { ConnectFields, EMPTY_DRAFT, Facts, type ConnectDraft } from "./cloud-fields";
+import { DestructiveConfirm, InlineError, Section } from "./form/primitives";
+import { ConnectFieldRows, EMPTY_DRAFT, type ConnectDraft } from "./cloud-fields";
 import { HubRegistryPanel, useHubRegistry, type HubRegistryPanelProps } from "./HubRegistryPanel";
+import { useViewedFromAnotherDevice } from "./another-device";
+import {
+  CONTROL,
+  Details,
+  EmptyState,
+  Facts,
+  FieldRow,
+  ICON_BUTTON,
+  Notice,
+  PageGroup,
+  Row,
+  Rows,
+  StateChip,
+  Switch,
+  TAP,
+  type Tone,
+} from "./page/blocks";
 import {
   CONNECT_DISCLOSURE,
   PURGE_NOTICE,
@@ -109,12 +136,9 @@ import {
   consentControls,
   counterFacts,
   describeDevice,
-  groupDisabledReasons,
   groupSharedReasons,
   hubFanOutSummary,
   hubGroups,
-  hubListDescription,
-  hubSelfFacts,
   hubSelfSummary,
   hubRowControls,
   hubRowActed,
@@ -363,69 +387,6 @@ export interface HubActions {
 }
 
 /**
- * The hub's counts, as tiles — the same facts `Facts` would list, read at a
- * glance.
- *
- * Its own component rather than a variant of `Facts`, because `Facts` also
- * renders the connect consent screen, where each value is a sentence that has
- * to be read in full and a tile would truncate it. These values are all single
- * numbers, which is the one case a tile is the better shape for.
- */
-function HubStats({ facts }: { facts: readonly CloudFact[] }) {
-  if (facts.length === 0) return null;
-  return (
-    <dl data-cloud-hub-stats className="grid grid-cols-2 gap-2 md:grid-cols-4">
-      {facts.map((fact) => (
-        // Term first, as a `<dl>` group requires and a screen reader reads it;
-        // the number is lifted above its label visually, not in the markup.
-        <div key={fact.label} className="flex flex-col-reverse rounded-md border px-3 py-2">
-          <dt className="text-[11px] leading-snug text-muted-foreground">{fact.label}</dt>
-          <dd className="text-lg leading-tight font-semibold tabular-nums">{fact.value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-/**
- * The collapsed connect form.
- *
- * Opens itself when it mounts holding a draft. It remounts every time the
- * consent screen is cancelled, and the usual reason to cancel is a wrong
- * endpoint shown back on that screen — so landing on a closed box, with the
- * draft invisible inside it, would add a step to exactly the correction path.
- *
- * The open state is owned here from then on rather than derived from the draft
- * on every render: deriving it would snap the form shut the moment somebody
- * cleared the endpoint to retype it.
- *
- * The summary keeps the native disclosure triangle — no `flex` on it, which
- * would replace `display: list-item` and remove the marker. On a phone there is
- * no hover and no pointer cursor, so the triangle is the only sign this opens.
- */
-function ConnectDisclosure({ hasDraft, children }: { hasDraft: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(hasDraft);
-  return (
-    <details
-      data-cloud-setup-form
-      className="rounded-md border px-3 py-2"
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary className="cursor-pointer py-1.5 text-[13px] font-medium [@media(pointer:coarse)]:py-0 [@media(pointer:coarse)]:leading-[44px]">Enter connection details</summary>
-      {children}
-    </details>
-  );
-}
-
-/**
- * The whole surface, as a pure function of a report.
- *
- * Every branch below reads a VALUE — `mode`, `auto`, `backup`, `credentialPresent`
- * — and never parses `detail` or `failure.summary`, which are rendered as
- * sentences for a human and are never inputs to a decision.
- */
-/**
  * Which part of the surface a Settings section shows. Settings lists the hub (Cloud), the
  * hub's registry (Hub registry) and one workspace's connection (Cloud sync, per workspace)
  * as three sections; `all` is the whole surface in one, as it was before the split.
@@ -435,52 +396,123 @@ export type CloudPart = "all" | "machine" | "registry" | "workspace";
 /** Why the automatic-sync switch cannot be turned off in a shared workspace. */
 export const AUTO_LOCKED_REASON = "Shared workspaces always sync automatically. Leave or disconnect to stop.";
 
-export function CloudPanel(props: CloudPanelProps & { part?: CloudPart; autoLocked?: boolean }) {
-  const { report, busy, draft, pending, devices, part = "all" } = props;
+/** The one line both sync pages lead with when they are read from another device. */
+export const VIEWED_REMOTELY =
+  "You're viewing this from another device. This computer refuses changes made from here.";
+
+// ------------------------------------------------------------------ small pieces
+
+/** A Button at the desk's height everywhere, with a 44px tap on a touch screen. */
+const BUTTON = cn("min-h-0", TAP);
+
+/** "2 minutes ago", for a reader. The absolute time goes in `title`. */
+export function agoWords(iso: string, now: number = Date.now()): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return iso;
+  const seconds = Math.max(0, Math.floor((now - at) / 1000));
+  if (seconds < 45) return "just now";
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"} ago`;
+  if (seconds < 3600) return unit(Math.max(1, Math.round(seconds / 60)), "minute");
+  if (seconds < 86400) return unit(Math.round(seconds / 3600), "hour");
+  return unit(Math.round(seconds / 86400), "day");
+}
+
+function Ago({ iso }: { iso: string }) {
+  const at = new Date(iso);
+  return (
+    <time dateTime={iso} title={Number.isNaN(at.getTime()) ? iso : at.toLocaleString()}>
+      {agoWords(iso)}
+    </time>
+  );
+}
+
+/** Ids and addresses read better in a fixed-width face. */
+const MONO_FACTS = new Set(["Service", "Repository", "This device", "Device", "Cursor", "Credential file"]);
+
+/** `CloudFact`s (a null value means "no row") as the page's `Facts` items. */
+function factItems(facts: readonly CloudFact[]) {
+  return facts
+    .filter((fact): fact is CloudFact & { value: string } => fact.value !== null)
+    .map((fact) => ({ label: fact.label, value: fact.value, mono: MONO_FACTS.has(fact.label) }));
+}
+
+/** The "what happens if you say yes" list every consent screen shows, from the one copy. */
+function Disclosure() {
+  return (
+    <div>
+      <p className="text-label font-medium">What happens if you say yes:</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-5 text-label text-muted-foreground">
+        {CONNECT_DISCLOSURE.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Why a connect form's Review button is off, beside it, muted: a form being filled in is not an error. */
+function FormProblem({ problem }: { problem: string | null }) {
+  return problem === null ? null : (
+    <span data-cloud-form-problem="" className="text-label text-text-tertiary">
+      {problem}
+    </span>
+  );
+}
+
+/** A `⋯` button that opens a row's (or a group's) menu. */
+function MenuTrigger({ label, ...rest }: { label: string } & Record<`data-${string}`, string | undefined>) {
+  return (
+    <DropdownMenuTrigger asChild>
+      <button type="button" aria-label={label} title={label} className={ICON_BUTTON} {...rest}>
+        <MoreHorizontal aria-hidden className="size-4" />
+      </button>
+    </DropdownMenuTrigger>
+  );
+}
+
+/** Skeleton rows inside the group the page will draw, while the first read is out. */
+export function CloudLoading({ title }: { title: string }) {
+  return (
+    <div data-cloud-loading className="space-y-6">
+      <PageGroup title={title}>
+        <Rows>
+          {[0, 1, 2].map((index) => (
+            <li key={index} className="flex h-9 items-center gap-2.5 px-3">
+              <Skeleton className="h-3 w-1/3" />
+              <Skeleton className="ml-auto h-3 w-16" />
+            </li>
+          ))}
+        </Rows>
+      </PageGroup>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ the panel
+
+/**
+ * The whole surface, as a pure function of a report.
+ *
+ * Every branch below reads a VALUE — `mode`, `auto`, `backup`, `credentialPresent`
+ * — and never parses `detail` or `failure.summary`, which are rendered as
+ * sentences for a human and are never inputs to a decision.
+ */
+export function CloudPanel(props: CloudPanelProps & { part?: CloudPart; autoLocked?: boolean; viewedRemotely?: boolean }) {
+  const { report, part = "all" } = props;
   const showsHub = part === "all" || part === "machine";
   const showsRegistry = part === "all" || part === "registry";
   const showsWorkspace = part === "all" || part === "workspace";
-  const connected = report.mode !== "disconnected";
-  const formProblem = connectFormProblem({ endpoint: draft.endpoint, token: draft.enrollment });
+  const remote = props.viewedRemotely === true && part !== "registry" ? (
+    <Notice data-cloud-viewed-remotely="">{VIEWED_REMOTELY}</Notice>
+  ) : null;
 
   return (
     <div data-cloud-section data-mode={report.mode} className="space-y-6">
+      {remote}
       {/*
-        FIRST, and outside the `connected` branch, deliberately.
-
-        This category is global scope: its subject is the MACHINE, and the hub is
-        the object that stands for the machine. Every section below the list is
-        about the one workspace the dialog was opened on, which is also a row in
-        the list — so leading with it put a single workspace's form above the
-        thing VP named as primary, 656px down on a phone.
-
-        The case the hub and list exist for is also precisely the one where the
-        current workspace is NOT connected and five others are — a person looking
-        at "Not connected" and wondering whether they connected anything. Hiding
-        the list until the current workspace happens to be connected would make
-        it invisible exactly when it answers the question.
+        The machine's half first: the list people come for, then the hub it hangs off.
+        `HubWorkspaceList` and `HubSelfPanel` render nothing until the list has been read.
       */}
-      {showsHub ? (
-        <HubSelfPanel
-          report={props.workspaces}
-          hub={props.hub}
-          actions={props.hubActions}
-          outcome={props.hub.outcomes[""]}
-        />
-      ) : null}
-      {/*
-        The hub's own leg to a sync service — STA-289. Directly under the hub,
-        because its subject is the hub, and above the list, because it acts on no
-        row. The publish switch lives here now, beside the Publish button it unlocks.
-      */}
-      {showsRegistry && props.workspaces !== null ? (
-        <HubRegistryPanel
-          report={props.workspaces}
-          state={props.registry}
-          actions={props.registryActions}
-          locked={props.hub.busy !== null || props.hub.wide.busy !== null || props.hub.backingUp}
-        />
-      ) : null}
       {showsHub ? (
         <HubWorkspaceList
           report={props.workspaces}
@@ -489,303 +521,409 @@ export function CloudPanel(props: CloudPanelProps & { part?: CloudPart; autoLock
           actions={props.hubActions}
         />
       ) : null}
-
-      {showsWorkspace ? (
-      <>
-      <Section
-        title={connected ? "This workspace · Connected" : "This workspace · Not connected"}
-        description={report.detail}
-        error={props.error}
-      >
-        <Facts facts={connectionFacts(report)} />
-        {report.autoSyncFailing ? (
-          <p role="status" data-cloud-failure="sync_failing" className="text-[12px] leading-relaxed">
-            {syncFailingSentence(report.autoSyncFailing)}
-          </p>
-        ) : report.failure ? (
-          <p role="status" data-cloud-failure className="text-[12px] leading-relaxed">
-            {report.failure.summary} {report.failure.remedy}
-          </p>
-        ) : null}
-        {props.onSyncNow && offersSyncNow(report) ? (
-          <SyncNowRow
-            state={props.syncNow ?? { phase: "idle" }}
-            disabled={busy !== null}
-            onPress={props.onSyncNow}
-          />
-        ) : null}
-        {report.warnings.map((warning) => (
-          <InlineError key={warning}>{warning}</InlineError>
-        ))}
-      </Section>
-
-      {/*
-        DISCONNECTED. A form, and nothing else — no probe, no reachability check,
-        no "we noticed you might want to connect". The heading above already said
-        "Not connected" and the report's own sentence said what that means. On a
-        workspace with no repository identity there is not even a form: the
-        failure above says why, and a form that would be refused is worse than
-        none.
-      */}
-      {!connected && canOfferConnect(report) ? (
-        <Section
-          title="Connect this repository"
-          description={
-            "Connecting stores a credential for this machine only. It does not start syncing: " +
-            "automatic sync is a separate decision you make afterwards."
-          }
-        >
-          {pending === null ? (
-            /*
-              Collapsed until asked for. Four fields and a paragraph each were
-              656px of a phone screen for a decision made once per repository.
-              Where there are two or more workspaces, this one's row in the list
-              above also offers Connect; with fewer there is no list, and this is
-              the only way in — which is why the summary keeps its triangle.
-
-              A native `<details>` rather than a button that mounts the form:
-              the fields stay in the document, so a reader who opens it finds
-              exactly the form that was always there, and a half-typed draft is
-              not thrown away by closing it.
-            */
-            <ConnectDisclosure hasDraft={draft.endpoint !== "" || draft.enrollment !== ""}>
-              <div className="mt-3 space-y-3">
-                <ConnectFields
-                  idPrefix="cloud"
-                  draft={draft}
-                  problem={formProblem}
-                  onDraft={props.onDraft}
-                />
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    data-cloud-preview
-                    disabled={formProblem !== null || busy !== null}
-                    onClick={props.onPreview}
-                  >
-                    {busy === "preview" ? "Reading…" : "Review connection"}
-                  </Button>
-                  <span className="text-[12px] text-muted-foreground">
-                    Nothing is sent until you confirm what this shows.
-                  </span>
-                </div>
-              </div>
-            </ConnectDisclosure>
-          ) : (
-            /*
-              THE CONSENT SCREEN. Everything the CLI prints before it asks, as
-              values plus the disclosure sentences — including the two least
-              comfortable ones, which is the point of showing it at all.
-            */
-            <div data-cloud-consent className="space-y-3 rounded-md border px-3 py-3">
-              <h5 className="text-sm font-semibold">
-                {pending.preview.alreadyConnected ? "Re-connect this repository" : "Connect this repository"}
-              </h5>
-              <Facts facts={previewFacts(pending.preview)} />
-              <div>
-                <p className="text-[12px] font-medium">What happens if you say yes:</p>
-                <ul className="mt-1 list-disc space-y-1 pl-5 text-[12px] leading-relaxed text-muted-foreground">
-                  {CONNECT_DISCLOSURE.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button type="button" size="sm" data-cloud-connect disabled={busy !== null} onClick={props.onConnect}>
-                  {busy === "connect" ? "Connecting…" : "Connect"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy !== null}
-                  onClick={props.onCancelPreview}
-                >
-                  Cancel
-                </Button>
-                <span className="text-[12px] text-muted-foreground">
-                  This confirmation expires; if it does, review the connection again.
-                </span>
-              </div>
-            </div>
-          )}
-        </Section>
+      {showsHub ? (
+        <HubSelfPanel report={props.workspaces} hub={props.hub} actions={props.hubActions} outcome={props.hub.outcomes[""]} />
       ) : null}
-
-      {/* CONNECTED: the two later consents, then the counters, then devices. */}
-      {connected ? (
-        <>
-          <Section
-            title="Consents"
-            description="Three separate decisions. You have made the first; these are the other two, and each is for this machine alone."
-          >
-            {consentControls(report).map((control) => {
-              // A shared workspace always syncs automatically: shown on, and not a choice here.
-              const locked = control.key === "auto" && props.autoLocked === true;
-              return (
-                <Field
-                  key={control.key}
-                  id={`cloud-consent-${control.key}`}
-                  label={control.label}
-                  description={locked ? AUTO_LOCKED_REASON : control.description}
-                >
-                  {(aria) => (
-                    <label className="flex h-7 items-center gap-2 text-[13px]">
-                      <input
-                        {...aria}
-                        type="checkbox"
-                        role="switch"
-                        data-cloud-consent-toggle={control.key}
-                        data-locked={locked ? "" : undefined}
-                        aria-checked={locked ? true : control.value}
-                        checked={locked ? true : control.value}
-                        disabled={busy !== null || locked}
-                        onChange={(event) => props.onConsent(control.key, event.target.checked)}
-                        className="accent-primary size-4"
-                      />
-                      <span>{locked ? "On · locked" : control.value ? "On" : "Off"}</span>
-                    </label>
-                  )}
-                </Field>
-              );
-            })}
-          </Section>
-
-          <Section title="State">
-            <Facts facts={counterFacts(report)} />
-          </Section>
-
-          <Section
-            title="Devices"
-            description="Every machine enrolled for this repository, as the service knows it. This is the only control here that contacts the service, so it is behind a button."
-          >
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-cloud-devices
-                disabled={busy !== null}
-                onClick={props.onDevices}
-              >
-                {busy === "devices" ? "Asking the service…" : devices === null ? "Show devices" : "Refresh"}
-              </Button>
-              {devices === null ? (
-                <span className="text-[12px] text-muted-foreground">Nothing has been asked yet.</span>
-              ) : null}
-            </div>
-            {devices !== null ? (
-              <ul data-cloud-device-list className="m-0 list-none space-y-1 p-0">
-                {devices.map((device) => (
-                  <li key={device.deviceId} className="rounded-md border px-2 py-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-[13px]">
-                        {device.label ?? device.deviceId}
-                        {device.self ? <span className="text-muted-foreground"> — this machine</span> : null}
-                      </span>
-                      {device.revokedAt === null ? (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          data-cloud-revoke={device.deviceId}
-                          disabled={busy !== null}
-                          onClick={() => props.onAskRevoke(device.deviceId)}
-                        >
-                          Revoke
-                        </Button>
-                      ) : (
-                        <span className="text-[11px] text-muted-foreground uppercase">revoked</span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">{describeDevice(device)}</p>
-                    {props.revoking === device.deviceId ? (
-                      <DestructiveConfirm
-                        message={revokeWarning(device)}
-                        confirmLabel={busy === "revoke" ? "Revoking…" : "Revoke"}
-                        disabled={busy !== null}
-                        onConfirm={() => props.onRevoke(device.deviceId)}
-                        onCancel={() => props.onAskRevoke(null)}
-                      />
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </Section>
-
-          <Section
-            title="Disconnect"
-            description="Removes this machine's credential and stops all later cloud traffic. Your local database, including pending operations and unsettled conflicts, is untouched. Other devices are unaffected, and the remote copy is not deleted."
-          >
-            {props.confirmDisconnect ? (
-              <DestructiveConfirm
-                message="This machine stops talking to the service. Re-connecting later needs an enrollment credential."
-                confirmLabel={busy === "disconnect" ? "Disconnecting…" : "Disconnect"}
-                disabled={busy !== null}
-                onConfirm={props.onDisconnect}
-                onCancel={() => props.onAskDisconnect(false)}
-              />
-            ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-cloud-disconnect
-                disabled={busy !== null}
-                onClick={() => props.onAskDisconnect(true)}
-              >
-                Disconnect this machine
-              </Button>
-            )}
-            <p className="text-[12px] leading-relaxed text-muted-foreground">{PURGE_NOTICE}</p>
-          </Section>
-        </>
+      {/* The hub's own leg to a sync service — STA-289. Its own page; drawn by its own panel. */}
+      {showsRegistry && props.workspaces !== null ? (
+        <HubRegistryPanel
+          report={props.workspaces}
+          state={props.registry}
+          actions={props.registryActions}
+          locked={props.hub.busy !== null || props.hub.wide.busy !== null || props.hub.backingUp}
+        />
       ) : null}
-      </>
-      ) : null}
+      {showsWorkspace ? <WorkspaceSync {...props} /> : null}
     </div>
   );
 }
 
+// ------------------------------------------------------------------ This workspace
+
+/** The status row's words, read off VALUES (`state`, `autoSyncFailing`), never off `detail`. */
+function workspaceStatus(report: CloudSurfaceReport): { title: string; chip: string; tone: Tone; icon: ReactNode } {
+  const failing = <AlertTriangle aria-hidden />;
+  if (report.state === "revoked") return { title: "This device was revoked", chip: "Revoked", tone: "danger", icon: failing };
+  if (report.state === "removed") return { title: "Removed from this shared workspace", chip: "Removed", tone: "danger", icon: failing };
+  if (report.state === "auth_failed") return { title: "This computer's credential is missing", chip: "Needs attention", tone: "danger", icon: failing };
+  if (report.autoSyncFailing) return { title: "Sync is failing", chip: "Failing", tone: "danger", icon: failing };
+  if (report.state === "offline") return { title: "Can't reach the sync service", chip: "Offline", tone: "warn", icon: <CloudOff aria-hidden /> };
+  if (report.mode === "automatic") return { title: "Syncing automatically", chip: "Automatic", tone: "ok", icon: <Cloud aria-hidden /> };
+  return { title: "Connected, syncs when you ask", chip: "Manual", tone: "ok", icon: <Cloud aria-hidden /> };
+}
+
 /**
- * The hub, as an object — S18 (STA-279).
+ * One workspace's connection (`part="workspace"`): a status row with Sync now, the two
+ * decisions, the devices, the diagnostics behind a disclosure, and Disconnect last.
+ * Not connected, it is an empty state that opens into the connect form.
+ */
+function WorkspaceSync(props: CloudPanelProps & { autoLocked?: boolean }) {
+  const { report, busy, draft, pending, devices } = props;
+  const connected = report.mode !== "disconnected";
+  const formProblem = connectFormProblem({ endpoint: draft.endpoint, token: draft.enrollment });
+  const refusal = props.error ? (
+    <Notice tone="danger" data-section-error="">
+      {props.error}
+    </Notice>
+  ) : null;
+  const warnings = report.warnings.map((warning) => (
+    <Notice key={warning} tone="warn">
+      {warning}
+    </Notice>
+  ));
+
+  /*
+    DISCONNECTED. An empty state and nothing else: no probe, no reachability check. On a
+    workspace with no repository identity there is not even a form: the empty state says
+    why, and a form that would be refused is worse than none.
+  */
+  if (!connected) {
+    return (
+      <div data-cloud-workspace-part className="space-y-6">
+        {refusal}
+        {warnings}
+        {canOfferConnect(report) ? (
+          <>
+            {report.failure ? (
+              <Notice tone="warn" data-cloud-failure="">
+                {report.failure.summary} {report.failure.remedy}
+              </Notice>
+            ) : null}
+            {pending === null ? (
+              <ConnectStart hasDraft={draft.endpoint !== "" || draft.enrollment !== ""}>
+                {(close) => (
+                  <Rows>
+                    <ConnectFieldRows idPrefix="cloud" draft={draft} onDraft={props.onDraft} />
+                    <li className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className={BUTTON}
+                        data-cloud-preview
+                        title={formProblem ?? undefined}
+                        disabled={formProblem !== null || busy !== null}
+                        onClick={props.onPreview}
+                      >
+                        {busy === "preview" ? "Reading…" : "Review connection"}
+                      </Button>
+                      <Button type="button" size="sm" variant="ghost" className={BUTTON} onClick={close}>
+                        Cancel
+                      </Button>
+                      <FormProblem problem={formProblem} />
+                    </li>
+                  </Rows>
+                )}
+              </ConnectStart>
+            ) : (
+              /*
+                THE CONSENT SCREEN. Everything the CLI prints before it asks, as values plus
+                the disclosure sentences, including the two least comfortable ones, which is
+                the point of showing it at all. Never collapsed.
+              */
+              <PageGroup
+                title={pending.preview.alreadyConnected ? "Re-connect this workspace" : "Review the connection"}
+                hint="Nothing has been sent yet"
+                data-cloud-consent=""
+              >
+                <Rows>
+                  <li className="px-3 py-2.5">
+                    <Facts items={factItems(previewFacts(pending.preview))} />
+                  </li>
+                  <li className="px-3 py-2.5">
+                    <Disclosure />
+                  </li>
+                  <li className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+                    <Button type="button" size="sm" className={BUTTON} data-cloud-connect disabled={busy !== null} onClick={props.onConnect}>
+                      {busy === "connect" ? "Connecting…" : "Connect"}
+                    </Button>
+                    <Button type="button" variant="ghost" size="sm" className={BUTTON} disabled={busy !== null} onClick={props.onCancelPreview}>
+                      Cancel
+                    </Button>
+                    <span className="text-label text-text-tertiary">
+                      This confirmation expires; if it does, review the connection again.
+                    </span>
+                  </li>
+                </Rows>
+              </PageGroup>
+            )}
+          </>
+        ) : (
+          <EmptyState icon={CloudOff} title="This workspace can't sync yet" data-cloud-failure={report.failure?.code ?? ""}>
+            {report.failure ? `${report.failure.summary} ${report.failure.remedy}` : report.detail}
+          </EmptyState>
+        )}
+      </div>
+    );
+  }
+
+  const status = workspaceStatus(report);
+  const secondary = [
+    report.lastSyncAt ? (
+      <span key="last">
+        Last synced <Ago iso={report.lastSyncAt} />
+      </span>
+    ) : (
+      <span key="last">Not synced yet</span>
+    ),
+    report.pending > 0 ? (
+      <span key="pending">
+        {report.pending} {report.pending === 1 ? "change" : "changes"} waiting
+      </span>
+    ) : null,
+  ].filter((part) => part !== null);
+  const syncNow = props.syncNow ?? { phase: "idle" as const };
+  const running = syncNow.phase === "running";
+
+  return (
+    <div data-cloud-workspace-part className="space-y-6">
+      {refusal}
+
+      <PageGroup title="Sync" data-cloud-workspace-status="">
+        <Rows className="@container">
+          <Row
+            icon={status.icon}
+            title={status.title}
+            secondary={secondary.flatMap((part, index) => (index === 0 ? [part] : [" · ", part]))}
+            trailing={
+              <>
+                <StateChip tone={status.tone} className="hidden @min-[30rem]:inline-flex">
+                  {status.chip}
+                </StateChip>
+                {props.onSyncNow && offersSyncNow(report) ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={BUTTON}
+                    data-sync-now
+                    disabled={running || busy !== null}
+                    aria-busy={running}
+                    onClick={props.onSyncNow}
+                  >
+                    <RefreshCw aria-hidden className={cn("size-3.5", running && "animate-spin")} />
+                    {running ? "Syncing…" : "Sync now"}
+                  </Button>
+                ) : null}
+              </>
+            }
+            below={
+              syncNow.phase === "done" ? (
+                <p
+                  role="status"
+                  data-sync-result={syncNow.ok ? "ok" : "failed"}
+                  className={cn("text-label wrap-anywhere", syncNow.ok ? "text-text-tertiary" : "text-[var(--plain-risk-fg)]")}
+                >
+                  {syncNow.text}
+                </p>
+              ) : undefined
+            }
+          />
+        </Rows>
+        <div className="space-y-2 empty:hidden [&:not(:empty)]:mt-2">
+          {report.autoSyncFailing ? (
+            <Notice tone="danger" icon={AlertTriangle} data-cloud-failure="sync_failing">
+              {syncFailingSentence(report.autoSyncFailing)}
+            </Notice>
+          ) : report.failure ? (
+            <Notice tone="warn" icon={AlertTriangle} data-cloud-failure="">
+              {report.failure.summary} {report.failure.remedy}
+            </Notice>
+          ) : null}
+          {report.conflicts.open > 0 ? (
+            <Notice tone="warn" data-cloud-conflicts="">
+              {report.conflicts.open} {report.conflicts.open === 1 ? "change was" : "changes were"} set differently on two
+              devices. Both are kept until you choose: <code>staple cloud conflicts</code>
+            </Notice>
+          ) : null}
+          {warnings}
+        </div>
+      </PageGroup>
+
+      <PageGroup title="Decisions" hint="Each is for this computer only">
+        <Rows>
+          {consentControls(report).map((control) => {
+            // A shared workspace always syncs automatically: shown on, and not a choice here.
+            const locked = control.key === "auto" && props.autoLocked === true;
+            return (
+              <FieldRow
+                key={control.key}
+                htmlFor={`cloud-consent-${control.key}`}
+                label={control.label}
+                description={locked ? AUTO_LOCKED_REASON : CONSENT_COPY[control.key]}
+                control={
+                  <Switch
+                    id={`cloud-consent-${control.key}`}
+                    data-cloud-consent-toggle={control.key}
+                    data-locked={locked ? "" : undefined}
+                    checked={locked ? true : control.value}
+                    disabled={busy !== null || locked}
+                    onCheckedChange={(next) => props.onConsent(control.key, next)}
+                  />
+                }
+              />
+            );
+          })}
+        </Rows>
+      </PageGroup>
+
+      <PageGroup title="Devices" hint={devices === null ? undefined : `${devices.length} ${devices.length === 1 ? "device" : "devices"}`}>
+        <Rows data-cloud-device-list={devices === null ? undefined : ""}>
+          <Row
+            title="Enrolled devices"
+            secondary={
+              devices === null
+                ? "Nothing has been asked yet. Showing them asks the service."
+                : "Every computer enrolled for this workspace, as the service knows it."
+            }
+            trailing={
+              <Button type="button" size="sm" variant="outline" className={BUTTON} data-cloud-devices disabled={busy !== null} onClick={props.onDevices}>
+                {busy === "devices" ? "Asking the service…" : devices === null ? "Show devices" : "Refresh"}
+              </Button>
+            }
+          />
+          {(devices ?? []).map((device) => (
+            <Row
+              key={device.deviceId}
+              data-cloud-device={device.deviceId}
+              title={device.label ?? device.deviceId}
+              aside={device.self ? "this computer" : undefined}
+              secondary={describeDevice(device)}
+              trailing={
+                device.revokedAt === null ? (
+                  <DropdownMenu>
+                    <MenuTrigger label={`More for ${device.label ?? device.deviceId}`} data-cloud-revoke-menu={device.deviceId} />
+                    <DropdownMenuContent align="end" className="min-w-44">
+                      <DropdownMenuItem
+                        variant="destructive"
+                        data-cloud-revoke={device.deviceId}
+                        disabled={busy !== null}
+                        onSelect={() => props.onAskRevoke(device.deviceId)}
+                      >
+                        Revoke this device
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <StateChip>Revoked</StateChip>
+                )
+              }
+              below={
+                props.revoking === device.deviceId ? (
+                  <DestructiveConfirm
+                    message={revokeWarning(device)}
+                    confirmLabel={busy === "revoke" ? "Revoking…" : "Revoke"}
+                    disabled={busy !== null}
+                    onConfirm={() => props.onRevoke(device.deviceId)}
+                    onCancel={() => props.onAskRevoke(null)}
+                  />
+                ) : undefined
+              }
+            />
+          ))}
+        </Rows>
+      </PageGroup>
+
+      <div data-cloud-connection-details="">
+        <Details summary="Connection details">
+          <Facts items={factItems([...connectionFacts(report), ...counterFacts(report), { label: "State", value: report.detail }])} />
+        </Details>
+      </div>
+
+      <PageGroup title="Disconnect">
+        <Rows>
+          <Row
+            title="Disconnect this workspace"
+            secondary="This computer stops syncing it. Your data stays here, and other devices are unaffected."
+            trailing={
+              props.confirmDisconnect ? undefined : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={cn(BUTTON, "text-destructive hover:text-destructive")}
+                  data-cloud-disconnect
+                  disabled={busy !== null}
+                  onClick={() => props.onAskDisconnect(true)}
+                >
+                  Disconnect
+                </Button>
+              )
+            }
+            below={
+              <div className="space-y-2">
+                {props.confirmDisconnect ? (
+                  <DestructiveConfirm
+                    message="This computer stops talking to the service. Re-connecting later needs an enrollment credential."
+                    confirmLabel={busy === "disconnect" ? "Disconnecting…" : "Disconnect"}
+                    disabled={busy !== null}
+                    onConfirm={props.onDisconnect}
+                    onCancel={() => props.onAskDisconnect(false)}
+                  />
+                ) : null}
+                <Details summary="Deleting the copy on the service">
+                  <p className="max-w-readable text-label text-muted-foreground">{PURGE_NOTICE}</p>
+                </Details>
+              </div>
+            }
+          />
+        </Rows>
+      </PageGroup>
+    </div>
+  );
+}
+
+/** The two decisions' one-line descriptions. The long form is `consentControls`'. */
+const CONSENT_COPY: Record<"auto" | "backup", string> = {
+  auto: "Sync in the background. Off, nothing moves until you press Sync now.",
+  backup: "Let this computer create and list backups on the service. Separate from sync.",
+};
+
+/**
+ * Not connected: an empty state whose one action opens the connect form in place.
  *
- * Sits ABOVE the workspace list and states the hub's own state. Nothing in here
- * reads the current workspace, which is the whole point: the page used to lead
- * with one workspace's connection and follow it with a list of others, so the
- * heading described a different thing from the list under it.
+ * Opens itself when it mounts holding a draft. It remounts every time the consent screen
+ * is cancelled, and the usual reason to cancel is a wrong endpoint shown back on that
+ * screen, so landing on a closed form with the draft hidden would add a step to exactly
+ * the correction path. The draft lives in the section, so closing the form loses nothing.
+ */
+function ConnectStart({ hasDraft, children }: { hasDraft: boolean; children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(hasDraft);
+  if (!open) {
+    return (
+      <EmptyState
+        icon={CloudOff}
+        title="This workspace isn't syncing"
+        data-cloud-setup-form="closed"
+        action={
+          <Button type="button" size="sm" className={BUTTON} data-cloud-open-connect onClick={() => setOpen(true)}>
+            Connect
+          </Button>
+        }
+      >
+        Nothing about it leaves this computer until you connect it.
+      </EmptyState>
+    );
+  }
+  return (
+    <PageGroup title="Connect this workspace" hint="Nothing is sent until you confirm the next screen" data-cloud-setup-form="open">
+      {children(() => setOpen(false))}
+    </PageGroup>
+  );
+}
+
+// ------------------------------------------------------------------ All workspaces
+
+/**
+ * The hub, as an object — S18 (STA-279): its own small group under the list.
  *
- * ## Why it renders even for one workspace
- *
- * `HubWorkspaceList` returns null below two workspaces, because a list of one is
- * not a list. This panel does not, and the asymmetry is deliberate: the hub is
- * a thing whether or not there is more than one workspace in it, and the backup
- * it offers is exactly as available — and exactly as necessary — on a machine
- * with one workspace as on a machine with nine.
+ * Nothing in here reads a workspace. It renders even for one workspace, where the list
+ * does not: the hub is a thing whether or not there is more than one workspace in it.
  *
  * ## Why backup is not behind a connection check
  *
- * VP: *"the main hub should always have option to backup."* The control is
- * therefore always rendered and always enabled. It is not a promise that a
- * backup will succeed without further consent — pressing it walks through
- * whatever is missing — but the affordance never disappears, because a backup
- * button that vanishes when you most want it is the failure being designed out.
- *
- * ## Why the three hub-wide verbs live HERE and nowhere else
- *
- * They act on the hub, so they belong to the thing that IS the hub. Put on the
- * workspace list they would be a fourth control competing with each row's own
- * six, and a reader would have no way to tell "Disconnect" at the top of a list
- * from "Disconnect" inside it — the wrong-subject confusion S18 exists to end,
- * arrived at from the other direction.
- *
- * Every control STATES THE COUNT it will act on — "Connect 4 workspaces", "Sync
- * 2 connected workspaces" — rather than saying "all". "All" is a blast radius
- * that is invisible until after the press; a number is something somebody can
- * decline for a reason. On a machine with nine registered workspaces of which
- * four are debris, 9 against 4 is the whole question.
+ * VP: *"the main hub should always have option to backup."* The control is always
+ * rendered and enabled by nothing but other work in flight. Pressing it walks through
+ * whatever is missing; the affordance never disappears.
  */
 function HubSelfPanel({
   report,
@@ -800,354 +938,237 @@ function HubSelfPanel({
   outcome: HubWorkspaceOutcome | undefined;
 }) {
   if (report === null) return null;
-  const wide = hub.wide;
-  const controls = hubWideControls(report);
-  const unavailable = groupDisabledReasons(controls);
+  const { registered, absent, crossLinks } = report.self;
   /**
-   * Any hub-wide verb in flight locks all of them, and the backup and every row
-   * too. These are one-at-a-time operations against one registry and one staple
-   * home; a second press mid-flight would race a file write across every
-   * workspace at once, which is the rows' own argument with a bigger blast
-   * radius.
+   * Any hub-wide verb in flight locks the backup too: these are one-at-a-time operations
+   * against one registry and one staple home.
    */
-  const locked = wide.busy !== null || hub.backingUp || hub.busy !== null;
+  const locked = hub.wide.busy !== null || hub.backingUp || hub.busy !== null;
+  const counts = [
+    `${registered} ${registered === 1 ? "workspace" : "workspaces"}`,
+    absent > 0 ? `${absent} not on this computer` : null,
+    crossLinks > 0 ? `${crossLinks} ${crossLinks === 1 ? "link" : "links"} between them` : null,
+  ].filter((part): part is string => part !== null);
 
   return (
-    <Section title="This hub" description={hubSelfSummary(report)}>
-      <div data-cloud-hub-self>
-        <HubStats facts={hubSelfFacts(report)} />
-        {/*
-          Not a dismissible hint, and not a tooltip. A person will reasonably
-          read "back up the hub" as "back up my work", and it is not — there is
-          no issues table in hub.db at all. The sentence that corrects that has
-          to be next to the button, every time, or the assumption survives.
-        */}
-        <p data-cloud-hub-backup-note className="mt-2 text-[12px] text-muted-foreground">
-          {report.self.backupHeadline}
-        </p>
-        <details data-cloud-hub-backup-details className="mt-1">
-          <summary className="cursor-pointer text-[11px] text-muted-foreground [@media(pointer:coarse)]:text-[13px] [@media(pointer:coarse)]:leading-[44px]">
-            What a hub backup contains
-          </summary>
-          <ul className="m-0 mt-1 list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
-            {report.self.backupContents.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-          <ul className="m-0 mt-1 list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
-            {report.self.backupExclusions.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-        </details>
-        <div className="mt-2">
-          <Button
-            size="sm"
-            variant="outline"
-            data-cloud-hub-backup
-            onClick={actions.onBackup}
-            disabled={locked}
-          >
-            {hub.backingUp ? "Backing up…" : "Back up the hub"}
-          </Button>
-        </div>
-
-        {/*
-          ─── THE THREE HUB-WIDE VERBS — S18 (STA-279) ─────────────────────────
-
-          All three, always, each carrying the count it will act on. Enablement
-          is `disabledReason` and never omission, exactly as on a row: a control
-          that disappeared would leave a reader unable to tell an unavailable
-          capability from one the product does not have — and a hub-wide Connect
-          that vanished the moment everything was connected would teach nobody
-          that it existed.
-        */}
-        <div data-cloud-hub-wide className="mt-3 border-t pt-3">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {controls.map((control) => (
-              <HubWideControlButton
-                key={control.action}
-                control={control}
-                busy={wide.busy === control.action}
-                locked={locked}
-                actions={actions}
-              />
-            ))}
-          </div>
-
-          {/*
-            WHY EACH UNAVAILABLE CONTROL IS UNAVAILABLE — once per distinct
-            reason, naming the controls it covers. The same grouping the rows
-            use, and for the same reason: on a machine with nothing connected,
-            Sync and Disconnect share one sentence, and printing it twice is the
-            noise this page is supposed to be free of.
-          */}
-          {unavailable.length > 0 ? (
-            <ul data-cloud-hub-wide-unavailable className="m-0 mt-1 list-none space-y-0.5 p-0">
-              {unavailable.map((group) => (
-                <li key={group.reason} className="text-[11px] leading-relaxed text-muted-foreground">
-                  <span className="font-medium">{joinLabels(group.labels)}</span>
-                  {group.labels.length > 1 ? " are unavailable: " : " is unavailable: "}
-                  {group.reason}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          {/*
-            THE HUB-WIDE CONNECT FLOW. Fields, then the ENUMERATION, then the
-            confirm — two steps, exactly as the current workspace's form and each
-            row's form are, and for the same structural reason:
-            `/api/hub/connect` accepts no endpoint, only the tickets the server
-            minted while returning the enumeration it therefore had to show
-            first.
-          */}
-          {wide.connecting !== null ? (
-            <div data-cloud-hub-connect className="mt-2 space-y-3 rounded-md border px-3 py-3">
-              {wide.connecting.pending === null ? (
-                <>
-                  <p className="text-[12px] text-muted-foreground">
-                    Connecting every workspace that can be. The next screen names each one, the
-                    service it would be registered with and where its credential would go. Nothing
-                    is sent until you confirm what it shows.
-                  </p>
-                  <ConnectFields
-                    idPrefix="cloud-hub"
-                    draft={wide.connecting.draft}
-                    problem={connectFormProblem({
-                      endpoint: wide.connecting.draft.endpoint,
-                      token: wide.connecting.draft.enrollment,
-                    })}
-                    onDraft={actions.onHubDraft}
-                  />
-                  {/*
-                    THE ONE SENTENCE THIS FORM ADDS over the per-row one, and it
-                    is the honest half of the recorded objection: the secret is
-                    offered to each workspace in turn. It is not hidden behind
-                    the preview, because a person typing a secret into a
-                    hub-wide form should know that before they type it.
-                  */}
-                  <p className="text-[12px] leading-relaxed text-muted-foreground">
-                    The enrollment credential is offered to each workspace in turn. A workspace
-                    whose service does not accept it is reported and skipped; the rest still
-                    connect. Each workspace gets its own credential, so revoking one does not
-                    disconnect the others.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      data-cloud-hub-preview
-                      disabled={
-                        locked ||
-                        connectFormProblem({
-                          endpoint: wide.connecting.draft.endpoint,
-                          token: wide.connecting.draft.enrollment,
-                        }) !== null
-                      }
-                      onClick={actions.onHubPreview}
-                    >
-                      {wide.busy === "connect" ? "Reading…" : "Review what would be connected"}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={locked}
-                      onClick={() => actions.onHubOpenConnect(false)}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <HubConnectConsent
-                  preview={wide.connecting.pending.preview}
-                  busy={wide.busy === "connect"}
-                  locked={locked}
-                  actions={actions}
-                />
-              )}
+    <PageGroup title="This computer's hub" data-cloud-hub-self="">
+      <Rows>
+        <Row icon={<Server aria-hidden />} title={counts.join(" · ")} data-cloud-hub-counts="" />
+        <Row
+          icon={<Archive aria-hidden />}
+          title="Back up the hub"
+          /*
+            Not a tooltip and not behind the disclosure. A person will reasonably read "back
+            up the hub" as "back up my work", and it is not: there is no issues table in
+            hub.db at all. The sentence that corrects that sits under the button, every time.
+          */
+          secondary={<span data-cloud-hub-backup-note="">{report.self.backupHeadline}</span>}
+          trailing={
+            <Button size="sm" variant="outline" className={BUTTON} data-cloud-hub-backup onClick={actions.onBackup} disabled={locked}>
+              {hub.backingUp ? "Backing up…" : "Back up"}
+            </Button>
+          }
+          below={
+            <div className="space-y-2">
+              {/*
+                The hub's own refusals (a backup that could not be written, a list that could
+                not be re-read), stored under the EMPTY slug: no row matches it, so they go here.
+              */}
+              {hub.error !== null && hub.error.slug === "" ? (
+                <Notice tone="danger" data-cloud-hub-error="">
+                  {hub.error.message}
+                </Notice>
+              ) : null}
+              {outcome ? (
+                <p data-cloud-hub-outcome={outcome.action} data-status={outcome.status} className="text-label text-text-tertiary wrap-anywhere">
+                  {outcome.status === "failed" ? "Did not work: " : ""}
+                  {outcome.detail}
+                </p>
+              ) : null}
+              <Details summary="What a hub backup contains">
+                <div data-cloud-hub-backup-details="" className="space-y-1 text-label text-muted-foreground">
+                  <ul className="m-0 list-disc space-y-0.5 pl-4">
+                    {report.self.backupContents.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                  <ul className="m-0 list-disc space-y-0.5 pl-4">
+                    {report.self.backupExclusions.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                </div>
+              </Details>
             </div>
-          ) : null}
-
-          {wide.disconnecting ? (
-            <div className="mt-2">
-              <DestructiveConfirm
-                message={hubWideDisconnectWarning(report)}
-                /**
-                 * The control's OWN label, not a sentence rebuilt from its
-                 * `.count`. Rebuilding it produced "Disconnect 1 workspaces" on
-                 * the very common one-connected-workspace hub — in the one
-                 * dialog whose entire job is being read carefully — while every
-                 * other label on this page pluralises properly. `hubWideControls`
-                 * already did the work; this was a second, worse copy of it.
-                 */
-                confirmLabel={
-                  wide.busy === "disconnect"
-                    ? "Disconnecting…"
-                    : controls.find((control) => control.action === "disconnect")!.label
-                }
-                disabled={locked}
-                onConfirm={actions.onHubDisconnect}
-                onCancel={() => actions.onHubAskDisconnect(false)}
-              />
-            </div>
-          ) : null}
-
-          {wide.error !== null ? <InlineError>{wide.error}</InlineError> : null}
-
-          {/*
-            THE PER-WORKSPACE OUTCOME TABLE — and this is the answer to the
-            recorded refusal, not a workaround for it.
-
-            The objection was that a fan-out *"produces a per-workspace outcome a
-            dialog has nowhere to put"*. True of a dialog. `HubConnectOutcome`,
-            `HubSyncOutcome` and `HubDisconnectOutcome` are already per-workspace
-            shapes precisely because a fan-out had no other way to report, and
-            the server normalizes all three into the row shape S19 pinned. So it
-            renders as rows, including the skipped ones — a table listing only
-            the failures would be indistinguishable, on a good day, from a button
-            that did nothing.
-          */}
-          {wide.fanOut !== null ? (
-            <div data-cloud-hub-fanout={wide.fanOut.action} className="mt-3">
-              <p className="text-[12px] leading-relaxed">{hubFanOutSummary(wide.fanOut)}</p>
-              <ul className="m-0 mt-1 list-none space-y-1 p-0">
-                {wide.fanOut.workspaces.map((row) => (
-                  <li
-                    key={row.slug}
-                    data-cloud-hub-fanout-row={row.slug}
-                    data-status={row.status}
-                    className="rounded-md border px-2 py-1"
-                  >
-                    <div className="flex flex-wrap items-baseline gap-x-2">
-                      <span className="text-[12px] font-medium">{row.slug}</span>
-                      <span className="text-[10px] uppercase text-muted-foreground">
-                        {row.status === "ok" ? "done" : row.status}
-                      </span>
-                    </div>
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">{row.detail}</p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-
-          {/*
-            The hub's own single-outcome line — the backup receipt. Keyed on the
-            EMPTY slug because the hub is not a row, and a key that collided with
-            a real slug would put a hub result inside a workspace's row, which is
-            the precise class of bug S19 pinned `outcome.slug` to catch.
-          */}
-          {/*
-            The hub's own refusals — a backup that could not be written, a list
-            that could not be re-read. Stored under the EMPTY slug, and until
-            STA-289 drawn nowhere at all: no row matches it, so a failed hub backup
-            left no trace on screen. This is where the hub's own receipt goes, so
-            its refusal goes here too.
-          */}
-          {hub.error !== null && hub.error.slug === "" ? (
-            <div data-cloud-hub-error className="mt-2">
-              <InlineError>{hub.error.message}</InlineError>
-            </div>
-          ) : null}
-          {outcome ? (
-            <p
-              data-cloud-hub-outcome={outcome.action}
-              data-status={outcome.status}
-              className="mt-2 text-[11px] leading-relaxed text-muted-foreground"
-            >
-              {outcome.status === "failed" ? "Did not work: " : ""}
-              {outcome.detail}
-            </p>
-          ) : null}
-        </div>
-      </div>
-    </Section>
+          }
+        />
+      </Rows>
+    </PageGroup>
   );
 }
 
 /**
- * One hub-wide control.
+ * The bulk actions, as a menu in the Workspaces heading — S18 (STA-279).
  *
- * A button for all three, unlike a row's six — none of the hub-wide verbs has a
- * standing VALUE, so a switch would make an event look like a state. The two
- * consents that do have values are per workspace and stay there: automatic sync
- * is a decision about one repository's traffic, and a hub-wide switch for it
- * would be one press spending N consents, which is the shape `design/sync.md`
- * separates them to prevent.
- *
- * `title` carries the reason for a pointer AND the sentence is rendered
- * separately, because a tooltip is not an explanation on a page somebody is
- * reading to understand the model.
+ * All three, always, each carrying the count it will act on ("Connect 4 workspaces", never
+ * "Connect all"). Enablement is `disabledReason` and never omission: an unavailable item
+ * stays in the menu with its reason as its second line and its `title`. Disconnect is last,
+ * after a separator, and keeps its confirmation.
  */
-function HubWideControlButton({
-  control,
-  busy,
-  locked,
-  actions,
-}: {
-  control: HubWideControl;
-  busy: boolean;
-  locked: boolean;
-  actions: HubActions;
-}) {
-  const disabled = control.disabledReason !== null;
-  const press = () => {
+function HubBulkMenu({ report, hub, actions }: { report: HubCloudReport; hub: HubPanelState; actions: HubActions }) {
+  const controls = hubWideControls(report);
+  const locked = hub.wide.busy !== null || hub.backingUp || hub.busy !== null;
+  const press = (control: HubWideControl) => {
     if (control.action === "connect") actions.onHubOpenConnect(true);
     else if (control.action === "sync") actions.onHubSync();
     else actions.onHubAskDisconnect(true);
   };
-  return (
-    <span
-      data-cloud-hub-wide-control={control.action}
-      data-disabled={disabled ? "true" : "false"}
-      data-count={control.count}
-      className="flex items-center gap-1.5"
+  const item = (control: HubWideControl) => (
+    <DropdownMenuItem
+      key={control.action}
+      variant={control.destructive === true ? "destructive" : "default"}
+      data-cloud-hub-action={control.action}
+      disabled={control.disabledReason !== null || locked}
+      reason={control.disabledReason ?? undefined}
+      onSelect={() => press(control)}
     >
-      <Button
-        type="button"
-        size="sm"
-        variant={control.destructive === true ? "ghost" : "outline"}
-        data-cloud-hub-action={control.action}
-        disabled={disabled || locked}
-        title={control.disabledReason ?? control.effect}
-        onClick={press}
-      >
-        {busy ? "Working…" : control.label}
-      </Button>
-    </span>
+      {hub.wide.busy === control.action ? "Working…" : control.label}
+    </DropdownMenuItem>
+  );
+  return (
+    <DropdownMenu>
+      <MenuTrigger
+        label="Actions for every workspace"
+        data-cloud-hub-wide=""
+        data-actions={controls.map((control) => control.action).join(" ")}
+      />
+      <DropdownMenuContent align="end" className="max-w-72 min-w-56">
+        {controls.filter((control) => control.destructive !== true).map(item)}
+        <DropdownMenuSeparator />
+        {controls.filter((control) => control.destructive === true).map(item)}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * What the hub-wide verbs are in the middle of, drawn under the Workspaces list: the
+ * connect form and its enumeration, the disconnect confirmation, the last refusal and the
+ * per-workspace outcome TABLE (a fan-out produces one outcome per workspace; it renders as
+ * rows, including the skipped ones, never squeezed into a toast).
+ */
+function HubWideFlows({ report, hub, actions }: { report: HubCloudReport; hub: HubPanelState; actions: HubActions }) {
+  const wide = hub.wide;
+  const locked = wide.busy !== null || hub.backingUp || hub.busy !== null;
+  const controls = hubWideControls(report);
+  const draftProblem =
+    wide.connecting === null
+      ? null
+      : connectFormProblem({ endpoint: wide.connecting.draft.endpoint, token: wide.connecting.draft.enrollment });
+
+  return (
+    <>
+      {wide.disconnecting || wide.error !== null ? (
+        <div className="space-y-2">
+          {wide.disconnecting ? (
+            <DestructiveConfirm
+              message={hubWideDisconnectWarning(report)}
+              /*
+                The control's OWN label, not a sentence rebuilt from its count: rebuilding it
+                produced "Disconnect 1 workspaces" in the one dialog whose job is being read.
+              */
+              confirmLabel={
+                wide.busy === "disconnect" ? "Disconnecting…" : controls.find((control) => control.action === "disconnect")!.label
+              }
+              disabled={locked}
+              onConfirm={actions.onHubDisconnect}
+              onCancel={() => actions.onHubAskDisconnect(false)}
+            />
+          ) : null}
+          {wide.error !== null ? (
+            <Notice tone="danger" data-cloud-hub-wide-error="">
+              {wide.error}
+            </Notice>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/*
+        THE HUB-WIDE CONNECT FLOW. Fields, then the ENUMERATION, then the confirm: two
+        steps, because `/api/hub/connect` accepts no endpoint, only the tickets the server
+        minted while returning the enumeration it therefore had to show first.
+      */}
+      {wide.connecting !== null ? (
+        wide.connecting.pending === null ? (
+          <PageGroup title="Connect every workspace that can be" hint="Nothing is sent until you confirm the next screen" data-cloud-hub-connect="">
+            <Rows>
+              <ConnectFieldRows idPrefix="cloud-hub" draft={wide.connecting.draft} onDraft={actions.onHubDraft} />
+              <li className="space-y-2 px-3 py-2.5">
+                {/*
+                  The one sentence this form adds over the per-row one: the secret is offered
+                  to each workspace in turn. Said before it is typed, not after.
+                */}
+                <p className="max-w-readable text-label text-muted-foreground">
+                  The enrollment credential is offered to each workspace in turn. A workspace whose service does not
+                  accept it is reported and skipped; the rest still connect. Each keeps its own credential.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={BUTTON}
+                    data-cloud-hub-preview
+                    title={draftProblem ?? undefined}
+                    disabled={locked || draftProblem !== null}
+                    onClick={actions.onHubPreview}
+                  >
+                    {wide.busy === "connect" ? "Reading…" : "Review what would be connected"}
+                  </Button>
+                  <Button type="button" variant="ghost" size="sm" className={BUTTON} disabled={locked} onClick={() => actions.onHubOpenConnect(false)}>
+                    Cancel
+                  </Button>
+                  <FormProblem problem={draftProblem} />
+                </div>
+              </li>
+            </Rows>
+          </PageGroup>
+        ) : (
+          <HubConnectConsent preview={wide.connecting.pending.preview} busy={wide.busy === "connect"} locked={locked} actions={actions} />
+        )
+      ) : null}
+
+      {wide.fanOut !== null ? (
+        <PageGroup title="Last result" hint={hubFanOutSummary(wide.fanOut)} data-cloud-hub-fanout={wide.fanOut.action}>
+          <Rows>
+            {wide.fanOut.workspaces.map((row) => (
+              <Row
+                key={row.slug}
+                data-cloud-hub-fanout-row={row.slug}
+                data-status={row.status}
+                title={row.slug}
+                secondary={row.detail}
+                trailing={
+                  <StateChip tone={row.status === "ok" ? "ok" : row.status === "failed" ? "danger" : "neutral"}>
+                    {row.status === "ok" ? "Done" : row.status === "failed" ? "Failed" : "Skipped"}
+                  </StateChip>
+                }
+              />
+            ))}
+          </Rows>
+        </PageGroup>
+      ) : null}
+    </>
   );
 }
 
 /**
  * THE HUB-WIDE CONSENT SCREEN — the enumeration, per workspace, and then the ask.
  *
- * ## This is where the recorded refusal is answered rather than overruled
- *
- * The objection was that a hub-wide connect *"spends one enrollment secret
- * against N services"* and that a button therefore asked *"for less than the CLI
- * preview does"*. The answer is to ask for exactly as much as the CLI preview
- * does, which is what this screen is: **every registered workspace appears,
- * including every one that will be skipped and why**, and each actionable row
- * names its own service, repository, device, label and credential store through
- * `previewFacts` — the same function the single-workspace consent screen uses, so
- * there is one definition of what a connect discloses.
- *
- * `willConnect: 4` is a number, and agreeing to a number is not consent. The
- * count is on the button; the enumeration is here.
- *
- * ## Why the disclosure is `CONNECT_DISCLOSURE` and not a hub-wide copy
- *
- * Because a second copy is a second place for a consent promise to drift. Every
- * line of it is true of every row — the credential is per workspace and stays on
- * this machine, automatic sync stays off, the contents are stored in plaintext —
- * so a hub-wide rewording would be the same promise said differently, and the
- * two would diverge the first time one of them was edited. The only thing this
- * screen adds is the sentence about the secret being offered to each workspace in
- * turn, which is a fact about the FAN-OUT rather than about what connecting
- * means, and it sits beside the field the secret is typed into.
+ * It asks for exactly as much as the CLI preview does: every registered workspace appears,
+ * including every one that will be skipped and why, and each actionable row names its own
+ * service, repository, device, label and credential store through `previewFacts`, the same
+ * function the single-workspace consent screen uses. The disclosure is `CONNECT_DISCLOSURE`,
+ * the one copy, because a second copy is a second place for a consent promise to drift.
  */
 function HubConnectConsent({
   preview,
@@ -1162,171 +1183,80 @@ function HubConnectConsent({
 }) {
   const acting = preview.entries.filter((entry) => entry.preview !== null);
   const skipping = preview.entries.filter((entry) => entry.preview === null);
+  const count = `${acting.length} ${acting.length === 1 ? "workspace" : "workspaces"}`;
   return (
-    <div data-cloud-hub-consent className="space-y-3">
-      <h5 className="text-sm font-semibold">
-        Connect {acting.length} {acting.length === 1 ? "workspace" : "workspaces"} to{" "}
-        {preview.endpoint}
-      </h5>
-
-      <ul className="m-0 list-none space-y-2 p-0">
+    <PageGroup title={`Connect ${count}`} hint={preview.endpoint} data-cloud-hub-consent="">
+      <Rows>
         {acting.map((entry) => (
-          <li
+          <Row
             key={entry.slug}
             data-cloud-hub-consent-row={entry.slug}
             data-action={entry.action}
-            className="rounded-md border px-2 py-1.5"
-          >
-            <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="text-[12px] font-medium">{entry.slug}</span>
-              <span className="text-[10px] uppercase text-muted-foreground">{entry.action}</span>
-            </div>
-            {/*
-              The per-row enumeration. `previewFacts` is the single-workspace
-              consent screen's own renderer, reused rather than re-described, so
-              a hub-wide row cannot end up disclosing less than a single connect
-              does.
-            */}
-            <Facts facts={previewFacts(entry.preview!)} />
-          </li>
+            title={entry.slug}
+            aside={entry.action}
+            below={<Facts items={factItems(previewFacts(entry.preview!))} />}
+          />
         ))}
-      </ul>
-
-      {/*
-        THE SKIPPED ROWS, rendered and not hidden. They answer the question a
-        reader asks immediately — "why is my other repository not in this list?"
-        — before they ask it, and each carries the fan-out's own sentence for
-        why. Dropping them would turn "4 of 7" into "4", which is the number that
-        makes debris look like inventory.
-      */}
-      {skipping.length > 0 ? (
-        <div data-cloud-hub-consent-skipped>
-          <p className="text-[12px] font-medium">
-            Not included ({skipping.length}), and left exactly as they are:
-          </p>
-          <ul className="m-0 mt-1 list-none space-y-1 p-0">
-            {skipping.map((entry) => (
-              <li
-                key={entry.slug}
-                data-cloud-hub-consent-skip={entry.slug}
-                className="text-[11px] leading-relaxed text-muted-foreground"
-              >
-                <span className="font-medium">{entry.slug}</span> — {entry.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      <div>
-        <p className="text-[12px] font-medium">What happens if you say yes:</p>
-        <ul className="mt-1 list-disc space-y-1 pl-5 text-[12px] leading-relaxed text-muted-foreground">
-          {CONNECT_DISCLOSURE.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          size="sm"
-          data-cloud-hub-confirm
-          disabled={locked}
-          onClick={actions.onHubConnect}
-        >
-          {busy
-            ? "Connecting…"
-            : `Connect ${acting.length} ${acting.length === 1 ? "workspace" : "workspaces"}`}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={locked}
-          onClick={() => actions.onHubOpenConnect(false)}
-        >
-          Cancel
-        </Button>
-        <span className="text-[12px] text-muted-foreground">
-          This confirmation expires, and it covers exactly the workspaces above — if one is
-          registered or connected in the meantime, you will be asked to look again.
-        </span>
-      </div>
-    </div>
+        {/*
+          THE SKIPPED ROWS, rendered and not hidden: they answer "why is my other workspace
+          not in this list?" before it is asked. Dropping them would turn "4 of 7" into "4".
+        */}
+        {skipping.length > 0 ? (
+          <li data-cloud-hub-consent-skipped="" className="px-3 py-2.5">
+            <p className="text-label font-medium">Not included ({skipping.length}), and left exactly as they are:</p>
+            <ul className="m-0 mt-1 list-none space-y-0.5 p-0">
+              {skipping.map((entry) => (
+                <li key={entry.slug} data-cloud-hub-consent-skip={entry.slug} className="text-label text-muted-foreground">
+                  <span className="font-medium">{entry.slug}</span>: {entry.reason}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ) : null}
+        <li className="px-3 py-2.5">
+          <Disclosure />
+        </li>
+        <li className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+          <Button type="button" size="sm" className={BUTTON} data-cloud-hub-confirm disabled={locked} onClick={actions.onHubConnect}>
+            {busy ? "Connecting…" : `Connect ${count}`}
+          </Button>
+          <Button type="button" variant="ghost" size="sm" className={BUTTON} disabled={locked} onClick={() => actions.onHubOpenConnect(false)}>
+            Cancel
+          </Button>
+          <span className="text-label text-text-tertiary">
+            This confirmation expires, and it covers exactly the workspaces above. If one is registered or connected in
+            the meantime, you will be asked to look again.
+          </span>
+        </li>
+      </Rows>
+    </PageGroup>
   );
 }
 
 /**
- * Every registered workspace, with its own state and its own controls —
- * S17 (STA-278), S19 (STA-280), S21 (STA-282).
- *
- * ## What this replaced, and how the argument ended
- *
- * This shipped as a read-only table whose header said *"A LIST AND NOT A
- * CONTROL"*, on two grounds:
- *
- *   > connecting every workspace at once spends one enrollment secret against N
- *   > services and produces a per-workspace outcome a dialog has nowhere to put,
- *   > so naming `staple cloud connect --all` was more use than a button asking
- *   > for less than the CLI preview does.
- *
- * S17 (STA-278) answered the part about PER-ROW controls: one row's connect
- * spends one secret against one service and produces one outcome, the same shape
- * the sections above have offered since S13.
- *
- * **S18 (STA-279) answered the hub-wide part, and the refusal no longer stands.**
- * It was not overruled — both objections were correct, and both were about the
- * SHAPE the button was imagined to have rather than about the verb:
- *
- *  - *"one secret against N services"* — the objection is to a button that asks
- *    for less than the CLI. So the hub panel's connect asks for exactly as much:
- *    `/api/hub/connect/preview` returns the fan-out preview, EVERY registered
- *    workspace appears including every one that will be skipped and why, and each
- *    actionable row names its own service, repository, device and credential
- *    store through the same `previewFacts` the single-workspace screen uses. Then
- *    the confirm carries ONE TICKET PER ROW, so the consent is over that
- *    enumeration and not over a count — and the server re-derives the
- *    enumeration before the secret moves, so a workspace registered or connected
- *    while the screen was up is a refusal naming it rather than a silent extra
- *    connection. An already-connected workspace is SKIPPED, with the preview
- *    naming the service it is already talking to; there is deliberately no
- *    hub-wide reconnect, because replacing N credentials and resetting N consents
- *    behind one press is the unbounded blast radius the objection was really
- *    about.
- *  - *"an outcome a dialog has nowhere to put"* — true of a dialog, and the
- *    conclusion drawn from it was the wrong one. `HubConnectOutcome`,
- *    `HubSyncOutcome` and `HubDisconnectOutcome` are per-workspace shapes
- *    *precisely because* a fan-out had no other way to report. The container was
- *    wrong, not the outcome: `HubSelfPanel` renders a per-workspace TABLE,
- *    including the skipped rows, so nothing needs squeezing into a toast.
- *
- * `staple cloud connect --all` remains the better tool for a hub of forty. The
- * page is not trying to beat it; it is trying not to be a dead end for the person
- * who is already looking at their workspaces.
- *
- * ## The hub-wide controls are NOT here, and that is deliberate
- *
- * They are in `HubSelfPanel`, above, whose subject is the hub. A hub-wide
- * Disconnect at the top of a list of per-row Disconnects would be the
- * wrong-subject confusion S18 exists to end, arrived at from the other side.
- * Every control on THIS list acts on the one workspace whose row it is on.
- * `cloud-settings.ts` states the per-row half at length beside the pure functions.
+ * Every registered workspace, one row each, with its own state and controls —
+ * S17 (STA-278), S19 (STA-280), S21 (STA-282). The bulk actions sit in the group's
+ * heading, as a menu; every control on a row acts on the one workspace whose row it is.
  *
  * ## Why a row can act at all
  *
- * Every control here posts to `/api/cloud/workspace/*` or `/api/hub/unregister`,
- * which address the machine registry by SLUG. They deliberately do not reuse the
- * `/api/cloud/*` routes the sections above use: those resolve their workspace
- * through the server's `handleFor`, which in single-workspace mode — the ordinary
- * `staple ui` — ignores the slug and answers with the workspace it was started
- * on. A per-row press through those routes would disconnect the wrong workspace,
- * silently, on the common configuration.
+ * Every row control posts to `/api/cloud/workspace/*` or `/api/hub/unregister`, which
+ * address the machine registry by SLUG. They deliberately do not reuse the `/api/cloud/*`
+ * routes This workspace uses: those resolve their workspace through the server's
+ * `handleFor`, which in single-workspace mode ignores the slug, so a per-row press through
+ * them would disconnect the wrong workspace, silently, on the common configuration.
  *
- * ## Renders nothing for one workspace or none
+ * ## No rows for one workspace or none
  *
- * Unchanged, and still right: a "list" of one is a heading and a row restating
- * what the four sections above already said about that same workspace.
+ * A "list" of one restates what that workspace's own page says; the group says so and
+ * points there instead. The bulk menu stays, because the hub-wide verbs never disappear.
+ *
+ * ## The rows not on this computer
+ *
+ * Grouped under their own heading, below. Subordinate is not hidden: an unreachable row
+ * keeps Disconnect (its credential is on THIS computer) and Remove, which is the point of
+ * it being on screen. The grouping key is `available`, a fact about the world, never a
+ * list of slugs.
  */
 function HubWorkspaceList({
   report,
@@ -1339,28 +1269,18 @@ function HubWorkspaceList({
   hub: HubPanelState;
   actions: HubActions;
 }) {
-  if (report === null || report.workspaces.length < 2) return null;
+  if (report === null) return null;
+  const { counts } = report;
+  const listed = report.workspaces.length >= 2;
   const groups = hubGroups(report, { currentRepositoryId });
   const byslug = new Map(report.workspaces.map((row) => [row.slug, row]));
-
   const renderRow = (view: HubRowView, omit?: (control: HubRowControl) => boolean) => {
     const row = byslug.get(view.slug);
-    if (!row) return null;
-    return (
-      <HubRow
-        key={view.slug}
-        row={row}
-        view={view}
-        hub={hub}
-        actions={actions}
-        omit={omit}
-      />
-    );
+    return row ? <HubRow key={view.slug} row={row} view={view} hub={hub} actions={actions} omit={omit} /> : null;
   };
 
-  // What every debris row shares, stated once for the group — see
-  // `groupSharedReasons`. Reachable rows are never passed through this: each of
-  // them keeps all six controls, which is the STA-280 criterion.
+  // What every row not on this computer shares, stated once for that group — see
+  // `groupSharedReasons`. Reachable rows are never passed through this.
   const debris = groupSharedReasons(
     groups.unreachable.flatMap((view) => {
       const row = byslug.get(view.slug);
@@ -1368,92 +1288,188 @@ function HubWorkspaceList({
     }),
   );
 
+  const hint =
+    counts.total === 0
+      ? undefined
+      : [
+          `${counts.connected} of ${counts.total} connected`,
+          counts.failing > 0 ? `${counts.failing} failing` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+
   return (
-    <Section title="Workspaces on this machine" description={hubListDescription(report)}>
-      <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-cloud-workspaces-refresh
-          disabled={hub.busy !== null || hub.refreshing}
-          onClick={actions.onRefresh}
-        >
-          {hub.refreshing ? "Reading…" : "Refresh list"}
-        </Button>
-        <span className="text-[12px] text-muted-foreground">
-          Reads this machine's registry again, so a workspace registered since you opened this
-          appears. It contacts nobody.
-        </span>
-      </div>
-
-      <ul data-cloud-workspaces className="m-0 list-none space-y-2 p-0">
-        {groups.reachable.map((view) => renderRow(view))}
-      </ul>
-
-      {/*
-        THE SUBORDINATE GROUP — S21. Rendered, not hidden: an unreachable row
-        still carries Disconnect (its credential is on THIS machine) and Remove,
-        and Remove is the point of it being on screen. Subordination is a
-        heading, dimmer text and second place, which is what "must not compete
-        with real workspaces for attention" asks for.
-
-        The group key is `available`. NOT a list of slugs: four of the five rows
-        this ticket names are unreachable because their paths are gone, which is
-        a fact about the world; the fifth is still on disk and stays in the main
-        list, which is what "a reachable workspace is never hidden by this
-        grouping" requires and what a denylist would have broken.
-      */}
-      {groups.unreachable.length > 0 ? (
-        <div data-cloud-workspaces-unreachable className="mt-4 border-t pt-3 opacity-70">
-          <h5 className="text-[12px] font-medium text-muted-foreground">Not on this machine</h5>
-          <p className="mb-2 text-[11px] leading-relaxed text-muted-foreground">
-            {hubUnreachableDescription(groups.unreachable.length)}
-          </p>
-          {debris.shared.length > 0 ? (
-            <ul data-cloud-workspaces-unreachable-unavailable className="m-0 mb-2 list-none space-y-0.5 p-0">
-              {debris.shared.map((group) => (
-                <li key={group.reason} className="text-[11px] leading-relaxed text-muted-foreground">
-                  <span className="font-medium">{joinLabels(group.labels)}</span>
-                  {group.labels.length > 1 ? " are unavailable" : " is unavailable"}
-                  {/*
-                    The reasons are per-row sentences written about one workspace
-                    ("It is not connected…"), so the lead-in is distributive —
-                    "on each" — rather than a plural that would disagree with them.
-                  */}
-                  {groups.unreachable.length > 1 ? " on each: " : ": "}
-                  {group.reason}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <ul className="m-0 list-none space-y-2 p-0">
-            {groups.unreachable.map((view) => renderRow(view, debris.covers))}
-          </ul>
+    <>
+      <PageGroup
+        title="Workspaces"
+        hint={hint}
+        data-cloud-hub-list=""
+        action={
+          <>
+            {hub.wide.busy !== null ? (
+              <span role="status" className="text-label text-text-tertiary">
+                Working…
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className={ICON_BUTTON}
+              aria-label="Refresh the list"
+              title="Refresh the list. Reads this computer's list again, so a workspace registered since you opened this appears. Contacts nobody."
+              data-cloud-workspaces-refresh
+              disabled={hub.busy !== null || hub.refreshing}
+              onClick={actions.onRefresh}
+            >
+              <RefreshCw aria-hidden className={cn("size-3.5", hub.refreshing && "animate-spin")} />
+            </button>
+            <HubBulkMenu report={report} hub={hub} actions={actions} />
+          </>
+        }
+      >
+        <div className="space-y-2">
+          {listed ? (
+            <Rows className="@container" data-cloud-workspaces="">
+              {groups.reachable.map((view) => renderRow(view))}
+            </Rows>
+          ) : counts.total === 0 ? (
+            <EmptyState icon={Server} title="No workspaces on this computer yet">
+              {hubSelfSummary(report)}
+            </EmptyState>
+          ) : (
+            <Rows>
+              <Row
+                title={`${report.workspaces[0]!.slug} is the only workspace on this computer`}
+                secondary="Its connection is on its own sync page."
+                trailing={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={BUTTON}
+                    onClick={() => openSettings({ section: "workspace-cloud", workspace: report.workspaces[0]!.slug })}
+                  >
+                    Open
+                  </Button>
+                }
+              />
+            </Rows>
+          )}
+          <HubWideFlows report={report} hub={hub} actions={actions} />
         </div>
+      </PageGroup>
+
+      {listed && groups.unreachable.length > 0 ? (
+        <PageGroup
+          title="Not on this computer"
+          hint={`${groups.unreachable.length} registered`}
+          data-cloud-workspaces-unreachable=""
+        >
+          <div className="space-y-2">
+            <Details summary="Why these are here">
+              <div className="space-y-1 text-label text-muted-foreground">
+                <p className="max-w-readable">{hubUnreachableDescription(groups.unreachable.length)}</p>
+                {debris.shared.length > 0 ? (
+                  <ul data-cloud-workspaces-unreachable-unavailable="" className="m-0 list-none space-y-0.5 p-0">
+                    {debris.shared.map((group) => (
+                      <li key={group.reason}>
+                        <span className="font-medium">{joinLabels(group.labels)}</span>
+                        {group.labels.length > 1 ? " are unavailable" : " is unavailable"}
+                        {/* Per-row sentences ("It is not connected…"), so the lead-in is distributive. */}
+                        {groups.unreachable.length > 1 ? " on each: " : ": "}
+                        {group.reason}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            </Details>
+            <Rows className="@container">{groups.unreachable.map((view) => renderRow(view, debris.covers))}</Rows>
+          </div>
+        </PageGroup>
       ) : null}
-    </Section>
+    </>
   );
 }
 
-/** The badge dot per connection state, from the app's own status palette. */
-const STATE_DOT: Record<HubWorkspaceReport["state"], string> = {
-  automatic: "var(--status-task-done)",
-  manual: "var(--status-task-done)",
-  auth_failed: "var(--status-task-blocked)",
-  removed: "var(--status-task-blocked)",
-  disconnected: "var(--status-task-backlog)",
+/** A row's tone, from `row.state` (the value), never from `view.state` (the sentence). */
+const ROW_TONE: Record<HubWorkspaceReport["state"], Tone> = {
+  automatic: "ok",
+  manual: "ok",
+  auth_failed: "danger",
+  removed: "danger",
+  disconnected: "neutral",
 };
 
 /**
- * One row: a line, its controls, its outcome, and its rationale behind a
- * disclosure.
+ * What the row needs said beyond its state, in a few words, or null. Most rows need
+ * nothing: their state chip says it. The long version is behind the row's Details.
+ */
+function rowNote(row: HubWorkspaceReport): string | null {
+  if (!row.available) return "Not on this computer right now";
+  if (row.skip === "problem") return "Its sync identity could not be read";
+  if (row.autoSyncFailing) return "Automatic sync is failing";
+  if (row.state === "removed") return `Removed by ${row.removedBy ?? "the owner"}`;
+  if (row.state === "auth_failed") return "Credential missing. Disconnect, then connect again";
+  if (row.skip === "no_identity" && !row.actionable) return "Needs a sync identity first";
+  return null;
+}
+
+/** One entry of a row's `⋯` menu. */
+export interface RowMenuEntry {
+  action: HubRowAction | "open";
+  label: string;
+  /** Why it cannot be chosen, or null. Drawn as the item's second line and its `title`. */
+  reason: string | null;
+  destructive: boolean;
+  /** The current value, for Backup (a checkbox item). */
+  checked?: boolean;
+}
+
+/**
+ * What a row's `⋯` menu offers, in order: Connect or Disconnect (whichever applies), Backup,
+ * open this workspace's own sync page, Remove from list. Sync now and Automatic sync are on
+ * the row itself. A control the enclosing group already explains (`omit`) is not offered.
  *
- * The order is the whole design of S17. What it IS comes first and takes one
- * line; what you can DO comes second; what happened last comes third; the
- * paragraph explaining why an unmounted volume is not a deleted workspace comes
- * fourth, behind a `<details>` that is closed. Every one of those sentences used
- * to be in position one.
+ * Pure, so the suite (which renders to a string, where a closed menu draws nothing) can
+ * read the menu a row would open.
+ */
+export function rowMenuEntries(
+  row: HubWorkspaceReport,
+  controls: readonly HubRowControl[],
+): RowMenuEntry[] {
+  const by = new Map(controls.map((control) => [control.action, control]));
+  const entry = (action: HubRowAction): RowMenuEntry[] => {
+    const control = by.get(action);
+    return control
+      ? [
+          {
+            action,
+            label: control.label,
+            reason: control.disabledReason,
+            destructive: control.destructive === true,
+            checked: action === "backup" ? control.value === true : undefined,
+          },
+        ]
+      : [];
+  };
+  return [
+    ...entry(row.state === "disconnected" ? "connect" : "disconnect"),
+    ...entry("backup"),
+    {
+      action: "open",
+      label: "Open this workspace's sync page",
+      reason: row.available ? null : "Its database is not on this computer right now.",
+      destructive: false,
+    },
+    ...entry("remove"),
+  ];
+}
+
+/**
+ * One row: the slug, its state, Automatic sync, Sync now and a `⋯` menu with the rest. A
+ * disabled control carries its reason in `title` (and a menu item as its second line);
+ * nothing is written under a row unless that row has a form, a confirmation, a refusal or
+ * an outcome open, or a reader opens its Details.
  */
 function HubRow({
   row,
@@ -1466,188 +1482,96 @@ function HubRow({
   view: HubRowView;
   hub: HubPanelState;
   actions: HubActions;
-  /**
-   * Controls whose reason the enclosing GROUP already states. Supplied only for
-   * the "not on this machine" group; a reachable row always draws all six.
-   */
+  /** Controls whose reason the enclosing GROUP already states ("Not on this computer" only). */
   omit?: (control: HubRowControl) => boolean;
 }) {
-  const controls = hubRowControls(row, { current: view.current }).filter(
-    (control) => !omit?.(control),
-  );
-  const disabledReasons = groupDisabledReasons(controls);
+  const sharedRows = useSharedWorkspaces();
+  const controls = hubRowControls(row, { current: view.current }).filter((control) => !omit?.(control));
+  const by = new Map(controls.map((control) => [control.action, control]));
   const outcome = hub.outcomes[row.slug];
   const busyHere = hub.busy?.slug === row.slug ? hub.busy.action : null;
-  // Any row busy locks every row's controls: these are one-at-a-time operations
-  // against one registry and one staple home, and a second press mid-flight
-  // would race a file write.
+  // Any row busy locks every row's controls: one registry, one staple home, and a second
+  // press mid-flight would race a file write.
   const locked = hub.busy !== null;
   const connecting = hub.connecting?.slug === row.slug ? hub.connecting : null;
   const removing = hub.removing?.slug === row.slug ? hub.removing : null;
   const error = hub.error?.slug === row.slug ? hub.error.message : null;
+  const menu = rowMenuEntries(row, controls);
+  const rowProblem =
+    connecting === null ? null : connectFormProblem({ endpoint: connecting.draft.endpoint, token: connecting.draft.enrollment });
 
-  return (
-    <li
-      data-cloud-workspace={row.slug}
-      data-cloud-workspace-reachable={view.reachable ? "true" : "false"}
-      data-cloud-workspace-actionable={view.actionable ? "true" : "false"}
-      className="rounded-md border px-3 py-2"
-    >
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <span className={`text-[13px] ${view.current ? "font-semibold" : "font-medium"}`}>
-          {row.slug}
-        </span>
-        {view.current ? <span className="text-[11px] text-muted-foreground">(this one)</span> : null}
-        {/*
-          A badge, so a column of rows can be scanned by state. Coloured from
-          `row.state` — the value — and never from `view.state`, the sentence,
-          which is for reading and not for deciding.
-        */}
-        <span className="inline-flex items-center gap-1 rounded-full border px-1.5 text-[11px] text-muted-foreground">
-          <span
-            aria-hidden
-            className="size-1.5 rounded-full"
-            style={{ background: STATE_DOT[row.state] }}
-          />
-          {view.state}
-        </span>
-        {view.marks.map((mark) => (
-          <span key={mark} className="rounded border px-1 text-[10px] text-muted-foreground">
-            {mark}
-          </span>
-        ))}
-      </div>
+  const auto = by.get("auto");
+  const sync = by.get("sync");
+  // A shared workspace always syncs automatically: this row shows it on, and not as a choice.
+  const autoLocked = sharedRow(sharedRows, row.slug)?.autoSyncLocked === true;
+  const autoDisabled = auto ? auto.disabledReason !== null || autoLocked : true;
+  const syncDisabled = sync ? sync.disabledReason !== null : true;
 
-      {/* THE ONE LINE. Everything longer is in the disclosure below. */}
-      <p data-cloud-workspace-summary className="text-[12px] text-muted-foreground">
-        {view.summary}
-      </p>
+  const note = busyHere !== null && busyHere !== "sync" ? "Working…" : rowNote(row);
+  const press = (action: RowMenuEntry["action"]) => {
+    if (action === "connect") actions.onOpenConnect(row.slug);
+    else if (action === "disconnect") actions.onAskDisconnect(row.slug);
+    else if (action === "remove") actions.onAskRemove(row.slug);
+    else if (action === "open") openSettings({ section: "workspace-cloud", workspace: row.slug });
+  };
 
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-        {controls.map((control) => (
-          <HubControl
-            key={control.action}
-            slug={row.slug}
-            control={control}
-            busy={busyHere === control.action}
-            locked={locked}
-            actions={actions}
-          />
-        ))}
-      </div>
-
+  const hasBelow =
+    connecting !== null || hub.disconnecting === row.slug || removing !== null || error !== null || outcome !== undefined || view.rationale !== null || row.endpoint !== null;
+  const below = !hasBelow ? undefined : (
+    <div className="space-y-2">
       {/*
-        WHY EACH UNAVAILABLE CONTROL IS UNAVAILABLE — once per distinct reason,
-        naming the controls it covers.
-
-        The criterion is *"actions are disabled with a stated reason rather than
-        hidden"*, and the first build of this put each reason beside its control.
-        On a disconnected row that is the same sentence four times, seven rows
-        deep — repetitive, and worse: it is precisely the noise this ticket
-        exists to remove, arrived at from the other direction. Grouping states
-        every reason and hides none, in one line instead of four.
-      */}
-      {disabledReasons.length > 0 ? (
-        <ul data-cloud-workspace-unavailable className="m-0 mt-1 list-none space-y-0.5 p-0">
-          {disabledReasons.map((group) => (
-            <li key={group.reason} className="text-[11px] leading-relaxed text-muted-foreground">
-              <span className="font-medium">{joinLabels(group.labels)}</span>
-              {group.labels.length > 1 ? " are unavailable: " : " is unavailable: "}
-              {group.reason}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {/*
-        The per-row connect flow: fields, then the preview, then the confirm.
-        Two steps, exactly as the current workspace's form is, and for the same
-        structural reason — `/api/cloud/workspace/connect` accepts no endpoint,
-        only a ticket the server minted while returning a preview it therefore
-        had to show first.
+        The per-row connect flow: fields, then the preview, then the confirm. Two steps,
+        because `/api/cloud/workspace/connect` accepts no endpoint, only a ticket the server
+        minted while returning a preview it therefore had to show first.
       */}
       {connecting !== null ? (
-        <div data-cloud-workspace-connect={row.slug} className="mt-2 space-y-3 rounded-md border px-3 py-3">
+        <div data-cloud-workspace-connect={row.slug} className="space-y-2 pb-1">
           {connecting.skipped !== null ? (
-            <>
-              <p className="text-[12px] leading-relaxed">{connecting.skipped}</p>
-              <Button type="button" variant="ghost" size="sm" onClick={() => actions.onOpenConnect(null)}>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="min-w-0 flex-1 text-label">{connecting.skipped}</p>
+              <Button type="button" variant="ghost" size="sm" className={BUTTON} onClick={() => actions.onOpenConnect(null)}>
                 Close
               </Button>
-            </>
+            </div>
           ) : connecting.pending === null ? (
             <>
-              <p className="text-[12px] text-muted-foreground">
-                Connecting <strong>{row.slug}</strong>. Nothing is sent until you confirm what the
-                next screen shows.
-              </p>
-              <ConnectFields
-                idPrefix={`cloud-ws-${row.slug}`}
-                draft={connecting.draft}
-                problem={connectFormProblem({
-                  endpoint: connecting.draft.endpoint,
-                  token: connecting.draft.enrollment,
-                })}
-                onDraft={actions.onDraft}
-              />
+              <ul className="m-0 -mx-3 list-none divide-y border-y p-0">
+                <ConnectFieldRows idPrefix={`cloud-ws-${row.slug}`} draft={connecting.draft} onDraft={actions.onDraft} />
+              </ul>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   size="sm"
+                  className={BUTTON}
                   data-cloud-workspace-preview={row.slug}
-                  disabled={
-                    locked ||
-                    connectFormProblem({
-                      endpoint: connecting.draft.endpoint,
-                      token: connecting.draft.enrollment,
-                    }) !== null
-                  }
+                  title={rowProblem ?? undefined}
+                  disabled={locked || rowProblem !== null}
                   onClick={actions.onPreview}
                 >
                   {busyHere === "connect" ? "Reading…" : "Review connection"}
                 </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={locked}
-                  onClick={() => actions.onOpenConnect(null)}
-                >
+                <Button type="button" variant="ghost" size="sm" className={BUTTON} disabled={locked} onClick={() => actions.onOpenConnect(null)}>
                   Cancel
                 </Button>
+                {rowProblem !== null ? (
+                  <FormProblem problem={rowProblem} />
+                ) : (
+                  <span className="text-label text-text-tertiary">Nothing is sent until you confirm the next screen.</span>
+                )}
               </div>
             </>
           ) : (
             <>
-              <h5 className="text-sm font-semibold">
+              <p className="text-body font-medium">
                 {connecting.pending.preview.alreadyConnected ? "Re-connect" : "Connect"} {row.slug}
-              </h5>
-              <Facts facts={previewFacts(connecting.pending.preview)} />
-              <div>
-                <p className="text-[12px] font-medium">What happens if you say yes:</p>
-                <ul className="mt-1 list-disc space-y-1 pl-5 text-[12px] leading-relaxed text-muted-foreground">
-                  {CONNECT_DISCLOSURE.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              </div>
+              </p>
+              <Facts items={factItems(previewFacts(connecting.pending.preview))} />
+              <Disclosure />
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  data-cloud-workspace-confirm={row.slug}
-                  disabled={locked}
-                  onClick={actions.onConnect}
-                >
+                <Button type="button" size="sm" className={BUTTON} data-cloud-workspace-confirm={row.slug} disabled={locked} onClick={actions.onConnect}>
                   {busyHere === "connect" ? "Connecting…" : `Connect ${row.slug}`}
                 </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={locked}
-                  onClick={() => actions.onOpenConnect(null)}
-                >
+                <Button type="button" variant="ghost" size="sm" className={BUTTON} disabled={locked} onClick={() => actions.onOpenConnect(null)}>
                   Cancel
                 </Button>
               </div>
@@ -1657,158 +1581,159 @@ function HubRow({
       ) : null}
 
       {hub.disconnecting === row.slug ? (
-        <div className="mt-2">
-          <DestructiveConfirm
-            message={`${row.slug} stops talking to ${row.endpoint ?? "the service"}. Its data, including queued changes and unsettled conflicts, is untouched, and no other device is affected. Re-connecting later needs an enrollment credential.`}
-            confirmLabel={busyHere === "disconnect" ? "Disconnecting…" : "Disconnect"}
-            disabled={locked}
-            onConfirm={() => actions.onDisconnect(row.slug)}
-            onCancel={() => actions.onAskDisconnect(null)}
-          />
-        </div>
+        <DestructiveConfirm
+          message={`${row.slug} stops talking to ${row.endpoint ?? "the service"}. Its data, including queued changes and unsettled conflicts, is untouched, and no other device is affected. Re-connecting later needs an enrollment credential.`}
+          confirmLabel={busyHere === "disconnect" ? "Disconnecting…" : "Disconnect"}
+          disabled={locked}
+          onConfirm={() => actions.onDisconnect(row.slug)}
+          onCancel={() => actions.onAskDisconnect(null)}
+        />
       ) : null}
 
       {removing !== null ? (
-        <div className="mt-2">
-          <DestructiveConfirm
-            message={removeWarning(row, removing.crossLinks)}
-            confirmLabel={busyHere === "remove" ? "Removing…" : "Remove from list"}
-            disabled={locked}
-            onConfirm={() => actions.onRemove(row.slug, removing.crossLinks > 0)}
-            onCancel={() => actions.onAskRemove(null)}
-          />
-        </div>
+        <DestructiveConfirm
+          message={removeWarning(row, removing.crossLinks)}
+          confirmLabel={busyHere === "remove" ? "Removing…" : "Remove from list"}
+          disabled={locked}
+          onConfirm={() => actions.onRemove(row.slug, removing.crossLinks > 0)}
+          onCancel={() => actions.onAskRemove(null)}
+        />
       ) : null}
 
-      {error !== null ? <InlineError>{error}</InlineError> : null}
+      {error !== null ? (
+        <Notice tone="danger" data-cloud-workspace-error={row.slug}>
+          {error}
+        </Notice>
+      ) : null}
 
       {/*
-        PER-ROW OUTCOME — S19. Keyed on `outcome.slug`, which is the slug the
-        SERVER reported rather than the one this client sent, so a result can
-        never be drawn against a row it is not about.
+        PER-ROW OUTCOME — S19. Keyed on `outcome.slug`, the slug the SERVER reported, so a
+        result can never be drawn against a row it is not about.
       */}
       {outcome ? (
-        <p
-          data-cloud-workspace-outcome={outcome.slug}
-          data-status={outcome.status}
-          className="mt-1 text-[11px] leading-relaxed text-muted-foreground"
-        >
+        <p data-cloud-workspace-outcome={outcome.slug} data-status={outcome.status} className="text-label text-text-tertiary wrap-anywhere">
           {outcome.status === "failed" ? "Did not work: " : ""}
           {outcome.detail}
         </p>
       ) : null}
 
-      {/*
-        THE DISCLOSURE — S17. `describeSkip`'s paragraphs used to be the row
-        body: four lines about unmounted volumes under every row, including the
-        rows they did not apply to. They are good writing and they answer a real
-        question; they answer it here, for the reader who went looking.
-      */}
-      {view.rationale !== null ? (
-        <details data-cloud-workspace-details className="mt-1">
-          <summary className="cursor-pointer text-[11px] text-muted-foreground [@media(pointer:coarse)]:text-[13px] [@media(pointer:coarse)]:leading-[44px]">Details</summary>
-          <p className="mt-1 text-[11px] leading-relaxed wrap-anywhere text-muted-foreground">
-            {view.rationale}
-          </p>
-        </details>
+      {view.rationale !== null || row.endpoint !== null ? (
+        <Details summary="Details">
+          <div className="space-y-1">
+            {row.endpoint !== null ? <Facts items={[{ label: "Service", value: row.endpoint, mono: true }]} /> : null}
+            {view.rationale !== null ? (
+              <p data-cloud-workspace-details="" className="max-w-readable text-label wrap-anywhere text-muted-foreground">
+                {view.rationale}
+              </p>
+            ) : null}
+          </div>
+        </Details>
       ) : null}
-    </li>
+    </div>
   );
-}
-
-/**
- * One control on one row.
- *
- * **On a reachable row, a disabled control renders, with its reason.** *"Actions
- * are disabled with a stated reason rather than hidden"* — the alternative
- * teaches a reader nothing, and worse, makes an unavailable capability
- * indistinguishable from one the product does not have. `title` carries the
- * reason for a pointer and the sentence is also rendered, because a tooltip is
- * not an explanation on a page somebody is reading to understand the model.
- *
- * The one narrowing, agreed with VP: in the "not on this machine" group, a
- * control whose reason EVERY row shares is not drawn per row, and the group
- * header states that reason once, naming the controls. The capability is still
- * named and still explained, so it stays distinguishable from one that does not
- * exist — see `groupSharedReasons`. A reachable row never goes through this.
- *
- * The two consents are switches and the four verbs are buttons, and that
- * difference is not cosmetic: `auto` and `backup` have a VALUE that persists, and
- * a button would make a standing state look like an event.
- */
-function HubControl({
-  slug,
-  control,
-  busy,
-  locked,
-  actions,
-}: {
-  slug: string;
-  control: HubRowControl;
-  busy: boolean;
-  locked: boolean;
-  actions: HubActions;
-}) {
-  const sharedRows = useSharedWorkspaces();
-  // A shared workspace always syncs automatically: this row shows it on, and not as a choice.
-  const autoLocked = control.action === "auto" && sharedRow(sharedRows, slug)?.autoSyncLocked === true;
-  const disabled = control.disabledReason !== null || autoLocked;
-
-  if (control.action === "auto" || control.action === "backup") {
-    return (
-      <label
-        data-cloud-workspace-control={control.action}
-        data-disabled={disabled ? "true" : "false"}
-        // The LABEL is the target, and it is the height of the row's buttons: a
-        // 14px checkbox was the only thing a thumb could hit, which is under the
-        // 24px WCAG 2.5.8 minimum and far under what a phone needs. The negative
-        // margin cancels the padding, so the checkbox still lines up with the
-        // buttons beside and above it — the target grows, the layout does not.
-        className={`-mx-1.5 flex min-h-8 min-w-8 items-center gap-1.5 rounded-md px-1.5 text-[12px] ${disabled || locked ? "" : "cursor-pointer hover:bg-accent"}`}
-        title={autoLocked ? AUTO_LOCKED_REASON : (control.disabledReason ?? control.effect)}
-      >
-        <input
-          type="checkbox"
-          role="switch"
-          data-cloud-workspace-toggle={`${slug}:${control.action}`}
-          data-locked={autoLocked ? "" : undefined}
-          aria-checked={autoLocked || control.value === true}
-          aria-label={`${control.label} for ${slug}`}
-          checked={autoLocked || control.value === true}
-          disabled={disabled || locked}
-          onChange={(event) => actions.onConsent(slug, control.action as "auto" | "backup", event.target.checked)}
-          className="accent-primary size-4"
-        />
-        <span className={disabled ? "text-muted-foreground" : undefined}>{control.label}</span>
-      </label>
-    );
-  }
-
-  const press = () => {
-    if (control.action === "connect") actions.onOpenConnect(slug);
-    else if (control.action === "sync") actions.onSync(slug);
-    else if (control.action === "disconnect") actions.onAskDisconnect(slug);
-    else if (control.action === "remove") actions.onAskRemove(slug);
-  };
 
   return (
-    <span
-      data-cloud-workspace-control={control.action}
-      data-disabled={disabled ? "true" : "false"}
-      className="flex items-center gap-1.5"
-    >
-      <Button
-        type="button"
-        size="sm"
-        variant={control.destructive === true ? "ghost" : "outline"}
-        data-cloud-workspace-action={`${slug}:${control.action}`}
-        disabled={disabled || locked}
-        title={control.disabledReason ?? control.effect}
-        onClick={press}
-      >
-        {busy ? "Working…" : control.label}
-      </Button>
-    </span>
+    <Row
+      data-cloud-workspace={row.slug}
+      data-cloud-workspace-reachable={view.reachable ? "true" : "false"}
+      data-cloud-workspace-actionable={view.actionable ? "true" : "false"}
+      title={<span className={view.current ? "font-medium" : undefined}>{row.slug}</span>}
+      aside={view.current ? "this one" : undefined}
+      secondary={
+        <>
+          {/* Narrow, the state is said here; wide, by the chip. */}
+          <span className="@min-[30rem]:hidden">
+            {view.state}
+            {note ? " · " : ""}
+          </span>
+          {note}
+        </>
+      }
+      trailing={
+        <>
+          <StateChip tone={row.autoSyncFailing ? "danger" : ROW_TONE[row.state]} className="hidden @min-[30rem]:inline-flex">
+            {view.state}
+          </StateChip>
+          {auto ? (
+            <label
+              data-cloud-workspace-control="auto"
+              data-disabled={autoDisabled ? "true" : "false"}
+              title={autoLocked ? AUTO_LOCKED_REASON : (auto.disabledReason ?? auto.effect)}
+              className={cn("flex items-center gap-1.5 text-label text-text-secondary", autoDisabled || locked ? "" : "cursor-pointer")}
+            >
+              <span className="hidden @min-[36rem]:inline">Auto</span>
+              <Switch
+                label={`Automatic sync for ${row.slug}`}
+                data-cloud-workspace-toggle={`${row.slug}:auto`}
+                data-locked={autoLocked ? "" : undefined}
+                checked={autoLocked || auto.value === true}
+                disabled={autoDisabled || locked}
+                onCheckedChange={(next) => actions.onConsent(row.slug, "auto", next)}
+              />
+            </label>
+          ) : null}
+          {sync ? (
+            <button
+              type="button"
+              className={ICON_BUTTON}
+              aria-label={`Sync ${row.slug} now`}
+              title={sync.disabledReason ?? sync.effect}
+              data-cloud-workspace-action={`${row.slug}:sync`}
+              data-disabled={syncDisabled ? "true" : "false"}
+              disabled={syncDisabled || locked}
+              aria-busy={busyHere === "sync"}
+              onClick={() => actions.onSync(row.slug)}
+            >
+              <RefreshCw aria-hidden className={cn("size-3.5", busyHere === "sync" && "animate-spin")} />
+              {busyHere === "sync" ? <span className="sr-only">Working…</span> : null}
+            </button>
+          ) : null}
+          <DropdownMenu>
+            <MenuTrigger
+              label={`More for ${row.slug}`}
+              data-cloud-workspace-menu={row.slug}
+              data-actions={menu.map((item) => item.action).join(" ")}
+            />
+            <DropdownMenuContent align="end" className="max-w-72 min-w-56">
+              {menu.map((item, index) => {
+                const disabled = item.reason !== null || locked;
+                const separated = item.action === "open" || (item.action === "remove" && index > 0);
+                return (
+                  <Fragment key={item.action}>
+                    {separated ? <DropdownMenuSeparator /> : null}
+                    {item.action === "backup" ? (
+                      <DropdownMenuCheckboxItem
+                        data-cloud-workspace-toggle={`${row.slug}:backup`}
+                        checked={item.checked === true}
+                        disabled={disabled}
+                        title={item.reason ?? undefined}
+                        onCheckedChange={(next) => actions.onConsent(row.slug, "backup", next === true)}
+                      >
+                        <span className="flex flex-col gap-0.5">
+                          <span>{busyHere === "backup" ? "Working…" : item.label}</span>
+                          {item.reason ? <span className="text-[11px] text-muted-foreground">{item.reason}</span> : null}
+                        </span>
+                      </DropdownMenuCheckboxItem>
+                    ) : (
+                      <DropdownMenuItem
+                        variant={item.destructive ? "destructive" : "default"}
+                        data-cloud-workspace-action={`${row.slug}:${item.action}`}
+                        disabled={disabled}
+                        reason={item.reason ?? undefined}
+                        onSelect={() => press(item.action)}
+                      >
+                        {busyHere === item.action ? "Working…" : item.label}
+                      </DropdownMenuItem>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </>
+      }
+      below={below}
+    />
   );
 }
 
@@ -1825,6 +1750,7 @@ const IDLE_WIDE: HubWideState = {
 export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPart }) {
   const [report, setReport] = useState<CloudSurfaceReport | null>(null);
   const pageSession = useOptionalSession();
+  const viewedRemotely = useViewedFromAnotherDevice();
   const hasReport = useRef(false);
   hasReport.current = report !== null;
   // A shared workspace locks automatic sync on (local: this machine's member list).
@@ -2457,6 +2383,25 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       }),
   };
 
+  /** The two sync pages draw a refused read as the page system's danger Notice, with Retry. */
+  const readFailed = (message: string, retry: () => void) => (
+    <Notice
+      tone="danger"
+      icon={AlertTriangle}
+      data-cloud-read-error=""
+      action={
+        <Button type="button" size="sm" variant="outline" className={cn(CONTROL, TAP)} onClick={retry}>
+          Try again
+        </Button>
+      }
+    >
+      {message}
+    </Notice>
+  );
+  if (loadError !== null && part !== "registry") return readFailed(loadError, () => setStatusNonce((n) => n + 1));
+  if (part === "machine" && workspacesSettled && workspaces === null && workspacesError !== null) {
+    return readFailed(workspacesError, () => setListNonce((n) => n + 1));
+  }
   if (loadError !== null) {
     return (
       <Section>
@@ -2477,12 +2422,17 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       </Section>
     );
   }
-  if (report === null || !workspacesSettled) return <LoadingState rows={3} />;
+  if (report === null || !workspacesSettled) {
+    if (part === "workspace") return <CloudLoading title="Sync" />;
+    if (part === "machine") return <CloudLoading title="Workspaces" />;
+    return <LoadingState rows={3} />;
+  }
 
   return (
     <CloudPanel
       part={part}
       autoLocked={autoLocked}
+      viewedRemotely={viewedRemotely}
       report={report}
       pageRepositoryId={pageSession && isAllWorkspaces(pageSession) ? null : report.repositoryId}
       error={error}

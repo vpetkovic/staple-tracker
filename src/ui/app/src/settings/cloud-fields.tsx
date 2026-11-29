@@ -10,7 +10,9 @@
  */
 import type { ReactNode } from "react";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 import { Field, InlineError } from "./form/primitives";
+import { CONTROL, FieldRow, Switch } from "./page/blocks";
 import type { CloudFact } from "./cloud-settings";
 
 /** A connect form's draft. Held by the section, rendered by the panel. */
@@ -23,6 +25,20 @@ export interface ConnectDraft {
 }
 
 export const EMPTY_DRAFT: ConnectDraft = { endpoint: "", enrollment: "", label: "", credentialFile: false };
+
+/**
+ * What each field says about itself. ONE copy, read by both renderings below: the
+ * descriptions are part of what consent is given to, so two copies would be two places for
+ * a promise to drift.
+ */
+const FIELD_COPY = {
+  endpoint: "The https origin of the sync service. Shown back to you for confirmation before anything is sent.",
+  enrollment:
+    "This repository's enrollment secret for the first machine, or an existing device token from a machine that is already connected.",
+  label: "Sent to the server so you can tell your machines apart. Defaults to this computer's hostname.",
+  credentialFile:
+    "By default the secret goes into this machine's keychain. Tick this to put it in a 0600 file in your staple home instead, the same choice as `staple cloud connect --credential-file`. The next screen states which one it will be.",
+} as const;
 
 /**
  * The four fields a connect needs, wherever it is being offered.
@@ -57,7 +73,7 @@ export function ConnectFields({
       <Field
         id={`${idPrefix}-endpoint`}
         label="Service endpoint"
-        description="The https origin of the sync service. Shown back to you for confirmation before anything is sent."
+        description={FIELD_COPY.endpoint}
       >
         {(aria) => (
           <Input
@@ -73,10 +89,7 @@ export function ConnectFields({
       <Field
         id={`${idPrefix}-enrollment`}
         label="Enrollment credential"
-        description={
-          enrollmentDescription ??
-          "This repository's enrollment secret for the first machine, or an existing device token from a machine that is already connected."
-        }
+        description={enrollmentDescription ?? FIELD_COPY.enrollment}
       >
         {(aria) => (
           <Input
@@ -92,7 +105,7 @@ export function ConnectFields({
       <Field
         id={`${idPrefix}-label`}
         label="Device label"
-        description="Sent to the server so you can tell your machines apart. Defaults to this computer's hostname."
+        description={FIELD_COPY.label}
       >
         {(aria) => (
           <Input
@@ -106,7 +119,7 @@ export function ConnectFields({
       <Field
         id={`${idPrefix}-credential-file`}
         label="Store the credential in a file"
-        description="By default the secret goes into this machine's keychain. Tick this to put it in a 0600 file in your staple home instead — the same choice as `staple cloud connect --credential-file`. The next screen states which one it will be."
+        description={FIELD_COPY.credentialFile}
       >
         {(aria) => (
           <label className="flex h-7 items-center gap-2 text-[13px]">
@@ -124,6 +137,74 @@ export function ConnectFields({
         )}
       </Field>
       {problem ? <InlineError>{problem}</InlineError> : null}
+    </>
+  );
+}
+
+/**
+ * The same four fields as rows of a settings page (`FieldRow`), for the sync pages. Render
+ * inside a `Rows` (or any `<ul>`): each field is one `<li>`. What is missing is not drawn
+ * here: it is the reason the form's Review button is off, said beside that button.
+ *
+ * A field is drawn at the desk's height everywhere; on a touch screen the wrapping `<label>`
+ * grows the tap to 44px without growing the box (an `<input>` cannot carry a `before:` area).
+ */
+export function ConnectFieldRows({
+  idPrefix,
+  draft,
+  onDraft,
+}: {
+  idPrefix: string;
+  draft: ConnectDraft;
+  onDraft: (patch: Partial<ConnectDraft>) => void;
+}) {
+  const input = (key: "endpoint" | "enrollment" | "label", props: { type?: string; placeholder?: string; spellCheck?: boolean }) => (
+    <label htmlFor={`${idPrefix}-${key}`} className="block w-full pointer-coarse:-my-1.5 pointer-coarse:py-1.5">
+      <Input
+        id={`${idPrefix}-${key}`}
+        className={cn(CONTROL, "w-full")}
+        value={draft[key]}
+        autoComplete="off"
+        {...props}
+        onChange={(event) => onDraft({ [key]: event.target.value })}
+      />
+    </label>
+  );
+  return (
+    <>
+      <FieldRow
+        label="Service address"
+        htmlFor={`${idPrefix}-endpoint`}
+        description={FIELD_COPY.endpoint}
+        control={input("endpoint", { placeholder: "https://…", spellCheck: false })}
+      />
+      <FieldRow
+        label="Enrollment credential"
+        htmlFor={`${idPrefix}-enrollment`}
+        description={FIELD_COPY.enrollment}
+        control={input("enrollment", { type: "password", spellCheck: false })}
+      />
+      <FieldRow
+        label="Device label"
+        htmlFor={`${idPrefix}-label`}
+        description={FIELD_COPY.label}
+        control={input("label", { placeholder: "this computer's hostname" })}
+      />
+      <FieldRow
+        label="Store the credential in a file"
+        htmlFor={`${idPrefix}-credential-file`}
+        description={FIELD_COPY.credentialFile}
+        control={
+          <span className="flex items-center gap-2.5">
+            <span className="text-label text-text-secondary">{draft.credentialFile ? "A 0600 file" : "This computer's keychain"}</span>
+            <Switch
+              id={`${idPrefix}-credential-file`}
+              checked={draft.credentialFile}
+              onCheckedChange={(next) => onDraft({ credentialFile: next })}
+            />
+          </span>
+        }
+      />
     </>
   );
 }
