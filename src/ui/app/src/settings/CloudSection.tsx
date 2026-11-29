@@ -405,6 +405,18 @@ export const VIEWED_REMOTELY =
 /** A Button at the desk's height everywhere, with a 44px tap on a touch screen. */
 const BUTTON = cn("min-h-0", TAP);
 
+/**
+ * A confirmation step (`DestructiveConfirm`, shared and not this file's), with its buttons
+ * held at the desk's height on a touch screen and their tap grown the way `TAP` grows it.
+ */
+function Confirm(props: Parameters<typeof DestructiveConfirm>[0]) {
+  return (
+    <div className="[&_button]:relative [&_button]:min-h-0 [&_button]:before:absolute [&_button]:before:inset-x-0 [&_button]:before:-inset-y-1 pointer-coarse:[&_button]:before:-inset-y-1.5">
+      <DestructiveConfirm {...props} />
+    </div>
+  );
+}
+
 /** "2 minutes ago", for a reader. The absolute time goes in `title`. */
 export function agoWords(iso: string, now: number = Date.now()): string {
   const at = Date.parse(iso);
@@ -470,20 +482,24 @@ function MenuTrigger({ label, ...rest }: { label: string } & Record<`data-${stri
   );
 }
 
-/** Skeleton rows inside the group the page will draw, while the first read is out. */
-export function CloudLoading({ title }: { title: string }) {
+/**
+ * Skeleton rows inside one bordered list, the shape the page will draw, while the first
+ * read is out. With a title, inside the page's first group.
+ */
+export function CloudLoading({ title, rows = 3 }: { title?: string; rows?: number }) {
+  const list = (
+    <Rows>
+      {Array.from({ length: rows }, (_, index) => (
+        <li key={index} className="flex h-9 items-center gap-2.5 px-3">
+          <Skeleton className="h-3 w-1/3" />
+          <Skeleton className="ml-auto h-3 w-16" />
+        </li>
+      ))}
+    </Rows>
+  );
   return (
     <div data-cloud-loading className="space-y-6">
-      <PageGroup title={title}>
-        <Rows>
-          {[0, 1, 2].map((index) => (
-            <li key={index} className="flex h-9 items-center gap-2.5 px-3">
-              <Skeleton className="h-3 w-1/3" />
-              <Skeleton className="ml-auto h-3 w-16" />
-            </li>
-          ))}
-        </Rows>
-      </PageGroup>
+      {title ? <PageGroup title={title}>{list}</PageGroup> : list}
     </div>
   );
 }
@@ -809,7 +825,7 @@ function WorkspaceSync(props: CloudPanelProps & { autoLocked?: boolean }) {
               }
               below={
                 props.revoking === device.deviceId ? (
-                  <DestructiveConfirm
+                  <Confirm
                     message={revokeWarning(device)}
                     confirmLabel={busy === "revoke" ? "Revoking…" : "Revoke"}
                     disabled={busy !== null}
@@ -852,7 +868,7 @@ function WorkspaceSync(props: CloudPanelProps & { autoLocked?: boolean }) {
             below={
               <div className="space-y-2">
                 {props.confirmDisconnect ? (
-                  <DestructiveConfirm
+                  <Confirm
                     message="This computer stops talking to the service. Re-connecting later needs an enrollment credential."
                     confirmLabel={busy === "disconnect" ? "Disconnecting…" : "Disconnect"}
                     disabled={busy !== null}
@@ -1071,7 +1087,7 @@ function HubWideFlows({ report, hub, actions }: { report: HubCloudReport; hub: H
       {wide.disconnecting || wide.error !== null ? (
         <div className="space-y-2">
           {wide.disconnecting ? (
-            <DestructiveConfirm
+            <Confirm
               message={hubWideDisconnectWarning(report)}
               /*
                 The control's OWN label, not a sentence rebuilt from its count: rebuilding it
@@ -1305,7 +1321,8 @@ function HubWorkspaceList({
         hint={hint}
         data-cloud-hub-list=""
         action={
-          <>
+          // Wider apart on a touch screen, so the two 44px taps do not overlap.
+          <span className="flex items-center gap-1.5 pointer-coarse:gap-5">
             {hub.wide.busy !== null ? (
               <span role="status" className="text-label text-text-tertiary">
                 Working…
@@ -1323,7 +1340,7 @@ function HubWorkspaceList({
               <RefreshCw aria-hidden className={cn("size-3.5", hub.refreshing && "animate-spin")} />
             </button>
             <HubBulkMenu report={report} hub={hub} actions={actions} />
-          </>
+          </span>
         }
       >
         <div className="space-y-2">
@@ -1581,7 +1598,7 @@ function HubRow({
       ) : null}
 
       {hub.disconnecting === row.slug ? (
-        <DestructiveConfirm
+        <Confirm
           message={`${row.slug} stops talking to ${row.endpoint ?? "the service"}. Its data, including queued changes and unsettled conflicts, is untouched, and no other device is affected. Re-connecting later needs an enrollment credential.`}
           confirmLabel={busyHere === "disconnect" ? "Disconnecting…" : "Disconnect"}
           disabled={locked}
@@ -1591,7 +1608,7 @@ function HubRow({
       ) : null}
 
       {removing !== null ? (
-        <DestructiveConfirm
+        <Confirm
           message={removeWarning(row, removing.crossLinks)}
           confirmLabel={busyHere === "remove" ? "Removing…" : "Remove from list"}
           disabled={locked}
@@ -1650,9 +1667,10 @@ function HubRow({
         </>
       }
       trailing={
-        <>
+        // Wider apart on a touch screen, so the controls' 44px taps do not overlap.
+        <span className="flex items-center gap-2 pointer-coarse:gap-5">
           <StateChip tone={row.autoSyncFailing ? "danger" : ROW_TONE[row.state]} className="hidden @min-[30rem]:inline-flex">
-            {view.state}
+            {row.autoSyncFailing ? "Sync failing" : view.state}
           </StateChip>
           {auto ? (
             <label
@@ -1730,7 +1748,7 @@ function HubRow({
               })}
             </DropdownMenuContent>
           </DropdownMenu>
-        </>
+        </span>
       }
       below={below}
     />
@@ -2425,6 +2443,8 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
   if (report === null || !workspacesSettled) {
     if (part === "workspace") return <CloudLoading title="Sync" />;
     if (part === "machine") return <CloudLoading title="Workspaces" />;
+    // The registry page is five steps: five rows, before its panel mounts.
+    if (part === "registry") return <CloudLoading rows={5} />;
     return <LoadingState rows={3} />;
   }
 

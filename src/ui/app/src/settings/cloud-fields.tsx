@@ -34,11 +34,23 @@ export const EMPTY_DRAFT: ConnectDraft = { endpoint: "", enrollment: "", label: 
 const FIELD_COPY = {
   endpoint: "The https origin of the sync service. Shown back to you for confirmation before anything is sent.",
   enrollment:
-    "This repository's enrollment secret for the first machine, or an existing device token from a machine that is already connected.",
-  label: "Sent to the server so you can tell your machines apart. Defaults to this computer's hostname.",
+    "This repository's enrollment secret for the first computer, or an existing device token from a computer that is already connected.",
+  label: "Sent to the server so you can tell your computers apart. Defaults to this computer's hostname.",
   credentialFile:
-    "By default the secret goes into this machine's keychain. Tick this to put it in a 0600 file in your staple home instead, the same choice as `staple cloud connect --credential-file`. The next screen states which one it will be.",
+    "By default the secret goes into this computer's keychain. Turn this on to put it in a 0600 file in your staple home instead, the same choice as `staple cloud connect --credential-file`. The next screen states which one it will be.",
 } as const;
+
+/**
+ * A field's box stays the desk's 32px; on a touch screen this label around it grows the tap
+ * to 44px (an `<input>` cannot carry a `before:` area of its own).
+ */
+function TapLabel({ htmlFor, children }: { htmlFor: string; children: ReactNode }) {
+  return (
+    <label htmlFor={htmlFor} className="block w-full pointer-coarse:-my-1.5 pointer-coarse:py-1.5">
+      {children}
+    </label>
+  );
+}
 
 /**
  * The four fields a connect needs, wherever it is being offered.
@@ -76,14 +88,17 @@ export function ConnectFields({
         description={FIELD_COPY.endpoint}
       >
         {(aria) => (
-          <Input
-            {...aria}
-            value={draft.endpoint}
-            placeholder="https://…"
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(event) => onDraft({ endpoint: event.target.value })}
-          />
+          <TapLabel htmlFor={aria.id}>
+            <Input
+              {...aria}
+              className={CONTROL}
+              value={draft.endpoint}
+              placeholder="https://…"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => onDraft({ endpoint: event.target.value })}
+            />
+          </TapLabel>
         )}
       </Field>
       <Field
@@ -92,14 +107,17 @@ export function ConnectFields({
         description={enrollmentDescription ?? FIELD_COPY.enrollment}
       >
         {(aria) => (
-          <Input
-            {...aria}
-            type="password"
-            value={draft.enrollment}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(event) => onDraft({ enrollment: event.target.value })}
-          />
+          <TapLabel htmlFor={aria.id}>
+            <Input
+              {...aria}
+              className={CONTROL}
+              type="password"
+              value={draft.enrollment}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => onDraft({ enrollment: event.target.value })}
+            />
+          </TapLabel>
         )}
       </Field>
       <Field
@@ -108,12 +126,15 @@ export function ConnectFields({
         description={FIELD_COPY.label}
       >
         {(aria) => (
-          <Input
-            {...aria}
-            value={draft.label}
-            placeholder="this computer's hostname"
-            onChange={(event) => onDraft({ label: event.target.value })}
-          />
+          <TapLabel htmlFor={aria.id}>
+            <Input
+              {...aria}
+              className={CONTROL}
+              value={draft.label}
+              placeholder="this computer's hostname"
+              onChange={(event) => onDraft({ label: event.target.value })}
+            />
+          </TapLabel>
         )}
       </Field>
       <Field
@@ -122,7 +143,7 @@ export function ConnectFields({
         description={FIELD_COPY.credentialFile}
       >
         {(aria) => (
-          <label className="flex h-7 items-center gap-2 text-[13px]">
+          <label className="flex h-8 items-center gap-2 text-[13px] pointer-coarse:-my-1.5 pointer-coarse:py-1.5">
             <input
               {...aria}
               type="checkbox"
@@ -132,7 +153,7 @@ export function ConnectFields({
               onChange={(event) => onDraft({ credentialFile: event.target.checked })}
               className="accent-primary size-4"
             />
-            <span>{draft.credentialFile ? "A 0600 file" : "This machine's keychain"}</span>
+            <span>{draft.credentialFile ? "A 0600 file" : "This computer's keychain"}</span>
           </label>
         )}
       </Field>
@@ -159,7 +180,7 @@ export function ConnectFieldRows({
   onDraft: (patch: Partial<ConnectDraft>) => void;
 }) {
   const input = (key: "endpoint" | "enrollment" | "label", props: { type?: string; placeholder?: string; spellCheck?: boolean }) => (
-    <label htmlFor={`${idPrefix}-${key}`} className="block w-full pointer-coarse:-my-1.5 pointer-coarse:py-1.5">
+    <TapLabel htmlFor={`${idPrefix}-${key}`}>
       <Input
         id={`${idPrefix}-${key}`}
         className={cn(CONTROL, "w-full")}
@@ -168,7 +189,7 @@ export function ConnectFieldRows({
         {...props}
         onChange={(event) => onDraft({ [key]: event.target.value })}
       />
-    </label>
+    </TapLabel>
   );
   return (
     <>
