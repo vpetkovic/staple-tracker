@@ -378,6 +378,32 @@ export function otherShellMode(mode: ShellMode): ShellMode {
 }
 
 /**
+ * The size this browser last chose for the sheet on a desk, so someone who works in full
+ * screen is not put back in the drawer every time. Per browser, like the remembered
+ * workspace; anything unreadable (private mode, a stale value) is the drawer.
+ */
+export const SHELL_MODE_KEY = "staple:settings-mode:v1";
+
+const browserStorage = (): Pick<Storage, "getItem" | "setItem"> | undefined =>
+  typeof localStorage === "undefined" ? undefined : localStorage;
+
+export function loadShellMode(store: Pick<Storage, "getItem"> | undefined = browserStorage()): ShellMode {
+  try {
+    return store?.getItem(SHELL_MODE_KEY) === "full" ? "full" : "drawer";
+  } catch {
+    return "drawer";
+  }
+}
+
+export function rememberShellMode(mode: ShellMode, store: Pick<Storage, "setItem"> | undefined = browserStorage()): void {
+  try {
+    store?.setItem(SHELL_MODE_KEY, mode);
+  } catch {
+    /* private mode: remembered for this sheet only */
+  }
+}
+
+/**
  * The frame the dialog content gets. Full-screen and stacked share one: a narrow
  * viewport is already the whole screen, and a centred dialog inside it would only take
  * the margins away from the forms. The drawer frame is the only place the centred

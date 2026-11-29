@@ -74,7 +74,9 @@ import { SettingsShell } from "./SettingsShell";
 import {
   STACKED_QUERY,
   needsWorkspaceChoice,
+  loadShellMode,
   otherShellMode,
+  rememberShellMode,
   canonicalCategory,
   repointMoves,
   resolveCategory,
@@ -261,7 +263,7 @@ export function SettingsDialog({
    * category, so Back in the shell and Back in the browser stay two different things.
    */
   const [pane, setPane] = useState<ShellPane>(() => (category ? "content" : "nav"));
-  const [mode, setMode] = useState<ShellMode>("drawer");
+  const [mode, setMode] = useState<ShellMode>(() => loadShellMode());
 
   const select = useCallback(
     (id: string) => {
@@ -284,7 +286,11 @@ export function SettingsDialog({
    * (lib/back-to-close.ts); the in-sheet Back arrow consumes it.
    */
   useBackToClose(stacked && pane === "content", () => setPane("nav"));
-  const toggleMode = useCallback(() => setMode((current) => otherShellMode(current)), []);
+  const toggleMode = useCallback(() => {
+    const next = otherShellMode(mode);
+    rememberShellMode(next);
+    setMode(next);
+  }, [mode]);
   const close = useCallback(() => guard(() => onOpenChange(false)), [guard, onOpenChange]);
   /** A Back the mount held for a decision: ask exactly as the X does. Only a NEW request asks. */
   const answeredLeave = useRef(leaveRequest);

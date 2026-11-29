@@ -42,6 +42,9 @@ import {
   repointMoves,
   canonicalCategory,
   landingCategory,
+  loadShellMode,
+  rememberShellMode,
+  SHELL_MODE_KEY,
   navOrder,
   placementOf,
   settingsNav,
@@ -483,5 +486,28 @@ describe("the navigation is the placement table", () => {
   it("answers a renamed id with the new one", () => {
     expect(canonicalCategory("kinds")).toBe("kinds");
     expect(canonicalCategory("vocab", { vocab: "statuses" })).toBe("statuses");
+  });
+});
+
+describe("the sheet's size is remembered per browser", () => {
+  const memory = () => {
+    const values = new Map<string, string>();
+    return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => void values.set(key, value) };
+  };
+
+  it("opens the way it was last left", () => {
+    const store = memory();
+    expect(loadShellMode(store)).toBe("drawer");
+    rememberShellMode("full", store);
+    expect(loadShellMode(store)).toBe("full");
+    rememberShellMode("drawer", store);
+    expect(loadShellMode(store)).toBe("drawer");
+  });
+
+  it("is the drawer when storage is unusable or holds anything else", () => {
+    expect(loadShellMode(undefined)).toBe("drawer");
+    expect(loadShellMode({ getItem: () => { throw new Error("blocked"); } })).toBe("drawer");
+    expect(loadShellMode({ getItem: (key) => (key === SHELL_MODE_KEY ? "huge" : null) })).toBe("drawer");
+    expect(() => rememberShellMode("full", { setItem: () => { throw new Error("quota"); } })).not.toThrow();
   });
 });
