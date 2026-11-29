@@ -40,10 +40,9 @@ describe("a member add sent again after a restore", () => {
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
       await a.sync();
-      a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
       const x = a.store.createIssue({ title: "X" });
       a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "a");
-      const m = (a.db.prepare("SELECT issue_id FROM milestone_meta").get() as { issue_id: string }).issue_id;
+      const m = (a.db.prepare("SELECT m.issue_id FROM milestone_meta m JOIN issues i ON i.id = m.issue_id WHERE i.title = 'M'").get() as { issue_id: string }).issue_id;
       await a.sync();
       const b = fleet.machine("b");
       const c = fleet.machine("c");
@@ -87,10 +86,9 @@ describe("a member add a restore rewound", () => {
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
     await a.sync();
-    a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
     const [x, y] = ["X", "Y"].map((title) => a.store.createIssue({ title }));
     a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "a");
-    const m = (a.db.prepare("SELECT issue_id FROM milestone_meta").get() as { issue_id: string }).issue_id;
+    const m = (a.db.prepare("SELECT m.issue_id FROM milestone_meta m JOIN issues i ON i.id = m.issue_id WHERE i.title = 'M'").get() as { issue_id: string }).issue_id;
     await a.sync();
     const b = fleet.machine("b");
     await sync(b);

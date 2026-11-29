@@ -9,6 +9,7 @@
  *
  * Everything here is a type or a function of its arguments: no store, no database, no clock.
  */
+import { createHash } from "node:crypto";
 import { isIdeaNumber } from "./idea-numbers.js";
 import { StapleError } from "./types.js";
 
@@ -312,7 +313,7 @@ export function isDelivered(deliveredOn: string | null | undefined): deliveredOn
 
 // ---------- guards ----------
 
-export const PLAN_KINDS_MISSING_MESSAGE = "Planning is off in this workspace; a person turns it on in Settings → Features or with `staple settings set features.planning true --person`.";
+export const PLAN_KINDS_MISSING_MESSAGE = "Planning is not set up in this workspace yet. It sets itself up the next time the workspace is opened or synchronized, except where issues already use the kind idea for other work: they are kept as they are, and planning stays unavailable there.";
 
 /** The one sentence every tracker door gives an unpromoted idea. */
 export function planKindRefusal(issue: { identifier: string; kind: string; title?: string | null }, action: string): StapleError {
@@ -405,5 +406,12 @@ export function steeringRefusal(what: SteeringWrite, subject: string | null): St
   return new StapleError("validation", message, { steering: what });
 }
 
-/** Default horizons for `staple plan enable`, in order. */
+/** The horizons a workspace is set up with (`PlanStore.upgradeRecords`), in order. */
 export const DEFAULT_HORIZONS: readonly string[] = ["Now", "Next"];
+
+/** A default horizon's id: stable within a repository, separate from user-created horizons and scaffolded work. */
+export function defaultHorizonId(repositoryId: string, name: string): string {
+  const hex = createHash("sha256").update(`staple:default-horizon:${repositoryId}:${name}`).digest("hex");
+  const variant = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}

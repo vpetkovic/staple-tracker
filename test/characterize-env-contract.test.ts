@@ -38,20 +38,28 @@ import { checkpointArgs } from "./fixtures/contract-support.js";
 
 let home: string;
 let root: string;
-/** A repo workspace at <root>/outer, prefix OUT, holding exactly "repo task". */
+/** A repo workspace at <root>/outer, prefix OUT, holding the two default horizons and exactly one task, "repo task". */
 let repo: string;
 let repoDb: string;
 /** A deeply nested directory inside that repo, for the walk-up cases. */
 let nested: string;
-/** A global workspace `gws`, prefix GWS, holding exactly "global task". */
+/** A global workspace `gws`, prefix GWS, holding the two default horizons and exactly one task, "global task". */
 let globalDb: string;
 /** A directory with no workspace at or above it that staple can reach. */
 let orphan: string;
 
 // R5e (STA-185) put the kind's terminal fallback at the head of every `ls` row;
-// `◇` is the seeded `task` mark. The columns after it are unchanged.
-const REPO_ROW = "◇ ◌  OUT-1     backlog     repo task\n";
-const GLOBAL_ROW = "◇ ◌  GWS-1     backlog     global task\n";
+// `◇` is the seeded `task` mark. The columns after it are unchanged. Every
+// workspace is created with the horizons Now and Next (milestones, `⚑`), which
+// take numbers 1 and 2, so the one task each workspace holds is number 3.
+const REPO_ROW =
+  "⚑ ◌  OUT-1     backlog     Now · milestone\n" +
+  "⚑ ◌  OUT-2     backlog     Next · milestone\n" +
+  "◇ ◌  OUT-3     backlog     repo task\n";
+const GLOBAL_ROW =
+  "⚑ ◌  GWS-1     backlog     Now · milestone\n" +
+  "⚑ ◌  GWS-2     backlog     Next · milestone\n" +
+  "◇ ◌  GWS-3     backlog     global task\n";
 
 beforeAll(() => {
   home = tempDir("char-env-home");
@@ -66,8 +74,8 @@ beforeAll(() => {
   const cli = (cwd: string, args: string[], env: Record<string, string> = {}) =>
     runCliAt(cwd, args, { STAPLE_HOME: home, STAPLE_AGENT: "char-env", ...env });
 
-  expect(cli(repo, ["init", "--no-planning"]).status).toBe(0);
-  expect(cli(repo, ["init", "--no-planning", "--global", "gws"]).status).toBe(0);
+  expect(cli(repo, ["init"]).status).toBe(0);
+  expect(cli(repo, ["init", "--global", "gws"]).status).toBe(0);
   expect(cli(repo, ["new", "repo task"]).status).toBe(0);
   expect(cli(repo, ["new", "global task", "--db", globalDb]).status).toBe(0);
 }, 120_000);
@@ -110,7 +118,7 @@ describe("workspace walk-up from cwd", () => {
   it("discovers `.staple/staple.db`, and still discovers legacy `.tasks/tasks.db`", () => {
     const decoy = tempDir("char-env-decoy");
     mkdirSync(join(decoy, ".staple"), { recursive: true });
-    expect(runCliAt(decoy, ["init", "--no-planning", "--global", "decoyws"], { STAPLE_HOME: home }).status).toBe(0);
+    expect(runCliAt(decoy, ["init", "--global", "decoyws"], { STAPLE_HOME: home }).status).toBe(0);
     spawnSync("cp", [join(home, "workspaces", "decoyws.db"), join(decoy, ".staple", "staple.db")]);
     expect(ls(decoy).status).toBe(0);
 
@@ -190,8 +198,8 @@ describe("workspace selector precedence", () => {
       return payload.items.map((item) => item.title);
     };
     try {
-      expect(await titles({ ws: "outer" })).toEqual(["repo task"]);
-      expect(await titles({})).toEqual(["global task"]);
+      expect(await titles({ ws: "outer" })).toEqual(["Now", "Next", "repo task"]);
+      expect(await titles({})).toEqual(["Now", "Next", "global task"]);
     } finally {
       await client.close();
     }
@@ -222,12 +230,12 @@ describe("agent identity resolution", () => {
   it("pins the whole --agent/--author > STAPLE_AGENT > USER > \"user\" ladder", () => {
     const target = ["--db", globalDb];
     const withEnv = { STAPLE_HOME: home, STAPLE_AGENT: "env-agent", USER: "shell-user" };
-    expect(runCliAt(repo, ["comment", "GWS-1", "from env", ...target], withEnv).status).toBe(0);
+    expect(runCliAt(repo, ["comment", "GWS-3", "from env", ...target], withEnv).status).toBe(0);
     expect(
-      runCliAt(repo, ["comment", "GWS-1", "from user", ...target], { STAPLE_HOME: home, USER: "shell-user" }).status,
+      runCliAt(repo, ["comment", "GWS-3", "from user", ...target], { STAPLE_HOME: home, USER: "shell-user" }).status,
     ).toBe(0);
     expect(
-      runCliAt(repo, ["comment", "GWS-1", "from flag", "--author", "flag-agent", ...target], withEnv).status,
+      runCliAt(repo, ["comment", "GWS-3", "from flag", "--author", "flag-agent", ...target], withEnv).status,
     ).toBe(0);
 
     // The floor: no --author, no STAPLE_AGENT, and USER deleted outright.
@@ -235,13 +243,13 @@ describe("agent identity resolution", () => {
     delete noUser.USER;
     const floor = spawnSync(
       process.execPath,
-      [TSX_CLI, CLI_ENTRY, "comment", "GWS-1", "from nothing", ...target],
+      [TSX_CLI, CLI_ENTRY, "comment", "GWS-3", "from nothing", ...target],
       { cwd: repo, env: noUser, encoding: "utf8" },
     );
     expect(floor.status).toBe(0);
 
     const context = JSON.parse(
-      runCliAt(repo, ["show", "GWS-1", "--json", ...target], { STAPLE_HOME: home }).stdout,
+      runCliAt(repo, ["show", "GWS-3", "--json", ...target], { STAPLE_HOME: home }).stdout,
     ) as { comments: Array<{ author: string; authorType: string; body: string }> };
     const authorOf = (body: string) => context.comments.find((c) => c.body === body)?.author;
     expect(authorOf("from env")).toBe("env-agent");
@@ -254,14 +262,14 @@ describe("agent identity resolution", () => {
   }, 90_000);
 
   it("`checkout --agent` overrides STAPLE_AGENT for the claim itself", () => {
-    const result = runCliAt(repo, ["checkout", "OUT-1", "--agent", "flag-claimer", "--json"], {
+    const result = runCliAt(repo, ["checkout", "OUT-3", "--agent", "flag-claimer", "--json"], {
       STAPLE_HOME: home,
       STAPLE_AGENT: "env-claimer",
     });
     expect(result.status).toBe(0);
     expect((JSON.parse(result.stdout) as { checkoutAgent: string }).checkoutAgent).toBe("flag-claimer");
-    expect(runCliAt(repo, checkpointArgs("OUT-1"), { STAPLE_HOME: home, STAPLE_AGENT: "flag-claimer" }).status).toBe(0);
-    expect(runCliAt(repo, ["release", "OUT-1"], { STAPLE_HOME: home, STAPLE_AGENT: "flag-claimer" }).status).toBe(0);
+    expect(runCliAt(repo, checkpointArgs("OUT-3"), { STAPLE_HOME: home, STAPLE_AGENT: "flag-claimer" }).status).toBe(0);
+    expect(runCliAt(repo, ["release", "OUT-3"], { STAPLE_HOME: home, STAPLE_AGENT: "flag-claimer" }).status).toBe(0);
   }, 60_000);
 });
 

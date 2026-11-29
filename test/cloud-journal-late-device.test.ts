@@ -78,6 +78,8 @@ describe("a long-lived process opened before the first connect", () => {
     expect(b.db.prepare("SELECT title FROM issues ORDER BY title").all()).toEqual([
       { title: "After connecting, through the running server" },
       { title: "Before connecting" },
+      { title: "Next" },
+      { title: "Now" },
     ]);
   });
 });

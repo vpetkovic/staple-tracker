@@ -96,27 +96,27 @@ describe("hub cross-links follow a renumbered issue", () => {
 
     a.store.createIssue({ title: "A's second" });
     const mine = b.store.createIssue({ title: "B's second" });
-    expect(mine.identifier).toBe("TRA-2");
-    link(b, "TRA-2", other);
+    expect(mine.identifier).toBe("TRA-4");
+    link(b, "TRA-4", other);
     await a.sync();
     await b.sync();
 
     const settled = identifierOf(b.db, mine.id);
-    expect(settled).not.toBe("TRA-2");
+    expect(settled).not.toBe("TRA-4");
     expect(links(b)).toEqual([{ blocker: settled, blocked: other }]);
     // And the registry learns both halves: the old key retracted, the new one linked.
     expect(changes(b)).toEqual(
       expect.arrayContaining([
-        { blocker: "TRA-2", present: false },
+        { blocker: "TRA-4", present: false },
         { blocker: settled, present: true },
       ]),
     );
 
-    // A link made AFTER the move that names TRA-2 means the issue that holds TRA-2 now,
+    // A link made AFTER the move that names TRA-4 means the issue that holds TRA-4 now,
     // and a later move of a different issue does not touch it.
-    link(b, "TRA-2", other, true);
+    link(b, "TRA-4", other, true);
     await b.sync();
-    expect(links(b)).toEqual(expect.arrayContaining([{ blocker: "TRA-2", blocked: other }, { blocker: settled, blocked: other }]));
+    expect(links(b)).toEqual(expect.arrayContaining([{ blocker: "TRA-4", blocked: other }, { blocker: settled, blocked: other }]));
   });
 
   it("but a link made after the move, carried to the hub late, keeps the issue that holds the number now", async () => {
@@ -126,7 +126,7 @@ describe("hub cross-links follow a renumbered issue", () => {
     const other = otherWorkspace(a);
     const { moveIdentifier, pendingIdentifierMoves } = await import("../src/core/identifier-moves.js");
     const { carryIdentifierMovesToHub } = await import("../src/core/hub-follow.js");
-    link(a, "TRA-1", other);
+    link(a, moved.identifier, other);
     // First an ordinary move, carried to the hub at once: the link follows it.
     const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
     await tick();
@@ -159,17 +159,17 @@ describe("hub cross-links follow a renumbered issue", () => {
   it("when a joining workspace yields a number its repository already uses", async () => {
     fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
     const a = fleet.machine("a");
-    a.store.createIssue({ title: "The repository's TRA-1" });
+    a.store.createIssue({ title: "The repository's TRA-3" });
     await a.sync();
 
     const c = fleet.connect("c", fleet.prepare("c"));
     const own = c.store.createIssue({ title: "C's own, from before joining" });
     const other = otherWorkspace(c);
-    link(c, "TRA-1", other);
+    link(c, "TRA-3", other);
     await c.sync();
 
     const settled = identifierOf(c.db, own.id);
-    expect(settled).not.toBe("TRA-1");
+    expect(settled).not.toBe("TRA-3");
     expect(links(c)).toEqual([{ blocker: settled, blocked: other }]);
   });
 
@@ -182,9 +182,9 @@ describe("hub cross-links follow a renumbered issue", () => {
     const mine = a.store.createIssue({ title: "A's second" });
     await a.sync();
     const other = otherWorkspace(a);
-    link(a, "TRA-2", other);
+    link(a, "TRA-4", other);
 
-    // A device on an older build pushes its own TRA-2, and never renumbers it.
+    // A device on an older build pushes its own TRA-4, and never renumbers it.
     const sent = a.db
       .prepare("SELECT payload FROM sync_outbox WHERE entity = 'issue' AND entity_id = ? AND verb = 'create'")
       .get(mine.id) as { payload: string };
@@ -193,13 +193,13 @@ describe("hub cross-links follow a renumbered issue", () => {
       { entity: "issue", entityId: randomUUID(), verb: "create", payload: { ...JSON.parse(sent.payload), title: "Old build's second" } },
     ]);
     await a.sync();
-    expect(links(a)).toEqual([{ blocker: "TRA-2", blocked: other }]);
+    expect(links(a)).toEqual([{ blocker: "TRA-4", blocked: other }]);
 
     const conflict = listConflicts(a.db).find((candidate) => candidate.resolvedAt === null)!;
     a.use();
     resolveConflict(a.db, { id: conflict.id, choice: "remote", actor: "vp" });
     const moved = identifierOf(a.db, mine.id);
-    expect(moved).not.toBe("TRA-2");
+    expect(moved).not.toBe("TRA-4");
     expect(links(a)).toEqual([{ blocker: moved, blocked: other }]);
   });
 });
@@ -226,15 +226,15 @@ describe("a hub link made through a stand-in", () => {
     await c.sync();
     const other = otherWorkspace(a);
 
-    a.store.createIssue({ title: "TRA-2, on A" });
-    const onB = b.store.createIssue({ title: "TRA-2, on B" });
-    const onC = c.store.createIssue({ title: "TRA-2, on C" });
+    a.store.createIssue({ title: "TRA-4, on A" });
+    const onB = b.store.createIssue({ title: "TRA-4, on B" });
+    const onC = c.store.createIssue({ title: "TRA-4, on C" });
     await a.sync();
     await b.sync();
     await a.sync();
     // A met B's issue under a stand-in, and links through it.
     a.use();
-    const standIn = standInOf(fleet!.server, onB.id, "TRA-2");
+    const standIn = standInOf(fleet!.server, onB.id, "TRA-4");
     expect(a.store.getIssue(standIn).id).toBe(onB.id);
     link(a, standIn, other);
     const settledB = identifierOf(a.db, onB.id);
@@ -261,7 +261,7 @@ describe("a hub link made through a stand-in", () => {
         blockerIdentifier,
         blockedRepositoryId: otherRepo,
         blockedWs: "other",
-        blockedIdentifier: "OTH-2",
+        blockedIdentifier: "OTH-4",
         type: "blocks" as const,
       });
       const report = adoptRegistry(

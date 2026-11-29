@@ -32,7 +32,6 @@ beforeAll(async () => {
   process.env.NODE_NO_WARNINGS = "1";
   expect((await cli("init", "--global", WS)).status).toBe(0);
   expect((await cli("config", "set", "humanName", "Ada Person")).status).toBe(0);
-  expect((await cli("settings", "set", "features.planning", "true", "--person", "--ws", WS)).status).toBe(0);
   mcp = await startMcpClient({ home, cwd: emptyDir, agent: CONTRACT_AGENT });
 }, 60_000);
 

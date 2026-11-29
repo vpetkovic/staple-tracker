@@ -39,12 +39,12 @@ beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), "staple-contract-cli-"));
   planFile = join(home, "plan.md");
 
-  expect(cli("init", "--no-planning", "--global", WS).status).toBe(0);
+  expect(cli("init", "--global", WS).status).toBe(0);
   expect(cliAs(CONTRACT_AGENT, "new", "Contract root task", "--ws", WS).status).toBe(0);
-  expect(cliAs(CONTRACT_AGENT, "start", "CON-1", "--agent", CONTRACT_AGENT, "--ws", WS).status).toBe(0);
+  expect(cliAs(CONTRACT_AGENT, "start", "CON-3", "--agent", CONTRACT_AGENT, "--ws", WS).status).toBe(0);
 
   writeFileSync(planFile, "# plan v1\n");
-  expect(cliAs(CONTRACT_AGENT, "doc", "CON-1", "plan", "--put", planFile, "--ws", WS).status).toBe(0);
+  expect(cliAs(CONTRACT_AGENT, "doc", "CON-3", "plan", "--put", planFile, "--ws", WS).status).toBe(0);
 }, 60_000);
 
 afterAll(() => {
@@ -62,18 +62,18 @@ interface CliErrorCase {
 const CASES: CliErrorCase[] = [
   {
     label: "checkout conflict",
-    args: ["start", "CON-1", "--agent", "other-agent", "--ws", WS],
+    args: ["start", "CON-3", "--agent", "other-agent", "--ws", WS],
     expected: ERROR_CONTRACT.checkoutConflict(CONTRACT_AGENT),
   },
   {
     label: "revision_conflict",
-    args: ["doc", "CON-1", "plan", "--put", "<plan>", "--base", "99", "--ws", WS],
+    args: ["doc", "CON-3", "plan", "--put", "<plan>", "--base", "99", "--ws", WS],
     expected: ERROR_CONTRACT.revisionConflict(1),
   },
   {
     label: "duplicate",
     args: ["new", "Contract root task", "--ws", WS],
-    expected: ERROR_CONTRACT.duplicate("CON-1"),
+    expected: ERROR_CONTRACT.duplicate("CON-3"),
   },
   {
     label: "not_found",
@@ -82,7 +82,7 @@ const CASES: CliErrorCase[] = [
   },
   {
     label: "validation",
-    args: ["status", "CON-1", "not_a_status", "--ws", WS],
+    args: ["status", "CON-3", "not_a_status", "--ws", WS],
     expected: { code: "validation", retryable: false },
   },
   /**
@@ -91,7 +91,7 @@ const CASES: CliErrorCase[] = [
    */
   {
     label: "cursor validation",
-    args: ["attempts", "CON-1", "--cursor", "not-a-cursor", "--ws", WS],
+    args: ["attempts", "CON-3", "--cursor", "not-a-cursor", "--ws", WS],
     expected: { code: "validation", retryable: false },
   },
 ];
@@ -218,9 +218,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
    * Pinned, not fixed: closing it is a source change and its own ticket.
    */
   it("a CLI write with no actor succeeds and is attributed to $USER", () => {
-    const result = cli("comment", "CON-1", "no actor here", "--ws", WS);
+    const result = cli("comment", "CON-3", "no actor here", "--ws", WS);
     expect(result.status).toBe(0);
-    const context = JSON.parse(cli("show", "CON-1", "--ws", WS, "--json").stdout) as {
+    const context = JSON.parse(cli("show", "CON-3", "--ws", WS, "--json").stdout) as {
       comments: Array<{ author: string; body: string }>;
     };
     const posted = context.comments.find((c) => c.body === "no actor here");
@@ -234,8 +234,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
    * different authorType depending on which surface an agent reached for.
    */
   it("a CLI comment is recorded as authorType \"user\", not \"agent\"", () => {
-    expect(cliAs(CONTRACT_AGENT, "comment", "CON-1", "surface check", "--ws", WS).status).toBe(0);
-    const context = JSON.parse(cliAs(CONTRACT_AGENT, "show", "CON-1", "--ws", WS, "--json").stdout) as {
+    expect(cliAs(CONTRACT_AGENT, "comment", "CON-3", "surface check", "--ws", WS).status).toBe(0);
+    const context = JSON.parse(cliAs(CONTRACT_AGENT, "show", "CON-3", "--ws", WS, "--json").stdout) as {
       comments: Array<{ author: string; authorType: string; body: string }>;
     };
     const posted = context.comments.find((c) => c.body === "surface check");

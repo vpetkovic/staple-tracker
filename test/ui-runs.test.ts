@@ -20,7 +20,6 @@ import type { AddressInfo } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { MILESTONE_KIND } from "../src/core/milestones.js";
 import { clearDriver, writeDriver } from "../src/core/run-attachment.js";
 import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
@@ -160,7 +159,6 @@ describe("GET /api/runs", () => {
     let milestone: string;
     let expected: unknown;
     try {
-      ws.store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, "vp");
       const created = ws.store.milestones().create({ title: "Goal", acceptanceCriteria: ["Docs written", "Tests pass"] }, "vp");
       if (created.preview) throw new Error("unreachable");
       milestone = created.milestone.identifier;

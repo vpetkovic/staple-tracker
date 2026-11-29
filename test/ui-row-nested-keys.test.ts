@@ -29,7 +29,6 @@ import type { ExternalItem } from "../src/core/integrations/contracts.js";
 import { openWorkspace } from "../src/core/open.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import type { MilestoneCreateResult } from "../src/core/milestone-store.js";
-import { MILESTONE_KIND } from "../src/core/milestones.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
 
 if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
@@ -94,7 +93,6 @@ beforeAll(async () => {
   store.createIssue({ title: "Take the payment", parent: epic.id });
   const loose = store.createIssue({ title: "Write the release notes" });
   store.externalLinks().link(withPr.id, pr(7), "vp");
-  store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, null);
   const member = store.createIssue({ title: "Tidy the settings page" });
   const second = store.createIssue({ title: "Rename the export" });
   const plan = store.milestones().create({ title: "October cut" }, null) as MilestoneCreateResult;

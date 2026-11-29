@@ -258,7 +258,7 @@ describe("the scenario", () => {
       // November's second member: a task whose EPIC belongs to October.
       `${SCENARIO.q3}:eligible`,
       // October's first member is the epic; it expands to its open children, with
-      // MSC-5 already emitted above and therefore not repeated.
+      // MSC-7 already emitted above and therefore not repeated.
       `${SCENARIO.q1}:eligible`,
       `${SCENARIO.q2}:blocked`,
       // The done and the cancelled member keep their rank and are shown resolved.
@@ -364,7 +364,7 @@ describe("cross-epic manual membership", () => {
     const october = await milestoneEverywhere(SCENARIO.october);
     const november = await milestoneEverywhere(SCENARIO.november);
 
-    // MSC-5 is a child of MSC-2, and MSC-2 is October's first member — but MSC-5
+    // MSC-7 is a child of MSC-4, and MSC-4 is October's first member — but MSC-7
     // is a DIRECT member of November, and self beats ancestor.
     expect(october.members.map((member) => member.identifier)).not.toContain(SCENARIO.q3);
     expect(november.members.map((member) => [member.identifier, member.position, member.parent])).toEqual([
@@ -414,7 +414,7 @@ describe("cross-epic manual membership", () => {
     expect(moved.members.at(-1)!.note).toBe("docs land in November");
     expect(hierarchy(SCENARIO.queueEpic).find((node) => node.identifier === SCENARIO.q3)!.parent).toBe(SCENARIO.queueEpic);
 
-    // Restore: the rest of the file reads MSC-5 as November's second member.
+    // Restore: the rest of the file reads MSC-7 as November's second member.
     await ok("milestone", "mv", SCENARIO.q3, "--to", SCENARIO.november);
     expect((await milestoneHttp(SCENARIO.november)).members.map((m) => m.identifier)).toEqual([
       SCENARIO.milestonesEpic,
@@ -428,9 +428,9 @@ describe("cross-epic manual membership", () => {
 describe("progress counts each leaf once", () => {
   it("counts a member epic's child that is also a direct member once, and drops the cancelled leaf from the denominator", { timeout: 30_000 }, async () => {
     const october = await milestoneEverywhere(SCENARIO.october);
-    // Reachable: MSC-2 (a parent, dropped), its children MSC-3/4/5, MSC-4 again as
-    // a direct member (same id, counted once), MSC-13 done, MSC-12 cancelled.
-    // Five leaves — NOT six, which is what double counting MSC-4 would give.
+    // Reachable: MSC-4 (a parent, dropped), its children MSC-5/6/7, MSC-6 again as
+    // a direct member (same id, counted once), MSC-15 done, MSC-14 cancelled.
+    // Five leaves — NOT six, which is what double counting MSC-6 would give.
     expect(october.progress).toEqual({
       total: 5,
       countable: 4, // five minus the cancelled leaf
@@ -462,7 +462,7 @@ describe("progress counts each leaf once", () => {
       SCENARIO.flake,
     ]);
 
-    // Landing MSC-3 also released the blocker on MSC-4 — a hard constraint, not a rank.
+    // Landing MSC-5 also released the blocker on MSC-6 — a hard constraint, not a rank.
     const queue = await queueHttp();
     expect(rowFor(queue, SCENARIO.q2).eligibility).toBe("eligible");
     expect(queue.effective).not.toContain(`${SCENARIO.q1}:eligible`);
@@ -503,12 +503,12 @@ describe("membership order is the effective pickup order", () => {
     expect(reordered.revision).toBe(october.revision + 1);
 
     const after = await queueHttp();
-    // MSC-4 now precedes MSC-2's expansion; the order below it closes up.
+    // MSC-6 now precedes MSC-4's expansion; the order below it closes up.
     expect(after.effective.slice(3, 5)).toEqual([`${SCENARIO.q2}:blocked`, `${SCENARIO.q1}:eligible`]);
     // THE INVARIANT: the effective order moved with NO queue write. A caller
     // watching `queue.revision` for "did the order change" is watching the PLAN.
     expect(after.revision).toBe(before.revision);
-    // Rank did not lift the hard constraint either: MSC-4 is first and still blocked.
+    // Rank did not lift the hard constraint either: MSC-6 is first and still blocked.
     expect(rowFor(after, SCENARIO.q2).eligibility).toBe("blocked");
 
     // Restore the fixture order, again under the CAS.
@@ -569,10 +569,10 @@ describe("membership order is the effective pickup order", () => {
       [SCENARIO.spike, 2, SCENARIO.october],
       [SCENARIO.flake, 2, SCENARIO.october],
     ]);
-    // MSC-5 is reachable twice — as November's member and as a child of October's
+    // MSC-7 is reachable twice — as November's member and as a child of October's
     // member epic — and appears exactly once, at the FIRST occurrence.
     expect(queue.effective.filter((row) => row.startsWith(`${SCENARIO.q3}:`))).toHaveLength(1);
-    // MSC-4 likewise: October's member 2 and a child of October's member 1.
+    // MSC-6 likewise: October's member 2 and a child of October's member 1.
     expect(queue.effective.filter((row) => row.startsWith(`${SCENARIO.q2}:`))).toHaveLength(1);
   });
 });
@@ -637,8 +637,8 @@ describe("dates are UTC calendar days, inclusive of their whole extent", () => {
     ]);
 
     // `dueAt` follows the milestone a row was REACHED THROUGH, while
-    // `milestonePath` names the milestone it BELONGS to. MSC-5 is reached through
-    // November and belongs to November, so both say November — and MSC-4, reached
+    // `milestonePath` names the milestone it BELONGS to. MSC-7 is reached through
+    // November and belongs to November, so both say November — and MSC-6, reached
     // through October and a member of October, says October's new date.
     expect(rowFor(after, SCENARIO.q3).dueAt).toBe(milestoneDateBounds(NOVEMBER_TARGET).endsAt);
 
@@ -782,7 +782,7 @@ describe("a gate over a member epic", () => {
 describe("work landing under a milestone", () => {
   it("keeps resolved members at their rank, closes the milestone with its last member, and prunes on done", { timeout: 30_000 }, async () => {
     // Land everything November counts: the gated epic's two children and the
-    // cross-epic member. (MSC-6 derives `done` from its own children, as any parent does.)
+    // cross-epic member. (MSC-8 derives `done` from its own children, as any parent does.)
     for (const ref of [SCENARIO.m1, SCENARIO.m2, SCENARIO.q3]) {
       await ok("checkout", ref);
       await ok(...checkpointArgs(ref));
@@ -827,7 +827,7 @@ describe("work landing under a milestone", () => {
     const october = await milestoneHttp(SCENARIO.october);
     expect(october.milestone.state).toBe("cancelled");
     // Two of October's four countable leaves are done now — the spike from the
-    // fixture, and MSC-5, which landed as NOVEMBER's member and is also a child of
+    // fixture, and MSC-7, which landed as NOVEMBER's member and is also a child of
     // October's member epic. One leaf, two plans, counted once in each.
     expect(october.progress).toMatchObject({ total: 5, countable: 4, percent: 50 });
     // The members are other people's work: a plan being abandoned says nothing about them.

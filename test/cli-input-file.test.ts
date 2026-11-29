@@ -129,7 +129,6 @@ describe("every other flag that reads a file the user named", () => {
 
   it("idea import refuses a missing plan file as not_found", () => {
     expect(cli("config", "set", "humanName", "Ada Person").status).toBe(0);
-    expect(cli("settings", "set", "features.planning", "true", "--person").status).toBe(0);
     expectRefusal(cli("idea", "import", missing), 3, "not_found", missing);
   });
 

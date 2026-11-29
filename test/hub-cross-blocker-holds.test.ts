@@ -279,12 +279,12 @@ describe("on the CLI and over MCP", () => {
     home = mkdtempSync(join(tmpdir(), "staple-cross-hold-surfaces-"));
     cwd = mkdtempSync(join(tmpdir(), "staple-cross-hold-cwd-"));
     process.env.NODE_NO_WARNINGS = "1";
-    await ok("init", "--no-planning", "--global", "app");
-    await ok("init", "--no-planning", "--global", "web");
+    await ok("init", "--global", "app");
+    await ok("init", "--global", "web");
     await ok("new", "Send the reset email", "--ws", "app");
     await ok("new", "Reset page", "--ws", "web");
     await ok("new", "Reset copy", "--ws", "web");
-    await ok("link", "APP-1", "WEB-1");
+    await ok("link", "APP-3", "WEB-3");
     mcp = await startMcpClient({ home, cwd, agent: CONTRACT_AGENT });
   }, 60_000);
 
@@ -295,36 +295,36 @@ describe("on the CLI and over MCP", () => {
   });
 
   it("queue next and next_task skip the ticket and name the link alike", async () => {
-    expect(await ok("queue", "next", "--ws", "web")).toContain("WEB-1 is blocked by APP-1 in app.");
+    expect(await ok("queue", "next", "--ws", "web")).toContain("WEB-3 is blocked by APP-3 in app.");
     const fromCli = JSON.parse(await ok("queue", "next", "--ws", "web", "--json")) as {
       next: { identifier: string };
       skipped: Array<{ identifier: string; reason: string }>;
     };
     const fromMcp = toolPayload(await mcp.call("next_task", { ws: "web" })) as typeof fromCli;
-    expect(fromCli.next.identifier).toBe("WEB-2");
-    expect(fromMcp.next.identifier).toBe("WEB-2");
-    expect(fromMcp.skipped.find((row) => row.identifier === "WEB-1")?.reason).toBe("WEB-1 is blocked by APP-1 in app.");
-    expect(fromCli.skipped.find((row) => row.identifier === "WEB-1")?.reason).toBe("WEB-1 is blocked by APP-1 in app.");
+    expect(fromCli.next.identifier).toBe("WEB-4");
+    expect(fromMcp.next.identifier).toBe("WEB-4");
+    expect(fromMcp.skipped.find((row) => row.identifier === "WEB-3")?.reason).toBe("WEB-3 is blocked by APP-3 in app.");
+    expect(fromCli.skipped.find((row) => row.identifier === "WEB-3")?.reason).toBe("WEB-3 is blocked by APP-3 in app.");
   });
 
   it("show names the cross-repository blocker", async () => {
-    expect(await ok("show", "WEB-1", "--ws", "web")).toContain(
-      "blocked across repositories by: APP-1 in app (backlog) — checkout is refused until they resolve",
+    expect(await ok("show", "WEB-3", "--ws", "web")).toContain(
+      "blocked across repositories by: APP-3 in app (backlog) — checkout is refused until they resolve",
     );
-    const json = JSON.parse(await ok("show", "WEB-1", "--ws", "web", "--json")) as { crossBlockers: unknown };
+    const json = JSON.parse(await ok("show", "WEB-3", "--ws", "web", "--json")) as { crossBlockers: unknown };
     expect(json.crossBlockers).toEqual([
-      { identifier: "APP-1", workspace: "app", status: "backlog", resolved: false, unresolvable: false },
+      { identifier: "APP-3", workspace: "app", status: "backlog", resolved: false, unresolvable: false },
     ]);
   });
 
   it("checkout and checkout_task refuse it alike", async () => {
-    const fromCli = await cli("checkout", "WEB-1", "--ws", "web", "--json");
+    const fromCli = await cli("checkout", "WEB-3", "--ws", "web", "--json");
     expect(fromCli.status).not.toBe(0);
     const cliError = JSON.parse(fromCli.stderr.trim()) as { code: string; message: string };
-    const mcpError = mcpEnvelope(await mcp.call("checkout_task", { ws: "web", ref: "WEB-1" })) as { code: string; message: string };
+    const mcpError = mcpEnvelope(await mcp.call("checkout_task", { ws: "web", ref: "WEB-3" })) as { code: string; message: string };
     expect(cliError.code).toBe("conflict");
     expect(mcpError.code).toBe(cliError.code);
     expect(mcpError.message).toBe(cliError.message);
-    expect(cliError.message).toContain("blocked across repositories by APP-1 in app");
+    expect(cliError.message).toContain("blocked across repositories by APP-3 in app");
   });
 });

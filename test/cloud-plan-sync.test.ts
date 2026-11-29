@@ -11,6 +11,7 @@ import { Fleet, type Machine } from "./fixtures/sync-machines.js";
 import { formerHolders } from "../src/core/identifier-moves.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
 import type { MilestoneCreateResult } from "../src/core/milestone-store.js";
+import { asEarlierBuild } from "./fixtures/planning-hidden.js";
 
 const REPO = "5eed0000-0000-4000-8000-0000000001a2";
 const PERSON = { person: { via: "plan_view" } } as const;
@@ -66,7 +67,7 @@ describe("a horizon's run setting across devices", () => {
     const server = new FakeSyncServer({ repositoryId: REPO });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     const now = a.store.plan().view().horizons[0]!;
     await a.sync();
     const b = fleet.machine("b");
@@ -97,7 +98,7 @@ describe("links merge across devices: one field per link", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const idea = a.store.plan().capture({ title: "Idea", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
       const x = a.store.createIssue({ title: "Epic X", kind: "epic" }).identifier;
       const y = a.store.createIssue({ title: "Epic Y", kind: "epic" }).identifier;
@@ -125,7 +126,7 @@ describe("links merge across devices: one field per link", () => {
     const server = new FakeSyncServer({ repositoryId: REPO });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     const idea = a.store.plan().capture({ title: "Idea", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
     const x = a.store.createIssue({ title: "Epic X", kind: "epic" }).identifier;
     const y = a.store.createIssue({ title: "Epic Y", kind: "epic" }).identifier;
@@ -157,7 +158,7 @@ describe("the plan synchronizes with no new entity", () => {
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
       const plan = a.store.plan();
-      plan.enable("vp", { person: { via: "settings" } });
+      plan.upgradeRecords();
       const now = plan.view().horizons[0]!;
       const ga = plan.capture({ title: "Exercise GA", maturity: "shaped", plan: READY_PLAN, horizon: now.id, plannedStart: "2026-10-01", plannedTarget: "2026-12-31" }, "vp", PERSON);
       plan.capture({ title: "R8 Mobile", parent: ga.id, maturity: "exploring" }, "vp", PERSON);
@@ -197,7 +198,7 @@ describe("membership is derived on every device, so moves made offline never con
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
       const plan = a.store.plan();
-      plan.enable("vp", { person: { via: "settings" } });
+      plan.upgradeRecords();
       const [now, next] = plan.view().horizons.map((h) => h.id) as [string, string];
       const later = plan.createHorizon({ name: "Later", date: "2027-02-01" }, "vp", PERSON).id;
       const first = plan.capture({ title: "First", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON).id;
@@ -244,7 +245,7 @@ describe("promotion takes a real number once, even on two devices offline", () =
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const now = a.store.plan().view().horizons[0]!.id;
       const p = a.store.plan().capture({ title: "Promoted on A", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON).id;
       const q = a.store.plan().capture({ title: "Promoted on B", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON).id;
@@ -285,7 +286,7 @@ describe("promotion takes a real number once, even on two devices offline", () =
     const server = new FakeSyncServer({ repositoryId: REPO });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     const p = a.store.plan().capture({ title: "Promoted on A", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
     const q = a.store.plan().capture({ title: "Promoted on B", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
     await a.sync();
@@ -345,7 +346,7 @@ describe("a horizon's status over sync", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const now = a.store.plan().view().horizons[0]!.id;
       const p = a.store.plan().capture({ title: "Only work on Now", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON).id;
       a.store.plan().promote(p, "vp", PERSON);
@@ -379,7 +380,7 @@ describe("a horizon's status over sync", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const now = a.store.plan().view().horizons[0]!.id;
       const p = a.store.plan().capture({ title: "Checkout API", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON).id;
       a.store.plan().capture({ title: "Billing export", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON);
@@ -405,7 +406,7 @@ describe("a horizon's status over sync", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const now = a.store.plan().view().horizons[0]!.id;
       const p = a.store.plan().capture({ title: "Checkout API", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON).id;
       const q = a.store.plan().capture({ title: "Billing export", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
@@ -436,7 +437,7 @@ describe("a horizon's status over sync", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const now = a.store.plan().view().horizons[0]!.id;
       const ticket = a.store.createIssue({ title: "Ledger" }).identifier;
       a.store.milestones().addMember(now, ticket, {}, "vp");
@@ -471,7 +472,7 @@ describe("a horizon's status over sync", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const [now, next] = a.store.plan().view().horizons.map((h) => h.id);
       const p = a.store.plan().capture({ title: "Underway", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON).id;
       const q = a.store.plan().capture({ title: "Not started", maturity: "shaped", plan: READY_PLAN, horizon: next }, "vp", PERSON).id;
@@ -526,7 +527,7 @@ describe("the timestamps derivation writes on a horizon, over sync", () => {
     const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     const [now, next] = a.store.plan().view().horizons.map((h) => h.id);
     const ticket = a.store.createIssue({ title: "Ledger" }).identifier;
     a.store.milestones().addMember(now!, ticket, {}, "vp");
@@ -568,7 +569,7 @@ describe("the timestamps derivation writes on a horizon, over sync", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const now = a.store.plan().view().horizons[0]!.id;
       const first = a.store.createIssue({ title: "Ledger" }).identifier;
       const second = a.store.createIssue({ title: "Invoices" }).identifier;
@@ -677,7 +678,6 @@ describe("the timestamps derivation writes on a horizon, over sync", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.addKind({ id: "milestone", label: "Milestone" }, "vp");
       const created = a.store.milestones().create({ title: "Launch" }, "vp") as MilestoneCreateResult;
       const id = a.store.getIssue(created.milestone.identifier).id;
       const first = a.store.createIssue({ title: "First" }).identifier;
@@ -704,23 +704,22 @@ describe("an idea an earlier build numbered", () => {
     const server = new FakeSyncServer({ repositoryId: REPO });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     const p = a.store.plan().capture({ title: "Numbered by an earlier build" }, "vp", PERSON).id;
     // What an earlier build sent: the idea took a ticket number at capture.
     a.db.prepare("UPDATE issues SET identifier = 'TRA-77' WHERE id = ?").run(p);
     a.db.prepare("UPDATE sync_outbox SET payload = json_set(payload, '$.identifier', 'TRA-77') WHERE entity_id = ? AND verb = 'create'").run(p);
-    // Sent while planning was off, so nothing numbered it on the way out.
-    a.store.setSetting("features.planning", false, "vp", { via: "settings" });
-    await a.sync();
+    // Sent by that earlier build, so nothing numbered it on the way out.
+    await asEarlierBuild(() => a.sync());
     const b = fleet.machine("b");
     await b.sync();
     expect(b.store.getIssue(p).identifier).toBe("TRA-77");
 
-    // Planning on again: both devices number it before hearing of the other, and converge on one number.
+    // This build on both: each numbers it before hearing of the other, and they converge on one number.
     a.use();
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     b.use();
-    b.store.setSetting("features.planning", true, "vp", { via: "settings" });
+    b.store.plan().upgradeRecords();
     await both(a, b, 3);
     const numbers = new Set<string>();
     for (const machine of [a, b]) {
@@ -740,7 +739,7 @@ describe("a horizon cancelled by an older build's derivation", () => {
     const server = new FakeSyncServer({ repositoryId: REPO });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     const now = a.store.plan().view().horizons[0]!.id;
     const p = a.store.plan().capture({ title: "Open work on Now", maturity: "shaped", plan: READY_PLAN, horizon: now }, "vp", PERSON).id;
     a.store.plan().promote(p, "vp", PERSON);

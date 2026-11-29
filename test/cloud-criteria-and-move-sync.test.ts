@@ -14,7 +14,6 @@ import { openDb } from "../src/core/db.js";
 import { bindJournal } from "../src/core/journal.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { listConflicts } from "../src/core/cloud/conflicts.js";
-import { MILESTONE_KIND } from "../src/core/milestones.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
 import { differences, stateOf } from "./fixtures/synchronized-state.js";
@@ -74,10 +73,11 @@ describe("a criteria edit and a move across devices", () => {
     // B applied A's move over its own, unsent one: its own is the later write, so it broke the loop itself.
     expect([row(b, x.id).parent_id, row(b, y.id).parent_id], b.label).toEqual([y.id, null]);
     // A device that joins while the log still holds the loop (no device has written the break yet)
-    // breaks it the same way from the snapshot.
+    // breaks it the same way from the snapshot. Its issues are the three tickets and the
+    // workspace's two horizons, Now and Next.
     const early = fleet.machine("early");
     await sync(early);
-    expect(early.db.prepare("SELECT COUNT(*) AS n FROM issues").get(), early.label).toEqual({ n: 3 });
+    expect(early.db.prepare("SELECT COUNT(*) AS n FROM issues").get(), early.label).toEqual({ n: 5 });
     expect([row(early, x.id).parent_id, row(early, y.id).parent_id], early.label).toEqual([y.id, null]);
     await sync(a, b, a, b, early);
     const fresh = fleet.machine("fresh");
@@ -87,7 +87,7 @@ describe("a criteria edit and a move across devices", () => {
       machine.use();
       expect([row(machine, x.id).parent_id, row(machine, y.id).parent_id], machine.label).toEqual([y.id, null]);
       expect([row(machine, y.id).depth, row(machine, x.id).depth, row(machine, under.id).depth], machine.label).toEqual([0, 1, 1]);
-      expect(machine.db.prepare("SELECT COUNT(*) AS n FROM issues").get(), machine.label).toEqual({ n: 3 });
+      expect(machine.db.prepare("SELECT COUNT(*) AS n FROM issues").get(), machine.label).toEqual({ n: 5 });
       expect(listConflicts(machine.db), machine.label).toEqual([]);
     }
     for (const machine of [a, b]) {
@@ -172,7 +172,6 @@ describe("a criteria edit and a move across devices", () => {
     await sync(a, b);
 
     a.use();
-    a.store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, "vp");
     const created = a.store.milestones().create({ title: "October", acceptanceCriteria: ["A", "B", "C"] }, "vp");
     if (created.preview) throw new Error("unreachable");
     const m = created.milestone;

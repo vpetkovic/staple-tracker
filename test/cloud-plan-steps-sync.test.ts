@@ -49,7 +49,7 @@ describe("a horizon's plan steps across devices", () => {
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
       const plan = a.store.plan();
-      plan.enable("vp", { person: { via: "settings" } });
+      plan.upgradeRecords();
       const now = plan.view().horizons[0]!.id;
       const checkout = plan.capture({ title: "Checkout API", maturity: "exploring", horizon: now }, "vp", PERSON).id;
       plan.addQuestion(checkout, "Which payment provider?", "agent");

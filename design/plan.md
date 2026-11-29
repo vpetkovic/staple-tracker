@@ -25,55 +25,68 @@ in `plan-accounting.ts`, and the store half in
 `plan-store.ts` (`store.plan()`). The surfaces are `src/commands/plan.ts` (CLI), the plan tools in
 `src/mcp.ts`, the `/api/plan` routes in `src/ui/server.ts` and `src/ui/app/src/views/plan/`.
 
-## The flag: on for a new workspace
+## Every workspace has it
 
-One synchronized workspace setting, `features.planning` (`settings-registry.ts`), turns planning
-on. Its registry default is false, so a workspace that never stored it (one an older build made)
-keeps planning off; `initWorkspace` stores true, through the person path, in a workspace whose
-database and repository identity it has just made, so a new workspace starts with planning on.
-A clone (identity from git) and a join target (identity from the share link) are an existing
-workspace arriving on a machine: init leaves the key alone there and the workspace's own value
-arrives by sync, since writing true would overrule the owner's choice on every device. Only a
-person changes it, in Settings → Features or with `staple settings set features.planning true|false --person`
-under their `humanName`. `staple plan enable --person` is an alias that sets the same flag; there
-is no second switch. Agents read it through `get_setting` and `show_about`; an agent's
-`set_setting` on it is refused.
+Planning has no switch. Until 2026-11 it was a synchronized setting, `features.planning`, that a
+person turned on per workspace; that key is gone from the registry, a stored value is kept as an
+unknown key and never read, and `staple plan enable`, `init --no-planning`, `add --no-planning`
+and the MCP `init` tool's `planning` input went with it.
 
-The UI is the person, and the UI token is the person's: an authenticated HTTP `/api/settings`
-request declares a person decision. The CLI's `--person` declares the configured `humanName`.
-These declarations use the existing person model, not a separate authentication boundary.
-Agents are trusted not to impersonate the person through that token or `--person`.
+**Setting up.** `PlanStore.upgradeRecords` runs on every open (`openWorkspace`, `initWorkspace`)
+and every sync, and its first step sets the workspace up when it is not yet: the `idea` and
+`milestone` kinds when missing, and the default horizons Now and Next when the workspace has no
+horizon (one that kept its horizons and lost a kind takes the kind back, not a second set). The
+default horizons take the repository's stable ids (`defaultHorizonId`), so two devices that set
+up before hearing of each other make the same records. The step is passed over, to be tried on
+the next open, in two cases: issues use the `idea` kind for other work (an earlier build's own
+kind, `plan_maturity` null), which are kept as they are and keep planning unavailable; and a connected workspace whose
+device is not bound yet, which could not journal the records (the rule `migrateLegacyLater`
+follows). Migration 020 runs for every workspace: it is additive and nullable.
 
-**Planning is on** when the flag is true AND the structural check holds: the idea and milestone
-kinds exist and a milestone carries a plan rank. Setting it true runs the enable path in the same
-transaction (`PlanStore.initialize`): the kinds when missing, the default horizons Now and Next,
-the upgrade of a legacy Later column, and drafting ideas an earlier build numbered. Enabling is
-refused while issues use the `idea` kind for other work; they are kept and named, and a person
-resolves them first. Migration 020 runs for every workspace whatever the flag: it is additive and
-nullable, and the flag gates behaviour, not schema.
+**Joining.** A clone and a join target are set up as they open, before their first sync. A join
+whose repository already plans (it holds a milestone with a plan rank) gives up the device's own
+default horizons that the repository does not hold and nothing points at: a default name, whatever
+its id (one made where the workspace had no identity yet took a random one), with no date or run
+mode, no idea scheduled on it, no child, member, queue entry, comment or document
+(`untouchedDefaultHorizons`, `yieldHorizonsToRepository` in `cloud/seed.ts`). Without that, a
+repository whose horizons predate the stable ids, or were renamed, would gain a second Now and
+Next on every device; one the repository holds under the same stable id goes too and comes back
+as the repository's own with the bootstrap, so nothing about it is renumbered or reported as
+replaced. Setup's records (the plan kinds and the default horizons under their stable ids) never
+count as data the repository holds, so the next device to join keeps its own vocabulary. A horizon the person used before joining is theirs and is sent, renamed `<name> (before
+joining)` when the repository has a horizon of that name. A repository with no horizon receives
+the device's defaults, which is what sets planning up for all of it, unless its issues use an
+`idea` kind of their own: there the defaults go too, and planning stays unavailable on every
+device.
 
-The flag separates **presentation** from **protection**.
+**Planning is on** when the structure holds: the idea and milestone kinds exist and a milestone
+carries a plan rank (`planningInitialized`). That is every set-up workspace; it reads off only
+where setting up was passed over, or between a sync delivering plan records and the kinds.
 
-*Presentation follows the flag.* Off hides the whole layer and keeps its data. Plan, its lenses,
-drawer tabs, palette actions and the Tasks horizon chip, axis and filter disappear. Planning CLI,
-MCP and HTTP operations refuse with one validation sentence (`PLAN_KINDS_MISSING_MESSAGE`).
+The UI is the person, and the UI token is the person's: an authenticated HTTP request declares a
+person decision. The CLI's `--person` declares the configured `humanName`. These declarations
+use the existing person model, not a separate authentication boundary. Agents are
+trusted not to impersonate the person through that token or `--person`.
+
+*While it is not set up*, the layer is hidden and keeps its data. Plan, its lenses, drawer tabs,
+palette actions and the Tasks horizon chip, axis and filter disappear. Planning CLI, MCP and HTTP
+operations refuse with one validation sentence (`PLAN_KINDS_MISSING_MESSAGE`), which says why.
 `/api/issues` omits horizon fields, and pickup answers and run briefs omit horizon-run
 instructions. Horizons appear as plain milestones; promoted epics are ordinary epics. Direct
 generic idea reads (`get_task`, `/api/issue`) refuse with the same sentence, and generic task
 detail and explicit subtrees omit nested ideas.
 
-*Protection never depends on the flag.* Ideas stay unnumbered drafts, never task-list or pickup
-work, in both states. Horizon identity and the idea-kind guards hold whether the flag is on or
-the structure is ready. Hidden horizons refuse generic writes, goal runs included, and queue
-pruning cannot remove a retained horizon while the flag is off. Re-enabling restores ideas,
-horizons, sections, links and run settings without deleting or rewriting their data.
+*Protection never depends on it.* Ideas are never task-list or pickup work. Horizon identity and
+the idea-kind guards hold whether or not the structure is ready. Hidden horizons refuse generic
+writes, goal runs included, and queue pruning cannot remove a retained horizon. When the
+structure is back, ideas, horizons, sections, links and run settings are as they were.
 
-A horizon its plan holds open ([Accounting](#accounting)) stays open with the flag off too, where
-its ideas are hidden. So it says why: its milestone view carries `heldByPlan` (how many records
-hold it) and `milestone show` prints `held by plan · 3 ideas on it not shipped yet`, and a write
-to it is refused with the planning-off sentence followed by `… is held by 3 scheduled ideas that
-have not shipped; turn planning on to see them.` A plain milestone, and a horizon nothing holds,
-read and refuse exactly as before.
+A horizon its plan holds open ([Accounting](#accounting)) stays open while its ideas are hidden.
+So it says why: its milestone view carries `heldByPlan` (how many records hold it) and
+`milestone show` prints `held by plan · 3 ideas on it not shipped yet`, and a write to it is
+refused with the not-set-up sentence followed by `… is held by 3 scheduled ideas that have not
+shipped, shown once planning is set up.` A plain milestone, and a horizon nothing holds, read and
+refuse exactly as before.
 
 ## Identity: ideas are issues, horizons are milestones
 
@@ -113,7 +126,7 @@ horizon's date removes it from that list, and it stays in Plan and the Tasks gro
 ### Upgrade from the Later column
 
 Earlier builds seeded a third, undated horizon named Later as the default bucket. When the
-person turns the flag on, and after sync binds its device journal while the flag is on,
+workspace is opened or synchronized, and after sync binds its device journal,
 `migrateLegacyLater` finds listed, undated horizons named exactly Later. In one journaled
 transaction it unschedules every plan record on them, promoted ones included, then clears the
 old milestone's plan rank. Derived membership rebuilds; hand-placed members, queue position,
@@ -179,19 +192,18 @@ is applied. When the promoting device sees the late idea number sit after its pr
 it states the ticket number again (`ticketNumber` settlement), so the service's fold and a device
 that hydrates read the ticket number.
 
-**With planning off** a promoted record says nothing of its kept number (`Issue.ideaNumber` is
-left out), and neither the kept number nor an idea number's alias resolves or matches a search.
-Nothing is deleted.
+A promoted record's kept number, and an idea number's alias, resolve and match a search whether or
+not the workspace is set up for planning; the record they lead to is guarded as any plan record is.
 
 **Ideas from before.** An idea an earlier build left under a draft identifier (`~` and its id's
 hex) or a ticket number, and a promoted record with no kept number, are numbered in creation order
-(`created_at`, `id`) by `PlanStore.numberIdeas`, run when planning is enabled and whenever the
-workspace is opened or synced with planning on. It journals as `staple`: an idea's number as a
+(`created_at`, `id`) by `PlanStore.numberIdeas`, run whenever the workspace is opened or synced
+(`upgradeRecords`) once it is set up for planning. It journals as `staple`: an idea's number as a
 `renumber`, a claim settled by the log like a settlement's, so two devices that number the same
 records before hearing of each other converge with nothing left open; a promoted record's as an
 `update` of `planIdeaNumber`, which is exempt from field contests (`conflicts.ts`): staple assigns
 it, nobody chooses it, and the last write in the log is the value on every device. Nothing is
-numbered while planning is off.
+numbered while the workspace is not set up for planning.
 
 The draft rules still hold for a record still under a draft: in JSON it goes out as
 `identifier: null, draft: true` (`hideDraftIdentifiers`), a draft in text as the idea's id
@@ -460,8 +472,7 @@ after a live identifier and a kept idea number, and before an alias. A live iden
 a number another issue holds names that issue. The applier keeps the ticket counter past a kept
 number (`advanceIssueNumber`, as the record arrives), so a device that only hydrated never mints
 it again, and a text search that includes plan records (`kind idea`, `includePlan`) matches it;
-task lists, `ls -q` and the toolbar search leave ideas out, as they always do. With planning off neither the column nor an alias that leads to an idea
-resolves, on any device.
+task lists, `ls -q` and the toolbar search leave ideas out, as they always do.
 
 *What converts.* The ticket and everything under it, parents first: each child becomes a sub-idea
 of the record above it, keeping its own history and number. A parent that is ordinary tracker work
@@ -695,8 +706,8 @@ answer and defer questions, add decisions, adopt work onto an exploring or shape
 it, link research, propose an idea shaped, and promote or scaffold an idea the person has marked
 shaped. Its plan writes move a raw idea to exploring ([below](#maturity-moves-by-enrichment)); that
 is the one maturity move that is not a steering write. Moving maturity by hand, horizon assignment, parent, planned dates, order, horizon
-definitions, dates and run settings, the baseline, the delivered-outside-the-tracker mark and the
-feature flag are the person's.
+definitions, dates and run settings, the baseline, the delivered-outside-the-tracker mark are the
+person's.
 
 The distinction is the one the tracker already uses for gate decisions: a write carries a
 `PersonDecision` or it does not. The store cannot tell a person from an agent and does not try;
@@ -792,8 +803,8 @@ For an idea that is not promoted (a promoted one is an ordinary epic):
 Every guard was checked by removing it and running the suite: each removal fails the test named
 above. The resolver, derivation and listing guards hold even for shapes the local guards refuse
 but another device could deliver (an idea in `queue_entries`, an idea under a task), which is why
-those tests write the shape directly. These guards are protection: they hold with the flag off as
-well as on (`test/planning-feature*.test.ts`).
+those tests write the shape directly. These guards are protection: they hold whether or not the
+workspace is set up for planning (`test/planning-feature*.test.ts`).
 
 ## Derived, never stored
 
@@ -902,8 +913,8 @@ same on every device. A status a person set on either side is still a conflict, 
 keeps its timestamps while it is.
 
 The hold is protection, not presentation: it keys on what the records are, so it holds with the
-flag off too, where the horizon reads as a plain milestone that says it is held by its plan
-([the flag](#the-flag-on-for-a-new-workspace)). Dates are calendar days in UTC, inclusive, as for milestones
+structure not ready too, where the horizon reads as a plain milestone that says it is held by its plan
+([every workspace has it](#every-workspace-has-it)). Dates are calendar days in UTC, inclusive, as for milestones
 ([milestones.md](milestones.md#dates-calendar-days-utc-inclusive)).
 
 **Dependencies between records.** Only an explicit reference counts: a line of the Dependencies
@@ -1038,7 +1049,7 @@ answer that lists several horizons' steps says whose each is.
 - an instruction, `horizon-plan`, beside `horizon-run` on every ticket of every horizon and on the
   horizon itself (`instructions.ts`): tickets first; with no ticket left take the first step whose
   `who` is agent; stop for the person on the rest; never scaffold a waiting idea. Its body is fixed
-  text, so it changes only with the flag and raises no `instructions_changed` event; a document
+  text, so it changes only when planning is set up and raises no `instructions_changed` event; a document
   keyed `horizon-plan` on a nearer issue shadows it.
 
 **A run with nothing to take.** A run over a horizon (or over the queue, for its queued horizons)
@@ -1082,7 +1093,7 @@ Unset, agents work it as any milestone. Agents receive it as the `horizon-run` i
 (`instructions.ts`), on every ticket of the horizon and on the horizon itself, so it arrives
 wherever work is picked up: `queue next` / `next_task`, `get_task`, `run continue` /
 `continue_run` and the run brief all carry the same instruction list, and the horizon's For agents
-view shows it. With the flag off, none of them carries it.
+view shows it. While planning is not set up, none of them carries it.
 
 A goal run over a horizon (`start_run`) is refused unless the horizon is set to `goal`
 (`RunStore.assertHorizonRunsToGoal`). Stopping a goal run leaves its approval gate standing:
@@ -1456,7 +1467,7 @@ What converges, under both folds, on a tail device and a freshly hydrated one:
 
 ## Surfaces
 
-- **CLI** `staple plan enable|show`, `staple idea ls|new|show|set|propose|plan|task|promote|scaffold|import|convert|adopt|unlink|ask|resolve|defer|decide|reset-baseline`,
+- **CLI** `staple plan show`, `staple idea ls|new|show|set|propose|plan|task|promote|scaffold|import|convert|adopt|unlink|ask|resolve|defer|decide|reset-baseline`,
   `staple horizon ls|new|set|mv|rm`, with `--person` for steering. An idea's ref is its id.
   `staple idea set <ref> --delivered YYYY-MM-DD [--note T] --person` marks it delivered outside
   the tracker and `--undelivered` clears the mark. `staple idea propose <ref> [--note T]` proposes
@@ -1489,8 +1500,8 @@ What converges, under both folds, on a tail device and a freshly hydrated one:
 
 | test | proves |
 |---|---|
-| `test/planning-feature*.test.ts(x)` (the base suite, surfaces, sync, protocol, poll, review, UI) | the flag: off where never stored, person-only on every surface, not resettable from Settings, off hides every surface and keeps the data, on restores it, protection holds in both states, the flag and the Later upgrade sync |
-| `test/planning-default.test.ts` | a new workspace starts with planning on through every person's door (`staple init`, `--global`, the MCP `init` tool), its horizons on the repository's stable ids; `--no-planning` and `planning: false` start it off; a clone, a join target, an older build's workspace and an internal init keep the default; re-init leaves a person's choice; the inbox leaves horizons out while planning is on |
+| `test/planning-feature*.test.ts(x)` (the base suite, surfaces, sync, protocol, poll, review, UI) | no switch on any surface and nothing labelled experimental; protection holds while the structure is not ready and the records come back unchanged; two devices that set up offline converge on Now and Next; a repository an earlier build never set up gets planning from the first device that opens it; a joining device gives up its untouched defaults to a repository whose horizons predate the stable ids, and keeps one it used |
+| `test/planning-default.test.ts` | `features.planning` is unregistered and Settings has no Features section; a new workspace is set up through every door (`staple init`, `--global`, `staple add`, the MCP `init` tool), its horizons on the repository's stable ids; an older build's workspace, one a person had turned planning off in, a clone and a join target are set up as they open; a lost kind comes back without a second set of horizons; a connected workspace with no bound device waits; issues on an `idea` kind of their own keep planning unavailable and the workspace still opens; the inbox leaves horizons out |
 | `test/store-plan.test.ts` | enabling and its refusal; identity (no counter consumed, never a ref, never shown, numbered at promotion, earlier builds' numbers drafted); every guard; the tracker's own writes, horizon dates included; dependencies; nesting and stage; horizons as milestones; membership (move, unschedule, unlink, plan order, hand-placed members stay, a promoted record counted, a queued horizon expanding); a horizon's own status (its only work cancelled with and without a rebuild between, reopened; shipped on done work only; removal refused while it holds open work or is queued; an edit of a removed horizon refused before any write); Promote in place, under a promoted parent, refused when dropped or already promoted; Adopt on a promoted record; missing links; actual windows on real-shaped data; late vs not started; the baseline; every steering refusal |
 | `test/plan-sections.test.ts` | the importer on fixtures shaped like real plan files: every row kept, sections mapped, nothing dropped, what it cannot place reported; wrapped and nested items, prose under list headings, headings and comments inside code fences, escaped pipes, repeated keys and front matter kept, each said; unknown keys named; sections round-trip through their documents; every estimate form, and why one reads as none; cycles, unknown and repeated keys in the gate; the gate's phrases; completeness |
 | `test/plan-scaffold.test.ts` | sections persist as revisions, an agent writes them, duplicate keys refused; the gate on every path to shaped, deferred questions let through; an umbrella shaped on a sub-idea that is not dropped, refused when every sub-idea is dropped, plan incomplete when its last one is; Scaffold creates exactly its preview, idempotently and for rows added later, nested sub-ideas as child epics, an umbrella with no rows as its epic and its shaped sub-ideas' epics, previewed and retried after its confirm and building a sub-idea shaped since, never where the lifecycle does not offer it; import with its file attached |

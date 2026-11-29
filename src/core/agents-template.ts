@@ -18,8 +18,7 @@ export const AGENTS_GUIDE_FILENAME = "AGENTS.md";
  * test/agents-guide.test.ts holds them to it. The CLI column drops the leading `staple `,
  * as the skill's tables do, and its examples run in test/skill-cli-examples.test.ts.
  */
-export const IDEA_ROUTING = `With planning on, decide what a new piece of work is before you file it. First
-match wins. The CLI column leaves out the leading \`staple\`.
+export const IDEA_ROUTING = `Decide what a new piece of work is before you file it. First match wins. The CLI column leaves out the leading \`staple\`.
 
 | You have | File it as | MCP | CLI |
 |---|---|---|---|
@@ -38,9 +37,7 @@ even when it extends what the epic builds. For example, while working one rung o
 catalogue you find that every exercise needs a structural key naming its family.
 Nobody planned that, so it is an idea sparked by the rung's ticket. Never file a
 ticket to hold a brainstorm. A ticket that should have been an idea and that nobody
-has started becomes one with \`convert_to_idea\`. With planning off, ideas are
-hidden and none can be captured: use tickets, and bring a brainstorm to the person
-instead of filing it as work they did not ask for.
+has started becomes one with \`convert_to_idea\`.
 
 An idea's maturity is raw, exploring or shaped (or dropped):
 
@@ -86,27 +83,23 @@ Read this before you touch the repo. It takes a minute.
 
 ## Planning
 
-Read \`staple settings get features.planning\` or MCP \`get_setting\` first. A new
-workspace starts with it on; one an older build made keeps it off until a person turns
-it on. It synchronizes with the workspace. Only a person can change it in Settings →
-Features, or \`staple settings set features.planning true|false --person\` under their
-configured humanName. Agents may read it; \`set_setting\` refuses to change it.
+Every workspace has planning: ideas, horizons and the Plan view. It is set up the
+first time the workspace is opened, and nobody turns it on or off. The plan, idea and
+horizon tools are available; read their lifecycle actions and respect person-only
+steering. Ideas keep their I-<PREFIX>-<n> numbers and are never tasks or pickup work.
+Work that shipped outside the tracker is the person's mark (delivered outside the
+tracker), never a placeholder ticket an agent files to make an idea read shipped.
 
-When off, use ordinary tasks, milestones and the pickup queue. Planning commands and
-tools refuse; no horizon-run or horizon-plan instructions and no plan steps are
-supplied. Ideas keep their I-<PREFIX>-<n> numbers and are never tasks or pickup work. When on, the
-plan/idea/horizon tools are available; read their lifecycle actions and
-respect person-only steering. Work that shipped outside the tracker is the person's
-mark (delivered outside the tracker), never a placeholder ticket an agent files to make
-an idea read shipped. Turning it off keeps all data, and turning it on restores the
-plan.
+In the rare workspace where issues use the reserved \`idea\` kind for other work,
+planning is not set up and its commands and tools refuse; those issues are kept as
+they are. Work there with ordinary tasks, milestones and the pickup queue.
 
 ### Idea or ticket
 
 ${IDEA_ROUTING}
 ### Working a horizon
 
-With planning on, a pickup answer on a horizon (\`queue next\`, \`next_task\`,
+A pickup answer on a horizon (\`queue next\`, \`next_task\`,
 \`run continue\`) carries \`planSteps\` beside the ticket: what the horizon's ideas
 still need, in plan order, each with a \`need\`, a \`who\` (agent, person or nobody)
 and an instruction. The \`horizon-plan\` instruction on its tickets says the same:
@@ -137,7 +130,7 @@ them in \`detail.planSteps\`.
 
 ### Plans and specs are staple records
 
-With planning on, a plan, spec or design write-up lives in staple. While it is
+A plan, spec or design write-up lives in staple. While it is
 being shaped it goes in the idea's plan. Once it is work it goes in the
 ticket's documents (\`context\`, \`plan\`, \`spec\`). It is never a new repository
 file and never a docs-only pull request.

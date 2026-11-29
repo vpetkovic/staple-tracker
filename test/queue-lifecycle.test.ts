@@ -125,15 +125,16 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
 
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
-  // QLI-1 (epic) > QLI-2, QLI-3; QLI-4 standalone. Plan: the epic, then QLI-4,
-  // which resolves to the three leaves QLI-2, QLI-3, QLI-4.
+  expect((await cli("init", "--global", WS)).status).toBe(0);
+  // QLI-1 and QLI-2 are the default Now and Next horizons.
+  // QLI-3 (epic) > QLI-4, QLI-5; QLI-6 standalone. Plan: the epic, then QLI-6,
+  // which resolves to the three leaves QLI-4, QLI-5, QLI-6.
   await ok("new", "R: orchestration", "--kind", "epic");
-  await ok("new", "R1: resolver", "--parent", "QLI-1");
-  await ok("new", "R2: surfaces", "--parent", "QLI-1");
+  await ok("new", "R1: resolver", "--parent", "QLI-3");
+  await ok("new", "R2: surfaces", "--parent", "QLI-3");
   await ok("new", "Flake under full-suite load");
-  await ok("queue", "add", "QLI-1");
-  await ok("queue", "add", "QLI-4");
+  await ok("queue", "add", "QLI-3");
+  await ok("queue", "add", "QLI-6");
   await ok("settings", "set", "queue.policy", "strict");
 
   mcp = await startMcpClient({ home, cwd: emptyDir, agent: CONTRACT_AGENT });
@@ -155,42 +156,42 @@ afterAll(async () => {
 describe("answering a gate re-derives the effective order", () => {
   it("gate, request-changes and approve each land on the next read, with no queue write", async () => {
     const before = await everySurface("agent-a");
-    expect(before.effective).toEqual(["QLI-2:eligible", "QLI-3:eligible", "QLI-4:eligible"]);
-    expect(before.next).toBe("QLI-2");
-    expect(await ready()).toEqual(["QLI-1", "QLI-2", "QLI-3", "QLI-4"]);
+    expect(before.effective).toEqual(["QLI-4:eligible", "QLI-5:eligible", "QLI-6:eligible"]);
+    expect(before.next).toBe("QLI-4");
+    expect(await ready()).toEqual(["QLI-3", "QLI-4", "QLI-5", "QLI-6"]);
 
-    // The gate. Everything under QLI-1 leaves READY on the next read; the plan
-    // is untouched, so QLI-4 — plan row 2 — becomes what an agent is handed.
-    await ok("gate", "QLI-1", "--owner", "vp");
+    // The gate. Everything under QLI-3 leaves READY on the next read; the plan
+    // is untouched, so QLI-6 — plan row 2 — becomes what an agent is handed.
+    await ok("gate", "QLI-3", "--owner", "vp");
     const gated = await everySurface("agent-a");
-    expect(gated.effective).toEqual(["QLI-2:gated", "QLI-3:gated", "QLI-4:eligible"]);
-    expect(gated.next).toBe("QLI-4");
+    expect(gated.effective).toEqual(["QLI-4:gated", "QLI-5:gated", "QLI-6:eligible"]);
+    expect(gated.next).toBe("QLI-6");
     expect(gated.revision).toBe(before.revision);
-    expect(await ready()).toEqual(["QLI-4"]);
+    expect(await ready()).toEqual(["QLI-6"]);
     // A gated row keeps its plan position: the human's order is still readable,
     // it is simply not takeable.
-    expect(rowFor(gated, "QLI-2").planPosition).toBe(1);
+    expect(rowFor(gated, "QLI-4").planPosition).toBe(1);
 
     // …and it is refused at checkout, by name, with no queue write either.
-    const refused = await cli("checkout", "QLI-2", "--agent", "agent-a", "--ws", WS, "--json");
+    const refused = await cli("checkout", "QLI-4", "--agent", "agent-a", "--ws", WS, "--json");
     expect(refused.status).toBe(CLI_EXIT_CODES.gated);
     expect((await everySurface("agent-a")).revision).toBe(before.revision);
 
     // request-changes returns the PARENT and keeps the children parked — the
     // one release the queue does not get. Nothing moves.
-    await ok("request-changes", "QLI-1", "-m", "split the resolver out");
+    await ok("request-changes", "QLI-3", "-m", "split the resolver out");
     const sentBack = await everySurface("agent-a");
     expect(sentBack.effective).toEqual(gated.effective);
-    expect(sentBack.next).toBe("QLI-4");
+    expect(sentBack.next).toBe("QLI-6");
     expect(sentBack.revision).toBe(before.revision);
 
     // Approval is the release, and it re-derives everything on the next read.
-    await ok("approve", "QLI-1");
+    await ok("approve", "QLI-3");
     const approved = await everySurface("agent-a");
     expect(approved.effective).toEqual(before.effective);
-    expect(approved.next).toBe("QLI-2");
+    expect(approved.next).toBe("QLI-4");
     expect(approved.revision).toBe(before.revision);
-    expect(await ready()).toEqual(["QLI-1", "QLI-2", "QLI-3", "QLI-4"]);
+    expect(await ready()).toEqual(["QLI-3", "QLI-4", "QLI-5", "QLI-6"]);
   }, 90_000);
 });
 
@@ -199,33 +200,33 @@ describe("answering a gate re-derives the effective order", () => {
 describe("a claim taken, stolen and released re-derives the order", () => {
   it("a live claim is skipped, a steal moves it, and a release hands the head back", async () => {
     const before = await everySurface("agent-b");
-    expect(before.next).toBe("QLI-2");
+    expect(before.next).toBe("QLI-4");
 
-    await ok("checkout", "QLI-2", "--agent", "agent-a");
+    await ok("checkout", "QLI-4", "--agent", "agent-a");
     // Both agents see ongoing work as claimed and are handed the next fresh row.
     const held = await everySurface("agent-b");
-    expect(held.effective).toEqual(["QLI-2:claimed", "QLI-3:eligible", "QLI-4:eligible"]);
-    expect(held.next).toBe("QLI-3");
-    expect(rowFor(held, "QLI-2").detail).toMatchObject({ heldBy: "agent-a" });
-    expect((await everySurface("agent-a")).next).toBe("QLI-3");
+    expect(held.effective).toEqual(["QLI-4:claimed", "QLI-5:eligible", "QLI-6:eligible"]);
+    expect(held.next).toBe("QLI-5");
+    expect(rowFor(held, "QLI-4").detail).toMatchObject({ heldBy: "agent-a" });
+    expect((await everySurface("agent-a")).next).toBe("QLI-5");
     expect(held.revision).toBe(before.revision);
 
     // A takeover is a claim change, not a plan change: the head is still the
     // head, it is simply held by somebody else now.
-    await ok("checkout", "QLI-2", "--agent", "agent-b", "--steal-if-stale", "0");
+    await ok("checkout", "QLI-4", "--agent", "agent-b", "--steal-if-stale", "0");
     const stolen = await everySurface("agent-a");
-    expect(stolen.effective).toEqual(["QLI-2:claimed", "QLI-3:eligible", "QLI-4:eligible"]);
-    expect(stolen.next).toBe("QLI-3");
-    expect(rowFor(stolen, "QLI-2").detail).toMatchObject({ heldBy: "agent-b" });
-    expect((await everySurface("agent-b")).next).toBe("QLI-3");
+    expect(stolen.effective).toEqual(["QLI-4:claimed", "QLI-5:eligible", "QLI-6:eligible"]);
+    expect(stolen.next).toBe("QLI-5");
+    expect(rowFor(stolen, "QLI-4").detail).toMatchObject({ heldBy: "agent-b" });
+    expect((await everySurface("agent-b")).next).toBe("QLI-5");
     expect(stolen.revision).toBe(before.revision);
 
     // And releasing it hands the head back to whoever reads next, with nothing
     // re-queued and nothing recomputed in advance.
-    await ok("release", "QLI-2", "--if-stale", "0");
+    await ok("release", "QLI-4", "--if-stale", "0");
     const released = await everySurface("agent-a");
-    expect(released.effective).toEqual(["QLI-2:eligible", "QLI-3:eligible", "QLI-4:eligible"]);
-    expect(released.next).toBe("QLI-2");
+    expect(released.effective).toEqual(["QLI-4:eligible", "QLI-5:eligible", "QLI-6:eligible"]);
+    expect(released.next).toBe("QLI-4");
     expect(released.revision).toBe(before.revision);
   }, 90_000);
 });
@@ -246,44 +247,44 @@ describe("reopened work resumes its plan position until the entry is pruned", ()
     await ok("new", "Later, unqueued work");
     const before = await everySurface("agent-a");
     expect(before.effective).toEqual([
-      "QLI-2:eligible",
-      "QLI-3:eligible",
       "QLI-4:eligible",
       "QLI-5:eligible",
+      "QLI-6:eligible",
+      "QLI-7:eligible",
     ]);
-    expect(rowFor(before, "QLI-5").unqueued).toBe(true);
+    expect(rowFor(before, "QLI-7").unqueued).toBe(true);
 
-    await ok("done", "QLI-4", "-m", "fixed");
+    await ok("done", "QLI-6", "-m", "fixed");
     const done = await everySurface("agent-a");
-    expect(rowFor(done, "QLI-4").eligibility).toBe("resolved");
+    expect(rowFor(done, "QLI-6").eligibility).toBe("resolved");
     // Kept at its rank and hidden from the default listing; --all still shows it.
     expect(
       (JSON.parse((await ok("queue", "--json")).stdout).entries as Array<{ identifier: string }>).map((e) => e.identifier),
-    ).toEqual(["QLI-1"]);
+    ).toEqual(["QLI-3"]);
     expect(
       (JSON.parse((await ok("queue", "--all", "--json")).stdout).entries as Array<{ identifier: string }>).map(
         (e) => e.identifier,
       ),
-    ).toEqual(["QLI-1", "QLI-4"]);
+    ).toEqual(["QLI-3", "QLI-6"]);
     expect(done.revision).toBe(before.revision);
 
     // Reopened: plan row 2 again, ahead of the unqueued row, with no re-queue.
-    await ok("status", "QLI-4", "todo");
+    await ok("status", "QLI-6", "todo");
     const reopened = await everySurface("agent-a");
     expect(reopened.effective).toEqual(before.effective);
-    expect(rowFor(reopened, "QLI-4")).toMatchObject({ planPosition: 2, unqueued: false });
+    expect(rowFor(reopened, "QLI-6")).toMatchObject({ planPosition: 2, unqueued: false });
     expect(reopened.revision).toBe(before.revision);
 
     // Prune is the one thing that forgets. It IS a plan write, so the revision
     // moves — the only bump in this file.
-    await ok("done", "QLI-4", "-m", "fixed again");
+    await ok("done", "QLI-6", "-m", "fixed again");
     await ok("queue", "prune");
-    await ok("status", "QLI-4", "todo");
+    await ok("status", "QLI-6", "todo");
     const pruned = await everySurface("agent-a");
     expect(pruned.revision).toBe(before.revision + 1);
-    expect(rowFor(pruned, "QLI-4")).toMatchObject({ planPosition: null, unqueued: true });
-    // Behind every plan row now, in the unqueued band with QLI-5.
-    expect(pruned.effective.slice(0, 2)).toEqual(["QLI-2:eligible", "QLI-3:eligible"]);
+    expect(rowFor(pruned, "QLI-6")).toMatchObject({ planPosition: null, unqueued: true });
+    // Behind every plan row now, in the unqueued band with QLI-7.
+    expect(pruned.effective.slice(0, 2)).toEqual(["QLI-4:eligible", "QLI-5:eligible"]);
     expect(pruned.rows.slice(2).every((row) => row.unqueued)).toBe(true);
   }, 90_000);
 });

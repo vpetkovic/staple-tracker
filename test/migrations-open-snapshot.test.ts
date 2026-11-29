@@ -177,7 +177,8 @@ describe("a pending upgrade takes a verified snapshot first", () => {
         // The live file moved on; the snapshot did not.
         expect(rawMeta(path, "schema_version")).toBe(String(WORKSPACE_LATEST_VERSION));
         expect(rawMeta(snapshotPath, "schema_version")).toBe("5");
-        expect(issueCount(snapshotPath)).toBe(issueCount(path));
+        // The open then set the workspace up for planning: two horizons the snapshot predates.
+        expect(issueCount(snapshotPath)).toBe(issueCount(path) - 2);
         // One self-contained file: VACUUM INTO writes no sidecars of its own.
         expect(sidecars(snapshotPath)).toEqual([]);
       } finally {
@@ -207,7 +208,8 @@ describe("a pending upgrade takes a verified snapshot first", () => {
         const opened = openWorkspace(path);
         try {
           expect(issueCount(opened.upgrade!.snapshotPath)).toBe(3);
-          expect(issueCount(path)).toBe(3);
+          // Plus the two default horizons the open created after the snapshot.
+          expect(issueCount(path)).toBe(5);
         } finally {
           opened.store.db.close();
         }

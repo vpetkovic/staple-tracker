@@ -202,26 +202,27 @@ beforeAll(() => {
   template = mkdtempSync(join(tmpdir(), "staple-seed-template-"));
   const cliHome = mkdtempSync(join(tmpdir(), "staple-seed-cli-home-"));
   cleanup.push(cliHome);
-  staple(template, cliHome, ["init", "--no-planning", "--yes", "--slug", "seedtest"]);
+  staple(template, cliHome, ["init", "--yes", "--slug", "seedtest"]);
   const db = new DatabaseSync(dbPathOf(template));
   prefix = (db.prepare("SELECT value FROM meta WHERE key = 'prefix'").get() as { value: string }).value;
   db.close();
   const ref = (n: number) => `${prefix}-${n}`;
-
-  staple(template, cliHome, ["kinds", "add", "milestone"]);
+  // init made the horizons Now and Next, milestones numbered 1 and 2, so the
+  // template's own issues start at 3: the epic, its child, the blocker, the
+  // blocked one and the milestone are 3 to 7.
   staple(template, cliHome, ["statuses", "add", "qa", "--category", "review", "--after", "in_progress"]);
   staple(template, cliHome, ["new", "Parent epic", "--kind", "epic", "-d", "the epic, before connect"]);
-  staple(template, cliHome, ["new", "Child task", "--parent", ref(1), "-p", "high"]);
+  staple(template, cliHome, ["new", "Child task", "--parent", ref(3), "-p", "high"]);
   staple(template, cliHome, ["new", "The blocker"]);
-  staple(template, cliHome, ["new", "The blocked one", "--blocked-by", ref(3)]);
-  staple(template, cliHome, ["comment", ref(2), "a comment written before connect"]);
-  staple(template, cliHome, ["comment", ref(4), "and another"]);
-  staple(template, cliHome, ["doc", ref(2), "plan", "--put", "-"], "first draft\n");
-  staple(template, cliHome, ["doc", ref(2), "plan", "--put", "-"], "second draft\n");
-  staple(template, cliHome, ["queue", "add", ref(2)]);
+  staple(template, cliHome, ["new", "The blocked one", "--blocked-by", ref(5)]);
+  staple(template, cliHome, ["comment", ref(4), "a comment written before connect"]);
+  staple(template, cliHome, ["comment", ref(6), "and another"]);
+  staple(template, cliHome, ["doc", ref(4), "plan", "--put", "-"], "first draft\n");
+  staple(template, cliHome, ["doc", ref(4), "plan", "--put", "-"], "second draft\n");
   staple(template, cliHome, ["queue", "add", ref(4)]);
+  staple(template, cliHome, ["queue", "add", ref(6)]);
   staple(template, cliHome, ["milestone", "new", "First milestone", "--target", "2026-12-01"]);
-  staple(template, cliHome, ["milestone", "add", ref(5), ref(4)]);
+  staple(template, cliHome, ["milestone", "add", ref(7), ref(6)]);
   staple(template, cliHome, ["settings", "set", "queue.policy", "strict"]);
 
   repositoryId = (
@@ -252,13 +253,14 @@ describe("the first device uploads everything it held before connecting", () => 
 
     // The premise: however much it holds, a workspace made before connecting has
     // journaled nothing at all.
-    expect(count(a.db, "SELECT COUNT(*) AS n FROM issues")).toBe(5);
+    // The template's five issues and the horizons Now and Next.
+    expect(count(a.db, "SELECT COUNT(*) AS n FROM issues")).toBe(7);
     expect(count(a.db, "SELECT COUNT(*) AS n FROM sync_outbox")).toBe(0);
     expect(count(a.db, "SELECT COUNT(*) AS n FROM sync_entity_versions")).toBe(0);
     // And what `staple cloud connect` says the first sync will upload, before it does.
     expect(workspaceHoldings(a.db)).toEqual({
-      total: 12,
-      summary: "5 issues, 2 comments, 2 document revisions, 1 blocker set, 1 milestone, 1 plan",
+      total: 14,
+      summary: "7 issues, 2 comments, 2 document revisions, 1 blocker set, 1 milestone, 1 plan",
     });
 
     const first = await a.sync();
@@ -266,14 +268,15 @@ describe("the first device uploads everything it held before connecting", () => 
     expect(first.seed!.mode).toBe("join");
     expect(first.seed!.repositoryEntities).toBe(0);
     expect(first.seed!.uploadedByEntity).toMatchObject({
-      issue: 5,
+      issue: 7,
       comment: 2,
       documentRevision: 2,
       relation: 1,
       milestone: 1,
       queue: 1,
       status: 1,
-      kind: 1,
+      // The idea and milestone kinds every workspace is set up with.
+      kind: 2,
       setting: 1,
     });
     // Plus the status order, and the repository's prefix, which travel and are not items.
@@ -287,8 +290,8 @@ describe("the first device uploads everything it held before connecting", () => 
 
     // What each device is told, in the words `staple cloud sync` prints.
     expect(describeSeed(first.seed!).summary).toBe(
-      "Uploaded 15 existing items (5 issues, 2 comments, 2 document revisions, 1 blocker set, " +
-        "1 status, 1 kind, 1 setting, 1 milestone, 1 plan). The repository was empty, so this " +
+      "Uploaded 18 existing items (7 issues, 2 comments, 2 document revisions, 1 blocker set, " +
+        "1 status, 2 kinds, 1 setting, 1 milestone, 1 plan). The repository was empty, so this " +
         "workspace's history is now the repository's.",
     );
     expect(describeSeed(joined.seed!).summary).toBe(
@@ -324,16 +327,16 @@ describe("an edit to a pre-connect issue reaches a device that joined after the 
     const b = onClone(server, "device-b");
     await b.sync();
 
-    a.store.updateIssue(`${prefix}-2`, { title: "Edited after connecting" }, "device-a-agent");
-    a.store.addComment(`${prefix}-4`, "a comment after connecting", "device-a-agent", "agent");
-    a.store.putDocument(`${prefix}-2`, "plan", "third draft, after connecting", { author: "device-a-agent" });
+    a.store.updateIssue(`${prefix}-4`, { title: "Edited after connecting" }, "device-a-agent");
+    a.store.addComment(`${prefix}-6`, "a comment after connecting", "device-a-agent", "agent");
+    a.store.putDocument(`${prefix}-4`, "plan", "third draft, after connecting", { author: "device-a-agent" });
     const pushed = await a.sync();
     expect(pushed.pushed.applied).toBeGreaterThan(0);
 
     const pulled = await b.sync();
     expect(pulled.pulled.operations).toBeGreaterThan(0);
     expect(
-      (b.db.prepare("SELECT title FROM issues WHERE identifier = ?").get(`${prefix}-2`) as { title: string }).title,
+      (b.db.prepare("SELECT title FROM issues WHERE identifier = ?").get(`${prefix}-4`) as { title: string }).title,
     ).toBe("Edited after connecting");
     expect(shape(b.db)).toEqual(shape(a.db));
 
@@ -476,7 +479,7 @@ describe("seeded operations are ordinary operations", () => {
     const b = onClone(server, "device-b");
     await b.sync();
 
-    const ref = `${prefix}-3`;
+    const ref = `${prefix}-5`;
     a.store.updateIssue(ref, { priority: "critical" }, "a");
     b.store.updateIssue(ref, { estimatedSeconds: 3600 }, "b");
     await a.sync();
@@ -508,27 +511,29 @@ describe("a device joining a repository that already has data", () => {
     const bHome = machine("device-b");
     const dir = freshClone(bHome);
     const cliHome = tmp("b-cli-home");
+    // Its clone was set up with the horizons Now and Next (1 and 2, under the same ids the
+    // repository's have), so its own issues are 3 and 4.
     staple(dir, cliHome, ["new", "B's own first issue"]);
     staple(dir, cliHome, ["new", "B's own second issue"]);
-    staple(dir, cliHome, ["comment", `${prefix}-1`, "B's comment on its own issue"]);
-    staple(dir, cliHome, ["queue", "add", `${prefix}-2`]);
+    staple(dir, cliHome, ["comment", `${prefix}-3`, "B's comment on its own issue"]);
+    staple(dir, cliHome, ["queue", "add", `${prefix}-4`]);
 
     const b = connect(server, dir, "device-b", bHome);
-    const ownFirst = id(b.db, `${prefix}-1`);
+    const ownFirst = id(b.db, `${prefix}-3`);
     const report = await b.sync();
 
     expect(report.seed!.repositoryEntities).toBeGreaterThan(0);
     expect(report.seed!.uploadedByEntity.issue).toBe(2);
     expect(report.seed!.renamed.map((r) => [r.from, r.to])).toEqual([
-      [`${prefix}-1`, `${prefix}-6`],
-      [`${prefix}-2`, `${prefix}-7`],
+      [`${prefix}-3`, `${prefix}-8`],
+      [`${prefix}-4`, `${prefix}-9`],
     ]);
     expect(report.seed!.merged.map((m) => m.label)).toEqual(["the plan"]);
     const told = describeSeed(report.seed!);
     expect(told.summary).toMatch(
       /^This repository already had data \(\d+ items\); bootstrapped from it, and 5 items of this workspace's were added \(2 issues, 3 comments\)\.$/,
     );
-    expect(told.details).toContain(`renumbered ${prefix}-1 -> ${prefix}-6: the repository already had a ${prefix}-1`);
+    expect(told.details).toContain(`renumbered ${prefix}-3 -> ${prefix}-8: the repository already had a ${prefix}-3`);
     expect(told.details).toContain("appended this workspace's items to the plan");
     // B's plan item survived, after the repository's: nothing of B's was replaced.
     expect(report.seed!.replaced).toEqual([]);
@@ -537,18 +542,18 @@ describe("a device joining a repository that already has data", () => {
     expect(listConflicts(b.db), "no identifier was contested").toHaveLength(0);
     expect(count(b.db, "SELECT COUNT(*) AS n FROM issues WHERE identifier LIKE '%+%'")).toBe(0);
     expect((b.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(ownFirst) as { identifier: string }).identifier).toBe(
-      `${prefix}-6`,
+      `${prefix}-8`,
     );
     // The old number is on the record, on the issue, everywhere it goes.
     expect(
-      count(b.db, `SELECT COUNT(*) AS n FROM comments WHERE issue_id = '${ownFirst}' AND author = 'staple' AND body LIKE '%Renumbered from ${prefix}-1 to ${prefix}-6%'`),
+      count(b.db, `SELECT COUNT(*) AS n FROM comments WHERE issue_id = '${ownFirst}' AND author = 'staple' AND body LIKE '%Renumbered from ${prefix}-3 to ${prefix}-8%'`),
     ).toBe(1);
 
     await a.sync();
     expect(shape(a.db)).toEqual(shape(b.db));
     // B's queued item joined the repository's plan rather than replacing it.
     const plan = (a.db.prepare("SELECT i.identifier FROM queue_entries q JOIN issues i ON i.id = q.issue_id ORDER BY q.rank").all() as Array<{ identifier: string }>).map((r) => r.identifier);
-    expect(plan).toEqual([`${prefix}-2`, `${prefix}-4`, `${prefix}-7`]);
+    expect(plan).toEqual([`${prefix}-4`, `${prefix}-6`, `${prefix}-9`]);
     expect(listConflicts(a.db)).toHaveLength(0);
   });
 
@@ -575,7 +580,7 @@ describe("a device joining a repository that already has data", () => {
     const server = new FakeSyncServer({ repositoryId });
     const a = onTemplate(server, "device-a");
     bindJournal(a.db, null);
-    a.store.addComment(`${prefix}-2`, "handoff, A's", "a", "agent", { idempotencyKey: "handoff-1" });
+    a.store.addComment(`${prefix}-4`, "handoff, A's", "a", "agent", { idempotencyKey: "handoff-1" });
     bindJournal(a.db, "device-a");
     await a.sync();
 
@@ -583,10 +588,10 @@ describe("a device joining a repository that already has data", () => {
     // and its own comment under a retry key A's comment on the same issue already uses.
     const bHome = machine("device-b");
     const dir = copyOfTemplate();
-    staple(dir, tmp("b-cli-home"), ["queue", "reorder", `${prefix}-4,${prefix}-2`]);
+    staple(dir, tmp("b-cli-home"), ["queue", "reorder", `${prefix}-6,${prefix}-4`]);
     const b = connect(server, dir, "device-b", bHome);
     bindJournal(b.db, null);
-    b.store.addComment(`${prefix}-2`, "handoff, B's", "b", "agent", { idempotencyKey: "handoff-1" });
+    b.store.addComment(`${prefix}-4`, "handoff, B's", "b", "agent", { idempotencyKey: "handoff-1" });
     bindJournal(b.db, "device-b");
     const report = await b.sync();
 
@@ -598,8 +603,8 @@ describe("a device joining a repository that already has data", () => {
       expect.objectContaining({
         entity: "queue",
         field: "order",
-        local: [`${prefix}-4`, `${prefix}-2`],
-        repository: [`${prefix}-2`, `${prefix}-4`],
+        local: [`${prefix}-6`, `${prefix}-4`],
+        repository: [`${prefix}-4`, `${prefix}-6`],
       }),
     ]);
     await a.sync();
@@ -657,8 +662,8 @@ describe("a workspace whose journal was armed for part of its life", () => {
     const dir = copyOfTemplate();
     const armed = openWorkspace(dbPathOf(dir));
     bindJournal(armed.store.db, "device-a");
-    armed.store.updateIssue(`${prefix}-1`, { title: "Edited while armed, before connecting" }, "a");
-    armed.store.addComment(`${prefix}-1`, "commented while armed, before connecting", "a", "agent");
+    armed.store.updateIssue(`${prefix}-3`, { title: "Edited while armed, before connecting" }, "a");
+    armed.store.addComment(`${prefix}-3`, "commented while armed, before connecting", "a", "agent");
     expect(count(armed.store.db, "SELECT COUNT(*) AS n FROM sync_outbox")).toBeGreaterThan(0);
     armed.store.db.close();
 
@@ -703,8 +708,9 @@ describe("a fork owes a seed of its own", () => {
       sleep: async () => undefined,
     });
     expect(report.seed!.repositoryId).toBe(forked.repositoryId);
-    expect(report.seed!.uploadedByEntity.issue).toBe(5);
-    expect(forkServer.ops.filter((op) => op.entity === "issue")).toHaveLength(5);
+    // The template's five issues and the horizons Now and Next.
+    expect(report.seed!.uploadedByEntity.issue).toBe(7);
+    expect(forkServer.ops.filter((op) => op.entity === "issue")).toHaveLength(7);
   });
 });
 
@@ -724,12 +730,13 @@ describe("a database that synchronized under a build that did not seed", () => {
     b.store.createIssue({ title: "B's second pre-connect issue", createdBy: "b" });
     b.store.createIssue({ title: "B's third, edited once armed", createdBy: "b" });
     bindJournal(b.db, "device-b");
-    const own = id(b.db, `${prefix}-1`);
-    const second = id(b.db, `${prefix}-2`);
-    const third = id(b.db, `${prefix}-3`);
+    // After the clone's horizons Now and Next (1 and 2), B's issues are 3, 4 and 5.
+    const own = id(b.db, `${prefix}-3`);
+    const second = id(b.db, `${prefix}-4`);
+    const third = id(b.db, `${prefix}-5`);
     // Armed now, so this edit is journaled — as an update to an issue whose create never
     // was. The old build pushed exactly that: the service holds updates and no create.
-    b.store.updateIssue(`${prefix}-3`, { priority: "high" }, "b");
+    b.store.updateIssue(`${prefix}-5`, { priority: "high" }, "b");
 
     // What the old build did: synchronize without seeding. Emulated by a marker that
     // says the seed already happened, removed again once the sync is done.
@@ -741,15 +748,15 @@ describe("a database that synchronized under a build that did not seed", () => {
 
     // And an edit, journaled now, to a pre-connect issue the service has never seen:
     // an update with no create anywhere, which a push would send ahead of its entity.
-    b.store.updateIssue(`${prefix}-2`, { title: "edited after connecting" }, "b");
+    b.store.updateIssue(`${prefix}-4`, { title: "edited after connecting" }, "b");
 
     const healed = await b.sync();
     expect(healed.seed!.mode).toBe("heal");
     expect(healed.seed!.uploadedByEntity.issue).toBe(3);
-    expect(healed.seed!.renamed.map((r) => [r.from, r.to])).toEqual([[`${prefix}-1`, `${prefix}-4`]]);
+    expect(healed.seed!.renamed.map((r) => [r.from, r.to])).toEqual([[`${prefix}-3`, `${prefix}-6`]]);
     expect(count(b.db, "SELECT COUNT(*) AS n FROM issues WHERE identifier LIKE '%+%'")).toBe(0);
     expect(listConflicts(b.db).filter((c) => c.resolvedAt === null)).toHaveLength(0);
-    expect((b.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(own) as { identifier: string }).identifier).toBe(`${prefix}-4`);
+    expect((b.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(own) as { identifier: string }).identifier).toBe(`${prefix}-6`);
     // The issue the service held only as an update now has its create, as that entity's
     // second operation on the service.
     expect(
@@ -889,8 +896,8 @@ describe("two syncs of one database at once", () => {
     expect(versions(early.db)).toEqual(versions(late.db));
 
     // And so detection works as it does anywhere: a same-field edit is contested on both sides.
-    a.store.updateIssue(`${prefix}-3`, { title: "A's title" }, "a");
-    late.store.updateIssue(`${prefix}-3`, { title: "late's title" }, "late");
+    a.store.updateIssue(`${prefix}-5`, { title: "A's title" }, "a");
+    late.store.updateIssue(`${prefix}-5`, { title: "late's title" }, "late");
     await a.sync();
     await late.sync();
     await a.sync();

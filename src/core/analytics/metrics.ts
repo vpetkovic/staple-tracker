@@ -290,6 +290,8 @@ function activitySpan(
     if (last === null || at > last) last = at;
   };
   for (const issue of issues) {
+    // A horizon is the plan's slot, made by setup in every workspace: its dates are not activity.
+    if (issue.horizon) continue;
     see(issue.createdAt);
     see(issue.completedAt);
   }

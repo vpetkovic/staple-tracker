@@ -61,7 +61,7 @@ import { registerBudgetTools } from "./core/telemetry/mcp-tools.js";
 import { registerTelemetryReadTools } from "./core/telemetry/mcp-read-tools.js";
 import type { PlanComparison, PlanSummary } from "./core/plan-rollup.js";
 import { takeRenumberNotices, withRenumberAcknowledged } from "./core/identifier-moves.js";
-import { publicOutput, publicValue } from "./core/plan.js";
+import { PLAN_KINDS_MISSING_MESSAGE, publicOutput, publicValue } from "./core/plan.js";
 import type { PlanPatch } from "./core/plan-sections.js";
 import { PLAN_STEP_NEEDS, type PlanStep } from "./core/plan-steps.js";
 import { IDEA_STATES } from "./core/plan-lifecycle-table.js";
@@ -216,12 +216,8 @@ function resetWorkspaceCache(): void {
 declare const __STAPLE_VERSION__: string;
 const STAPLE_VERSION = typeof __STAPLE_VERSION__ === "string" ? __STAPLE_VERSION__ : "0.0.0-dev";
 
-const featureInstructions = (() => {
-  try { return `This workspace has features.planning ${storeFor().planningOn() ? "on" : "off"}.`; }
-  catch { return "Resolve the workspace and read get_setting features.planning first."; }
-})();
 const server = new McpServer({ name: "staple", version: STAPLE_VERSION }, {
-  instructions: `${featureInstructions} Planning is on for a new workspace, and only a person changes it in Settings → Features or with staple settings set features.planning true|false --person. Read get_setting or show_about for the current workspace state; explicit ws may differ from this handshake. When off, use ordinary tasks and milestones; plan tools refuse. Ideas have their own numbers, I-<PREFIX>-<n>, and are never pickup work. With planning on, a brainstorm or a new, unplanned capability found while working a ticket is an idea (capture_idea), a defect is a ticket (create_task), and what the ticket you hold needs is fixed in that ticket.`,
+  instructions: "Every workspace has planning: ideas, horizons and the Plan view. Ideas have their own numbers, I-<PREFIX>-<n>, and are never pickup work. A brainstorm or a new, unplanned capability found while working a ticket is an idea (capture_idea), a defect is a ticket (create_task), and what the ticket you hold needs is fixed in that ticket. In the rare workspace where issues already use the kind idea for other work, planning is not set up and plan tools refuse; show_about says so.",
 });
 const PLANNING_TOOLS = new Set(["list_ideas", "get_idea", "list_horizons", "capture_idea", "import_idea", "update_idea", "scaffold_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline"]);
 
@@ -415,7 +411,6 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
   ) => {
     assertAnnotated(name, rawConfig);
     if (PLANNING_TOOLS.has(name)) {
-      rawConfig = { ...rawConfig, description: `Only when features.planning is on. ${rawConfig.description ?? ""}` };
       const planCallback = rawCb;
       rawCb = (...args: unknown[]) => {
         const ws = (args[0] as { ws?: string } | undefined)?.ws;
@@ -1603,14 +1598,14 @@ server.registerTool(
       scaffoldedFrom: z
         .object(scaffoldedFromShape)
         .nullable()
-        .describe("The idea and breakdown row Scaffold made this ticket from; null for any other ticket, and while planning is off"),
+        .describe("The idea and breakdown row Scaffold made this ticket from; null for any other ticket, and while planning is not set up"),
       sparkedBy: z
         .object(sparkedByShape)
         .nullable()
-        .describe("On an idea (or the epic it became): the ticket whose work sparked it; null when none was named, and while planning is off"),
+        .describe("On an idea (or the epic it became): the ticket whose work sparked it; null when none was named, and while planning is not set up"),
       sparked: z
         .array(z.object(sparkedIdeaShape))
-        .describe("The ideas this ticket's work sparked, oldest first; [] while planning is off"),
+        .describe("The ideas this ticket's work sparked, oldest first; [] while planning is not set up"),
       comments: z.array(z.object(commentShape)),
       documents: z.array(z.object(documentMetaShape)),
       attachments: z
@@ -1806,7 +1801,7 @@ server.registerTool(
   "create_task",
   {
     description:
-      "Create an issue. Defaults: status todo when assigned, backlog otherwise; medium priority. Duplicate open titles are rejected unless allow_duplicate; pass idempotency_key for safe retries (same key replays the original). Use parent for subtasks and blocked_by for dependencies. For a review finding pass found_in (and blocks for a blocker). With features.planning on, file a ticket for a defect (kind bug), for work a ticket's or its epic's plan already calls for that the ticket is correct without (a review finding takes found_in), for research or a POC on an idea (a spike, then start_idea with research) or for settled work (a shaped idea scaffolds its tickets with scaffold_idea). What the ticket you hold needs to meet its criteria or outcome is no new ticket: fix it in that ticket. A brainstorm, or a new capability nobody planned found while working a ticket, is an idea instead: capture_idea, with sparked_by naming the ticket. Never a ticket to hold a brainstorm; an unstarted ticket that should have been an idea converts with convert_to_idea. An idea starts raw, moves to exploring as its plan, questions, decisions or research are written, and only the person marks it shaped (propose it with update_idea propose_shaped).",
+      "Create an issue. Defaults: status todo when assigned, backlog otherwise; medium priority. Duplicate open titles are rejected unless allow_duplicate; pass idempotency_key for safe retries (same key replays the original). Use parent for subtasks and blocked_by for dependencies. For a review finding pass found_in (and blocks for a blocker). File a ticket for a defect (kind bug), for work a ticket's or its epic's plan already calls for that the ticket is correct without (a review finding takes found_in), for research or a POC on an idea (a spike, then start_idea with research) or for settled work (a shaped idea scaffolds its tickets with scaffold_idea). What the ticket you hold needs to meet its criteria or outcome is no new ticket: fix it in that ticket. A brainstorm, or a new capability nobody planned found while working a ticket, is an idea instead: capture_idea, with sparked_by naming the ticket. Never a ticket to hold a brainstorm; an unstarted ticket that should have been an idea converts with convert_to_idea. An idea starts raw, moves to exploring as its plan, questions, decisions or research are written, and only the person marks it shaped (propose it with update_idea propose_shaped).",
     inputSchema: {
       title: z.string(),
       description: z.string().optional(),
@@ -3104,10 +3099,6 @@ server.registerTool(
         .string()
         .optional()
         .describe("Workspace slug; defaults to the directory name, required when global"),
-      planning: z
-        .boolean()
-        .optional()
-        .describe("A new workspace starts with planning on (ideas, and the horizons Now and Next); false starts it without. An existing workspace keeps its own setting"),
     },
     outputSchema: {
       slug: z.string(),
@@ -3121,7 +3112,7 @@ server.registerTool(
       guideWritten: z
         .boolean()
         .describe("false when a guide was already there and was kept unchanged"),
-      planning: z.boolean().describe("Whether planning is on in the workspace, as init leaves it"),
+      planning: z.boolean().describe("Whether planning is set up in the workspace as init leaves it (ideas, and the horizons Now and Next); false only while issues use the reserved idea kind for other work"),
     },
     // initWorkspace is documented idempotent: re-running an existing workspace
     // refreshes its hub registration and keeps the already-minted prefix.
@@ -3133,9 +3124,9 @@ server.registerTool(
       openWorldHint: false,
     },
   },
-  ({ dir, global: isGlobal, slug, planning }) =>
+  ({ dir, global: isGlobal, slug }) =>
     run(() => {
-      const opened = initWorkspace({ dir, global: isGlobal, slug, planning: planning !== false });
+      const opened = initWorkspace({ dir, global: isGlobal, slug });
       const summary = {
         slug: opened.store.slug,
         prefix: opened.store.prefix,
@@ -3278,7 +3269,7 @@ const milestoneViewShape = {
   heldByPlan: z
     .number()
     .optional()
-    .describe("A horizon's only, present only while ideas on its plan keep it from shipping (not dropped, not shipped): how many. Present with planning off too, where those ideas are hidden; its status cannot derive done until they ship, are dropped or move off it"),
+    .describe("A horizon's only, present only while ideas on its plan keep it from shipping (not dropped, not shipped): how many. Present while planning is not set up too, where those ideas are hidden; its status cannot derive done until they ship, are dropped or move off it"),
   planSteps: z
     .array(z.object(planStepShape))
     .optional()
@@ -3527,7 +3518,7 @@ server.registerTool(
   "list_ideas",
   {
     description:
-      "The plan: every horizon in order (a horizon is a milestone shown as a column: name, date, status, shipped, units, progress, percent, complete, unsizedCount and records as list_horizons gives them, member count, idea count, late and not-started counts) and every plan record with its maturity, briefLine (its brief's first written line, null for none; get_idea has the whole brief), derived stage (raw, exploring, shaped, scheduled, started, shipped, dropped), horizon, parent, planned window, baseline, linked issues, units (its rollup's work items: done and open ticket leaves of its and its sub-ideas' work, and planned breakdown rows of itself and every non-dropped sub-idea with no work yet), unsized (its own size is unknown: no work, no rows, no sub-ideas), own (its own work items without its sub-ideas': its tickets' leaves done and open, else its breakdown rows planned; none for an umbrella), umbrella (no own work, over sub-ideas that are not dropped, which carry its size), carriedBy (the horizon that carries it: the one it is scheduled on, else its nearest scheduled parent's; null for none), progress (done over those units; null before any of its work is started), percent (progress as a whole percent, rounded down), actual dates, the late / notStarted flags, and its lifecycle state with the actions that state offers (state, actions: id, label, who: anyone or person, disabledReason), and nextStep: what it needs next from planning while a horizon carries it (the step list_horizons lists), else null, except that an idea imported from a file with no maturity chosen reads classify wherever it is (horizonId null when no horizon carries it); shapeProposal: an agent's standing proposal that it is ready to be marked shaped {by, at, note}, else null; blockedBy (the plan records it is blocked by, its structured edges, by id), dependsOn (those, then the records its plan's text names) and heldBy (null, or what holds its Scaffold and Promote back: parents, the ideas above it not shaped, and blockers, its own and its ancestors' not shipped; a shaped one held reads shaped · waiting on parent; on a promoted record it flags that an idea above went back to exploring or was dropped, and its tickets stay). A write the state does not offer is refused with validation naming the state and what it offers. Every record has number, its permanent idea number I-<PREFIX>-<n> (I-STA-12), kept once it is promoted. An unpromoted idea has identifier null (it holds no ticket number; refer to it by its number, I-12 in its own workspace, or its id) and never appears in list_tasks, the queue or next_task; a promoted one is an ordinary epic with its ticket number, and its idea number still resolves. Filter with maturity or horizon (an identifier or name; the records it carries, as its column shows them: scheduled on it or following a parent that is, and the dropped ones scheduled on it; a name that matches no horizon, or several, is refused). A workspace with planning off refuses with validation.",
+      "The plan: every horizon in order (a horizon is a milestone shown as a column: name, date, status, shipped, units, progress, percent, complete, unsizedCount and records as list_horizons gives them, member count, idea count, late and not-started counts) and every plan record with its maturity, briefLine (its brief's first written line, null for none; get_idea has the whole brief), derived stage (raw, exploring, shaped, scheduled, started, shipped, dropped), horizon, parent, planned window, baseline, linked issues, units (its rollup's work items: done and open ticket leaves of its and its sub-ideas' work, and planned breakdown rows of itself and every non-dropped sub-idea with no work yet), unsized (its own size is unknown: no work, no rows, no sub-ideas), own (its own work items without its sub-ideas': its tickets' leaves done and open, else its breakdown rows planned; none for an umbrella), umbrella (no own work, over sub-ideas that are not dropped, which carry its size), carriedBy (the horizon that carries it: the one it is scheduled on, else its nearest scheduled parent's; null for none), progress (done over those units; null before any of its work is started), percent (progress as a whole percent, rounded down), actual dates, the late / notStarted flags, and its lifecycle state with the actions that state offers (state, actions: id, label, who: anyone or person, disabledReason), and nextStep: what it needs next from planning while a horizon carries it (the step list_horizons lists), else null, except that an idea imported from a file with no maturity chosen reads classify wherever it is (horizonId null when no horizon carries it); shapeProposal: an agent's standing proposal that it is ready to be marked shaped {by, at, note}, else null; blockedBy (the plan records it is blocked by, its structured edges, by id), dependsOn (those, then the records its plan's text names) and heldBy (null, or what holds its Scaffold and Promote back: parents, the ideas above it not shaped, and blockers, its own and its ancestors' not shipped; a shaped one held reads shaped · waiting on parent; on a promoted record it flags that an idea above went back to exploring or was dropped, and its tickets stay). A write the state does not offer is refused with validation naming the state and what it offers. Every record has number, its permanent idea number I-<PREFIX>-<n> (I-STA-12), kept once it is promoted. An unpromoted idea has identifier null (it holds no ticket number; refer to it by its number, I-12 in its own workspace, or its id) and never appears in list_tasks, the queue or next_task; a promoted one is an ordinary epic with its ticket number, and its idea number still resolves. Filter with maturity or horizon (an identifier or name; the records it carries, as its column shows them: scheduled on it or following a parent that is, and the dropped ones scheduled on it; a name that matches no horizon, or several, is refused). A workspace not set up for planning refuses with validation.",
     inputSchema: {
       maturity: z.enum(["raw", "exploring", "shaped", "dropped"]).optional(),
       horizon: z.string().optional().describe("A horizon's identifier or name"),
@@ -4684,11 +4675,17 @@ server.registerTool(
     let workspace: { slug: string; prefix: string; total: number; statuses: Array<{ id: string; label: string; category: string; count: number }> } | null;
     try {
       const store = storeFor(ws);
+      // Tickets only: the plan's records (ideas, and the horizons every workspace has) are not.
+      const tickets = new Map(
+        (store.db
+          .prepare("SELECT status, COUNT(*) AS n FROM issues WHERE kind <> 'idea' AND NOT (kind = 'milestone' AND plan_rank IS NOT NULL) GROUP BY status")
+          .all() as Array<{ status: string; n: number }>).map((row) => [row.status, row.n]),
+      );
       const statuses = store.getStatuses().map((status) => ({
         id: status.id,
         label: status.label,
         category: status.category,
-        count: store.statusUsageCount(status.id),
+        count: tickets.get(status.id) ?? 0,
       }));
       workspace = { slug: store.slug, prefix: store.prefix, total: statuses.reduce((sum, status) => sum + status.count, 0), statuses };
     } catch (error) {
@@ -4712,10 +4709,10 @@ server.registerTool(
                 .filter((status) => status.count > 0)
                 .map((status) => `${status.count} ${status.label.toLowerCase()}`)
                 .join(", ")}.`),
-      `Features: planning ${features?.planning ? "on" : "off"}. Only a person changes features.planning.`,
+      features?.planning === false ? PLAN_KINDS_MISSING_MESSAGE : null,
       `Views: ${views.map((view) => `${view.name} (${view.uri})`).join(", ")}.`,
     ];
-    return { content: [{ type: "text" as const, text: lines.join("\n") }], structuredContent: payload };
+    return { content: [{ type: "text" as const, text: lines.filter((line) => line !== null).join("\n") }], structuredContent: payload };
   },
 );
 

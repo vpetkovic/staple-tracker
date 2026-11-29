@@ -49,7 +49,7 @@ describe("a delivered record in the plan's views", () => {
     store = new WorkspaceStore(db, "test", "TST");
     plan = store.plan();
     plan.clock = () => new Date("2026-11-07T12:00:00.000Z");
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
   });
   const now = () => plan.view().horizons.find((h) => h.name === "Now")!;
 

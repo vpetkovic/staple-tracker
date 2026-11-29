@@ -127,6 +127,30 @@ function contentOver(dbPath: string, columns: Record<string, string[]>): Record<
   });
 }
 
+/**
+ * `contentOver` less what planning's setup adds the first time a workspace opens
+ * (`PlanStore.upgradeRecords`): the horizons Now and Next, their events, and the events of the
+ * two plan kinds. Everything the workspace held before is still compared row for row.
+ */
+function ownContent(dbPath: string, columns: Record<string, string[]>): Record<string, unknown[]> {
+  const horizons = new Set(
+    readOnly(dbPath, (db) =>
+      (db.prepare("SELECT id FROM issues WHERE kind = 'milestone' AND plan_rank IS NOT NULL AND title IN ('Now', 'Next')").all() as Array<{ id: string }>).map((row) => row.id),
+    ),
+  );
+  const setupKind = (row: Record<string, unknown>): boolean =>
+    row.kind === "kind_config_changed" && /"(idea|milestone)"/.test(String(row.payload ?? ""));
+  const content = contentOver(dbPath, columns);
+  return Object.fromEntries(
+    Object.entries(content).map(([table, rows]) => [
+      table,
+      (rows as Array<Record<string, unknown>>).filter((row) =>
+        table === "issues" ? !horizons.has(String(row.id)) : table === "events" ? !horizons.has(String(row.issue_id)) && !setupKind(row) : true,
+      ),
+    ]),
+  );
+}
+
 function columnsOf(dbPath: string): Record<string, string[]> {
   return readOnly(dbPath, (db) => {
     const out: Record<string, string[]> = {};
@@ -307,7 +331,7 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
   });
 
   describe("a current-schema workspace is opened and preserved", () => {
-    it("opens with nothing pending, no snapshot, and no change to its content", () => {
+    it("opens with nothing pending, no snapshot, and no change to its content beyond planning's setup", () => {
       installPacked();
       const { repo, db } = currentRepo();
       const columns = columnsOf(db);
@@ -322,9 +346,9 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
 
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
-      expect(identifiers(run.stdout)).toEqual(["LEG-1", "LEG-2"]);
+      expect(identifiers(run.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3", "LEG-4"]);
       expect(stamp(db)).toBe(String(WORKSPACE_LATEST_VERSION));
-      expect(contentOver(db, columns)).toEqual(before.rows);
+      expect(ownContent(db, columns)).toEqual(before.rows);
       /**
        * The one write an open makes, and it is not content: this fixture is a
        * plain directory rather than a checkout, so the first open RECORDS the
@@ -370,10 +394,10 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
       const snapshot = snapshotFromStderr(first.stderr);
       expect(dirname(snapshot)).toBe(join(dirname(db), SNAPSHOT_DIRNAME));
       expect(snapshotsBeside(db)).toEqual([`staple.db.schema-5.${snapshot.split(".schema-5.")[1]}`]);
-      expect(identifiers(first.stdout)).toEqual(["LEG-1", "LEG-2"]);
+      expect(identifiers(first.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3", "LEG-4"]);
       // The file moved on; every old row and value came with it.
       expect(stamp(db)).toBe(String(WORKSPACE_LATEST_VERSION));
-      expect(contentOver(db, columns)).toEqual(before);
+      expect(ownContent(db, columns)).toEqual(before);
       // The snapshot is the file as it was: old stamp, same rows, self-contained.
       expect(stamp(snapshot)).toBe("5");
       expect(contentOver(snapshot, columns)).toEqual(before);
@@ -383,7 +407,7 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
 
       expect(second.stderr).toBe("");
       expect(second.status).toBe(0);
-      expect(identifiers(second.stdout)).toEqual(["LEG-1", "LEG-2"]);
+      expect(identifiers(second.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3", "LEG-4"]);
       expect(snapshotsBeside(db)).toHaveLength(1);
       expect(stamp(db)).toBe(String(WORKSPACE_LATEST_VERSION));
     }, CASE_TIMEOUT);
@@ -404,12 +428,12 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
 
       expect(run.stderr).toContain(`upgrading workspace ${db} from schema 3 to ${WORKSPACE_LATEST_VERSION}`);
       expect(run.status).toBe(0);
-      expect(identifiers(run.stdout)).toEqual(["LEG-1", "LEG-2"]);
+      expect(identifiers(run.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3", "LEG-4"]);
       const snapshot = snapshotFromStderr(run.stderr);
       expect(snapshotsBeside(db)).toEqual([`staple.db.schema-3.${snapshot.split(".schema-3.")[1]}`]);
       expect(stamp(snapshot)).toBe("3");
       expect(stamp(db)).toBe(String(WORKSPACE_LATEST_VERSION));
-      expect(contentOver(db, columns)).toEqual(before);
+      expect(ownContent(db, columns)).toEqual(before);
       expect(contentOver(snapshot, columns)).toEqual(before);
       // Once. The prototype's three missing migrations do not mean three snapshots.
       expect(launcher(["ls", "--all", "--json"], repo).stderr).toBe("");
@@ -475,11 +499,11 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
         const run = launcher(["ls", "--all", "--json"], repo);
 
         expect(run.status).toBe(0);
-        expect(identifiers(run.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3"]);
+        expect(identifiers(run.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3", "LEG-4", "LEG-5"]);
         snapshot = snapshotFromStderr(run.stderr);
         expect(stamp(snapshot)).toBe("5");
         expect(contentOver(snapshot, columns)).toEqual(committed);
-        expect(contentOver(db, columns)).toEqual(committed);
+        expect(ownContent(db, columns)).toEqual(committed);
       } finally {
         writer.close();
       }
@@ -490,7 +514,7 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
       copyFileSync(snapshot, join(restored, ".staple", "staple.db"));
       const reopened = launcher(["ls", "--all", "--json"], restored);
       expect(reopened.status).toBe(0);
-      expect(identifiers(reopened.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3"]);
+      expect(identifiers(reopened.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3", "LEG-4", "LEG-5"]);
     }, CASE_TIMEOUT);
   });
 
@@ -512,7 +536,7 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
       const { repo, db } = currentRepo(`current-${process.hrtime.bigint()}`);
       const run = launcher(["ls", "--all", "--json"], repo);
       expect(run.stderr).toBe("");
-      expect(identifiers(run.stdout)).toEqual(["LEG-1", "LEG-2"]);
+      expect(identifiers(run.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3", "LEG-4"]);
       expect(snapshotsBeside(db)).toEqual([]);
       const doctor = launcher(["doctor", "--json"], repo);
       const schema = (
@@ -646,7 +670,7 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
       });
       expect(orphan.stdout.trim(), orphan.stderr).toBe("committed");
       expect(sidecars(db)).toEqual(["-wal", "-shm"]);
-      expect(issueCount(db)).toBe(3);
+      expect(issueCount(db)).toBe(5);
 
       const restore = { "<db>": db, "<snapshot>": snapshot };
       for (const prefix of ["mv <db> ", "mv <db>-wal", "mv <db>-shm", "cp <snapshot>"]) {
@@ -676,10 +700,10 @@ describe("the packed runtime against every workspace schema on disk (STA-165)", 
       expect(shell("staple --version").stdout.trim()).toBe(packageVersion);
       const reopened = shell("staple ls --all --json", repo);
       expect(reopened.status).toBe(0);
-      expect(identifiers(reopened.stdout)).toEqual(["LEG-1", "LEG-2"]);
+      expect(identifiers(reopened.stdout)).toEqual(["LEG-1", "LEG-2", "LEG-3", "LEG-4"]);
       expect(stamp(db)).toBe(String(WORKSPACE_LATEST_VERSION));
       expect(snapshotsBeside(db)).toHaveLength(2);
-      expect(contentOver(db, columns)).toEqual(before);
+      expect(ownContent(db, columns)).toEqual(before);
     }, CASE_TIMEOUT);
   });
 });

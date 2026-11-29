@@ -253,7 +253,10 @@ describe("one-shot events output is unchanged", () => {
   it("keeps the padded human line format", () => {
     const { status, stdout } = staple("events");
     expect(status).toBe(0);
-    const first = stdout.split("\n")[0]!;
-    expect(first).toMatch(/^ {3}1 {2}\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2} {2}issue_created {7}\{/);
+    const lines = stdout.split("\n");
+    // The workspace's planning setup (the idea kind first) is the first event; the first
+    // issue it records comes after it, padded to the same columns.
+    expect(lines[0]!).toMatch(/^ {3}1 {2}\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2} {2}kind_config_changed {2}\{"action":"add","id":"idea"/);
+    expect(lines.find((line) => line.includes("issue_created"))).toMatch(/^ {3}\d {2}\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2} {2}issue_created {7}\{/);
   });
 });

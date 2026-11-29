@@ -41,10 +41,9 @@ describe("a restore with an unsent edit naming what was made after the backup", 
       const server = new FakeSyncServer({ repositoryId: REPO });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.addKind({ id: "milestone", label: "Milestone" }, "alice");
       const e1 = a.store.createIssue({ title: "E1" });
       a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "alice");
-      const m = (a.db.prepare("SELECT issue_id FROM milestone_meta").get() as { issue_id: string }).issue_id;
+      const m = (a.db.prepare("SELECT m.issue_id FROM milestone_meta m JOIN issues i ON i.id = m.issue_id WHERE i.title = 'M'").get() as { issue_id: string }).issue_id;
       a.store.milestones().addMember(m, e1.id, {}, "alice");
       a.store.queue().enqueue(e1.id, {}, "alice");
       const e3 = a.store.createIssue({ title: "E3" });

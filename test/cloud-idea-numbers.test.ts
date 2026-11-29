@@ -13,6 +13,7 @@ import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { join } from "node:path";
 import { Hub } from "../src/core/hub.js";
 import { openWorkspace } from "../src/core/open.js";
+import { asEarlierBuild } from "./fixtures/planning-hidden.js";
 
 const REPO = "5eed0000-0000-4000-8000-0000000001e4";
 const PERSON = { person: { via: "plan_view" } } as const;
@@ -52,7 +53,7 @@ describe("two devices capture ideas offline", () => {
     it(`end on distinct numbers, the same on every device and on one that hydrates, with nothing open (${fold} fold)`, async () => {
       const fleet = setup(fold);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       await a.sync();
       const b = fleet.machine("b");
       await b.sync();
@@ -97,7 +98,7 @@ describe("a promoted idea on another device", () => {
     it(`keeps its number beside the ticket number, resolves by it, and the number is never handed out again (${fold} fold)`, async () => {
       const fleet = setup(fold);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const first = a.store.plan().capture({ title: "Promote me", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
       a.store.plan().capture({ title: "Stays an idea" }, "vp", PERSON);
       await a.sync();
@@ -155,7 +156,7 @@ describe("a record promoted before its offline capture reached the other device"
       it(`leaves the number with the earlier claim and moves the other, on every device (${how}, ${first} pushes first, ${fold} fold)`, async () => {
         const fleet = setup(fold);
         const a = fleet.machine("a");
-        a.store.plan().enable("vp", { person: { via: "settings" } });
+        a.store.plan().upgradeRecords();
         await a.sync();
         const b = fleet.machine("b");
         await b.sync();
@@ -199,22 +200,21 @@ describe("a legacy idea numbered on one device while another promoted it", () =>
     it(`keeps the promotion's ticket number on every device (${fold} fold)`, async () => {
       const fleet = setup(fold);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const l = a.store.plan().capture({ title: "Legacy", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
-      // What an earlier build left: a draft identifier, sent while planning was off.
+      // What an earlier build left and sent: a draft identifier.
       const draft = `~${l.replace(/-/g, "")}`;
       a.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(draft, l);
       a.db.prepare("UPDATE sync_outbox SET payload = json_set(payload, '$.identifier', ?) WHERE entity_id = ? AND verb = 'create'").run(draft, l);
-      a.store.setSetting("features.planning", false, "vp", { via: "settings" });
-      await a.sync();
+      await asEarlierBuild(() => a.sync());
       const b = fleet.machine("b");
       await b.sync();
 
-      // Planning on again on both; each numbers the legacy idea before hearing of the other, and B promotes it.
+      // Both run this build; each numbers the legacy idea before hearing of the other, and B promotes it.
       a.use();
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       b.use();
-      b.store.setSetting("features.planning", true, "vp", { via: "settings" });
+      b.store.plan().upgradeRecords();
       const ticket = b.store.plan().promote(l, "vp", PERSON).identifier!;
       expect(ticket).toMatch(/^TRA-\d+$/);
       await b.sync();
@@ -240,26 +240,25 @@ describe("two devices number different sets of legacy records", () => {
     it(`never leave one number on two records (${first} pushes first, ${fold} fold)`, async () => {
       const fleet = setup(fold);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const p = a.store.plan().capture({ title: "P promoted", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
       a.store.plan().promote(p, "vp", PERSON);
       const l1 = a.store.plan().capture({ title: "L1" }, "vp", PERSON).id;
-      // An earlier build's state: P kept no number, L1 a draft; sent with planning off.
+      // An earlier build's state, sent as it stands: P kept no number, L1 a draft.
       a.db.prepare("UPDATE issues SET plan_idea_number = NULL WHERE id = ?").run(p);
       a.db.prepare("UPDATE sync_outbox SET payload = json_remove(payload, '$.planIdeaNumber') WHERE entity_id = ?").run(p);
       const draft = `~${l1.replace(/-/g, "")}`;
       a.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(draft, l1);
       a.db.prepare("UPDATE sync_outbox SET payload = json_set(payload, '$.identifier', ?) WHERE entity_id = ? AND verb = 'create'").run(draft, l1);
-      a.store.setSetting("features.planning", false, "vp", { via: "settings" });
-      await a.sync();
+      await asEarlierBuild(() => a.sync());
       const b = fleet.machine("b");
       await b.sync();
       // Both number offline. B alone also holds an older legacy draft, L0, which shifts every number it gives.
       a.use();
       a.db.prepare("DELETE FROM meta WHERE key = 'next_idea_number'").run();
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       b.use();
-      b.store.setSetting("features.planning", true, "vp", { via: "settings" });
+      b.store.plan().upgradeRecords();
       const l0 = b.store.plan().capture({ title: "L0 on B" }, "vp", PERSON).id;
       // Put B back in the legacy state, its numbering unsent, then number all three at once.
       b.db.prepare("DELETE FROM sync_outbox WHERE actor = 'staple' AND acknowledged_seq IS NULL").run();
@@ -296,7 +295,6 @@ describe("a workspace that numbered ideas before it joined a repository", () => 
     const prepared = fleet.prepare("b", { slug });
     process.env.STAPLE_HOME = prepared.home;
     const ws = openWorkspace(join(prepared.dir, ".staple", "staple.db"));
-    ws.store.setSetting("features.planning", true, "vp", { via: "settings" });
     const b0 = ws.store.plan().capture({ title: "B0 promoted offline", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
     ws.store.plan().promote(b0, "vp", PERSON);
     const b1 = ws.store.plan().capture({ title: "B1 idea offline" }, "vp", PERSON).id;
@@ -306,7 +304,7 @@ describe("a workspace that numbered ideas before it joined a repository", () => 
 
   async function repository(fleet: Fleet): Promise<Machine> {
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     a.store.plan().capture({ title: "A1 idea" }, "vp", PERSON);
     const a2 = a.store.plan().capture({ title: "A2 promoted", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
     a.store.plan().promote(a2, "vp", PERSON);
@@ -349,22 +347,21 @@ describe("a legacy idea promoted on one device while another numbered it and mad
     it(`keeps the epic on its ticket number, the earlier claim, and moves the later ticket (${fold} fold)`, async () => {
       const fleet = setup(fold);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const l = a.store.plan().capture({ title: "Legacy", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
       const draft = `~${l.replace(/-/g, "")}`;
       a.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(draft, l);
       a.db.prepare("UPDATE sync_outbox SET payload = json_set(payload, '$.identifier', ?) WHERE entity_id = ? AND verb = 'create'").run(draft, l);
-      a.store.setSetting("features.planning", false, "vp", { via: "settings" });
-      await a.sync();
+      await asEarlierBuild(() => a.sync());
       const b = fleet.machine("b");
       await b.sync();
 
-      // A, offline: a ticket, then planning on, which numbers the legacy idea. B: planning on, and it promotes it.
+      // A, offline: a ticket, then this build's upgrade numbers the legacy idea. B: the same, and it promotes it.
       a.use();
       const task = a.store.createIssue({ title: "Task on A" });
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       b.use();
-      b.store.setSetting("features.planning", true, "vp", { via: "settings" });
+      b.store.plan().upgradeRecords();
       const ticket = b.store.plan().promote(l, "vp", PERSON).identifier!;
       expect(task.identifier).toBe(ticket);
       await b.sync();
@@ -388,7 +385,7 @@ describe("two devices each number a legacy record only they hold, around one the
     it(`settle the shared record's kept number once the dust settles (${first} pushes first, ${fold} fold)`, async () => {
       const fleet = setup(fold);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const p = a.store.plan().capture({ title: "P shared", maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
       a.store.plan().promote(p, "vp", PERSON);
       await a.sync();
@@ -434,7 +431,7 @@ describe("two devices each promote their own offline capture of one number", () 
     it(`leave the number with the earlier claim only (${first} pushes first, ${fold} fold)`, async () => {
       const fleet = setup(fold);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       await a.sync();
       const b = fleet.machine("b");
       await b.sync();

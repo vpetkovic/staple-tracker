@@ -372,7 +372,7 @@ describe("the guide teaches the whole protocol", () => {
    */
   it("teaches that plans and specs are staple records, and that a plan-as-file row goes to the person", () => {
     const section = sectionOf(guide, PLANS_HEADING);
-    expect(section).toMatch(/With planning on/);
+    expect(section).toMatch(/^### Plans and specs are staple records\n\nA plan, spec or design write-up lives in staple\./);
     for (const key of ["context", "plan", "spec"]) expect(section, key).toContain(`\`${key}\``);
     expect(section).toMatch(/never a new\s+repository\s+file and never a docs-only pull request/i);
     expect(section).toMatch(/raise it with the person before you start/i);
@@ -442,7 +442,7 @@ describe("the guide routes new work to an idea or a ticket", () => {
   });
 
   it("routes in order, first match wins: in-scope fix, defect or more of the same work, research, sparked idea, brainstorm, settled work", () => {
-    expect(IDEA_ROUTING).toMatch(/With planning on[^.]*\.\s+First\s+match wins\. The CLI column leaves out the leading `staple`/);
+    expect(IDEA_ROUTING).toMatch(/^Decide what a new piece of work is before you file it\. First match wins\. The CLI column leaves out the leading `staple`/);
     const expected: Array<[RegExp, RegExp]> = [
       [/^\| What the findings rules fix here: something the ticket you hold needs to meet its criteria or outcome, a defect included/, /No new record: the fix goes in that ticket's branch and pull request \| none \| none \|$/],
       [/^\| A defect, a review finding the findings rules file \(a blocker, follow-up or independent one\), upkeep, or work the ticket's or its epic's plan already calls for/, /a finding is filed as the findings rules say \(`found_in`, and `blocks` for a blocker\) \|[^|]*`found_in`[^|]*\| `new <title> --kind bug`, `new <title> --found-in <ref>`/],
@@ -459,13 +459,13 @@ describe("the guide routes new work to an idea or a ticket", () => {
     }
   });
 
-  it("names the test for a discovery, the counter-example, the conversion and planning off", () => {
+  it("names the test for a discovery, the counter-example and the conversion, with no planning-off branch", () => {
     const text = IDEA_ROUTING.replace(/\s+/g, " ");
     expect(text).toMatch(/does this ticket need it to meet its criteria or outcome\? If not, is it a defect, a review finding, upkeep, or work the ticket's or its epic's plan already calls for\? Then it is a ticket\. If none of these, it is a new capability: an idea sparked by the ticket, never a ticket filed beside it/);
     expect(text).toMatch(/structural key naming its family\. Nobody planned that, so it is an idea sparked by the rung's ticket/);
     expect(text).toMatch(/Never file a ticket to hold a brainstorm/);
     expect(text).toMatch(/nobody has started becomes one with `convert_to_idea`/);
-    expect(text).toMatch(/With planning off, ideas are hidden and none can be captured: use tickets/);
+    expect(text).not.toMatch(/planning (on|off)/i);
   });
 
   it("teaches the maturity rules: capture is raw, enrichment explores, shaped is the person's", () => {
@@ -493,7 +493,7 @@ describe("the skill and the plan guide carry the same routing", () => {
   it("the skill sends ticket creation through it first", () => {
     const skill = readFileSync(join(import.meta.dirname, "..", "skills", "staple", "SKILL.md"), "utf8");
     const record = sectionOf(skill, "## Record, claim and work");
-    expect(words(record)).toMatch(/With planning on, decide idea or ticket first \(above\)\. Before durable changes, create one/);
+    expect(words(record)).toMatch(/Decide idea or ticket first \(above\)\. Before durable changes, create one/);
     expect(skill.indexOf("## Decide idea or ticket")).toBeLessThan(skill.indexOf("## Record, claim and work"));
   });
 });
@@ -576,7 +576,7 @@ describe("the filing tools carry the routing and the maturity rules", () => {
       const tools = (await harness.client.listTools()).tools;
       const description = (name: string) => tools.find((candidate) => candidate.name === name)?.description ?? "";
       const create = description("create_task");
-      expect(create).toMatch(/With features\.planning on, file a ticket for a defect \(kind bug\), for work a ticket's or its epic's plan already calls for that the ticket is correct without \(a review finding takes found_in\), for research or a POC on an idea \(a spike, then start_idea with research\) or for settled work/);
+      expect(create).toMatch(/File a ticket for a defect \(kind bug\), for work a ticket's or its epic's plan already calls for that the ticket is correct without \(a review finding takes found_in\), for research or a POC on an idea \(a spike, then start_idea with research\) or for settled work/);
       expect(create).toMatch(/What the ticket you hold needs to meet its criteria or outcome is no new ticket: fix it in that ticket/);
       expect(create).toMatch(/A brainstorm, or a new capability nobody planned found while working a ticket, is an idea instead: capture_idea, with sparked_by naming the ticket/);
       expect(create).toMatch(/Never a ticket to hold a brainstorm; an unstarted ticket that should have been an idea converts with convert_to_idea/);

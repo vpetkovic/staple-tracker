@@ -52,13 +52,14 @@ describe("an entity naming what never arrived", () => {
     b.use();
     const report = await b.sync();
     expect(report.quarantined).toBe(1);
-    expect((b.db.prepare("SELECT title FROM issues ORDER BY title").all() as Array<{ title: string }>).map((row) => row.title)).toEqual(["After it", "Shared"]);
+    expect((b.db.prepare("SELECT title FROM issues ORDER BY title").all() as Array<{ title: string }>).map((row) => row.title)).toEqual(["After it", "Next", "Now", "Shared"]);
     expect(readQuarantine(b.db)[0]).toMatchObject({ entity: "comment", what: expect.stringContaining(missing) });
     // And a device joins through the snapshot that holds it.
     const joining = fleet.machine("joining");
     await joining.sync();
     expect(countQuarantined(joining.db)).toBe(1);
-    expect((joining.db.prepare("SELECT COUNT(*) AS n FROM issues").get() as { n: number }).n).toBe(2);
+    // Its two issues and the workspace's two horizons.
+    expect((joining.db.prepare("SELECT COUNT(*) AS n FROM issues").get() as { n: number }).n).toBe(4);
 
     // Status and doctor say so.
     joining.use();

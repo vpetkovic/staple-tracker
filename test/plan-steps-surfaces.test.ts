@@ -48,7 +48,6 @@ async function http(path: string, body?: Record<string, unknown>) {
 }
 
 const tool = async (name: string, args: Record<string, unknown> = {}) => toolPayload(await mcp.call(name, { ws: WS, ...args })) as Record<string, unknown>;
-const planning = async (on: boolean) => expect((await http("/api/settings", { target: "settings", ops: [{ op: "set", key: "features.planning", value: on }] })).status).toBe(200);
 const captured = (response: { body: Record<string, unknown> }) => (response.body as { idea: { idea: { id: string } } }).idea.idea.id;
 
 beforeAll(async () => {
@@ -64,7 +63,6 @@ beforeAll(async () => {
   origin = `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}`;
 
   // Now holds a ticket placed by hand, an idea with a question for the person, one to scaffold and one waiting.
-  await planning(true);
   const now = ((await http(`/api/plan?ws=${WS}`)).body as unknown as { horizons: Array<{ id: string; identifier: string }> }).horizons[0]!;
   horizon = now;
   ticket = ((await cliJson("new", "Ledger")) as { identifier: string }).identifier;
@@ -151,45 +149,5 @@ describe("plan steps on every surface, planning on", () => {
     const listed = ((await tool("list_horizons")) as unknown as Array<{ id: string; state: string; shipped: boolean; actions: Array<{ id: string }> }>).find((h) => h.id === horizon.id)!;
     expect(listed).toMatchObject({ state: "planned", shipped: false });
     expect(listed.actions.map((action) => action.id)).not.toContain("queue");
-  });
-});
-
-describe("planning off", () => {
-  /** Every surface a step or the horizon-plan instruction could reach, as each answers. */
-  const answers = async () => ({
-    queueNextScoped: (await cli("queue", "next", "--scope", horizon.identifier, "--ws", WS, "--json")).stdout,
-    queueNext: (await cli("queue", "next", "--ws", WS, "--json")).stdout,
-    nextTaskScoped: JSON.stringify(await tool("next_task", { scope: horizon.identifier })),
-    nextTask: JSON.stringify(await tool("next_task")),
-    milestoneShow: (await cli("milestone", "show", horizon.identifier, "--ws", WS, "--json")).stdout,
-    milestoneText: (await cli("milestone", "show", horizon.identifier, "--ws", WS)).stdout,
-    getMilestone: JSON.stringify(await tool("get_milestone", { ref: horizon.identifier })),
-    horizonTask: JSON.stringify((await tool("get_task", { ref: horizon.identifier })).instructions),
-    horizonIssue: JSON.stringify(((await http(`/api/issue?ws=${WS}&ref=${horizon.identifier}`)).body as { instructions: unknown }).instructions),
-    ticketTask: JSON.stringify((await tool("get_task", { ref: ticket })).instructions),
-  });
-
-  it("answers every surface byte for byte whatever the steps underneath say, with no step, field or instruction in it", async () => {
-    // A second ticket keeps something eligible, so the pickup answers name one.
-    const other = ((await cliJson("new", "Refund webhook")) as { identifier: string }).identifier;
-    await cliJson("milestone", "add", horizon.identifier, other);
-    await planning(false);
-    const before = await answers();
-    // The steps change under it: the question is answered (a write the store takes with planning off) and a waiting idea's turn comes.
-    await planning(true);
-    expect((await cli("idea", "resolve", ideas.checkout, "1", "--ws", WS)).status).toBe(0);
-    expect((await http("/api/plan/update", { ref: ideas.audit, plannedStart: "2026-01-01" })).status).toBe(200);
-    const changed = ((await tool("list_horizons")) as unknown as Array<{ id: string; planSteps: PlanStep[] }>).find((h) => h.id === horizon.id)!.planSteps;
-    expect(needs(changed)).not.toEqual(order());
-    await planning(false);
-    const after = await answers();
-    for (const [surface, text] of Object.entries(after)) {
-      expect(text, surface).toBe(before[surface as keyof typeof before]);
-      for (const word of ["planSteps", "nextStep", "horizon-plan", "planning_needed"]) expect(text, `${surface} ${word}`).not.toContain(word);
-    }
-    // The plan surfaces themselves refuse with planning off, as before.
-    expect((await cli("horizon", "ls", "--ws", WS, "--json")).status).not.toBe(0);
-    expect((await mcp.call("list_horizons", { ws: WS })).isError).toBe(true);
-    expect((await http(`/api/plan?ws=${WS}`)).status).not.toBe(200);
   });
 });

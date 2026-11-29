@@ -66,7 +66,6 @@ const KINDS: readonly Kind[] = [
     entity: "milestone",
     field: "members",
     setup: (a) => {
-      a.store.addKind({ id: "milestone", label: "Milestone" });
       const view = a.store.milestones().create({ title: "M1" }, "alice") as { milestone: { identifier: string } };
       const milestone = a.store.getIssue(view.milestone.identifier).id;
       const one = a.store.createIssue({ title: "Member one" }).id;
@@ -85,7 +84,6 @@ const KINDS: readonly Kind[] = [
     entity: "milestone",
     field: "target_date",
     setup: (a) => {
-      a.store.addKind({ id: "milestone", label: "Milestone" });
       const view = a.store.milestones().create({ title: "M2", targetDate: "2026-11-01" }, "alice") as { milestone: { identifier: string } };
       return { milestone: a.store.getIssue(view.milestone.identifier).id };
     },

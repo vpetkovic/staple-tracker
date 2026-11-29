@@ -168,7 +168,7 @@ describe("the page draws what the server sent", () => {
     expect(html).toContain("November cut");
     expect(html).toContain("October cut");
     // Every number below is the store's, not a fixture's: October counts five leaves,
-    // one cancelled, one done — 1/4 at 25% — and its queue answer is MSC-3 at #4.
+    // one cancelled, one done — 1/4 at 25% — and its queue answer is MSC-5 at #4.
     expect(october.progress).toMatchObject({ total: 5, countable: 4, percent: 25 });
     const section = sectionOf(html, refs.october!);
     expect(section).toContain("25%");
@@ -209,7 +209,7 @@ describe("the accessible tree", () => {
     // reader walks the plan in the order it will be worked.
     const epicAt = order.indexOf(refs.queueEpic!);
     expect(order[epicAt + 1]).toBe(refs.q1);
-    // Nothing is drawn twice: MSC-4 is a member AND a child of member 1, and appears once.
+    // Nothing is drawn twice: MSC-6 is a member AND a child of member 1, and appears once.
     expect(new Set(order).size).toBe(order.length);
   });
 
@@ -350,9 +350,9 @@ describe("reordering members", () => {
    * and an approval gate queues descendants through `queuedBy`, both leaving the status
    * where it was. So the risk lines and the rollups read the QUEUE instead, exactly as
    * design/milestones.md says: "facts about members, which the view shows per row from the
-   * queue's eligibility". On this fixture October has one genuinely blocked leaf (MSC-4,
-   * blocked by MSC-3) and November two genuinely gated ones (MSC-7 and MSC-8, behind
-   * VP's gate on MSC-6) — and every number below came off the wire.
+   * queue's eligibility". On this fixture October has one genuinely blocked leaf (MSC-6,
+   * blocked by MSC-5) and November two genuinely gated ones (MSC-9 and MSC-10, behind
+   * VP's gate on MSC-8) — and every number below came off the wire.
    */
   it("counts blocked and gated members from the queue's eligibility, not from status categories", async () => {
     const { effective } = await get<QueueView>(`/api/queue?ws=${ws}`);
@@ -371,7 +371,7 @@ describe("reordering members", () => {
     const html = renderOutline(effective);
     expect(sectionOf(html, refs.october!)).toContain("1 is blocked, waiting on other tasks.");
     expect(sectionOf(html, refs.october!)).toMatch(/data-milestone-flag="blocked"[^>]*>1 blocked</);
-    // November's two wait on a person (VP's gate); MSC-4 is October's, not November's.
+    // November's two wait on a person (VP's gate); MSC-6 is October's, not November's.
     expect(sectionOf(html, refs.november!)).toMatch(/data-milestone-flag="blocked"[^>]*>2 blocked</);
     expect(sectionOf(html, refs.november!)).toContain("2 are blocked, waiting on a person.");
   });

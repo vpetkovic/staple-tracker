@@ -88,9 +88,8 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
 
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
-  // One kind with a built-in mark that is not seeded, one with none at all.
-  expect((await cli("kinds", "add", "milestone", "--ws", WS)).status).toBe(0);
+  expect((await cli("init", "--global", WS)).status).toBe(0);
+  // milestone (added by init, with planning) has a built-in mark that is not seeded; research has none at all.
   expect((await cli("kinds", "add", "research", "--ws", WS)).status).toBe(0);
 
   mcp = await startMcpClient({ home, cwd: emptyDir, agent: CONTRACT_AGENT });
@@ -110,7 +109,7 @@ afterAll(async () => {
 describe("the same typed appearance on CLI, MCP and HTTP", () => {
   it("serves every kind with its resolved record before anything is stored", async () => {
     const kinds = await everySurface();
-    expect(kinds.map((k) => k.id)).toEqual(["epic", "task", "bug", "chore", "spike", "milestone", "research"]);
+    expect(kinds.map((k) => k.id)).toEqual(["epic", "task", "bug", "chore", "spike", "idea", "milestone", "research"]);
     const byId = Object.fromEntries(kinds.map((k) => [k.id, k.appearance]));
     expect(byId.epic).toEqual({ source: "lucide", value: "layers", label: "Epic", fallback: "◆" });
     expect(byId.milestone).toEqual({ source: "lucide", value: "milestone", label: "Milestone", fallback: "⚑" });
@@ -142,7 +141,7 @@ describe("the same typed appearance on CLI, MCP and HTTP", () => {
     const result = await cli("kinds", "ls", "--ws", WS);
     expect(result.status).toBe(0);
     const lines = result.stdout.trim().split("\n");
-    expect(lines).toHaveLength(7);
+    expect(lines).toHaveLength(8);
     expect(lines.find((line) => line.includes(" research "))).toMatch(/^⚗ research/);
     expect(lines.find((line) => line.includes(" epic "))).toMatch(/^E epic/);
     expect(lines.find((line) => line.includes(" bug "))).toMatch(/^✱ bug/);

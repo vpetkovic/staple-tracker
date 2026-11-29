@@ -212,8 +212,7 @@ for this visit and marks it for a moment. The milestone marker on a task row and
 workspaces** chosen, the page lists every workspace's milestones read-only;
 click one to switch to its workspace and land on it.
 
-**Plan** sits beside it while planning is on, as it is in a new workspace; a person turns it
-on or off under **Settings → Features**. It holds ideas that are not work yet, in three lenses.
+**Plan** sits beside it in every workspace. It holds ideas that are not work yet, in three lenses.
 **Ideas** has a Raw list with a capture field at its top and a pane of exploring cards that say
 what shaping still needs; **Horizons** is an outline of ideas ready for a horizon, then each
 horizon (Now, Next or your own) with progress, shipped, late and not-started counts;
@@ -221,8 +220,8 @@ horizon (Now, Next or your own) with progress, shipped, late and not-started cou
 beside them. **Show only** narrows every lens to the ideas that need you, are late or are not
 started. An idea opens in the same panel as a task, with a Plan tab for its plan and only
 the actions its state offers, such as scaffolding a shaped idea into an epic and its tasks.
-With planning on, Tasks also shows each task's horizon as a ◇ chip and can group and filter by
-it. See [Planning](plan.md).
+Tasks also shows each task's horizon as a ◇ chip and can group and filter by it. See
+[Planning](plan.md).
 
 ## 7. Open a task
 

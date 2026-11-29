@@ -116,14 +116,18 @@ describe("holistic views", () => {
     expect(unified.map((u) => `${u.workspace}`).sort()).toEqual(["one", "two"]);
 
     const graph = hub.graph();
-    expect(graph.nodes).toHaveLength(3);
+    // Each workspace also holds its two default planning horizons (Now, Next).
+    expect(graph.nodes).toHaveLength(3 + 2 * 2);
     /**
      * STA-124: the HUB branch of the graph carries `kind` too. Deliberately
      * unlike `parent`, which only the workspace route derives — a kind is a
      * scalar already on the row, so there is no reason for the two producers to
      * disagree and no degraded state for the client to detect.
      */
-    for (const node of graph.nodes) expect(node.kind).toBe("task");
+    const byKind = (kind: string) =>
+      graph.nodes.filter((node) => node.kind === kind).map((node) => node.id).sort();
+    expect(byKind("task")).toEqual([x.identifier, y.identifier, z.identifier].sort());
+    expect(byKind("milestone")).toEqual(["ONE-1", "ONE-2", "TWO-1", "TWO-2"]);
     const cross = graph.edges.filter((e) => e.cross);
     const local = graph.edges.filter((e) => !e.cross);
     expect(cross).toHaveLength(1);

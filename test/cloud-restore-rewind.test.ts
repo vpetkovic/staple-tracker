@@ -61,7 +61,6 @@ async function restoredFleet(options: { fold?: "service" | "tail" } = {}) {
   a.store.reorderStatuses([...statuses].reverse(), "alice");
   a.store.renameKind("bug", "Defect", "alice");
   a.store.removeKind("spike", { migrateTo: "task" }, "alice");
-  a.store.addKind({ id: "milestone", label: "Milestone" }, "alice");
   a.store.milestones().create({ title: "A milestone made after the backup", targetDate: "2026-12-01" }, "alice");
   a.store.projects().create({ name: "Web" }, "alice");
   a.store.setSetting("queue.policy", "strict", "alice");
@@ -100,7 +99,7 @@ describe("a restore", () => {
     it(`removes what was pushed after the backup from every device (${fold} fold)`, async () => {
       const { a, b, fresh, before } = await restoredFleet({ fold });
       for (const machine of [a, b, fresh]) {
-        expect(titles(machine), machine.label).toEqual(["Before, retitled by b", "Kept by a", "Kept by b", "a's unsent", "b's unsent"]);
+        expect(titles(machine), machine.label).toEqual(["Before, retitled by b", "Kept by a", "Kept by b", "Next", "Now", "a's unsent", "b's unsent"]);
         const db = machine.db;
         expect(db.prepare("SELECT id FROM workspace_statuses WHERE id = 'qa'").get(), machine.label).toBeUndefined();
         expect(db.prepare("SELECT label, is_builtin FROM workspace_kinds WHERE id IN ('bug', 'spike') ORDER BY id").all(), machine.label).toEqual([

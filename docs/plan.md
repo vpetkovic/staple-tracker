@@ -1,14 +1,14 @@
 ---
 title: Planning, from idea to shipped
 sidebar_label: Planning
-description: The layer above the tracker. Capture ideas, shape them into plans, schedule them on horizons, scaffold the epic and tasks, and follow the work until it ships. On for a new workspace.
+description: The layer above the tracker. Capture ideas, shape them into plans, schedule them on horizons, scaffold the epic and tasks, and follow the work until it ships. Part of every workspace.
 ---
 
 # Planning, from idea to shipped
 
 > [!NOTE]
-> **On for a new workspace.** A workspace made by an older build keeps planning off until a
-> person turns it on. Turning it off again hides it without deleting anything.
+> **Part of every workspace.** There is nothing to turn on: a new workspace starts with it, and
+> one made by an older build is set up the next time it is opened.
 
 Planning covers the part of the work that comes before tickets. An **idea** holds a plan while
 you are still deciding. A **horizon** groups ideas into a delivery slot, such as Now, Next or a
@@ -65,29 +65,24 @@ neither), to shaped only when its plan passes the shaped gate. The Plan view res
 exploring. An idea that was made more complete while raw (below) never reads raw again: restored to
 raw, it reads exploring. A horizon's state follows the work on it.
 
-## 1. Turn it on
+## 1. Where it comes from
 
-A workspace made with `staple init` starts with planning on, its Now and Next horizons in place.
-So does a home workspace made with `staple init --global`. Horizons are milestones, so Now and
-Next take the workspace's first two ticket numbers and the first task you file is the third.
-`staple init --no-planning` (or the MCP `init` tool with `planning: false`) starts a workspace
-without planning. A clone of a repository, or a
-workspace made to join a shared one, takes the shared workspace's own setting when it syncs.
+Every workspace has planning. `staple init` sets a new one up with the `idea` and `milestone`
+kinds and two undated horizons, Now and Next; so does `staple init --global`. Horizons are
+milestones, so Now and Next take the workspace's first two ticket numbers and the first task you
+file is the third.
 
-In a workspace where it is off, open **Settings → Features** in the web UI and turn on
-**Planning**. At the terminal, a person with a configured name can do the same:
+A workspace that does not have it yet is set up the next time anything opens it: one made by an
+older build, one where planning had been turned off, a clone of a repository and a workspace made
+to join a shared one. A connected workspace whose device is not bound yet waits for its next sync.
+Two devices that set the same workspace up before hearing of each other make the same Now and
+Next, and a device that joins a shared workspace which already has horizons gives up the Now and
+Next it made for itself, unless you had already put something on them; one you kept under a name
+the shared workspace already uses is renamed, such as `Now (before joining)`.
 
-```bash
-staple config set humanName "Your Name"     # once per machine
-staple settings set features.planning true --person
-```
-
-`features.planning` is a workspace setting, so it syncs to every device on the workspace.
-`staple plan enable --person` is another name for the same command. The first time it is turned
-on, staple adds the `idea` and `milestone` kinds and two undated horizons, Now and Next.
-
-Agents can read the setting with `staple settings get features.planning`, the `get_setting`
-tool or `show_about`. They cannot change it: the tool refuses and tells them to ask you.
+The one exception is a workspace whose issues already use an `idea` kind of their own for other
+work. Planning reserves that kind, so it is not set up there, and its commands, tools and the Plan
+view say why. Those issues are kept as they are.
 
 ### The toolbar
 
@@ -130,7 +125,7 @@ matures, is in [Idea or ticket](#idea-or-ticket).
   idea to the next free number, with a comment saying so, and the old number keeps naming it
   there. Nobody is asked to resolve anything.
 - **Ideas from before.** Ideas captured before idea numbers existed are numbered in the order they
-  were captured, the next time the workspace is opened or synced with planning on. Records already
+  were captured, the next time the workspace is opened or synced. Records already
   promoted get the number they keep beside their ticket number.
 
 ### A ticket that should have been an idea
@@ -466,9 +461,6 @@ ticket lists it under **Sparked ideas**, each opening in Plan. A ticket can spar
 ideas; an idea names one ticket, and an idea or a milestone is refused as its spark (an idea that
 is part of another is its sub-idea). The link stays when the idea is later scaffolded into an epic.
 
-With planning off, the chips and the Sparked ideas list are hidden; the links are kept and come
-back when planning is turned on again.
-
 ## 7. From started to shipped
 
 Once it is scaffolded, promoted or linked to work, the idea reads **started**. Its progress and
@@ -494,9 +486,9 @@ closing its last ticket leaves it open while another idea on it is still to be b
 being explored. A parent idea scheduled on a horizon brings its sub-ideas with it: a sub-idea
 with no horizon of its own counts, and waits, on its parent's horizon, and one you schedule on
 another horizon counts there instead. Drop the idea or move it to another horizon and the horizon
-ships on the work it holds. This holds on every device, and whether planning is on or off: with
-planning off, `staple milestone show` prints `held by plan` with how many ideas hold it, and
-closing it by hand is refused with the same count and a note to turn planning on to see them.
+ships on the work it holds. This holds on every device, including one that has the records but
+is not set up for planning yet: there `staple milestone show` prints `held by plan` with how many
+ideas hold it, and closing it by hand is refused with the same count.
 
 A parent idea's state is its own. Work under its sub-ideas shows on the parent as progress, dates
 and late or not-started counts, but it never starts, ships or reopens the parent.
@@ -628,23 +620,6 @@ the first one that is its own, and stops for you on the rest) and, when they all
 the earliest one starts. The horizon itself stays
 *planned* (nothing to queue) until its ideas become tickets.
 
-## 11. Turn it off
-
-Turn **Planning** off in **Settings → Features**, or run
-`staple settings set features.planning false --person`. Then:
-
-- Plan, its lenses, the idea tabs, the palette commands and the Tasks horizon chip, grouping and
-  filter disappear.
-- Planning commands, tools and routes refuse with one sentence that says planning is off.
-- Pickup answers and run briefs carry no horizon run settings, no plan steps and no
-  `horizon-plan` instruction, and a run never stops with `planning_needed`.
-- Horizons read as plain milestones and scaffolded epics as ordinary epics.
-- Ideas keep their idea numbers and stay out of tasks and pickup work. No new numbers are handed
-  out while planning is off.
-
-Nothing is deleted. Turn it on again and ideas, horizons, plan sections, links and run settings
-come back as they were.
-
 ## What agents can and cannot do
 
 > [!IMPORTANT]
@@ -657,8 +632,8 @@ come back as they were.
 > idea to exploring, and they may propose an idea shaped for you to accept.
 >
 > Agents cannot mark an idea shaped or move its maturity by hand, schedule ideas on horizons, set dates or order, re-parent ideas,
-> mark an idea delivered outside the tracker, reset baselines, create or change horizons, set a horizon's run setting, or turn planning on or
-> off. These need you, in the web UI or with `--person` on the CLI, which records the change
+> mark an idea delivered outside the tracker, reset baselines, create or change horizons, or set a horizon's run setting.
+> These need you, in the web UI or with `--person` on the CLI, which records the change
 > under your name. An agent that tries gets a `validation` refusal saying what it may do instead.
 
 ### Idea or ticket
@@ -666,8 +641,7 @@ come back as they were.
 Agents read these rules in the generated `.staple/AGENTS.md`, the Staple skill and the
 `create_task` and `capture_idea` tool descriptions, and file their work by them.
 
-With planning on, decide what a new piece of work is before you file it. First
-match wins. The CLI column leaves out the leading `staple`.
+Decide what a new piece of work is before you file it. First match wins. The CLI column leaves out the leading `staple`.
 
 | You have | File it as | MCP | CLI |
 |---|---|---|---|
@@ -686,9 +660,7 @@ even when it extends what the epic builds. For example, while working one rung o
 catalogue you find that every exercise needs a structural key naming its family.
 Nobody planned that, so it is an idea sparked by the rung's ticket. Never file a
 ticket to hold a brainstorm. A ticket that should have been an idea and that nobody
-has started becomes one with `convert_to_idea`. With planning off, ideas are
-hidden and none can be captured: use tickets, and bring a brainstorm to the person
-instead of filing it as work they did not ask for.
+has started becomes one with `convert_to_idea`.
 
 An idea's maturity is raw, exploring or shaped (or dropped):
 

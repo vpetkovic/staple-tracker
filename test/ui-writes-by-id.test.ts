@@ -41,21 +41,20 @@ describe("the page's writes, inside the renumber window", () => {
     await b.sync();
     const theirs = a.store.createIssue({ title: "A's second" });
     b.use();
-    b.store.addKind({ id: "milestone", label: "Milestone" }, "vp");
     const mine = b.store.createIssue({ title: "B's second" });
-    expect(mine.identifier).toBe("TRA-2");
+    expect(mine.identifier).toBe("TRA-4");
     const milestone = b.store.getIssue(
       (b.store.milestones().create({ title: "M" }, "vp") as { milestone: { identifier: string } }).milestone.identifier,
     ).id;
     b.store.milestones().addMember(milestone, mine.id, {}, "vp");
     b.store.queue().enqueue(mine.id, {}, "vp");
     await a.sync();
-    // B's issue moves off TRA-2, which is A's now.
+    // B's issue moves off TRA-4, which is A's now.
     await b.sync();
     await a.sync();
     await b.sync();
     const moved = b.store.getIssue(mine.id).identifier;
-    expect(moved).not.toBe("TRA-2");
+    expect(moved).not.toBe("TRA-4");
 
     process.env.STAPLE_DEVICE_ID = b.deviceId;
     b.use();
@@ -75,7 +74,7 @@ describe("the page's writes, inside the renumber window", () => {
     );
 
     // By number, the guard refuses — which the page must never meet.
-    expect((await post("/api/action", { ref: "TRA-2", type: "comment", body: "by number" })).status).toBe(409);
+    expect((await post("/api/action", { ref: "TRA-4", type: "comment", body: "by number" })).status).toBe(409);
 
     // By id, each goes through and lands on B's issue.
     const pinned = pinnedRef(rows, "tracker", moved);
@@ -95,7 +94,7 @@ describe("the page's writes, inside the renumber window", () => {
       type: "create",
       title: "A child of B's second",
       parent: pinnedRef(rows, "tracker", moved),
-      blockedBy: [pinnedRef(rows, "tracker", "TRA-2")],
+      blockedBy: [pinnedRef(rows, "tracker", "TRA-4")],
     });
     expect(created.status, await created.clone().text()).toBe(200);
     const child = (await created.json()) as { id: string; parentId: string };

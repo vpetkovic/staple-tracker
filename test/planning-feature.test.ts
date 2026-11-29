@@ -4,35 +4,23 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { buildBrief } from "../src/core/run-brief.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
+import { hidePlanning, restorePlanning, NOT_SET_UP } from "./fixtures/planning-hidden.js";
 
 const PERSON = { via: "cli" };
-const OFF = /Planning is off in this workspace/;
+const OFF = NOT_SET_UP;
 function workspace() {
   const db = openDb(":memory:");
   migrateWorkspace(db);
   return new WorkspaceStore(db, "larkspur", "LAR");
 }
 
-describe("the planning workspace flag", () => {
-  it("defaults off where never stored, is readable, and only a person can change or reset it", () => {
-    const store = workspace();
-    expect(store.settingValue("features.planning")).toMatchObject({ value: false, source: "default" });
-    expect(() => store.setSetting("features.planning", true, "agent")).toThrow(/trusted not to impersonate/);
-    expect(() => store.resetSetting("features.planning", "agent")).toThrow(/trusted not to impersonate/);
-    expect(() => store.plan().enable("agent")).toThrow(/trusted not to impersonate/);
-    store.setSetting("features.planning", true, "Larkspur owner", PERSON);
-    expect(store.planningOn()).toBe(true);
-    store.resetSetting("features.planning", "Larkspur owner", PERSON);
-    expect(store.planningOn()).toBe(false);
-    store.db.close();
-  });
-
+describe("planning while it is not set up", () => {
   it("refuses plan writes off and keeps ideas out of tasks, numbers, checkout and pickup in both states", () => {
     const store = workspace();
     expect(() => store.plan().capture({ title: "Hidden" }, "agent")).toThrow(OFF);
-    store.setSetting("features.planning", true, "owner", PERSON);
+    store.plan().upgradeRecords();
     const idea = store.plan().capture({ title: "Larkspur idea" }, "agent");
-    store.setSetting("features.planning", false, "owner", PERSON);
+    hidePlanning(store);
     expect(() => store.plan().capture({ title: "Hidden" }, "agent")).toThrow(OFF);
     expect(store.listIssues({ includeResolved: true }).map(i => i.id)).not.toContain(idea.id);
     expect(store.listIssues({ kind: ["idea"], includeResolved: true })).toEqual([]);
@@ -40,7 +28,7 @@ describe("the planning workspace flag", () => {
     expect(() => store.checkoutIssue(idea.id, "agent")).toThrow();
     expect(() => store.queue().enqueue(idea.id, {}, "agent")).toThrow();
     expect(() => store.updateIssue(idea.id, { kind: "task" }, "agent")).toThrow();
-    expect(() => store.createIssue({ title: "Bypass", kind: "idea", createdBy: "agent" })).toThrow(OFF);
+    expect(() => store.createIssue({ title: "Bypass", kind: "idea", createdBy: "agent" })).toThrow(/"idea"/);
     expect(store.getIssue(idea.id).identifier).toMatch(/^I-[A-Z]+-\d+$/);
     expect(store.queue().effectiveQueue().rows.some(row => row.issueId === idea.id)).toBe(false);
     store.db.close();
@@ -48,7 +36,7 @@ describe("the planning workspace flag", () => {
 
   it("restores every stored idea, horizon, section, link and run setting byte for byte", () => {
     const store = workspace();
-    store.setSetting("features.planning", true, "owner", PERSON);
+    store.plan().upgradeRecords();
     const horizon = store.plan().view().horizons[0]!;
     const idea = store.plan().capture({ title: "Larkspur launch", maturity: "shaped", plan: READY_PLAN, horizon: horizon.id }, "owner", { person: PERSON });
     const task = store.createIssue({ title: "Larkspur work", createdBy: "agent" });
@@ -57,10 +45,10 @@ describe("the planning workspace flag", () => {
     const bytes = () => JSON.stringify(["issues", "documents", "plan_links", "plan_rows", "plan_members", "milestone_members"].map(table => store.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()));
     const before = bytes();
     const view = store.plan().view();
-    store.setSetting("features.planning", false, "owner", PERSON);
+    hidePlanning(store);
     expect(store.planningOn()).toBe(false);
     expect(store.listIssues({ includeResolved: true }).find(i => i.id === horizon.id)?.kind).toBe("milestone");
-    store.setSetting("features.planning", true, "owner", PERSON);
+    restorePlanning(store);
     expect(bytes()).toBe(before);
     expect(store.plan().view()).toEqual(view);
     store.db.close();
@@ -70,14 +58,14 @@ describe("the planning workspace flag", () => {
 
 it("horizon-run instructions are absent from next, detail, continue and run briefs while OFF", () => {
   const store = workspace();
-  store.setSetting("features.planning", true, "owner", PERSON);
+  store.plan().upgradeRecords();
   const horizon = store.plan().view().horizons[0]!;
   const idea = store.plan().capture({ title: "Larkspur release", maturity: "shaped", plan: READY_PLAN, horizon: horizon.id }, "owner", { person: PERSON });
   const epic = store.plan().promote(idea.id, "owner", { person: PERSON });
   const task = store.createIssue({ title: "Larkspur task", parent: epic.id });
   store.plan().setHorizonRun(horizon.id, { mode: "epic", goal: ["Larkspur ships"] }, "owner", { person: PERSON });
   for (const enabled of [true, false, true]) {
-    store.setSetting("features.planning", enabled, "owner", PERSON);
+    (enabled ? restorePlanning : hidePlanning)(store);
     const instructions = store.instructions(task.id);
     expect(instructions.some(i => i.key === "horizon-run")).toBe(enabled);
     const context = store.context(task.id);
@@ -90,13 +78,13 @@ it("horizon-run instructions are absent from next, detail, continue and run brie
 
 it("continue_run omits horizon instructions while OFF", () => {
   const store = workspace();
-  store.setSetting("features.planning", true, "owner", PERSON);
+  store.plan().upgradeRecords();
   const horizon = store.plan().view().horizons[0]!;
   const idea = store.plan().capture({ title: "Larkspur goal", maturity: "shaped", plan: READY_PLAN, horizon: horizon.id }, "owner", { person: PERSON });
   const epic = store.plan().promote(idea.id, "owner", { person: PERSON });
   const task = store.createIssue({ title: "Larkspur pickup", parent: epic.id });
   store.plan().setHorizonRun(horizon.id, { mode: "epic", goal: ["Larkspur ships"] }, "owner", { person: PERSON });
-  store.setSetting("features.planning", false, "owner", PERSON);
+  hidePlanning(store);
   store.runs().start({ actor: "worker", scope: epic.id });
   const answer = store.runs().continue({ actor: "worker" });
   expect(answer.action).toBe("take");

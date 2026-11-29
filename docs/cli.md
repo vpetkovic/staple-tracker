@@ -61,7 +61,7 @@ Guide: [Install and first workspace](getting-started.md).
 | Command | What it does |
 |---|---|
 | `staple` | Set this repository up if it needs it, then open the web UI. `--yes` takes the defaults. |
-| `staple init [--yes] [--slug s] [--no-planning]` | Create and register a workspace, write `.staple/AGENTS.md` for agents, and exit. `--global <slug>` makes one outside any repository. A new workspace starts with [planning](plan.md) on, its horizons Now and Next taking the first two ticket numbers; `--no-planning` starts it without. An existing workspace keeps its own setting. A slug another workspace already holds is refused (exit 4) before anything is written; retry with `--slug <other>`. |
+| `staple init [--yes] [--slug s]` | Create and register a workspace, write `.staple/AGENTS.md` for agents, and exit. `--global <slug>` makes one outside any repository. A workspace is set up for [planning](plan.md), its horizons Now and Next taking the first two ticket numbers in a new one. A slug another workspace already holds is refused (exit 4) before anything is written; retry with `--slug <other>`. |
 | `staple install [--yes] [--update-path]` | Install a runtime so `staple` is on your PATH. `install status` shows it; `--rollback` returns to the previous one. |
 | `staple doctor [--json] [--db <path> \| --ws <slug>]` | Check the home, config, workspace, UI port and runtime, read-only. Without `--db` or `--ws` it checks the workspace found from the current directory (`--dir` names another directory). Exits 1 when a check fails and prints the repair. |
 | `staple doctor --fix --only <check> --yes` | Apply one named repair. |
@@ -92,7 +92,7 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple new <title>` | File a ticket. `-d text`, `-p priority`, `--parent R`, `--kind K`, `--blocked-by R1,R2`, `--estimate 2h`, `--criteria "a;b"`, `--assignee A`. |
 | `staple new <title> --found-in R [--blocks [S]]` | File a review finding. `--found-in R` records the ticket it was found in: `staple show` lists it under that ticket's findings and names R as its found-in ticket. `--blocks` also makes it a blocker of R, in the same write; `--blocks S` blocks S instead (an identifier such as `APP-1`), which must be R's parent, an ancestor or its milestone. A finding is a blocker while it blocks one of those, and a follow-up otherwise. Blocking a finished ticket is refused, naming the open parent or milestone to block instead. |
 | `staple ls` | List open tickets. `--status s1,s2`, `--kind k`, `--assignee A`, `-q text`; `--all` includes finished ones. |
-| `staple show <ref>` | One ticket in full: status, claim, time, parents, blockers, findings, comments, documents and files. With planning on, a scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). |
+| `staple show <ref>` | One ticket in full: status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). |
 | `staple tree [ref]` | Tickets as a tree under their epics. |
 | `staple board` | A kanban board in the terminal. |
 | `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. |
@@ -194,8 +194,8 @@ staple milestone criterion APP-7 1 --met --evidence APP-4
 
 ### The plan
 
-Guide: [Planning](plan.md). On for a new workspace: these commands refuse while
-`features.planning` is false, which a workspace made by an older build keeps until a person turns it on. Ideas and horizons sit above the tracker: they are never queued,
+Guide: [Planning](plan.md). Every workspace has it; these commands refuse only where issues use
+the reserved `idea` kind for other work. Ideas and horizons sit above the tracker: they are never queued,
 checked out or listed by `ls`. Maturity, horizons, dates and the baseline are the person's and
 need `--person`, which records the change under `humanName`. Writing a raw idea's plan sections,
 task rows, questions, decisions or research moves it to exploring, whoever writes them; capture,
@@ -203,7 +203,6 @@ import and title or brief edits do not.
 
 | Command | What it does |
 |---|---|
-| `staple plan enable --person` | Set `features.planning` true, initializing the `idea` and `milestone` kinds and the default horizons Now and Next. The same switch is in **Settings → Features**. |
 | `staple plan show` / `staple horizon ls` | Horizons in order, with their late and not-started counts and their run setting. |
 | `staple idea ls` | Ideas with their idea number, stage, horizon and progress. `--maturity M`, `--horizon H` filter. An idea has no ticket number until it is promoted; it has an idea number, `I-<PREFIX>-<n>`, from capture on, kept once promoted. Every `<ref>` takes it (`I-STA-12`, any case, or `I-12` in its own workspace), the ticket number once promoted, or the id. |
 | `staple idea new <title>` | Capture a raw idea: a brainstorm, or a new capability nobody planned. A defect is a ticket, and what the ticket you hold needs is fixed in it ([Idea or ticket](plan.md#idea-or-ticket)). `--brief T`, `--parent REF`, `--sparked-by TICKET` (the ticket whose work turned it up: `idea show` prints it, and `staple show` of the ticket lists the idea under `sparked:`). |
@@ -288,7 +287,7 @@ Guide: [Several repositories](hub.md).
 |---|---|
 | `staple hub` | Every workspace registered on this machine. `hub links` and `hub events` cover the ones between them. |
 | `staple discover <root>` | Find workspaces under a folder; `--all-found --yes` or `--select a,b --yes` registers them. |
-| `staple add <path> --yes` | Register one repository. A new workspace starts with planning on; `--no-planning` starts it without. |
+| `staple add <path> --yes` | Register one repository. A new workspace is set up for planning. |
 | `staple hub unregister <slug>` | Drop one entry. The workspace itself is untouched. |
 | `staple hub prune [--yes]` | Drop entries whose folder is gone. Without `--yes` it only shows them. |
 | `staple hub unlink <blocker> <blocked>` | Remove a cross-repository link. |

@@ -109,22 +109,21 @@ beforeAll(async () => {
       ws.store.createIssue({ title: `${title} (${slug})` });
     }
     if (slug === "alpha") {
-      // A milestone with one member, for the Milestones view's member menu (ALP-5 holds ALP-4).
-      ws.store.addKind({ id: "milestone", label: "Milestone" }, null);
+      // A milestone with one member, for the Milestones view's member menu (ALP-7 holds ALP-6).
       ws.store.milestones().create({ title: "October cut" }, null);
-      ws.store.milestones().addMember("ALP-5", "ALP-4", {}, null);
+      ws.store.milestones().addMember("ALP-7", "ALP-6", {}, null);
     }
     if (slug === "beta") {
       // One task waiting on another (the Tasks rows carry dependency badges), and an epic
       // holding two more, one waiting on the other: the Graph has a canvas, a toolbar and
       // an epic box to test on.
-      ws.store.setBlockedBy("BET-2", ["BET-1"], null);
+      ws.store.setBlockedBy("BET-4", ["BET-3"], null);
       ws.store.createIssue({ title: "Release plan (beta)", kind: "epic" });
-      ws.store.createChild("BET-5", { title: "Cut the release branch (beta)" });
-      ws.store.createChild("BET-5", { title: "Publish the release notes (beta)" });
-      ws.store.setBlockedBy("BET-7", ["BET-6"], null);
-      // BET-6 both waits and blocks: two badges side by side on a wide row.
-      ws.store.setBlockedBy("BET-6", ["BET-2"], null);
+      ws.store.createChild("BET-7", { title: "Cut the release branch (beta)" });
+      ws.store.createChild("BET-7", { title: "Publish the release notes (beta)" });
+      ws.store.setBlockedBy("BET-9", ["BET-8"], null);
+      // BET-8 both waits and blocks: two badges side by side on a wide row.
+      ws.store.setBlockedBy("BET-8", ["BET-4"], null);
     }
     ws.store.db.close();
   }
@@ -396,12 +395,12 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     const { page: p, context } = await page("/?ws=alpha&view=tasks");
     await tapView(p, "milestones");
     await settle(p, 600);
-    if ((await count(p, '[data-member-actions="ALP-4"]')) === 0) {
+    if ((await count(p, '[data-member-actions="ALP-6"]')) === 0) {
       await p.getByRole("button", { name: /October cut/ }).first().tap();
       await settle(p, 600);
     }
     const before = p.url();
-    await tap(p, '[data-member-actions="ALP-4"]');
+    await tap(p, '[data-member-actions="ALP-6"]');
     await settle(p);
     await tap(p, '[role=menu] [data-menu-item="open"]');
     await settle(p, 800);
@@ -570,11 +569,11 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     const { page: p, context } = await page("/?ws=alpha&view=milestones");
     await settle(p, 500);
     // A phone lists the milestones first; the plan (and its members) is one tap in.
-    if ((await count(p, '[data-member-actions="ALP-4"]')) === 0) {
+    if ((await count(p, '[data-member-actions="ALP-6"]')) === 0) {
       await p.getByRole("button", { name: /October cut/ }).first().tap();
       await settle(p, 600);
     }
-    await tap(p, '[data-member-actions="ALP-4"]');
+    await tap(p, '[data-member-actions="ALP-6"]');
     await settle(p);
     expect(await count(p, "[role=menu]")).toBe(1);
     await back(p);
@@ -658,11 +657,11 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     await settle(graph.page, 600);
     for (const control of ["Zoom In", "Zoom Out", "Fit View"]) await atLeast44(graph.page, `.react-flow__controls-button[aria-label="${control}"]`);
     // The epic's box is wider than a phone and its chevron sits at the right end.
-    await dragIntoView(graph, '[aria-label="collapse BET-5"]');
-    expect((await atLeast44(graph.page, '[aria-label="collapse BET-5"]')).drawnH).toBeLessThan(20);
-    await graph.page.locator('[aria-label="collapse BET-5"]').tap();
+    await dragIntoView(graph, '[aria-label="collapse BET-7"]');
+    expect((await atLeast44(graph.page, '[aria-label="collapse BET-7"]')).drawnH).toBeLessThan(20);
+    await graph.page.locator('[aria-label="collapse BET-7"]').tap();
     await settle(graph.page, 600);
-    expect((await atLeast44(graph.page, '[aria-label="expand BET-5"]')).drawnH).toBeLessThan(20);
+    expect((await atLeast44(graph.page, '[aria-label="expand BET-7"]')).drawnH).toBeLessThan(20);
     await graph.context.close();
 
     // The old Estimates address opens Analytics on its Estimates lens, for the same workspace.
@@ -723,10 +722,10 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     ]) {
       await atLeast44(p, control);
     }
-    await atLeast44(p, 'button[aria-label="Actions for BET-2"]');
+    await atLeast44(p, 'button[aria-label="Actions for BET-4"]');
     // The disclosure keeps its drawn 16px and a 44px target — expanded as well as collapsed
     // (the button used to rotate, turning a 16×44 box into a 44×16 one).
-    const chevron = '.staple-row-chevron[aria-label$="BET-5"]';
+    const chevron = '.staple-row-chevron[aria-label$="BET-7"]';
     expect((await atLeast44(p, chevron)).drawnH).toBe(16);
     await p.locator(chevron).tap();
     await settle(p, 400);
@@ -735,8 +734,8 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
       await p.locator(chevron).tap();
       await settle(p, 400);
     }
-    // Every badge, the two side by side on BET-6's row included.
-    expect(await count(p, '.staple-row:has([aria-label="Actions for BET-6"]) .staple-dep-badge')).toBe(2);
+    // Every badge, the two side by side on BET-8's row included.
+    expect(await count(p, '.staple-row:has([aria-label="Actions for BET-8"]) .staple-dep-badge')).toBe(2);
     const badges = await count(p, ".staple-dep-badge");
     for (let index = 0; index < badges; index++) expect((await atLeast44(p, ".staple-dep-badge", index)).drawnH).toBe(20);
     await context.close();
@@ -744,11 +743,11 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     // The Graph frames a tablet at zoom 1, where its handles are drawn smallest.
     const graph = await page("/?ws=beta&view=graph", TABLET);
     await settle(graph.page, 800);
-    await dragIntoView(graph, '[aria-label="collapse BET-5"]');
-    expect((await atLeast44(graph.page, '[aria-label="collapse BET-5"]')).drawnH).toBeLessThan(20);
-    await graph.page.locator('[aria-label="collapse BET-5"]').tap();
+    await dragIntoView(graph, '[aria-label="collapse BET-7"]');
+    expect((await atLeast44(graph.page, '[aria-label="collapse BET-7"]')).drawnH).toBeLessThan(20);
+    await graph.page.locator('[aria-label="collapse BET-7"]').tap();
     await settle(graph.page, 600);
-    expect((await atLeast44(graph.page, '[aria-label="expand BET-5"]')).drawnH).toBeLessThan(20);
+    expect((await atLeast44(graph.page, '[aria-label="expand BET-7"]')).drawnH).toBeLessThan(20);
     await graph.context.close();
   }, 30_000);
 

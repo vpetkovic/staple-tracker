@@ -13,6 +13,7 @@ import { StapleError } from "../src/core/types.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
+import { hidePlanning, restorePlanning } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 const REPO = "5eed0000-0000-4000-8000-0000000005b6";
@@ -35,7 +36,7 @@ describe("converting a ticket on one device", () => {
     migrateWorkspace(db);
     store = new WorkspaceStore(db, "test", "TST");
     plan = store.plan();
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
   });
 
   const outbox = () => (store.db.prepare("SELECT COUNT(*) AS n FROM sync_outbox").get() as { n: number }).n;
@@ -136,14 +137,14 @@ describe("converting a ticket on one device", () => {
     expect(gate).not.toContain("was started");
   });
 
-  it("is hidden with planning off, with nothing deleted, on the number it left too", () => {
+  it("stays out of the task list while planning is not set up, with nothing deleted, and its old number still names it", () => {
     const ticket = store.createIssue({ title: "Misfiled" });
     plan.convertTicket(ticket.identifier, "agent");
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
-    expect(() => store.getIssue(ticket.identifier)).toThrow(/No issue matches/);
+    hidePlanning(store);
+    expect(store.getIssue(ticket.identifier).id).toBe(ticket.id);
     expect(store.listIssues({ q: ticket.identifier }).map((issue) => issue.id)).not.toContain(ticket.id);
-    expect(refused(() => plan.convertTicket(store.createIssue({ title: "Another" }).identifier, "agent")).message).toContain("Planning is off");
-    store.setSetting("features.planning", true, "vp", { via: "settings" });
+    expect(refused(() => plan.convertTicket(store.createIssue({ title: "Another" }).identifier, "agent")).message).toContain("Planning is not set up");
+    restorePlanning(store);
     expect(store.getIssue(ticket.identifier)).toMatchObject({ id: ticket.id, kind: "idea", ticketNumber: ticket.identifier });
   });
 });
@@ -174,7 +175,7 @@ describe("a conversion across devices", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const ticket = a.store.createIssue({ title: "Misfiled discovery" });
       const child = a.store.createIssue({ title: "Its part", parent: ticket.identifier });
       a.store.addComment(ticket.identifier, "context", "agent", "agent");
@@ -207,7 +208,7 @@ describe("a conversion across devices", () => {
       const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const ticket = a.store.createIssue({ title: "Twice misfiled" });
       const child = a.store.createIssue({ title: "Its child", parent: ticket.identifier });
       const grandchild = a.store.createIssue({ title: "Its grandchild", parent: child.identifier });

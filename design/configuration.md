@@ -54,7 +54,6 @@ Those six are every registered setting today:
 | `machine.setupComplete` | global | `true`, `false` | `false` | `staple config set setupComplete <value>` |
 | `kinds.default` | workspace | a configured kind id | `task` | `staple settings set kinds.default <kind>` |
 | `kinds.appearance` | workspace | a map of kind id to glyph (below) | `{}` | the web Settings → Task types; a map cannot be typed at `settings set` or sent through `set_setting` |
-| `features.planning` | workspace | boolean | `false` (`staple init` stores `true` in a new workspace) | Person only: Settings → Features or `staple settings set features.planning true --person` |
 | `queue.policy` | workspace | `advisory`, `strict` | `advisory` | `staple settings set queue.policy <value>` |
 
 A workspace key is refused on the config surface and a global key is refused
@@ -422,18 +421,13 @@ A failed migration additionally needs `--keep legacy|new`.
 
 ### Planning
 
-`features.planning` synchronizes with workspace settings and defaults false; `staple init`
-stores true in a workspace whose database and identity it has just made, so a new workspace
-starts with planning on, and a clone or join target takes the shared workspace's value by sync. Only a person
-changes it; agent `set_setting` refuses, while `get_setting` and `show_about` report it.
-Turning it on initializes planning in the same transaction. Turning it off hides and refuses
-the planning layer on UI, CLI, MCP and HTTP, including horizon-run instructions, without
-deleting data. Ideas stay unnumbered and unavailable for pickup in either state. See
-[the plan](plan.md) for the behavior and schema contract.
+Planning has no setting: every workspace has it, set up the first time it is opened or
+synchronized. `features.planning`, the switch it had until 2026-11, is no longer registered; a
+stored value is kept as an unknown key and never read. See [the plan](plan.md#every-workspace-has-it)
+for the behavior and schema contract.
 
 The UI is the person, and the UI token is the person's. An authenticated HTTP
 `/api/settings` request therefore declares a person decision. The CLI's `--person`
 declares the configured `humanName`. These declarations use the existing person
 model, not a separate authentication boundary: agents are trusted not to impersonate
-the person by using that token or `--person`. Agent tools can read `features.planning`
-with `get_setting`; they must ask the person to change it.
+the person by using that token or `--person`.

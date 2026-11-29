@@ -217,13 +217,13 @@ describe("a repository an empty device joined first", () => {
     fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
     const laptop = fleet.machine("laptop");
     const joined = await laptop.sync();
-    expect(joined.seed?.uploaded).toBe(0);
+    // Its planning setup is all it holds: the two horizons (Now, Next) and the two kinds they need.
+    expect(joined.seed?.uploadedByEntity).toEqual({ issue: 2, kind: 2 });
 
     const workstation = fleet.connect("workstation", fleet.prepare("workstation"));
     const first = workstation.store.createIssue({ title: "Real work" });
     workstation.store.createIssue({ title: "More real work", kind: "bug" });
     workstation.store.queue().enqueue(first.id, { note: "First, and why" }, "alice");
-    workstation.store.addKind({ id: "milestone" });
     const ids = (kinds(workstation.db) as Array<{ id: string }>).map((row) => row.id);
     workstation.store.applyKindOps([{ op: "reorder", ids: ["milestone", ...ids.filter((id) => id !== "milestone")] }]);
     workstation.store.removeStatus("in_review");

@@ -79,7 +79,6 @@ beforeAll(async () => {
   origin = `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}`;
 
   // Now, dated: a promoted epic with two tasks (one done), and an idea with three rows and no tickets.
-  expect((await http("/api/settings", { target: "settings", ops: [{ op: "set", key: "features.planning", value: true }] })).status).toBe(200);
   const plan = (await http(`/api/plan?ws=${WS}`)).body as unknown as { horizons: Horizon[] };
   const now = plan.horizons[0]!;
   horizonRef = now.identifier;
@@ -146,26 +145,5 @@ describe("a horizon's accounting on every surface", () => {
     for (const horizon of [fromCli, fromMcp, fromPage]) expect(horizon).toMatchObject(expected);
     expect((await cli("horizon", "ls", "--ws", WS)).stdout).toMatch(/2\/2 100% incomplete · 1 unsized/);
     expect((await cli("milestone", "show", next.identifier, "--ws", WS)).stdout).toContain("progress 2/2 100% incomplete · 0 planned · 1 unsized · 2 leaves");
-  });
-
-  it("reads as a plain milestone with planning off: ticket leaves only, no planned work", async () => {
-    expect((await http("/api/settings", { target: "settings", ops: [{ op: "set", key: "features.planning", value: false }] })).status).toBe(200);
-    const shown = (await cliJson("milestone", "show", horizonRef)) as { progress: Progress };
-    expect(shown.progress).not.toHaveProperty("planned");
-    expect(shown.progress).not.toHaveProperty("unsized");
-    expect(shown.progress).toMatchObject({ countable: 2, percent: 50 });
-    const got = toolPayload(await mcp.call("get_milestone", { ws: WS, ref: horizonRef })) as { progress: Progress };
-    expect(got.progress).not.toHaveProperty("planned");
-    const text = await cli("milestone", "show", horizonRef, "--ws", WS);
-    expect(text.stdout).toContain("progress 1/2 50% · 2 leaves");
-  });
-
-  it("names a horizon's hold with planning off, where its ideas are hidden", async () => {
-    // Off since the test above. Checkout API, Invoice search and Audit trail are not shipped; Reporting is their umbrella.
-    expect((await cli("milestone", "show", horizonRef, "--ws", WS)).stdout).toContain("held by plan · 3 ideas on it not shipped yet");
-    expect(toolPayload(await mcp.call("get_milestone", { ws: WS, ref: horizonRef }))).toMatchObject({ heldByPlan: 3 });
-    const refused = await cli("status", horizonRef, "done", "--ws", WS);
-    expect(refused.status).not.toBe(0);
-    expect(refused.stderr).toContain("is held by 3 scheduled ideas that have not shipped; turn planning on to see them.");
   });
 });

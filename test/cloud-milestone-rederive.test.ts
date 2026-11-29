@@ -53,7 +53,6 @@ async function staleFleet(): Promise<{ a: Machine; b: Machine; m: string; t: str
   const a = fleet.machine("a");
   await a.sync();
   a.use();
-  a.store.addKind({ id: "milestone", label: "Milestone" }, "a");
   const t = a.store.createIssue({ title: "T" }).id;
   const view = a.store.milestones().create({ title: "M" }, "a") as { milestone: { identifier: string } };
   const m = a.store.getIssue(view.milestone.identifier).id;

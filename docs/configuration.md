@@ -82,7 +82,6 @@ syncs it sees the same value.
 | `filters.saved` | a JSON list of `{"name", "address"}` | `[]` | The web UI's [saved filters](web-ui.md#3-tasks-the-whole-tree), saved, renamed and deleted from its command palette. Each address is the query string the page writes for a view, its filters and its search, such as `?view=tasks&status=in_review`, at most 2000 characters, and never carries the workspace, an open ticket or a token. A name is one line of at most 80 characters, used once ignoring case, and a workspace keeps at most 50 |
 | `kinds.default` | a kind from `staple kinds ls` | `task` | The kind a new ticket gets when none is given |
 | `kinds.appearance` | an icon per kind | built-in icons | The icon each kind shows; set it in the web UI under **Settings → Task types** |
-| `features.planning` | `true`, `false` | `false`; `staple init` stores `true` in a new workspace | Turns on [planning](plan.md): ideas, horizons and the Plan view. A workspace made by an older build, or never given a value, reads the default. Only a person changes it, under **Settings → Features** or with `--person`; turning it off keeps the data |
 
 ```bash
 staple settings set queue.policy strict

@@ -56,12 +56,12 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
 
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
+  expect((await cli("init", "--global", WS)).status).toBe(0);
   expect((await cli("new", "Contract root task", "--ws", WS)).status).toBe(0);
   writeFileSync(planFile, "# plan v1\n");
-  expect((await cli("doc", "CON-1", "plan", "--put", planFile, "--ws", WS)).status).toBe(0);
+  expect((await cli("doc", "CON-3", "plan", "--put", planFile, "--ws", WS)).status).toBe(0);
   // One holder, established once, so all three surfaces see the same conflict.
-  expect((await cli("start", "CON-1", "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
+  expect((await cli("start", "CON-3", "--agent", CONTRACT_AGENT, "--ws", WS)).status).toBe(0);
 
   mcp = await startMcpClient({ home, cwd: emptyDir, agent: INTRUDER });
   ui = startUiServer({ port: 0, hub: false, ws: WS });
@@ -100,10 +100,10 @@ function cases(): CrossCase[] {
     {
       label: "checkout conflict",
       expected: ERROR_CONTRACT.checkoutConflict(CONTRACT_AGENT),
-      mcp: async () => mcpEnvelope(await mcp.call("checkout_task", { ref: "CON-1", ws: WS })),
-      cli: async () => await cli("start", "CON-1", "--agent", INTRUDER, "--ws", WS, "--json"),
+      mcp: async () => mcpEnvelope(await mcp.call("checkout_task", { ref: "CON-3", ws: WS })),
+      cli: async () => await cli("start", "CON-3", "--agent", INTRUDER, "--ws", WS, "--json"),
       cliExit: CLI_EXIT_CODES.conflict!,
-      http: () => httpJson("/api/action", { method: "POST", body: JSON.stringify({ type: "checkout", ref: "CON-1" }) }),
+      http: () => httpJson("/api/action", { method: "POST", body: JSON.stringify({ type: "checkout", ref: "CON-3" }) }),
     },
     {
       label: "not_found",
@@ -117,15 +117,15 @@ function cases(): CrossCase[] {
       label: "revision_conflict",
       expected: ERROR_CONTRACT.revisionConflict(1),
       mcp: async () =>
-        mcpEnvelope(await mcp.call("put_document", { ref: "CON-1", key: "plan", body: "x", base_revision: 99, ws: WS })),
-      cli: async () => await cli("doc", "CON-1", "plan", "--put", planFile, "--base", "99", "--ws", WS, "--json"),
+        mcpEnvelope(await mcp.call("put_document", { ref: "CON-3", key: "plan", body: "x", base_revision: 99, ws: WS })),
+      cli: async () => await cli("doc", "CON-3", "plan", "--put", planFile, "--base", "99", "--ws", WS, "--json"),
       cliExit: CLI_EXIT_CODES.revision_conflict!,
       // KNOWN: /api/document is GET-only, so HTTP cannot raise this.
       http: null,
     },
     {
       label: "duplicate",
-      expected: ERROR_CONTRACT.duplicate("CON-1"),
+      expected: ERROR_CONTRACT.duplicate("CON-3"),
       mcp: async () => mcpEnvelope(await mcp.call("create_task", { title: "Contract root task", ws: WS })),
       cli: async () => await cli("new", "Contract root task", "--ws", WS, "--json"),
       cliExit: CLI_EXIT_CODES.duplicate!,
@@ -161,12 +161,12 @@ describe("the same logical error yields the same triple on every surface", () =>
 describe("surface-specific framing around a shared triple", () => {
   it("each surface wraps the SAME envelope in its own transport signal", async () => {
     // MCP: in-band isError, no exception, no structuredContent.
-    const mcpResult = await mcp.call("checkout_task", { ref: "CON-1", ws: WS });
+    const mcpResult = await mcp.call("checkout_task", { ref: "CON-3", ws: WS });
     expect(mcpResult.isError).toBe(true);
     expect(mcpResult.structuredContent).toBeUndefined();
 
     // CLI: exit code + exactly one JSON line on stderr, nothing on stdout.
-    const cliResult = await cli("start", "CON-1", "--agent", INTRUDER, "--ws", WS, "--json");
+    const cliResult = await cli("start", "CON-3", "--agent", INTRUDER, "--ws", WS, "--json");
     expect(cliResult.status).toBe(CLI_EXIT_CODES.conflict);
     expect(cliResult.stdout).toBe("");
     expect(cliResult.stderr.trim().split("\n")).toHaveLength(1);
@@ -174,7 +174,7 @@ describe("surface-specific framing around a shared triple", () => {
     // HTTP: 409 + a body carrying both `message` and the legacy `error` key.
     const { status, body } = await httpJson("/api/action", {
       method: "POST",
-      body: JSON.stringify({ type: "checkout", ref: "CON-1" }),
+      body: JSON.stringify({ type: "checkout", ref: "CON-3" }),
     });
     expect(status).toBe(409);
     expect(body.error).toBe(body.message);
@@ -187,18 +187,18 @@ describe("surface-specific framing around a shared triple", () => {
 
   it("retryable is a property of the error, not of the surface", async () => {
     const mcpEnv = mcpEnvelope(
-      await mcp.call("put_document", { ref: "CON-1", key: "plan", body: "x", base_revision: 99, ws: WS }),
+      await mcp.call("put_document", { ref: "CON-3", key: "plan", body: "x", base_revision: 99, ws: WS }),
     );
     const cliEnv = cliEnvelope(
-      await cli("doc", "CON-1", "plan", "--put", planFile, "--base", "99", "--ws", WS, "--json"),
+      await cli("doc", "CON-3", "plan", "--put", planFile, "--base", "99", "--ws", WS, "--json"),
     );
     expect(mcpEnv.retryable).toBe(true);
     expect(cliEnv.retryable).toBe(true);
 
-    const mcpConflict = mcpEnvelope(await mcp.call("checkout_task", { ref: "CON-1", ws: WS }));
+    const mcpConflict = mcpEnvelope(await mcp.call("checkout_task", { ref: "CON-3", ws: WS }));
     const httpConflict = await httpJson("/api/action", {
       method: "POST",
-      body: JSON.stringify({ type: "checkout", ref: "CON-1" }),
+      body: JSON.stringify({ type: "checkout", ref: "CON-3" }),
     });
     expect(mcpConflict.retryable).toBe(false);
     expect(httpConflict.body.retryable).toBe(false);

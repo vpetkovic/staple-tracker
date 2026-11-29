@@ -13,7 +13,7 @@
  * Determinism: one scratch STAPLE_HOME per run, workspaces created through the
  * `init` TOOL (never initWorkspace()), a server cwd that contains no workspace
  * so resolution must go through `ws`, and a fresh hub so the minted prefixes
- * (CON, then CONA) and issue numbers (CON-1..CON-4) are fixed.
+ * (CON, then CONA) and issue numbers (CON-3..CON-6) are fixed.
  *
  * Cost: two server spawns (one with STAPLE_AGENT, one without for the
  * missing-actor projection) and ONE scripted pass whose results every test then
@@ -62,6 +62,8 @@ let tempRoots: string[];
 const rec = new Map<string, ToolCallResult>();
 /** The cursor list_tasks handed back on page 1 — replayed verbatim, never parsed. */
 let page1Cursor: string;
+/** The last event init's planning setup journaled; the fixture's own events follow it. */
+let setupSeq: number;
 
 function norm(value: unknown): unknown {
   return normalize(value, tempRoots);
@@ -78,7 +80,7 @@ function got(label: string): ToolCallResult {
  * golden exactly, and the text block carries the same payload (arrays wrap to
  * {items}, mirroring mcp.ts structured()).
  */
-/** The worklog reminder CON-1's holder gets on its writes until it checkpoints. */
+/** The worklog reminder CON-3's holder gets on its writes until it checkpoints. */
 const missingWorklog = {
   state: "missing",
   tenureSince: ISO,
@@ -86,7 +88,7 @@ const missingWorklog = {
   writtenAt: null,
   author: null,
   action:
-    'CON-1 has no worklog yet. Write a current worklog with Done, Next, and Files touched sections, each with content (say "none" when appropriate): staple checkpoint CON-1 --done "..." --next "..." --files "..." --json (or staple doc CON-1 worklog --put <file>). Update it at every milestone and before handoff; comments alone are not a checkpoint.',
+    'CON-3 has no worklog yet. Write a current worklog with Done, Next, and Files touched sections, each with content (say "none" when appropriate): staple checkpoint CON-3 --done "..." --next "..." --files "..." --json (or staple doc CON-3 worklog --put <file>). Update it at every milestone and before handoff; comments alone are not a checkpoint.',
 };
 
 function assertGolden(label: string, expected: Record<string, unknown>): void {
@@ -104,7 +106,7 @@ function attemptGolden(over: Record<string, unknown> = {}): Record<string, unkno
   return {
     id: UUID,
     issueId: UUID,
-    identifier: "CON-1",
+    identifier: "CON-3",
     agent: CONTRACT_AGENT,
     role: "worker",
     ordinal: 1,
@@ -154,10 +156,14 @@ beforeAll(async () => {
   };
 
   // --- workspaces (via the init TOOL, per the ticket) ---
-  await call("init", "init", { global: true, slug: "contract", planning: false });
-  await call("init_two", "init", { global: true, slug: "contract-two", planning: false });
+  await call("init", "init", { global: true, slug: "contract" });
+  await call("init_two", "init", { global: true, slug: "contract-two" });
+  // Init's planning setup (the idea and milestone kinds, the horizons Now and Next) journals
+  // the first events; events_since below starts after them, at the fixture's own creates.
+  const setupEvents = toolPayload(await harness.call("events_since", { since: 0, limit: 100, ws: WS })) as Array<{ seq: number }>;
+  setupSeq = setupEvents.at(-1)!.seq;
 
-  // --- fixture tree: CON-1 root, CON-2 idempotent, CON-3 blocker, CON-4 child ---
+  // --- fixture tree: CON-3 root, CON-4 idempotent, CON-5 blocker, CON-6 child ---
   await call("create", "create_task", {
     title: "Contract root task",
     description: "Root of the contract fixture tree",
@@ -177,64 +183,66 @@ beforeAll(async () => {
     ws: WS,
   });
   await call("create_blocker", "create_task", { title: "Contract blocker", ws: WS });
-  await call("create_child", "create_task", { title: "Contract child", parent: "CON-1", ws: WS });
+  await call("create_child", "create_task", { title: "Contract child", parent: "CON-3", ws: WS });
   await call("create_remote", "create_task", { title: "Remote dependency", ws: "contract-two" });
 
-  await call("set_blocked_by", "set_blocked_by", { ref: "CON-4", blockers: ["CON-3"], ws: WS });
-  await call("checkout", "checkout_task", { ref: "CON-1", ws: WS });
+  await call("set_blocked_by", "set_blocked_by", { ref: "CON-6", blockers: ["CON-5"], ws: WS });
+  await call("checkout", "checkout_task", { ref: "CON-3", ws: WS });
   // Linked after the checkout: a cross-repository blocker refuses a fresh one.
   await call("cross_link", "cross_link", {
-    blocker_identifier: "CONA-1",
-    blocked_identifier: "CON-1",
+    blocker_identifier: "CONA-3",
+    blocked_identifier: "CON-3",
   });
   await call("add_comment", "add_comment", {
-    ref: "CON-1",
+    ref: "CON-3",
     body: "contract comment",
     idempotency_key: "c-1",
     ws: WS,
   });
   await call("add_comment_replay", "add_comment", {
-    ref: "CON-1",
+    ref: "CON-3",
     body: "contract comment",
     idempotency_key: "c-1",
     ws: WS,
   });
-  await call("list_comments", "list_comments", { ref: "CON-1", ws: WS });
+  await call("list_comments", "list_comments", { ref: "CON-3", ws: WS });
   await call("put_document", "put_document", {
-    ref: "CON-1",
+    ref: "CON-3",
     key: "plan",
     body: "# plan v1\n",
     title: "Plan",
     ws: WS,
   });
-  await call("get_document", "get_document", { ref: "CON-1", key: "plan", ws: WS });
+  await call("get_document", "get_document", { ref: "CON-3", key: "plan", ws: WS });
 
-  // Read views, captured while CON-1 is held so the claim fields are non-null.
-  await call("get_task", "get_task", { ref: "CON-1", include_documents: true, ws: WS });
-  await call("compare_plans", "compare_plans", { refs: ["CON-1", "CON-4"], ws: WS });
-  await call("list_tasks", "list_tasks", { ws: WS, limit: 2 });
+  // Read views, captured while CON-3 is held so the claim fields are non-null.
+  await call("get_task", "get_task", { ref: "CON-3", include_documents: true, ws: WS });
+  await call("compare_plans", "compare_plans", { refs: ["CON-3", "CON-6"], ws: WS });
+  // Over the fixture's own tasks, so the two pages hold all four and the second ends the
+  // list: the default horizons Now and Next are milestone-kind rows of the same list.
+  await call("list_tasks", "list_tasks", { ws: WS, limit: 2, kind: ["task"] });
   page1Cursor = (toolPayload(got("list_tasks")) as { nextCursor: string }).nextCursor;
-  await call("list_tasks_p2", "list_tasks", { ws: WS, limit: 2, cursor: page1Cursor });
+  await call("list_tasks_p2", "list_tasks", { ws: WS, limit: 2, kind: ["task"], cursor: page1Cursor });
   await call("inbox", "inbox", { ws: WS, limit: 2 });
-  await call("events_since", "events_since", { since: 0, limit: 4, ws: WS });
-  await call("hub_overview", "hub_overview", { ref: "CON-1", events_limit: 5 });
+  await call("events_since", "events_since", { since: setupSeq, limit: 4, ws: WS });
+  await call("hub_overview", "hub_overview", { ref: "CON-3", events_limit: 5 });
 
-  // Conflicts must be observed while CON-1 is still held.
-  await call("err_conflict_held", "checkout_task", { ref: "CON-1", actor: OTHER_AGENT, ws: WS });
-  await call("err_conflict_blocked", "checkout_task", { ref: "CON-4", actor: OTHER_AGENT, ws: WS });
+  // Conflicts must be observed while CON-3 is still held.
+  await call("err_conflict_held", "checkout_task", { ref: "CON-3", actor: OTHER_AGENT, ws: WS });
+  await call("err_conflict_blocked", "checkout_task", { ref: "CON-6", actor: OTHER_AGENT, ws: WS });
 
   await call("update_task", "update_task", {
-    ref: "CON-1",
+    ref: "CON-3",
     priority: "low",
     comment: "via update",
     ws: WS,
   });
-  // The holder hands CON-1 back with a worklog: release_task refuses a holder without one.
-  await call("checkpoint_before_release", "checkpoint", { ref: "CON-1", done: "Pinned shapes.", next: "none", filesTouched: "none", ws: WS });
-  await call("release_task", "release_task", { ref: "CON-1", ws: WS });
+  // The holder hands CON-3 back with a worklog: release_task refuses a holder without one.
+  await call("checkpoint_before_release", "checkpoint", { ref: "CON-3", done: "Pinned shapes.", next: "none", filesTouched: "none", ws: WS });
+  await call("release_task", "release_task", { ref: "CON-3", ws: WS });
 
   await call("err_revision", "put_document", {
-    ref: "CON-1",
+    ref: "CON-3",
     key: "plan",
     body: "x",
     base_revision: 99,
@@ -267,8 +275,9 @@ beforeAll(async () => {
   });
   await call("update_kinds", "update_kinds", {
     ops: [
-      { op: "add", id: "milestone" },
-      { op: "rename", id: "milestone", label: "Milestone" },
+      // Not milestone: init adds it with the planning setup, so its add is a duplicate.
+      { op: "add", id: "research" },
+      { op: "rename", id: "research", label: "Research" },
     ],
     ws: WS,
   });
@@ -278,14 +287,14 @@ beforeAll(async () => {
   await call("set_setting", "set_setting", { key: "queue.policy", value: "strict", ws: WS });
 
   /**
-   * The explicit estimate write, last and on CON-2 (backlog, unclaimed) so no golden
+   * The explicit estimate write, last and on CON-4 (backlog, unclaimed) so no golden
    * above reads an estimate it wrote. A set, the identical repeat, the clear, and the
    * store's refusal of zero.
    */
-  await call("set_estimate", "set_estimate", { ref: "CON-2", estimate_seconds: 7200, ws: WS });
-  await call("set_estimate_repeat", "set_estimate", { ref: "CON-2", estimate_seconds: 7200, ws: WS });
-  await call("set_estimate_clear", "set_estimate", { ref: "CON-2", estimate_seconds: null, ws: WS });
-  await call("err_estimate_zero", "set_estimate", { ref: "CON-2", estimate_seconds: 0, ws: WS });
+  await call("set_estimate", "set_estimate", { ref: "CON-4", estimate_seconds: 7200, ws: WS });
+  await call("set_estimate_repeat", "set_estimate", { ref: "CON-4", estimate_seconds: 7200, ws: WS });
+  await call("set_estimate_clear", "set_estimate", { ref: "CON-4", estimate_seconds: null, ws: WS });
+  await call("err_estimate_zero", "set_estimate", { ref: "CON-4", estimate_seconds: 0, ws: WS });
 }, 60_000);
 
 afterAll(async () => {
@@ -1227,7 +1236,7 @@ describe("tool response shapes (31/31)", () => {
       created: true,
       guidePath: null,
       guideWritten: false,
-      planning: false,
+      planning: true,
     });
     // A second workspace proves the prefix collision suffix is part of the contract.
     assertGolden("init_two", {
@@ -1237,7 +1246,7 @@ describe("tool response shapes (31/31)", () => {
       created: true,
       guidePath: null,
       guideWritten: false,
-      planning: false,
+      planning: true,
     });
   });
 
@@ -1245,7 +1254,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden(
       "create",
       issueGolden({
-        identifier: "CON-1",
+        identifier: "CON-3",
         title: "Contract root task",
         description: "Root of the contract fixture tree",
         priority: "high",
@@ -1258,7 +1267,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden(
       "create_replay",
       issueGolden({
-        identifier: "CON-2",
+        identifier: "CON-4",
         title: "Contract idempotent",
         idempotencyKey: "idem-1",
         replayed: true,
@@ -1270,7 +1279,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden(
       "checkout",
       issueGolden({
-        identifier: "CON-1",
+        identifier: "CON-3",
         title: "Contract root task",
         description: "Root of the contract fixture tree",
         status: "in_progress",
@@ -1283,14 +1292,14 @@ describe("tool response shapes (31/31)", () => {
         checkoutAt: ISO,
         startedAt: ISO,
         attempt: attemptGolden(),
-        // The instructions it is worked under (core/instructions.ts). CON-1 inherits none.
+        // The instructions it is worked under (core/instructions.ts). CON-3 inherits none.
         instructions: [],
         // The holder has written no worklog this tenure: what to do about it (core/worklog-standing.ts).
         worklog: missingWorklog,
         // The card the ticket view draws, carried so the view never reads it back.
         ticket: {
           workspace: WS,
-          identifier: "CON-1",
+          identifier: "CON-3",
           title: "Contract root task",
           status: { id: "in_progress", label: "In Progress", category: "active" },
           kind: { id: "task", label: "Task" },
@@ -1303,9 +1312,9 @@ describe("tool response shapes (31/31)", () => {
           attempt: { ordinal: 1, agent: CONTRACT_AGENT, state: "running", current: true, startedAt: ISO, endedAt: null, outcome: null },
           branch: null,
           timing: { estimatedSeconds: null, elapsedSeconds: null },
-          url: `http://127.0.0.1:4400/?ws=${WS}&issue=CON-1`,
+          url: `http://127.0.0.1:4400/?ws=${WS}&issue=CON-3`,
           actions: { approve: false, requestChanges: false },
-          // CON-1 has no pull request of its own, and none in its subtree.
+          // CON-3 has no pull request of its own, and none in its subtree.
           pullRequests: [],
           subtreePullRequests: [],
         },
@@ -1317,7 +1326,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden(
       "update_task",
       issueGolden({
-        identifier: "CON-1",
+        identifier: "CON-3",
         title: "Contract root task",
         description: "Root of the contract fixture tree",
         status: "in_progress",
@@ -1336,7 +1345,7 @@ describe("tool response shapes (31/31)", () => {
   });
 
   it("set_estimate: the issue plus what the call did to its estimate", () => {
-    const con2 = { identifier: "CON-2", title: "Contract idempotent", idempotencyKey: "idem-1" };
+    const con2 = { identifier: "CON-4", title: "Contract idempotent", idempotencyKey: "idem-1" };
     assertGolden(
       "set_estimate",
       issueGolden({ ...con2, estimatedSeconds: 7200, estimateChange: { from: null, to: 7200, changed: true } }),
@@ -1360,7 +1369,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden(
       "release_task",
       issueGolden({
-        identifier: "CON-1",
+        identifier: "CON-3",
         title: "Contract root task",
         description: "Root of the contract fixture tree",
         // Release keeps the assignee and clears the claim, and bumps statusVersion.
@@ -1391,7 +1400,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden(
       "set_blocked_by",
       issueGolden({
-        identifier: "CON-4",
+        identifier: "CON-6",
         title: "Contract child",
         parentId: UUID,
         depth: 1,
@@ -1435,7 +1444,7 @@ describe("tool response shapes (31/31)", () => {
 
   const UNPLANNED_CON1 = {
     labor: { seconds: null, source: "none", ownSeconds: null, descendantsSeconds: null },
-    coverage: { planned: 0, unplanned: 1, units: 1, partial: true, unplannedRefs: ["CON-4"], cancelled: 0 },
+    coverage: { planned: 0, unplanned: 1, units: 1, partial: true, unplannedRefs: ["CON-6"], cancelled: 0 },
     criticalPath: {
       seconds: null,
       partial: true,
@@ -1446,8 +1455,8 @@ describe("tool response shapes (31/31)", () => {
       exceedsLabor: false,
       edgeCount: 0,
       cycle: [],
-      // CON-4 waits on CON-3, outside CON-1's subtree: listed, not followed.
-      crossSubtreeBlockers: [{ blocked: "CON-4", blocker: "CON-3", blockerStatus: "backlog", resolved: false }],
+      // CON-6 waits on CON-5, outside CON-3's subtree: listed, not followed.
+      crossSubtreeBlockers: [{ blocked: "CON-6", blocker: "CON-5", blockerStatus: "backlog", resolved: false }],
       crossSubtreeBlockerCount: 1,
       unresolvedCrossSubtreeBlockerCount: 1,
     },
@@ -1457,7 +1466,7 @@ describe("tool response shapes (31/31)", () => {
   it("get_task", () => {
     assertGolden("get_task", {
       issue: issueGolden({
-        identifier: "CON-1",
+        identifier: "CON-3",
         title: "Contract root task",
         description: "Root of the contract fixture tree",
         status: "in_progress",
@@ -1471,13 +1480,13 @@ describe("tool response shapes (31/31)", () => {
         startedAt: ISO,
       }),
       ancestors: [],
-      children: [issueGolden({ identifier: "CON-4", title: "Contract child", parentId: UUID, depth: 1 })],
+      children: [issueGolden({ identifier: "CON-6", title: "Contract child", parentId: UUID, depth: 1 })],
       blockedBy: [],
       blocks: [],
       // Not filed for a finding, and none filed against it.
       foundIn: null,
       findings: [],
-      // Not scaffolded from an idea, not an idea, and it sparked none (planning is off here too).
+      // Not scaffolded from an idea, not an idea, and it sparked none.
       scaffoldedFrom: null,
       sparkedBy: null,
       sparked: [],
@@ -1485,35 +1494,35 @@ describe("tool response shapes (31/31)", () => {
       documents: [
         { issueId: UUID, key: "plan", currentRevision: 1, title: "Plan", updatedAt: ISO, instructions: false, body: "# plan v1\n" },
       ],
-      // File metadata, never the bytes. CON-1 has none.
+      // File metadata, never the bytes. CON-3 has none.
       attachments: [],
       // The instructions that reach it, nearest first. Its plan is not one, and nothing above it has any.
       instructions: [],
       // H9: the hub merge the web UI does, surfaced to agents.
       crossBlockers: [
-        { identifier: "CONA-1", workspace: "contract-two", status: "backlog", resolved: false, unresolvable: false },
+        { identifier: "CONA-3", workspace: "contract-two", status: "backlog", resolved: false, unresolvable: false },
       ],
       // C1: liveness of the claim, so a caller can tell a working agent from a
-      // dead one. CON-1 is held by the contract agent.
+      // dead one. CON-3 is held by the contract agent.
       claim: claimGolden(),
       /**
        * STA-143: the gate pair, siblings of the issue exactly like `claim`.
-       * Both null here — CON-1 has never been gated and has nothing gated above
+       * Both null here — CON-3 has never been gated and has nothing gated above
        * it — and both PRESENT rather than omitted, so a caller never has to tell
        * "no gate" from "field missing".
        */
       gate: null,
       queuedBy: null,
       /**
-       * STA-81/STA-90: estimate vs actual, derived at read time. CON-1 has no
+       * STA-81/STA-90: estimate vs actual, derived at read time. CON-3 has no
        * estimate but IS in_progress with an open interval, so `ownActiveSeconds`
        * is a reading (tokenized, like the claim durations beside it) and
        * `countedThrough` names the instant it was counted through — the ISO
        * token, never `now`.
        *
        * `activeSeconds` stays NULL even so, and that is the whole of STA-90 on
-       * one line: CON-1 has a child, so its headline is the aggregation of its
-       * children, and CON-4 has never run. A parent gets no stopwatch of its own
+       * one line: CON-3 has a child, so its headline is the aggregation of its
+       * children, and CON-6 has never run. A parent gets no stopwatch of its own
        * however busy it looks.
        *
        * `childrenEstimatedSeconds` is null rather than 0: no child recorded an
@@ -1554,19 +1563,19 @@ describe("tool response shapes (31/31)", () => {
         missing: { workSeconds: "never_started", orchestrationSeconds: "no_orchestrator_attempt" },
       }),
       // Keyed by IDENTIFIER, not uuid — which is why this line is readable.
-      childrenTiming: { "CON-4": timingGolden() },
+      childrenTiming: { "CON-6": timingGolden() },
       /**
        * Execution attempts, worker lane, as they read now (design/execution-telemetry.md,
-       * "Surfaces"). CON-1's checkout opened one; it is running, so it is `current`,
+       * "Surfaces"). CON-3's checkout opened one; it is running, so it is `current`,
        * and nothing has ended, so `last` is null rather than omitted. The agent
        * reported no harness and no account, so both are null with `not_supplied`.
        */
-      attempts: openAttemptsGolden("CON-1"),
+      attempts: openAttemptsGolden("CON-3"),
       orchestration: noOrchestrationGolden(),
       // The certified plan of a parent: its one child is an unplanned unit, so labor and
       // path are null with a reason, never 0.
       planSummary: UNPLANNED_CON1,
-      // A parent's pull requests and its descendants': CON-1 has a child and no pull request.
+      // A parent's pull requests and its descendants': CON-3 has a child and no pull request.
       subtreePullRequests: [],
     });
   });
@@ -1574,16 +1583,16 @@ describe("tool response shapes (31/31)", () => {
   it("compare_plans: each ref's labor, coverage and path, and the overlap", () => {
     assertGolden("compare_plans", {
       plans: [
-        { ref: "CON-1", title: "Contract root task", kind: "task", status: "in_progress", ...UNPLANNED_CON1 },
+        { ref: "CON-3", title: "Contract root task", kind: "task", status: "in_progress", ...UNPLANNED_CON1 },
         {
-          ref: "CON-4",
+          ref: "CON-6",
           title: "Contract child",
           kind: "task",
           status: "backlog",
           ...UNPLANNED_CON1,
         },
       ],
-      overlaps: [{ ref: "CON-4", within: "CON-1" }],
+      overlaps: [{ ref: "CON-6", within: "CON-3" }],
     });
   });
 
@@ -1591,7 +1600,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden("list_tasks", {
       items: [
         {
-          identifier: "CON-1",
+          identifier: "CON-3",
           title: "Contract root task",
           status: "in_progress",
           // STA-124: the summary carries the kind too — "is this an epic"
@@ -1613,7 +1622,7 @@ describe("tool response shapes (31/31)", () => {
           queuedBy: null,
         },
         {
-          identifier: "CON-2",
+          identifier: "CON-4",
           title: "Contract idempotent",
           status: "backlog",
           kind: "task",
@@ -1633,7 +1642,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden("list_tasks_p2", {
       items: [
         {
-          identifier: "CON-3",
+          identifier: "CON-5",
           title: "Contract blocker",
           status: "backlog",
           kind: "task",
@@ -1646,7 +1655,7 @@ describe("tool response shapes (31/31)", () => {
           queuedBy: null,
         },
         {
-          identifier: "CON-4",
+          identifier: "CON-6",
           title: "Contract child",
           status: "backlog",
           kind: "task",
@@ -1668,7 +1677,7 @@ describe("tool response shapes (31/31)", () => {
     assertGolden("inbox", {
       ready: [
         issueGolden({
-          identifier: "CON-2",
+          identifier: "CON-4",
           title: "Contract idempotent",
           idempotencyKey: "idem-1",
           unresolvedBlockers: [],
@@ -1684,7 +1693,7 @@ describe("tool response shapes (31/31)", () => {
       queued: [],
       blocked: [
         issueGolden({
-          identifier: "CON-1",
+          identifier: "CON-3",
           title: "Contract root task",
           description: "Root of the contract fixture tree",
           status: "in_progress",
@@ -1696,16 +1705,16 @@ describe("tool response shapes (31/31)", () => {
           checkoutAgent: CONTRACT_AGENT,
           checkoutAt: ISO,
           startedAt: ISO,
-          // Held, and blocked across repositories by CONA-1 (`cross_link` above): BLOCKED, as a
+          // Held, and blocked across repositories by CONA-3 (`cross_link` above): BLOCKED, as a
           // local blocker would put it, named by its hub identifier.
-          unresolvedBlockers: ["CONA-1"],
+          unresolvedBlockers: ["CONA-3"],
           claim: claimGolden(),
           // STA-143: additive, and present-as-null rather than omitted.
           gate: null,
           queuedBy: null,
           /**
            * STA-168, additive and present-as-null for the same reason. `position`
-           * is null because CON-1 HAS OPEN CHILDREN: the resolver never emits a
+           * is null because CON-3 HAS OPEN CHILDREN: the resolver never emits a
            * container as an effective row, so an epic is in the inbox but is
            * never something an agent can be told to take. `planPosition` is null
            * because this fixture's queue is empty — which is also why every row
@@ -1728,38 +1737,38 @@ describe("tool response shapes (31/31)", () => {
     assertGolden("events_since", {
       items: [
         {
-          seq: 1,
+          seq: setupSeq + 1,
           kind: "issue_created",
           issueId: UUID,
           actor: CONTRACT_AGENT,
-          payload: { identifier: "CON-1", title: "Contract root task", status: "backlog" },
+          payload: { identifier: "CON-3", title: "Contract root task", status: "backlog" },
           dedupKey: "<dedup-key>",
           createdAt: ISO,
         },
         {
-          seq: 2,
+          seq: setupSeq + 2,
           kind: "issue_created",
           issueId: UUID,
           actor: CONTRACT_AGENT,
-          payload: { identifier: "CON-2", title: "Contract idempotent", status: "backlog" },
+          payload: { identifier: "CON-4", title: "Contract idempotent", status: "backlog" },
           dedupKey: "<dedup-key>",
           createdAt: ISO,
         },
         {
-          seq: 3,
+          seq: setupSeq + 3,
           kind: "issue_created",
           issueId: UUID,
           actor: CONTRACT_AGENT,
-          payload: { identifier: "CON-3", title: "Contract blocker", status: "backlog" },
+          payload: { identifier: "CON-5", title: "Contract blocker", status: "backlog" },
           dedupKey: "<dedup-key>",
           createdAt: ISO,
         },
         {
-          seq: 4,
+          seq: setupSeq + 4,
           kind: "issue_created",
           issueId: UUID,
           actor: CONTRACT_AGENT,
-          payload: { identifier: "CON-4", title: "Contract child", status: "backlog" },
+          payload: { identifier: "CON-6", title: "Contract child", status: "backlog" },
           dedupKey: "<dedup-key>",
           createdAt: ISO,
         },
@@ -1770,9 +1779,9 @@ describe("tool response shapes (31/31)", () => {
   it("cross_link", () => {
     assertGolden("cross_link", {
       blockerWs: "contract-two",
-      blockerIdentifier: "CONA-1",
+      blockerIdentifier: "CONA-3",
       blockedWs: "contract",
-      blockedIdentifier: "CON-1",
+      blockedIdentifier: "CON-3",
       type: "blocks",
     });
   });
@@ -1825,14 +1834,14 @@ describe("tool response shapes (31/31)", () => {
       crossLinks: [
         {
           blockerWs: "contract-two",
-          blockerIdentifier: "CONA-1",
+          blockerIdentifier: "CONA-3",
           blockedWs: "contract",
-          blockedIdentifier: "CON-1",
+          blockedIdentifier: "CON-3",
           type: "blocks",
         },
       ],
       crossBlockers: [
-        { identifier: "CONA-1", workspace: "contract-two", status: "backlog", resolved: false, unresolvable: false },
+        { identifier: "CONA-3", workspace: "contract-two", status: "backlog", resolved: false, unresolvable: false },
       ],
       hubEvents: { items: [], nextCursor: null, hasMore: false },
     });
@@ -1881,6 +1890,9 @@ describe("tool response shapes (31/31)", () => {
         { id: "bug", label: "Bug", sortOrder: 30, isBuiltin: true, appearance: mark("bug", "Bug", "✱") },
         { id: "chore", label: "Chore", sortOrder: 40, isBuiltin: true, appearance: mark("wrench", "Chore", "↻") },
         { id: "spike", label: "Spike", sortOrder: 50, isBuiltin: true, appearance: mark("zap", "Spike", "↯") },
+        // The planning kinds init adds: idea has no built-in mark, milestone has one.
+        { id: "idea", label: "Idea", sortOrder: 60, isBuiltin: false, appearance: { source: "none", value: "", label: "Idea", fallback: "•" } },
+        { id: "milestone", label: "Milestone", sortOrder: 70, isBuiltin: false, appearance: mark("milestone", "Milestone", "⚑") },
       ],
     });
   });
@@ -1931,7 +1943,9 @@ describe("tool response shapes (31/31)", () => {
         { id: "bug", label: "Bug", sortOrder: 30, isBuiltin: true },
         { id: "chore", label: "Chore", sortOrder: 40, isBuiltin: true },
         { id: "spike", label: "Spike", sortOrder: 50, isBuiltin: true },
-        { id: "milestone", label: "Milestone", sortOrder: 60, isBuiltin: false },
+        { id: "idea", label: "Idea", sortOrder: 60, isBuiltin: false },
+        { id: "milestone", label: "Milestone", sortOrder: 70, isBuiltin: false },
+        { id: "research", label: "Research", sortOrder: 80, isBuiltin: false },
       ],
     });
   });
@@ -2144,10 +2158,10 @@ describe("error envelopes (MCP projection)", () => {
     {
       label: "checkout refused by blockers",
       recorded: "err_conflict_blocked",
-      expected: ERROR_CONTRACT.checkoutBlocked("backlog", ["CON-3"]),
+      expected: ERROR_CONTRACT.checkoutBlocked("backlog", ["CON-5"]),
     },
     { label: "revision_conflict", recorded: "err_revision", expected: ERROR_CONTRACT.revisionConflict(1) },
-    { label: "duplicate", recorded: "err_duplicate", expected: ERROR_CONTRACT.duplicate("CON-1") },
+    { label: "duplicate", recorded: "err_duplicate", expected: ERROR_CONTRACT.duplicate("CON-3") },
     { label: "not_found", recorded: "err_not_found", expected: ERROR_CONTRACT.notFound() },
     { label: "validation (missing actor)", recorded: "err_missing_actor", expected: ERROR_CONTRACT.missingActor() },
     { label: "validation (cursor scope)", recorded: "err_cursor", expected: ERROR_CONTRACT.cursorScopeMismatch() },

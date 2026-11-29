@@ -1,8 +1,8 @@
 /**
  * GET /api/milestones in hub mode with no `ws` reads every workspace, the way /api/issues and
- * /api/projects do, instead of falling back to whichever workspace sorts first. A workspace that
- * never ran `kinds add milestone` has no milestones to contribute: zero rows, not a refusal that
- * breaks the whole hub. Naming a workspace, or serving a single one, answers as before.
+ * /api/projects do, instead of falling back to whichever workspace sorts first. A workspace with
+ * no milestones of its own (only its default Now and Next horizons, which this list leaves out)
+ * contributes zero rows. Naming a workspace, or serving a single one, answers as before.
  */
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { CONTRACT_AGENT, runCliAsync } from "./fixtures/contract-support.js";
 
-/** Sorts first in the hub (ORDER BY slug) and has no milestone kind. */
+/** Sorts first in the hub (ORDER BY slug) and has no milestones of its own. */
 const BARE = "aaa-bare";
 const BETA = "beta";
 const GAMMA = "gamma";
@@ -43,10 +43,9 @@ beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "staple-ms-hub-all-"));
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
-  await cli("init", "--no-planning", "--global", BARE);
+  await cli("init", "--global", BARE);
   for (const ws of [BETA, GAMMA]) {
-    await cli("init", "--no-planning", "--global", ws);
-    await cli("kinds", "add", "milestone", "--label", "Milestone", "--ws", ws);
+    await cli("init", "--global", ws);
     await cli("milestone", "new", `${ws} cut`, "--ws", ws);
   }
 }, 60_000);
@@ -57,25 +56,28 @@ afterAll(() => {
 });
 
 describe("the milestones list in hub mode with no workspace named", () => {
-  it("answers 200 with every workspace's milestones, each tagged, when the first workspace has no milestone kind", async () => {
+  it("answers 200 with every workspace's milestones, each tagged, when the first workspace has no milestones", async () => {
     const get = await serve({ hub: true });
     const { status, body } = await get("/api/milestones");
     expect(status, JSON.stringify(body)).toBe(200);
     const rows = body as Row[];
     expect(rows.map((row) => [row.workspace, row.milestone.identifier])).toEqual([
-      [BETA, "BET-1"],
-      [GAMMA, "GAM-1"],
+      // The two default horizons take numbers 1 and 2, so each workspace's first milestone is 3.
+      [BETA, "BET-3"],
+      [GAMMA, "GAM-3"],
     ]);
     // `all=1` still reaches every store.
     expect(((await get("/api/milestones?all=1")).body as Row[]).map((row) => row.workspace)).toEqual([BETA, GAMMA]);
   });
 
-  it("still refuses a named workspace without the kind, and answers a named one untagged as before", async () => {
+  it("answers a named workspace untagged as before, with no rows for one without milestones", async () => {
     const get = await serve({ hub: true });
-    expect((await get(`/api/milestones?ws=${BARE}`)).status).toBe(409);
+    const bare = await get(`/api/milestones?ws=${BARE}`);
+    expect(bare.status).toBe(200);
+    expect(bare.body).toEqual([]);
     const named = await get(`/api/milestones?ws=${BETA}`);
     expect(named.status).toBe(200);
-    expect((named.body as Row[]).map((row) => [row.workspace, row.milestone.identifier])).toEqual([[undefined, "BET-1"]]);
+    expect((named.body as Row[]).map((row) => [row.workspace, row.milestone.identifier])).toEqual([[undefined, "BET-3"]]);
   });
 });
 
@@ -84,11 +86,13 @@ describe("the milestones list when one workspace is served", () => {
     const get = await serve({ hub: false, ws: GAMMA });
     const { status, body } = await get("/api/milestones");
     expect(status).toBe(200);
-    expect((body as Row[]).map((row) => [row.workspace, row.milestone.identifier])).toEqual([[undefined, "GAM-1"]]);
+    expect((body as Row[]).map((row) => [row.workspace, row.milestone.identifier])).toEqual([[undefined, "GAM-3"]]);
   });
 
-  it("refuses a served workspace without the kind, as before", async () => {
+  it("answers no rows for a served workspace without milestones", async () => {
     const get = await serve({ hub: false, ws: BARE });
-    expect((await get("/api/milestones")).status).toBe(409);
+    const { status, body } = await get("/api/milestones");
+    expect(status).toBe(200);
+    expect(body).toEqual([]);
   });
 });

@@ -45,11 +45,10 @@ describe("a write set aside, and a later write of the same thing", () => {
         const server = new FakeSyncServer({ repositoryId: REPO });
         fleet = new Fleet(server, REPO);
         const a = fleet.machine("a");
-        a.store.addKind({ id: "milestone", label: "Milestone" }, "alice");
         const e1 = a.store.createIssue({ title: "E1" });
         const e2 = a.store.createIssue({ title: "E2" });
-        a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "alice");
-        const m = (a.db.prepare("SELECT issue_id FROM milestone_meta").get() as { issue_id: string }).issue_id;
+        const created = a.store.milestones().create({ title: "M", targetDate: "2026-12-01" }, "alice") as { milestone: { identifier: string } };
+        const m = a.store.getIssue(created.milestone.identifier).id;
         await a.sync();
         const b = fleet.machine("b");
         await b.sync();

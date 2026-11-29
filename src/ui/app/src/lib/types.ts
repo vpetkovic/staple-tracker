@@ -1178,7 +1178,7 @@ export interface IssueDetail {
   foundIn?: FindingRef | null;
   /** Tickets filed for findings in this one, oldest first. Absent from an older server. */
   findings?: FindingRef[];
-  /** The idea and row Scaffold made this ticket from; null otherwise and while planning is off. Absent from an older server. */
+  /** The idea and row Scaffold made this ticket from; null otherwise and while planning is not set up. Absent from an older server. */
   scaffoldedFrom?: ScaffoldedFromRef | null;
   /** The ticket whose work sparked this idea (or the epic it became). Absent from an older server. */
   sparkedBy?: IssueRef | null;

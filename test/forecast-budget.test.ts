@@ -108,7 +108,7 @@ function history(): { next: string; worked: string } {
   reading(60, 22);
   store.updateIssue(worked.id, { status: "done" }, "agent");
   at(61);
-  const next = store.createIssue({ title: "next", estimatedSeconds: 7200 });
+  const next = store.createIssue({ title: "the next piece", estimatedSeconds: 7200 });
   return { next: next.identifier, worked: worked.identifier };
 }
 

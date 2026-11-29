@@ -11,6 +11,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
+import { hidePlanning, restorePlanning, NOT_SET_UP } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 const TODAY = "2026-11-07";
@@ -23,7 +24,7 @@ beforeEach(() => {
   store = new WorkspaceStore(db, "test", "TST");
   plan = store.plan();
   plan.clock = () => new Date(`${TODAY}T12:00:00.000Z`);
-  plan.enable("vp", { person: { via: "settings" } });
+  plan.upgradeRecords();
 });
 
 function refused(fn: () => unknown): StapleError {
@@ -218,12 +219,12 @@ describe("with planning off", () => {
   it("refuses the mark, keeps the field, and shows it again when planning is back on", () => {
     const id = idea("Hidden while off");
     mark(id, "2026-11-01", "A note.");
-    store.setSetting("features.planning", false, "vp", { via: "cli" });
-    expect(() => plan.update(id, { delivered: null }, "vp", PERSON)).toThrow(/Planning is off/);
-    expect(() => plan.detail(id)).toThrow(/Planning is off/);
+    hidePlanning(store);
+    expect(() => plan.update(id, { delivered: null }, "vp", PERSON)).toThrow(NOT_SET_UP);
+    expect(() => plan.detail(id)).toThrow(NOT_SET_UP);
     expect(JSON.stringify(store.getIssue(id))).not.toMatch(/delivered/i);
     expect(store.listIssues({ includeResolved: true }).some((issue) => issue.id === id)).toBe(false);
-    store.setSetting("features.planning", true, "vp", { via: "cli" });
+    restorePlanning(store);
     expect(plan.detail(id).idea.delivered).toEqual({ on: "2026-11-01", note: "A note." });
   });
 });

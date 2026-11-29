@@ -104,7 +104,7 @@ describe.each(entries())("$name", (entry) => {
     expect(stderr).toBe("");
     expect(status).toBe(0);
     const issues = JSON.parse(stdout) as Array<{ title: string }>;
-    expect(issues.map((issue) => issue.title)).toEqual(["First task"]);
+    expect(issues.map((issue) => issue.title)).toEqual(["Now", "Next", "First task"]);
   });
 
   it("a failing --json command exits nonzero with its diagnostic, and only that, on stderr", () => {
@@ -128,7 +128,7 @@ describe.each(entries())("$name", (entry) => {
       env: { ...childEnv(), NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
     });
     expect(status).toBe(0);
-    expect(JSON.parse(stdout)).toHaveLength(1);
+    expect(JSON.parse(stdout)).toHaveLength(3);
     expect(stderr).toContain("Warning: deliberate test warning");
     expect(stderr).toContain("ExperimentalWarning: Something else is experimental");
     expect(stderr).not.toContain(SQLITE_WARNING);

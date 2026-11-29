@@ -42,7 +42,6 @@ describe("notes and authorship on the plan and on milestone members", () => {
     const first = a.store.createIssue({ title: "Do this first" });
     const second = a.store.createIssue({ title: "Then this" });
     const member = a.store.createIssue({ title: "Part of the release" });
-    a.store.addKind({ id: "milestone" });
     const release = a.store.createIssue({ title: "Release 1", kind: "milestone" });
     a.store.queue().enqueue(first.id, { note: "Blocks the demo on Friday" }, "alice");
     a.store.queue().enqueue(second.id, {}, "bob");

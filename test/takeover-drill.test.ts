@@ -223,7 +223,7 @@ beforeAll(async () => {
   process.env.NODE_NO_WARNINGS = "1";
 
   // ---- 1. init a repo workspace. The protocol travels with it. --------------
-  initOut = cliAs(A, "init", "--no-planning", "--slug", "drill");
+  initOut = cliAs(A, "init", "--slug", "drill");
   expect(initOut.status, initOut.stderr).toBe(0);
   dbPath = join(repo, ".staple", "staple.db");
   guidePath = join(repo, ".staple", "AGENTS.md");
@@ -498,10 +498,13 @@ describe("the work is actually finished, by the other agent", () => {
 
 describe("the event log tells the whole story on its own", () => {
   it("reads: created and claimed by A, stolen by B, finished by B", () => {
+    // The workspace's own Now and Next horizons are created at init, before the
+    // drill, so only the drilled ticket's creation belongs to this story.
     const story = finalEvents
       .filter((e) =>
         ["issue_created", "checkout", "claim_stolen", "status_changed"].includes(e.kind),
       )
+      .filter((e) => e.kind !== "issue_created" || e.payload.identifier === ref)
       .map((e) => `${e.kind}:${e.actor ?? "-"}`);
     expect(story).toEqual([
       `issue_created:${A}`,

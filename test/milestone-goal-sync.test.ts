@@ -34,7 +34,6 @@ async function world(): Promise<{ a: Machine; b: Machine; milestone: string }> {
   fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
   const a = fleet.machine("a");
   a.use();
-  a.store.addKind({ id: "milestone", label: "Milestone" });
   const created = a.store.milestones().create({ title: "October", acceptanceCriteria: ["Docs written", "Tests pass"] }, "alice");
   if (created.preview) throw new Error("unreachable");
   await a.sync();
@@ -133,7 +132,6 @@ describe("criterion marks replicate", () => {
     const prepared = fleet.prepare("a");
     process.env.STAPLE_HOME = prepared.home;
     const before = openWorkspace(join(prepared.dir, ".staple", "staple.db"));
-    before.store.addKind({ id: "milestone", label: "Milestone" }, "vp");
     const created = before.store.milestones().create({ title: "Offline", acceptanceCriteria: ["Judged offline"] }, "alice");
     if (created.preview) throw new Error("unreachable");
     before.store.milestones().markCriterion(created.milestone.id, 1, { verdict: "met", evidence: ["seen"] }, "alice");
@@ -193,7 +191,6 @@ describe("a mark judged while another device edits the criteria", () => {
     fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
     const a = fleet.machine("a");
     a.use();
-    a.store.addKind({ id: "milestone", label: "Milestone" });
     const created = a.store.milestones().create({ title: "October", acceptanceCriteria: ["A", "B", "C"] }, "alice");
     if (created.preview) throw new Error("unreachable");
     await a.sync();
@@ -288,7 +285,6 @@ describe("a mark judged while another device edits the criteria", () => {
     fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
     const a = fleet.machine("a");
     a.use();
-    a.store.addKind({ id: "milestone", label: "Milestone" });
     const created = a.store.milestones().create({ title: "October", acceptanceCriteria: ["A", "B", "C", "D"] }, "alice");
     if (created.preview) throw new Error("unreachable");
     const milestone = created.milestone.id;

@@ -42,7 +42,7 @@ function hubPrefixOf(machine: Machine, slug: string): string | undefined {
   }
 }
 
-/** A repository that A seeded from a clone in `tracker/`: its issues are TRA-N. */
+/** A repository that A seeded from a clone in `tracker/`: its issues are TRA-N, after its horizons TRA-1 (Now) and TRA-2 (Next). */
 async function repositoryOfTra(): Promise<{ server: FakeSyncServer; a: Machine }> {
   const server = new FakeSyncServer({ repositoryId: REPO });
   fleet = new Fleet(server, REPO);
@@ -76,13 +76,15 @@ describe("the first device declares its prefix, and a joining clone takes it", (
     expect(describeSeed(report.seed!).details).toEqual([]);
     // It numbers new issues in the repository's namespace, clear of the repository's own.
     b.use();
-    expect(b.store.createIssue({ title: "Three, from B" }).identifier).toBe("TRA-3");
+    expect(b.store.createIssue({ title: "Three, from B" }).identifier).toBe("TRA-5");
     await b.sync();
     await a.sync();
     expect(a.db.prepare("SELECT identifier FROM issues ORDER BY identifier").all()).toEqual([
       { identifier: "TRA-1" },
       { identifier: "TRA-2" },
       { identifier: "TRA-3" },
+      { identifier: "TRA-4" },
+      { identifier: "TRA-5" },
     ]);
   });
 
@@ -91,7 +93,8 @@ describe("the first device declares its prefix, and a joining clone takes it", (
     const prepared = fleet!.prepare("c", { dirName: "staple-tracker", slug: "staple-tracker" });
     const c = fleet!.connect("c", prepared);
     const mine = c.store.createIssue({ title: "C's own, from before joining" });
-    expect(mine.identifier).toBe("STA-1");
+    // STA-1 and STA-2 are its horizons, Now and Next.
+    expect(mine.identifier).toBe("STA-3");
     // A cross-link on C's machine naming it, to another workspace there.
     c.use();
     const otherDir = join(prepared.dir, "..", "other");
@@ -101,35 +104,35 @@ describe("the first device declares its prefix, and a joining clone takes it", (
     const target = other.store.createIssue({ title: "Waits on C's issue" }).identifier;
     other.store.db.close();
     const hub = Hub.openAt(c.home);
-    hub.addCrossLink("STA-1", target);
+    hub.addCrossLink("STA-3", target);
     hub.close();
 
     const report = await c.sync();
     const moved = (c.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(mine.id) as { identifier: string }).identifier;
-    expect(moved).toBe("TRA-3");
+    expect(moved).toBe("TRA-5");
     expect(prefixOf(c)).toBe("TRA");
     // The seed report says so, and so does what the CLI prints from it.
-    expect(report.seed?.renamed).toEqual([expect.objectContaining({ entityId: mine.id, from: "STA-1", to: "TRA-3" })]);
+    expect(report.seed?.renamed).toEqual([expect.objectContaining({ entityId: mine.id, from: "STA-3", to: "TRA-5" })]);
     expect(describeSeed(report.seed!).details).toEqual(
       expect.arrayContaining([
         "this workspace now numbers issues TRA-N, as the repository does (it was STA-N)",
-        "renumbered STA-1 -> TRA-3: into the repository's TRA numbering",
+        "renumbered STA-3 -> TRA-5: into the repository's TRA numbering",
       ]),
     );
     // The old identifier still finds it here, the hub link followed it, and the comment
     // that says why reached the other device.
-    expect(c.store.getIssue("STA-1").id).toBe(mine.id);
+    expect(c.store.getIssue("STA-3").id).toBe(mine.id);
     const after = Hub.openAt(c.home);
     try {
-      expect(after.crossLinksFor("staple-tracker").map((link) => link.blockerIdentifier)).toEqual(["TRA-3"]);
+      expect(after.crossLinksFor("staple-tracker").map((link) => link.blockerIdentifier)).toEqual(["TRA-5"]);
     } finally {
       after.close();
     }
     await a.sync();
     const note = a.db.prepare("SELECT body FROM comments WHERE issue_id = ?").get(mine.id) as { body: string };
-    expect(note.body).toContain("Renumbered from STA-1 to TRA-3");
+    expect(note.body).toContain("Renumbered from STA-3 to TRA-5");
     // True where it is read, on A as on C: it names the workspace, not "this machine".
-    expect(note.body).toContain("A reference to STA-1 made in that workspace before");
+    expect(note.body).toContain("A reference to STA-3 made in that workspace before");
     expect(note.body).not.toContain("this machine");
   });
 });
@@ -148,13 +151,14 @@ describe("a device that joined before the prefix was declared", () => {
     server.ops.splice(declared, 1);
     w.db.prepare("DELETE FROM meta WHERE key = ?").run(`setting:${REPOSITORY_PREFIX_SETTING}`);
 
-    // Most of the repository was then written as TRA-N, by a device on an older build.
+    // Most of the repository was then written as TRA-N, by a device on an older build: more
+    // issues than W's own and its two horizons, STA-1 to STA-3.
     const schema = Number((w.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value);
     const sent = JSON.parse(
       (w.db.prepare("SELECT payload FROM sync_outbox WHERE entity = 'issue' AND verb = 'create'").get() as { payload: string }).payload,
     );
     await new OlderBuildDevice(server, REPO, "device-old", schema).push(
-      [2, 3, 4].map((n) => ({
+      [4, 5, 6, 7].map((n) => ({
         entity: "issue",
         entityId: randomUUID(),
         verb: "create" as const,

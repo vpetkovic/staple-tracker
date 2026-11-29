@@ -47,7 +47,7 @@ describe("a restore of an idea's breakdown", () => {
       const server = new FakeSyncServer({ repositoryId: REPO });
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
-      a.store.plan().enable("vp", { person: { via: "settings" } });
+      a.store.plan().upgradeRecords();
       const idea = a.store.plan().capture({ title: "Idea", maturity: "shaped", plan: PLAN }, "vp", PERSON).id;
       await a.sync();
       const b = fleet.machine("b");
@@ -80,7 +80,7 @@ describe("a restore of an idea's blockers", () => {
       fleet = new Fleet(server, REPO);
       const a = fleet.machine("a");
       const plan = a.store.plan();
-      plan.enable("vp", { person: { via: "settings" } });
+      plan.upgradeRecords();
       const idea = plan.capture({ title: "Idea", maturity: "shaped", plan: PLAN }, "vp", PERSON).id;
       const kept = plan.capture({ title: "Kept blocker", maturity: "exploring" }, "vp", PERSON).id;
       const later = plan.capture({ title: "Later blocker", maturity: "exploring" }, "vp", PERSON).id;
@@ -123,7 +123,7 @@ describe("a restore of a blocker on an idea with no rows or links", () => {
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
     const plan = a.store.plan();
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
     const idea = plan.capture({ title: "Bare idea", maturity: "exploring" }, "vp", PERSON).id;
     const other = plan.capture({ title: "Other", maturity: "exploring" }, "vp", PERSON).id;
     await a.sync();

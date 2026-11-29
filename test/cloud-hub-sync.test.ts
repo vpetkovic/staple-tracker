@@ -73,7 +73,7 @@ function makeWorkspace(
 ): Workspace {
   const dir = join(scratch, slug);
   mkdirSync(dir, { recursive: true });
-  const report = performSetup({ dir, yes: true, gitignore: false, planning: false, interactive: false });
+  const report = performSetup({ dir, yes: true, gitignore: false, interactive: false });
   const repositoryId = (
     JSON.parse(readFileSync(join(dir, ".staple", "repository.json"), "utf8")) as {
       repositoryId: string;
@@ -149,6 +149,9 @@ function syncAll() {
   });
 }
 
+/** Issue ops a workspace with one written issue pushes: it, and the default horizons Now and Next. */
+const ISSUE_OPS_AFTER_ONE_WRITE = 3;
+
 /** Create an issue in a workspace, so it has something to push. */
 function write(workspace: Workspace, title: string): void {
   const opened = openWorkspace(workspace.dbPath);
@@ -176,13 +179,15 @@ describe("a sync run reports per-workspace outcome, never an aggregate", () => {
     expect(outcome.failed).toBe(0);
 
     const rows = Object.fromEntries(outcome.workspaces.map((row) => [row.slug, row]));
-    // Each also declares its repository's prefix on its first sync (`repository-prefix.ts`).
-    expect(rows.alpha!.report!.pushed.applied).toBe(3);
-    expect(rows.bravo!.report!.pushed.applied).toBe(2);
+    // Each also declares its repository's prefix on its first sync (`repository-prefix.ts`),
+    // and pushes the planning setup every workspace gets: the idea and milestone kinds and
+    // the default horizons Now and Next.
+    expect(rows.alpha!.report!.pushed.applied).toBe(7);
+    expect(rows.bravo!.report!.pushed.applied).toBe(6);
     // Each row carries the FULL single-workspace report, not a summary of it.
     expect(rows.alpha!.report!.repositoryId).toBe(alpha.repositoryId);
     expect(rows.bravo!.report!.repositoryId).toBe(bravo.repositoryId);
-    expect(outcome.pushed).toBe(5);
+    expect(outcome.pushed).toBe(13);
   });
 
   it("skips a workspace that is not connected rather than failing it", async () => {
@@ -243,8 +248,8 @@ describe("a failure on one workspace does not abort the others", () => {
      * the failure in hub order, so this is the assertion that the run kept
      * going rather than merely that the first one was attempted.
      */
-    expect(alpha.server.ops.filter((op) => op.entity === "issue")).toHaveLength(1);
-    expect(charlie.server.ops.filter((op) => op.entity === "issue")).toHaveLength(1);
+    expect(alpha.server.ops.filter((op) => op.entity === "issue")).toHaveLength(ISSUE_OPS_AFTER_ONE_WRITE);
+    expect(charlie.server.ops.filter((op) => op.entity === "issue")).toHaveLength(ISSUE_OPS_AFTER_ONE_WRITE);
   });
 
   it("carries the service's own code per row, not staple's folded one", async () => {
@@ -347,7 +352,7 @@ describe("a MISSING workspace is skipped, and never materialised", () => {
     expect(existsSync(alpha.dbPath)).toBe(false);
     expect(alpha.server.ops).toHaveLength(0);
     expect(outcome.synced).toBe(1);
-    expect(bravo.server.ops.filter((op) => op.entity === "issue")).toHaveLength(1);
+    expect(bravo.server.ops.filter((op) => op.entity === "issue")).toHaveLength(ISSUE_OPS_AFTER_ONE_WRITE);
   });
 
   it("leaves the registration in place — existsSync is not evidence of deletion", async () => {
@@ -389,6 +394,6 @@ describe("the fan-out leaves nothing open behind it", () => {
         opened.store.db.close();
       }
     }
-    expect(bravo.server.ops.filter((op) => op.entity === "issue")).toHaveLength(1);
+    expect(bravo.server.ops.filter((op) => op.entity === "issue")).toHaveLength(ISSUE_OPS_AFTER_ONE_WRITE);
   });
 });

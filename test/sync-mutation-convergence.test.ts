@@ -400,8 +400,6 @@ const SCENARIOS: readonly Scenario[] = [
   { method: "WorkspaceStore.restoreDocumentRevision", name: "restore a revision", run: (w) => void w.a.store.restoreDocumentRevision(w.ids["Everything"]!, "spec", 1, "carol") },
 
   // ---- the plan layer: every write is issue fields, documents or a new issue
-  { method: "PlanStore.initialize", name: "initialize retained planning structure", run: (w) => void w.a.store.plan().initialize("alice") },
-  { method: "PlanStore.enable", name: "turn planning on", run: (w) => void w.a.store.plan().enable("alice", { person: { via: "settings" } }) },
   { method: "PlanStore.migrateLegacyLater", name: "upgrade the undated Later bucket without losing hand membership", run: (w) => {
     const plan = w.a.store.plan();
     const later = plan.createHorizon({ name: "Later" }, "alice", { person: { via: "test" } });
@@ -897,7 +895,6 @@ describe("an older build's milestone write, which says nothing of when", () => {
     const server = new FakeSyncServer({ repositoryId: REPO });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.addKind({ id: "milestone", label: "Milestone" }, "alice");
     const view = a.store.milestones().create({ title: "M", targetDate: "2026-11-01" }, "alice") as { milestone: { identifier: string } };
     const milestone = a.store.getIssue(view.milestone.identifier).id;
     await a.sync();
@@ -956,7 +953,6 @@ const CONFLICTS: readonly ConflictKind[] = [
     entity: "milestone",
     field: "members",
     setup: (a) => {
-      a.store.addKind({ id: "milestone", label: "Milestone" });
       const milestone = a.store.getIssue(
         (a.store.milestones().create({ title: "M1" }, "alice") as { milestone: { identifier: string } }).milestone.identifier,
       ).id;
@@ -969,7 +965,6 @@ const CONFLICTS: readonly ConflictKind[] = [
     entity: "milestone",
     field: "target_date",
     setup: (a) => {
-      a.store.addKind({ id: "milestone", label: "Milestone" });
       const view = a.store.milestones().create({ title: "M2", targetDate: "2026-11-01" }, "alice") as { milestone: { identifier: string } };
       return { milestone: a.store.getIssue(view.milestone.identifier).id };
     },
@@ -982,7 +977,6 @@ const CONFLICTS: readonly ConflictKind[] = [
     entity: "milestone",
     field: "criterion1",
     setup: (a) => {
-      a.store.addKind({ id: "milestone", label: "Milestone" });
       const view = a.store.milestones().create({ title: "M3", acceptanceCriteria: ["It ships"] }, "alice") as { milestone: { identifier: string } };
       return { milestone: a.store.getIssue(view.milestone.identifier).id };
     },

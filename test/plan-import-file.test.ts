@@ -15,6 +15,7 @@ import { StapleError } from "../src/core/types.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
+import { hidePlanning } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 const REPO = "5eed0000-0000-4000-8000-000000000590";
@@ -65,7 +66,7 @@ describe("importing a file as an idea", () => {
     store = new WorkspaceStore(db, "test", "TST");
     plan = store.plan();
     plan.clock = () => new Date("2026-11-27T12:00:00.000Z");
-    plan.enable("vp", { person: { via: "settings" } });
+    plan.upgradeRecords();
   });
 
   const ideaCount = () => (store.db.prepare("SELECT COUNT(*) AS n FROM issues WHERE plan_maturity IS NOT NULL").get() as { n: number }).n;
@@ -120,9 +121,9 @@ describe("importing a file as an idea", () => {
 
   it("is refused with planning off, and its idea hides with planning off and is back, step and file, when it is on again", () => {
     const id = plan.importPlan({ name: "gift-cards.md", content: MARKDOWN }, {}, "agent").idea.idea.id;
-    store.setSetting("features.planning", false, "vp", PERSON.person);
+    hidePlanning(store);
     expect(refused(() => plan.importPlan({ name: "x.md", content: MARKDOWN }, {}, "agent")).code).toBe("validation");
-    plan.enable("vp", PERSON);
+    plan.upgradeRecords();
     expect(plan.ideaView(id).nextStep?.need).toBe("classify");
     expect(store.listFiles(id)).toHaveLength(1);
   });
@@ -275,7 +276,7 @@ describe("an imported idea over sync", () => {
     const server = new FakeSyncServer({ repositoryId: REPO, ...(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {}) });
     fleet = new Fleet(server, REPO);
     const a = fleet.machine("a");
-    a.store.plan().enable("vp", { person: { via: "settings" } });
+    a.store.plan().upgradeRecords();
     const idea = a.store.plan().importPlan({ name: "passkeys-chat.html", content: HTML }, {}, "agent").idea.idea.id;
     await a.sync();
     const b = fleet.machine("b");

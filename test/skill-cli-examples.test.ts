@@ -65,7 +65,7 @@ function argv(example: string, index: number): string[] {
   const filled = example
     .replace(/\[([^\]]+)\]/g, "$1")
     .replaceAll("...", "none")
-    .replaceAll("<ref>", "SKI-1")
+    .replaceAll("<ref>", "SKI-3")
     .replaceAll("<idea>", "I-SKI-1")
     .replaceAll("<slug>", "skill")
     .replaceAll("<name>", "eng-skill")
@@ -89,11 +89,9 @@ beforeAll(() => {
   home = tempDir("skill-examples-home");
   repo = tempDir("skill-examples-repo");
   elsewhere = tempDir("skill-examples-elsewhere");
-  expect(runCliAt(repo, ["init", "--no-planning", "--slug", "skill", "--yes"], { STAPLE_HOME: home, HOME: home }).status).toBe(0);
-  expect(staple(["new", "First task", "--json"]).status).toBe(0);
-  // The idea-or-ticket table's idea commands need planning on, which only a person turns on.
-  expect(staple(["config", "set", "humanName", "Skill Person"]).status).toBe(0);
-  expect(staple(["plan", "enable", "--person"]).status).toBe(0);
+  expect(runCliAt(repo, ["init", "--slug", "skill", "--yes"], { STAPLE_HOME: home, HOME: home }).status).toBe(0);
+  // The horizons Now and Next every workspace starts with are SKI-1 and SKI-2, so this is SKI-3.
+  expect(JSON.parse(staple(["new", "First task", "--json"]).stdout).identifier).toBe("SKI-3");
   expect(staple(["idea", "new", "First idea", "--json"]).status).toBe(0);
 }, 60_000);
 
@@ -137,7 +135,7 @@ describe("the skill's CLI examples", () => {
     // The routing table's research row did what it says: linked as research, the raw idea explores.
     const idea = JSON.parse(staple(["idea", "show", "I-SKI-1", "--json"]).stdout);
     expect(idea.idea.maturity).toBe("exploring");
-    expect(idea.exploration.map((link: { identifier: string }) => link.identifier)).toContain("SKI-1");
+    expect(idea.exploration.map((link: { identifier: string }) => link.identifier)).toContain("SKI-3");
     expect(idea.linked).toEqual([]);
   }, 180_000);
 });

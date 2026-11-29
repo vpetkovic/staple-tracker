@@ -28,7 +28,6 @@ import { buildRunsState, RunsContext } from "@/lib/runs";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
 import type { IssueDetail, IssueRow, RunEntry } from "@/lib/types";
-import { MILESTONE_KIND } from "../../../../core/milestones.ts";
 import { initWorkspace, openWorkspace } from "../../../../core/workspace.ts";
 import { startUiServer } from "../../../server.ts";
 import { MADE_BY_RUN_CAPTION } from "./MilestoneParts";
@@ -131,7 +130,6 @@ beforeAll(async () => {
   const ws = openWorkspace(dbPath);
   const { store } = ws;
   try {
-    store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, "vp");
     const view = store
       .milestones()
       .create({ title: "Autopilot runs", acceptanceCriteria: ["Docs written", "Tests pass", "Works on a phone", "Measured", "Announced"], targetDate: "2027-01-31" }, "vp");

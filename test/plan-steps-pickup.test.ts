@@ -15,6 +15,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import type { PlanStep } from "../src/core/plan-steps.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
+import { hidePlanning } from "./fixtures/planning-hidden.js";
 
 const PERSON = { person: { via: "plan_view" } } as const;
 const BOT = "bot";
@@ -30,7 +31,7 @@ beforeEach(() => {
   store = new WorkspaceStore(db, "test", "TST");
   plan = store.plan();
   plan.clock = () => new Date("2026-11-07T12:00:00.000Z");
-  plan.enable("vp", { person: { via: "settings" } });
+  plan.upgradeRecords();
   const horizons = plan.view().horizons;
   now = horizons.find((h) => h.name === "Now")!.id;
   nowRef = horizons.find((h) => h.name === "Now")!.identifier;
@@ -162,7 +163,7 @@ describe("with planning off", () => {
   it("a run takes and ends as before: no steps on the take, scope_empty rather than planning_needed", () => {
     const { ledger } = horizonWithSteps();
     store.queue().mutate("add", { ref: ledger }, "vp");
-    store.setSetting("features.planning", false, "vp", { via: "settings" });
+    hidePlanning(store);
     expect(plan.pickupPlanSteps({ scope: nowRef, next: null })).toBeUndefined();
     const run = store.runs().start({ actor: BOT, scope: "queue" });
     const take = store.runs().continue({ actor: BOT });

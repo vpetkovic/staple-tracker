@@ -43,8 +43,8 @@ beforeAll(() => {
   repo = join(root, "mcprepo");
   mkdirSync(repo, { recursive: true });
   repoDb = join(repo, ".staple", "staple.db");
-  expect(runCliAt(repo, ["init", "--no-planning"], { STAPLE_HOME: home }).status).toBe(0);
-  expect(runCliAt(repo, ["init", "--no-planning", "--global", "mcpglobal"], { STAPLE_HOME: home }).status).toBe(0);
+  expect(runCliAt(repo, ["init"], { STAPLE_HOME: home }).status).toBe(0);
+  expect(runCliAt(repo, ["init", "--global", "mcpglobal"], { STAPLE_HOME: home }).status).toBe(0);
 }, 60_000);
 
 afterAll(() => {
@@ -197,7 +197,7 @@ describe("a server started with no workspace in reach", () => {
 
   it("the `init` tool creates the same layout the CLI does, and returns the same fields", async () => {
     const target = join(orphan, "made-by-mcp");
-    const result = (await client.callTool({ name: "init", arguments: { dir: target, planning: false } })) as {
+    const result = (await client.callTool({ name: "init", arguments: { dir: target } })) as {
       isError?: boolean;
       content: Array<{ text?: string }>;
     };
@@ -209,11 +209,15 @@ describe("a server started with no workspace in reach", () => {
       created: true,
       guidePath: join(target, ".staple", "AGENTS.md"),
       guideWritten: true,
-      planning: false,
+      // Planning is part of every workspace: a created one reports it set up.
+      planning: true,
     });
 
     // Parity check against the CLI: the workspace the tool made is a first-class
-    // one that `staple ls` opens by walk-up, with no extra step.
-    expect(runCliAt(target, ["ls"], { STAPLE_HOME: home }).stdout).toBe("(no issues)\n");
+    // one that `staple ls` opens by walk-up, with no extra step, and it holds
+    // the two default horizons the CLI's init creates too.
+    expect(runCliAt(target, ["ls"], { STAPLE_HOME: home }).stdout).toBe(
+      "⚑ ◌  MAD-1     backlog     Now · milestone\n⚑ ◌  MAD-2     backlog     Next · milestone\n",
+    );
   }, 40_000);
 });

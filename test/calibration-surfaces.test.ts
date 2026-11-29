@@ -51,7 +51,7 @@ beforeAll(async () => {
   emptyDir = mkdtempSync(join(tmpdir(), "staple-calibration-cwd-"));
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
-  expect((await cli("init", "--no-planning", "--global", WS)).status).toBe(0);
+  expect((await cli("init", "--global", WS)).status).toBe(0);
 
   /**
    * One epic: three exact task leaves by opus and two by sonnet (all area:ui), one exact bug,
@@ -93,7 +93,8 @@ beforeAll(async () => {
     at(t + 21);
     expect(store.reconstructAttemptHistory().reconstructed).toBe(1);
     // Open work outside the epic, to forecast: one estimated, one not.
-    refs.next = store.createIssue({ title: "next", estimatedSeconds: 14400, labels: ["area:ui"], priority: "high" }).identifier;
+    // Not "next": an open issue already has that title, the default horizon Next.
+    refs.next = store.createIssue({ title: "next up", estimatedSeconds: 14400, labels: ["area:ui"], priority: "high" }).identifier;
     refs.unplanned = store.createIssue({ title: "unplanned", labels: ["area:ui"], priority: "high" }).identifier;
   } finally {
     setClock(null);
