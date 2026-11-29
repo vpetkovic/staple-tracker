@@ -595,7 +595,7 @@ describe("the browser-writable global setting on /api/settings", () => {
     // All or nothing: the allowed op ahead of a refused one is not written either.
     await refuse("global", [
       { op: "set", key: "machine.attentionNotifications", value: true },
-      { op: "set", key: "machine.humanName", value: "Mira" },
+      { op: "set", key: "machine.setupComplete", value: true },
     ]);
     expect(readFileSync(join(home, "config.json"), "utf8")).toBe(before);
   });

@@ -22,6 +22,8 @@ import {
   memberInitials,
   relativeTime,
   removeConfirmMatches,
+  publishesPendingCount,
+  requestsAfter,
 } from "./members-settings";
 import { JoinDialogView, joinTitle, requestJoin, type JoinDialogActions, type JoinStage } from "@/components/join/JoinDialog";
 import { JoinOfferView, offersJoin } from "@/components/join/JoinOffer";
@@ -473,5 +475,25 @@ describe("the join preview makes no request of its own", () => {
       />,
     );
     expect(seen).toEqual([]);
+  });
+});
+
+describe("Members keeps its counts honest", () => {
+  const request = (code: string): CloudJoinRequest => ({ requestId: code, code, label: null, createdAt: null, expiresAt: null });
+
+  it("drops the request just acted on when the answer could not re-list", () => {
+    const held = [request("AAAA-1111"), request("BBBB-2222")];
+    expect(requestsAfter(held, undefined, "AAAA-1111").map((r) => r.code)).toEqual(["BBBB-2222"]);
+    // The answer's own list wins when it has one.
+    expect(requestsAfter(held, [request("CCCC-3333")], "AAAA-1111").map((r) => r.code)).toEqual(["CCCC-3333"]);
+    // An answer that is not about a request leaves the held list alone.
+    expect(requestsAfter(held, undefined).map((r) => r.code)).toEqual(["AAAA-1111", "BBBB-2222"]);
+  });
+
+  it("sets the rail's badge only for the workspace the page is on", () => {
+    expect(publishesPendingCount("alpha", "alpha")).toBe(true);
+    expect(publishesPendingCount("beta", "alpha")).toBe(false);
+    // All workspaces: no page workspace, no badge from Settings.
+    expect(publishesPendingCount("beta", null)).toBe(false);
   });
 });

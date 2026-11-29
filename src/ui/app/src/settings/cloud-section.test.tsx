@@ -38,7 +38,7 @@ import type {
   HubWorkspaceReport,
   RemoteDevice,
 } from "@/lib/types";
-import { CloudPanel, type CloudPanelProps, type CloudPart, type HubPanelState, type HubWideState } from "./CloudSection";
+import { CloudPanel, cloudBusyWrites, type CloudPanelProps, type CloudPart, type HubPanelState, type HubWideState } from "./CloudSection";
 import { IDLE_REGISTRY, type HubRegistryActions } from "./HubRegistryPanel";
 import {
   CLOUD_CATEGORY,
@@ -66,6 +66,7 @@ import {
   hubWideActed,
   hubWideDisconnectWarning,
   hubWideFailure,
+  connectFailure,
   hubWideTargets,
   type HubWideAction,
   type HubWideControl,
@@ -1067,6 +1068,17 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
       ]),
     });
     expect(html).toContain("(this one)");
+  });
+
+  it("marks no row on All workspaces, where the status report is only the server's first workspace", () => {
+    const html = panel({
+      pageRepositoryId: null,
+      workspaces: hubReport([
+        hubRow({ repositoryId: DISCONNECTED.repositoryId }),
+        hubRow({ slug: "bravo", repositoryId: "b" }),
+      ]),
+    });
+    expect(html).not.toContain("(this one)");
   });
 
   it("badges auto, backup and MISSING from values rather than from prose", () => {
@@ -2408,5 +2420,28 @@ describe("a shared workspace's automatic sync is on and locked", () => {
     expect(html).not.toContain("On · locked");
     expect(html).not.toContain("Shared workspaces always sync automatically");
     expect(panel({ report: CONNECTED })).toBe(html);
+  });
+});
+
+describe("a refused Connect on one workspace", () => {
+  // The server spends the consent ticket before it connects, so the confirm screen must go.
+  it("returns to the form with the draft, never to a spent consent", () => {
+    const draft = { endpoint: "https://sync.example", label: "", credentialFile: false, enrollment: "secret" };
+    const before = { busy: null, connecting: { slug: "bravo", draft, pending: { consent: "ticket" } } };
+    const after = connectFailure(before);
+    expect(after.connecting).toEqual({ slug: "bravo", draft, pending: null });
+    expect(after.busy).toBeNull();
+  });
+
+  it("leaves a closed connect flow closed", () => {
+    const before = { connecting: null };
+    expect(connectFailure(before)).toBe(before);
+  });
+});
+
+describe("which Cloud presses tell the rest of the page", () => {
+  it("announces every write and neither read", () => {
+    for (const kind of ["connect", "consent", "disconnect", "revoke"] as const) expect(cloudBusyWrites(kind)).toBe(true);
+    for (const kind of ["preview", "devices"] as const) expect(cloudBusyWrites(kind)).toBe(false);
   });
 });

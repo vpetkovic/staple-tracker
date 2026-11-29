@@ -1254,6 +1254,18 @@ export function hubWideFailure<
 }
 
 /**
+ * A refused Connect on ONE workspace returns to the form, never to the consent screen —
+ * the per-row twin of `hubWideFailure`. The server redeems the consent ticket before it
+ * opens a socket (`/api/cloud/workspace/connect`), so by the time a wrong enrollment secret
+ * or an unreachable service is refused the ticket is spent, and a Connect left on screen
+ * could only be refused again, for the ticket, hiding the reason that mattered. The draft
+ * stays, so fixing the secret is one Review away.
+ */
+export function connectFailure<T extends { connecting: { pending: unknown } | null }>(current: T): T {
+  return current.connecting === null ? current : { ...current, connecting: { ...current.connecting, pending: null } };
+}
+
+/**
  * **THE TWO OUTCOME SURFACES INVALIDATE EACH OTHER**, as transitions rather than
  * as lines buried in a `setHub` call.
  *

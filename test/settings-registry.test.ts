@@ -414,12 +414,17 @@ describe("repository search preferences", () => {
   });
 });
 
-describe("machine.attentionNotifications, the one global the web page writes", () => {
-  it("is a global toggle, off by default, and the only browser-writable setting", () => {
+describe("the machine settings the web page writes", () => {
+  it("are the Inbox notification, your name and the browser preference, and nothing else", () => {
     const definition = requireSettingDefinition("machine.attentionNotifications", "global");
     expect(definition).toMatchObject({ schema: { type: "boolean" }, default: false, configKey: "attentionNotifications" });
     expect(settingDefinitionView(definition).ui.browserWritable).toBe(true);
-    expect(SETTING_DEFINITIONS.filter((d) => d.ui.browserWritable).map((d) => d.key)).toEqual(["machine.attentionNotifications"]);
+    // `machine.port` stays CLI-only (it moves where the next server listens); setup state is not a preference.
+    expect(SETTING_DEFINITIONS.filter((d) => d.ui.browserWritable).map((d) => d.key)).toEqual([
+      "machine.browser",
+      "machine.humanName",
+      "machine.attentionNotifications",
+    ]);
   });
 
   it("refuses a workspace setting that claims to be browser-writable", () => {
@@ -437,5 +442,13 @@ describe("machine.attentionNotifications, the one global the web page writes", (
     expect(() => coerceGlobalBrowserOps([{ op: "reset", key: "machine.attentionNotifications" }])).toThrow(/"op": "set"/);
     expect(() => coerceGlobalBrowserOps([null])).toThrow(/"op": "set"/);
     expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.attentionNotifications", value: 1 }])).toThrow(/true or false/);
+    // Your name and the browser preference, through the same schema check as `staple config set`.
+    expect(coerceGlobalBrowserOps([{ op: "set", key: "machine.humanName", value: "Vee" }])).toEqual({ humanName: "Vee" });
+    expect(coerceGlobalBrowserOps([{ op: "set", key: "machine.humanName", value: "" }])).toEqual({ humanName: "" });
+    expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.humanName", value: "goal-run:me" }])).toThrow();
+    expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.humanName", value: " padded" }])).toThrow();
+    expect(coerceGlobalBrowserOps([{ op: "set", key: "machine.browser", value: "never" }])).toEqual({ browser: "never" });
+    expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.browser", value: "sometimes" }])).toThrow();
+    expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.setupComplete", value: true }])).toThrow(/not set from the web page/);
   });
 });

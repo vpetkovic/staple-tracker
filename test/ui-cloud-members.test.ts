@@ -223,6 +223,15 @@ describe("members and requests from the page", () => {
     expect(readMembersCache(home, ownerId)).not.toBeNull();
   });
 
+  it("opening Members on a workspace this computer never connected is a state, not a refusal, and asks nobody", async () => {
+    const service = fakes.get(joinerId)!;
+    const answer = await body<{ connected?: boolean; members: unknown; requests: unknown[] }>(
+      await post("/api/cloud/workspace/members", { slug: "joiner" }),
+    );
+    expect(answer).toEqual({ connected: false, members: null, requests: [] });
+    expect(service.calls).toHaveLength(0);
+  });
+
   it("approves as a new member, denies, renames and removes with the name typed back", async () => {
     const service = fakes.get(ownerId)!;
     const first = await pending(service);

@@ -58,6 +58,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { sharedRow, useSharedWorkspaces } from "@/lib/shared-workspaces";
+import { isAllWorkspaces, useOptionalSession } from "@/lib/session";
 import {
   cloudConnect,
   cloudDisconnect,
@@ -83,7 +84,7 @@ import {
 import { describeRefusal } from "@/lib/refusal";
 import { SyncNowRow } from "@/components/SyncNowRow";
 import { offersSyncNow, syncFailingSentence, syncThisWorkspace, type SyncNowState } from "@/lib/sync-now";
-import { onCloudStatusChanged } from "@/lib/shell-events";
+import { announceCloudStatusChanged, onCloudStatusChanged } from "@/lib/shell-events";
 import type {
   CloudSurfaceReport,
   ConnectPreview,
@@ -118,6 +119,7 @@ import {
   hubRowControls,
   hubRowActed,
   hubWideActed,
+  connectFailure,
   hubWideFailure,
   hubUnreachableDescription,
   hubWideControls,
@@ -147,6 +149,17 @@ export type CloudBusy =
 
 export type { ConnectDraft };
 
+/**
+ * Does this press change the machine's sync state? Then the rest of the page is told
+ * (`announceCloudStatusChanged`): the top bar's sync pill and the sync card read the cloud
+ * status only on that event, and connection files are not in the data fingerprint, so a
+ * Connect, Disconnect or consent change made here was invisible outside Settings until a
+ * reload. Reading a preview or the device list changes nothing.
+ */
+export function cloudBusyWrites(kind: Exclude<CloudBusy, null>): boolean {
+  return kind !== "preview" && kind !== "devices";
+}
+
 export interface CloudPanelProps {
   report: CloudSurfaceReport;
   /** The last refusal, as the store or the server worded it. */
@@ -166,6 +179,12 @@ export interface CloudPanelProps {
    * one workspace and is perfectly usable without the list.
    */
   workspaces: HubCloudReport | null;
+  /**
+   * The workspace the page is on, which the hub list marks "(this one)". Absent: the status
+   * report's. `null` on All workspaces, where that report is only the server's first workspace
+   * and marking it would point at a workspace nobody chose.
+   */
+  pageRepositoryId?: string | null;
   /**
    * Everything the per-row half of the list is doing — S17/S19/S21.
    *
@@ -465,7 +484,7 @@ export function CloudPanel(props: CloudPanelProps & { part?: CloudPart; autoLock
       {showsHub ? (
         <HubWorkspaceList
           report={props.workspaces}
-          currentRepositoryId={report.repositoryId}
+          currentRepositoryId={props.pageRepositoryId === undefined ? report.repositoryId : props.pageRepositoryId}
           hub={props.hub}
           actions={props.hubActions}
         />
@@ -1805,6 +1824,7 @@ const IDLE_WIDE: HubWideState = {
 /** The data half: one read on mount, and one round trip per press. */
 export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPart }) {
   const [report, setReport] = useState<CloudSurfaceReport | null>(null);
+  const pageSession = useOptionalSession();
   // A shared workspace locks automatic sync on (local: this machine's member list).
   const sharedRows = useSharedWorkspaces();
   const autoLocked = ws ? sharedRow(sharedRows, ws)?.autoSyncLocked === true : false;
@@ -1828,6 +1848,11 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
    * settles, so losing it never takes away the connect form.
    */
   const [workspacesSettled, setWorkspacesSettled] = useState(false);
+  /** The list read's refusal, drawn only where the list is the section (`part === "registry"`). */
+  const [workspacesError, setWorkspacesError] = useState<string | null>(null);
+  /** Bumped by Retry: read the status, or the list, again now. */
+  const [statusNonce, setStatusNonce] = useState(0);
+  const [listNonce, setListNonce] = useState(0);
 
   /**
    * The per-row half — S17/S19/S21. One state object, all of it keyed by slug.
@@ -1895,7 +1920,7 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       live = false;
       off();
     };
-  }, [ws]);
+  }, [ws, statusNonce]);
 
   /**
    * The hub-wide list — S16 (STA-275). One request, once, on mount.
@@ -1916,11 +1941,18 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
     let live = true;
     getCloudWorkspaces()
       .then((next) => {
-        if (live) setWorkspaces(next);
+        if (live) {
+          setWorkspaces(next);
+          setWorkspacesError(null);
+        }
       })
-      .catch(() => {
-        // Deliberately silent. The list is additive; the panel is not about it.
-        if (live) setWorkspaces(null);
+      .catch((caught: unknown) => {
+        // Silent where the list is one section of several; "Workspaces on this computer" IS the
+        // list, so there the refusal is drawn with a Retry instead of a blank section.
+        if (live) {
+          setWorkspaces(null);
+          setWorkspacesError(describeRefusal(caught).message);
+        }
       })
       .finally(() => {
         if (live) setWorkspacesSettled(true);
@@ -1928,7 +1960,7 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
     return () => {
       live = false;
     };
-  }, []);
+  }, [listNonce]);
 
   /**
    * Every mutation answers with the refreshed report, so acting and re-reading
@@ -1940,7 +1972,9 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       setBusy(kind);
       setError(null);
       try {
-        return await work();
+        const result = await work();
+        if (cloudBusyWrites(kind)) announceCloudStatusChanged();
+        return result;
       } catch (caught) {
         if (alive.current) setError(describeRefusal(caught).message);
         return null;
@@ -1976,7 +2010,10 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
     async <T,>(slug: string, action: HubRowAction, work: () => Promise<T>): Promise<T | null> => {
       setHub((current) => ({ ...current, busy: { slug, action }, error: null }));
       try {
-        return await work();
+        const result = await work();
+        // Every row action changes that workspace's sync state (`cloudBusyWrites`).
+        announceCloudStatusChanged();
+        return result;
       } catch (caught) {
         if (alive.current) {
           const refusal = describeRefusal(caught);
@@ -2026,7 +2063,9 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
         wide: { ...current.wide, busy: action, error: null, fanOut: null },
       }));
       try {
-        return await work();
+        const result = await work();
+        announceCloudStatusChanged();
+        return result;
       } catch (caught) {
         if (alive.current) {
           const refusal = describeRefusal(caught);
@@ -2166,7 +2205,13 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       const consent = open.pending.consent;
       const token = open.draft.enrollment;
       void runRow(open.slug, "connect", async () => {
-        applyRowResult(await connectWorkspace({ slug: open.slug, consent, token }));
+        try {
+          applyRowResult(await connectWorkspace({ slug: open.slug, consent, token }));
+        } catch (caught) {
+          // The ticket was spent before the refusal: back to the form (`connectFailure`).
+          if (alive.current) setHub((current) => connectFailure(current));
+          throw caught;
+        }
         // The secret has been spent. Holding it in React state after the server
         // has stored it is a copy of a credential nobody needs.
         if (alive.current) patchHub({ connecting: null });
@@ -2409,8 +2454,21 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
 
   if (loadError !== null) {
     return (
-      <Section title="Cloud account">
+      <Section>
         <InlineError>{loadError}</InlineError>
+        <Button type="button" size="sm" variant="outline" onClick={() => setStatusNonce((n) => n + 1)}>
+          Try again
+        </Button>
+      </Section>
+    );
+  }
+  if (part === "registry" && workspacesSettled && workspaces === null && workspacesError !== null) {
+    return (
+      <Section>
+        <InlineError>{workspacesError}</InlineError>
+        <Button type="button" size="sm" variant="outline" onClick={() => setListNonce((n) => n + 1)}>
+          Try again
+        </Button>
       </Section>
     );
   }
@@ -2421,6 +2479,7 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       part={part}
       autoLocked={autoLocked}
       report={report}
+      pageRepositoryId={pageSession && isAllWorkspaces(pageSession) ? null : report.repositoryId}
       error={error}
       busy={busy}
       draft={draft}
@@ -2449,7 +2508,16 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       onConnect={() =>
         void run("connect", async () => {
           if (!pending) return;
-          const answer = await cloudConnect({ ws, consent: pending.consent, token: draft.enrollment });
+          let answer: Awaited<ReturnType<typeof cloudConnect>>;
+          try {
+            answer = await cloudConnect({ ws, consent: pending.consent, token: draft.enrollment });
+          } catch (caught) {
+            // The server redeemed the ticket before it connected, so a refusal spent it: back to
+            // the form with the draft kept (`connectFailure`), rather than a Connect that can
+            // only be refused again.
+            if (alive.current) setPending(null);
+            throw caught;
+          }
           if (!alive.current) return;
           setReport(answer.report);
           setPending(null);

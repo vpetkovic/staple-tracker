@@ -3419,6 +3419,8 @@ export interface CloudJoinRequest {
 export interface CloudMembersResponse {
   members: CloudMemberList | null;
   requests?: CloudJoinRequest[];
+  /** `false` only from opening Members on a workspace this computer never connected. Absent: connected. */
+  connected?: false;
 }
 
 /** `GET /api/cloud/workspace/join/offer`: whether the empty state should offer to join. Local. */

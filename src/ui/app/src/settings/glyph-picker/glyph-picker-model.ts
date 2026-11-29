@@ -199,6 +199,33 @@ export function glyphMapOps(served: GlyphMap, draft: GlyphMap, configured: reado
     : [{ op: "set", key: GLYPH_SETTING_KEY, value: next }];
 }
 
+/** The registry key for the kind a new ticket gets when none is named. */
+export const DEFAULT_KIND_SETTING_KEY = "kinds.default";
+
+/**
+ * EVERYTHING THE TASK TYPES PAGE SAVES BESIDES THE VOCABULARY, as one settings batch: the glyph
+ * map (`glyphMapOps`) and the default kind. Saved AFTER the kinds ops, in a second request,
+ * because the store refuses a `kinds.default` that names a kind not configured yet, and a kind
+ * added in the same Save exists only once the first request has landed. One batch, so the two
+ * settings are written together or not at all. Empty when neither moved.
+ *
+ * `defaultKind.draft` is posted as it is, even if it names a kind the same draft removes: the
+ * store's refusal names the kind, which is the sentence the person needs (settings-ops.ts:
+ * nothing here validates on the store's behalf).
+ */
+export function kindSettingsOps(input: {
+  glyphs: { served: GlyphMap; draft: GlyphMap };
+  defaultKind: { served: string; draft: string };
+  configured: readonly string[];
+}): SettingOp[] {
+  const { glyphs, defaultKind, configured } = input;
+  const ops = glyphMapOps(glyphs.served, glyphs.draft, configured);
+  if (defaultKind.draft !== "" && defaultKind.draft !== defaultKind.served) {
+    ops.push({ op: "set", key: DEFAULT_KIND_SETTING_KEY, value: defaultKind.draft });
+  }
+  return ops;
+}
+
 // ---------------------------------------------------------------- the windowed grid
 
 export interface GridWindow {
