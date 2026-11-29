@@ -49,6 +49,7 @@ export function providerName(providerId: string): string {
   if (providerId === "azure_devops") return "Azure DevOps";
   if (providerId === "clickup") return "ClickUp";
   if (providerId === "monday") return "monday.com";
+  if (providerId === "jira") return "Jira";
   return providerId.charAt(0).toUpperCase() + providerId.slice(1);
 }
 

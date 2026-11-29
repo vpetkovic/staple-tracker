@@ -70,6 +70,17 @@ function action(connection: ProviderConnection, state: ConnectionState, health: 
       default: return "Check the connection again later.";
     }
   }
+  if (connection.providerId === "jira") {
+    switch (state) {
+      case "ready": return null;
+      case "unauthenticated": return `Set ${connection.credentialEnv} to a valid Atlassian API token for ${connection.email} in the environment of the Staple process, then restart it.`;
+      case "account_mismatch": return `Set ${connection.credentialEnv} to the API token of the Atlassian account this connection was made with, or connect Jira again${login ? ` as ${login}` : ""}.`;
+      case "forbidden": return `Use a token for an Atlassian account that can browse projects on ${connection.host}; a scoped token needs read:jira-work and read:jira-user.`;
+      case "rate_limited": return "Wait for the Jira rate limit to reset, then check again.";
+      case "offline": return `Check that the computer running Staple can reach api.atlassian.com and ${connection.host}.`;
+      default: return "Check the connection again later; if the site's address changed, connect Jira again.";
+    }
+  }
   if (connection.providerId === "monday") {
     switch (state) {
       case "ready": return null;

@@ -131,7 +131,7 @@ describe("connections", () => {
 });
 
 describe("connection forms", () => {
-  const form = (provider: "github" | "linear" | "clickup" | "monday") =>
+  const form = (provider: "github" | "linear" | "clickup" | "monday" | "jira") =>
     renderToStaticMarkup(<ConnectionForm provider={provider} onCancel={() => {}} onSaved={noop} onDirtyChange={() => {}} />);
   it("asks GitHub for a host and an account, with Save off until both are filled", () => {
     const html = form("github");
@@ -159,6 +159,19 @@ describe("connection forms", () => {
     expect(html).toContain("ClickUp personal API token (pk_…)");
     expect(html).toContain(">Workspace ID<");
     expect(html).toContain("The number after app.clickup.com/ in any ClickUp page&#x27;s address.");
+    expect(html).not.toContain(">Your user ID<");
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save/);
+    expect(html).not.toMatch(NO_NATIVE);
+  });
+  it("asks Jira for the site, the account's email and the token variable, with Save off until all are filled", () => {
+    const html = form("jira");
+    expect(html).toContain("Connect Jira");
+    expect(html).toContain(">Site<");
+    expect(html).toContain('placeholder="acme.atlassian.net"');
+    expect(html).toContain(">Email<");
+    expect(html).toContain(">API token variable<");
+    expect(html).toContain('value="STAPLE_JIRA_API_TOKEN"');
+    expect(html).toContain("read:jira-work and read:jira-user");
     expect(html).not.toContain(">Your user ID<");
     expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save/);
     expect(html).not.toMatch(NO_NATIVE);

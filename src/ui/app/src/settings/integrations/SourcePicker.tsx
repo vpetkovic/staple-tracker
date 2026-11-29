@@ -56,6 +56,7 @@ const groupName = (c: ConnectionView) =>
     : c.providerId === "azure_devops" ? azurePlaceName(c)
     : c.providerId === "clickup" ? (c.health?.identity?.organization ?? "ClickUp")
     : c.providerId === "monday" ? (c.health?.identity?.organization ?? c.host)
+    : c.providerId === "jira" ? c.host
     : c.host === "github.com" ? c.account : `${c.account} · ${c.host}`;
 
 function PickerBody({ workspace, targets, connections, onChange }: {
@@ -141,7 +142,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
       ) : null}
       <CommandList className="max-h-none min-h-0 flex-1 overscroll-contain">
         {connections.length === 0 ? (
-          <p className="px-3 py-6 text-center text-label text-muted-foreground">Connect GitHub, Linear, Azure DevOps, ClickUp or monday.com above to choose sources.</p>
+          <p className="px-3 py-6 text-center text-label text-muted-foreground">Connect GitHub, Linear, Azure DevOps, ClickUp, monday.com or Jira above to choose sources.</p>
         ) : null}
         {connections.map((connection) => {
           const ready = readable.includes(connection);

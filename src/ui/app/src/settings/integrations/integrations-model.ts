@@ -37,6 +37,7 @@ export const CONNECTION_CHOICES: ReadonlyArray<{ providerId: string; label: stri
   { providerId: "azure_devops", label: "Azure DevOps organization", available: true },
   { providerId: "clickup", label: "ClickUp workspace", available: true },
   { providerId: "monday", label: "monday.com account", available: true },
+  { providerId: "jira", label: "Jira Cloud site", available: true },
 ];
 
 /**
@@ -59,6 +60,8 @@ export function connectionMeta(connection: ConnectionView): string {
   }
   if (connection.providerId === "monday")
     return [connection.health?.identity?.login ?? "monday.com user", connection.health?.identity?.organization ?? connection.host, `API token in ${connection.credentialEnv}`].filter(Boolean).join(" · ");
+  if (connection.providerId === "jira")
+    return [connection.health?.identity?.login ?? "Jira user", connection.host, `API token in ${connection.credentialEnv}`].filter(Boolean).join(" · ");
   if (connection.providerId === "azure_devops")
     return [connection.health?.identity?.login ?? "Azure DevOps account", azurePlaceName(connection), `token in ${connection.credentialEnv}`].filter(Boolean).join(" · ");
   return [connection.account, connection.host === "github.com" ? null : connection.host, "through GitHub CLI"].filter(Boolean).join(" · ");
@@ -111,6 +114,21 @@ export function clickupIdProblem(workspace: string): string | null {
     : null;
 }
 
+/**
+ * What is wrong with the Jira form's site and email, before the server is asked; null while they
+ * are empty or right. The site is a name, an atlassian.net address or a URL on one.
+ */
+export function jiraFormProblem(site: string, email: string): string | null {
+  const typed = site.trim().toLowerCase();
+  let host = typed;
+  if (/[/:]/.test(typed)) {
+    try { const url = new URL(typed); host = url.protocol === "https:" && !url.username && !url.password && !url.port ? url.host : ""; } catch { host = ""; }
+  } else if (typed && !typed.includes(".")) host = `${typed}.atlassian.net`;
+  if (typed && !/^[a-z0-9][a-z0-9-]{0,62}\.atlassian\.net$/.test(host)) return "Site is your Jira Cloud address, like acme or acme.atlassian.net.";
+  if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return "Email is the address you sign in to Atlassian with, the one the API token belongs to.";
+  return null;
+}
+
 /** The picker's search hint, naming only what the connections here can list. */
 export function pickerPlaceholder(providerIds: readonly string[]): string {
   const nouns = [...new Set((providerIds.length ? providerIds : ["github", "linear"]).flatMap((p) => containerKinds(p)))];
@@ -142,7 +160,7 @@ export function azureOrganizationHint(found: readonly { name: string }[] | null,
 
 /** The kinds of source a connection offers, in picker order. */
 export function containerKinds(providerId: string): ContainerKind[] {
-  return providerId === "linear" ? ["team", "project"] : providerId === "azure_devops" ? ["project"] : providerId === "clickup" ? ["space", "list"] : providerId === "monday" ? ["board"] : ["repository"];
+  return providerId === "linear" ? ["team", "project"] : providerId === "azure_devops" ? ["project"] : providerId === "clickup" ? ["space", "list"] : providerId === "monday" ? ["board"] : providerId === "jira" ? ["project"] : ["repository"];
 }
 
 export interface PickerSection {

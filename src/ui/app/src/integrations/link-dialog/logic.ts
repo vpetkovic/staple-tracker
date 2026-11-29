@@ -94,11 +94,13 @@ export function groupResults(answers: ReadonlyArray<Pick<MixedResults, "cached" 
 
 /**
  * Whether a saved copy belongs to a mapped target: its repository, team or Azure DevOps project, for
- * ClickUp the space or one of the lists it sat in when read, for monday.com the board it sat on. A Linear project is not known from a saved copy.
+ * ClickUp the space or one of the lists it sat in when read, for monday.com the board it sat on, for Jira the project it sat in. A Linear project is not known from a saved copy.
  */
 function holds(target: MappingTarget, item: SearchHit["item"]): boolean {
   // A Linear project is a filter across teams; an Azure DevOps project is the item's own container.
   if (target.providerId === "linear" && target.kind === "project") return false;
+  // A Jira project holds issues whose container is the site; a saved copy keeps the project it sat in.
+  if (target.providerId === "jira") return "projectId" in item && item.projectId === target.containerId;
   if (target.kind === "space") return "spaceId" in item && item.spaceId === target.containerId;
   if (target.kind === "list") return "listIds" in item && !!item.listIds?.includes(target.containerId);
   if (target.kind === "board") return "boardId" in item && item.boardId === target.containerId;
