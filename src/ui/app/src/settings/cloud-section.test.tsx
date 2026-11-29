@@ -38,7 +38,17 @@ import type {
   HubWorkspaceReport,
   RemoteDevice,
 } from "@/lib/types";
-import { CloudPanel, cloudBusyWrites, type CloudPanelProps, type CloudPart, type HubPanelState, type HubWideState } from "./CloudSection";
+import {
+  CloudPanel,
+  VIEWED_REMOTELY,
+  agoWords,
+  cloudBusyWrites,
+  rowMenuEntries,
+  type CloudPanelProps,
+  type CloudPart,
+  type HubPanelState,
+  type HubWideState,
+} from "./CloudSection";
 import { IDLE_REGISTRY, type HubRegistryActions } from "./HubRegistryPanel";
 import {
   CLOUD_CATEGORY,
@@ -193,7 +203,7 @@ const REGISTRY_NOOPS: HubRegistryActions = {
 
 function panel(
   overrides: Partial<CloudPanelProps> = {},
-  extra: { autoLocked?: boolean } = {},
+  extra: { autoLocked?: boolean; viewedRemotely?: boolean } = {},
   part?: CloudPart,
 ): string {
   const props: CloudPanelProps = {
@@ -248,19 +258,39 @@ function panel(
   return renderToStaticMarkup(<CloudPanel {...props} {...extra} part={part} />);
 }
 
+/**
+ * What a row's `⋯` menu offers, read off its trigger. A closed menu draws no items in a
+ * string render, so the trigger names them (`data-actions`, from `rowMenuEntries`).
+ */
+function menuActions(html: string, slug: string): string[] {
+  const at = html.indexOf(`data-cloud-workspace-menu="${slug}"`);
+  if (at < 0) return [];
+  const tag = html.slice(html.lastIndexOf("<", at), html.indexOf(">", at));
+  return /data-actions="([^"]*)"/.exec(tag)?.[1]?.split(" ") ?? [];
+}
+
+/** Does this row offer this control: on the row itself (Sync now, Automatic sync) or in its menu? */
+function offers(html: string, slug: string, verb: string): boolean {
+  if (verb === "sync") return html.includes(`data-cloud-workspace-action="${slug}:sync"`);
+  if (verb === "auto") return html.includes(`data-cloud-workspace-toggle="${slug}:auto"`);
+  return menuActions(html, slug).includes(verb);
+}
+
 // ------------------------------------------------------ 1. it renders quietly
 
 describe("a disconnected workspace renders quietly and asks nobody anything", () => {
   it("shows the state and a form, and none of the connected furniture", () => {
     const html = panel();
     expect(html).toContain('data-mode="disconnected"');
-    expect(html).toContain("Not connected");
-    expect(html).toContain(DISCONNECTED.detail);
+    // DELIBERATELY CHANGED: the empty state says the state in its own words (the page
+    // system's "not connected is a normal state"), instead of the store's `detail` line.
+    expect(html).toContain("This workspace isn&#x27;t syncing");
+    expect(html).toContain("Nothing about it leaves this computer until you connect it.");
 
     // Nothing that only makes sense once there is a connection.
     for (const absent of [
       "Show devices",
-      "Disconnect this machine",
+      "Disconnect this workspace",
       "Automatic sync",
       "Backup",
       "Pending operations",
@@ -452,7 +482,9 @@ describe("the consent screen shows what consent is being given to", () => {
   });
 
   it("replaces the form with the screen, so Connect is never reachable beside the endpoint box", () => {
-    const form = panel();
+    // DELIBERATELY CHANGED: the form is drawn once Connect is pressed (or a draft exists);
+    // a draft stands in for the press here, since a string render cannot click.
+    const form = panel({ draft: { endpoint: "https://sync.example.com", enrollment: "", label: "", credentialFile: false } });
     expect(form).toContain("data-cloud-preview");
     expect(form).not.toContain("data-cloud-connect");
 
@@ -590,9 +622,10 @@ describe("devices", () => {
     const html = panel({ report: CONNECTED, devices: orderDevices(DEVICES) });
     expect(html).toContain("an old laptop");
     expect(html).toContain("revoked");
-    // And offers no Revoke button for one that is already revoked.
-    expect(html).not.toContain('data-cloud-revoke="old"');
-    expect(html).toContain('data-cloud-revoke="other"');
+    // And offers no Revoke for one that is already revoked. DELIBERATELY CHANGED: Revoke
+    // is a destructive action, so it sits in the device row's menu, whose trigger is drawn.
+    expect(html).not.toContain('data-cloud-revoke-menu="old"');
+    expect(html).toContain('data-cloud-revoke-menu="other"');
   });
 
   it("warns differently when the device being revoked is this machine", () => {
@@ -748,14 +781,18 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
       ]),
     });
 
-    for (const verb of ["connect", "sync", "disconnect", "remove"]) {
-      expect(html).toContain(`data-cloud-workspace-action="alpha:${verb}"`);
-      expect(html).toContain(`data-cloud-workspace-action="bravo:${verb}"`);
+    /**
+     * DELIBERATELY CHANGED: Sync now and Automatic sync are on the row; the rest is in the
+     * row's menu, which offers Connect OR Disconnect, whichever applies to that row.
+     */
+    for (const verb of ["sync", "auto", "backup", "remove"]) {
+      expect(offers(html, "alpha", verb), `alpha: ${verb}`).toBe(true);
+      expect(offers(html, "bravo", verb), `bravo: ${verb}`).toBe(true);
     }
-    for (const consent of ["auto", "backup"]) {
-      expect(html).toContain(`data-cloud-workspace-toggle="alpha:${consent}"`);
-      expect(html).toContain(`data-cloud-workspace-toggle="bravo:${consent}"`);
-    }
+    expect(offers(html, "alpha", "disconnect")).toBe(true);
+    expect(offers(html, "bravo", "connect")).toBe(true);
+    expect(html).toContain('data-cloud-workspace-action="alpha:sync"');
+    expect(html).toContain('data-cloud-workspace-toggle="bravo:auto"');
   });
 
   it("offers every action from the page, with no row telling the reader to open a terminal", () => {
@@ -840,15 +877,16 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
       workspaces: hubReport([disconnected, hubRow({ slug: "bravo", repositoryId: "b" })]),
     });
     /**
-     * One rendered LINE, not four. The sentence also appears in each disabled
-     * control's `title`, which is deliberate and is not visible text — so the
-     * count is taken over the rendered list rather than over the whole document.
+     * DELIBERATELY CHANGED: no line under the row at all now (the page system's "never one
+     * explanatory sentence per row"). The reason is still stated, in each disabled
+     * control's `title` on the row and as each disabled menu item's second line.
      */
-    const list = html.slice(html.indexOf("data-cloud-workspace-unavailable"));
-    const firstList = list.slice(0, list.indexOf("</ul>"));
-    expect(firstList.match(/there is nothing to act on/g)).toHaveLength(1);
-    expect(firstList).toContain("Sync now, Automatic sync, Backup and Disconnect");
-    expect(firstList).toContain("are unavailable:");
+    expect(html).not.toContain("data-cloud-workspace-unavailable");
+    expect(html).not.toContain("are unavailable:");
+    const at = html.indexOf('data-cloud-workspace-action="alpha:sync"');
+    const syncButton = html.slice(html.lastIndexOf("<button", at), html.indexOf(">", at));
+    expect(syncButton).toMatch(/title="[^"]*there is nothing to act on/);
+    expect(syncButton).toContain('data-disabled="true"');
   });
 
   it("keeps two genuinely different reasons apart", () => {
@@ -876,12 +914,12 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
   it("says 'is unavailable' for one control and 'are' for several", () => {
     expect(joinLabels(["Connect"])).toBe("Connect");
     expect(joinLabels([])).toBe("");
+    // DELIBERATELY CHANGED: the grouped sentence is drawn only for the rows not on this
+    // computer now; a reachable row carries each reason on its own control instead.
     const html = panel({
       workspaces: hubReport([hubRow(), hubRow({ slug: "bravo", repositoryId: "b" })]),
     });
-    // A connected row has exactly two disabled controls, each with its own
-    // reason, so both singular forms appear.
-    expect(html).toContain("is unavailable:");
+    expect(html).not.toContain("is unavailable:");
   });
 
   it("refuses to connect a row that is already connected, and says where it is connected to", () => {
@@ -1067,7 +1105,8 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
         hubRow({ slug: "bravo", repositoryId: "b" }),
       ]),
     });
-    expect(html).toContain("(this one)");
+    // DELIBERATELY CHANGED: the mark is the row's muted aside, "this one".
+    expect(html).toMatch(/>this one<\/span>/);
   });
 
   it("marks no row on All workspaces, where the status report is only the server's first workspace", () => {
@@ -1078,7 +1117,7 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
         hubRow({ slug: "bravo", repositoryId: "b" }),
       ]),
     });
-    expect(html).not.toContain("(this one)");
+    expect(html).not.toMatch(/>this one<\/span>/);
   });
 
   it("badges auto, backup and MISSING from values rather than from prose", () => {
@@ -1096,8 +1135,10 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
   it("draws nothing for a machine with one workspace or none", () => {
     // A "list" of one is a heading restating what the sections above already say
     // about that same workspace, controls included.
-    expect(panel({ workspaces: hubReport([hubRow()]) })).not.toContain("data-cloud-workspaces");
-    expect(panel({ workspaces: hubReport([]) })).not.toContain("data-cloud-workspaces");
+    // DELIBERATELY CHANGED: `data-cloud-workspaces=` (the list), since the group's heading
+    // and its Refresh stay for the bulk actions, which never disappear.
+    expect(panel({ workspaces: hubReport([hubRow()]) })).not.toContain("data-cloud-workspaces=");
+    expect(panel({ workspaces: hubReport([]) })).not.toContain("data-cloud-workspaces=");
     expect(panel({ workspaces: null })).not.toContain("data-cloud-workspaces");
   });
 
@@ -1231,12 +1272,13 @@ describe("test debris does not compete with real workspaces (S21/STA-282)", () =
   it("renders the subordinate group, dimmed, rather than dropping it", () => {
     const html = panel({ workspaces: withDebris() });
     expect(html).toContain("data-cloud-workspaces-unreachable");
-    expect(html).toContain("Not on this machine");
+    // DELIBERATELY CHANGED: the page's word is "computer".
+    expect(html).toContain("Not on this computer");
     // Subordinate is not hidden: every debris row is still in the document and
     // still carries the control that gets rid of it.
     for (const slug of DEBRIS) {
       expect(html).toContain(`data-cloud-workspace="${slug}"`);
-      expect(html).toContain(`data-cloud-workspace-action="${slug}:remove"`);
+      expect(offers(html, slug, "remove")).toBe(true);
     }
   });
 
@@ -1344,12 +1386,11 @@ describe("the hub states itself above the list (S18/STA-279)", () => {
   });
 
   it("counts what is NOT on this machine, which is what a new machine asks", () => {
+    // DELIBERATELY CHANGED: the hub group now sits under the list, and says its counts
+    // in one row of words rather than as tiles.
     const html = panel({ workspaces: hubReport([hubRow(), missingRow("gone")]) });
-    const self = html.slice(
-      html.indexOf("data-cloud-hub-self"),
-      html.indexOf("data-cloud-workspaces="),
-    );
-    expect(self).toContain("Registered elsewhere");
+    const self = html.slice(html.indexOf("data-cloud-hub-self"), html.indexOf("data-hub-registry="));
+    expect(self).toContain("1 not on this computer");
   });
 
   it("draws the hub's own refusals, which no row can carry (STA-289)", () => {
@@ -1374,9 +1415,9 @@ describe("the hub states itself above the list (S18/STA-279)", () => {
     // connection to a service, which is a different subject from the workspaces'.
     const self = html.slice(html.indexOf("data-cloud-hub-self"), html.indexOf("data-hub-registry="));
     expect(self.length).toBeGreaterThan(0);
-    // The count as a VALUE in its tile, not the character "2" — which class
-    // names like `grid-cols-2` would satisfy on their own.
-    expect(self).toMatch(/<dd[^>]*>2<\/dd>/);
+    // The count as words, not the character "2", which class names would satisfy.
+    // DELIBERATELY CHANGED from a tile's `<dd>` to the counts row.
+    expect(self).toContain("2 workspaces");
     // The hub panel carries no connection state at all — that belongs to rows,
     // and putting it here is the conflation the ticket exists to end.
     expect(self).not.toContain("Not connected");
@@ -1551,15 +1592,14 @@ describe("the hub panel performs all three verbs, each naming its count (S18/STA
     ]);
     const html = panel({ workspaces: report });
 
-    expect(html).toContain("data-cloud-hub-wide");
-    for (const action of ["connect", "sync", "disconnect"] as const) {
-      expect(html, `no hub-wide ${action}`).toContain(`data-cloud-hub-action="${action}"`);
-    }
+    // DELIBERATELY CHANGED: the three are the items of the Workspaces heading's menu; a
+    // closed menu draws no items in a string, so its trigger names them, and the labels
+    // are read where the menu reads them.
+    expect(html).toMatch(/data-cloud-hub-wide=""[^>]*data-actions="connect sync disconnect"|data-actions="connect sync disconnect"[^>]*data-cloud-hub-wide=""/);
+    const labels = hubWideControls(report).map((control) => control.label);
     // The COUNT, not the word "all". Two disconnected, one connected.
-    expect(html).toContain("Connect 2 workspaces");
-    expect(html).toContain("Sync 1 connected workspace");
-    expect(html).toContain("Disconnect 1 workspace");
-    expect(html).not.toContain("Connect all");
+    expect(labels).toEqual(["Connect 2 workspaces", "Sync 1 connected workspace", "Disconnect 1 workspace"]);
+    expect(code_("CloudSection.tsx")).not.toContain("Connect all");
   });
 
   /**
@@ -1600,12 +1640,11 @@ describe("the hub panel performs all three verbs, each naming its count (S18/STA
   it("states a reason for every unavailable control and hides none of them", () => {
     // A machine with nothing registered: all three are unavailable, and all three
     // are still on screen.
+    // DELIBERATELY CHANGED: in the heading's menu, each with its reason as the item's
+    // second line; the trigger names all three.
     const html = panel({ workspaces: hubReport([]) });
-    for (const action of ["connect", "sync", "disconnect"] as const) {
-      expect(html).toContain(`data-cloud-hub-wide-control="${action}"`);
-      expect(html).toContain(`data-cloud-hub-action="${action}"`);
-    }
-    expect(html).toContain("data-cloud-hub-wide-unavailable");
+    expect(html).toContain('data-actions="connect sync disconnect"');
+    for (const control of hubWideControls(hubReport([]))) expect(control.disabledReason).not.toBeNull();
     expect(html).toContain("No workspaces are registered on this machine yet.");
   });
 
@@ -1703,7 +1742,10 @@ describe("the hub-wide consent screen asks for as much as the CLI preview does",
     const file = source("CloudSection.tsx");
     expect(file).not.toContain("AUTOMATIC SYNC STAYS OFF");
     expect(file).not.toContain("stored in PLAINTEXT");
-    expect(file.match(/CONNECT_DISCLOSURE\.map/g)?.length).toBe(3);
+    // DELIBERATELY CHANGED: one `Disclosure` renders the import, drawn by all three consent
+    // screens (this workspace's, a row's, the hub-wide one).
+    expect(file.match(/CONNECT_DISCLOSURE\.map/g)?.length).toBe(1);
+    expect(file.match(/<Disclosure \/>/g)?.length).toBe(3);
   });
 
   it("confirms with the count, not with the word all", () => {
@@ -1995,13 +2037,12 @@ describe("the hub's publish consent (S22/STA-283)", () => {
 
   it("is a switch on the HUB, and never a fourth toggle on a row", () => {
     const html = panel({ workspaces: withRegistry({ connected: true }) });
-    // In the hub panel…
-    expect(html.indexOf("data-cloud-hub-registry")).toBeLessThan(
-      html.indexOf("data-cloud-workspaces="),
-    );
+    // In the hub's own panel…
+    expect(html).toContain("data-cloud-hub-registry");
     // …and nowhere in the list. The other three consents are per workspace; this
-    // one is singular, because there is one registry.
-    const list = html.slice(html.indexOf("data-cloud-workspaces="));
+    // one is singular, because there is one registry. DELIBERATELY CHANGED: the list
+    // now comes first, so "the list" is the span up to the hub's group.
+    const list = html.slice(html.indexOf("data-cloud-workspaces="), html.indexOf("data-cloud-hub-self"));
     expect(list).not.toContain("data-cloud-hub-registry");
     for (const row of [hubRow(), hubRow({ slug: "bravo", repositoryId: "b" })]) {
       expect(hubRowControls(row).map((control) => control.action)).not.toContain("registry");
@@ -2112,52 +2153,51 @@ describe("nothing hub-wide happens without a press", () => {
  * to keep.
  */
 describe("the page leads with the hub and stays short", () => {
-  it("puts the hub and the list before this workspace's own sections", () => {
+  it("puts the list, then the hub, before this workspace's own sections", () => {
+    // DELIBERATELY CHANGED: the list people come for leads; the hub (counts and backup)
+    // is a small group under it.
     const html = panel({
       report: DISCONNECTED,
       workspaces: hubReport([hubRow(), hubRow({ slug: "bravo", repositoryId: "b" })]),
     });
-    const hub = html.indexOf("data-cloud-hub-self");
     const list = html.indexOf("data-cloud-workspaces=");
-    const own = html.indexOf("This workspace · Not connected");
-    expect(hub).toBeGreaterThan(-1);
-    expect(list).toBeGreaterThan(hub);
-    expect(own).toBeGreaterThan(list);
+    const hub = html.indexOf("data-cloud-hub-self");
+    const own = html.indexOf("data-cloud-workspace-part");
+    expect(list).toBeGreaterThan(-1);
+    expect(hub).toBeGreaterThan(list);
+    expect(own).toBeGreaterThan(hub);
   });
 
-  it("collapses the connect form, and keeps it in the document", () => {
+  it("starts as an empty state whose one action opens the connect form", () => {
+    /**
+     * DELIBERATELY CHANGED from a collapsed `<details>`: not connected is an empty state
+     * with Connect, which draws the form in place. The draft lives in the section, so
+     * closing the form loses nothing a reader typed.
+     */
     const html = panel();
-    const details = html.indexOf("<details data-cloud-setup-form");
-    expect(details).toBeGreaterThan(-1);
-    // Closed: no `open` attribute on it.
-    expect(html).not.toMatch(/<details data-cloud-setup-form="true"[^>]*\bopen\b/);
-    // The form is inside it rather than removed — a reader who opens it finds
-    // exactly the form that was always there.
-    expect(html.indexOf("data-cloud-preview")).toBeGreaterThan(details);
-    expect(html.indexOf('id="cloud-endpoint"')).toBeGreaterThan(details);
+    expect(html).toContain('data-cloud-setup-form="closed"');
+    expect(html).toContain("data-cloud-open-connect");
+    expect(html).not.toContain('id="cloud-endpoint"');
+    expect(html).not.toContain("data-cloud-preview");
   });
 
-  it("keeps the summary's disclosure triangle", () => {
-    // A \`flex\` summary replaces \`display: list-item\`, which is what draws the
-    // marker. On a phone there is no hover and no pointer cursor, so the triangle
-    // is the only sign the box opens — and with one workspace it is the only way
-    // to connect at all.
+  it("says how to connect with a visible button, not a hover affordance", () => {
+    // On a phone there is no hover and no pointer cursor, and with one workspace this is
+    // the only way to connect at all. DELIBERATELY CHANGED from "keeps the summary's
+    // disclosure triangle": the way in is now a labelled Connect button.
     const html = panel();
-    const summary = html.slice(html.indexOf("<summary", html.indexOf("data-cloud-setup-form")));
-    const classes = summary.slice(summary.indexOf('class="') + 7, summary.indexOf('"', summary.indexOf('class="') + 7));
-    // Any display utility replaces \`list-item\` — \`block\` and \`inline-flex\` kill
-    // the marker as surely as \`flex\` does — so none is allowed on it.
-    const DISPLAY = ["flex", "inline-flex", "block", "inline-block", "inline", "grid", "inline-grid", "contents", "flow-root", "table", "hidden"];
-    for (const utility of DISPLAY) expect(classes.split(/\s+/)).not.toContain(utility);
+    const button = html.slice(html.lastIndexOf("<button", html.indexOf("data-cloud-open-connect")));
+    expect(button.slice(0, button.indexOf("</button>"))).toContain(">Connect");
   });
 
   it("opens the connect form by itself when it comes back holding a draft", () => {
     // Cancelling the consent screen remounts the form, and the usual reason to
     // cancel is a wrong endpoint. Landing on a closed box would hide the draft.
+    // DELIBERATELY CHANGED: open is `data-cloud-setup-form="open"`, with the fields drawn.
     const closed = panel();
-    expect(closed).not.toMatch(/<details data-cloud-setup-form="true"[^>]*\bopen\b/);
+    expect(closed).toContain('data-cloud-setup-form="closed"');
     const withDraft = panel({ draft: { endpoint: "https://sync.example", enrollment: "", label: "", credentialFile: false } });
-    const opened = /<details[^>]*data-cloud-setup-form="true"[^>]*\bopen\b|<details[^>]*\bopen\b[^>]*data-cloud-setup-form="true"/;
+    const opened = /data-cloud-setup-form="open"[\s\S]*id="cloud-endpoint"/;
     expect(withDraft).toMatch(opened);
     // Either half of a draft counts: a pasted secret is a draft too.
     const secretOnly = panel({ draft: { endpoint: "", enrollment: "secret", label: "", credentialFile: false } });
@@ -2176,7 +2216,9 @@ describe("the page leads with the hub and stays short", () => {
     // Settled in \`finally\`, so a rejected read settles too — losing the list must
     // never take away the connect form.
     expect(listRead).toMatch(/\.finally\(\(\) => \{\s*if \(live\) setWorkspacesSettled\(true\);/);
-    expect(file).toContain("if (report === null || !workspacesSettled) return <LoadingState");
+    // DELIBERATELY CHANGED: the wait draws skeleton rows in the page's own group.
+    expect(file).toContain("if (report === null || !workspacesSettled) {");
+    expect(file).toContain('return <CloudLoading title="Workspaces" />');
   });
 
   it("does not make a toggle look pressable while another row is busy", () => {
@@ -2198,13 +2240,12 @@ describe("the page leads with the hub and stays short", () => {
     expect(html).toContain("AUTOMATIC SYNC STAYS OFF");
   });
 
-  it("renders the hub's counts as tiles, with each term before its value", () => {
+  it("says the hub's counts in one row of words, leaving out the zeroes", () => {
+    // DELIBERATELY CHANGED from stat tiles (the page system has none): one row.
     const html = panel({ workspaces: hubReport([hubRow(), missingRow("gone")]) });
-    const stats = html.slice(html.indexOf("data-cloud-hub-stats"), html.indexOf("</dl>"));
-    expect(stats).toContain("Registered elsewhere");
-    // The number sits above its label on screen, but the markup keeps the order
-    // a `<dl>` requires and a screen reader reads: term, then definition.
-    expect(stats.indexOf("<dt")).toBeLessThan(stats.indexOf("<dd"));
+    const counts = html.slice(html.indexOf("data-cloud-hub-counts"), html.indexOf("</li>", html.indexOf("data-cloud-hub-counts")));
+    expect(counts).toContain("2 workspaces · 1 not on this computer");
+    expect(counts).not.toContain("links between them");
   });
 });
 
@@ -2268,8 +2309,8 @@ describe("the not-on-this-machine group states what its rows share once", () => 
     // Rendered: the lone row keeps its Remove, and with one row there is no
     // "on each" — the reason follows the colon directly, as it would on a row.
     const html = panel({ workspaces: hubReport([hubRow(), missingRow("alone")]) });
-    expect(html).toContain('data-cloud-workspace-action="alone:remove"');
-    expect(html).not.toContain('data-cloud-workspace-action="alone:sync"');
+    expect(offers(html, "alone", "remove")).toBe(true);
+    expect(offers(html, "alone", "sync")).toBe(false);
     // Comments stripped: whether React separates adjacent text nodes with
     // `<!-- -->` is its business, and the assertion is about the words.
     const header = html
@@ -2310,18 +2351,19 @@ describe("the not-on-this-machine group states what its rows share once", () => 
     const rowOf = (slug: string, next: string) =>
       html.slice(html.indexOf(`data-cloud-workspace="${slug}"`), html.indexOf(next));
     const one = rowOf("one", 'data-cloud-workspace="two"');
-    const two = rowOf("two", "This workspace ·");
-    // Each row keeps its own Connect reason, and only its own.
-    expect(one).toContain("Already connected to https://one.example");
+    const two = rowOf("two", "data-cloud-hub-self");
+    // Each row keeps what is its own, and only its own. DELIBERATELY CHANGED: a connected
+    // row's menu offers Disconnect rather than a Connect refused with "already connected
+    // to …"; the row's own service is in its Details facts.
+    expect(one).toContain("https://one.example");
     expect(one).not.toContain("two.example");
-    expect(two).toContain("Already connected to https://two.example");
+    expect(two).toContain("https://two.example");
     // Its live controls are drawn; the lifted ones are not.
     for (const [slug, row] of [["one", one], ["two", two]] as const) {
-      expect(row).toContain(`data-cloud-workspace-action="${slug}:disconnect"`);
-      expect(row).toContain(`data-cloud-workspace-toggle="${slug}:auto"`);
-      expect(row).toContain(`data-cloud-workspace-action="${slug}:connect"`);
-      expect(row).not.toContain(`data-cloud-workspace-action="${slug}:sync"`);
-      expect(row).not.toContain(`data-cloud-workspace-action="${slug}:remove"`);
+      expect(offers(row, slug, "disconnect")).toBe(true);
+      expect(offers(row, slug, "auto")).toBe(true);
+      expect(offers(row, slug, "sync")).toBe(false);
+      expect(offers(row, slug, "remove")).toBe(false);
     }
   });
 
@@ -2350,7 +2392,7 @@ describe("the not-on-this-machine group states what its rows share once", () => 
     const headerStart = html.indexOf("data-cloud-workspaces-unreachable-unavailable");
     const headerEnd = html.indexOf("</ul>", headerStart);
     const header = html.slice(headerStart, headerEnd);
-    const rows = html.slice(headerEnd, html.indexOf("This workspace ·"));
+    const rows = html.slice(headerEnd, html.indexOf("data-cloud-hub-self"));
     for (const group of shared) {
       expect(header).toContain(escapeHtml(group.reason));
       expect(header).toContain(escapeHtml(joinLabels(group.labels)));
@@ -2360,7 +2402,7 @@ describe("the not-on-this-machine group states what its rows share once", () => 
     for (const slug of MISSING) {
       // Still rendered, and still carrying the control that gets rid of it.
       expect(html).toContain(`data-cloud-workspace="${slug}"`);
-      expect(html).toContain(`data-cloud-workspace-action="${slug}:remove"`);
+      expect(offers(html, slug, "remove")).toBe(true);
       // The dead controls the group heading now explains are not drawn per row.
       expect(html).not.toContain(`data-cloud-workspace-action="${slug}:sync"`);
       expect(html).not.toContain(`data-cloud-workspace-toggle="${slug}:auto"`);
@@ -2375,14 +2417,18 @@ describe("the not-on-this-machine group states what its rows share once", () => 
         ...MISSING.map(missingRow),
       ]),
     });
+    /**
+     * DELIBERATELY CHANGED: the six are Sync now and Automatic sync on the row, and Backup,
+     * Remove and Connect-or-Disconnect (whichever the row's state calls for) in its menu.
+     * None is filtered on a reachable row: a disabled one keeps its reason.
+     */
     for (const slug of ["alpha", "bravo"]) {
-      for (const verb of ["connect", "sync", "disconnect", "remove"]) {
-        expect(html).toContain(`data-cloud-workspace-action="${slug}:${verb}"`);
-      }
-      for (const consent of ["auto", "backup"]) {
-        expect(html).toContain(`data-cloud-workspace-toggle="${slug}:${consent}"`);
+      for (const verb of ["sync", "auto", "backup", "remove"]) {
+        expect(offers(html, slug, verb), `${slug}: ${verb}`).toBe(true);
       }
     }
+    expect(offers(html, "alpha", "disconnect")).toBe(true);
+    expect(offers(html, "bravo", "connect")).toBe(true);
   });
 
   it("keeps a row's own reason on its own row", () => {
@@ -2392,25 +2438,29 @@ describe("the not-on-this-machine group states what its rows share once", () => 
     const html = panel({
       workspaces: hubReport([hubRow(), ...MISSING.map(missingRow), missingButConnected("zulu")]),
     });
-    const row = html.slice(
-      html.indexOf('data-cloud-workspace="zulu"'),
-      html.indexOf("This workspace ·"),
-    );
-    expect(row).toContain('data-cloud-workspace-action="zulu:remove"');
-    expect(row).toContain("data-cloud-workspace-unavailable");
-    // Its disconnect is live — the credential is on this machine — so it is drawn.
-    expect(row).toContain('data-cloud-workspace-action="zulu:disconnect"');
+    const row = html.slice(html.indexOf('data-cloud-workspace="zulu"'), html.indexOf("data-cloud-hub-self"));
+    expect(offers(row, "zulu", "remove")).toBe(true);
+    // DELIBERATELY CHANGED: its own reason is its Remove item's second line, not a
+    // sentence under the row.
+    const rows = [...MISSING.map(missingRow), missingButConnected("zulu")];
+    const { covers } = groupSharedReasons(rows.map((r) => hubRowControls(r)));
+    const zulu = missingButConnected("zulu");
+    const remove = rowMenuEntries(zulu, hubRowControls(zulu).filter((control) => !covers(control))).find((entry) => entry.action === "remove");
+    expect(remove?.reason).toContain("Disconnect it first");
+    // Its disconnect is live — the credential is on this machine — so it is offered.
+    expect(offers(row, "zulu", "disconnect")).toBe(true);
   });
 });
 
 describe("a shared workspace's automatic sync is on and locked", () => {
   it("shows the switch on, disabled, with the reason, when the workspace is shared", () => {
     const html = panel({ report: CONNECTED }, { autoLocked: true });
-    const toggle = /<input[^>]*data-cloud-consent-toggle="auto"[^>]*>/.exec(html)?.[0] ?? "";
-    for (const attribute of ['data-locked=""', 'aria-checked="true"', 'checked=""', 'disabled=""']) {
+    // DELIBERATELY CHANGED: the page's Switch is a `role="switch"` button, and its
+    // description (not an "On · locked" label) says why it cannot be turned off.
+    const toggle = /<button[^>]*data-cloud-consent-toggle="auto"[^>]*>/.exec(html)?.[0] ?? "";
+    for (const attribute of ['data-locked=""', 'aria-checked="true"', 'disabled=""']) {
       expect(toggle).toContain(attribute);
     }
-    expect(html).toContain("On · locked");
     expect(html).toContain("Shared workspaces always sync automatically. Leave or disconnect to stop.");
     // Backups stay a separate, free choice.
     expect(html).toMatch(/data-cloud-consent-toggle="backup"(?! data-locked)/);
@@ -2419,7 +2469,6 @@ describe("a shared workspace's automatic sync is on and locked", () => {
   it("changes nothing for a workspace that is not shared", () => {
     const html = panel({ report: CONNECTED }, { autoLocked: false });
     expect(html).not.toContain("data-locked");
-    expect(html).not.toContain("On · locked");
     expect(html).not.toContain("Shared workspaces always sync automatically");
     expect(panel({ report: CONNECTED })).toBe(html);
   });
@@ -2445,5 +2494,84 @@ describe("which Cloud presses tell the rest of the page", () => {
   it("announces every write and neither read", () => {
     for (const kind of ["connect", "consent", "disconnect", "revoke"] as const) expect(cloudBusyWrites(kind)).toBe(true);
     for (const kind of ["preview", "devices"] as const) expect(cloudBusyWrites(kind)).toBe(false);
+  });
+});
+
+describe("the sync pages read as the settings page system", () => {
+  it("leads This workspace with one status row, then the decisions, devices, details and Disconnect", () => {
+    const html = panel({ report: CONNECTED, onSyncNow: NOOP }, {}, "workspace");
+    const order = [
+      "data-cloud-workspace-status",
+      "data-sync-now",
+      "data-cloud-consent-toggle=\"auto\"",
+      "data-cloud-devices",
+      "data-cloud-connection-details",
+      "data-cloud-disconnect",
+    ].map((marker) => html.indexOf(marker));
+    for (const at of order) expect(at).toBeGreaterThan(-1);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // The state in words, never the store's mode word.
+    expect(html).toContain("Connected, syncs when you ask");
+    expect(html).toContain("3 changes waiting");
+  });
+
+  it("keeps every diagnostic, inside Connection details and nowhere above it", () => {
+    const html = panel({ report: CONNECTED }, {}, "workspace");
+    const details = html.slice(html.indexOf("data-cloud-connection-details"));
+    const above = html.slice(0, html.indexOf("data-cloud-connection-details"));
+    for (const value of [CONNECTED.endpoint!, CONNECTED.repositoryId!, CONNECTED.deviceId!, "c-42", CONNECTED.connectedAt!]) {
+      expect(details, value).toContain(value);
+      expect(above, value).not.toContain(value);
+    }
+    expect(details).toContain("<details");
+    expect(details).not.toContain("<details open");
+  });
+
+  it("names a menu's items on its trigger, from the same list the menu draws", () => {
+    const connected = hubRow();
+    expect(rowMenuEntries(connected, hubRowControls(connected)).map((entry) => entry.action)).toEqual([
+      "disconnect",
+      "backup",
+      "open",
+      "remove",
+    ]);
+    const disconnected = hubRow({ slug: "bravo", state: "disconnected", mode: "disconnected", endpoint: null });
+    const entries = rowMenuEntries(disconnected, hubRowControls(disconnected));
+    expect(entries.map((entry) => entry.action)).toEqual(["connect", "backup", "open", "remove"]);
+    // A disabled item carries the control's own reason, word for word.
+    expect(entries.find((entry) => entry.action === "backup")!.reason).toBe(
+      controlsOf(disconnected).get("backup")!.disabledReason,
+    );
+    const html = panel({ workspaces: hubReport([connected, disconnected]) });
+    expect(menuActions(html, "alpha")).toEqual(["disconnect", "backup", "open", "remove"]);
+    expect(menuActions(html, "bravo")).toEqual(["connect", "backup", "open", "remove"]);
+  });
+
+  it("cannot open the sync page of a workspace whose files are not here, and says why", () => {
+    const gone = missingRow("gone");
+    const open = rowMenuEntries(gone, hubRowControls(gone)).find((entry) => entry.action === "open")!;
+    expect(open.reason).toContain("not on this computer");
+    expect(rowMenuEntries(hubRow(), hubRowControls(hubRow())).find((entry) => entry.action === "open")!.reason).toBeNull();
+  });
+
+  it("says once, at the top of both pages, that changes from another device are refused", () => {
+    for (const part of ["workspace", "machine"] as const) {
+      const html = panel({ report: CONNECTED, workspaces: hubReport([hubRow(), hubRow({ slug: "bravo", repositoryId: "b" })]) }, { viewedRemotely: true }, part);
+      expect(html.match(/data-cloud-viewed-remotely/g)).toHaveLength(1);
+      expect(html.indexOf("data-cloud-viewed-remotely")).toBeLessThan(html.indexOf("<section"));
+    }
+    expect(VIEWED_REMOTELY).toContain("refuses changes made from here");
+    expect(panel({ report: CONNECTED }, { viewedRemotely: false }, "workspace")).not.toContain("data-cloud-viewed-remotely");
+    // The Notice is words only: no `disabled` condition reads it.
+    expect(code_("CloudSection.tsx")).not.toMatch(/disabled=\{[^}]*viewedRemotely/);
+  });
+
+  it("says a time as words, with nothing below a minute pretending to precision", () => {
+    const now = Date.parse("2026-11-29T12:00:00.000Z");
+    expect(agoWords("2026-11-29T11:59:50.000Z", now)).toBe("just now");
+    expect(agoWords("2026-11-29T11:58:00.000Z", now)).toBe("2 minutes ago");
+    expect(agoWords("2026-11-29T11:00:00.000Z", now)).toBe("1 hour ago");
+    expect(agoWords("2026-11-26T12:00:00.000Z", now)).toBe("3 days ago");
+    expect(agoWords("not a time", now)).toBe("not a time");
   });
 });
