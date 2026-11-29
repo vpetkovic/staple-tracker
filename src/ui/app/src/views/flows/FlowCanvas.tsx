@@ -66,7 +66,8 @@ function stageWidth(stage: Stage): number {
 const StageNode = memo(function StageNode({ data }: NodeProps<StageFlowNode>) {
   const { stage, tickets, mode, selected, selectedTicket, onTicket } = data;
   const Icon = stage.kind === "end" && stage.id === "rejected" ? CircleSlash : KIND_ICON[stage.kind];
-  const handleClass = cn(HANDLE, "!opacity-0");
+  const edit = mode === "edit";
+  const handleClass = cn(HANDLE, !edit && "!opacity-0");
   const waiting = tickets.filter((ticket) => ticket.state === "needs_you").length;
   const compact = stage.kind === "start" || stage.kind === "end";
   return (
@@ -81,8 +82,8 @@ const StageNode = memo(function StageNode({ data }: NodeProps<StageFlowNode>) {
         waiting > 0 && mode === "board" && "staple-flow-stage-you",
       )}
     >
-      <Handle id="in" type="target" position={Position.Left} isConnectable={false} className={handleClass} />
-      <Handle id="out" type="source" position={Position.Right} isConnectable={false} className={handleClass} />
+      <Handle id="in" type="target" position={Position.Left} isConnectable={edit} className={handleClass} />
+      <Handle id="out" type="source" position={Position.Right} isConnectable={edit} className={handleClass} />
       <Handle id="t-top" type="target" position={Position.Top} isConnectable={false} className="!opacity-0" style={{ left: "35%" }} />
       <Handle id="s-top" type="source" position={Position.Top} isConnectable={false} className="!opacity-0" style={{ left: "65%" }} />
       <Handle id="t-bottom" type="target" position={Position.Bottom} isConnectable={false} className="!opacity-0" style={{ left: "65%" }} />
@@ -268,8 +269,7 @@ export function FlowCanvas({ flow, mode, tickets, selectedStage, selectedTicket,
         onConnect={(connection: Connection) => {
           if (connection.source && connection.target && connection.source !== connection.target) onConnect?.(connection.source, connection.target);
         }}
-        // The definition is text; the diagram never adds an outcome.
-        nodesConnectable={false}
+        nodesConnectable={mode === "edit"}
         nodesDraggable={mode === "edit"}
         elementsSelectable={mode === "edit"}
         fitView
