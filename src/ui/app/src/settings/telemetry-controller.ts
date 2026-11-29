@@ -178,6 +178,8 @@ export function createTelemetryController(api: TelemetryApi, options: { remote: 
   };
 
   let originsKnown = options.origin === undefined;
+  /** The notice a failed re-read put up, by identity, so the next good read can take it down. */
+  let rereadNotice: TelemetryNotice | null = null;
   const reload = async (): Promise<void> => {
     if (!originsKnown) {
       try {
@@ -191,14 +193,19 @@ export function createTelemetryController(api: TelemetryApi, options: { remote: 
       }
     }
     try {
-      set({ status: await api.status(), loadError: null });
+      const status = await api.status();
+      // A good read ends the "couldn't read again" notice; any other notice is the last action's.
+      set({ status, loadError: null, ...(state.notice === rereadNotice ? { notice: null } : {}) });
     } catch (error) {
       const message = describeRefusal(error).message;
       // Before the first read the section draws `loadError` with a Try again. After it, the
       // panel stays on the last status, so the failure has to be said where the panel speaks,
       // and it replaces any "done" notice the action before it left, which it would contradict.
       if (state.status === null) set({ loadError: message });
-      else set({ loadError: message, notice: { tone: "error", text: `Couldn't read Usage again, so what is shown may be out of date. ${message}` } });
+      else {
+        rereadNotice = { tone: "error", text: `Couldn't read Usage again, so what is shown may be out of date. ${message}` };
+        set({ loadError: message, notice: rereadNotice });
+      }
     }
   };
 

@@ -89,7 +89,6 @@ import {
   type ShellMode,
   type SettingsRoute,
   type ShellPane,
-  settingsName,
 } from "./settings-shell";
 import { useTargetSettings } from "./useTargetSettings";
 import { WorkspaceChooser } from "./WorkspaceChooser";
@@ -349,7 +348,7 @@ export function SettingsDialog({
       <SelectTrigger
         data-settings-target
         aria-label="Workspace these settings change"
-        className="relative h-7 min-h-0 w-full gap-1 px-2 text-body before:absolute before:-inset-y-1.5 before:inset-x-0 data-[size=default]:h-7"
+        className="relative h-7 min-h-0 w-full gap-1 px-2 text-body before:absolute before:-inset-y-1 before:inset-x-0 pointer-coarse:before:-inset-y-2 data-[size=default]:h-7"
       >
         <SelectValue placeholder="Choose…" />
       </SelectTrigger>
@@ -421,7 +420,7 @@ export function SettingsDialog({
             renderCategory={(shown) => {
               const perWorkspace = shown.scope === "workspace";
               if (needsWorkspaceChoice(shown, target)) {
-                return <WorkspaceChooser section={settingsName(shown)} workspaces={session.workspaces} onChoose={chooseWorkspace} />;
+                return <WorkspaceChooser workspaces={session.workspaces} onChoose={chooseWorkspace} />;
               }
               // Blocking only when nothing was ever loaded; a failed refetch keeps the form and its draft.
               if (perWorkspace && targetSettings.error && !targetSettings.settings) {
