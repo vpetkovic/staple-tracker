@@ -109,6 +109,7 @@ import { BudgetView } from "@/views/budget/BudgetView";
 import { GraphView } from "@/views/GraphView";
 import { MilestonesView } from "@/views/milestones/MilestonesView";
 import { PlanView } from "@/views/plan/PlanView";
+import { FlowsView } from "@/views/flows/FlowsView";
 import { QueueView } from "@/views/queue/QueueView";
 import { AttentionView } from "@/views/attention/AttentionView";
 import { AutopilotView } from "@/views/autopilot/AutopilotView";
@@ -126,6 +127,7 @@ const VIEW_COMPONENTS: Record<ViewName, typeof TreeView | typeof PlanView> = {
   graph: GraphView,
   milestones: MilestonesView,
   plan: PlanView,
+  flows: FlowsView,
   queue: QueueView,
   attention: AttentionView,
   autopilot: AutopilotView,

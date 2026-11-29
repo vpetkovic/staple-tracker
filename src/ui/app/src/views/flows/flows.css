@@ -1,0 +1,136 @@
+/*
+ * PROTOTYPE: the Flows page. Every hue is a status hue the app already has; an outcome
+ * borrows the status that means the same thing (fail is blocked red, changes is queued amber,
+ * escalation is review violet), so the diagram adds no new colour.
+ */
+[data-flows] {
+  --flow-next: var(--muted-foreground);
+  --flow-pass: var(--muted-foreground);
+  --flow-changes: var(--status-task-icon-todo);
+  --flow-fail: var(--status-task-blocked);
+  --flow-needs_info: var(--status-task-icon-backlog);
+  --flow-reject: var(--status-task-icon-backlog);
+  --flow-escalate: var(--status-task-icon-in_review);
+}
+
+.react-flow__edge.staple-flow-edge .react-flow__edge-path {
+  stroke: var(--flow-next);
+  stroke-width: 1.4;
+}
+.react-flow__edge.staple-flow-edge.outcome-changes .react-flow__edge-path {
+  stroke: var(--flow-changes);
+  stroke-dasharray: 6 4;
+}
+.react-flow__edge.staple-flow-edge.outcome-fail .react-flow__edge-path {
+  stroke: var(--flow-fail);
+  stroke-dasharray: 6 4;
+}
+.react-flow__edge.staple-flow-edge.outcome-needs_info .react-flow__edge-path,
+.react-flow__edge.staple-flow-edge.outcome-reject .react-flow__edge-path {
+  stroke: var(--flow-needs_info);
+  stroke-dasharray: 2 4;
+}
+.react-flow__edge.staple-flow-edge.outcome-escalate .react-flow__edge-path {
+  stroke: var(--flow-escalate);
+  stroke-dasharray: 6 4;
+}
+.react-flow__edge.staple-flow-edge.selected-edge .react-flow__edge-path,
+.react-flow__edge.staple-flow-edge:hover .react-flow__edge-path {
+  stroke-width: 2.4;
+}
+.react-flow__edge.staple-flow-edge .react-flow__edge-text {
+  font-size: 10px;
+  fill: var(--muted-foreground);
+}
+.react-flow__edge.staple-flow-edge .react-flow__edge-textbg {
+  fill: var(--card);
+}
+
+.react-flow__node-stage {
+  cursor: default;
+}
+[data-mode="edit"] .react-flow__node-stage {
+  cursor: grab;
+}
+.staple-flow-stage {
+  transition: border-color 120ms ease-out;
+}
+.staple-flow-stage:hover {
+  border-color: var(--ring);
+}
+/* A stage holding a ticket that waits on you wears the review hue on its edge. */
+.staple-flow-stage-you {
+  border-color: color-mix(in oklab, var(--status-task-in_review) 55%, var(--border));
+}
+
+.staple-flow-kind {
+  --kc: var(--status-task-backlog);
+  background: color-mix(in oklab, var(--kc) 16%, transparent);
+  color: color-mix(in oklab, var(--kc) 80%, var(--foreground));
+}
+.staple-flow-kind[data-kind="agent"] {
+  --kc: var(--status-task-in_progress);
+}
+.staple-flow-kind[data-kind="review"] {
+  --kc: var(--status-task-in_review);
+}
+.staple-flow-kind[data-kind="check"] {
+  --kc: var(--status-task-todo);
+}
+.staple-flow-kind[data-kind="person"] {
+  --kc: var(--status-task-done);
+}
+
+.staple-flow-token {
+  background: var(--card);
+}
+.staple-flow-token:hover {
+  background: var(--surface-hover);
+}
+.staple-flow-dot {
+  background: var(--status-task-in_progress);
+}
+[data-state="waiting"] > .staple-flow-dot,
+.staple-flow-dot[data-state="waiting"] {
+  background: var(--status-task-todo);
+}
+[data-state="needs_you"] > .staple-flow-dot,
+.staple-flow-dot[data-state="needs_you"] {
+  background: var(--status-task-in_review);
+}
+[data-state="done"] > .staple-flow-dot,
+.staple-flow-dot[data-state="done"] {
+  background: var(--status-task-done);
+}
+
+/* The trail's outcome marks, on the same hues as the edges. */
+.staple-flow-outcome {
+  --oc: var(--muted-foreground);
+  color: color-mix(in oklab, var(--oc) 85%, var(--foreground));
+  background: color-mix(in oklab, var(--oc) 13%, transparent);
+}
+.staple-flow-outcome[data-outcome="pass"] {
+  --oc: var(--status-task-done);
+}
+.staple-flow-outcome[data-outcome="changes"] {
+  --oc: var(--status-task-todo);
+}
+.staple-flow-outcome[data-outcome="fail"] {
+  --oc: var(--status-task-blocked);
+}
+.staple-flow-outcome[data-outcome="escalate"],
+.staple-flow-outcome[data-outcome="waiting"] {
+  --oc: var(--status-task-in_review);
+}
+.staple-flow-outcome[data-outcome="running"] {
+  --oc: var(--status-task-in_progress);
+}
+.staple-flow-outcome[data-outcome="needs_info"] {
+  --oc: var(--status-task-todo);
+}
+.staple-flow-outcome[data-outcome="refused"] {
+  --oc: var(--status-task-blocked);
+}
+.staple-flow-gate[data-ok="false"] {
+  color: color-mix(in oklab, var(--status-task-blocked) 85%, var(--foreground));
+}

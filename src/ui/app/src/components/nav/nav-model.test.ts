@@ -16,8 +16,8 @@ describe("the rail's groups", () => {
     const [top, views] = NAV_GROUPS;
     expect(top!.items.map((entry) => entry.view)).toEqual(["attention", "autopilot", "queue"]);
     expect(top!.items.map((entry) => entry.label)).toEqual(["Inbox", "Autopilot", "Queue"]);
-    expect(views!.items.map((entry) => entry.label)).toEqual(["Tasks", "Graph", "Milestones", "Plan"]);
-    expect(views!.items.map((entry) => entry.view)).toEqual(["tree", "graph", "milestones", "plan"]);
+    expect(views!.items.map((entry) => entry.label)).toEqual(["Tasks", "Graph", "Milestones", "Plan", "Flows"]);
+    expect(views!.items.map((entry) => entry.view)).toEqual(["tree", "graph", "milestones", "plan", "flows"]);
   });
 
   it("places the same views first on the phone's tab bar, Tasks after the three", () => {

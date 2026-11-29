@@ -27,7 +27,7 @@ import type { Resource } from "./useStaple";
  * preference. What the user sees is `VIEW_LABELS` — the tree view is called "Tasks"
  * everywhere a human reads it.
  */
-export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "calibration", "budget", "analytics"] as const;
+export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "flows", "calibration", "budget", "analytics"] as const;
 export type ViewName = (typeof VIEWS)[number];
 
 /**
@@ -55,6 +55,8 @@ export const VIEW_LABELS: Record<ViewName, string> = {
   graph: "Graph",
   milestones: "Milestones",
   plan: "Plan",
+  // PROTOTYPE: configurable agent flows on stand-in data (views/flows).
+  flows: "Flows",
   // What the work delivered and what it cost (views/analytics): capacity, delivery, speed,
   // reliability, and the return on AI spend as a lens of the same page.
   analytics: "Analytics",
@@ -135,6 +137,7 @@ const VIEW_CONTROLS: Record<ViewName, ViewControls> = {
   graph: { arrange: false, filter: true, done: false },
   milestones: { arrange: false, filter: false, done: true },
   plan: { arrange: false, filter: false, done: false },
+  flows: { arrange: false, filter: false, done: false },
   analytics: { arrange: false, filter: false, done: false },
   queue: { arrange: false, filter: false, done: false },
   attention: { arrange: false, filter: false, done: false },
