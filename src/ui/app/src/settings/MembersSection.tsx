@@ -138,6 +138,18 @@ function MemberChip({ name, removed }: { name: string; removed?: boolean }) {
   );
 }
 
+/**
+ * A label that wraps its control and grows the tap like `TAP` does, with the control drawn
+ * above that invisible area so a press on the field still lands in it.
+ */
+const FIELD_TAP = cn(TAP, "pointer-coarse:before:-inset-y-2 block [&>input]:relative [&>input]:z-[1] [&>select]:relative [&>select]:z-[1]");
+
+/**
+ * A button in a row: the desk's size at every width, the tap grown on touch. Two pixels more
+ * than `TAP` on touch, because the list's border and hairlines take one from each side.
+ */
+const ROW_BUTTON = cn(CONTROL, TAP, "pointer-coarse:before:-inset-y-2");
+
 /** The `⋯` button a row's menu hangs off. `offers` names what the menu holds, for a reader of the markup. */
 function MoreButton({ label, offers, disabled, ...rest }: { label: string; offers: string; disabled?: boolean } & Record<`data-${string}`, string | undefined>) {
   return (
@@ -191,7 +203,7 @@ function RequestRow({
             type="button"
             variant="ghost"
             size="sm"
-            className={cn(CONTROL, TAP)}
+            className={ROW_BUTTON}
             disabled={busy !== null}
             onClick={() => actions.onDeny(request)}
             data-deny={request.code}
@@ -201,7 +213,7 @@ function RequestRow({
           <Button
             type="button"
             size="sm"
-            className={cn(CONTROL, TAP)}
+            className={ROW_BUTTON}
             disabled={busy !== null || !draftReady(draft)}
             onClick={() => actions.onApprove(request)}
             data-approve={request.code}
@@ -212,49 +224,57 @@ function RequestRow({
         </>
       }
       below={
-        <fieldset className="m-0 min-w-0 space-y-1.5 border-0 p-0" aria-label={`Who ${request.label ?? "this device"} belongs to`}>
+        <fieldset className="m-0 min-w-0 space-y-2 border-0 p-0 pointer-coarse:space-y-4" aria-label={`Who ${request.label ?? "this device"} belongs to`}>
           <p className="text-label text-text-tertiary">Check that this matches the code on their screen before you approve.</p>
-          <label
-            className={cn("flex flex-wrap items-center gap-2 text-body", ownOnly && "text-text-tertiary")}
+          <div
+            className={cn("flex flex-wrap items-center gap-x-2 gap-y-4 text-body", ownOnly && "text-text-tertiary")}
             data-approve-new
             data-disabled={ownOnly ? "" : undefined}
           >
-            <input
-              type="radio"
-              name={`${id}-mode`}
-              checked={draft.mode === "new"}
-              disabled={ownOnly}
-              onChange={() => actions.onDraft(request.code, { ...draft, mode: "new" })}
-            />
-            New member
-            {ownOnly ? (
-              <span className="text-label">owner only</span>
-            ) : (
-              <Input
-                aria-label="New member's name"
-                placeholder="their name"
-                value={draft.name}
-                onChange={(event) => actions.onDraft(request.code, { ...draft, mode: "new", name: event.target.value })}
-                className={cn(CONTROL, "w-44 max-md:w-full")}
-              />
-            )}
-          </label>
-          {choices.existing.length > 0 ? (
-            <label className="flex flex-wrap items-center gap-2 text-body" data-approve-existing>
+            <label className={cn(FIELD_TAP, "flex min-h-8 items-center gap-2")}>
               <input
                 type="radio"
                 name={`${id}-mode`}
-                checked={draft.mode === "existing"}
-                onChange={() => actions.onDraft(request.code, { ...draft, mode: "existing" })}
+                checked={draft.mode === "new"}
+                disabled={ownOnly}
+                onChange={() => actions.onDraft(request.code, { ...draft, mode: "new" })}
               />
-              {choices.existing.length === 1 ? (
-                <span>
-                  {ownOnly ? "Add to:" : "Add to existing:"} {choices.existing[0]!.name}
-                  {choices.existing[0]!.memberId === self?.memberId ? " (you)" : ""}
-                </span>
-              ) : (
-                <>
+              New member
+            </label>
+            {ownOnly ? (
+              <span className="text-label">owner only</span>
+            ) : (
+              <label className={cn(FIELD_TAP, "w-44 max-md:w-full")}>
+                <Input
+                  aria-label="New member's name"
+                  placeholder="their name"
+                  value={draft.name}
+                  onChange={(event) => actions.onDraft(request.code, { ...draft, mode: "new", name: event.target.value })}
+                  className={CONTROL}
+                />
+              </label>
+            )}
+          </div>
+          {choices.existing.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-4 text-body" data-approve-existing>
+              <label className={cn(FIELD_TAP, "flex min-h-8 items-center gap-2")}>
+                <input
+                  type="radio"
+                  name={`${id}-mode`}
+                  checked={draft.mode === "existing"}
+                  onChange={() => actions.onDraft(request.code, { ...draft, mode: "existing" })}
+                />
+                {choices.existing.length === 1 ? (
+                  <span>
+                    {ownOnly ? "Add to:" : "Add to existing:"} {choices.existing[0]!.name}
+                    {choices.existing[0]!.memberId === self?.memberId ? " (you)" : ""}
+                  </span>
+                ) : (
                   <span>Add to existing:</span>
+                )}
+              </label>
+              {choices.existing.length > 1 ? (
+                <label className={FIELD_TAP}>
                   <select
                     aria-label="Existing member"
                     value={draft.memberId}
@@ -270,9 +290,9 @@ function RequestRow({
                       </option>
                     ))}
                   </select>
-                </>
-              )}
-            </label>
+                </label>
+              ) : null}
+            </div>
           ) : null}
           {ownOnly && choices.ownerName ? (
             <p className="text-label text-text-tertiary" data-owner-only-note>
@@ -303,7 +323,7 @@ function DeviceLine({
   const removable = mayRemoveDevice(list, member, device.deviceId);
   const name = device.label ?? "unnamed device";
   return (
-    <li data-device={device.deviceId} className={cn("flex min-h-6 items-center gap-2 text-label", device.revoked ? "text-text-tertiary" : "text-text-secondary")}>
+    <li data-device={device.deviceId} className={cn("flex min-h-8 items-center gap-2 text-label", device.revoked ? "text-text-tertiary" : "text-text-secondary")}>
       <span className="min-w-0 truncate">{name}</span>
       <span className="shrink-0 text-text-tertiary">
         ·{" "}
@@ -394,27 +414,29 @@ function MemberRow({
           <div className="space-y-1">
             {renaming ? (
               <form
-                className="flex flex-wrap items-center gap-2 pb-1"
+                className="flex flex-wrap items-center gap-2 pb-2"
                 onSubmit={(event) => {
                   event.preventDefault();
                   actions.onRenameSave();
                 }}
               >
-                <Input
-                  aria-label={`New name for ${member.name}`}
-                  value={renaming.name}
-                  onChange={(event) => actions.onRenameDraft(event.target.value)}
-                  className={cn(CONTROL, "w-48 max-md:flex-1")}
-                />
-                <Button type="submit" size="sm" className={cn(CONTROL, TAP)} disabled={state.busy !== null || renaming.name.trim().length === 0}>
+                <label className={cn(FIELD_TAP, "block w-48 max-md:flex-1")}>
+                  <Input
+                    aria-label={`New name for ${member.name}`}
+                    value={renaming.name}
+                    onChange={(event) => actions.onRenameDraft(event.target.value)}
+                    className={CONTROL}
+                  />
+                </label>
+                <Button type="submit" size="sm" className={ROW_BUTTON} disabled={state.busy !== null || renaming.name.trim().length === 0}>
                   {state.busy === "rename" ? "Saving…" : "Save"}
                 </Button>
-                <Button type="button" variant="ghost" size="sm" className={cn(CONTROL, TAP)} onClick={actions.onRenameCancel}>
+                <Button type="button" variant="ghost" size="sm" className={ROW_BUTTON} onClick={actions.onRenameCancel}>
                   Cancel
                 </Button>
               </form>
             ) : null}
-            {active.length > 0 ? <ul className="m-0 list-none p-0">{lines(active)}</ul> : null}
+            {active.length > 0 ? <ul className="m-0 list-none p-0 pt-1">{lines(active)}</ul> : null}
             {removed.length > 0 ? (
               <Details summary={`${removed.length} removed ${removed.length === 1 ? "device" : "devices"}`}>
                 <ul className="m-0 list-none p-0">{lines(removed)}</ul>
@@ -468,7 +490,7 @@ export function MembersPanel({
               type="button"
               variant="outline"
               size="sm"
-              className={cn(CONTROL, TAP)}
+              className={ROW_BUTTON}
               onClick={() => openSettings({ section: "workspace-cloud", workspace: slug })}
               data-open-workspace-sync
             >
@@ -488,7 +510,7 @@ export function MembersPanel({
     </button>
   );
   const retry = (
-    <Button type="button" variant="outline" size="sm" className={cn(CONTROL, TAP)} onClick={actions.onReload} data-members-retry>
+    <Button type="button" variant="outline" size="sm" className={ROW_BUTTON} onClick={actions.onReload} data-members-retry>
       Retry
     </Button>
   );
@@ -559,14 +581,14 @@ export function MembersPanel({
           </span>
         }
         action={
-          <>
+          <span className="flex items-center gap-3">
             {reload}
             {/* Any member may invite: the link admits nobody until a member approves the code. */}
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className={cn(CONTROL, TAP)}
+              className={ROW_BUTTON}
               aria-expanded={inviting}
               onClick={() => setInviting((open) => !open)}
               data-invite-open
@@ -574,7 +596,7 @@ export function MembersPanel({
               <UserPlus aria-hidden />
               Invite
             </Button>
-          </>
+          </span>
         }
       >
         <Rows>

@@ -82,8 +82,16 @@ const REMOTE_NOTE = "You're viewing this from another device, so changes are off
 
 const GLANCE_TONE: Record<GlanceState, Tone> = { on: "ok", off: "neutral", attention: "warn" };
 
-/** A button in a row: the desk's size at every width, the tap grown on touch. */
-const ROW_BUTTON = cn(CONTROL, TAP);
+/**
+ * A button in a row: the desk's size at every width, the tap grown on touch. Two pixels more
+ * than `TAP` on touch, because the list's border and hairlines take one from each side.
+ */
+const ROW_BUTTON = cn(CONTROL, TAP, "pointer-coarse:before:-inset-y-2");
+/**
+ * A label that wraps its control and grows the tap like `TAP` does, with the control drawn
+ * above that invisible area so a press on the field still lands in it.
+ */
+const FIELD_TAP = cn(TAP, "pointer-coarse:before:-inset-y-2 block [&>input]:relative [&>input]:z-[1]");
 
 /** The outcome of the last action, said once at the top of the page. */
 function OutcomeNotice({ notice }: { notice: TelemetryNotice }) {
@@ -450,7 +458,6 @@ export function TelemetryPanel({ view, on }: { view: TelemetryView; on: Telemetr
             const dir = bindingDir(binding);
             const editingThis = view.editor !== null && view.editor.editing !== null && sameBinding(view.editor.editing, binding);
             const removingThis = view.removing !== null && sameBinding(view.removing, binding);
-            const feed = sources.find((row) => row.source === binding.source && row.folder === dir);
             return (
               <Row
                 key={`${binding.source}:${dir}`}
@@ -465,7 +472,6 @@ export function TelemetryPanel({ view, on }: { view: TelemetryView; on: Telemetr
                 secondary={<span className="block truncate font-mono text-[11px]" title={dir}>{dir}</span>}
                 trailing={
                   <>
-                    {feed ? <StateChip tone={feed.feedOk ? "ok" : "neutral"}>{feed.feedOk ? "Recording" : "Not recording"}</StateChip> : null}
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button type="button" className={ICON_BUTTON} disabled={writeLocked} aria-label={`More for the link of ${dir}`} title={why ?? "Edit or remove"} data-binding-menu={dir}>
@@ -513,13 +519,11 @@ export function TelemetryPanel({ view, on }: { view: TelemetryView; on: Telemetr
                 title={why}
                 onClick={() => on.onEditorOpen(null)}
                 data-action="binding-add"
-                className="flex min-h-9 w-full items-center gap-2.5 px-3 py-1.5 text-left text-body text-text-secondary hover:bg-surface-hover hover:text-foreground focus-ring disabled:pointer-events-none disabled:opacity-60"
+                className="flex h-9 min-h-0 w-full items-center gap-2.5 px-3 text-left text-body text-text-secondary hover:bg-surface-hover hover:text-foreground focus-ring disabled:pointer-events-none disabled:opacity-60"
               >
                 <Plus aria-hidden className="size-4 shrink-0 text-text-tertiary" />
-                <span className="min-w-0">
-                  <span className="block">Add an account link</span>
-                  {status.bindings.length === 0 ? <span className="block text-label text-text-tertiary">No account links yet</span> : null}
-                </span>
+                <span className="shrink-0">Add an account link</span>
+                {status.bindings.length === 0 ? <span className="min-w-0 truncate text-label text-text-tertiary">No account links yet</span> : null}
               </button>
             </li>
           )}
@@ -542,7 +546,7 @@ function sameBinding(a: KnownBinding, b: KnownBinding): boolean {
 
 function Check({ id, checked, onChange, children }: { id: string; checked: boolean; onChange: (value: boolean) => void; children: ReactNode }) {
   return (
-    <label htmlFor={id} className="flex items-start gap-2 text-[13px] leading-relaxed">
+    <label htmlFor={id} className={cn(TAP, "flex min-h-8 items-start gap-2 py-1 text-[13px] leading-relaxed [&>input]:relative [&>input]:z-[1]")}>
       <input id={id} type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="mt-1 size-4 shrink-0" />
       <span>{children}</span>
     </label>
@@ -555,17 +559,19 @@ function TextField({ id, label, hint, value, placeholder, onChange }: { id: stri
       <label htmlFor={id} className="text-[12px] font-medium">
         {label}
       </label>
-      <Input
-        id={id}
-        value={value}
-        placeholder={placeholder}
-        autoCapitalize="off"
-        autoCorrect="off"
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-        aria-describedby={hint ? `${id}-hint` : undefined}
-        className={CONTROL}
-      />
+      <label className={FIELD_TAP}>
+        <Input
+          id={id}
+          value={value}
+          placeholder={placeholder}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(event) => onChange(event.target.value)}
+          aria-describedby={hint ? `${id}-hint` : undefined}
+          className={CONTROL}
+        />
+      </label>
       {hint ? (
         <p id={`${id}-hint`} className="text-[11px] leading-snug text-text-tertiary">
           {hint}
@@ -708,7 +714,7 @@ function BindingForm({ editor, busy, disabled, on }: { editor: BindingEditor; bu
         <legend className="text-[12px] font-medium">What it reads</legend>
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {(["claude-statusline", "codex-rollout"] as BindingSourceFlag[]).map((flag) => (
-            <label key={flag} className="flex items-center gap-1.5 text-[13px]">
+            <label key={flag} className={cn(TAP, "flex min-h-8 items-center gap-1.5 text-[13px] [&>input]:relative [&>input]:z-[1]")}>
               <input type="radio" name={`${prefix}-source`} value={flag} checked={draft.source === flag} onChange={() => on.onEditorSource(flag)} className="size-4" />
               {flag === "claude-statusline" ? "Claude status line" : "Codex sessions"}
             </label>
@@ -732,7 +738,7 @@ function BindingForm({ editor, busy, disabled, on }: { editor: BindingEditor; bu
           onChange={(value) => on.onEditorDraft({ ...draft, folder: value })}
         />
       </div>
-      <Details summary="Advanced: provider">
+      <Details summary="Advanced: provider" className="py-1">
         <div className="max-w-72">
           <TextField
             id={`${prefix}-provider`}

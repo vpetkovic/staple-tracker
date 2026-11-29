@@ -104,6 +104,11 @@ function FallbackField({ value, multiline }: { value: string; multiline: boolean
  * name field and Generate under it, then the link and its copy buttons. `onClose` folds it
  * away again (the Members group's Invite opens it).
  */
+/** A label that wraps its field and grows the tap like `TAP`, the field drawn above that area. */
+const FIELD_TAP = cn(TAP, "pointer-coarse:before:-inset-y-2 block [&>input]:relative [&>input]:z-[1]");
+/** A button: the desk's size at every width, its tap grown to 44px or more on touch. */
+const BUTTON = cn(CONTROL, TAP, "pointer-coarse:before:-inset-y-2");
+
 export function InviteBoxView({
   state,
   actions,
@@ -130,7 +135,7 @@ export function InviteBoxView({
         ) : null
       }
       below={
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           <form
             className="flex flex-wrap items-end gap-2"
             onSubmit={(event) => {
@@ -149,30 +154,32 @@ export function InviteBoxView({
                 className={cn(CONTROL, "text-foreground")}
               />
             </label>
-            <Button type="submit" size="sm" className={cn(CONTROL, TAP)} disabled={state.busy} data-invite-generate>
+            <Button type="submit" size="sm" className={BUTTON} disabled={state.busy} data-invite-generate>
               {state.busy ? "Generating…" : offer ? "Generate again" : "Generate link"}
             </Button>
           </form>
           {state.error ? <InlineError>{state.error}</InlineError> : null}
 
           {offer ? (
-            <div data-invite-offer className="space-y-2">
-              <Input
-                readOnly
-                value={offer.link}
-                aria-label="Invite link"
-                data-invite-link
-                className={cn(CONTROL, "font-mono text-label")}
-                onFocus={(e) => e.currentTarget.select()}
-              />
-              <div className="flex flex-wrap gap-2">
+            <div data-invite-offer className="space-y-3">
+              <label className={FIELD_TAP}>
+                <Input
+                  readOnly
+                  value={offer.link}
+                  aria-label="Invite link"
+                  data-invite-link
+                  className={cn(CONTROL, "font-mono text-label")}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+              </label>
+              <div className="flex flex-wrap gap-x-2 gap-y-3">
                 {(["link", "command", "message"] as const).map((target) => (
                   <Button
                     key={target}
                     type="button"
                     size="sm"
                     variant={target === "link" ? "default" : "outline"}
-                    className={cn(CONTROL, TAP)}
+                    className={BUTTON}
                     onClick={() => actions.onCopy(target)}
                     data-copy={target}
                     data-copied={state.copied === target ? "" : undefined}
