@@ -592,7 +592,7 @@ export function VocabularyList({
         </Notice>
       ) : null}
 
-      <div className={cn("grid gap-x-6 gap-y-6", target === "statuses" && "@min-[68rem]:grid-cols-2")}>
+      <div className={cn("grid gap-x-6 gap-y-6", target === "statuses" && "@min-[48rem]:grid-cols-2")}>
         {groups.map((group) => {
           const inGroup = group.category ? painted.filter((row) => row.category === group.category) : painted;
           const gone = group.category ? deleted.filter((row) => row.category === group.category) : deleted;
@@ -665,6 +665,28 @@ export function VocabularyList({
 
 // ---------------------------------------------------------------- row pieces
 
+/**
+ * ESCAPE BELONGS TO THE INLINE EDITOR FIRST. The Settings sheet is a Radix dialog, which
+ * listens for Escape on the document in the capture phase, so a handler on the field would
+ * run only after the whole sheet had closed. While `owns(focused)` says the Escape is this
+ * editor's (an uncommitted label, an open add row), it is taken at the window, before the
+ * document hears it, and only the editor is put back.
+ */
+function useEscapeFirst(owns: (focused: Element | null) => boolean, onEscape: () => void) {
+  const latest = useRef({ owns, onEscape });
+  latest.current = { owns, onEscape };
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || !latest.current.owns(document.activeElement)) return;
+      event.stopPropagation();
+      event.preventDefault();
+      latest.current.onEscape();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+}
+
 /** The label, editable where it stands: reads as text until pointed at or focused. */
 function LabelField({
   row,
@@ -678,6 +700,11 @@ function LabelField({
   onKeyDown: (event: KeyboardEvent) => void;
 }) {
   const [label, setLabel] = useState(row.label);
+  const field = useRef<HTMLInputElement>(null);
+  useEscapeFirst(
+    (focused) => focused === field.current && label !== row.label,
+    () => setLabel(row.label),
+  );
   const commit = () => {
     if (labelChanged(row, label)) onRename(label.trim());
     else setLabel(row.label);
@@ -686,6 +713,7 @@ function LabelField({
     // The label element carries the touch area: a press on it focuses the field inside.
     <label data-tap="" className={cn("inline-flex max-w-full", TAP_24)}>
       <input
+        ref={field}
         value={label}
         data-vocabulary-label
         aria-label={`Label for ${row.id}`}
@@ -699,12 +727,9 @@ function LabelField({
           if (event.key === "Enter") {
             event.preventDefault();
             commit();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            setLabel(row.label);
           }
         }}
-        className="-mx-1 h-6 min-h-0 max-w-full rounded-md border border-transparent bg-transparent px-1 text-body text-foreground [field-sizing:content] outline-none hover:border-input focus:border-ring focus:bg-background disabled:opacity-100"
+        className="h-6 min-h-0 max-w-full min-w-0 text-ellipsis rounded-md border border-transparent bg-transparent px-1 text-body text-foreground [field-sizing:content] outline-none hover:border-input focus:border-ring focus:bg-background disabled:opacity-100"
       />
     </label>
   );
@@ -898,15 +923,32 @@ function AddRow({
     setId("");
     setIdEdited(false);
   };
+  const form = useRef<HTMLFormElement>(null);
+  // Closing the editor (Add, Cancel, Escape) puts focus back on the row that opened it.
+  const opener = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (wasOpen.current && !open) opener.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
+  useEscapeFirst(
+    (focused) => open && !!focused && !!form.current?.contains(focused),
+    () => {
+      reset();
+      onCancel();
+    },
+  );
 
   if (!open) {
     return (
       <li data-vocabulary-add={groupKey}>
         <button
+          ref={opener}
           type="button"
           disabled={disabled}
           onClick={onOpen}
-          className={cn("flex h-8 min-h-0 w-full items-center gap-2.5 px-3 text-left text-body text-text-tertiary hover:bg-surface-hover hover:text-foreground focus-ring disabled:opacity-50", TAP)}
+          // A 36px list row: the row is its own touch target.
+          className="flex h-9 min-h-0 w-full items-center gap-2.5 px-3 text-left text-body text-text-tertiary hover:bg-surface-hover hover:text-foreground focus-ring disabled:opacity-50"
         >
           <Plus aria-hidden className="size-4" />
           {empty ? `No ${noun} in this group yet. Add one` : `Add ${noun}`}
@@ -924,17 +966,13 @@ function AddRow({
   return (
     <li data-vocabulary-add={groupKey} data-open="" className="px-3 py-2">
       <form
-        className="flex flex-wrap items-center gap-2"
+        ref={form}
+        // gap-y-4: when the editor wraps on a narrow pane, each line's 44px touch areas fit
+        // in the gap between them instead of covering each other.
+        className="flex flex-wrap items-center gap-x-2 gap-y-4"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            reset();
-            onCancel();
-          }
         }}
       >
         <Plus aria-hidden className="size-4 shrink-0 text-text-tertiary" />

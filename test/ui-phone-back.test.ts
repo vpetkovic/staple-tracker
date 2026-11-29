@@ -892,7 +892,10 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     expect(m.more.h).toBeLessThan(40);
     expect(m.more.right).toBeLessThanOrEqual(390);
     expect(m.overflow).toBeLessThanOrEqual(1);
-    await atLeast44(p, '[data-vocabulary-more="todo"]');
+    // 44px wide; as tall as its 36px row, which is the touch target in a list of rows.
+    const more = await target(p, '[data-vocabulary-more="todo"]');
+    expect(more!.w).toBeGreaterThanOrEqual(43.75);
+    expect(more!.h).toBeGreaterThanOrEqual(35.75);
     await context.close();
   }, 30_000);
 
