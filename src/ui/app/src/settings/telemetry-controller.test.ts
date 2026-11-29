@@ -45,6 +45,12 @@ describe("Usage & budget re-reads", () => {
     expect(state.notice?.tone).toBe("error");
     expect(state.notice?.text).toContain("Couldn't read Usage again");
     expect(state.notice?.text).toContain("The server did not answer.");
+
+    // The next good read takes the warning down: fresh figures under "may be out of date" would lie.
+    fail = false;
+    await controller.reload();
+    expect(controller.get().notice).toBeNull();
+    expect(controller.get().loadError).toBeNull();
   });
 
   it("before the first read, the failure is the section's load error and no notice", async () => {
