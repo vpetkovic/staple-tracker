@@ -12,16 +12,17 @@ const TRACKERS = [
   {name: 'Azure DevOps', shipped: true},
   {name: 'ClickUp', shipped: true},
   {name: 'monday.com', shipped: true},
+  {name: 'Jira', shipped: true},
 ];
 
 /** staple next to a team's tracker: what it reads today, and writing back marked as planned. */
 export default function TrackerSync({fade = 'bottom', ...options}: SceneOptions): ReactNode {
   return (
     <Scene
-      label="staple, the local execution layer, beside a team's tracker. staple reads from GitHub, Linear, Azure DevOps, ClickUp and monday.com today, each marked Shipped. Writing back to the tracker is planned, marked Planned."
+      label="staple, the local execution layer, beside a team's tracker. staple reads from GitHub, Linear, Azure DevOps, ClickUp, monday.com and Jira today, each marked Shipped. Writing back to the tracker is planned, marked Planned."
       title="Next to your team's tracker"
       meta="read-only"
-      timeline={[350, 700, 1050, 1400, 1750, 2500, 3300]}
+      timeline={[350, 700, 1050, 1400, 1750, 2100, 2850, 3650]}
       fade={fade}
       {...options}>
       {(step) => (

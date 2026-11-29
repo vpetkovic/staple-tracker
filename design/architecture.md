@@ -171,7 +171,7 @@ Gaps in the current build, so nobody discovers them the hard way:
   a scan per query.
 - Holistic reads open one connection per workspace file rather than one
   `ATTACH` union.
-- Connectors to other trackers (GitHub, Linear, Azure DevOps, ClickUp, monday.com) only
+- Connectors to other trackers (GitHub, Linear, Azure DevOps, ClickUp, monday.com, Jira) only
   read: they link and cache provider items and write nothing back; see
   [integrations](../docs/integrations.md). There are no harness connectors:
   `staple doctor` reports its `harnesses` check as `skip` for that reason. Cloud sync between staple workspaces is built; see

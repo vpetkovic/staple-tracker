@@ -51,7 +51,7 @@ while you check a change.
 | `AutopilotRun` | Tickets go done one after another, then the budget stops the run. |
 | `MilestoneGoal` | Goal criteria are marked met with evidence; the progress fills. |
 | `IdeaToShipped` | Planning: an idea is shaped, scheduled on a horizon, scaffolded into an epic and its tasks, and ships. |
-| `TrackerSync` | staple beside GitHub, Linear, Azure DevOps, ClickUp and monday.com (Shipped); between them, Reads is Shipped and Writes back is Planned. |
+| `TrackerSync` | staple beside GitHub, Linear, Azure DevOps, ClickUp, monday.com and Jira (Shipped); between them, Reads is Shipped and Writes back is Planned. |
 | `Budget` | Provider limits as gauges with the reserve; an estimate against what the work took. |
 | `Analytics` | Agent capacity, features shipped and time to done arrive; agent time per day stacks up by workspace. |
 | `ReturnOnSpend` | Role by role, what hiring would cost against the AI instead; then the return on total cost on a scale with break-even marked. |

@@ -272,7 +272,7 @@ export default function Bento(): ReactNode {
 
           <section className={clsx(styles.band, styles.alongside)} aria-labelledby="bento-alongside">
             <div className={styles.lede}>
-              <p className={styles.eyebrow}>Next to GitHub, Linear, ClickUp, Azure DevOps and monday.com</p>
+              <p className={styles.eyebrow}>Next to GitHub, Linear, ClickUp, Azure DevOps, monday.com and Jira</p>
               <h2 id="bento-alongside" className={clsx(styles.title, styles.tick)}>
                 Keep your team’s board. Give agents <em>their own</em>.
               </h2>
@@ -288,7 +288,7 @@ export default function Bento(): ReactNode {
                 work, locally, ticket by ticket. Your team’s board stays where people plan, discuss and report.
               </p>
               <p>
-                Link a ticket to a GitHub issue or pull request, a Linear issue, an Azure DevOps work item, a ClickUp task or a monday.com item,
+                Link a ticket to a GitHub issue or pull request, a Linear issue, an Azure DevOps work item, a ClickUp task, a monday.com item or a Jira issue,
                 and its title and state stay beside the work. The link is read-only: staple never changes anything in your
                 tracker.
               </p>
