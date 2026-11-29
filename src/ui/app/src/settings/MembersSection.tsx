@@ -15,7 +15,9 @@
  * does, its sentence is shown as it came.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, CircleCheck, Loader2, MoreHorizontal, Pencil, RefreshCw, Trash2, UserPlus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   approveJoinRequest,
@@ -27,11 +29,13 @@ import {
 } from "@/lib/api";
 import { setPendingJoinRequests } from "@/lib/pending-requests";
 import { currentWorkspace, useOptionalSession } from "@/lib/session";
-import type { CloudJoinRequest, CloudMember, CloudMemberList, CloudMembersResponse } from "@/lib/types";
+import { openSettings } from "@/lib/shell-events";
+import type { CloudJoinRequest, CloudMember, CloudMemberDevice, CloudMemberList, CloudMembersResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "./form/ConfirmDialog";
 import { InviteBox } from "./InviteBox";
-import { InlineError, Section } from "./form/primitives";
+import { InlineError } from "./form/primitives";
+import { CONTROL, Details, EmptyState, ICON_BUTTON, Notice, PageGroup, Row, Rows, TAP } from "./page/blocks";
 import {
   approveChoices,
   deviceCount,
@@ -125,7 +129,7 @@ function MemberChip({ name, removed }: { name: string; removed?: boolean }) {
       aria-hidden
       data-member-chip
       className={cn(
-        "inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold",
+        "inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold",
         removed ? "bg-surface-sunken text-text-tertiary" : "bg-primary/15 text-primary",
       )}
     >
@@ -134,7 +138,30 @@ function MemberChip({ name, removed }: { name: string; removed?: boolean }) {
   );
 }
 
-function RequestCard({
+/**
+ * A label that wraps its control and grows the tap like `TAP` does, with the control drawn
+ * above that invisible area so a press on the field still lands in it.
+ */
+const FIELD_TAP = cn(TAP, "pointer-coarse:before:-inset-y-2 block [&>input]:relative [&>input]:z-[1] [&>select]:relative [&>select]:z-[1]");
+
+/**
+ * A button in a row: the desk's size at every width, the tap grown on touch. Two pixels more
+ * than `TAP` on touch, because the list's border and hairlines take one from each side.
+ */
+const ROW_BUTTON = cn(CONTROL, TAP, "pointer-coarse:before:-inset-y-2");
+
+/** The `⋯` button a row's menu hangs off. `offers` names what the menu holds, for a reader of the markup. */
+function MoreButton({ label, offers, disabled, ...rest }: { label: string; offers: string; disabled?: boolean } & Record<`data-${string}`, string | undefined>) {
+  return (
+    <DropdownMenuTrigger asChild>
+      <button type="button" aria-label={label} title={label} disabled={disabled} data-offers={offers} className={ICON_BUTTON} {...rest}>
+        <MoreHorizontal aria-hidden className="size-4" />
+      </button>
+    </DropdownMenuTrigger>
+  );
+}
+
+function RequestRow({
   request,
   list,
   draft,
@@ -155,115 +182,172 @@ function RequestCard({
   const self = selfOf(list);
   const ownOnly = !choices.canAdmitNew;
   const id = `join-${request.code}`;
+  const suggested = request.invitedAs?.trim();
   return (
-    <div data-join-request={request.code} className="space-y-3 rounded-lg border bg-surface-raised p-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <span className="text-[13px] font-medium">{request.label ?? "A device"}</span>
-        <span className="text-caption text-text-tertiary">{relativeTime(request.createdAt, now)}</span>
-      </div>
-      <div className="space-y-1">
-        <div className="flex flex-wrap items-baseline gap-2">
-          <span className="text-caption text-text-tertiary">Code</span>
-          <span data-join-request-code className="font-mono text-lg font-semibold tracking-widest">
+    <Row
+      data-join-request={request.code}
+      title={suggested || (request.label ?? "A device")}
+      secondary={
+        <>
+          {suggested ? `${request.label ?? "A device"} · ` : null}
+          code{" "}
+          <span data-join-request-code className="font-mono font-semibold tracking-wider text-foreground">
             {request.code}
-          </span>
-        </div>
-        <p className="text-[12px] text-muted-foreground">
-          Check that this matches the code on their screen before you approve.
-        </p>
-      </div>
-
-      <fieldset className="space-y-2" aria-label={`Who ${request.label ?? "this device"} belongs to`}>
-        <label
-          className={cn("flex flex-wrap items-center gap-2 text-[13px]", ownOnly && "text-text-tertiary")}
-          data-approve-new
-          data-disabled={ownOnly ? "" : undefined}
-        >
-          <input
-            type="radio"
-            name={`${id}-mode`}
-            checked={draft.mode === "new"}
-            disabled={ownOnly}
-            onChange={() => actions.onDraft(request.code, { ...draft, mode: "new" })}
-          />
-          New member
-          {ownOnly ? (
-            <span className="text-caption">owner only</span>
-          ) : (
-            <Input
-              aria-label="New member's name"
-              placeholder="their name"
-              value={draft.name}
-              onChange={(event) => actions.onDraft(request.code, { ...draft, mode: "new", name: event.target.value })}
-              className="h-control-sm w-44 max-md:w-full"
-            />
-          )}
-        </label>
-        {choices.existing.length > 0 ? (
-          <label className="flex flex-wrap items-center gap-2 text-[13px]" data-approve-existing>
-            <input
-              type="radio"
-              name={`${id}-mode`}
-              checked={draft.mode === "existing"}
-              onChange={() => actions.onDraft(request.code, { ...draft, mode: "existing" })}
-            />
-            {choices.existing.length === 1 ? (
-              <span>
-                {ownOnly ? "Add to:" : "Add to existing:"} {choices.existing[0]!.name}
-                {choices.existing[0]!.memberId === self?.memberId ? " (you)" : ""}
-              </span>
+          </span>{" "}
+          · {relativeTime(request.createdAt, now)}
+        </>
+      }
+      trailing={
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={ROW_BUTTON}
+            disabled={busy !== null}
+            onClick={() => actions.onDeny(request)}
+            data-deny={request.code}
+          >
+            {busy === `deny:${request.code}` ? "Declining…" : "Decline"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            className={ROW_BUTTON}
+            disabled={busy !== null || !draftReady(draft)}
+            onClick={() => actions.onApprove(request)}
+            data-approve={request.code}
+            data-approve-slug={slug}
+          >
+            {busy === `approve:${request.code}` ? "Approving…" : ownOnly ? "Approve as mine" : "Approve"}
+          </Button>
+        </>
+      }
+      below={
+        <fieldset className="m-0 min-w-0 space-y-2 border-0 p-0 pointer-coarse:space-y-4" aria-label={`Who ${request.label ?? "this device"} belongs to`}>
+          <p className="text-label text-text-tertiary">Check that this matches the code on their screen before you approve.</p>
+          <div
+            className={cn("flex flex-wrap items-center gap-x-2 gap-y-4 text-body", ownOnly && "text-text-tertiary")}
+            data-approve-new
+            data-disabled={ownOnly ? "" : undefined}
+          >
+            <label className={cn(FIELD_TAP, "flex min-h-8 items-center gap-2")}>
+              <input
+                type="radio"
+                name={`${id}-mode`}
+                checked={draft.mode === "new"}
+                disabled={ownOnly}
+                onChange={() => actions.onDraft(request.code, { ...draft, mode: "new" })}
+              />
+              New member
+            </label>
+            {ownOnly ? (
+              <span className="text-label">owner only</span>
             ) : (
-              <>
-                <span>Add to existing:</span>
-                <select
-                  aria-label="Existing member"
-                  value={draft.memberId}
-                  onChange={(event) =>
-                    actions.onDraft(request.code, { ...draft, mode: "existing", memberId: event.target.value })
-                  }
-                  className="h-control-sm rounded-md border bg-background px-2 text-[13px]"
-                >
-                  {choices.existing.map((member) => (
-                    <option key={member.memberId} value={member.memberId}>
-                      {member.name}
-                      {member.memberId === self?.memberId ? " (you)" : ""}
-                    </option>
-                  ))}
-                </select>
-              </>
+              <label className={cn(FIELD_TAP, "w-44 max-md:w-full")}>
+                <Input
+                  aria-label="New member's name"
+                  placeholder="their name"
+                  value={draft.name}
+                  onChange={(event) => actions.onDraft(request.code, { ...draft, mode: "new", name: event.target.value })}
+                  className={CONTROL}
+                />
+              </label>
             )}
-          </label>
-        ) : null}
-        {ownOnly && choices.ownerName ? (
-          <p className="text-[12px] text-muted-foreground" data-owner-only-note>
-            Only {choices.ownerName} can admit new people.
-          </p>
-        ) : null}
-      </fieldset>
+          </div>
+          {choices.existing.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-4 text-body" data-approve-existing>
+              <label className={cn(FIELD_TAP, "flex min-h-8 items-center gap-2")}>
+                <input
+                  type="radio"
+                  name={`${id}-mode`}
+                  checked={draft.mode === "existing"}
+                  onChange={() => actions.onDraft(request.code, { ...draft, mode: "existing" })}
+                />
+                {choices.existing.length === 1 ? (
+                  <span>
+                    {ownOnly ? "Add to:" : "Add to existing:"} {choices.existing[0]!.name}
+                    {choices.existing[0]!.memberId === self?.memberId ? " (you)" : ""}
+                  </span>
+                ) : (
+                  <span>Add to existing:</span>
+                )}
+              </label>
+              {choices.existing.length > 1 ? (
+                <label className={FIELD_TAP}>
+                  <select
+                    aria-label="Existing member"
+                    value={draft.memberId}
+                    onChange={(event) =>
+                      actions.onDraft(request.code, { ...draft, mode: "existing", memberId: event.target.value })
+                    }
+                    className={cn(CONTROL, "rounded-md border bg-background px-2 focus-ring")}
+                  >
+                    {choices.existing.map((member) => (
+                      <option key={member.memberId} value={member.memberId}>
+                        {member.name}
+                        {member.memberId === self?.memberId ? " (you)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+            </div>
+          ) : null}
+          {ownOnly && choices.ownerName ? (
+            <p className="text-label text-text-tertiary" data-owner-only-note>
+              Only {choices.ownerName} can admit new people.
+            </p>
+          ) : null}
+        </fieldset>
+      }
+    />
+  );
+}
 
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy !== null}
-          onClick={() => actions.onDeny(request)}
-          data-deny={request.code}
-        >
-          {busy === `deny:${request.code}` ? "Denying…" : "Deny"}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          disabled={busy !== null || !draftReady(draft)}
-          onClick={() => actions.onApprove(request)}
-          data-approve={request.code}
-          data-approve-slug={slug}
-        >
-          {busy === `approve:${request.code}` ? "Approving…" : ownOnly ? "Approve as mine" : "Approve"}
-        </Button>
-      </div>
-    </div>
+function DeviceLine({
+  device,
+  member,
+  list,
+  state,
+  now,
+  actions,
+}: {
+  device: CloudMemberDevice;
+  member: CloudMember;
+  list: CloudMemberList;
+  state: MembersState;
+  now: number;
+  actions: MembersActions;
+}) {
+  const removable = mayRemoveDevice(list, member, device.deviceId);
+  const name = device.label ?? "unnamed device";
+  return (
+    <li data-device={device.deviceId} className={cn("flex min-h-8 items-center gap-2 text-label", device.revoked ? "text-text-tertiary" : "text-text-secondary")}>
+      <span className="min-w-0 truncate">{name}</span>
+      <span className="shrink-0 text-text-tertiary">
+        ·{" "}
+        {device.deviceId === list.self.deviceId
+          ? "this device"
+          : device.revoked
+            ? "removed"
+            : `last seen ${relativeTime(device.lastSeenAt, now)}`}
+      </span>
+      {removable ? (
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {state.busy === `device:${device.deviceId}` ? <Loader2 aria-label="Removing" className="size-3.5 animate-spin" /> : null}
+          <DropdownMenu>
+            <MoreButton label={`More for ${name}`} offers="remove" disabled={state.busy !== null} data-device-menu={device.deviceId} />
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem variant="destructive" onSelect={() => actions.onRemoveDevice(device.deviceId)} data-remove-device={device.deviceId}>
+                <Trash2 aria-hidden />
+                Remove this device
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
+      ) : null}
+    </li>
   );
 }
 
@@ -282,97 +366,101 @@ function MemberRow({
 }) {
   const isSelf = member.memberId === list.self.memberId;
   const renaming = state.renaming?.memberId === member.memberId ? state.renaming : null;
+  const canRename = !renaming && mayRename(list, member);
+  const canRemove = !renaming && mayRemoveMember(list, member);
+  const active = member.devices.filter((device) => !device.revoked);
+  const removed = member.devices.filter((device) => device.revoked);
+  const lines = (devices: CloudMember["devices"]) =>
+    devices.map((device) => <DeviceLine key={device.deviceId} device={device} member={member} list={list} state={state} now={now} actions={actions} />);
   return (
-    <li data-member={member.name} data-removed={member.removed ? "" : undefined} className="space-y-2 py-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <MemberChip name={member.name} removed={member.removed} />
-        {renaming ? (
-          <form
-            className="flex flex-wrap items-center gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              actions.onRenameSave();
-            }}
-          >
-            <Input
-              aria-label={`New name for ${member.name}`}
-              value={renaming.name}
-              onChange={(event) => actions.onRenameDraft(event.target.value)}
-              className="h-control-sm w-40"
-            />
-            <Button type="submit" size="sm" disabled={state.busy !== null || renaming.name.trim().length === 0}>
-              {state.busy === "rename" ? "Saving…" : "Save"}
-            </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={actions.onRenameCancel}>
-              Cancel
-            </Button>
-          </form>
-        ) : (
-          <span className={cn("text-[13px] font-medium", member.removed && "text-text-tertiary line-through")}>
-            {member.name}
-          </span>
-        )}
-        {member.isOwner ? <span className="rounded-full bg-surface-sunken px-2 py-px text-caption text-text-secondary">owner</span> : null}
-        {isSelf ? <span className="text-caption text-text-tertiary">you</span> : null}
-        {member.removed ? <span className="text-caption text-text-tertiary">removed</span> : null}
-        <span className="ml-auto text-caption text-text-tertiary" data-member-summary>
-          {member.removed ? "no access" : `${deviceCount(member)} · ${relativeTime(memberLastSeen(member), now)}`}
+    <Row
+      data-member={member.name}
+      data-removed={member.removed ? "" : undefined}
+      icon={<MemberChip name={member.name} removed={member.removed} />}
+      title={<span className={cn(member.removed && "text-text-tertiary line-through")}>{member.name}</span>}
+      aside={[member.isOwner ? "owner" : null, isSelf ? "you" : null, member.removed ? "removed" : null].filter(Boolean).join(" · ") || undefined}
+      secondary={
+        <span data-member-summary>
+          {member.removed ? "No access" : `${deviceCount(member)} · last seen ${relativeTime(memberLastSeen(member), now)}`}
         </span>
-      </div>
-      <ul className="space-y-1 pl-9">
-        {member.devices.map((device) => (
-          <li
-            key={device.deviceId}
-            data-device={device.deviceId}
-            className={cn("flex flex-wrap items-center gap-2 text-[12px]", device.revoked && "text-text-tertiary")}
-          >
-            <span className="min-w-0 truncate">{device.label ?? "unnamed device"}</span>
-            <span className="text-text-tertiary">
-              ·{" "}
-              {device.deviceId === list.self.deviceId
-                ? "this device"
-                : device.revoked
-                  ? "removed"
-                  : relativeTime(device.lastSeenAt, now)}
-            </span>
-            {mayRemoveDevice(list, member, device.deviceId) ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="ml-auto h-7 px-2 text-[12px]"
-                disabled={state.busy !== null}
-                onClick={() => actions.onRemoveDevice(device.deviceId)}
-                data-remove-device={device.deviceId}
+      }
+      trailing={
+        canRename || canRemove ? (
+          <DropdownMenu>
+            <MoreButton
+              label={`More for ${member.name}`}
+              offers={[canRename ? "rename" : null, canRemove ? "remove" : null].filter(Boolean).join(" ")}
+              data-member-menu={member.name}
+            />
+            <DropdownMenuContent align="end">
+              {canRename ? (
+                <DropdownMenuItem onSelect={() => actions.onRenameStart(member)} data-rename={member.name}>
+                  <Pencil aria-hidden />
+                  Rename
+                </DropdownMenuItem>
+              ) : null}
+              {canRemove ? (
+                <DropdownMenuItem variant="destructive" onSelect={() => actions.onRemoveAsk(member)} data-remove-member={member.name}>
+                  <Trash2 aria-hidden />
+                  Remove {member.name}…
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null
+      }
+      below={
+        member.devices.length > 0 || renaming ? (
+          <div className="space-y-1">
+            {renaming ? (
+              <form
+                className="flex flex-wrap items-center gap-2 pb-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  actions.onRenameSave();
+                }}
               >
-                {state.busy === `device:${device.deviceId}` ? "Removing…" : "Remove"}
-              </Button>
+                <label className={cn(FIELD_TAP, "block w-48 max-md:flex-1")}>
+                  <Input
+                    aria-label={`New name for ${member.name}`}
+                    value={renaming.name}
+                    onChange={(event) => actions.onRenameDraft(event.target.value)}
+                    className={CONTROL}
+                  />
+                </label>
+                <Button type="submit" size="sm" className={ROW_BUTTON} disabled={state.busy !== null || renaming.name.trim().length === 0}>
+                  {state.busy === "rename" ? "Saving…" : "Save"}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className={ROW_BUTTON} onClick={actions.onRenameCancel}>
+                  Cancel
+                </Button>
+              </form>
             ) : null}
-          </li>
-        ))}
-      </ul>
-      {!renaming && (mayRename(list, member) || mayRemoveMember(list, member)) ? (
-        <div className="flex flex-wrap gap-2 pl-9">
-          {mayRename(list, member) ? (
-            <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-[12px]" onClick={() => actions.onRenameStart(member)} data-rename={member.name}>
-              Rename
-            </Button>
-          ) : null}
-          {mayRemoveMember(list, member) ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-[12px] text-[var(--status-task-icon-blocked)]"
-              onClick={() => actions.onRemoveAsk(member)}
-              data-remove-member={member.name}
-            >
-              Remove {member.name}…
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-    </li>
+            {active.length > 0 ? <ul className="m-0 list-none p-0 pt-1">{lines(active)}</ul> : null}
+            {removed.length > 0 ? (
+              <Details summary={`${removed.length} removed ${removed.length === 1 ? "device" : "devices"}`}>
+                <ul className="m-0 list-none p-0">{lines(removed)}</ul>
+              </Details>
+            ) : null}
+          </div>
+        ) : undefined
+      }
+    />
+  );
+}
+
+/** Three grey rows where the members will be, while the service answers. */
+function SkeletonRows() {
+  return (
+    <Rows data-members-skeleton="">
+      {[0, 1, 2].map((index) => (
+        <li key={index} aria-hidden className="flex h-9 items-center gap-2.5 px-3">
+          <span className="size-6 shrink-0 animate-pulse rounded-full bg-surface-sunken" />
+          <span className="h-3 w-32 animate-pulse rounded bg-surface-sunken" />
+          <span className="ml-auto h-3 w-20 animate-pulse rounded bg-surface-sunken" />
+        </li>
+      ))}
+    </Rows>
   );
 }
 
@@ -387,22 +475,57 @@ export function MembersPanel({
   slug: string;
   now?: number;
 }) {
+  // Whether the invite row is open: presentation only, the invite keeps its own state.
+  const [inviting, setInviting] = useState(false);
   const { list } = state;
+
+  if (!state.connected) {
+    return (
+      <div data-members-panel data-not-connected="">
+        <EmptyState
+          icon={Users}
+          title="This workspace isn't shared yet"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={ROW_BUTTON}
+              onClick={() => openSettings({ section: "workspace-cloud", workspace: slug })}
+              data-open-workspace-sync
+            >
+              Open this workspace's sync
+            </Button>
+          }
+        >
+          People appear here once this workspace syncs. Connect it, or open an invite link someone sent you.
+        </EmptyState>
+      </div>
+    );
+  }
+
+  const reload = (
+    <button type="button" aria-label="Refresh the member list" title="Refresh" onClick={actions.onReload} disabled={state.busy !== null} className={ICON_BUTTON} data-members-reload>
+      <RefreshCw aria-hidden className={cn("size-3.5", state.loading && "animate-spin")} />
+    </button>
+  );
+  const retry = (
+    <Button type="button" variant="outline" size="sm" className={ROW_BUTTON} onClick={actions.onReload} data-members-retry>
+      Retry
+    </Button>
+  );
+
   if (list === null) {
     return (
-      <div data-members-panel data-loading={state.loading ? "" : undefined} className="space-y-3">
+      <div data-members-panel data-loading={state.loading ? "" : undefined} className="space-y-6">
         {state.loading ? (
-          <p className="text-[13px] text-muted-foreground">Asking the sync service who is in {slug}…</p>
+          <PageGroup title="Members" hint={`Asking the sync service who is in ${slug}…`}>
+            <SkeletonRows />
+          </PageGroup>
         ) : (
-          <Section title="Members" error={state.error}>
-            <p className="text-[13px] text-muted-foreground">
-              This workspace is not connected to a sync service on this computer, so it has no members here. Connect it
-              under Cloud sync, or open the invite link a member sent you to join their shared workspace.
-            </p>
-            <Button type="button" variant="outline" size="sm" onClick={actions.onReload}>
-              Try again
-            </Button>
-          </Section>
+          <Notice tone="danger" icon={AlertTriangle} action={retry}>
+            {state.error ?? "The member list could not be read."}
+          </Notice>
         )}
       </div>
     );
@@ -411,21 +534,30 @@ export function MembersPanel({
   const ordered = orderMembers(list);
   const current = ordered.filter((member) => !member.removed);
   const removing = state.removing ? list.members.find((member) => member.memberId === state.removing!.memberId) ?? null : null;
+  const people = `${current.length} ${current.length === 1 ? "person" : "people"}`;
 
   return (
     <div data-members-panel className="space-y-6">
       {state.notice ? (
-        <p role="status" data-members-notice className="rounded-md border px-3 py-2 text-[13px]">
+        <Notice tone="ok" icon={CircleCheck} data-members-notice="">
           {state.notice}
-        </p>
+        </Notice>
       ) : null}
-      {/* Any member may invite: the link admits nobody until a member approves the code. */}
-      <InviteBox slug={slug} />
+      {state.error && removing === null ? (
+        <Notice tone="danger" icon={AlertTriangle} action={retry}>
+          {state.error}
+        </Notice>
+      ) : null}
+
       {state.requests.length > 0 ? (
-        <Section title={state.requests.length === 1 ? "Pending request" : `Pending requests · ${state.requests.length}`}>
-          <div className="space-y-3">
+        <PageGroup
+          title="Waiting to join"
+          hint={state.requests.length === 1 ? "1 request" : `${state.requests.length} requests`}
+          data-join-requests=""
+        >
+          <Rows>
             {state.requests.map((request) => (
-              <RequestCard
+              <RequestRow
                 key={request.code}
                 request={request}
                 list={list}
@@ -436,26 +568,44 @@ export function MembersPanel({
                 slug={slug}
               />
             ))}
-          </div>
-        </Section>
+          </Rows>
+        </PageGroup>
       ) : null}
 
-      <Section
-        title={`Members · ${current.length}`}
-        description="Each person, with their devices underneath and when each was last seen. The sync service is the authority; this list is what it said just now."
-        error={state.error}
+      <PageGroup
+        title="Members"
+        hint={
+          <span data-members-count={String(current.length)}>
+            {people}
+            {state.requests.length === 0 ? <span data-no-requests> · No one is waiting to join</span> : null}
+          </span>
+        }
+        action={
+          <span className="flex items-center gap-3">
+            {reload}
+            {/* Any member may invite: the link admits nobody until a member approves the code. */}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={ROW_BUTTON}
+              aria-expanded={inviting}
+              onClick={() => setInviting((open) => !open)}
+              data-invite-open
+            >
+              <UserPlus aria-hidden />
+              Invite
+            </Button>
+          </span>
+        }
       >
-        <ul className="divide-y">
+        <Rows>
+          {inviting ? <InviteBox slug={slug} onClose={() => setInviting(false)} /> : null}
           {ordered.map((member) => (
             <MemberRow key={member.memberId} member={member} list={list} state={state} now={now} actions={actions} />
           ))}
-        </ul>
-        {state.requests.length === 0 ? (
-          <p className="text-[12px] text-muted-foreground" data-no-requests>
-            No one is waiting to join. Invite someone above: they open the link, and their request shows up here.
-          </p>
-        ) : null}
-      </Section>
+        </Rows>
+      </PageGroup>
 
       <ConfirmDialog
         open={removing !== null}
@@ -581,7 +731,7 @@ export function MembersSection({ ws }: { ws?: string }) {
       run(
         `deny:${request.code}`,
         () => denyJoinRequest({ slug, code: request.code }),
-        () => ({ notice: `Denied ${request.code}. Nothing is stored on that device.` }),
+        () => ({ notice: `Declined ${request.code}. Nothing is stored on that device.` }),
         request.code,
       ),
     onRenameStart: (member) => setState((current) => ({ ...current, renaming: { memberId: member.memberId, name: member.name } })),

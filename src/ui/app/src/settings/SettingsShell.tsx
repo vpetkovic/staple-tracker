@@ -6,28 +6,26 @@
  * the dialog it sits in, which is what lets a test render it to a string with an invented
  * section and assert the nav grew.
  *
- * ── TWO GROUPS, IN PLAIN WORDS ────────────────────────────────────────────────────────
+ * ── THE NAV IS THE PLACEMENT TABLE ────────────────────────────────────────────────────
  *
- * The nav is `categories` verbatim, grouped by the one fact each carries — its scope — under
- * two headings: "Across all workspaces" (Cloud, Hub registry, Usage & budget, This machine)
- * and "Per workspace" (Statuses, Kinds, Workflow, Cloud sync). Adding a category to
- * src/core/settings-registry.ts is still the whole of adding it here.
- *
- * A per-workspace section shows `workspacePicker` above its content: which workspace it is
- * editing, changeable in place. The sheet never closes to change it.
+ * Groups and their sections come from `settingsNav` (settings-shell.ts), in its order: the
+ * shell never decides where a section sits or what it is called. A group marked `picker`
+ * carries the workspace picker in its heading, because that is the group the picker scopes;
+ * a per-workspace section sitting in any OTHER group wears the workspace's name on its row,
+ * so a mixed group still says which rows follow the picker.
  *
  * ── ONE LAYOUT, TWO ARRANGEMENTS ──────────────────────────────────────────────────────
  *
- * Wide: both panes, always, the way a desktop app's preferences window is laid out. The LEFT
- * pane is a sidebar on the desk tint: the sheet's title and one sentence at its top, then the
- * sections, each an icon and a plain name (`settingsName`), the selected one filled. The
- * RIGHT pane is the section on the raised surface, set in a readable column: its name as a
- * heading, who it applies to as a small tag, what it is for in one sentence, then its
- * controls. Full screen and Close sit at the pane's top right. Narrow (`stacked`, a phone): a full-screen sheet showing the
- * list of sections, then the section, with Back in the header — the navigation every phone
- * settings screen uses. Rows are 44px and carry a chevron; the header and the bottom edge
- * respect the safe areas. Both panes scroll independently inside a fixed-height frame, so
- * the header never leaves the screen.
+ * Wide: both panes, the way a desktop app's preferences window is laid out. LEFT, a sidebar on
+ * the desk tint: the sheet's name, then the groups, each row an icon and a name, the selected
+ * one filled. RIGHT, the section on the raised surface: ONE header row (its name and a chip
+ * saying what it applies to), one sentence, then the page. Full screen and Close sit at the
+ * pane's top right. Narrow (`stacked`, a phone): the list of sections, then the section, and
+ * the header carries the section's own name beside Back. Controls keep their desk size on a
+ * phone and grow their tap through an invisible area. Both panes scroll inside a fixed frame.
+ *
+ * The content pane publishes its padding as `--settings-pad-x` / `--settings-pad-b`, which is
+ * what lets a page pin its Save bar flush to the pane's bottom edge (page/blocks.tsx).
  *
  * ── THE TITLE IS A SLOT, THE TEXT IS NOT ──────────────────────────────────────────────
  *
@@ -36,8 +34,8 @@
  * ELEMENT is a prop and the TEXT is the constant `SETTINGS_TITLE` — "Settings", which never
  * claims a workspace.
  */
-import { useEffect, useLayoutEffect, useRef, type ElementType, type ReactNode } from "react";
-import { ArrowLeft, ChevronRight, Folder, Globe, Maximize2, Minimize2, XIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ElementType, type ReactNode } from "react";
+import { ArrowLeft, ChevronRight, Folder, Maximize2, Minimize2, Monitor, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { SettingCategoryView } from "@/lib/settings";
 import { cn } from "@/lib/utils";
@@ -56,6 +54,7 @@ import {
   type ShellPane,
 } from "./settings-shell";
 import { settingsIcon } from "./settings-icons";
+import { PageFooterSlot } from "./page/blocks";
 import { isMembersCategory } from "./members-settings";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 
@@ -122,6 +121,8 @@ export function SettingsShell({
    * disappeared.
    */
   const contentRef = useRef<HTMLDivElement>(null);
+  /** Where a page pins its Save bar: under the scroll area, at the pane's bottom edge (page/blocks.tsx). */
+  const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null);
   const memory = useRef<ScrollMemory>(new Map());
 
   useLayoutEffect(() => {
@@ -177,9 +178,12 @@ export function SettingsShell({
       aria-label="Close settings"
       title="Close (Esc)"
       onClick={onClose}
-      className={cn("rounded-lg text-text-tertiary hover:text-foreground", stacked ? "-mr-2 size-11" : "")}
+      className={cn(
+        "rounded-lg text-text-tertiary hover:text-foreground",
+        stacked && "relative -mr-1 size-8 min-h-0 before:absolute before:-inset-1.5",
+      )}
     >
-      <XIcon className={stacked ? "size-5" : "size-4"} />
+      <XIcon className="size-4" />
     </Button>
   );
 
@@ -189,113 +193,117 @@ export function SettingsShell({
       aria-label="Settings categories"
       hidden={!showNav}
       className={cn(
-        "staple-momentum min-h-0 shrink-0 overflow-y-auto",
-        stacked
-          ? "w-full py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
-          : "flex w-64 flex-col border-r bg-surface-canvas pb-3",
+        "staple-momentum min-h-0 overflow-y-auto",
+        stacked ? "w-full flex-1 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]" : "flex shrink-0 w-60 flex-col border-r bg-surface-canvas pb-3",
       )}
     >
       {stacked ? null : (
         // The sheet's name heads the sidebar on a desk, the way a preferences window's does.
-        <div className="px-5 pt-5 pb-3">
+        <div className="px-4 pt-4 pb-1">
           <TitleTag className="text-heading leading-tight font-semibold">{SETTINGS_TITLE}</TitleTag>
-          <DescriptionTag data-settings-scope className="mt-1 text-label text-muted-foreground">
+          <DescriptionTag data-settings-scope className="sr-only">
             {scopeSummaryText(scope)}
           </DescriptionTag>
         </div>
       )}
-      {settingsNav(categories).map(({ group: { id: groupId, heading }, categories: group }) => {
-        return (
-          <div key={groupId} data-settings-group={groupId} className={cn(stacked ? "px-3 pb-4" : "px-3 pt-2 pb-1")}>
-            <div
-              className={cn(
-                "px-2 pt-2 pb-1 font-medium",
-                stacked ? "text-[13px] text-muted-foreground" : "text-label text-text-tertiary",
-              )}
-            >
-              {heading}
-            </div>
-            <ul
-              className={cn(
-                "m-0 flex list-none flex-col p-0",
-                stacked ? "divide-y overflow-hidden rounded-xl border bg-card" : "gap-px",
-              )}
-            >
-              {group.map((category) => {
-                const selected = category.id === active;
-                const Icon = settingsIcon(category.id);
-                return (
-                  <li key={category.id}>
-                    <button
-                      type="button"
-                      data-settings-category={category.id}
-                      aria-current={selected ? "page" : undefined}
-                      onClick={() => onSelect(category.id)}
-                      className={cn(
-                        "flex w-full items-center text-left",
-                        stacked
-                          ? "min-h-12 gap-3 px-4 py-3 text-[16px] hover:bg-accent focus-ring-inset active:bg-accent"
-                          : cn(
-                              "h-9 gap-2.5 rounded-lg px-2.5 pointer-coarse:h-11 text-body text-sidebar-foreground/85 transition-colors focus-ring-inset",
-                              "hover:bg-surface-hover hover:text-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-text-tertiary",
-                              "aria-[current]:bg-surface-selected aria-[current]:font-medium aria-[current]:text-foreground aria-[current]:[&_svg]:text-foreground",
-                            ),
-                      )}
-                    >
-                      {stacked ? null : <Icon aria-hidden />}
-                      <span className="min-w-0 flex-1 truncate">{settingsName(category)}</span>
-                      {isMembersCategory(category.id) ? <MembersCount /> : null}
-                      {stacked ? <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" /> : null}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+      {settingsNav(categories).map(({ group, categories: rows }) => (
+        <div key={group.id} data-settings-group={group.id} className="px-2 pt-3">
+          <div className="flex h-7 items-center justify-between gap-2 pr-1 pl-2">
+            <span className="shrink-0 text-label font-medium text-text-tertiary">{group.heading}</span>
+            {group.picker ? (
+              workspacePicker ? (
+                <span data-settings-workspace-picker className="min-w-0 flex-1">
+                  {workspacePicker}
+                </span>
+              ) : scope.workspace ? (
+                <span className="truncate text-label text-text-secondary">{scope.workspace}</span>
+              ) : null
+            ) : null}
           </div>
-        );
-      })}
+          <ul className="m-0 mt-0.5 flex list-none flex-col gap-px p-0">
+            {rows.map((category) => {
+              const selected = category.id === active;
+              const Icon = settingsIcon(category.id);
+              // A per-workspace section outside the picker's group says whose it is.
+              const tagged = !group.picker && category.scope === "workspace" && scope.workspace;
+              return (
+                <li key={category.id}>
+                  <button
+                    type="button"
+                    data-settings-category={category.id}
+                    aria-current={selected ? "page" : undefined}
+                    onClick={() => onSelect(category.id)}
+                    className={cn(
+                      "flex min-h-0 w-full items-center gap-2.5 rounded-lg px-2 text-left text-sidebar-foreground/85 transition-colors focus-ring-inset",
+                      "hover:bg-surface-hover hover:text-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-text-tertiary",
+                      stacked
+                        ? "h-9 text-[14px] active:bg-surface-hover"
+                        : "h-8 text-body aria-[current]:bg-surface-selected aria-[current]:font-medium aria-[current]:text-foreground aria-[current]:[&_svg]:text-foreground",
+                    )}
+                  >
+                    <Icon aria-hidden />
+                    <span className="min-w-0 flex-1 truncate">{settingsName(category)}</span>
+                    {tagged ? (
+                      <span data-settings-row-workspace className="max-w-[5.5rem] truncate text-label text-text-tertiary">
+                        {scope.workspace}
+                      </span>
+                    ) : null}
+                    {isMembersCategory(category.id) ? <MembersCount /> : null}
+                    {stacked ? <ChevronRight aria-hidden /> : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
     </nav>
   );
 
+  /** What the section applies to, in a chip beside its name: the workspace, or this computer. */
+  const scopeChip = current ? (
+    <span
+      title={appliesToText(current.scope, scope.workspace)}
+      className="inline-flex h-5 max-w-full items-center gap-1 rounded-full border bg-surface-sunken px-2 text-label text-text-secondary"
+    >
+      {current.scope === "global" ? (
+        <Monitor aria-hidden className="size-3 shrink-0 text-text-tertiary" />
+      ) : (
+        <Folder aria-hidden className="size-3 shrink-0 text-text-tertiary" />
+      )}
+      <span data-settings-category-scope className="truncate">
+        {current.scope === "global" ? "This computer" : scope.workspace || "No workspace chosen"}
+      </span>
+    </span>
+  ) : null;
+
   const section = current ? (
-    <section aria-labelledby={`settings-category-${current.id}`} className={cn(!stacked && "mx-auto max-w-[52rem]")}>
-      <div className={stacked ? "mb-3" : "mb-6"}>
-        <h3
-          id={`settings-category-${current.id}`}
-          ref={headingRef}
-          tabIndex={-1}
-          className={cn("font-semibold outline-none", stacked ? "text-[18px]" : "text-heading")}
-        >
-          {settingsName(current)}
-        </h3>
-        {stacked ? (
-          <p className="text-muted-foreground text-xs">
-            <span data-settings-category-scope className="text-foreground font-medium">
-              {appliesToText(current.scope, scope.workspace)}
+    <section
+      aria-labelledby={`settings-category-${current.id}`}
+      className={cn("pb-[var(--settings-pad-b)]", !stacked && "mx-auto max-w-[72rem]")}
+    >
+      <div className={stacked ? "mb-3" : "mb-5"}>
+        <div className={cn("flex flex-wrap items-center gap-x-2.5 gap-y-1", !stacked && "min-h-8 pr-20")}>
+          <h3
+            id={`settings-category-${current.id}`}
+            ref={headingRef}
+            tabIndex={-1}
+            // On a phone the header bar already shows the name; this one is for assistive tech and focus.
+            className={cn("font-semibold outline-none", stacked ? "sr-only" : "text-heading")}
+          >
+            {settingsName(current)}
+          </h3>
+          {stacked && current.scope === "workspace" && workspacePicker ? (
+            <span data-settings-workspace-picker className="w-44 max-w-full">
+              {workspacePicker}
             </span>
-            {" — "}
-            {settingsDescription(current)}
-          </p>
-        ) : (
-          <>
-            <p className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border bg-surface-sunken px-2.5 py-0.5 text-label text-text-secondary">
-              {current.scope === "global" ? (
-                <Globe aria-hidden className="size-3.5 text-text-tertiary" />
-              ) : (
-                <Folder aria-hidden className="size-3.5 text-text-tertiary" />
-              )}
-              <span data-settings-category-scope>{appliesToText(current.scope, scope.workspace)}</span>
-            </p>
-            <p className="mt-2 max-w-readable text-reading text-muted-foreground">{settingsDescription(current)}</p>
-          </>
-        )}
-      </div>
-      {current.scope === "workspace" && workspacePicker ? (
-        <div data-settings-workspace-picker className={stacked ? "mb-4" : "mb-6"}>
-          {workspacePicker}
+          ) : (
+            scopeChip
+          )}
         </div>
-      ) : null}
-      {renderCategory(current)}
+        <p className="mt-1 max-w-readable text-body text-muted-foreground">{settingsDescription(current)}</p>
+      </div>
+      <PageFooterSlot.Provider value={footerSlot}>{renderCategory(current)}</PageFooterSlot.Provider>
     </section>
   ) : (
     fallback
@@ -305,7 +313,7 @@ export function SettingsShell({
     return (
       <div data-settings-shell data-layout={layout} data-pane={pane} data-mode={mode} className="flex h-full min-h-0">
         {nav}
-        <div className="relative flex min-w-0 flex-1 flex-col bg-surface-raised">
+        <div className="relative flex min-w-0 flex-1 flex-col bg-surface-raised [--settings-pad-b:2rem] [--settings-pad-x:2rem]">
           <div className="absolute top-3 right-3 z-10 flex items-center gap-1" data-settings-actions>
             <Button
               variant="ghost"
@@ -324,10 +332,12 @@ export function SettingsShell({
             ref={contentRef}
             onScroll={onContentScroll}
             data-settings-content
-            className="staple-momentum min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto px-10 pt-7 pb-10"
+            // No bottom padding of its own: the section carries it, so a pinned footer reaches the edge.
+            className="staple-momentum min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto px-[var(--settings-pad-x)] pt-5"
           >
             {section}
           </div>
+          <div ref={setFooterSlot} data-settings-pinned-slot className="shrink-0" />
         </div>
       </div>
     );
@@ -341,7 +351,7 @@ export function SettingsShell({
       data-mode={mode}
       className="flex h-full min-h-0 flex-col"
     >
-      <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
         {pane === "content" ? (
           <Button
             variant="ghost"
@@ -349,24 +359,29 @@ export function SettingsShell({
             aria-label="Back to categories"
             title="Back to all settings"
             onClick={onBack}
-            className="-ml-2 size-11"
+            className="relative -ml-1 size-8 min-h-0 before:absolute before:-inset-1.5"
           >
-            <ArrowLeft className="size-5" />
+            <ArrowLeft className="size-4" />
           </Button>
         ) : null}
-        <div className="min-w-0 flex-1">
-          <TitleTag className="text-[20px] leading-tight font-semibold tracking-tight">{SETTINGS_TITLE}</TitleTag>
-          <DescriptionTag
-            data-settings-scope
-            className={cn("text-muted-foreground mt-1 text-xs", pane === "content" && "sr-only")}
-          >
+        <div className="flex min-w-0 flex-1 items-center">
+          {/* The dialog is always named Settings; inside a section the bar shows the section's name. */}
+          <TitleTag className={cn("text-heading leading-tight font-semibold", pane === "content" && current && "sr-only")}>
+            {SETTINGS_TITLE}
+          </TitleTag>
+          {pane === "content" && current ? (
+            <span aria-hidden data-settings-header-name className="truncate text-heading leading-tight font-semibold">
+              {settingsName(current)}
+            </span>
+          ) : null}
+          <DescriptionTag data-settings-scope className="sr-only">
             {scopeSummaryText(scope)}
           </DescriptionTag>
         </div>
         {closeButton}
       </header>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col [--settings-pad-b:max(1rem,env(safe-area-inset-bottom))] [--settings-pad-x:1rem]">
         {nav}
         <div
           ref={contentRef}
@@ -375,10 +390,11 @@ export function SettingsShell({
           data-settings-content
           // `overflow-x-auto` is deliberate: a row wider than a phone scrolls sideways inside
           // this pane rather than being cut off, so every control on it stays reachable.
-          className="staple-momentum min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))]"
+          className="staple-momentum min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto px-[var(--settings-pad-x)] pt-3"
         >
           {section}
         </div>
+        <div ref={setFooterSlot} hidden={!showContent} data-settings-pinned-slot className="shrink-0" />
       </div>
     </div>
   );

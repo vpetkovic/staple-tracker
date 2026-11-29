@@ -220,13 +220,14 @@ describe("the picker works in the drawer, the two-pane shell and full screen", (
 
 describe("the Kinds editor carries the picker, and the Statuses editor does not", () => {
   const served: GlyphMap = { bug: { source: "emoji", value: "🐞", fallback: "✱" } };
+  // DELIBERATELY CHANGED: the settings half is `kindSettings` (glyphs and the default type).
   const kinds = renderToStaticMarkup(
     <VocabularyList
       target="kinds"
       rows={kindRows(SEED_SETTINGS.kinds)}
       usage={{}}
       write={async () => null}
-      glyphs={{ served, write: async () => null, sanitize }}
+      kindSettings={{ glyphs: served, defaultKind: "task", write: async () => null, sanitize }}
     />,
   );
   const statuses = renderToStaticMarkup(
@@ -239,39 +240,35 @@ describe("the Kinds editor carries the picker, and the Statuses editor does not"
     />,
   );
 
+  // DELIBERATELY CHANGED: the glyph is the row's icon button, named "Change icon for …" as the
+  // page says "icon"; there is no "glyph" column heading any more.
   it("gives every kind a glyph and a Change control that opens the panel under its row", () => {
-    expect(kinds).toContain('aria-label="Change glyph for Epic"');
-    expect(kinds).toContain('aria-label="Change glyph for Bug"');
+    expect(kinds).toContain('aria-label="Change icon for Epic"');
+    expect(kinds).toContain('aria-label="Change icon for Bug"');
     expect(kinds).toContain('data-glyph-change="epic"');
     expect(kinds).toContain('aria-controls="glyph-panel-row-epic"');
     expect(kinds).toContain('aria-expanded="false"');
-    expect(kinds).toContain(">glyph<");
   });
 
   it("the row shows the SERVED choice, so the list and the picker agree before any edit", () => {
     expect(kinds).toContain("🐞");
   });
 
+  // DELIBERATELY CHANGED: move and delete are in each row's ⋯ menu; "Add type" replaces "Add kind".
   it("keeps every operation the editor already had", () => {
-    for (const control of [
-      'aria-label="Label for epic"',
-      'aria-label="Move Epic up"',
-      'aria-label="Remove Epic"',
-      "Add kind",
-      'data-action-bar="true"',
-    ]) {
+    for (const control of ['aria-label="Label for epic"', 'aria-label="More for Epic"', "Add type"]) {
       expect(kinds).toContain(control);
     }
   });
 
-  it("starts clean: one ActionBar, Save disabled, no conflict banner", () => {
-    expect(kinds).toMatch(/<button[^>]*disabled=""[^>]*>Save changes<\/button>/);
-    expect([...kinds.matchAll(/data-action-bar="true"/g)]).toHaveLength(1);
+  // DELIBERATELY CHANGED: a clean page shows no footer at all (it appears with the first edit).
+  it("starts clean: no footer, no conflict banner", () => {
+    expect(kinds).not.toContain("data-page-footer");
     expect(kinds).not.toContain("data-conflict-banner");
   });
 
   it("statuses have no appearance, so they get no glyph control at all", () => {
     expect(statuses).not.toContain("data-glyph-change");
-    expect(statuses).not.toContain("Change glyph for");
+    expect(statuses).not.toContain("Change icon for");
   });
 });

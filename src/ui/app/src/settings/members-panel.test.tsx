@@ -129,30 +129,45 @@ describe("a pending request, as the owner and as a member sees it", () => {
 describe("the member list", () => {
   it("lists people with their devices and when each was last seen", () => {
     const html = render({ list: list("vp"), requests: [] });
-    expect(html).toContain("Members · 2");
+    // DELIBERATELY CHANGED: the count is the Members group's hint ("2 people"), not part of its title.
+    expect(html).toContain('data-members-count="2"');
+    expect(html).toContain("2 people");
     expect(html).toContain("mbp-16");
     expect(html).toContain("this device");
     expect(html).toContain("mac-studio");
     expect(html).toContain("2h ago");
     expect(html).toContain("2 devices");
-    expect(html).toContain("No one is waiting to join. Invite someone above: they open the link");
+    // DELIBERATELY CHANGED: Invite is the group's own action now, so the hint no longer points "above".
+    expect(html).toMatch(/data-no-requests="true">[^<]*No one is waiting to join/);
+    // Removed devices fold under one line; the active ones are listed.
+    expect(html).toContain("last seen 2h ago");
     expect(html).not.toContain("clone");
   });
+
+  /**
+   * What a row's `⋯` menu offers, read off its trigger (`data-offers`); null when the row has no
+   * menu. DELIBERATELY CHANGED: Rename and Remove moved into the menus, whose items render only
+   * when opened, so the trigger names them.
+   */
+  const offers = (html: string, attr: "data-member-menu" | "data-device-menu", value: string): string[] | null => {
+    const tag = new RegExp(`<button[^>]*${attr}="${value}"[^>]*>`).exec(html)?.[0];
+    return tag ? (/data-offers="([^"]*)"/.exec(tag)?.[1] ?? "").split(" ").filter(Boolean) : null;
+  };
 
   it("owner-only controls are hidden from a member", () => {
     const asOwner = render({ list: list("vp") });
     const asMember = render({ list: list("marko") });
-    expect(asOwner).toContain('data-remove-member="marko"');
-    expect(asMember).not.toContain("data-remove-member");
+    expect(offers(asOwner, "data-member-menu", "marko")).toContain("remove");
+    expect(offers(asMember, "data-member-menu", "marko")).not.toContain("remove");
+    expect(offers(asMember, "data-member-menu", "VP")).toBeNull();
     // A member renames themselves only; the owner anyone.
-    expect(asMember).toContain('data-rename="marko"');
-    expect(asMember).not.toContain('data-rename="VP"');
-    expect(asOwner).toContain('data-rename="VP"');
-    expect(asOwner).toContain('data-rename="marko"');
+    expect(offers(asMember, "data-member-menu", "marko")).toEqual(["rename"]);
+    expect(offers(asOwner, "data-member-menu", "VP")).toEqual(["rename"]);
+    expect(offers(asOwner, "data-member-menu", "marko")).toEqual(["rename", "remove"]);
     // Your own other device can be removed; the one you are using cannot.
-    expect(asOwner).toContain('data-remove-device="d-studio"');
-    expect(asOwner).not.toContain('data-remove-device="d-mbp"');
-    expect(asMember).not.toContain('data-remove-device="d-studio"');
+    expect(offers(asOwner, "data-device-menu", "d-studio")).toEqual(["remove"]);
+    expect(offers(asOwner, "data-device-menu", "d-mbp")).toBeNull();
+    expect(offers(asMember, "data-device-menu", "d-studio")).toBeNull();
   });
 
   it("the rules behind those controls", () => {
@@ -179,9 +194,18 @@ describe("the member list", () => {
   });
 
   it("shows the not-connected sentence instead of an empty list", () => {
-    const html = render({ list: null, loading: false, error: "This repository is not connected on this machine." });
-    expect(html).toContain("not connected to a sync service on this computer");
-    expect(html).toContain("Try again");
+    // DELIBERATELY CHANGED: the server answers "not connected" as a state, which is a normal
+    // empty state with the one next step, not an error with Try again.
+    const html = render({ list: null, loading: false, connected: false });
+    expect(html).toContain("This workspace isn&#x27;t shared yet");
+    expect(html).toContain("data-open-workspace-sync");
+    expect(html).not.toContain('role="alert"');
+    expect(html).not.toContain("Try again");
+    // A real failure is an alert with Retry.
+    const failed = render({ list: null, loading: false, error: "The sync service did not answer." });
+    expect(failed).toContain('role="alert"');
+    expect(failed).toContain("The sync service did not answer.");
+    expect(failed).toContain("data-members-retry");
   });
 });
 

@@ -132,11 +132,15 @@ describe("plain names and icons", () => {
     expect(settingsName({ id: "pigeons", label: "Pigeon lofts" })).toBe("Pigeon lofts");
   });
 
-  it("gives every section an icon on a desk — a generic one for a section it has never heard of — and none on a phone", () => {
+  it("gives every section an icon at every width — a generic one for a section it has never heard of", () => {
     const html = render();
     expect(html).toMatch(/data-settings-category="kinds"[^>]*><svg[^>]*lucide-shapes/);
     expect(html).toMatch(/data-settings-category="pigeons"[^>]*><svg[^>]*lucide-sliders-horizontal/);
     expect(settingsIcon("telemetry")).not.toBe(settingsIcon("unheard-of"));
+    // Usage has its own icon: it used to wear the Integrations plug.
+    expect(settingsIcon("telemetry")).not.toBe(settingsIcon("integrations"));
+    // DELIBERATELY CHANGED: a phone's list shows the same icons as the desk's.
+    expect(render({ layout: "stacked", pane: "nav" })).toMatch(/data-settings-category="kinds"[^>]*><svg[^>]*lucide-shapes/);
   });
 
   it("uses the plain name for the section's own heading, too", () => {
@@ -184,13 +188,28 @@ describe("the navigation is the registry", () => {
     expect(appliesToText("workspace", "")).toBe("Applies to one workspace at a time");
   });
 
-  it("puts the workspace picker above a per-workspace section, and never above a global one", () => {
+  // DELIBERATELY CHANGED: the picker used to sit inside each per-workspace page. It now sits
+  // where it scopes: the heading of the group marked `picker` on a desk, and the head of a
+  // per-workspace page on a phone, where the list is another screen.
+  it("puts the workspace picker in its group's heading on a desk, and at the head of a per-workspace page on a phone", () => {
     const picker = <select data-testid="picker" />;
-    const workspace = render({ active: "statuses", workspacePicker: picker });
-    expect(workspace).toContain("data-settings-workspace-picker");
-    expect(workspace.indexOf('data-testid="picker"')).toBeLessThan(workspace.indexOf("content for statuses"));
-    const global = render({ active: "machine", workspacePicker: picker });
-    expect(global).not.toContain("data-settings-workspace-picker");
+    const page = (html: string) => html.slice(html.indexOf("data-settings-content"));
+    const desk = render({ active: "statuses", workspacePicker: picker });
+    expect(desk).toMatch(/<nav[\s\S]*data-settings-workspace-picker[\s\S]*<\/nav>/);
+    expect(desk.indexOf('data-testid="picker"')).toBeLessThan(desk.indexOf('data-settings-category="statuses"'));
+    expect(page(desk)).not.toContain("data-settings-workspace-picker");
+    const phone = render({ layout: "stacked", pane: "content", active: "statuses", workspacePicker: picker });
+    expect(page(phone)).toContain("data-settings-workspace-picker");
+    expect(page(phone).indexOf('data-testid="picker"')).toBeLessThan(page(phone).indexOf("content for statuses"));
+    expect(page(render({ layout: "stacked", pane: "content", active: "machine", workspacePicker: picker }))).not.toContain(
+      "data-settings-workspace-picker",
+    );
+  });
+
+  it("names the workspace on a per-workspace section's page, and This computer on a global one", () => {
+    expect(render({ active: "statuses" })).toMatch(/data-settings-category-scope[^>]*>staple</);
+    expect(render({ active: "machine" })).toMatch(/data-settings-category-scope[^>]*>This computer</);
+    expect(render({ active: "statuses", scope: { ...SCOPE, workspace: "" } })).toMatch(/data-settings-category-scope[^>]*>No workspace chosen</);
   });
 
   it("with no registry yet, the nav is empty and the fallback shows", () => {
@@ -222,12 +241,17 @@ describe("the narrow, stacked layout", () => {
     expect(settingsFrameClass("drawer", "stacked")).toBe("inset-x-0 top-0 h-dvh rounded-none");
   });
 
-  it("is a list of sections with 44px rows and a chevron, then the section with Back", () => {
+  // DELIBERATELY CHANGED: rows and header buttons were 44-48px on a phone. Controls keep their
+  // desk size at every width and grow the TAP through an invisible area instead.
+  it("is a list of sections with a chevron, then the section named in the header beside Back, at desk-sized controls", () => {
     const list = render({ layout: "stacked", pane: "nav" });
-    expect(list).toMatch(/data-settings-category="statuses"[^>]*class="[^"]*min-h-12/);
+    expect(list).toMatch(/data-settings-category="statuses"[^>]*class="[^"]*\bh-9\b[^"]*"/);
+    expect(list).not.toMatch(/min-h-12|size-11/);
     expect(list).toContain("lucide-chevron-right");
-    const section = render({ layout: "stacked", pane: "content", active: "statuses" });
-    expect(section).toMatch(/aria-label="Back to categories"[^>]*class="[^"]*size-11|class="[^"]*size-11[^"]*"[^>]*aria-label="Back to categories"/);
+    const section = render({ layout: "stacked", pane: "content", active: "kinds" });
+    expect(section).toMatch(/data-settings-header-name[^>]*>Task types</);
+    expect(section).not.toMatch(/size-11/);
+    expect(section).toMatch(/class="[^"]*size-8[^"]*before:absolute[^"]*"[^>]*aria-label="Back to categories"|aria-label="Back to categories"[^>]*class="[^"]*size-8[^"]*before:absolute/);
   });
 });
 
@@ -395,7 +419,8 @@ describe("the sections split out of Cloud", () => {
     const html = render({ categories: merged, active: "integrations", scope: { ...SCOPE, workspace: "staple" }, workspacePicker: <div data-testid="picker" /> });
     expect(html).toMatch(/data-settings-group="workspace"[\s\S]*data-settings-group="computer"[\s\S]*data-settings-category="integrations"/);
     expect(html).not.toContain("Applies to staple only");
-    expect(html).not.toContain("data-settings-workspace-picker");
+    // The picker lives in the Workspace group's heading now; Integrations' own page still has none.
+    expect(html.slice(html.indexOf("data-settings-content"))).not.toContain("data-settings-workspace-picker");
   });
 });
 
