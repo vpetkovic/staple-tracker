@@ -348,7 +348,7 @@ export function SettingsDialog({
       <SelectTrigger
         data-settings-target
         aria-label="Workspace these settings change"
-        className="relative h-7 min-h-0 w-full gap-1 px-2 text-body before:absolute before:-inset-y-1.5 before:inset-x-0 data-[size=default]:h-7"
+        className="relative h-7 min-h-0 w-full gap-1 px-2 text-body before:absolute before:-inset-y-1 before:inset-x-0 pointer-coarse:before:-inset-y-2 data-[size=default]:h-7"
       >
         <SelectValue placeholder="Choose…" />
       </SelectTrigger>
