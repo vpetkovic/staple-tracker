@@ -89,7 +89,6 @@ import {
   type ShellMode,
   type SettingsRoute,
   type ShellPane,
-  settingsName,
 } from "./settings-shell";
 import { useTargetSettings } from "./useTargetSettings";
 import { WorkspaceChooser } from "./WorkspaceChooser";
@@ -421,7 +420,7 @@ export function SettingsDialog({
             renderCategory={(shown) => {
               const perWorkspace = shown.scope === "workspace";
               if (needsWorkspaceChoice(shown, target)) {
-                return <WorkspaceChooser section={settingsName(shown)} workspaces={session.workspaces} onChoose={chooseWorkspace} />;
+                return <WorkspaceChooser workspaces={session.workspaces} onChoose={chooseWorkspace} />;
               }
               // Blocking only when nothing was ever loaded; a failed refetch keeps the form and its draft.
               if (perWorkspace && targetSettings.error && !targetSettings.settings) {

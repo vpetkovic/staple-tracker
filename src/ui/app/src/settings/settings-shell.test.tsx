@@ -419,7 +419,8 @@ describe("the sections split out of Cloud", () => {
     const html = render({ categories: merged, active: "integrations", scope: { ...SCOPE, workspace: "staple" }, workspacePicker: <div data-testid="picker" /> });
     expect(html).toMatch(/data-settings-group="workspace"[\s\S]*data-settings-group="computer"[\s\S]*data-settings-category="integrations"/);
     expect(html).not.toContain("Applies to staple only");
-    expect(html).not.toContain("data-settings-workspace-picker");
+    // The picker lives in the Workspace group's heading now; Integrations' own page still has none.
+    expect(html.slice(html.indexOf("data-settings-content"))).not.toContain("data-settings-workspace-picker");
   });
 });
 
