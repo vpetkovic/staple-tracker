@@ -142,7 +142,7 @@ function MemberChip({ name, removed }: { name: string; removed?: boolean }) {
 function MoreButton({ label, offers, disabled, ...rest }: { label: string; offers: string; disabled?: boolean } & Record<`data-${string}`, string | undefined>) {
   return (
     <DropdownMenuTrigger asChild>
-      <button type="button" aria-label={label} title={label} disabled={disabled} data-offers={offers} className={cn(ICON_BUTTON, "before:absolute before:-inset-1.5")} {...rest}>
+      <button type="button" aria-label={label} title={label} disabled={disabled} data-offers={offers} className={ICON_BUTTON} {...rest}>
         <MoreHorizontal aria-hidden className="size-4" />
       </button>
     </DropdownMenuTrigger>
