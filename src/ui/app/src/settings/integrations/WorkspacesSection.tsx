@@ -42,7 +42,7 @@ export function WorkspacesSection({ rows, error, onRetry, current, prefixes, con
   if (error && !rows) {
     body = (
       <Section error={error}>
-        <Button variant="outline" size="sm" onClick={onRetry} className="pointer-coarse:h-11">
+        <Button variant="outline" size="sm" onClick={onRetry} className="min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2">
           Try again
         </Button>
       </Section>

@@ -30,7 +30,7 @@ type Provider = "github" | "linear" | "azure_devops" | "clickup" | "monday";
 const message = (caught: unknown) => (caught instanceof Error ? caught.message : String(caught));
 
 /** Icon buttons at the end of a row: 32px, 44px under a finger. */
-const ICON_BUTTON = "size-8 rounded-lg text-text-tertiary hover:text-foreground pointer-coarse:size-11";
+const ICON_BUTTON = "size-8 rounded-lg text-text-tertiary hover:text-foreground min-h-0 relative before:absolute pointer-coarse:before:-inset-1.5";
 /** The row's text column starts after the 28px tile and the 12px gap. */
 const TEXT_INDENT = "ml-10";
 
@@ -138,7 +138,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
         <span className="text-label whitespace-nowrap text-muted-foreground" aria-live="polite">
           {checking === "all" ? "Checking…" : ago ? `Checked ${ago}` : null}
         </span>
-        <Button variant="outline" size="sm" title="Checks itself every 2 minutes while this page is open" onClick={() => void refresh()} className="pointer-coarse:h-11">
+        <Button variant="outline" size="sm" title="Checks itself every 2 minutes while this page is open" onClick={() => void refresh()} className="min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2">
           <RefreshCw aria-hidden className={cn("size-3.5", checking === "all" && "animate-spin")} />
           Check now
         </Button>
@@ -170,7 +170,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
   } else if (failed) {
     body = (
       <Section error={error}>
-        <Button variant="outline" size="sm" onClick={() => void reload()} className="pointer-coarse:h-11">
+        <Button variant="outline" size="sm" onClick={() => void reload()} className="min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2">
           Try again
         </Button>
       </Section>
@@ -200,7 +200,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
                   </>
                 }
                 trailing={
-                  <Button variant="outline" size="sm" onClick={() => setForm("github")} className="shrink-0 pointer-coarse:h-11">
+                  <Button variant="outline" size="sm" onClick={() => setForm("github")} className="shrink-0 min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2">
                     Add account
                   </Button>
                 }
@@ -218,7 +218,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
                 meta="Needs a read-only personal API key in this computer's environment"
                 metaTitle="Needs a read-only personal API key in this computer's environment"
                 trailing={
-                  <Button variant="outline" size="sm" onClick={() => setForm("linear")} className="shrink-0 pointer-coarse:h-11">
+                  <Button variant="outline" size="sm" onClick={() => setForm("linear")} className="shrink-0 min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2">
                     Set up
                   </Button>
                 }
@@ -233,7 +233,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
         </ListFrame>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="-ml-1 text-muted-foreground hover:text-foreground pointer-coarse:h-11">
+            <Button variant="ghost" size="sm" className="-ml-1 text-muted-foreground hover:text-foreground min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2">
               <Plus aria-hidden className="size-3.5" />
               Add connection
             </Button>
@@ -245,7 +245,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
                 disabled={!choice.available}
                 onSelect={() => setForm(choice.providerId as Provider)}
                 // A planned provider is dimmed by its words, not by fading the whole row: "Soon" stays readable.
-                className="pointer-coarse:min-h-11 data-[disabled]:text-text-tertiary data-[disabled]:opacity-100"
+                className="pointer-coarse:min-h-9 data-[disabled]:text-text-tertiary data-[disabled]:opacity-100"
               >
                 <ProviderMark providerId={choice.providerId} />
                 {choice.label}
@@ -324,7 +324,7 @@ function ConnectionRow({ connection: c, checking, now, ws, refresh, reload }: {
             variant="outline"
             size="sm"
             disabled={pending === "switch"}
-            className="mt-1 pointer-coarse:h-11"
+            className="mt-1 min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2"
             onClick={() => void act("switch", () => integrationConfigure({ action: "configure", connectionId: c.id, host: c.host, account: login }, ws))}
           >
             {pending === "switch" ? <Loader2 aria-hidden className="size-3.5 animate-spin" /> : null}
@@ -359,11 +359,11 @@ function ConnectionRow({ connection: c, checking, now, ws, refresh, reload }: {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => void refresh(c.id)} className="pointer-coarse:min-h-11">
+              <DropdownMenuItem onSelect={() => void refresh(c.id)} className="pointer-coarse:min-h-9">
                 <RefreshCw aria-hidden />
                 Check now
               </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)} className="pointer-coarse:min-h-11">
+              <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)} className="pointer-coarse:min-h-9">
                 Remove…
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -457,7 +457,7 @@ function DetectedRow({ detected: d, ws, reload }: { detected: DetectedConnection
         <Button
           size="sm"
           disabled={pending}
-          className="max-w-full shrink-0 pointer-coarse:h-11"
+          className="max-w-full shrink-0 min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2"
           onClick={async () => {
             setPending(true);
             setRowError(null);
@@ -600,16 +600,16 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
         {provider === "github" ? (
           <div className="grid gap-3 @min-[30rem]:grid-cols-2">
             <FormField id={`${id}-host`} label="Host">
-              <Input id={`${id}-host`} value={host} onChange={(e) => setHost(e.target.value)} autoComplete="off" className="pointer-coarse:h-11" />
+              <Input id={`${id}-host`} value={host} onChange={(e) => setHost(e.target.value)} autoComplete="off" className="min-h-0" />
             </FormField>
             <FormField id={`${id}-account`} label="Account">
-              <Input id={`${id}-account`} value={account} onChange={(e) => setAccount(e.target.value)} placeholder="The account gh is signed in as" autoComplete="off" autoFocus className="pointer-coarse:h-11" />
+              <Input id={`${id}-account`} value={account} onChange={(e) => setAccount(e.target.value)} placeholder="The account gh is signed in as" autoComplete="off" autoFocus className="min-h-0" />
             </FormField>
           </div>
         ) : provider === "monday" ? (
           <div className="space-y-1.5">
             <FormField id={`${id}-env`} label="API token variable">
-              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-env-help`} className="pointer-coarse:h-11" />
+              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-env-help`} className="min-h-0" />
             </FormField>
             <p id={`${id}-env-help`} className="text-label text-muted-foreground">
               The name of the environment variable that holds your monday.com personal API token (your avatar → Developers → My access tokens), in the environment Staple runs in.
@@ -623,7 +623,7 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
               label="Token variable"
               help="The name of the environment variable that holds a personal access token with Work Items (Read) and Project and Team (Read), in the environment Staple runs in. Staple only reads with it. Restart Staple after setting it."
             >
-              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-env-help`} className="pointer-coarse:h-11" />
+              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-env-help`} className="min-h-0" />
             </FormField>
             <FormField id={`${id}-server`} label="Server (optional)" help="Leave empty for Azure DevOps Services. For Azure DevOps Server, its host name, like tfs.example.com.">
               <Input
@@ -633,7 +633,7 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
                   setServer(e.target.value);
                   // A name picked from the last list belongs to that place, not to the new one.
                   if (found?.some((f) => f.name === organization.trim())) setOrganization("");
-                }} placeholder="dev.azure.com" autoComplete="off" spellCheck={false} aria-describedby={`${id}-server-help`} className="pointer-coarse:h-11" />
+                }} placeholder="dev.azure.com" autoComplete="off" spellCheck={false} aria-describedby={`${id}-server-help`} className="min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2" />
             </FormField>
             <div className="space-y-1.5">
               <FormField id={`${id}-org`} label={server.trim() ? "Collection" : "Organization"}>
@@ -647,7 +647,7 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
                         size="sm"
                         aria-pressed={organization.trim() === choice.name}
                         onClick={() => setOrganization(choice.name)}
-                        className={cn("rounded-full pointer-coarse:h-11", organization.trim() === choice.name && "border-foreground bg-surface-sunken font-medium")}
+                        className={cn("rounded-full min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2", organization.trim() === choice.name && "border-foreground bg-surface-sunken font-medium")}
                       >
                         {organization.trim() === choice.name ? <Check aria-hidden className="size-3.5" /> : null}
                         {choice.name}
@@ -655,7 +655,7 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
                     ))}
                   </div>
                 ) : null}
-                <Input id={`${id}-org`} value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder={server.trim() ? "DefaultCollection" : "The name in dev.azure.com/<organization>"} autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-org-help`} className="pointer-coarse:h-11" />
+                <Input id={`${id}-org`} value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder={server.trim() ? "DefaultCollection" : "The name in dev.azure.com/<organization>"} autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-org-help`} className="min-h-0" />
               </FormField>
               {idProblem ? (
                 <InlineError id={`${id}-org-help`}>{idProblem}</InlineError>
@@ -677,12 +677,12 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
                   : "The name of the environment variable that holds a read-only personal API key, in the environment Staple runs in. Restart Staple after setting it."
               }
             >
-              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-env-help`} className="pointer-coarse:h-11" />
+              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-env-help`} className="min-h-0" />
             </FormField>
             {provider === "clickup" ? (
               <div className="space-y-1.5">
                 <FormField id={`${id}-workspace`} label="Workspace ID">
-                  <Input id={`${id}-workspace`} value={organization} onChange={(e) => setOrganization(e.target.value)} inputMode="numeric" autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-ids-help`} className="pointer-coarse:h-11" />
+                  <Input id={`${id}-workspace`} value={organization} onChange={(e) => setOrganization(e.target.value)} inputMode="numeric" autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-ids-help`} className="min-h-0" />
                 </FormField>
                 {idProblem ? (
                   <InlineError id={`${id}-ids-help`}>{idProblem}</InlineError>
@@ -696,10 +696,10 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
             <div className="space-y-1.5">
               <div className="grid gap-3 @min-[30rem]:grid-cols-2">
                 <FormField id={`${id}-org`} label="Organization ID">
-                  <Input id={`${id}-org`} value={organization} onChange={(e) => setOrganization(e.target.value)} autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-ids-help`} className="pointer-coarse:h-11" />
+                  <Input id={`${id}-org`} value={organization} onChange={(e) => setOrganization(e.target.value)} autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-ids-help`} className="min-h-0" />
                 </FormField>
                 <FormField id={`${id}-user`} label="Your user ID">
-                  <Input id={`${id}-user`} value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-ids-help`} className="pointer-coarse:h-11" />
+                  <Input id={`${id}-user`} value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" spellCheck={false} aria-describedby={`${id}-ids-help`} className="min-h-0" />
                 </FormField>
               </div>
               {idProblem ? (
@@ -715,11 +715,11 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
         )}
         {formError ? <InlineError>{formError}</InlineError> : null}
         <div className="flex items-center gap-2">
-          <Button type="submit" size="sm" disabled={!complete || pending} className="pointer-coarse:h-11">
+          <Button type="submit" size="sm" disabled={!complete || pending} className="min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2">
             {pending ? <Loader2 aria-hidden className="size-3.5 animate-spin" /> : null}
             Save
           </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={onCancel} className="pointer-coarse:h-11">
+          <Button type="button" variant="ghost" size="sm" onClick={onCancel} className="min-h-0 pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2">
             Cancel
           </Button>
         </div>
