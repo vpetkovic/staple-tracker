@@ -268,7 +268,12 @@ describe("nothing the user typed is lost without them choosing to lose it", () =
     expect(dialog).toMatch(/const close = useCallback\(\(\) => guard\(\(\) => onOpenChange\(false\)\)/);
     // …and there is no fourth, unguarded, way out.
     expect(dialog.match(/onOpenChange\(false\)/g)).toHaveLength(1);
-    expect(dialog.match(/onCategoryChange\(/g)).toHaveLength(1);
+    // Three calls: the click above; a second open while open (the palette), inside the same
+    // guard; and a renamed id's address rewrite, which only ever names the section already
+    // shown, so nothing is left.
+    expect(dialog.match(/onCategoryChange\(/g)).toHaveLength(3);
+    expect(dialog).toMatch(/guard\(\(\) => \{\s*if \(moves\.workspace\) onWorkspaceChange\(moves\.workspace\);\s*if \(moves\.category\) onCategoryChange\(moves\.category\);/);
+    expect(dialog).toMatch(/canonicalCategory\(category\) === active && category !== active\) onCategoryChange\(active\)/);
     // The one other `setPane("nav")` is the phone's system Back from a section to the list.
     // It LOSES NOTHING, which is why it needs no guard: the list and the section are two
     // panes of one mounted form, the draft stays mounted (and dirty) behind the list, and

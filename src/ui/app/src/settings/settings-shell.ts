@@ -105,9 +105,32 @@ export function settingsTarget(scope: WorkspaceScope, requested: string, remembe
 export function resolveCategory(
   categories: readonly SettingCategoryView[],
   requested: string | null | undefined,
+  hasTarget = true,
 ): string | null {
-  if (requested && categories.some((c) => c.id === requested)) return requested;
-  return categories[0]?.id ?? null;
+  const id = requested ? canonicalCategory(requested) : "";
+  if (id && categories.some((c) => c.id === id)) return id;
+  return landingCategory(categories, hasTarget);
+}
+
+/** A renamed id's current one (`SETTINGS_ID_REDIRECTS`); any other id as it is. */
+export function canonicalCategory(id: string, redirects: Readonly<Record<string, string>> = SETTINGS_ID_REDIRECTS): string {
+  return redirects[id] ?? id;
+}
+
+/**
+ * WHERE `?settings` LANDS with no section, or with one this build does not know. With a
+ * workspace to edit, the first per-workspace section in nav order. With none chosen (All
+ * workspaces, nothing remembered), the first section of the computer's group
+ * (`SCOPE_FALLBACK_GROUP.global`), else the first section that needs no workspace, rather
+ * than a chooser nobody asked for. `categories` is in nav
+ * order (`withShellCategories`); null until the registry has loaded.
+ */
+export function landingCategory(categories: readonly SettingCategoryView[], hasTarget: boolean): string | null {
+  if (hasTarget) return (categories.find((c) => c.scope === "workspace") ?? categories[0])?.id ?? null;
+  // No workspace: the computer's own group (the light "you" page), not the first section that
+  // merely needs no workspace — under Sync & sharing that would be the heaviest page there is.
+  const home = categories.find((c) => c.scope === "global" && placementOf(c).group === SCOPE_FALLBACK_GROUP.global);
+  return (home ?? categories.find((c) => c.scope === "global") ?? categories[0])?.id ?? null;
 }
 
 /**
@@ -117,6 +140,25 @@ export function resolveCategory(
  */
 export function closeAction(pushed: boolean): "history-back" | "replace-url" {
   return pushed ? "history-back" : "replace-url";
+}
+
+/**
+ * WHAT A SECOND OPEN ASKS OF AN OPEN SHEET. The palette (Cmd-K works over the dialog) or any
+ * other `openSettings` caller can ask for a section or a workspace while Settings is already
+ * open; the sheet moves in place. Only what differs is a move, and an empty request ("open
+ * Settings") moves nothing, so the section on screen stays. The dialog runs the moves through
+ * its unsaved-changes guard, as it does for a click in the nav or the picker.
+ */
+export function repointMoves(
+  request: SettingsRoute,
+  current: { category: string | null; workspace: string },
+  redirects: Readonly<Record<string, string>> = SETTINGS_ID_REDIRECTS,
+): { category?: string; workspace?: string } | null {
+  const moves: { category?: string; workspace?: string } = {};
+  if (request.workspace && request.workspace !== current.workspace) moves.workspace = request.workspace;
+  const category = request.category ? canonicalCategory(request.category, redirects) : "";
+  if (category && category !== current.category) moves.category = category;
+  return moves.workspace !== undefined || moves.category !== undefined ? moves : null;
 }
 
 // ---------------------------------------------------------------- scope
@@ -146,18 +188,158 @@ export function scopeSummaryText(scope: ScopeSummary): string {
   return `Settings for this computer, and for the workspace "${scope.workspace}".`;
 }
 
-/** The nav's group headings, in nav order. Plain words for the one distinction the sheet makes. */
-export const SCOPE_ORDER: readonly SettingScope[] = ["global", "workspace"];
+// ---------------------------------------------------------------- the navigation's shape
+
+/**
+ * THE IA AS DATA (the `ownership` contract on the Settings redesign). The nav is built from
+ * these three tables and nothing else: groups in nav order, where each section sits and what
+ * it is called, and the old ids a renamed section still answers to. The registry keeps what
+ * is physical (id, `scope`, the write path); what is presentational lives here, so a
+ * regrouping is a data change and never a change to the shell or the server.
+ *
+ * `picker`: the group's heading carries the workspace picker (the shell renders it there).
+ */
+export interface SettingsGroup {
+  id: string;
+  heading: string;
+  picker?: true;
+}
+
+export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
+  { id: "workspace", heading: "Workspace", picker: true },
+  { id: "sync", heading: "Sync & sharing" },
+  { id: "computer", heading: "This computer" },
+];
+
+/** Where a section sits, by category id. `label`/`description` override the registry's words. */
+export interface SettingsPlacement {
+  group: string;
+  order: number;
+  label?: string;
+  description?: string;
+}
+
+export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
+  statuses: {
+    group: "workspace",
+    order: 10,
+    label: "Statuses",
+    description: "The statuses a task moves through. Each belongs to a group that decides how it behaves.",
+  },
+  kinds: {
+    group: "workspace",
+    order: 20,
+    label: "Task types",
+    description: "What a task can be, the icon each type wears, and the type a new task gets.",
+  },
+  queue: {
+    group: "workspace",
+    order: 30,
+    label: "Queue",
+    description: "How strictly agents follow the queue, and when a quiet claim is flagged.",
+  },
+  "workspace-cloud": {
+    group: "sync",
+    order: 10,
+    label: "This workspace",
+    description: "Whether this workspace syncs from this computer, and the devices it syncs with.",
+  },
+  members: {
+    group: "sync",
+    order: 20,
+    label: "Members",
+    description: "The people who share this workspace, their devices, and requests to join.",
+  },
+  cloud: {
+    group: "sync",
+    order: 30,
+    label: "All workspaces",
+    description: "Every workspace on this computer and whether it syncs.",
+  },
+  "hub-registry": {
+    group: "sync",
+    order: 40,
+    label: "Workspace list backup",
+    description: "Keep the list of workspaces on your sync service, so another computer can restore it.",
+  },
+  machine: {
+    group: "computer",
+    order: 10,
+    label: "General",
+    description: "Your name, notifications, and how Staple runs on this computer.",
+  },
+  integrations: { group: "computer", order: 20, label: "Integrations" },
+  telemetry: {
+    group: "computer",
+    order: 30,
+    label: "Usage",
+    description: "Whether this computer tracks how much of your Claude and Codex plans your agents use.",
+  },
+};
+
+/**
+ * Old id -> current id. A deep link to an old id lands on the new section and the address is
+ * rewritten in place (no history entry), `settings-ws` kept. Empty: no id has been renamed.
+ */
+export const SETTINGS_ID_REDIRECTS: Readonly<Record<string, string>> = {};
+
+/**
+ * Where a section the placement table does not name goes: the end of its scope's group, in the
+ * registry's own order, so a category added to the registry later still shows up.
+ */
+export const SCOPE_FALLBACK_GROUP: Readonly<Record<SettingScope, string>> = { global: "computer", workspace: "workspace" };
+
+const UNPLACED_ORDER = 1_000;
+
+/** A section's place: the table's, or the fallback for its scope. */
+export function placementOf(
+  category: Pick<SettingCategoryView, "id" | "scope" | "order">,
+  table: Readonly<Record<string, SettingsPlacement>> = SETTINGS_PLACEMENT,
+  groups: readonly SettingsGroup[] = SETTINGS_GROUPS,
+): SettingsPlacement {
+  const placed = table[category.id];
+  if (placed && groups.some((group) => group.id === placed.group)) return placed;
+  // Never dropped: with no group for its scope, a section goes to the end of the last group.
+  const fallback = SCOPE_FALLBACK_GROUP[category.scope];
+  const group = groups.some((g) => g.id === fallback) ? fallback : (groups.at(-1)?.id ?? fallback);
+  return { group, order: UNPLACED_ORDER + category.order };
+}
+
+/** Sections in nav order: group order, then placement order, then id. */
+export function navOrder<T extends Pick<SettingCategoryView, "id" | "scope" | "order">>(
+  categories: readonly T[],
+  table: Readonly<Record<string, SettingsPlacement>> = SETTINGS_PLACEMENT,
+  groups: readonly SettingsGroup[] = SETTINGS_GROUPS,
+): T[] {
+  const rank = (category: T) => {
+    const placed = placementOf(category, table, groups);
+    return { group: groups.findIndex((group) => group.id === placed.group), order: placed.order };
+  };
+  return [...categories].sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    return ra.group - rb.group || ra.order - rb.order || a.id.localeCompare(b.id);
+  });
+}
+
+/** The nav: each group with its sections, in order; a group with none is left out. */
+export function settingsNav<T extends Pick<SettingCategoryView, "id" | "scope" | "order">>(
+  categories: readonly T[],
+  table: Readonly<Record<string, SettingsPlacement>> = SETTINGS_PLACEMENT,
+  groups: readonly SettingsGroup[] = SETTINGS_GROUPS,
+): { group: SettingsGroup; categories: T[] }[] {
+  const ordered = navOrder(categories, table, groups);
+  return groups
+    .map((group) => ({ group, categories: ordered.filter((c) => placementOf(c, table, groups).group === group.id) }))
+    .filter((entry) => entry.categories.length > 0);
+}
+
 
 /** The short word for a scope, used by a field's scope tag ("Workspace", "Global"). */
 export function scopeLabel(scope: SettingCategoryView["scope"]): string {
   return scope === "workspace" ? "Workspace" : "Global";
 }
 
-/** The nav's group heading for a scope: who the sections under it apply to. */
-export function scopeHeading(scope: SettingCategoryView["scope"]): string {
-  return scope === "workspace" ? "Per workspace" : "Across all workspaces";
-}
 
 /** The line beside a section's title: who the section applies to. */
 export function appliesToText(scope: SettingScope, workspace: string): string {
@@ -216,9 +398,11 @@ export function withShellCategories(categories: readonly SettingCategoryView[]):
   const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY].filter(
     (added) => !categories.some((category) => category.id === added.id),
   );
-  return [...categories, ...extra]
-    .map((category) => (category.id === INTEGRATIONS_CATEGORY_ID ? { ...category, ...INTEGRATIONS_PLACEMENT } : category))
-    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  return navOrder(
+    [...categories, ...extra].map((category) =>
+      category.id === INTEGRATIONS_CATEGORY_ID ? { ...category, ...INTEGRATIONS_PLACEMENT } : category,
+    ),
+  );
 }
 
 /**
@@ -243,6 +427,32 @@ export const STACKED_QUERY = PHONE_QUERY;
 
 export function otherShellMode(mode: ShellMode): ShellMode {
   return mode === "drawer" ? "full" : "drawer";
+}
+
+/**
+ * The size this browser last chose for the sheet on a desk, so someone who works in full
+ * screen is not put back in the drawer every time. Per browser, like the remembered
+ * workspace; anything unreadable (private mode, a stale value) is the drawer.
+ */
+export const SHELL_MODE_KEY = "staple:settings-mode:v1";
+
+const browserStorage = (): Pick<Storage, "getItem" | "setItem"> | undefined =>
+  typeof localStorage === "undefined" ? undefined : localStorage;
+
+export function loadShellMode(store: Pick<Storage, "getItem"> | undefined = browserStorage()): ShellMode {
+  try {
+    return store?.getItem(SHELL_MODE_KEY) === "full" ? "full" : "drawer";
+  } catch {
+    return "drawer";
+  }
+}
+
+export function rememberShellMode(mode: ShellMode, store: Pick<Storage, "setItem"> | undefined = browserStorage()): void {
+  try {
+    store?.setItem(SHELL_MODE_KEY, mode);
+  } catch {
+    /* private mode: remembered for this sheet only */
+  }
 }
 
 /**
@@ -286,12 +496,11 @@ export function recallScroll(memory: ScrollMemory, category: string | null): num
  * be, or how agents pick work up, reads these instead. Anything not listed keeps its label,
  * so a section added to the registry still shows up with a name.
  */
-const PLAIN_NAMES: Record<string, string> = {
-  kinds: "Task types",
-  queue: "Picking up work",
-  machine: "This computer",
-};
-
 export function settingsName(category: Pick<SettingCategoryView, "id" | "label">): string {
-  return PLAIN_NAMES[category.id] ?? category.label;
+  return SETTINGS_PLACEMENT[category.id]?.label ?? category.label;
+}
+
+/** The one line under a section's name: the placement table's, else the registry's. */
+export function settingsDescription(category: Pick<SettingCategoryView, "id" | "description">): string {
+  return SETTINGS_PLACEMENT[category.id]?.description ?? category.description;
 }

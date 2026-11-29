@@ -475,6 +475,15 @@ export function createMemberRoutes(ctx: MemberRouteContext) {
     });
 
     if (url.pathname === "/api/cloud/workspace/members") {
+      /**
+       * A workspace this computer never connected has no members to show and nobody to ask:
+       * that is the section's ordinary empty state, answered as one (`connected: false`), not a
+       * refusal the page would draw as an error. Nothing is sent.
+       */
+      if (readConnection(home, repositoryId) === null) {
+        ctx.json(res, 200, { connected: false, members: null, requests: [] });
+        return true;
+      }
       // Opening the Members category is a person's action: fetch both, every time.
       const members = await refreshMembersCache(home, repositoryId, opts);
       const requests = await listPendingRequests(home, repositoryId, opts);

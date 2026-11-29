@@ -18,6 +18,7 @@ import {
   fallbackProblem,
   glyphChoiceProblem,
   glyphMapOps,
+  kindSettingsOps,
   gridColumns,
   gridWindow,
   isGlyphMapDirty,
@@ -292,5 +293,22 @@ describe("recents are bounded, and never carry a document", () => {
     };
     expect(readRecents(hostile)).toEqual([]);
     expect(() => writeRecents(hostile, [choice("bug")])).not.toThrow();
+  });
+});
+
+describe("what Task types saves besides the vocabulary", () => {
+  const glyphs = { served: NO_GLYPHS, draft: NO_GLYPHS };
+  it("posts the default kind only when it moved, in the same batch as the glyph map", () => {
+    expect(kindSettingsOps({ glyphs, defaultKind: { served: "task", draft: "task" }, configured: ["task", "bug"] })).toEqual([]);
+    expect(kindSettingsOps({ glyphs, defaultKind: { served: "task", draft: "bug" }, configured: ["task", "bug"] })).toEqual([
+      { op: "set", key: "kinds.default", value: "bug" },
+    ]);
+    const draft = { bug: { kind: "lucide", name: "bug" } } as unknown as typeof NO_GLYPHS;
+    const both = kindSettingsOps({ glyphs: { served: NO_GLYPHS, draft }, defaultKind: { served: "task", draft: "bug" }, configured: ["task", "bug"] });
+    expect(both.map((op) => op.key)).toEqual(["kinds.appearance", "kinds.default"]);
+  });
+
+  it("posts nothing for an empty choice", () => {
+    expect(kindSettingsOps({ glyphs, defaultKind: { served: "task", draft: "" }, configured: ["task"] })).toEqual([]);
   });
 });

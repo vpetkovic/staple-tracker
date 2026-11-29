@@ -42,13 +42,13 @@ import { Button } from "@/components/ui/button";
 import type { SettingCategoryView } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import {
-  SCOPE_ORDER,
   appliesToText,
   recallScroll,
   rememberScroll,
-  scopeHeading,
   scopeSummaryText,
   settingsName,
+  settingsDescription,
+  settingsNav,
   type ScopeSummary,
   type ScrollMemory,
   type ShellLayout,
@@ -204,18 +204,16 @@ export function SettingsShell({
           </DescriptionTag>
         </div>
       )}
-      {SCOPE_ORDER.map((scope) => {
-        const group = categories.filter((c) => c.scope === scope);
-        if (group.length === 0) return null;
+      {settingsNav(categories).map(({ group: { id: groupId, heading }, categories: group }) => {
         return (
-          <div key={scope} data-settings-group={scope} className={cn(stacked ? "px-3 pb-4" : "px-3 pt-2 pb-1")}>
+          <div key={groupId} data-settings-group={groupId} className={cn(stacked ? "px-3 pb-4" : "px-3 pt-2 pb-1")}>
             <div
               className={cn(
                 "px-2 pt-2 pb-1 font-medium",
                 stacked ? "text-[13px] text-muted-foreground" : "text-label text-text-tertiary",
               )}
             >
-              {scopeHeading(scope)}
+              {heading}
             </div>
             <ul
               className={cn(
@@ -276,7 +274,7 @@ export function SettingsShell({
               {appliesToText(current.scope, scope.workspace)}
             </span>
             {" — "}
-            {current.description}
+            {settingsDescription(current)}
           </p>
         ) : (
           <>
@@ -288,7 +286,7 @@ export function SettingsShell({
               )}
               <span data-settings-category-scope>{appliesToText(current.scope, scope.workspace)}</span>
             </p>
-            <p className="mt-2 max-w-readable text-reading text-muted-foreground">{current.description}</p>
+            <p className="mt-2 max-w-readable text-reading text-muted-foreground">{settingsDescription(current)}</p>
           </>
         )}
       </div>

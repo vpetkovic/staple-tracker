@@ -26,6 +26,7 @@ import {
   revokeMemberDevice,
 } from "@/lib/api";
 import { setPendingJoinRequests } from "@/lib/pending-requests";
+import { currentWorkspace, useOptionalSession } from "@/lib/session";
 import type { CloudJoinRequest, CloudMember, CloudMemberList, CloudMembersResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "./form/ConfirmDialog";
@@ -43,6 +44,8 @@ import {
   relativeTime,
   removeConfirmMatches,
   selfOf,
+  publishesPendingCount,
+  requestsAfter,
 } from "./members-settings";
 
 /** What one pending request's card has chosen so far. */
@@ -65,6 +68,8 @@ export interface MembersState {
   removing: { memberId: string; typed: string } | null;
   /** The last thing that worked, said once. */
   notice: string | null;
+  /** False when this computer never connected the workspace: no members, nobody asked. */
+  connected: boolean;
 }
 
 export const IDLE_MEMBERS: MembersState = {
@@ -77,6 +82,7 @@ export const IDLE_MEMBERS: MembersState = {
   renaming: null,
   removing: null,
   notice: null,
+  connected: true,
 };
 
 export interface MembersActions {
@@ -498,19 +504,22 @@ export function MembersSection({ ws }: { ws?: string }) {
     };
   }, []);
 
-  const apply = useCallback((answer: CloudMembersResponse, patch: Partial<MembersState> = {}) => {
+  const session = useOptionalSession();
+  const pageSlug = session ? currentWorkspace(session)?.slug : undefined;
+  const apply = useCallback((answer: CloudMembersResponse, patch: Partial<MembersState> = {}, acted?: string) => {
     if (!alive.current) return;
     setState((current) => ({
       ...current,
       list: answer.members ?? current.list,
-      requests: answer.requests ?? current.requests,
+      requests: requestsAfter(current.requests, answer.requests, acted),
+      connected: answer.connected !== false,
       loading: false,
       error: null,
       busy: null,
       ...patch,
     }));
-    if (answer.requests) setPendingJoinRequests(answer.requests.length);
-  }, []);
+    if (answer.requests && publishesPendingCount(slug, pageSlug)) setPendingJoinRequests(answer.requests.length);
+  }, [slug, pageSlug]);
 
   const fail = useCallback((error: unknown) => {
     if (!alive.current) return;
@@ -534,9 +543,14 @@ export function MembersSection({ ws }: { ws?: string }) {
     load();
   }, [load]);
 
-  const run = (busy: string, work: () => Promise<CloudMembersResponse>, patch: (answer: CloudMembersResponse) => Partial<MembersState>) => {
+  const run = (
+    busy: string,
+    work: () => Promise<CloudMembersResponse>,
+    patch: (answer: CloudMembersResponse) => Partial<MembersState>,
+    acted?: string,
+  ) => {
     setState((current) => ({ ...current, busy, error: null, notice: null }));
-    work().then((answer) => apply(answer, patch(answer)), fail);
+    work().then((answer) => apply(answer, patch(answer), acted), fail);
   };
 
   const actions: MembersActions = {
@@ -560,12 +574,16 @@ export function MembersSection({ ws }: { ws?: string }) {
               : `Approved ${request.code}: the device was added to ${approved?.member?.name ?? "the member"}.`,
           };
         },
+        request.code,
       );
     },
     onDeny: (request) =>
-      run(`deny:${request.code}`, () => denyJoinRequest({ slug, code: request.code }), () => ({
-        notice: `Denied ${request.code}. Nothing is stored on that device.`,
-      })),
+      run(
+        `deny:${request.code}`,
+        () => denyJoinRequest({ slug, code: request.code }),
+        () => ({ notice: `Denied ${request.code}. Nothing is stored on that device.` }),
+        request.code,
+      ),
     onRenameStart: (member) => setState((current) => ({ ...current, renaming: { memberId: member.memberId, name: member.name } })),
     onRenameDraft: (name) => setState((current) => (current.renaming ? { ...current, renaming: { ...current.renaming, name } } : current)),
     onRenameSave: () => {
