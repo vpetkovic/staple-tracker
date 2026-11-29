@@ -1,11 +1,11 @@
 /**
- * THE INBOX NOTIFICATION'S ROW in This machine (`machine.attentionNotifications`,
- * lib/attention-notify.ts). The same Field as every registry row, with the toggle FieldsForm
- * draws for a boolean, but it writes straight away and does one thing more: turning it on asks
+ * THE INBOX NOTIFICATION'S ROW in General (`machine.attentionNotifications`,
+ * lib/attention-notify.ts). The same FieldRow and Switch as every registry row, and it writes
+ * straight away like every global row the page may write, but it does one thing more: turning it on asks
  * this browser for permission to notify, from the click itself (browsers only ask from one).
  *
  * The setting is this computer's; the permission is this browser's. So the row says what the
- * browser allows beside the toggle, plainly: blocked, not able to, or not asked yet (with the
+ * browser allows under the toggle, plainly: blocked, not able to, or not asked yet (with the
  * button that asks). A blocked browser leaves the setting as the person chose it; the sentence
  * says why nothing will show.
  */
@@ -14,7 +14,9 @@ import { Button } from "@/components/ui/button";
 import { requestNotifyPermission, switchNotifications, type NotifyPermission } from "@/lib/attention-notify";
 import type { Refusal } from "@/lib/refusal";
 import { settingValueIn, type SettingDefinitionView, type SettingOp, type WorkspaceSettingsEnvelope } from "@/lib/settings";
-import { Field } from "./form/primitives";
+import { cn } from "@/lib/utils";
+import { fieldWords } from "./field-copy";
+import { FieldRow, Switch, TAP } from "./page/blocks";
 
 /** What the row says about this browser beside the toggle; null when there is nothing to say. */
 export function notifyPermissionNote(on: boolean, permission: NotifyPermission): string | null {
@@ -39,11 +41,14 @@ export function AttentionNotificationsField({
   settings,
   write,
   permissionApi = browserPermission,
+  disabled = false,
 }: {
   definition: SettingDefinitionView;
   settings: WorkspaceSettingsEnvelope;
   write: (ops: SettingOp[]) => Promise<Refusal | null>;
   permissionApi?: NotifyPermissionApi;
+  /** Viewed from another device: the page says so once; the switch is off here. */
+  disabled?: boolean;
 }) {
   const served = settingValueIn(settings, definition.key);
   const [pending, setPending] = useState<boolean | null>(null);
@@ -88,45 +93,37 @@ export function AttentionNotificationsField({
   };
 
   const id = `setting-${definition.key}`;
+  const words = fieldWords(definition);
   const note = notifyPermissionNote(on, permission);
+  const offerAsk = on && permission === "default";
   return (
-    <Field
-      id={id}
-      label={definition.ui.label}
-      description={definition.ui.description}
-      scope={definition.scope}
-      source={served?.source ?? "default"}
-      error={error}
-    >
-      {(aria) => (
-        <div className="space-y-1">
-          {/* A finger gets the whole 44px line; a mouse keeps the compact 28px one. */}
-          <label className="flex h-7 items-center gap-2 text-[13px] pointer-coarse:h-11">
-            <input
-              {...aria}
-              aria-describedby={[aria["aria-describedby"], note ? `${id}-browser` : null].filter(Boolean).join(" ") || undefined}
-              type="checkbox"
-              role="switch"
-              aria-checked={on}
-              checked={on}
-              disabled={busy}
-              onChange={(event) => void change(event.target.checked)}
-              className="accent-primary size-4"
-            />
-            <span>{on ? "On" : "Off"}</span>
-          </label>
-          {note ? (
-            <p id={`${id}-browser`} data-notify-permission={permission} className="text-[12px] leading-snug text-muted-foreground">
-              {note}
-            </p>
-          ) : null}
-          {on && permission === "default" ? (
-            <Button type="button" variant="outline" size="xs" className="pointer-coarse:min-h-11" disabled={busy} onClick={() => void ask()}>
-              Allow notifications in this browser
-            </Button>
-          ) : null}
-        </div>
-      )}
-    </Field>
+    <FieldRow
+      data-settings-field={id}
+      label={words.label}
+      htmlFor={id}
+      description={<span id={`${id}-description`}>{words.description}</span>}
+      control={
+        <span className="contents" title={disabled ? "Changes are off on another device" : undefined}>
+          <Switch id={id} checked={on} disabled={busy || disabled} onCheckedChange={(next) => void change(next)} />
+        </span>
+      }
+      note={
+        note || offerAsk ? (
+          <>
+            {note ? (
+              <span id={`${id}-browser`} data-notify-permission={permission} className="block">
+                {note}
+              </span>
+            ) : null}
+            {offerAsk ? (
+              <Button type="button" variant="outline" size="xs" className={cn("mt-1 min-h-0", TAP)} disabled={busy || disabled} onClick={() => void ask()}>
+                Allow notifications in this browser
+              </Button>
+            ) : null}
+          </>
+        ) : undefined
+      }
+      error={error ? <span id={`${id}-error`}>{error}</span> : null}
+    />
   );
 }
