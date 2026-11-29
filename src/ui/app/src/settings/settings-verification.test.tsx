@@ -211,7 +211,7 @@ describe("every breakpoint holds both kinds of category", () => {
     for (const [which, html] of Object.entries({ fields: at.fields, vocabulary: at.vocabulary })) {
       expect(html, which).toContain('data-layout="two-pane"');
       // The nav is the fixed-width left column, the content the flexible right one.
-      expect(html, which).toContain("w-64 flex-col border-r bg-surface-canvas");
+      expect(html, which).toContain("w-60 flex-col border-r bg-surface-canvas");
       expect(html, which).toContain('data-settings-content="true"');
       expect(html, which).not.toContain(NAV_HIDDEN);
       expect(html, which).not.toContain(CONTENT_HIDDEN);

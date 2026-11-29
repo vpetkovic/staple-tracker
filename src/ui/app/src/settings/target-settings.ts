@@ -36,6 +36,9 @@ export function settleRead(
 ): HeldTarget {
   if (read.target === held.target && read.writes !== held.writes) return held;
   const same = read.target === held.target;
+  // A failure for a workspace other than the one held never replaces it (rule 2): only a good
+  // answer moves the held workspace, the way the picker moving does.
+  if (!same && "error" in outcome && held.target !== "") return held;
   if ("settings" in outcome) return { target: read.target, settings: outcome.settings, error: undefined, writes: same ? held.writes : 0 };
   return { target: read.target, settings: same ? held.settings : null, error: outcome.error, writes: same ? held.writes : 0 };
 }

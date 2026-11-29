@@ -13,7 +13,7 @@
  *   PageFooter  the bar pinned to the pane's bottom edge (Save / Discard)
  *
  * Sizes: controls are the desk's size at every width (`CONTROL`, 32px); on a touch screen the
- * tap grows through an invisible area (`TAP`), never through a taller control. Text is
+ * tap grows to 44px through an invisible area (`TAP`), never through a taller control. Text is
  * `text-body` (13px) for rows and `text-label` (12px) for secondary lines.
  */
 import { useId, type ComponentType, type ReactNode } from "react";
@@ -24,9 +24,9 @@ import { cn } from "@/lib/utils";
 export const CONTROL = "h-8 min-h-0 text-body";
 /** A small icon button inside a row (24px drawn). */
 export const ICON_BUTTON =
-  "relative inline-flex size-6 min-h-0 shrink-0 items-center justify-center rounded-md text-text-tertiary hover:bg-surface-active hover:text-foreground focus-ring disabled:pointer-events-none disabled:opacity-50";
+  "relative inline-flex size-6 min-h-0 shrink-0 items-center justify-center rounded-md text-text-tertiary before:absolute before:-inset-1 pointer-coarse:before:-inset-2.5 hover:bg-surface-active hover:text-foreground focus-ring disabled:pointer-events-none disabled:opacity-50";
 /** Grows the tap area without growing the control. The element must be `relative`. */
-export const TAP = "relative before:absolute before:-inset-y-1.5 before:inset-x-0 pointer-coarse:before:-inset-y-2";
+export const TAP = "relative before:absolute before:-inset-y-1 before:inset-x-0 pointer-coarse:before:-inset-y-1.5";
 
 export function PageGroup({
   title,
@@ -126,6 +126,7 @@ export function FieldRow({
   note,
   changed = false,
   actions,
+  stacked = false,
   className,
   ...rest
 }: {
@@ -139,11 +140,14 @@ export function FieldRow({
   note?: ReactNode;
   changed?: boolean;
   actions?: ReactNode;
+  /** The control IS the content (a list of described choices): it sits under the label at every width. */
+  stacked?: boolean;
   className?: string;
 } & Record<`data-${string}`, string | undefined>) {
+  const side = !stacked;
   return (
     <li className={cn("@container px-3 py-2.5", className)} {...rest}>
-      <div className="flex flex-col gap-x-6 gap-y-2 @min-[34rem]:flex-row @min-[34rem]:items-start">
+      <div className={cn("flex flex-col gap-x-6 gap-y-2", side && "@min-[34rem]:flex-row @min-[34rem]:items-start")}>
         <div className="min-w-0 flex-1">
           <div className="flex min-h-6 flex-wrap items-center gap-x-2">
             <label htmlFor={htmlFor} className="text-body font-medium">
@@ -157,12 +161,12 @@ export function FieldRow({
           </div>
           {description ? <p className="max-w-readable text-label text-muted-foreground">{description}</p> : null}
         </div>
-        <div className="flex min-w-0 shrink-0 flex-col gap-1 @min-[34rem]:w-64 @min-[34rem]:items-end">
-          <div className="flex w-full min-w-0 items-center gap-2 @min-[34rem]:justify-end">
+        <div className={cn("flex min-w-0 shrink-0 flex-col gap-1", side && "@min-[34rem]:w-64 @min-[34rem]:items-end")}>
+          <div className={cn("flex w-full min-w-0 items-center gap-2", side && "@min-[34rem]:justify-end")}>
             {control}
             {actions}
           </div>
-          {note ? <p className="text-label text-text-tertiary @min-[34rem]:text-right">{note}</p> : null}
+          {note ? <p className={cn("text-label text-text-tertiary", side && "@min-[34rem]:text-right")}>{note}</p> : null}
         </div>
       </div>
       {error ? (
@@ -201,7 +205,7 @@ export function Switch({
       onClick={() => onCheckedChange(!checked)}
       className={cn(
         "relative inline-flex h-[18px] min-h-0 w-8 shrink-0 items-center rounded-full border border-transparent transition-colors focus-ring",
-        "before:absolute before:-inset-2",
+        "before:absolute before:-inset-2 pointer-coarse:before:-inset-x-1.5 pointer-coarse:before:-inset-y-[13px]",
         checked ? "bg-primary" : "bg-surface-active",
         disabled && "cursor-not-allowed opacity-50",
       )}
@@ -301,7 +305,7 @@ export function EmptyState({
 export function Details({ summary, children, className, defaultOpen = false }: { summary: ReactNode; children: ReactNode; className?: string; defaultOpen?: boolean }) {
   return (
     <details open={defaultOpen || undefined} className={cn("group/details", className)}>
-      <summary className="relative inline-flex min-h-0 cursor-pointer list-none items-center gap-1 rounded text-label text-text-tertiary before:absolute before:-inset-2 hover:text-foreground focus-ring [&::-webkit-details-marker]:hidden">
+      <summary className="relative inline-flex min-h-0 cursor-pointer list-none items-center gap-1 rounded text-label text-text-tertiary before:absolute before:-inset-2 pointer-coarse:before:-inset-y-3.5 hover:text-foreground focus-ring [&::-webkit-details-marker]:hidden">
         <ChevronRight aria-hidden className="size-3.5 transition-transform group-open/details:rotate-90" />
         {summary}
       </summary>
