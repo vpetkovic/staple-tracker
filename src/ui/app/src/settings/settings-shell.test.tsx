@@ -126,8 +126,8 @@ describe("the header", () => {
 describe("plain names and icons", () => {
   it("names the store's sections in plain words, and keeps any other label as served", () => {
     expect(settingsName({ id: "kinds", label: "Kinds" })).toBe("Task types");
-    expect(settingsName({ id: "queue", label: "Workflow" })).toBe("Picking up work");
-    expect(settingsName({ id: "machine", label: "This machine" })).toBe("This computer");
+    expect(settingsName({ id: "queue", label: "Workflow" })).toBe("Queue");
+    expect(settingsName({ id: "machine", label: "This machine" })).toBe("General");
     expect(settingsName({ id: "statuses", label: "Statuses" })).toBe("Statuses");
     expect(settingsName({ id: "pigeons", label: "Pigeon lofts" })).toBe("Pigeon lofts");
   });
@@ -155,19 +155,19 @@ describe("the navigation is the registry", () => {
     expect(html).toContain('data-settings-category="machine"');
   });
 
-  it("lists the global sections apart from, and above, the per-workspace ones", () => {
+  it("lists the workspace's sections first, and the computer's under their own heading below", () => {
     const html = render();
-    const across = html.indexOf(">Across all workspaces<");
-    const per = html.indexOf(">Per workspace<");
-    expect(across).toBeGreaterThan(-1);
-    expect(per).toBeGreaterThan(across);
-    // The global section sits under its own heading; every workspace section under the other.
-    // DELIBERATELY CHANGED: the registry's "This machine" and "Kinds" read as plain names now.
-    expect(html.indexOf("This computer")).toBeGreaterThan(across);
-    expect(html.indexOf("This computer")).toBeLessThan(per);
-    for (const label of ["Statuses", "Task types", "Pigeon lofts"]) expect(html.lastIndexOf(label)).toBeGreaterThan(per);
-    expect(html).toContain('data-settings-group="global"');
-    expect(html).toContain('data-settings-group="workspace"');
+    const workspace = html.indexOf('data-settings-group="workspace"');
+    const computer = html.indexOf('data-settings-group="computer"');
+    expect(workspace).toBeGreaterThan(-1);
+    expect(computer).toBeGreaterThan(workspace);
+    // Every workspace section (an unplaced one included) sits under the first group; the
+    // registry's "This machine" reads as "General" under This computer.
+    for (const label of ["Statuses", "Task types", "Pigeon lofts"]) {
+      expect(html.indexOf(label)).toBeGreaterThan(workspace);
+      expect(html.indexOf(label)).toBeLessThan(computer);
+    }
+    expect(html.lastIndexOf("General")).toBeGreaterThan(computer);
   });
 
   it("marks the selected section and renders only its content, saying which workspace it applies to", () => {
@@ -382,18 +382,18 @@ describe("the sections split out of Cloud", () => {
    * workspace. So the shell files it under "Across all workspaces", after "Workspaces on
    * this computer", with no workspace picker and no "Applies to <workspace> only".
    */
-  it("files Integrations across all workspaces, right after Workspaces on this computer", () => {
+  it("files Integrations as the computer's, right after General", () => {
     const served = [...CATEGORIES, category("integrations", { label: "Integrations", order: 35 }), TELEMETRY_CATEGORY, CLOUD_CATEGORY];
     const merged = withShellCategories(served);
     const integrations = merged.find((c) => c.id === "integrations")!;
     expect(integrations.scope).toBe("global");
-    const global = merged.filter((c) => c.scope === "global").map((c) => c.id);
-    expect(global.indexOf("integrations")).toBe(global.indexOf(HUB_REGISTRY_CATEGORY.id) + 1);
+    const ids = merged.map((c) => c.id);
+    expect(ids.indexOf("integrations")).toBe(ids.indexOf("machine") + 1);
     expect(needsWorkspaceChoice(integrations, "")).toBe(false);
     expect(withShellCategories(merged)).toEqual(merged);
 
     const html = render({ categories: merged, active: "integrations", scope: { ...SCOPE, workspace: "staple" }, workspacePicker: <div data-testid="picker" /> });
-    expect(html).toMatch(/data-settings-group="global"[\s\S]*data-settings-category="integrations"[\s\S]*data-settings-group="workspace"/);
+    expect(html).toMatch(/data-settings-group="workspace"[\s\S]*data-settings-group="computer"[\s\S]*data-settings-category="integrations"/);
     expect(html).not.toContain("Applies to staple only");
     expect(html).not.toContain("data-settings-workspace-picker");
   });
@@ -427,16 +427,21 @@ describe("the navigation is the placement table", () => {
   ];
   const sheet = () => withShellCategories([...SERVED, CLOUD_CATEGORY, TELEMETRY_CATEGORY]);
 
-  it("keeps today's order and groups exactly", () => {
+  it("is the approved arrangement: Workspace, Sync & sharing, This computer", () => {
     expect(settingsNav(sheet()).map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
-      ["global", ["cloud", "hub-registry", "integrations", "telemetry", "machine"]],
-      ["workspace", ["statuses", "kinds", "queue", "workspace-cloud", "members"]],
+      ["workspace", ["statuses", "kinds", "queue"]],
+      ["sync", ["workspace-cloud", "members", "cloud", "hub-registry"]],
+      ["computer", ["machine", "integrations", "telemetry"]],
     ]);
     // And the flat list is the nav read top to bottom, so "the first section" means the first one shown.
     expect(sheet().map((c) => c.id)).toEqual([
-      "cloud", "hub-registry", "integrations", "telemetry", "machine",
-      "statuses", "kinds", "queue", "workspace-cloud", "members",
+      "statuses", "kinds", "queue",
+      "workspace-cloud", "members", "cloud", "hub-registry",
+      "machine", "integrations", "telemetry",
     ]);
+    expect(settingsNav(sheet())[0]!.group.picker).toBe(true);
+    // Scope stays physical inside the mixed group.
+    expect(settingsNav(sheet())[1]!.categories.map((c) => c.scope)).toEqual(["workspace", "workspace", "global", "global"]);
   });
 
   it("regroups as data: N groups, a mixed-scope group, labels from the table", () => {

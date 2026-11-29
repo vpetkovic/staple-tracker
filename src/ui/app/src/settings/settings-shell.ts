@@ -202,8 +202,9 @@ export interface SettingsGroup {
 }
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
-  { id: "global", heading: "Across all workspaces" },
-  { id: "workspace", heading: "Per workspace" },
+  { id: "workspace", heading: "Workspace", picker: true },
+  { id: "sync", heading: "Sync & sharing" },
+  { id: "computer", heading: "This computer" },
 ];
 
 /** Where a section sits, by category id. `label`/`description` override the registry's words. */
@@ -215,16 +216,61 @@ export interface SettingsPlacement {
 }
 
 export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
-  cloud: { group: "global", order: 10 },
-  "hub-registry": { group: "global", order: 20 },
-  integrations: { group: "global", order: 30 },
-  telemetry: { group: "global", order: 40 },
-  machine: { group: "global", order: 50, label: "This computer" },
-  statuses: { group: "workspace", order: 10 },
-  kinds: { group: "workspace", order: 20, label: "Task types" },
-  queue: { group: "workspace", order: 30, label: "Picking up work" },
-  "workspace-cloud": { group: "workspace", order: 40 },
-  members: { group: "workspace", order: 50 },
+  statuses: {
+    group: "workspace",
+    order: 10,
+    label: "Statuses",
+    description: "The statuses a task moves through. Each belongs to a group that decides how it behaves.",
+  },
+  kinds: {
+    group: "workspace",
+    order: 20,
+    label: "Task types",
+    description: "What a task can be, the icon each type wears, and the type a new task gets.",
+  },
+  queue: {
+    group: "workspace",
+    order: 30,
+    label: "Queue",
+    description: "How strictly agents follow the queue, and when a quiet claim is flagged.",
+  },
+  "workspace-cloud": {
+    group: "sync",
+    order: 10,
+    label: "This workspace",
+    description: "Whether this workspace syncs from this computer, and the devices it syncs with.",
+  },
+  members: {
+    group: "sync",
+    order: 20,
+    label: "Members",
+    description: "The people who share this workspace, their devices, and requests to join.",
+  },
+  cloud: {
+    group: "sync",
+    order: 30,
+    label: "All workspaces",
+    description: "Every workspace on this computer and whether it syncs.",
+  },
+  "hub-registry": {
+    group: "sync",
+    order: 40,
+    label: "Workspace list backup",
+    description: "Keep the list of workspaces on your sync service, so another computer can restore it.",
+  },
+  machine: {
+    group: "computer",
+    order: 10,
+    label: "General",
+    description: "Your name, notifications, and how Staple runs on this computer.",
+  },
+  integrations: { group: "computer", order: 20, label: "Integrations" },
+  telemetry: {
+    group: "computer",
+    order: 30,
+    label: "Usage",
+    description: "Whether this computer tracks how much of your Claude and Codex plans your agents use.",
+  },
 };
 
 /**
@@ -237,7 +283,7 @@ export const SETTINGS_ID_REDIRECTS: Readonly<Record<string, string>> = {};
  * Where a section the placement table does not name goes: the end of its scope's group, in the
  * registry's own order, so a category added to the registry later still shows up.
  */
-export const SCOPE_FALLBACK_GROUP: Readonly<Record<SettingScope, string>> = { global: "global", workspace: "workspace" };
+export const SCOPE_FALLBACK_GROUP: Readonly<Record<SettingScope, string>> = { global: "computer", workspace: "workspace" };
 
 const UNPLACED_ORDER = 1_000;
 
