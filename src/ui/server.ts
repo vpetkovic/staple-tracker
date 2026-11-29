@@ -5010,6 +5010,8 @@ export function startUiServer(options: UiOptions): UiHandle {
         if (target === "global") {
           const answer = handleFor((body.ws as string) ?? undefined);
           updateConfig(stapleHome(), coerceGlobalBrowserOps(ops));
+          // config.json is this machine's and journals nothing: there is nothing to sync.
+          syncTargets(res, []);
           json(res, 200, envelope(answer));
           return;
         }
@@ -5023,6 +5025,8 @@ export function startUiServer(options: UiOptions): UiHandle {
         if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], actor);
         else if (target === "statuses") writeHandle.store.applyStatusOps(ops as VocabularyOp[], actor);
         else writeHandle.store.applyKindOps(ops as VocabularyOp[], actor);
+        // The workspace is named in the body, which the post-write trigger cannot read.
+        syncTargets(res, options.hub ? [writeHandle.slug] : [undefined]);
         json(res, 200, envelope(writeHandle));
         return;
       }
