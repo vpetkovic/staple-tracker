@@ -204,7 +204,8 @@ export function Switch({
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(
-        "relative inline-flex h-[18px] min-h-0 w-8 shrink-0 items-center rounded-full border border-transparent transition-colors focus-ring",
+        // No border: `before:` insets are measured from the padding box, and a border would shrink the 44px target.
+        "relative inline-flex h-[18px] min-h-0 w-8 shrink-0 items-center rounded-full px-px transition-colors focus-ring",
         "before:absolute before:-inset-2 pointer-coarse:before:-inset-x-1.5 pointer-coarse:before:-inset-y-[13px]",
         checked ? "bg-primary" : "bg-surface-active",
         disabled && "cursor-not-allowed opacity-50",
@@ -215,7 +216,7 @@ export function Switch({
         aria-hidden
         className={cn(
           "block size-3.5 rounded-full bg-background shadow-sm transition-transform",
-          checked ? "translate-x-[15px]" : "translate-x-px",
+          checked ? "translate-x-[16px]" : "translate-x-0",
         )}
       />
     </button>
