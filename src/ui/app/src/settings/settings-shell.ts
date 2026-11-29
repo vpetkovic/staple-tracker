@@ -148,10 +148,12 @@ export function closeAction(pushed: boolean): "history-back" | "replace-url" {
 export function repointMoves(
   request: SettingsRoute,
   current: { category: string | null; workspace: string },
+  redirects: Readonly<Record<string, string>> = SETTINGS_ID_REDIRECTS,
 ): { category?: string; workspace?: string } | null {
   const moves: { category?: string; workspace?: string } = {};
   if (request.workspace && request.workspace !== current.workspace) moves.workspace = request.workspace;
-  if (request.category && request.category !== current.category) moves.category = request.category;
+  const category = request.category ? canonicalCategory(request.category, redirects) : "";
+  if (category && category !== current.category) moves.category = category;
   return moves.workspace !== undefined || moves.category !== undefined ? moves : null;
 }
 

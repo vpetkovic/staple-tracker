@@ -411,6 +411,8 @@ describe("a second open while Settings is open", () => {
     // "Open Settings" from the palette over an open sheet keeps the section on screen.
     expect(repointMoves({ category: "", workspace: "" }, current)).toBeNull();
     expect(repointMoves({ category: "statuses", workspace: "alpha" }, current)).toBeNull();
+    // A renamed id of the section already shown is no move either, so nothing asks to discard.
+    expect(repointMoves({ category: "vocab", workspace: "" }, current, { vocab: "statuses" })).toBeNull();
   });
 });
 
