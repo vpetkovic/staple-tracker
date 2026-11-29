@@ -7689,6 +7689,19 @@ export class WorkspaceStore {
         return this.toIssue(row);
       }
       /**
+       * A milestone is a container, a plan's horizon included: the queue expands it to its open
+       * work and never hands it out, so a claim on one is a claim on nothing. After the re-claim
+       * above, so a holder an older build let claim one keeps what it has.
+       */
+      if (row.kind === MILESTONE_KIND) {
+        const what = this.isHorizon(row.id) ? "horizon" : "milestone";
+        throw new StapleError(
+          "validation",
+          `${row.identifier} is a ${what}: it holds work and is never checked out itself. Take one of its open tickets instead (\`staple milestone show ${row.identifier}\` lists them, \`staple queue next --scope ${row.identifier}\` picks one).`,
+          { kind: row.kind, currentStatus: row.status },
+        );
+      }
+      /**
        * The queue guard (STA-143), and its position in this method is the whole
        * design:
        *

@@ -111,7 +111,8 @@ describe("--agent names who acts, before or after the command", () => {
   });
 
   it("--agent before checkout claims for that agent, the same as after it", () => {
-    const result = staple(["--agent", "eng-d", "--ws", "flags", "checkout", "FLA-1", "--json"]);
+    // FLA-3 is "First task": FLA-1 and FLA-2 are the horizons Now and Next, which are never checked out.
+    const result = staple(["--agent", "eng-d", "--ws", "flags", "checkout", "FLA-3", "--json"]);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout).assignee).toBe("eng-d");
   });
