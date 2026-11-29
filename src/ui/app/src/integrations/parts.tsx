@@ -127,6 +127,13 @@ export function ProviderMark({ providerId, className }: { providerId: string; cl
         <path d="M2.8 10.8c1.5 1.7 3.2 2.6 5.2 2.6s3.7-.9 5.2-2.6" />
       </svg>
     );
+  if (providerId === "monday")
+    return (
+      <svg aria-hidden viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" data-provider="monday" className={cn("size-3.5 shrink-0", className)}>
+        <path d="M2.6 11.2 5.4 5.6M6.9 11.2l2.8-5.6" />
+        <circle cx="12.4" cy="10.6" r="1.1" fill="currentColor" stroke="none" />
+      </svg>
+    );
   return (
     <span aria-hidden data-provider={providerId} className={cn("inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] bg-surface-sunken text-[9px] font-semibold uppercase", className)}>
       {providerId.charAt(0)}

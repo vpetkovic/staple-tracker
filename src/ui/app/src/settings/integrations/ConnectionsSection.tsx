@@ -26,7 +26,7 @@ import { ConfirmDialog } from "../form/ConfirmDialog";
 import { InlineError, Section } from "../form/primitives";
 import { azureOrganizationHint, azureOrganizationProblem, clickupIdProblem, commandIn, CONNECTION_CHOICES, connectionMeta, linearIdProblem, offeredDetections } from "./integrations-model";
 
-type Provider = "github" | "linear" | "azure_devops" | "clickup";
+type Provider = "github" | "linear" | "azure_devops" | "clickup" | "monday";
 const message = (caught: unknown) => (caught instanceof Error ? caught.message : String(caught));
 
 /** Icon buttons at the end of a row: 32px, 44px under a finger. */
@@ -229,6 +229,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
           {form === "linear" && hasLinear ? formRow("linear") : null}
           {form === "azure_devops" ? formRow("azure_devops") : null}
           {form === "clickup" ? formRow("clickup") : null}
+          {form === "monday" ? formRow("monday") : null}
         </ListFrame>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -478,7 +479,7 @@ function DetectedRow({ detected: d, ws, reload }: { detected: DetectedConnection
   );
 }
 
-const DEFAULT_ENV: Record<Exclude<Provider, "github">, string> = { linear: "STAPLE_LINEAR_API_KEY", azure_devops: "STAPLE_AZURE_DEVOPS_PAT", clickup: "STAPLE_CLICKUP_API_TOKEN" };
+const DEFAULT_ENV: Record<Exclude<Provider, "github">, string> = { linear: "STAPLE_LINEAR_API_KEY", azure_devops: "STAPLE_AZURE_DEVOPS_PAT", clickup: "STAPLE_CLICKUP_API_TOKEN", monday: "STAPLE_MONDAY_API_TOKEN" };
 
 /**
  * An add form, as a row of the list. Save stays off until the required fields are filled; a
@@ -558,6 +559,8 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
   const complete =
     provider === "github"
       ? host.trim() !== "" && account.trim() !== ""
+      // monday.com: the token names its user, account and address; only its variable is asked for.
+      : provider === "monday" ? /^[A-Z][A-Z0-9_]{0,127}$/.test(credentialEnv.trim())
       : credentialEnv.trim() !== "" && organization.trim() !== "" && (provider === "azure_devops" || provider === "clickup" || user.trim() !== "") && !idProblem;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -572,6 +575,8 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
             ? { action: "configure", providerId: "azure_devops", organization: organization.trim(), credentialEnv: credentialEnv.trim(), ...(server.trim() ? { host: server.trim() } : {}) }
           : provider === "clickup"
             ? { action: "configure", providerId: "clickup", scopeId: organization.trim(), credentialEnv: credentialEnv.trim() }
+          : provider === "monday"
+            ? { action: "configure", providerId: "monday", credentialEnv: credentialEnv.trim() }
             : { action: "configure", providerId: "linear", account: user.trim(), scopeId: organization.trim(), credentialEnv: credentialEnv.trim() },
         ws,
       );
@@ -588,7 +593,7 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
       <div className="flex items-center gap-3">
         <ProviderTile providerId={provider} />
         <p id={`${id}-title`} className="mt-1 text-body font-medium">
-          {provider === "github" ? "Add a GitHub account" : provider === "azure_devops" ? "Connect Azure DevOps" : provider === "clickup" ? "Connect ClickUp" : "Connect Linear"}
+          {provider === "github" ? "Add a GitHub account" : provider === "azure_devops" ? "Connect Azure DevOps" : provider === "clickup" ? "Connect ClickUp" : provider === "monday" ? "Connect monday.com" : "Connect Linear"}
         </p>
       </div>
       <div className={cn(TEXT_INDENT, "space-y-3 @max-[30rem]:ml-0")}>
@@ -600,6 +605,16 @@ export function ConnectionForm({ provider, ws, onCancel, onSaved, onDirtyChange 
             <FormField id={`${id}-account`} label="Account">
               <Input id={`${id}-account`} value={account} onChange={(e) => setAccount(e.target.value)} placeholder="The account gh is signed in as" autoComplete="off" autoFocus className="pointer-coarse:h-11" />
             </FormField>
+          </div>
+        ) : provider === "monday" ? (
+          <div className="space-y-1.5">
+            <FormField id={`${id}-env`} label="API token variable">
+              <Input id={`${id}-env`} value={credentialEnv} onChange={(e) => setCredentialEnv(e.target.value)} autoComplete="off" spellCheck={false} autoFocus aria-describedby={`${id}-env-help`} className="pointer-coarse:h-11" />
+            </FormField>
+            <p id={`${id}-env-help`} className="text-label text-muted-foreground">
+              The name of the environment variable that holds your monday.com personal API token (your avatar → Developers → My access tokens), in the environment Staple runs in.
+              Staple reads your user and account from it when you save, and only reads with it. Restart Staple after setting it.
+            </p>
           </div>
         ) : provider === "azure_devops" ? (
           <>

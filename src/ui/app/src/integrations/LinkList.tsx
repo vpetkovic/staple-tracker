@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/settings/form/ConfirmDialog";
 import { InlineError } from "@/settings/form/primitives";
 import type { ConnectionView } from "./connection-status";
-import { clickupWorkspaces, containerLabel, providerName, savedAge, shortKey, stateLabel } from "./link-state";
+import { workspaceNames, containerLabel, providerName, savedAge, shortKey, stateLabel } from "./link-state";
 import { countWords, openLabel, refreshConnection, stackIndent } from "./links-view";
 import { groupLinks, type ExternalLink } from "./model";
 import { ItemGlyph, LINK_PROSE, LinkStatePill, ProviderMark } from "./parts";
@@ -69,7 +69,7 @@ export function LinkGroups({
       else copy.delete(id);
       return copy;
     });
-  const workspaces = clickupWorkspaces(connections);
+  const workspaces = workspaceNames(connections);
   return (
     <div className="space-y-4">
       {groupLinks(links).map((group) => {

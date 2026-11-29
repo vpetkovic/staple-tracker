@@ -14,6 +14,7 @@ import { MAPPING_LIMIT, targetKey, type StoredTarget } from "./mapping-format.js
 import { ExternalWork } from "./external-work.js";
 import { ClickUpApiAdapter, discoverClickUp, type ClickUpIdentity } from "./clickup-api.js";
 import { checkLinearIdentity, discoverLinear, LinearApiAdapter, type LinearIdentity } from "./linear-api.js";
+import { checkMondayIdentity, discoverMonday, MondayApiAdapter, type MondayIdentity } from "./monday-api.js";
 import { EXTERNAL_UNLINKED_EVENT, externalResourceId, type ExternalResource } from "./link-store.js";
 import { insertEvent } from "../event-log.js";
 import { IntegrationReader } from "./provider.js";
@@ -24,11 +25,11 @@ export const INTEGRATION_WRITE_ACTIONS = ["link","create","unlink","refresh","st
 export const INTEGRATION_CONFIG_ACTIONS = ["configure","remove"] as const;
 export const integrationCommandSchema = z.object({
   action:z.enum([...INTEGRATION_READ_ACTIONS,...INTEGRATION_WRITE_ACTIONS,...INTEGRATION_CONFIG_ACTIONS]),
-  providerId:z.enum(["github","linear","azure_devops","clickup"]).optional(),organization:z.string().max(64).optional(),scopeId:z.string().max(128).optional(),credentialEnv:z.string().max(128).optional(),key:z.string().max(128).optional(),
+  providerId:z.enum(["github","linear","azure_devops","clickup","monday"]).optional(),organization:z.string().max(64).optional(),scopeId:z.string().max(128).optional(),credentialEnv:z.string().max(128).optional(),key:z.string().max(128).optional(),
   connectionId:z.string().max(80).optional(),host:z.string().max(255).optional(),account:z.string().max(80).optional(),
   url:z.string().max(8192).optional(),resourceId:z.string().max(128).optional(),ref:z.string().max(512).optional(),
   text:z.string().max(2048).optional(),kind:z.enum(["issue","pull_request"]).optional(),containerId:z.string().max(512).optional(),cursor:z.string().max(8192).optional(),
-  confirmed:z.boolean().optional(),force:z.boolean().optional(),allWorkspaces:z.boolean().optional(),containerKind:z.enum(["repository","team","project","space","list"]).optional(),
+  confirmed:z.boolean().optional(),force:z.boolean().optional(),allWorkspaces:z.boolean().optional(),containerKind:z.enum(["repository","team","project","space","list","board"]).optional(),
   targetKey:z.string().max(300).optional(),containerKey:z.string().max(300).optional(),additionalWork:z.boolean().optional(),requestKey:z.string().max(512).optional(),title:z.string().max(8192).optional(),
   parentResourceId:z.string().max(128).nullable().optional(),position:z.number().int().nonnegative().safe().optional(),enabled:z.boolean().optional(),actor:z.string().max(512).optional(),
 }).strict();
@@ -39,9 +40,10 @@ const DEFAULT_FACTORIES: ReadonlyMap<string,AdapterFactory> = new Map<string,Ada
   ["linear:api",c=> { if(c.providerId!=="linear") throw new StapleError("validation","Expected a Linear connection"); return new LinearApiAdapter(c); }],
   ["azure_devops:api",c=> { if(c.providerId!=="azure_devops") throw new StapleError("validation","Expected an Azure DevOps connection"); return new AzureDevOpsApiAdapter(c); }],
   ["clickup:api",c=> { if(c.providerId!=="clickup") throw new StapleError("validation","Expected a ClickUp connection"); return new ClickUpApiAdapter(c); }],
+  ["monday:api",c=> { if(c.providerId!=="monday") throw new StapleError("validation","Expected a monday.com connection"); return new MondayApiAdapter(c); }],
 ]);
 /** What each provider's connection lists and maps; the first is what an unqualified request means. */
-const CONTAINER_KINDS:Record<ProviderConnection["providerId"],ContainerKind[]>={github:["repository"],linear:["team","project"],azure_devops:["project"],clickup:["space","list"]};
+const CONTAINER_KINDS:Record<ProviderConnection["providerId"],ContainerKind[]>={github:["repository"],linear:["team","project"],azure_devops:["project"],clickup:["space","list"],monday:["board"]};
 
 const DETECTION_RUNNER=createGhRunner({timeoutMs:10_000});
 
@@ -62,6 +64,8 @@ export class IntegrationOperations {
     workspaces?:()=>WorkspaceHandle[];
     /** Reads which ClickUp user a token belongs to and that it sees the workspace, for configure to bind. */
     discoverClickUp?:(scopeId:string,credentialEnv:string)=>Promise<ClickUpIdentity>;
+    /** Reads which monday.com user, account and address a token belongs to, for configure to bind. */
+    discoverMonday?:(credentialEnv:string)=>Promise<MondayIdentity>;
     /** Reads which Linear user and organization an API key belongs to, for configure to bind. */
     discoverLinear?:(credentialEnv:string)=>Promise<LinearIdentity>}={}) {
     this.connections = new IntegrationConnections(options.home);
@@ -89,6 +93,39 @@ export class IntegrationOperations {
       const same=c.connectionId===undefined ? this.connections.list().find(x=>x.providerId==="linear" && x.account===found.account && x.scopeId===found.scopeId && x.credentialEnv===credentialEnv) : undefined;
       const saved=this.connections.save({...candidate,id:edited?.id ?? c.connectionId ?? same?.id,account:found.account,scopeId:found.scopeId});
       // The key just answered: a failure health remembered for this binding is out of date.
+      this.caches.health.expire(this.healthKey(saved));
+      return saved;
+    } catch (error) {
+      if (!(error instanceof StapleError) || error.code==="validation") throw error;
+      const refused=snapshot(candidate,healthFromError(error),new Date());
+      throw new StapleError(error.code,error.message,{...error.detail,state:refused.state,action:refused.action});
+    }
+  }
+  /**
+   * The token says whose it is, as for Linear: the person names its variable and Staple reads the
+   * user, the account and its address. Ids the caller gives are checks, never trusted.
+   */
+  private async configureMonday(c:IntegrationCommand):Promise<ProviderConnection> {
+    const credentialEnv=need(c.credentialEnv,"credential environment variable name");
+    if (c.connectionId!==undefined && !/^[A-Za-z0-9_-]{1,80}$/.test(c.connectionId)) throw new StapleError("validation","Use a connection id of letters, digits, - and _");
+    const typed={account:c.account?.trim() || undefined,scopeId:c.scopeId?.trim() || undefined};
+    for (const [value,label] of [[typed.account,"monday.com user id"],[typed.scopeId,"monday.com account id"]] as const) {
+      if (value!==undefined && !/^[1-9][0-9]{0,19}$/.test(value)) throw new StapleError("validation",`The ${label} is a number; leave it out to read it from the API token`);
+    }
+    // Editing a connection checks the token against the user and account it was made with; new ids rebind it.
+    const edited=c.connectionId===undefined ? undefined : this.connections.resolve(c.connectionId);
+    const expected=edited?.providerId==="monday" && !typed.account && !typed.scopeId ? {account:edited.account,scopeId:edited.scopeId} : typed;
+    if (this.options.liveReadsAvailable===false) throw new StapleError("unavailable","Cached-only session. Connect monday.com on the machine running Staple.");
+    // Only health's wording reads this before the token has named the real address.
+    const candidate={id:edited?.id ?? c.connectionId ?? "monday",providerId:"monday" as const,mode:"api" as const,host:edited?.providerId==="monday" ? edited.host : "account.monday.com",
+      account:expected.account ?? "",scopeId:expected.scopeId ?? "",credentialEnv};
+    try {
+      const found=await (this.options.discoverMonday ?? discoverMonday)(credentialEnv);
+      checkMondayIdentity(found,expected,credentialEnv);
+      // Without an id, the same user, account and variable update the binding they already have.
+      const same=c.connectionId===undefined ? this.connections.list().find(x=>x.providerId==="monday" && x.account===found.account && x.scopeId===found.scopeId && x.credentialEnv===credentialEnv) : undefined;
+      const saved=this.connections.save({...candidate,id:edited?.id ?? c.connectionId ?? same?.id,host:found.host,account:found.account,scopeId:found.scopeId});
+      // The token just answered: a failure health remembered for this binding is out of date.
       this.caches.health.expire(this.healthKey(saved));
       return saved;
     } catch (error) {
@@ -153,6 +190,7 @@ export class IntegrationOperations {
       const place=placeNameOf(href) ?? host;
       throw new StapleError("unavailable",`No Azure DevOps connection on this computer reads ${place}. Add a connection for ${place} in Settings > Integrations.`);
     }
+    if (!choices.length && /\.monday\.com$/.test(host)) throw new StapleError("unavailable",`No monday.com connection on this computer reads ${host}. Connect that account in Settings > Integrations.`);
     if (choices.length!==1) throw new StapleError("unavailable",choices.length ? "Choose which provider connection to use" : "Cached-only session. Configure a connection for live reads in Settings > Integrations.");
     return choices[0]!.id;
   }
@@ -269,6 +307,7 @@ export class IntegrationOperations {
           return this.connections.save({id:c.connectionId,providerId:"azure_devops",mode:"api",host,organization,account:bound.account,scopeId:bound.scopeId,credentialEnv});
         }
         if(c.providerId === "linear") return this.configureLinear(c);
+        if(c.providerId === "monday") return this.configureMonday(c);
         if(c.providerId === "clickup") {
           const scopeId=need(c.scopeId,"ClickUp workspace id"),credentialEnv=need(c.credentialEnv,"credential environment variable name");
           if (this.options.liveReadsAvailable===false) throw new StapleError("unavailable","Cached-only session. Connect ClickUp on the machine running Staple.");
@@ -412,7 +451,7 @@ export class IntegrationOperations {
         readers.set(connection.id,reader);
         const page:ExternalPage<ExternalItem>=await reader.search(kind,{text,cursor:parts?.[target.key],
           ...(linearProject(target) ? {projectId:target.containerId} : target.kind==="space" ? {spaceId:target.containerId}
-            : target.kind==="list" ? {listId:target.containerId} : {containerId:target.containerId})});
+            : target.kind==="list" ? {listId:target.containerId} : target.kind==="board" ? {boardId:target.containerId} : {containerId:target.containerId})});
         if (this.caches.health.peek(this.healthKey(connection))?.state!=="ready") this.caches.health.delete(this.healthKey(connection));
         return {target,page};
       } catch (error) {
@@ -486,7 +525,7 @@ function storedSource(resource: ExternalResource): ExternalResource | (ResolvedE
     : resource;
 }
 
-const PLURAL:Record<ContainerKind,string>={repository:"repositories",team:"teams",project:"projects",space:"spaces",list:"lists"};
+const PLURAL:Record<ContainerKind,string>={repository:"repositories",team:"teams",project:"projects",space:"spaces",list:"lists",board:"boards"};
 /** The kind a request names, refused when this provider has no such thing. */
 function containerKind(connection:ProviderConnection,requested:ContainerKind|undefined):ContainerKind {
   const kinds=CONTAINER_KINDS[connection.providerId];
@@ -496,6 +535,7 @@ function containerKind(connection:ProviderConnection,requested:ContainerKind|und
 }
 
 function storedTarget(connection:ProviderConnection,kind:ContainerKind,container:ExternalContainer):StoredTarget {
+  if (connection.providerId==="monday") return {providerId:"monday",host:connection.host,scopeId:connection.scopeId,kind:"board",containerId:container.id,name:container.name,url:container.url};
   if (connection.providerId==="clickup") return {providerId:"clickup",host:"app.clickup.com",scopeId:connection.scopeId,kind:kind==="list" ? "list":"space",containerId:container.id,name:container.name,url:container.url};
   if (connection.providerId==="azure_devops") return {providerId:"azure_devops",host:connection.host,scopeId:connection.scopeId,kind:"project",containerId:container.id.toLowerCase(),name:container.name,url:container.url};
   return connection.providerId==="github"
@@ -508,19 +548,22 @@ function linearProject(target:{providerId:string;kind:ContainerKind}):boolean {
   return target.providerId==="linear" && target.kind==="project";
 }
 
-/** Whether an item lies in a mapped target: its repository, team or Azure DevOps project, or for a Linear project its project. */
+/** Whether an item lies in a mapped target: its repository, team or Azure DevOps project, for a Linear project its project, for a monday.com board the board it is on. */
 function contains(target:MappingTarget,item:ResolvedExternalItem):boolean {
   const ref=item.ref;
   if (ref.providerId!==target.providerId || ref.host!==target.host || ref.scopeId!==target.scopeId) return false;
   if (target.kind==="space") return (item as ExternalItem).spaceId===target.containerId;
   if (target.kind==="list") return (item as ExternalItem).listIds?.includes(target.containerId)===true;
+  if (target.kind==="board") return (item as ExternalItem).boardId===target.containerId;
   return linearProject(target) ? (item as ExternalItem).projectId===target.containerId : ref.containerId===target.containerId;
 }
 
-/** What to offer mapping when an item is outside scope: its repository, team or ClickUp space. */
+/** What to offer mapping when an item is outside scope: its repository, team, ClickUp space or monday.com board. */
 function outsideTarget(item:ResolvedExternalItem,connections:ProviderConnection[]):MappingTarget {
   const r=item.ref;
-  const stored:StoredTarget=r.providerId==="clickup"
+  const stored:StoredTarget=r.providerId==="monday"
+    ? {providerId:"monday",host:r.host,scopeId:r.scopeId,kind:"board",containerId:mondayBoard(item),name:null,url:`https://${r.host}/boards/${mondayBoard(item)}`}
+    : r.providerId==="clickup"
     ? {providerId:"clickup",host:"app.clickup.com",scopeId:r.scopeId,kind:"space",containerId:clickupSpace(item),name:null,url:null}
     : r.providerId==="github"
     ? {providerId:"github",host:r.host,scopeId:"host",kind:"repository",containerId:r.containerId,name:item.key.replace(/#[0-9]+$/,""),url:item.url.replace(/\/(issues|pull)\/[0-9]+$/,"")}
@@ -528,6 +571,13 @@ function outsideTarget(item:ResolvedExternalItem,connections:ProviderConnection[
     ? {providerId:"azure_devops",host:r.host,scopeId:r.scopeId,kind:"project",containerId:r.containerId,name:item.key.replace(/#[0-9]+$/,""),url:item.url.replace(/\/_workitems\/edit\/[0-9]+$/,"")}
     : {providerId:"linear",host:"linear.app",scopeId:r.scopeId,kind:"team",containerId:r.containerId,name:item.key.replace(/-[0-9]+$/,""),url:null};
   return present(stored,connections);
+}
+
+/** A live monday.com read always says which board an item is on; without it there is nothing honest to offer. */
+function mondayBoard(item:ResolvedExternalItem):string {
+  const board=(item as ExternalItem).boardId;
+  if (!board) throw new StapleError("unavailable","monday.com did not say which board this item is on; refresh it and try again");
+  return board;
 }
 
 /** A live ClickUp read always says which space a task is in; without it there is nothing honest to offer. */

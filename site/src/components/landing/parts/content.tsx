@@ -210,16 +210,16 @@ export const FACTS: {value: string; label: string}[] = [
 // Every answer says what the docs say, and ends at the page that says it.
 export const FAQ: {question: string; answer: ReactNode; link: {to: string; label: string}}[] = [
   {
-    question: 'Does staple replace GitHub Issues, Linear, ClickUp or Azure DevOps?',
+    question: 'Does staple replace GitHub Issues, Linear, ClickUp, Azure DevOps or monday.com?',
     answer: (
       <>
         No. staple is the execution layer: the place where agents do the work, locally, ticket by ticket. Your team’s
         board stays where people plan, discuss and report. A ticket can link to a GitHub issue or pull request, a
-        Linear issue, an Azure DevOps work item or a ClickUp task and keep a read-only copy beside it. Writing back to your
+        Linear issue, an Azure DevOps work item, a ClickUp task or a monday.com item and keep a read-only copy beside it. Writing back to your
         tracker is planned, not shipped.
       </>
     ),
-    link: {to: '/docs/why-staple#next-to-github-linear-azure-devops-and-clickup', label: 'Next to GitHub, Linear, Azure DevOps and ClickUp'},
+    link: {to: '/docs/why-staple#next-to-github-linear-azure-devops-clickup-and-mondaycom', label: 'Next to GitHub, Linear, Azure DevOps, ClickUp and monday.com'},
   },
   {
     question: 'Which agents does it work with?',

@@ -160,7 +160,7 @@ ticket: comment it there and make the change in the same branch and pull request
 ## Link provider issues and pull requests
 
 Staple can link a ticket to a GitHub issue or pull request, a Linear issue, an Azure DevOps work
-item or a ClickUp task and keep a read-only copy of its title and state beside the ticket. It never writes to the
+item, a ClickUp task or a monday.com item and keep a read-only copy of its title and state beside the ticket. It never writes to the
 provider, and a link never changes the ticket's status.
 
 - A pull request opened from the ticket's recorded branch links itself: the web UI's
