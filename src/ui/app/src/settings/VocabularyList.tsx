@@ -1,44 +1,49 @@
 /**
- * ONE editable, reorderable list — used for Statuses and for Kinds. O7b (STA-141)
- * built it; R6c (STA-178) moved it onto the shared form primitives and a draft.
+ * ONE editable list — used for Statuses and for Task types. O7b (STA-141) built it; R6c
+ * (STA-178) moved it onto a draft; the Settings redesign drew it as the page system's rows.
  *
  * ── WHY ONE COMPONENT AND NOT TWO ─────────────────────────────────────────────────────
  *
- * Statuses and kinds differ in exactly one column (the category select) and in nothing
- * else: same rename, same drag, same keyboard move, same remove-with-migrate-to, same
- * refusal surface. Two components that are ninety per cent identical drift, and they
- * drift in the half nobody opened recently. The category column is a prop.
+ * Statuses and task types differ in their grouping (a status belongs to one of the fixed
+ * status groups, a type to none) and in what a row carries (a status icon, a type's glyph
+ * and the default marker). Everything else is the same: rename in place, move within the
+ * group, delete with a migrate-to, add inside the group, the same refusal surface. Two
+ * components that are ninety per cent identical drift, and they drift in the half nobody
+ * opened recently.
+ *
+ * ── GROUP BY GROUP ────────────────────────────────────────────────────────────────────
+ *
+ * Lists show statuses group by group in a fixed order, then in configured order inside each
+ * group, so the editor shows them the same way: one `PageGroup` per status group, a new
+ * status is added inside the group it belongs to, and "Move up" means up among its group.
+ * The draft still holds the ONE flat order the store keeps (form/vocabulary-draft.ts):
+ * moving within a group is a move to the flat index of the neighbouring row of the same
+ * group, which swaps the two and leaves every other group's order as it was.
  *
  * ── A DRAFT, SAVED AS ONE BATCH ───────────────────────────────────────────────────────
  *
- * Every operation this list ever had is still here — add, rename, recategorize,
- * reorder (drag, buttons, alt+arrow), remove with a migrate-to target — and each one is
- * still the op settings-ops.ts builds for it. What changed is WHEN it is posted: ops now
- * accumulate in a `VocabularyDraft` (form/vocabulary-draft.ts), the list paints the
- * draft, and Save posts the ordered batch through the dialog's `applyTo` — the same
- * all-or-nothing store call the MCP tools make. The response is the whole envelope, so
- * a successful save snaps the list to exactly what the store holds; nothing merges.
+ * Every operation is still the op settings-ops.ts builds for it, accumulated in a
+ * `VocabularyDraft`; Save posts the ordered batch through the dialog's `applyTo`, the same
+ * all-or-nothing store call the MCP tools make. Discard drops the draft. A refusal keeps it,
+ * and the store's sentence lands on the row it names (`attributeRefusal`) and above the
+ * footer. While a draft is dirty, the served vocabulary moving underneath is a notice with
+ * Reload and Keep, never a silent overwrite. A row deleted in the draft stays on screen,
+ * struck through, with Undo: Undo replays the draft's ops without that removal.
  *
- * Cancel drops the draft. A refusal keeps it, and the store's sentence lands
- * on the row it names (`attributeRefusal`) or on the section when it names none.
- * While a draft is dirty, the served vocabulary moving underneath — another tab, an
- * agent through MCP, the CLI — is a conflict banner, never a silent overwrite.
+ * ── TASK TYPES ALSO SAVE TWO SETTINGS (R5d, STA-184; the default type) ────────────────
  *
- * ── THE KINDS EDITOR ALSO EDITS `kinds.appearance` (R5d, STA-184) ─────────────────────
+ * A type's glyph (`kinds.appearance`) and the default type (`kinds.default`) are registered
+ * settings, posted to `target: "settings"` and held as a SECOND draft beside the vocabulary
+ * ops, because the store lets both name only CONFIGURED kinds: a glyph or a default for a
+ * type the same draft is adding can only be written after the kinds batch lands. Save posts
+ * the kinds ops first and then ONE settings batch (`kindSettingsOps`); a refusal of the
+ * second leaves the vocabulary saved and the settings half dirty.
  *
- * A kind's row carries its glyph, and "Change" opens the `GlyphPicker` under it. That
- * choice is a SECOND draft — the `kinds.appearance` map, a registered setting, posted to
- * `target: "settings"` — held beside the vocabulary ops rather than inside them, because
- * the store lets that map name only CONFIGURED kinds: a glyph for a kind the same draft
- * is adding can only be written after the kinds batch lands. Save therefore posts the
- * ops first and the map second, and a refusal on the second cannot re-post the first.
- *
- * The user sees ONE form all the same: one dirty state (the union), one ActionBar whose
- * summary counts both, one Cancel that drops both, one guard, and one conflict banner
- * for either half moving underneath.
+ * The person sees ONE form all the same: one dirty state (the union), one footer counting
+ * both, one Discard that drops both, one guard, one conflict notice for either half.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Ellipsis, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ArrowDown, ArrowUp, CornerDownRight, Ellipsis, Loader2, Palette, Plus, Star, Trash2 } from "lucide-react";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,38 +51,31 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useBackToClose } from "@/lib/back-to-close";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { KindAppearance } from "@/lib/kind-appearance";
 import { cn } from "@/lib/utils";
 import type { Refusal } from "@/lib/refusal";
-import { titleCaseId, type SettingOp } from "@/lib/settings";
-import type { StatusCategory, VocabularyOp } from "@/lib/types";
+import type { SettingOp } from "@/lib/settings";
+import { STATUS_CATEGORIES, type StatusCategory, type VocabularyOp } from "@/lib/types";
+import { useViewedFromAnotherDevice } from "./another-device";
 import { actionBarState, attributeRefusal, snapshotSignature } from "./form/form-model";
 import { GlyphPicker, type SanitizeSvg } from "./glyph-picker/GlyphPicker";
 import { GlyphPreview, PREVIEW_SIZES } from "./glyph-picker/GlyphPreview";
 import {
   changedGlyphs,
   draftAppearance,
-  glyphMapOps,
   isGlyphMapDirty,
+  kindSettingsOps,
   NO_GLYPHS,
   toStoredGlyph,
   withGlyph,
   type GlyphMap,
 } from "./glyph-picker/glyph-picker-model";
-import {
-  ActionBar,
-  ConflictBanner,
-  DestructiveConfirm,
-  Field,
-  InlineError,
-  Section,
-} from "./form/primitives";
-import { ReorderList } from "./form/ReorderList";
 import { useDraft } from "./form/useDraft";
 import {
   applyDraftOp,
@@ -97,15 +95,18 @@ import {
   validateVocabularyId,
   type VocabularyRow,
 } from "./settings-ops";
+import { CONTROL, ICON_BUTTON, Notice, PageFooter, PageGroup, Row, Rows, StateChip, TAP } from "./page/blocks";
 
 /**
- * The Kinds editor's second half — R5d (STA-184). Absent for Statuses, which have no
- * appearance to configure, so the whole picker is one optional prop and one arm.
+ * The Task types editor's second half: the glyph map and the default type. Absent for
+ * Statuses, which have neither, so the whole of it is one optional prop.
  */
-export interface GlyphEditing {
+export interface KindSettingsEditing {
   /** The served `kinds.appearance` map. `servedGlyphMap(envelope)` produces it. */
-  served: GlyphMap;
-  /** Post the map's op to `target: "settings"`. Same `applyTo` as every other write. */
+  glyphs: GlyphMap;
+  /** The served `kinds.default`: the type a new task gets when none is named. */
+  defaultKind: string;
+  /** Post the settings batch to `target: "settings"`. Same `applyTo` as every other write. */
   write: (ops: SettingOp[]) => Promise<Refusal | null>;
   /** `POST /api/glyph/sanitize`, injected so a test needs no fetch. */
   sanitize: SanitizeSvg;
@@ -117,282 +118,144 @@ export interface VocabularyListProps {
   rows: VocabularyRow[];
   /** How many issues carry each id. A missing entry means "not known"; see `needsMigrate`. */
   usage: Record<string, number>;
-  /** Statuses only: the fixed category set the select offers. */
+  /** Statuses only: the status groups, in the order lists show them. */
   categories?: readonly StatusCategory[];
-  /** Categories the store writes into, named in the removal warning. */
+  /** Groups that must keep at least one status: their last one cannot be deleted. */
   requiredCategories?: readonly string[];
   /** Post the ordered batch. Resolves null when the store accepted it, else its refusal. */
   write: (ops: VocabularyOp[]) => Promise<Refusal | null>;
-  /** Kinds only: the glyph half of this editor. Without it no row shows a picker. */
-  glyphs?: GlyphEditing;
+  /** Task types only: the glyph and default-type half of this editor. */
+  kindSettings?: KindSettingsEditing;
   /** The shell's unsaved-changes guard listens here. */
   onDirtyChange?: (dirty: boolean) => void;
-  /**
-   * Rows (a table, on a wide pane) or cards (a narrow one). Absent: decided by the width
-   * the list actually has (`useListLayout`), so a phone and a tablet's settings pane get
-   * cards and a desk gets the table. Tests pass it to render either.
-   */
-  layout?: VocabularyLayout;
 }
 
-export type VocabularyLayout = "table" | "cards";
+/** What each status group is called on this page, and what it does, in a few words. */
+export const STATUS_GROUPS: Record<StatusCategory, { title: string; hint: string }> = {
+  unstarted: { title: "Not started", hint: "Not ready to pick up" },
+  ready: { title: "Ready", hint: "Can be picked up" },
+  active: { title: "In progress", hint: "Being worked on" },
+  review: { title: "In review", hint: "Waiting for a review" },
+  gated: { title: "Awaiting approval", hint: "Waiting for a person to approve" },
+  blocked: { title: "Blocked", hint: "Waiting on something else" },
+  done: { title: "Done", hint: "Finished" },
+  cancelled: { title: "Cancelled", hint: "Dropped" },
+};
+
+// ---------------------------------------------------------------- pure helpers (tested)
+
+/** "63 tasks", "1 task", "Not used"; nothing when the count is not known. */
+export function usageText(count: number | null): string | null {
+  if (count === null) return null;
+  if (count === 0) return "Not used";
+  return count === 1 ? "1 task" : `${count} tasks`;
+}
 
 /**
- * Below this many pixels the table's fixed columns (handle, id, label, category, usage,
- * three buttons ≈ 640px) no longer fit, and each entry becomes a card.
+ * The id a new entry gets from its label until the person edits the id themselves:
+ * "Awaiting QA" -> `awaiting_qa`. Only a suggestion; `validateVocabularyId` still judges it.
  */
-export const VOCABULARY_CARDS_BELOW = 640;
-
-/** Which layout the list's own width allows — measured, and re-measured as it changes. */
-function useListLayout(forced: VocabularyLayout | undefined): [React.RefObject<HTMLDivElement | null>, VocabularyLayout] {
-  const ref = useRef<HTMLDivElement>(null);
-  const [measured, setMeasured] = useState<VocabularyLayout>(() =>
-    // Before the first measurement: a narrow window cannot hold the table anywhere.
-    typeof window !== "undefined" && window.innerWidth < 1000 ? "cards" : "table",
-  );
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (forced || !node || typeof ResizeObserver === "undefined") return;
-    const measure = () => setMeasured(node.clientWidth < VOCABULARY_CARDS_BELOW ? "cards" : "table");
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [forced]);
-  return [ref, forced ?? measured];
+export function idFromLabel(label: string): string {
+  return label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^[^a-z]+/, "")
+    .replace(/_+$/, "")
+    .slice(0, 32)
+    .replace(/_+$/, "");
 }
+
+/**
+ * The flat indexes for moving `id` one step within its group, or null at the group's end.
+ * Rows of other groups between the two are stepped over and keep their order.
+ */
+export function groupMove(rows: readonly VocabularyRow[], id: string, direction: "up" | "down"): [number, number] | null {
+  const from = rows.findIndex((row) => row.id === id);
+  if (from === -1) return null;
+  const category = rows[from]!.category;
+  const step = direction === "up" ? -1 : 1;
+  for (let to = from + step; to >= 0 && to < rows.length; to += step) {
+    if (rows[to]!.category === category) return [from, to];
+  }
+  return null;
+}
+
+export interface RowMenuModel {
+  moveUp: boolean;
+  moveDown: boolean;
+  /** Statuses: the other groups this one can move to, in list order. */
+  moveTo: StatusCategory[];
+  /** Why Delete cannot be chosen, or null when it can. */
+  deleteBlocked: string | null;
+  /** Task types: "Set as default" is offered (not on the default itself). */
+  setDefault: boolean;
+  /** Task types: "Change icon" is offered. */
+  changeIcon: boolean;
+}
+
+/** What a row's ⋯ menu offers, and what it refuses with which reason. */
+export function rowMenu(input: {
+  row: VocabularyRow;
+  rows: readonly VocabularyRow[];
+  categories?: readonly StatusCategory[];
+  requiredCategories?: readonly string[];
+  isDefault?: boolean;
+  glyphs?: boolean;
+}): RowMenuModel {
+  const { row, rows, categories, requiredCategories } = input;
+  const category = row.category;
+  const lastOfRequired =
+    category !== undefined &&
+    (requiredCategories ?? []).includes(category) &&
+    rows.filter((other) => other.category === category).length <= 1;
+  return {
+    moveUp: groupMove(rows, row.id, "up") !== null,
+    moveDown: groupMove(rows, row.id, "down") !== null,
+    moveTo: category && categories ? categories.filter((other) => other !== category) : [],
+    deleteBlocked: lastOfRequired
+      ? `Every workspace needs a status in "${STATUS_GROUPS[category!]?.title ?? category}", so the last one stays.`
+      : null,
+    setDefault: input.isDefault === false,
+    changeIcon: input.glyphs === true,
+  };
+}
+
+/**
+ * The draft without the removal of `id`: every other op replayed, in order, onto the served
+ * rows. Null when nothing is left, which is a clean form.
+ */
+export function undoRemoval(served: VocabularyDraft, ops: readonly VocabularyOp[], id: string): VocabularyDraft | null {
+  const kept = ops.filter((op) => !(op.op === "remove" && op.id === id));
+  if (kept.length === 0) return null;
+  return kept.reduce(applyDraftOp, served);
+}
+
+/** Where a type that is no longer there leaves the default: the served one if it stays, else the first left. */
+export function defaultAfterRemoval(input: { removing: string; draftDefault: string; servedDefault: string; rows: readonly VocabularyRow[] }): string {
+  if (input.removing !== input.draftDefault) return input.draftDefault;
+  const left = input.rows.filter((row) => row.id !== input.removing);
+  if (left.some((row) => row.id === input.servedDefault)) return input.servedDefault;
+  return left[0]?.id ?? "";
+}
+
+// ---------------------------------------------------------------- the page
 
 const NO_MIGRATE = "__none__";
 
-/** The editable middle of a row: glyph, id, label field, category select, usage count. */
-function RowFields({
-  row,
-  target,
-  categories,
-  usageCount,
-  disabled,
-  glyph,
-  onRename,
-  onRecategorize,
-  cards = false,
-}: {
-  cards?: boolean;
-  row: VocabularyRow;
-  target: "statuses" | "kinds";
-  categories?: readonly StatusCategory[];
-  usageCount: number | null;
-  disabled: boolean;
-  /** Kinds only (R5d): what this kind wears under the draft, and the control that opens the picker. */
-  glyph?: { appearance: KindAppearance; open: boolean; panelId: string; onToggle: () => void };
-  onRename: (id: string, label: string) => void;
-  onRecategorize: (id: string, category: StatusCategory) => void;
-}) {
-  // Holds what the user is typing; the row is re-keyed on its label (see the list), so a
-  // committed rename, a Cancel or a Reload re-seeds it without fighting the caret.
-  const [label, setLabel] = useState(row.label);
-  const commit = useCallback(() => {
-    if (labelChanged(row, label)) onRename(row.id, label);
-    else setLabel(row.label);
-  }, [label, onRename, row]);
-
-  const labelInput = (
-    <Input
-      value={label}
-      aria-label={`Label for ${row.id}`}
-      disabled={disabled}
-      onChange={(event) => setLabel(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          commit();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          setLabel(row.label);
-        }
-      }}
-      className={cards ? "h-11 min-w-0 flex-1 text-[16px]" : "h-7 min-w-0 flex-1 text-[13px]"}
-    />
-  );
-
-  /**
-   * THE CARD: what a person reads first on top — the name, editable in place, full width —
-   * then the group it belongs to and how many tasks use it, then the id in small print for
-   * whoever needs it. Every control is a 44px target.
-   */
-  if (cards) {
-    return (
-      <div data-vocabulary-card={row.id} className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex items-center gap-2">
-          {target === "statuses" && row.category ? (
-            <StatusIcon status={row.id} category={row.category} className="shrink-0" />
-          ) : null}
-          {glyph ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              data-glyph-change={row.id}
-              aria-label={`Change glyph for ${row.label}`}
-              aria-expanded={glyph.open}
-              aria-controls={glyph.panelId}
-              disabled={disabled}
-              onClick={glyph.onToggle}
-              className="size-11 shrink-0"
-            >
-              <GlyphPreview kind={row.id} appearance={glyph.appearance} size={PREVIEW_SIZES.row} />
-            </Button>
-          ) : null}
-          {labelInput}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          {target === "statuses" && categories ? (
-            <Select
-              value={row.category}
-              disabled={disabled}
-              onValueChange={(value) => onRecategorize(row.id, value as StatusCategory)}
-            >
-              <SelectTrigger
-                aria-label={`Category for ${row.id}`}
-                className="h-11 min-w-[9rem] flex-1 text-[15px] data-[size=default]:h-11"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {categories.map((category) => (
-                  <SelectItem key={category} value={category} className="min-h-11">
-                    {category}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
-          {usageCount === null ? null : (
-            <span data-vocabulary-usage className="text-[13px] whitespace-nowrap text-muted-foreground">
-              {usageCount === 1 ? "Used by 1 task" : `Used by ${usageCount} tasks`}
-            </span>
-          )}
-        </div>
-        <span className="truncate font-mono text-[11px] text-text-tertiary" title={row.id}>
-          ID {row.id}
-        </span>
-      </div>
-    );
-  }
-
-  return (
-    <>
-      {target === "statuses" && row.category ? (
-        <StatusIcon status={row.id} category={row.category} className="shrink-0" />
-      ) : null}
-
-      {/*
-        The kind's glyph IS the control that changes it — the thing you want to change is
-        the thing you press, and the row already has more chrome than columns. `Change` is
-        the accessible name because the picture cannot be one, and `aria-expanded` says
-        the panel below this row is what the press opens.
-      */}
-      {glyph ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          data-glyph-change={row.id}
-          aria-label={`Change glyph for ${row.label}`}
-          aria-expanded={glyph.open}
-          aria-controls={glyph.panelId}
-          disabled={disabled}
-          onClick={glyph.onToggle}
-          className="shrink-0"
-        >
-          <GlyphPreview kind={row.id} appearance={glyph.appearance} size={PREVIEW_SIZES.row} />
-        </Button>
-      ) : null}
-
-      <span className="w-36 shrink-0 truncate font-mono text-[11px] text-text-tertiary" title={row.id}>
-        {row.id}
-      </span>
-
-      {labelInput}
-
-      {target === "statuses" && categories ? (
-        <Select
-          value={row.category}
-          disabled={disabled}
-          onValueChange={(value) => onRecategorize(row.id, value as StatusCategory)}
-        >
-          <SelectTrigger size="sm" aria-label={`Category for ${row.id}`} className="w-[8.5rem] shrink-0 text-[12px]">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {categories.map((category) => (
-              <SelectItem key={category} value={category}>
-                {category}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      ) : null}
-
-      <span className="w-16 shrink-0 text-right font-mono text-[11px] text-text-tertiary">
-        {usageCount === null ? "" : `${usageCount}`}
-      </span>
-    </>
-  );
-}
-
 /**
- * The migrate-to picker. REQUIRED when anything still carries this row; absent entirely
- * when nothing does — "move 0 rows onto something" is not a decision worth offering.
+ * 44px touch targets for the controls this page composes itself, drawn at 24px and 28px: the
+ * invisible area grows on a coarse pointer, never the control (the blocks' `TAP` is for 32px).
  */
-function RemoveConfirm({
-  row,
-  needsMigrate,
-  usageCount,
-  candidates,
-  disabled,
-  onRemove,
-  onCancel,
-}: {
-  row: VocabularyRow;
-  needsMigrate: boolean;
-  usageCount: number | null;
-  candidates: VocabularyRow[];
-  disabled: boolean;
-  onRemove: (id: string, migrateTo: string | null) => void;
-  onCancel: () => void;
-}) {
-  const [migrateTo, setMigrateTo] = useState<string>(NO_MIGRATE);
-  return (
-    <DestructiveConfirm
-      message={
-        needsMigrate
-          ? `${usageCount === null ? "Some" : usageCount} ${usageCount === 1 ? "issue" : "issues"} still carry "${row.label}". Move them to:`
-          : `Remove "${row.label}"?`
-      }
-      confirmLabel="Remove"
-      confirmDisabled={needsMigrate && migrateTo === NO_MIGRATE}
-      disabled={disabled}
-      onConfirm={() => onRemove(row.id, migrateTo === NO_MIGRATE ? null : migrateTo)}
-      onCancel={onCancel}
-    >
-      {needsMigrate ? (
-        <Select value={migrateTo} onValueChange={setMigrateTo} disabled={disabled}>
-          <SelectTrigger size="sm" aria-label={`Migrate ${row.id} to`} className="w-[11rem] text-[12px]">
-            <SelectValue placeholder="Choose a target…" />
-          </SelectTrigger>
-          <SelectContent>
-            {candidates.map((candidate) => (
-              <SelectItem key={candidate.id} value={candidate.id}>
-                {candidate.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      ) : null}
-    </DestructiveConfirm>
-  );
+const TAP_24 = "relative before:absolute before:inset-x-0 before:-inset-y-1 pointer-coarse:before:-inset-y-2.5";
+const TAP_28 = "relative before:absolute before:inset-x-0 before:-inset-y-1 pointer-coarse:before:-inset-y-2";
+
+interface KindSettingsDraft {
+  glyphs: GlyphMap;
+  defaultKind: string;
 }
+
+const NO_KIND_SETTINGS: KindSettingsDraft = { glyphs: NO_GLYPHS, defaultKind: "" };
 
 export function VocabularyList({
   target,
@@ -401,12 +264,9 @@ export function VocabularyList({
   categories,
   requiredCategories,
   write,
-  glyphs,
+  kindSettings,
   onDirtyChange,
-  layout: forcedLayout,
 }: VocabularyListProps) {
-  const [measureRef, layout] = useListLayout(forcedLayout);
-  const cards = layout === "cards";
   const served = useMemo(() => emptyDraft(rows, usage), [rows, usage]);
   const draft = useDraft<VocabularyDraft>({
     served,
@@ -417,27 +277,40 @@ export function VocabularyList({
   const { value, dirty, status, refusal, conflict } = draft;
   const painted = value.rows;
 
-  // The glyph half (R5d). Always a hook — hooks cannot be conditional — but with no
-  // `glyphs` prop it is a draft over an empty map that nothing can ever make dirty.
-  const glyphServed = glyphs?.served ?? NO_GLYPHS;
-  const glyphWrite = glyphs?.write;
-  const glyphDraft = useDraft<GlyphMap>({
-    served: glyphServed,
-    signature: snapshotSignature([glyphServed]),
-    isDirty: (next) => isGlyphMapDirty(next, glyphServed),
+  // The settings half. Always a hook — hooks cannot be conditional — but with no
+  // `kindSettings` it is a draft that nothing can ever make dirty.
+  const servedGlyphs = kindSettings?.glyphs;
+  const servedDefault = kindSettings?.defaultKind;
+  const settingsServed = useMemo<KindSettingsDraft>(
+    () => (servedGlyphs === undefined ? NO_KIND_SETTINGS : { glyphs: servedGlyphs, defaultKind: servedDefault ?? "" }),
+    [servedGlyphs, servedDefault],
+  );
+  const settingsWrite = kindSettings?.write;
+  const settingsDraft = useDraft<KindSettingsDraft>({
+    served: settingsServed,
+    signature: snapshotSignature([settingsServed.glyphs, settingsServed.defaultKind]),
+    isDirty: (next) =>
+      isGlyphMapDirty(next.glyphs, settingsServed.glyphs) || next.defaultKind !== settingsServed.defaultKind,
     write: async (next) => {
-      const ops = glyphMapOps(glyphServed, next, painted.map((row) => row.id));
+      const ops = kindSettingsOps({
+        glyphs: { served: settingsServed.glyphs, draft: next.glyphs },
+        defaultKind: { served: settingsServed.defaultKind, draft: next.defaultKind },
+        configured: painted.map((row) => row.id),
+      });
       // A draft that came back to what the server holds posts nothing: the store refuses
       // an empty batch, and it would be right to.
-      return ops.length === 0 || !glyphWrite ? null : glyphWrite(ops);
+      return ops.length === 0 || !settingsWrite ? null : settingsWrite(ops);
     },
   });
+  const settings = settingsDraft.value;
 
-  const disabled = status === "pending" || glyphDraft.status === "pending";
-  const anyDirty = dirty || glyphDraft.dirty;
-  const anyConflict = conflict || glyphDraft.conflict;
+  const remote = useViewedFromAnotherDevice();
+  const pending = status === "pending" || settingsDraft.status === "pending";
+  const disabled = pending || remote;
+  const anyDirty = dirty || settingsDraft.dirty;
+  const anyConflict = conflict || settingsDraft.conflict;
 
-  // ONE dirty state reaches the shell's guard, because the user made one form's worth of
+  // ONE dirty state reaches the shell's guard, because the person made one form's worth of
   // changes. `useDraft`'s own reporting is left unused for exactly that reason.
   useEffect(() => {
     onDirtyChange?.(anyDirty);
@@ -445,311 +318,714 @@ export function VocabularyList({
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const edit = useCallback((op: VocabularyOp) => draft.set(applyDraftOp(draft.value, op)), [draft]);
-  const onMove = useCallback((from: number, to: number) => draft.set(moveDraftRow(draft.value, from, to)), [draft]);
 
-  /** Kinds ops first, then the appearance map: the store lets the map name only configured kinds. */
+  /** Where focus goes once a keyboard move has re-rendered the list. */
+  const pendingFocus = useRef<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const moveInGroup = useCallback(
+    (id: string, direction: "up" | "down", focus?: string) => {
+      const move = groupMove(draft.value.rows, id, direction);
+      if (!move) return;
+      if (focus) pendingFocus.current = focus;
+      draft.set(moveDraftRow(draft.value, move[0], move[1]));
+    },
+    [draft],
+  );
+  useEffect(() => {
+    const selector = pendingFocus.current;
+    if (!selector) return;
+    pendingFocus.current = null;
+    root.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: false });
+  });
+
+  /** Kinds ops first, then the settings batch: the store lets it name only configured kinds. */
   const saveAll = useCallback(async () => {
     if (dirty && !(await draft.save())) return;
-    if (glyphDraft.dirty) await glyphDraft.save();
-  }, [dirty, draft, glyphDraft]);
+    if (settingsDraft.dirty) await settingsDraft.save();
+  }, [dirty, draft, settingsDraft]);
 
-  const cancelAll = useCallback(() => {
+  const discardAll = useCallback(() => {
     draft.cancel();
-    glyphDraft.cancel();
-  }, [draft, glyphDraft]);
+    settingsDraft.cancel();
+    setPicking(null);
+    setConfirming(null);
+  }, [draft, settingsDraft]);
 
   const keepAll = useCallback(() => {
     draft.keep();
-    glyphDraft.keep();
-  }, [draft, glyphDraft]);
+    settingsDraft.keep();
+  }, [draft, settingsDraft]);
 
   const [picking, setPicking] = useState<string | null>(null);
-  const glyphPanelId = (id: string) => `glyph-panel-row-${id}`;
-
-  /**
-   * The row the store's refusal is about, or null when it is about the batch. Either
-   * half can refuse — a duplicate id, or a glyph the store's own validator rejected —
-   * and both sentences are attributed the same way, to the same rows.
-   */
-  const refused = refusal ?? glyphDraft.refusal;
-  const refusedRow = refused ? attributeRefusal(refused.message, draftRefusalTargets(value)) : null;
-  const rowErrors: Record<string, string> = refused && refusedRow ? { [refusedRow]: refused.message } : {};
-  const sectionError = refused && !refusedRow ? refused.message : null;
-
   const [confirming, setConfirming] = useState<string | null>(null);
-  const [newId, setNewId] = useState("");
-  const [newLabel, setNewLabel] = useState("");
-  const [newCategory, setNewCategory] = useState<StatusCategory>("unstarted");
-  const idError = useMemo(
-    () => (newId.trim() === "" ? null : validateVocabularyId(newId, painted)),
-    [newId, painted],
+  const [adding, setAdding] = useState<string | null>(null);
+
+  const remove = useCallback(
+    (id: string, migrateTo: string | null) => {
+      edit(removeOp(id, migrateTo));
+      setConfirming(null);
+      if (picking === id) setPicking(null);
+      if (kindSettings) {
+        const nextDefault = defaultAfterRemoval({
+          removing: id,
+          draftDefault: settings.defaultKind,
+          servedDefault: settingsServed.defaultKind,
+          rows: painted,
+        });
+        if (nextDefault !== settings.defaultKind) settingsDraft.set({ ...settings, defaultKind: nextDefault });
+      }
+    },
+    [edit, kindSettings, painted, picking, settings, settingsDraft, settingsServed.defaultKind],
   );
 
-  const noun = target === "statuses" ? "status" : "kind";
-  const changes = value.ops.length + (glyphs ? changedGlyphs(glyphServed, glyphDraft.value) : 0);
+  const undo = useCallback(
+    (id: string) => {
+      const next = undoRemoval(served, value.ops, id);
+      if (next) draft.set(next);
+      else draft.cancel();
+      // Bringing back the served default brings back the default with it.
+      if (kindSettings && id === settingsServed.defaultKind && settings.defaultKind !== id) {
+        settingsDraft.set({ ...settings, defaultKind: id });
+      }
+    },
+    [draft, kindSettings, served, settings, settingsDraft, settingsServed.defaultKind, value.ops],
+  );
+
+  /**
+   * The row the store's refusal is about, or null when it is about the batch. Either half can
+   * refuse — a duplicate id, a glyph the store's validator rejected, a default it will not take
+   * — and both sentences are attributed the same way, to the same rows.
+   */
+  const refused = refusal ?? settingsDraft.refusal;
+  const refusedRow = refused ? attributeRefusal(refused.message, draftRefusalTargets(value)) : null;
+
+  const servedById = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
+  const paintedIds = useMemo(() => new Set(painted.map((row) => row.id)), [painted]);
+  const deleted = rows.filter((row) => !paintedIds.has(row.id));
+
+  const noun = target === "statuses" ? "status" : "type";
+  const defaultChanged = settings.defaultKind !== settingsServed.defaultKind ? 1 : 0;
+  const changes = value.ops.length + changedGlyphs(settingsServed.glyphs, settings.glyphs) + defaultChanged;
   const bar = actionBarState({
     dirty: anyDirty,
-    status: status === "idle" ? glyphDraft.status : status,
+    status: status === "idle" ? settingsDraft.status : status,
     blocked: anyConflict,
   });
 
-  return (
-    <Section error={sectionError}>
-      {anyConflict ? (
-        <ConflictBanner what={`${noun} list`} onReload={cancelAll} onKeep={keepAll} />
-      ) : null}
+  const servedDefaultGone = kindSettings !== undefined && servedById.has(settingsServed.defaultKind) && !paintedIds.has(settingsServed.defaultKind);
+  const labelOf = (id: string) => painted.find((row) => row.id === id)?.label ?? servedById.get(id)?.label ?? id;
 
-      <div ref={measureRef} data-vocabulary-layout={layout} />
-      {cards ? null : (
-        <div className="flex items-center gap-2 px-2 text-[11px] tracking-[var(--tracking-eyebrow)] text-text-tertiary uppercase">
-          <span className="w-[1.6rem] shrink-0" />
-          {target === "statuses" ? <span className="w-4 shrink-0" /> : null}
-          {glyphs ? <span className="w-8 shrink-0">glyph</span> : null}
-          <span className="w-36 shrink-0">id</span>
-          <span className="flex-1">label</span>
-          {target === "statuses" ? <span className="w-[8.5rem] shrink-0">category</span> : null}
-          <span className="w-16 shrink-0 text-right">in use</span>
-          <span className="w-[6.5rem] shrink-0" />
-        </div>
-      )}
-
-      <ReorderList
-        items={painted}
-        getId={(row) => row.id}
-        getLabel={(row) => row.label}
-        disabled={disabled}
-        onMove={onMove}
-        rowState={(row) => ({ invalid: row.id in rowErrors })}
-        cards={cards}
-        renderItem={(row) => (
-          <RowFields
-            // The label, not just the id: a committed rename, Cancel and Reload each
-            // re-seed the field without a controlled input fighting the caret.
+  const renderRow = (row: VocabularyRow) => {
+    const before = servedById.get(row.id);
+    const mark = !before ? "New" : before.label !== row.label || before.category !== row.category ? "Edited" : null;
+    const isDefault = kindSettings ? settings.defaultKind === row.id : undefined;
+    const menu = rowMenu({ row, rows: painted, categories, requiredCategories, isDefault, glyphs: kindSettings !== undefined });
+    const usageCount = value.usage[row.id] ?? null;
+    const onKeyDown = (focus: string) => (event: KeyboardEvent) => {
+      // alt+arrow, not bare arrow: bare arrows belong to the label field.
+      if (!event.altKey || disabled || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+      event.preventDefault();
+      moveInGroup(row.id, event.key === "ArrowUp" ? "up" : "down", `[data-vocabulary-row="${row.id}"] ${focus}`);
+    };
+    return (
+      <Row
+        key={row.id}
+        data-vocabulary-row={row.id}
+        data-invalid={refusedRow === row.id ? "" : undefined}
+        className={cn(
+          // The title's own clipping would cut the label field's touch area to its line.
+          "hover:bg-surface-hover [&_span:has(>label[data-tap])]:overflow-visible",
+          refusedRow === row.id && "bg-[var(--plain-risk-bg)]",
+        )}
+        icon={
+          kindSettings ? (
+            <button
+              type="button"
+              data-glyph-change={row.id}
+              aria-label={`Change icon for ${row.label}`}
+              aria-expanded={picking === row.id}
+              aria-controls={`glyph-panel-row-${row.id}`}
+              title="Change icon"
+              disabled={disabled}
+              onClick={() => setPicking((open) => (open === row.id ? null : row.id))}
+              className={cn(ICON_BUTTON, "text-foreground")}
+            >
+              <GlyphPreview kind={row.id} appearance={draftAppearance(settings.glyphs, row)} size={PREVIEW_SIZES.row} />
+            </button>
+          ) : row.category ? (
+            <StatusIcon status={row.id} category={row.category} />
+          ) : undefined
+        }
+        title={
+          <LabelField
+            // The label, not just the id: a committed rename, Discard and Reload each re-seed
+            // the field without a controlled input fighting the caret.
             key={`${row.id}:${row.label}`}
             row={row}
-            target={target}
-            categories={categories}
-            usageCount={value.usage[row.id] ?? null}
             disabled={disabled}
-            glyph={
-              glyphs
-                ? {
-                    appearance: draftAppearance(glyphDraft.value, row),
-                    open: picking === row.id,
-                    panelId: glyphPanelId(row.id),
-                    onToggle: () => setPicking((open) => (open === row.id ? null : row.id)),
-                  }
-                : undefined
-            }
-            onRename={(id, label) => edit(renameOp(id, label))}
-            onRecategorize={(id, category) => edit(recategorizeOp(id, category))}
-            cards={cards}
+            onRename={(label) => edit(renameOp(row.id, label))}
+            onKeyDown={onKeyDown("[data-vocabulary-label]")}
           />
-        )}
-        renderActions={(row, index) =>
-          cards ? (
-            /*
-              One ⋯ menu instead of four small buttons: moving and removing are the rare
-              things done to an entry, and on a narrow card they would crowd out its name.
-            */
-            <CardMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`More for ${row.label}`}
-                  data-vocabulary-more={row.id}
-                  disabled={disabled}
-                  className="size-11 shrink-0"
-                >
-                  <Ellipsis className="size-5" aria-hidden />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-48">
-                <DropdownMenuItem
-                  className="min-h-11 text-[15px]"
-                  disabled={index === 0}
-                  onSelect={() => onMove(index, index - 1)}
-                >
-                  <ArrowUp aria-hidden />
-                  Move up
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="min-h-11 text-[15px]"
-                  disabled={index === painted.length - 1}
-                  onSelect={() => onMove(index, index + 1)}
-                >
-                  <ArrowDown aria-hidden />
-                  Move down
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
-                  className="min-h-11 text-[15px]"
-                  onSelect={() => setConfirming(row.id)}
-                >
-                  <Trash2 aria-hidden />
-                  Remove…
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </CardMenu>
-          ) : (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={`Remove ${row.label}`}
-              disabled={disabled}
-              onClick={() => setConfirming((open) => (open === row.id ? null : row.id))}
-            >
-              <Trash2 className="size-3.5" aria-hidden />
-            </Button>
-          )
         }
-        renderBelow={(row) => (
+        aside={<code className="font-mono">{row.id}</code>}
+        trailing={
           <>
-            {rowErrors[row.id] ? <InlineError>{rowErrors[row.id]}</InlineError> : null}
-            {glyphs && picking === row.id ? (
-              <div id={glyphPanelId(row.id)} className="pt-2">
-                <GlyphPicker
-                  kind={row}
-                  appearance={draftAppearance(glyphDraft.value, row)}
-                  isDefault={glyphDraft.value[row.id] === undefined}
-                  disabled={disabled}
-                  sanitize={glyphs.sanitize}
-                  onChoose={(choice) =>
-                    glyphDraft.set(withGlyph(glyphDraft.value, row.id, toStoredGlyph(choice, row.label)))
-                  }
-                  onReset={() => glyphDraft.set(withGlyph(glyphDraft.value, row.id, null))}
-                  onClose={() => setPicking(null)}
-                />
-              </div>
-            ) : null}
-            {confirming === row.id ? (
-              <RemoveConfirm
-                row={row}
-                // Not known -> ask anyway. See `requiresMigrateTo` in lib/settings.ts.
-                needsMigrate={(value.usage[row.id] ?? 1) > 0}
-                usageCount={value.usage[row.id] ?? null}
-                candidates={migrateCandidates(painted, row.id)}
-                disabled={disabled}
-                onRemove={(id, migrateTo) => {
-                  edit(removeOp(id, migrateTo));
-                  setConfirming(null);
-                }}
-                onCancel={() => setConfirming(null)}
-              />
-            ) : null}
+            {mark ? <span className="text-label text-text-tertiary">{mark}</span> : null}
+            {isDefault ? <StateChip tone="ok">Default</StateChip> : null}
+            {usageCount === null ? null : (
+              <span data-vocabulary-usage className="text-label whitespace-nowrap text-text-tertiary tabular-nums">
+                {usageText(usageCount)}
+              </span>
+            )}
+            <RowMenu
+              row={row}
+              menu={menu}
+              disabled={disabled}
+              onKeyDown={onKeyDown("[data-vocabulary-more]")}
+              onMove={(direction) => moveInGroup(row.id, direction, `[data-vocabulary-row="${row.id}"] [data-vocabulary-more]`)}
+              onMoveTo={(category) => edit(recategorizeOp(row.id, category))}
+              onSetDefault={() => settingsDraft.set({ ...settings, defaultKind: row.id })}
+              onChangeIcon={() => setPicking(row.id)}
+              onDelete={() => setConfirming(row.id)}
+            />
           </>
-        )}
+        }
+        below={
+          refusedRow === row.id || picking === row.id || confirming === row.id ? (
+            <div className="space-y-2">
+              {refusedRow === row.id && refused ? (
+                <p role="alert" className="text-label text-[var(--plain-risk-fg)]">
+                  {refused.message}
+                </p>
+              ) : null}
+              {kindSettings && picking === row.id ? (
+                <div id={`glyph-panel-row-${row.id}`}>
+                  <GlyphPicker
+                    kind={row}
+                    appearance={draftAppearance(settings.glyphs, row)}
+                    isDefault={settings.glyphs[row.id] === undefined}
+                    disabled={disabled}
+                    sanitize={kindSettings.sanitize}
+                    onChoose={(choice) =>
+                      settingsDraft.set({ ...settings, glyphs: withGlyph(settings.glyphs, row.id, toStoredGlyph(choice, row.label)) })
+                    }
+                    onReset={() => settingsDraft.set({ ...settings, glyphs: withGlyph(settings.glyphs, row.id, null) })}
+                    onClose={() => setPicking(null)}
+                  />
+                </div>
+              ) : null}
+              {confirming === row.id ? (
+                <RemoveConfirm
+                  row={row}
+                  noun={noun}
+                  // Not known -> ask anyway. See `requiresMigrateTo` in lib/settings.ts.
+                  needsMigrate={(value.usage[row.id] ?? 1) > 0}
+                  usageCount={value.usage[row.id] ?? null}
+                  candidates={migrateCandidates(painted, row.id)}
+                  disabled={disabled}
+                  onRemove={(migrateTo) => remove(row.id, migrateTo)}
+                  onCancel={() => setConfirming(null)}
+                />
+              ) : null}
+            </div>
+          ) : undefined
+        }
       />
+    );
+  };
 
-      {/*
-        Add. The label is OPTIONAL and its placeholder previews what the store will derive
-        from the id. `after` is the last row, so a new entry appears where the user is
-        looking rather than at a position they then have to go and find.
-      */}
-      <form
-        className={cn("flex flex-wrap items-end gap-2 border-t pt-3", cards && "flex-col items-stretch gap-3 [&>*]:w-full")}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (idError || newId.trim() === "") return;
-          edit(
-            addOp({
-              id: newId,
-              label: newLabel,
-              category: target === "statuses" ? newCategory : undefined,
-              after: painted.at(-1)?.id ?? null,
-            }),
-          );
-          setNewId("");
-          setNewLabel("");
-        }}
-      >
-        <Field id={`new-${target}-id`} label={`New ${noun} id`} error={idError} className="md:grid-cols-1 md:gap-x-0">
-          {(aria) => (
-            <Input
-              {...aria}
-              value={newId}
-              onChange={(event) => setNewId(event.target.value)}
-              placeholder={target === "statuses" ? "awaiting_qa" : "research"}
-              disabled={disabled}
-              className={cards ? "h-11 w-full font-mono text-[16px]" : "h-7 w-44 font-mono text-[12px]"}
-            />
-          )}
-        </Field>
-        <Field id={`new-${target}-label`} label="Label" className="md:grid-cols-1 md:gap-x-0">
-          {(aria) => (
-            <Input
-              {...aria}
-              value={newLabel}
-              onChange={(event) => setNewLabel(event.target.value)}
-              placeholder={newId.trim() ? titleCaseId(newId.trim()) : "derived from the id"}
-              disabled={disabled}
-              className={cards ? "h-11 w-full text-[16px]" : "h-7 w-44 text-[13px]"}
-            />
-          )}
-        </Field>
-        {target === "statuses" && categories ? (
-          <Field id={`new-${target}-category`} label="Category" className="md:grid-cols-1 md:gap-x-0">
-            <Select value={newCategory} onValueChange={(v) => setNewCategory(v as StatusCategory)} disabled={disabled}>
-              <SelectTrigger
-                id={`new-${target}-category`}
-                size={cards ? "default" : "sm"}
-                aria-label="Category for the new status"
-                className={cards ? "h-11 w-full text-[15px] data-[size=default]:h-11" : "w-[8.5rem] text-[12px]"}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {categories.map((category) => (
-                  <SelectItem key={category} value={category}>
-                    {category}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-        ) : null}
-        <Button
-          type="submit"
-          size="sm"
-          variant="outline"
-          className={cards ? "h-11 w-full text-[15px]" : undefined}
-          disabled={disabled || newId.trim() === "" || idError !== null}
+  const renderDeleted = (row: VocabularyRow) => (
+    <Row
+      key={`deleted:${row.id}`}
+      data-vocabulary-deleted={row.id}
+      icon={
+        kindSettings ? (
+          <GlyphPreview kind={row.id} appearance={draftAppearance(settingsServed.glyphs, row)} size={PREVIEW_SIZES.row} className="opacity-50" />
+        ) : row.category ? (
+          <StatusIcon status={row.id} category={row.category} className="opacity-50" />
+        ) : undefined
+      }
+      title={<s className="text-text-tertiary">{row.label}</s>}
+      aside={<code className="font-mono">{row.id}</code>}
+      trailing={
+        <>
+          <span className="text-label text-text-tertiary">Deleted</span>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => undo(row.id)}
+            aria-label={`Undo deleting ${row.label}`}
+            className={cn("h-6 min-h-0 rounded-md px-2 text-label text-foreground hover:bg-surface-active focus-ring", TAP_24)}
+          >
+            Undo
+          </button>
+        </>
+      }
+    />
+  );
+
+  /** The groups: one per status group, or the one "Types" group. */
+  const groups: { key: string; title: string; hint: string; category?: StatusCategory }[] =
+    target === "statuses"
+      ? (categories ?? STATUS_CATEGORIES).map((category) => ({ key: category, category, ...(STATUS_GROUPS[category] ?? { title: category, hint: "" }) }))
+      : [{ key: "types", title: "Types", hint: "A new task gets the default type" }];
+
+  return (
+    <div ref={root} data-vocabulary-page={target} className="@container space-y-4">
+      {remote ? <Notice>You're viewing this from another device, so changes are off here.</Notice> : null}
+      {anyConflict ? (
+        <Notice
+          tone="warn"
+          data-conflict-banner=""
+          action={
+            <>
+              <Button type="button" variant="ghost" size="sm" className={cn(CONTROL, "min-h-0")} onClick={keepAll}>
+                Keep my changes
+              </Button>
+              <Button type="button" variant="outline" size="sm" className={cn(CONTROL, "min-h-0")} onClick={discardAll}>
+                Reload
+              </Button>
+            </>
+          }
         >
-          <Plus className="size-3.5" aria-hidden />
-          Add {noun}
-        </Button>
-      </form>
-
-      <ActionBar
-        state={bar}
-        onSave={() => void saveAll()}
-        onCancel={cancelAll}
-        summary={anyDirty ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}` : undefined}
-      />
-
-      {target === "statuses" && requiredCategories ? (
-        <p className="text-[12px] leading-relaxed text-muted-foreground">
-          A status behaves like the group it belongs to, whatever you name it: a new status
-          in the “active” group can be picked up and looks like In progress. Lists show the
-          groups in a fixed order, then your statuses in the order below, so to move a status
-          to another place in the list, change its group. Every workspace needs at least one
-          status in each of these groups: {requiredCategories.join(", ")}, so the last one in
-          a group cannot be removed.
-        </p>
+          The {target === "statuses" ? "statuses" : "task types"} changed elsewhere while you were editing.
+        </Notice>
       ) : null}
-    </Section>
+
+      <div className={cn("grid gap-x-6 gap-y-6", target === "statuses" && "@min-[48rem]:grid-cols-2")}>
+        {groups.map((group) => {
+          const inGroup = group.category ? painted.filter((row) => row.category === group.category) : painted;
+          const gone = group.category ? deleted.filter((row) => row.category === group.category) : deleted;
+          return (
+            <PageGroup key={group.key} data-vocabulary-group={group.key} title={group.title} hint={group.hint}>
+              <Rows>
+                {inGroup.map(renderRow)}
+                {gone.map(renderDeleted)}
+                <AddRow
+                  key={`add:${group.key}`}
+                  open={adding === group.key}
+                  noun={noun}
+                  groupKey={group.key}
+                  empty={inGroup.length === 0}
+                  existing={painted}
+                  disabled={disabled}
+                  onOpen={() => setAdding(group.key)}
+                  onCancel={() => setAdding(null)}
+                  onAdd={(id, label) => {
+                    const last = group.category ? inGroup.at(-1) ?? painted.at(-1) : painted.at(-1);
+                    edit(addOp({ id, label, category: group.category, after: last?.id ?? null }));
+                    setAdding(null);
+                  }}
+                />
+              </Rows>
+            </PageGroup>
+          );
+        })}
+      </div>
+
+      {anyDirty ? (
+        <>
+          {servedDefaultGone ? (
+            <Notice data-default-moved="">
+              {labelOf(settingsServed.defaultKind)} is deleted, so new tasks will get{" "}
+              {settings.defaultKind ? labelOf(settings.defaultKind) : "no type"}.
+            </Notice>
+          ) : null}
+          {refused ? (
+            <Notice tone="danger" data-section-error="">
+              {refused.message}
+            </Notice>
+          ) : null}
+          <PageFooter data-page-footer="">
+            <span data-dirty-summary aria-live="polite" className="text-label text-text-secondary">
+              {changes} unsaved {changes === 1 ? "change" : "changes"}
+            </span>
+            <span className="ml-auto flex items-center gap-2">
+              <Button type="button" variant="ghost" size="sm" className={cn(CONTROL, TAP)} disabled={!bar.canCancel} onClick={discardAll}>
+                Discard
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                className={cn(CONTROL, TAP)}
+                disabled={!bar.canSave || remote}
+                aria-busy={bar.saving}
+                onClick={() => void saveAll()}
+              >
+                {bar.saving ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
+                {bar.saving ? "Saving…" : "Save"}
+              </Button>
+            </span>
+          </PageFooter>
+        </>
+      ) : null}
+    </div>
   );
 }
 
-/** A card's ⋯ menu. Controlled so phone Back closes it (lib/back-to-close.ts) instead of the section. */
-function CardMenu({ children }: { children: ReactNode }) {
+// ---------------------------------------------------------------- row pieces
+
+/**
+ * ESCAPE BELONGS TO THE INLINE EDITOR FIRST. The Settings sheet is a Radix dialog, which
+ * listens for Escape on the document in the capture phase, so a handler on the field would
+ * run only after the whole sheet had closed. While `owns(focused)` says the Escape is this
+ * editor's (an uncommitted label, an open add row), it is taken at the window, before the
+ * document hears it, and only the editor is put back.
+ */
+function useEscapeFirst(owns: (focused: Element | null) => boolean, onEscape: () => void) {
+  const latest = useRef({ owns, onEscape });
+  latest.current = { owns, onEscape };
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || !latest.current.owns(document.activeElement)) return;
+      event.stopPropagation();
+      event.preventDefault();
+      latest.current.onEscape();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+}
+
+/** The label, editable where it stands: reads as text until pointed at or focused. */
+function LabelField({
+  row,
+  disabled,
+  onRename,
+  onKeyDown,
+}: {
+  row: VocabularyRow;
+  disabled: boolean;
+  onRename: (label: string) => void;
+  onKeyDown: (event: KeyboardEvent) => void;
+}) {
+  const [label, setLabel] = useState(row.label);
+  const field = useRef<HTMLInputElement>(null);
+  useEscapeFirst(
+    (focused) => focused === field.current && label !== row.label,
+    () => setLabel(row.label),
+  );
+  const commit = () => {
+    if (labelChanged(row, label)) onRename(label.trim());
+    else setLabel(row.label);
+  };
+  return (
+    // The label element carries the touch area: a press on it focuses the field inside.
+    <label data-tap="" className={cn("inline-flex max-w-full", TAP_24)}>
+      <input
+        ref={field}
+        value={label}
+        data-vocabulary-label
+        aria-label={`Label for ${row.id}`}
+        disabled={disabled}
+        size={Math.max(label.length, 4)}
+        onChange={(event) => setLabel(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          onKeyDown(event);
+          if (event.defaultPrevented) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          }
+        }}
+        className="h-6 min-h-0 max-w-full min-w-0 text-ellipsis rounded-md border border-transparent bg-transparent px-1 text-body text-foreground [field-sizing:content] outline-none hover:border-input focus:border-ring focus:bg-background disabled:opacity-100"
+      />
+    </label>
+  );
+}
+
+/** A row's ⋯ menu. Controlled so phone Back closes it (lib/back-to-close.ts) instead of the section. */
+function RowMenu({
+  row,
+  menu,
+  disabled,
+  onKeyDown,
+  onMove,
+  onMoveTo,
+  onSetDefault,
+  onChangeIcon,
+  onDelete,
+}: {
+  row: VocabularyRow;
+  menu: RowMenuModel;
+  disabled: boolean;
+  onKeyDown: (event: KeyboardEvent) => void;
+  onMove: (direction: "up" | "down") => void;
+  onMoveTo: (category: StatusCategory) => void;
+  onSetDefault: () => void;
+  onChangeIcon: () => void;
+  onDelete: () => void;
+}) {
   const [open, setOpen] = useState(false);
   useBackToClose(open, () => setOpen(false));
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      {children}
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={`More for ${row.label}`}
+          title="Move, delete and more"
+          data-vocabulary-more={row.id}
+          disabled={disabled}
+          onKeyDown={onKeyDown}
+          className={ICON_BUTTON}
+        >
+          <Ellipsis className="size-4" aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-48">
+        {menu.setDefault ? (
+          <DropdownMenuItem onSelect={onSetDefault}>
+            <Star aria-hidden />
+            Set as default
+          </DropdownMenuItem>
+        ) : null}
+        {menu.changeIcon ? (
+          <DropdownMenuItem onSelect={onChangeIcon}>
+            <Palette aria-hidden />
+            Change icon
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem disabled={!menu.moveUp} onSelect={() => onMove("up")}>
+          <ArrowUp aria-hidden />
+          Move up
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={!menu.moveDown} onSelect={() => onMove("down")}>
+          <ArrowDown aria-hidden />
+          Move down
+        </DropdownMenuItem>
+        {menu.moveTo.length > 0 ? (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <CornerDownRight aria-hidden className="mr-2" />
+              Move to group
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {menu.moveTo.map((category) => (
+                <DropdownMenuItem key={category} onSelect={() => onMoveTo(category)}>
+                  {STATUS_GROUPS[category]?.title ?? category}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ) : null}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          variant="destructive"
+          disabled={menu.deleteBlocked !== null}
+          reason={menu.deleteBlocked ?? undefined}
+          onSelect={onDelete}
+        >
+          <Trash2 aria-hidden />
+          Delete…
+        </DropdownMenuItem>
+      </DropdownMenuContent>
     </DropdownMenu>
   );
 }
+
+/**
+ * The delete confirmation, under the row it is about. The migrate-to choice is REQUIRED when
+ * anything still carries this entry, and absent when nothing does.
+ */
+function RemoveConfirm({
+  row,
+  noun,
+  needsMigrate,
+  usageCount,
+  candidates,
+  disabled,
+  onRemove,
+  onCancel,
+}: {
+  row: VocabularyRow;
+  noun: string;
+  needsMigrate: boolean;
+  usageCount: number | null;
+  candidates: VocabularyRow[];
+  disabled: boolean;
+  onRemove: (migrateTo: string | null) => void;
+  onCancel: () => void;
+}) {
+  const [migrateTo, setMigrateTo] = useState<string>(NO_MIGRATE);
+  const message = needsMigrate
+    ? `${usageCount === null ? "Some" : usageCount} ${usageCount === 1 ? "task uses" : "tasks use"} "${row.label}". Move ${usageCount === 1 ? "it" : "them"} to:`
+    : `Delete the ${noun} "${row.label}"?`;
+  return (
+    <div role="group" data-destructive-confirm aria-label={message} className="flex flex-wrap items-center gap-2">
+      <span className="text-label text-text-secondary">{message}</span>
+      {needsMigrate ? (
+        <Select value={migrateTo} onValueChange={setMigrateTo} disabled={disabled}>
+          <SelectTrigger size="sm" aria-label={`Move tasks from ${row.id} to`} className={cn("h-7 min-h-0 w-[11rem] text-body", TAP_28)}>
+            <SelectValue placeholder="Choose one" />
+          </SelectTrigger>
+          <SelectContent>
+            {candidates.map((candidate) => (
+              <SelectItem key={candidate.id} value={candidate.id}>
+                {candidate.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      <span className="ml-auto flex items-center gap-1.5">
+        <Button type="button" variant="ghost" size="sm" className={cn("h-7 min-h-0 text-body", TAP_28)} onClick={onCancel} disabled={disabled}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          className={cn("h-7 min-h-0 text-body", TAP_28)}
+          disabled={disabled || (needsMigrate && migrateTo === NO_MIGRATE)}
+          onClick={() => onRemove(migrateTo === NO_MIGRATE ? null : migrateTo)}
+        >
+          Delete
+        </Button>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The last row of a group: "Add status", which becomes the editor in place. The label comes
+ * first and the id follows it as typed, until the person edits the id themselves.
+ */
+function AddRow({
+  open,
+  noun,
+  groupKey,
+  empty,
+  existing,
+  disabled,
+  onOpen,
+  onCancel,
+  onAdd,
+}: {
+  open: boolean;
+  noun: string;
+  groupKey: string;
+  empty: boolean;
+  existing: readonly VocabularyRow[];
+  disabled: boolean;
+  onOpen: () => void;
+  onCancel: () => void;
+  onAdd: (id: string, label: string) => void;
+}) {
+  const [label, setLabel] = useState("");
+  const [id, setId] = useState("");
+  const [idEdited, setIdEdited] = useState(false);
+  const effectiveId = idEdited ? id : idFromLabel(label);
+  const idError = effectiveId.trim() === "" ? null : validateVocabularyId(effectiveId, existing);
+  const reset = () => {
+    setLabel("");
+    setId("");
+    setIdEdited(false);
+  };
+  const form = useRef<HTMLFormElement>(null);
+  // Closing the editor (Add, Cancel, Escape) puts focus back on the row that opened it.
+  const opener = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (wasOpen.current && !open) opener.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
+  useEscapeFirst(
+    (focused) => open && !!focused && !!form.current?.contains(focused),
+    () => {
+      reset();
+      onCancel();
+    },
+  );
+
+  if (!open) {
+    return (
+      <li data-vocabulary-add={groupKey}>
+        <button
+          ref={opener}
+          type="button"
+          disabled={disabled}
+          onClick={onOpen}
+          // A 36px list row: the row is its own touch target.
+          className="flex h-9 min-h-0 w-full items-center gap-2.5 px-3 text-left text-body text-text-tertiary hover:bg-surface-hover hover:text-foreground focus-ring disabled:opacity-50"
+        >
+          <Plus aria-hidden className="size-4" />
+          {empty ? `No ${noun} in this group yet. Add one` : `Add ${noun}`}
+        </button>
+      </li>
+    );
+  }
+
+  const submit = () => {
+    if (idError || effectiveId.trim() === "") return;
+    onAdd(effectiveId, label);
+    reset();
+  };
+  const fieldClass = "h-7 min-h-0 w-full min-w-0 rounded-md border bg-background px-2 text-body focus-ring outline-none";
+  return (
+    <li data-vocabulary-add={groupKey} data-open="" className="px-3 py-2">
+      <form
+        ref={form}
+        // gap-y-4: when the editor wraps on a narrow pane, each line's 44px touch areas fit
+        // in the gap between them instead of covering each other.
+        className="flex flex-wrap items-center gap-x-2 gap-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <Plus aria-hidden className="size-4 shrink-0 text-text-tertiary" />
+        <label className={cn("min-w-0 flex-1 basis-32", TAP_28)}>
+          <input
+            // A deliberate press on "Add" opened this; the field it opened is where typing goes.
+            autoFocus
+            aria-label={`New ${noun} name`}
+            placeholder="Name"
+            value={label}
+            disabled={disabled}
+            onChange={(event) => setLabel(event.target.value)}
+            className={fieldClass}
+          />
+        </label>
+        <label className={cn("w-36 basis-28", TAP_28)}>
+          <input
+            aria-label={`New ${noun} id`}
+            aria-invalid={idError ? true : undefined}
+            placeholder="id"
+            value={effectiveId}
+            disabled={disabled}
+            onChange={(event) => {
+              setIdEdited(true);
+              setId(event.target.value);
+            }}
+            className={cn(fieldClass, "font-mono text-label text-text-secondary")}
+          />
+        </label>
+        <span className="ml-auto flex items-center gap-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={cn("h-7 min-h-0 text-body", TAP_28)}
+            onClick={() => {
+              reset();
+              onCancel();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" className={cn("h-7 min-h-0 text-body", TAP_28)} disabled={disabled || effectiveId.trim() === "" || idError !== null}>
+            Add
+          </Button>
+        </span>
+        {idError ? (
+          <p role="alert" className="basis-full pl-6 text-label text-[var(--plain-risk-fg)]">
+            {idError}
+          </p>
+        ) : null}
+      </form>
+    </li>
+  );
+}
+

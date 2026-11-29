@@ -165,7 +165,7 @@ describe("every breakpoint holds both kinds of category", () => {
       expect(html, which).not.toContain('aria-label="Back to categories"');
     }
     expect(at.fields).toContain('data-settings-field="setting-queue.policy"');
-    expect(at.vocabulary).toContain('data-reorder-row="todo"');
+    expect(at.vocabulary).toContain('data-vocabulary-row="todo"');
   });
 
   /**
@@ -199,7 +199,8 @@ describe("every breakpoint holds both kinds of category", () => {
       expect(html, which).toContain("overflow-x-auto overflow-y-auto");
     }
     expect(content.fields).toContain('data-settings-field="setting-queue.limit"');
-    expect(content.vocabulary).toContain('aria-label="Move Todo up"');
+    // DELIBERATELY CHANGED: moving is in the row's ⋯ menu, whose trigger is what renders.
+    expect(content.vocabulary).toContain('aria-label="More for Todo"');
   });
 
   /**
@@ -219,7 +220,8 @@ describe("every breakpoint holds both kinds of category", () => {
       for (const category of CATEGORIES) expect(html, `${which}/${category.id}`).toContain(`data-settings-category="${category.id}"`);
     }
     expect(at.fields).toContain('data-settings-fields="true"');
-    expect(at.vocabulary).toContain('aria-label="Remove Todo"');
+    // DELIBERATELY CHANGED: Delete is in the row's ⋯ menu, whose trigger is what renders.
+    expect(at.vocabulary).toContain('aria-label="More for Todo"');
   });
 
   /**
@@ -349,13 +351,14 @@ describe("nothing the user typed is lost without them choosing to lose it", () =
     expect(source("FieldsForm.tsx")).toMatch(
       /<ConflictBanner[\s\S]*?onReload=\{draft\.cancel\}[\s\S]*?onKeep=\{draft\.keep\}/,
     );
-    // R5d gave the Kinds editor a SECOND draft (the glyph map), so its banner
-    // hands off to a fan-out rather than to one draft — still exactly cancel and
-    // keep, on both halves, and still nothing that reloads on its own.
+    // R5d gave the Kinds editor a SECOND draft (the glyph map, now with the default type),
+    // so its notice hands off to a fan-out rather than to one draft — still exactly cancel
+    // and keep, on both halves, and still nothing that reloads on its own.
+    // DELIBERATELY CHANGED: the banner is the page's conflict `Notice` with Keep and Reload.
     const vocabulary = source("VocabularyList.tsx");
-    expect(vocabulary).toMatch(/<ConflictBanner[\s\S]*?onReload=\{cancelAll\}[\s\S]*?onKeep=\{keepAll\}/);
-    expect(vocabulary).toMatch(/const cancelAll = useCallback\(\(\) => \{\s*draft\.cancel\(\);\s*glyphDraft\.cancel\(\);\s*\}/);
-    expect(vocabulary).toMatch(/const keepAll = useCallback\(\(\) => \{\s*draft\.keep\(\);\s*glyphDraft\.keep\(\);\s*\}/);
+    expect(vocabulary).toMatch(/data-conflict-banner[\s\S]*?onClick=\{keepAll\}[\s\S]*?onClick=\{discardAll\}[\s\S]*?Reload/);
+    expect(vocabulary).toMatch(/const discardAll = useCallback\(\(\) => \{\s*draft\.cancel\(\);\s*settingsDraft\.cancel\(\);/);
+    expect(vocabulary).toMatch(/const keepAll = useCallback\(\(\) => \{\s*draft\.keep\(\);\s*settingsDraft\.keep\(\);\s*\}/);
   });
 
   /**
@@ -368,26 +371,27 @@ describe("nothing the user typed is lost without them choosing to lose it", () =
     const kinds = render({ active: "kinds" });
 
     for (const [which, html] of Object.entries({ statuses, kinds })) {
-      // Every row has a named Remove…
-      expect(html, which).toMatch(/aria-label="Remove [A-Z]/);
+      // DELIBERATELY CHANGED: every row has a named ⋯ menu that holds Delete…
+      expect(html, which).toMatch(/aria-label="More for [A-Z]/);
       // …and pressing it is not the removal: nothing is confirmed, and nothing is queued.
       expect(html, which).not.toContain("data-destructive-confirm");
-      expect(html, which).toMatch(/<button[^>]*disabled=""[^>]*>Save changes<\/button>/);
+      expect(html, which).not.toContain("data-page-footer");
     }
-    expect(statuses).toContain('aria-label="Remove Todo"');
-    expect(kinds).toContain('aria-label="Remove Task"');
+    expect(statuses).toContain('aria-label="More for Todo"');
+    expect(kinds).toContain('aria-label="More for Task"');
     // The usage count that decides whether a target is required is on the row.
-    expect(statuses).toContain(">3<");
+    expect(statuses).toContain(">3 tasks<");
 
     // The confirmation's own contract, where the component builds it.
     const list = source("VocabularyList.tsx");
-    expect(list).toContain('still carry "${row.label}". Move them to:');
-    expect(list).toMatch(/confirmDisabled=\{needsMigrate && migrateTo === NO_MIGRATE\}/);
-    expect(list).toMatch(/aria-label=\{`Migrate \$\{row\.id\} to`\}/);
+    expect(list).toContain('tasks use"} "${row.label}". Move ${usageCount === 1 ? "it" : "them"} to:');
+    expect(list).toMatch(/disabled=\{disabled \|\| \(needsMigrate && migrateTo === NO_MIGRATE\)\}/);
+    expect(list).toMatch(/aria-label=\{`Move tasks from \$\{row\.id\} to`\}/);
     // Unknown usage means ask anyway — the safe direction.
     expect(list).toMatch(/needsMigrate=\{\(value\.usage\[row\.id\] \?\? 1\) > 0\}/);
-    // The op carries the target the picker chose, and only after Remove is pressed.
-    expect(list).toMatch(/onRemove=\{\(id, migrateTo\) => \{\s*edit\(removeOp\(id, migrateTo\)\);/);
+    // The op carries the target the picker chose, and only after Delete is pressed.
+    expect(list).toMatch(/onRemove=\{\(migrateTo\) => remove\(row\.id, migrateTo\)\}/);
+    expect(list).toMatch(/edit\(removeOp\(id, migrateTo\)\);/);
   });
 });
 
@@ -472,7 +476,9 @@ describe("what a screen reader is given", () => {
       }
     }
     // The action bar's three, by name, on every category.
-    for (const active of ["queue", "statuses", "kinds"]) {
+    // DELIBERATELY CHANGED: Statuses and Task types show their footer only once there is a
+    // change to save, so a clean render has none to name (vocabulary-list.test.tsx).
+    for (const active of ["queue"]) {
       const html = render({ active });
       const bar = html.slice(html.indexOf('data-action-bar="true"'));
       for (const name of ["Save changes", "Cancel"]) expect(bar, `${active}/${name}`).toContain(`>${name}</button>`);

@@ -18,7 +18,7 @@
  * the category's editor is the vocabulary list rather than `FieldsForm` — so the row's
  * glyph picker is its control, and this is where the two are joined.
  */
-import type { SettingCategoryView, SettingOp, WorkspaceSettingsEnvelope } from "@/lib/settings";
+import { settingValueIn, type SettingCategoryView, type SettingOp, type WorkspaceSettingsEnvelope } from "@/lib/settings";
 import type { Refusal } from "@/lib/refusal";
 import type { VocabularyOp } from "@/lib/types";
 import { IntegrationsSection } from "./IntegrationsSection";
@@ -30,7 +30,7 @@ import { FieldsForm } from "./FieldsForm";
 import { AttentionNotificationsField } from "./AttentionNotificationsField";
 import { ATTENTION_NOTIFICATIONS_SETTING } from "@/lib/attention-notify";
 import { VocabularyList } from "./VocabularyList";
-import { servedGlyphMap } from "./glyph-picker/glyph-picker-model";
+import { DEFAULT_KIND_SETTING_KEY, servedGlyphMap } from "./glyph-picker/glyph-picker-model";
 import { sanitizeThroughServer } from "./glyph-picker/sanitize";
 import { kindRows, statusRows } from "./settings-ops";
 import { INTEGRATIONS_CATEGORY_ID, isHubRegistryCategory, isWorkspaceCloudCategory } from "./settings-shell";
@@ -116,8 +116,9 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           rows={kindRows(settings.kinds)}
           usage={settings.usage.kinds}
           write={(ops) => applyTo("kinds", ops)}
-          glyphs={{
-            served: servedGlyphMap(settings),
+          kindSettings={{
+            glyphs: servedGlyphMap(settings),
+            defaultKind: String(settingValueIn(settings, DEFAULT_KIND_SETTING_KEY)?.value ?? ""),
             write: (ops) => applyTo("settings", ops),
             sanitize: sanitizeThroughServer,
           }}
