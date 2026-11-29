@@ -1,6 +1,6 @@
 /**
  * "Invite someone" in Settings → Members: a link a teammate opens to join this workspace, and
- * three ways to copy it.
+ * three ways to copy it. Drawn as the first row of the Members list while it is open.
  *
  * Generating the link is local: this computer builds it from its own connection and member
  * list, and contacts no service. The link carries no secret; a member still approves the code
@@ -14,12 +14,14 @@
  * selected, so a person copies it with one keystroke instead of finding that nothing happened.
  */
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, UserPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createShareOffer } from "@/lib/api";
 import type { CloudShareOffer } from "@/lib/types";
-import { Section } from "./form/primitives";
+import { cn } from "@/lib/utils";
+import { InlineError } from "./form/primitives";
+import { CONTROL, ICON_BUTTON, Row, TAP } from "./page/blocks";
 
 export type CopyTarget = "link" | "command" | "message";
 
@@ -88,88 +90,118 @@ function FallbackField({ value, multiline }: { value: string; multiline: boolean
   return (
     <div className="space-y-1">
       {multiline ? (
-        <textarea {...shared} rows={6} className="w-full rounded-md border bg-surface-sunken p-2 font-mono text-[12px]" />
+        <textarea {...shared} rows={6} className="w-full rounded-md border bg-surface-sunken p-2 font-mono text-label" />
       ) : (
-        <Input {...shared} className="font-mono text-[12px]" />
+        <Input {...shared} className={cn(CONTROL, "font-mono text-label")} />
       )}
-      <p className="text-[12px] text-muted-foreground">
-        This page cannot reach the clipboard here, so the text is selected: press ⌘C or Ctrl+C.
-      </p>
+      <p className="text-label text-text-tertiary">This page cannot reach the clipboard here, so the text is selected: press ⌘C or Ctrl+C.</p>
     </div>
   );
 }
 
-export function InviteBoxView({ state, actions, slug }: { state: InviteState; actions: InviteActions; slug: string }) {
+/**
+ * The invite, as a row of the Members list: what joining means as its secondary line, the
+ * name field and Generate under it, then the link and its copy buttons. `onClose` folds it
+ * away again (the Members group's Invite opens it).
+ */
+export function InviteBoxView({
+  state,
+  actions,
+  slug,
+  onClose,
+}: {
+  state: InviteState;
+  actions: InviteActions;
+  slug: string;
+  onClose?: () => void;
+}) {
   const { offer } = state;
   return (
-    <Section
+    <Row
+      data-invite-box=""
+      icon={<UserPlus />}
       title="Invite someone"
-      description={`Send a teammate a link to join ${slug}. It holds no secret: when they open it, their device shows a code, and a member approves it.`}
-      error={state.error}
-    >
-      <div data-invite-box className="space-y-3 rounded-lg border bg-surface-raised p-3">
-        <form
-          className="flex flex-wrap items-end gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            actions.onGenerate();
-          }}
-        >
-          <label className="grid min-w-0 flex-1 gap-1 text-[12px] text-muted-foreground">
-            Their name (optional)
-            <Input
-              data-invite-name
-              value={state.name}
-              placeholder="e.g. marko"
-              maxLength={64}
-              onChange={(event) => actions.onName(event.target.value)}
-              className="h-control-sm text-[13px] text-foreground"
-            />
-          </label>
-          <Button type="submit" size="sm" disabled={state.busy} data-invite-generate>
-            {state.busy ? "Generating…" : offer ? "Generate again" : "Generate link"}
-          </Button>
-        </form>
+      secondary={<span data-invite-auto-note>{AUTO_SYNC_NOTE}</span>}
+      trailing={
+        onClose ? (
+          <button type="button" aria-label="Close the invite" title="Close" onClick={onClose} className={ICON_BUTTON}>
+            <X aria-hidden className="size-4" />
+          </button>
+        ) : null
+      }
+      below={
+        <div className="space-y-2.5">
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              actions.onGenerate();
+            }}
+          >
+            <label className="grid min-w-0 flex-1 basis-48 gap-1 text-label text-text-tertiary">
+              Their name (optional)
+              <Input
+                data-invite-name
+                value={state.name}
+                placeholder="e.g. marko"
+                maxLength={64}
+                onChange={(event) => actions.onName(event.target.value)}
+                className={cn(CONTROL, "text-foreground")}
+              />
+            </label>
+            <Button type="submit" size="sm" className={cn(CONTROL, TAP)} disabled={state.busy} data-invite-generate>
+              {state.busy ? "Generating…" : offer ? "Generate again" : "Generate link"}
+            </Button>
+          </form>
+          {state.error ? <InlineError>{state.error}</InlineError> : null}
 
-        {offer ? (
-          <div data-invite-offer className="space-y-2">
-            <Input readOnly value={offer.link} aria-label="Invite link" data-invite-link className="font-mono text-[12px]" onFocus={(e) => e.currentTarget.select()} />
-            <div className="flex flex-wrap gap-2">
-              {(["link", "command", "message"] as const).map((target) => (
-                <Button
-                  key={target}
-                  type="button"
-                  size="sm"
-                  variant={target === "link" ? "default" : "outline"}
-                  onClick={() => actions.onCopy(target)}
-                  data-copy={target}
-                  data-copied={state.copied === target ? "" : undefined}
-                >
-                  {state.copied === target ? <Check aria-hidden /> : <Copy aria-hidden />}
-                  {state.copied === target ? "Copied" : COPY_LABEL[target]}
-                </Button>
-              ))}
+          {offer ? (
+            <div data-invite-offer className="space-y-2">
+              <Input
+                readOnly
+                value={offer.link}
+                aria-label="Invite link"
+                data-invite-link
+                className={cn(CONTROL, "font-mono text-label")}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <div className="flex flex-wrap gap-2">
+                {(["link", "command", "message"] as const).map((target) => (
+                  <Button
+                    key={target}
+                    type="button"
+                    size="sm"
+                    variant={target === "link" ? "default" : "outline"}
+                    className={cn(CONTROL, TAP)}
+                    onClick={() => actions.onCopy(target)}
+                    data-copy={target}
+                    data-copied={state.copied === target ? "" : undefined}
+                  >
+                    {state.copied === target ? <Check aria-hidden /> : <Copy aria-hidden />}
+                    {state.copied === target ? "Copied" : COPY_LABEL[target]}
+                  </Button>
+                ))}
+              </div>
+              {state.fallback ? <FallbackField value={textFor(offer, state.fallback)} multiline={state.fallback === "message"} /> : null}
+              {offer.invitedAs ? (
+                <p className="text-label text-text-tertiary">
+                  The link suggests the name <span className="font-medium text-foreground">{offer.invitedAs}</span>. You can change it when
+                  you approve.
+                </p>
+              ) : null}
             </div>
-            {state.fallback ? <FallbackField value={textFor(offer, state.fallback)} multiline={state.fallback === "message"} /> : null}
-            {offer.invitedAs ? (
-              <p className="text-[12px] text-muted-foreground">
-                The link suggests the name <span className="font-medium text-foreground">{offer.invitedAs}</span>. You can
-                change it when you approve.
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-
-        <p data-invite-auto-note className="text-[12px] text-muted-foreground">
-          {AUTO_SYNC_NOTE}
-        </p>
-      </div>
-    </Section>
+          ) : null}
+          <p className="text-label text-text-tertiary">
+            The link holds no secret: when they open it, their device shows a code, and a member of {slug} approves it.
+          </p>
+        </div>
+      }
+    />
   );
 }
 
 /** The controller: generate on request, copy with a visible result. */
-export function InviteBox({ slug, clipboard }: { slug: string; clipboard?: ClipboardLike | null }) {
+export function InviteBox({ slug, clipboard, onClose }: { slug: string; clipboard?: ClipboardLike | null; onClose?: () => void }) {
   const [state, setState] = useState<InviteState>(IDLE_INVITE);
   const reset = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -202,5 +234,5 @@ export function InviteBox({ slug, clipboard }: { slug: string; clipboard?: Clipb
       });
     },
   };
-  return <InviteBoxView state={state} actions={actions} slug={slug} />;
+  return <InviteBoxView state={state} actions={actions} slug={slug} onClose={onClose} />;
 }
