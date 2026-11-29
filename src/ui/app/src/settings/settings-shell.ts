@@ -118,15 +118,19 @@ export function canonicalCategory(id: string, redirects: Readonly<Record<string,
 }
 
 /**
- * WHERE `?settings` LANDS with no section, or with one this build does not know: the first
- * section in nav order whose scope is satisfied. With a workspace to edit, the first
- * per-workspace section; with none chosen (All workspaces, nothing remembered), the first
- * section about the computer, rather than a chooser nobody asked for. `categories` is in nav
+ * WHERE `?settings` LANDS with no section, or with one this build does not know. With a
+ * workspace to edit, the first per-workspace section in nav order. With none chosen (All
+ * workspaces, nothing remembered), the first section of the computer's group
+ * (`SCOPE_FALLBACK_GROUP.global`), else the first section that needs no workspace, rather
+ * than a chooser nobody asked for. `categories` is in nav
  * order (`withShellCategories`); null until the registry has loaded.
  */
 export function landingCategory(categories: readonly SettingCategoryView[], hasTarget: boolean): string | null {
-  const wanted = categories.find((c) => c.scope === (hasTarget ? "workspace" : "global"));
-  return (wanted ?? categories[0])?.id ?? null;
+  if (hasTarget) return (categories.find((c) => c.scope === "workspace") ?? categories[0])?.id ?? null;
+  // No workspace: the computer's own group (the light "you" page), not the first section that
+  // merely needs no workspace — under Sync & sharing that would be the heaviest page there is.
+  const home = categories.find((c) => c.scope === "global" && placementOf(c).group === SCOPE_FALLBACK_GROUP.global);
+  return (home ?? categories.find((c) => c.scope === "global") ?? categories[0])?.id ?? null;
 }
 
 /**

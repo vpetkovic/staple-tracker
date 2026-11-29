@@ -483,8 +483,13 @@ describe("the navigation is the placement table", () => {
 
   it("lands on the first workspace section with a target, else the first section about the computer", () => {
     expect(landingCategory(sheet(), true)).toBe("statuses");
-    expect(landingCategory(sheet(), false)).toBe("cloud");
-    expect(resolveCategory(sheet(), "", false)).toBe("cloud");
+    // No workspace: General, the first of This computer, not All workspaces (first in nav
+    // order that needs none, and the heaviest page).
+    expect(landingCategory(sheet(), false)).toBe("machine");
+    expect(resolveCategory(sheet(), "", false)).toBe("machine");
+    expect(resolveCategory(sheet(), "nope", false)).toBe("machine");
+    // With nothing in the computer's group, the first section that needs no workspace.
+    expect(landingCategory(sheet().filter((c) => !["machine", "integrations", "telemetry"].includes(c.id)), false)).toBe("cloud");
     expect(resolveCategory(sheet(), "nope", true)).toBe("statuses");
     // Before the registry loads there is nothing to land on.
     expect(landingCategory([], true)).toBeNull();
