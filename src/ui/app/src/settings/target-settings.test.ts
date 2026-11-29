@@ -36,6 +36,7 @@ describe("the edited workspace's settings", () => {
     const beta = settleRead(alpha, { target: "beta", writes: 0 }, { settings: envelope("beta", "Backlog") });
     const late = settleRead(beta, { target: "alpha", writes: 0 }, { error: boom });
     expect(targetView(late, "beta").error).toBeUndefined();
+    expect(targetView(late, "beta").settings).toEqual(envelope("beta", "Backlog"));
   });
 
   it("drops a read that started before a write and answered after it", () => {

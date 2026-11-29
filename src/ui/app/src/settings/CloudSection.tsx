@@ -1825,6 +1825,8 @@ const IDLE_WIDE: HubWideState = {
 export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPart }) {
   const [report, setReport] = useState<CloudSurfaceReport | null>(null);
   const pageSession = useOptionalSession();
+  const hasReport = useRef(false);
+  hasReport.current = report !== null;
   // A shared workspace locks automatic sync on (local: this machine's member list).
   const sharedRows = useSharedWorkspaces();
   const autoLocked = ws ? sharedRow(sharedRows, ws)?.autoSyncLocked === true : false;
@@ -1911,7 +1913,10 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
           }
         })
         .catch((caught: unknown) => {
-          if (live) setLoadError(describeRefusal(caught).message);
+          // Only a FIRST read that fails replaces the section. A re-read after an action (or a
+          // Sync now) failing must not take away a report, and the action's result, already on
+          // screen: the next good read brings it up to date.
+          if (live && !hasReport.current) setLoadError(describeRefusal(caught).message);
         });
     void read();
     // And again when a Sync now finishes, here or in the sync card.
