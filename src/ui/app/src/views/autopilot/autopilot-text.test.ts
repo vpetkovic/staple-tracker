@@ -8,6 +8,7 @@ import {
   listTime,
   noTicketsText,
   nowEyebrow,
+  runPaneState,
   runPill,
   runTitle,
   scopeLine,
@@ -195,5 +196,32 @@ describe("autopilotState: what the page shows before its panes", () => {
   it("is content once runs are listed, and an error when it is given one", () => {
     expect(autopilotState({ ...base, count: 2, selectedRunId: runId })).toBe("content");
     expect(autopilotState({ ...base, error: new Error("The runs could not be read") })).toBe("error");
+  });
+
+  it("is missing only when the linked run's read says there is no such run, and an error for any other failure", () => {
+    const notFound = Object.assign(new Error(`No autopilot run ${runId} in any workspace.`), { status: 404 });
+    const locked = Object.assign(new Error("database is locked"), { status: 409 });
+    expect(autopilotState({ ...base, selectedRunId: runId, selectedError: notFound })).toBe("missing");
+    expect(autopilotState({ ...base, selectedRunId: runId, selectedError: locked })).toBe("error");
+    expect(autopilotState({ ...base, selectedRunId: runId, selectedError: new Error("Failed to fetch") })).toBe("error");
+  });
+});
+
+describe("runPaneState: the run pane beside a listed page", () => {
+  const base = { shown: false, selectedRunId: "0123456789abcdef", selectedLoading: false, selectedError: null };
+
+  it("shows a run when there is one, and nothing when none is selected", () => {
+    expect(runPaneState({ ...base, shown: true })).toBe("run");
+    expect(runPaneState({ ...base, selectedRunId: null })).toBe("none");
+  });
+
+  it("is loading while the linked run is read on its own", () => {
+    expect(runPaneState({ ...base, selectedLoading: true })).toBe("loading");
+  });
+
+  it("says not found only for a not-found answer, and an error for any other failure", () => {
+    expect(runPaneState(base)).toBe("missing");
+    expect(runPaneState({ ...base, selectedError: Object.assign(new Error("No autopilot run"), { status: 404 }) })).toBe("missing");
+    expect(runPaneState({ ...base, selectedError: Object.assign(new Error("database is locked"), { status: 409 }) })).toBe("error");
   });
 });
