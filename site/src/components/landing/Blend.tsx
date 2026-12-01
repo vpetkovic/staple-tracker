@@ -2,7 +2,6 @@ import {Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, typ
 import {flushSync} from 'react-dom';
 import clsx from 'clsx';
 import Head from '@docusaurus/Head';
-import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import Link from '@docusaurus/Link';
 import Layout from '@theme/Layout';
 import Button, {ButtonRow} from '@site/src/components/Button';
@@ -51,9 +50,7 @@ function Arrow(): ReactNode {
 }
 
 function TryDemo(): ReactNode {
-  const {siteConfig} = useDocusaurusContext();
-  const demoUrl = String(siteConfig.customFields?.demoUrl || '');
-  return demoUrl ? <Button to={demoUrl} size="lg">Try Staple <Arrow /></Button> : null;
+  return <Button to="/demo" size="lg">Try Staple <Arrow /></Button>;
 }
 
 function Hero(): ReactNode {

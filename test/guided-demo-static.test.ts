@@ -1,0 +1,55 @@
+import {describe, expect, it} from 'vitest';
+import {StaticDemoSession, demoReadKey, type StaticDemoNode} from '../scripts/demo/static-contract.js';
+import type {DemoSnapshot} from '../scripts/demo/protocol.js';
+
+function fixture() {
+  const nodes = Object.fromEntries(['start', 'idea', 'plan', 'alternative'].map((id, revision): [string, StaticDemoNode] => [id, {
+    snapshot: {stage: id, revision} as unknown as DemoSnapshot,
+    reads: {'/api/issue?ref=APP-1': id},
+    next: id === 'start' ? {ideas: 'idea', markdown: 'alternative'} : id === 'idea' ? {brainstorm: 'plan'} : {},
+  }]));
+  return {nodes, create: () => new StaticDemoSession(async id => nodes[id]!)};
+}
+
+describe('static site walkthrough navigation', () => {
+  it('rewinds, changes paths and resets without restoring stale revisions', async () => {
+    const {create} = fixture(); const visitor = create();
+    await visitor.start();
+    await visitor.move('/demo/action', {id: 'ideas', revision: 0});
+    await visitor.move('/demo/action', {id: 'brainstorm', revision: 1});
+    expect((await visitor.move('/demo/back', {revision: 2})).stage).toBe('idea');
+    expect((await visitor.move('/demo/back', {revision: 3})).canGoBack).toBe(false);
+    expect((await visitor.move('/demo/action', {id: 'markdown', revision: 4})).stage).toBe('alternative');
+    await expect(visitor.move('/demo/reset', {revision: 1})).rejects.toThrow('advanced');
+    expect((await visitor.move('/demo/reset', {revision: 5})).revision).toBe(6);
+    expect(visitor.read('/api/issue?ws=launchpad&ref=APP-1')).toBe('start');
+  });
+
+  it('does not share progress between visitors', async () => {
+    const {create} = fixture(); const first = create(); const second = create();
+    await first.start(); await second.start();
+    await first.move('/demo/action', {id: 'ideas', revision: 0});
+    expect(second.snapshot().revision).toBe(0);
+    expect(second.snapshot().stage).toBe('start');
+    expect(second.read('/api/issue?ref=APP-1')).toBe('start');
+  });
+
+  it('keeps the current step when loading the next asset fails', async () => {
+    const {nodes} = fixture();
+    const visitor = new StaticDemoSession(async id => { if (id !== 'start') throw new Error('offline'); return nodes.start!; });
+    await visitor.start();
+    await expect(visitor.move('/demo/action', {id: 'ideas', revision: 0})).rejects.toThrow('offline');
+    expect(visitor.snapshot().revision).toBe(0);
+    expect(visitor.snapshot().canGoBack).toBe(false);
+  });
+
+  it('distinguishes resource selectors and fixture integration commands', () => {
+    expect(demoReadKey('/api/document?key=worklog&ws=launchpad&ref=APP-1')).toBe('/api/document?key=worklog&ref=APP-1');
+    expect(demoReadKey('/api/timing/quality?parent=APP-1')).not.toBe(demoReadKey('/api/timing/quality?parent=APP-2'));
+    expect(demoReadKey('/api/events?issue=APP-1')).not.toBe(demoReadKey('/api/events?issue=APP-2'));
+    expect(demoReadKey('/api/document?ref=APP-1&key=plan&revision=1')).not.toBe(demoReadKey('/api/document?ref=APP-1&key=plan&revision=2'));
+    expect(demoReadKey('/api/integrations/read', {action: 'list', ref: 'APP-1'})).toBe('/api/integrations/read?action=list&ref=APP-1');
+    expect(demoReadKey('/api/analytics?from=2026-11-02&to=2026-12-01')).toBe('/api/analytics?period=30');
+    expect(demoReadKey('/api/analytics?from=2026-09-03&to=2026-12-01')).toBe('/api/analytics?period=90');
+  });
+});

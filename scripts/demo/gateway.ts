@@ -22,7 +22,7 @@ READS.add('/api/queue');
 for (const path of ['/api/analytics', '/api/analytics/roi', '/api/analytics/roi/tickets', '/api/analytics/cost-model']) READS.add(path);
 
 interface Session {scenario: DemoScenario; store: WorkspaceStore; ui: UiHandle; port: number; dir: string; seen: number; busy: boolean; actions: string[]}
-async function createSession(root: string, revision = 0): Promise<Session> {
+export async function createSession(root: string, revision = 0): Promise<Session> {
   const dir = join(root, randomUUID());
   mkdirSync(join(dir, '.staple'), {recursive: true});
   const dbPath = join(dir, '.staple', 'staple.db');
@@ -39,7 +39,7 @@ async function createSession(root: string, revision = 0): Promise<Session> {
     return {scenario, store, ui, port: address.port, dir, seen: Date.now(), busy: false, actions: []};
   } catch (error) { ui.close(); store.db.close(); rmSync(dir, {recursive: true, force: true}); throw error; }
 }
-function dispose(session: Session): void { session.ui.close(); session.store.db.close(); rmSync(session.dir, {recursive: true, force: true}); }
+export function dispose(session: Session): void { session.ui.close(); session.store.db.close(); rmSync(session.dir, {recursive: true, force: true}); }
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, {'content-type': 'application/json', 'cache-control': 'no-store'});
   res.end(JSON.stringify(value));
