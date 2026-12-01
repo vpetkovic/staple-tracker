@@ -27,6 +27,7 @@
     "test:views": "vitest run test/mcp-views",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/ui/app/tsconfig.json && tsc --noEmit -p src/views/tsconfig.json",
     "seed-demo": "tsx scripts/seed-demo.ts",
+    "demo": "bun run build:ui && tsx scripts/serve-demo.ts",
     "smoke:mcp": "tsx scripts/smoke-mcp.ts",
     "build:ui": "vite build --config src/ui/app/vite.config.ts",
     "build:views": "tsx scripts/build-views.ts",

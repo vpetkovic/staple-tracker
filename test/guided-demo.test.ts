@@ -1,0 +1,166 @@
+import {afterEach, describe, expect, it} from 'vitest';
+import {openDb} from '../src/core/db.js';
+import {migrateWorkspace} from '../src/core/schema.js';
+import {WorkspaceStore} from '../src/core/store.js';
+import {ExternalLinkStore} from '../src/core/integrations/link-store.js';
+import {DemoScenario} from '../scripts/demo/scenario.js';
+import {DEMO_ISSUE_URL, SKILL_COMMAND} from '../scripts/demo/fixtures.js';
+
+const stores: WorkspaceStore[] = [];
+function fixture() {
+  const db = openDb(':memory:');
+  migrateWorkspace(db);
+  const store = new WorkspaceStore(db, 'launchpad', 'APP');
+  stores.push(store);
+  return {store, demo: new DemoScenario(store)};
+}
+afterEach(() => { for (const store of stores.splice(0)) store.db.close(); });
+function act(demo: DemoScenario, id: string) { return demo.act(id, demo.snapshot().revision); }
+function actions(demo: DemoScenario, ids: string[]) { for (const id of ids) act(demo, id); return demo.snapshot(); }
+function brainstorm(demo: DemoScenario, permission = 'owners', expiry = 'week') {
+  return actions(demo, ['ideas', 'brainstorm', permission, expiry]);
+}
+const markdownFlow = ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'source', 'skill', 'import'];
+const execution = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue'];
+
+describe('conversation-driven real workspace demo', () => {
+  it('captures two ideas directly in Plan and never opens a Markdown surface on that path', () => {
+    const {store, demo} = fixture();
+    const captured = act(demo, 'ideas');
+    expect(store.plan().view().ideas).toHaveLength(2);
+    expect(store.plan().detail(captured.idea!).idea.maturity).toBe('raw');
+    for (const id of ['brainstorm', 'everyone', 'day', 'skill', ...execution]) {
+      const snapshot = act(demo, id);
+      expect(snapshot.files).toEqual([]);
+      expect(snapshot.activeFile).toBeNull();
+    }
+    const detail = store.plan().detail(captured.idea!);
+    expect(detail.questions.every(question => question.resolved)).toBe(true);
+    expect(detail.decisions.join('\n')).toContain('Any team member');
+    expect(detail.plan.acceptance.join('\n')).toContain('24 hours');
+    const other = store.plan().view().ideas.find(idea => idea.title === 'Workspace activity digest')!;
+    expect(store.plan().detail(other.id).idea.maturity).toBe('raw');
+    expect(store.inbox().ready.some(issue => issue.id === other.id)).toBe(false);
+    expect(store.listFiles(captured.idea!)).toEqual([]);
+  });
+
+  it('uses one realistic plan and adds the GitHub URL inline, retaining exactly that file on import', () => {
+    const {store, demo} = fixture();
+    expect(demo.snapshot().replies.map(reply => reply.id)).toEqual(['markdown', 'ideas']);
+    const draft = act(demo, 'markdown');
+    expect(draft.files.map(file => file.name)).toEqual(['plan.md']);
+    expect(draft.files[0]!.content).toContain('Who may invite is still open');
+    const complete = actions(demo, ['brainstorm', 'everyone', 'day']);
+    expect(complete.files[0]!.content).toContain('## Implementation steps');
+    expect(complete.files[0]!.content).toContain('## Verification');
+    expect(complete.files[0]!.content).toContain('24 hours');
+    expect(complete.files[0]!.content).toContain('- [ ]');
+    expect(complete.messages.map(message => message.text).join(' ')).not.toContain('tasks.md');
+    expect(store.plan().view().ideas).toHaveLength(0);
+    expect(act(demo, 'resume').messages.at(-1)?.text).toContain('token model comes first');
+    const sourced = act(demo, 'source');
+    expect(sourced.files.map(file => file.name)).toEqual(['plan.md']);
+    expect(sourced.files[0]!.content).toContain(`[GitHub issue #42](${DEMO_ISSUE_URL})`);
+    expect(() => act(demo, 'import')).toThrow();
+    const skilled = act(demo, 'skill');
+    expect(skilled.skillInstalled).toBe(true);
+    expect(skilled.files).toEqual(sourced.files);
+    expect(skilled.messages.find(message => message.role === 'terminal')?.text).toContain(SKILL_COMMAND);
+    const imported = act(demo, 'import');
+    const detail = store.plan().detail(imported.idea!);
+    expect(detail.plan.breakdown[1]?.dependsOn).toEqual(['model']);
+    expect(detail.plan.breakdown[1]?.estimate).toBe('45m');
+    expect(detail.missingForShaped).toEqual([]);
+    const originals = store.listFiles(imported.idea!);
+    expect(originals).toHaveLength(1);
+    expect(store.readFile(originals[0]!.id).bytes.toString()).toBe(sourced.files[0]!.content);
+    expect(new ExternalLinkStore(store).list(imported.idea!)).toEqual([]);
+  });
+
+  it('mock-connects GitHub after scaffold, then opens External links with the actual persisted association', () => {
+    const {store, demo} = fixture();
+    brainstorm(demo);
+    expect(() => act(demo, 'shape')).toThrow();
+    const installed = act(demo, 'skill');
+    expect(installed.activeFile).toBeNull();
+    expect(installed.messages.at(-1)?.text).toContain('follow the saved Plan');
+    act(demo, 'shape');
+    const scaffolded = act(demo, 'scaffold');
+    expect(scaffolded.tab).toBe('external-links');
+    expect(demo.mockGitHubConnected).toBe(false);
+    expect(new ExternalLinkStore(store).list(scaffolded.idea!)).toEqual([]);
+    expect(() => act(demo, 'link')).toThrow();
+    const connected = act(demo, 'github');
+    expect(demo.mockGitHubConnected).toBe(true);
+    expect(connected.tab).toBe('external-links');
+    const linked = act(demo, 'link');
+    expect(linked.tab).toBe('external-links');
+    expect(linked.location).toContain('view=tasks');
+    const links = new ExternalLinkStore(store).list(linked.idea!);
+    expect(links).toHaveLength(1);
+    expect(links[0]?.resource.url).toBe(DEMO_ISSUE_URL);
+    expect(links[0]?.resource.title).toBe('Team owners need invitation links');
+    expect(() => act(demo, 'continue')).toThrow();
+    const estimated = act(demo, 'estimate');
+    expect(estimated.estimate?.totalSeconds).toBe(9900);
+    expect(estimated.tab).toBe('analytics');
+    expect(store.listIssues({parent: linked.idea!}).every(issue => issue.checkoutAgent === null)).toBe(true);
+    expect(act(demo, 'queue').location).toBe('/app/?view=queue');
+    expect(store.queue().effectiveQueue().next?.title).toBe('Model invitation tokens and expiry');
+  });
+
+  it('rejects stale submissions and keeps visitors isolated', () => {
+    const a = fixture(); const b = fixture();
+    const first = a.demo.act('ideas', 0);
+    expect(() => a.demo.act('ideas', 0)).toThrow();
+    expect(a.store.plan().view().ideas).toHaveLength(2);
+    expect(b.store.plan().view().ideas).toHaveLength(0);
+    expect(first.messages.filter(message => message.role === 'you')).toHaveLength(1);
+    expect(first.canGoBack).toBe(true);
+    expect(b.demo.snapshot().canGoBack).toBe(false);
+  });
+
+  it.each(['ideas', 'markdown'] as const)('finishes the %s path through dependency handoffs, reviews and closure', (path) => {
+    const {store, demo} = fixture();
+    if (path === 'ideas') { brainstorm(demo); act(demo, 'skill'); }
+    else actions(demo, markdownFlow);
+    actions(demo, execution);
+    const epic = demo.snapshot().idea!;
+    const first = demo.snapshot().task!;
+    expect(store.getIssue(first).status).toBe('in_progress');
+    expect(store.getDocument(first, 'worklog').body).toContain('## Next');
+    expect(act(demo, 'inbox').location).toContain('view=inbox');
+    expect(store.getIssue(first).status).toBe('in_review');
+    act(demo, 'approve-inbox');
+    expect(store.getIssue(first).status).toBe('done');
+    const milestone = act(demo, 'milestone');
+    const milestoneId = new URL(milestone.location, 'http://demo').searchParams.get('focus')!;
+    expect(store.milestones().get(milestoneId).members).toHaveLength(1);
+    const run = act(demo, 'autopilot');
+    const runId = new URL(run.location, 'http://demo').searchParams.get('run')!;
+    const completed = [first];
+    for (let index = 0; index < 2; index++) {
+      const task = demo.snapshot().task!;
+      expect(completed).not.toContain(task);
+      expect(store.getIssue(task).status).toBe('in_progress');
+      expect(store.getIssue(task).checkoutAgent).toBe('claude');
+      expect(store.blockersOf(task).every(blocker => blocker.status === 'done')).toBe(true);
+      expect(act(demo, 'review').tab).toBe('activity');
+      expect(store.getIssue(task).status).toBe('in_review');
+      expect(store.getDocument(task, 'worklog').body).toContain('No code or tests executed');
+      const approved = act(demo, 'approve');
+      expect(store.getIssue(task).status).toBe('done');
+      expect(approved.stage).toBe(index === 0 ? 'advanced' : 'epic-review');
+      completed.push(task);
+    }
+    expect(store.getIssue(epic).status).toBe('in_review');
+    expect(store.runs().status(runId).run.state).toBe('completed');
+    act(demo, 'close');
+    expect(store.getIssue(epic).status).toBe('done');
+    expect(store.getIssue(milestoneId).status).toBe('done');
+    const final = act(demo, 'analytics');
+    expect(final.location).toBe('/app/?view=analytics');
+    expect(final.replies).toEqual([]);
+    expect(final.canGoBack).toBe(true);
+  });
+});

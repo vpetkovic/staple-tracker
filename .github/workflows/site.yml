@@ -64,6 +64,7 @@ jobs:
         env:
           # Which landing page / serves (blend or bento); unset means blend.
           LANDING_VARIANT: ${{ vars.LANDING_VARIANT }}
+          DEMO_URL: ${{ vars.DEMO_URL }}
         run: npm --prefix site run build
 
       # Checks site/wrangler.jsonc against the build output. Uploads nothing and
@@ -105,6 +106,7 @@ jobs:
           SITE_URL: ${{ steps.pages.outputs.origin }}
           BASE_URL: ${{ steps.pages.outputs.base_path }}
           LANDING_VARIANT: ${{ vars.LANDING_VARIANT }}
+          DEMO_URL: ${{ vars.DEMO_URL }}
         run: npm --prefix site run build
 
       - name: Upload the site
@@ -198,6 +200,7 @@ jobs:
         env:
           SITE_URL: ${{ steps.url.outputs.site_url }}
           LANDING_VARIANT: ${{ vars.LANDING_VARIANT }}
+          DEMO_URL: ${{ vars.DEMO_URL }}
         run: npm --prefix site run build
 
       - name: Deploy

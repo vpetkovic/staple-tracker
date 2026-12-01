@@ -13,6 +13,8 @@ import preloadFonts from './src/plugins/preloadFonts';
 // deploy from the SITE_URL repository variable or the Worker's workers.dev
 // address, at the root. Local builds fall back to a placeholder at the root.
 const url = (process.env.SITE_URL || 'https://example.com').replace(/\/+$/, '');
+// The guided demo runs separately from the static docs site.
+const demoUrl = process.env.DEMO_URL || '';
 const baseUrl = `/${(process.env.BASE_URL || '').replace(/^\/+|\/+$/g, '')}/`.replace(/^\/\/$/, '/');
 
 // Which landing page `/` serves: `blend` (the default) has serif headlines on a
@@ -74,7 +76,7 @@ const config: Config = {
   url,
   baseUrl,
   trailingSlash: false,
-  customFields: {landingVariant},
+  customFields: {landingVariant, demoUrl},
 
   onBrokenLinks: 'throw',
   onBrokenAnchors: 'throw',
@@ -163,6 +165,7 @@ const config: Config = {
         // A plain link, not a `doc` item: a doc item reads as active on every
         // page of the sidebar, which would highlight both entries in the docs.
         {to: '/docs/getting-started', label: 'Get started', position: 'left', activeBaseRegex: '^$'},
+        ...(demoUrl ? [{href: demoUrl, label: 'Try Staple', position: 'left' as const, target: '_self'}] : []),
         {type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs'},
         {href: repo, label: 'GitHub', position: 'right'},
       ],
