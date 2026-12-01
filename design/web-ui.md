@@ -260,6 +260,74 @@ from the CLI, MCP or another tab shows within one poll. A poll not answered with
 8s is given up and the next one asked, so a request lost to a network change cannot
 stop the page refreshing.
 
+### Empty states
+
+A page, or a part of one, with nothing to show answers three questions in one
+place and one voice: what is not here, why, and what to do next. Every one is
+`EmptyState` from `components/plain/States.tsx`; no view draws its own. The one
+exception is Settings' `EmptyState` in `settings/page/blocks.tsx`: a dashed slot
+on a form's left edge, a part of the form rather than a page with nothing.
+
+**Three sizes.**
+
+- **Page** (`size="page"`, the default): the whole page, or a whole drawer, has
+  nothing. A 48px soft tile with the icon, a `text-title` title, one
+  `text-reading` sentence and at most one action, centred both ways in the
+  region left under the page's toolbar, at every width. That region carries the
+  `empty-host` utility (`styles/system-tokens.css`) and a height (`h-full`, or
+  `min-h-0 flex-1`): it becomes a column only while a page empty state is its
+  child, and the state's own auto margins centre it. A scroller that reserves a
+  scrollbar gutter gives the gutter up while it holds only a page empty state,
+  so the state centres on the same axis as on every other page.
+- **Pane** (`size="pane"`): one part has nothing: a column, a tab, a popover,
+  or a block above a list that still has rows. A 36px tile, a `text-body` title
+  and a `text-label` sentence, in the flow and not centred down. The detail
+  drawer's tabs use it (*No documents yet*, *No files on this ticket*, *Nothing
+  has happened here yet*).
+- **Line**: a hint inside a list that has rows (*Nothing scheduled here yet*).
+  Not the component: one tertiary sentence at the list's own text size, on the
+  rows' left edge, with no icon and no button. Plan's Ideas columns and Horizons
+  sections keep theirs.
+
+**Four kinds.** Why it is empty is `kind`, set on every use and written on the
+element as `data-empty-state`:
+
+| kind | meaning | icon | action |
+|---|---|---|---|
+| `empty` | nothing has been made here yet | the page's own nav icon (`viewIcon` in `components/nav/nav-model.ts`), so an empty page still looks like that page | the page's create command, if it has one |
+| `done` | there is work, and all of it is finished and hidden | a check | show it |
+| `filtered` | the reader narrowed it to nothing | a crossed filter | undo the narrowing |
+| `missing` | a link to something that is not here (a ticket, a run) | a crossed search | go back |
+
+**One action, in one place.** The action is `EmptyStateAction`: an outline
+button drawn 32px at every width, whose tap reaches 44px on a touch screen
+through an invisible area. While an empty state carries a page's action, the
+page's header, toolbar and phone header slot do not draw the same action. Only
+a filtered state carries several: one per fix, then *Clear all* as a ghost
+button. A command to run is a `CommandLine`, which wraps and never scrolls. A
+disclosure for whoever wants more (*Show details*) goes in the `footer`.
+
+**The rules.** Controls in an empty state are drawn at desk size at every
+width; none takes the coarse-pointer 44px height. Nothing in it can widen the
+page or scroll sideways. The title says what is (not) here in sentence case,
+about six words at most, with no full stop. The sentence says what will appear
+here or what to do, in one sentence (two short ones at most). An action is
+labelled with the same words as the page's own command. Test hooks a page
+already had (`data-plan-nothing`, `data-issue-not-found` and the like) ride on
+the `EmptyState` itself through its `data-*` passthrough. Loading and errors
+are not empty states: they are `LoadingState` and `ProblemState`.
+
+**Where they are.** Besides the task pages, Analytics and its Estimates lens
+with nothing measured, Usage with nothing collected, the Plan Timeline with
+nothing to draw (no idea has a horizon or dates; the empty grid and its key are
+not drawn behind it), a Plan filter that leaves a lens nothing (*Nothing in the
+plan matches*, with **Clear filter**; on Ideas it sits under Raw's capture
+field, which stays), and the detail drawer for a ticket that is not there
+(**Close**). `test/ui-empty-states-more.test.ts` opens each of these in
+Chromium at 390 (touch), 768 and 1440 and measures one empty state of the
+right kind, centred within 2px in its region, a page no wider than the window,
+no control drawn 40px or taller, and a 44px tap for every button on touch.
+
 ### Keyboard
 
 | Keys | Where | Does |
@@ -1162,11 +1230,15 @@ threshold of the page's: *unsafe* is **At risk** (with the hatched edge; the
 sentence says when the pace reaches the reserve, or that it already has),
 *within* is **On track**, no state is **Unknown** with its reason in words. Limits
 with no current window collapse into one line per account (*1 Claude limit can't
-be read yet: the provider doesn't say when it resets.*); an account or a machine
-with nothing says why in plain words (*Set up, but no reading has arrived yet.*,
-*Usage tracking is off on this computer…*), with `staple budget setup` behind
-*Show details*. Everything below is what each card's (or account's) *Show
-details* holds.
+be read yet: the provider doesn't say when it resets.*); an account with
+nothing says why in plain words (*Set up, but no reading has arrived yet.*),
+with `staple budget setup` behind *Show details*. A computer with nothing
+collected at all is the page's [empty state](#empty-states), and only that: *No
+usage readings yet*, one sentence on why, **Refresh** while capture is on or
+**Open usage settings** (Settings, on Usage & budget) while it is off, and the
+reason with `staple budget setup` behind *Show details*. The header line, its
+timestamp and the rule details are not drawn. Everything below is what each
+card's (or account's) *Show details* holds.
 
 **One card per limit, two blocks per card.** Accounts are listed as the read
 returns them, each limit a card. **Measured**, in a solid frame, is what the
@@ -1191,7 +1263,7 @@ italic placeholder style, never a 0. A limit with no current window (it
 reset, or its readings carried no reset instant) collapses to one line that
 says so. An account with no limits says why (no reading yet, capture off, no
 source bound) and names `staple budget setup`; a machine with no budget data
-at all says the same at the top. Safe concurrency always reads *Not defined
+at all is the empty state above. Safe concurrency always reads *Not defined
 yet*: it needs an admission policy, and staple has none.
 
 **The reserve and the rule.** The header states the reserve (20% of each
