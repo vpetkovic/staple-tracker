@@ -47,12 +47,12 @@ try {
     await page.goto(base);
     const button = page.getByRole('link', {name: 'Try Staple', exact: true}).first();
     assert.equal(new URL(await button.getAttribute('href') ?? '', base).href, base + 'demo');
-    if (evidence) await page.screenshot({path: join(evidence, `${path}-landing.png`)});
+    if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-landing.png`)});
     await button.click(); await page.waitForURL(base + 'demo');
     const shell = page.frameLocator('iframe[title="Try Staple guided walkthrough"]');
     await shell.locator('#demo-replies button').first().waitFor();
     await shell.frameLocator('#demo-app').getByText('Ideas', {exact: true}).first().waitFor();
-    if (evidence) await page.screenshot({path: join(evidence, `${path}-welcome.png`)});
+    if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-welcome.png`)});
     const suffix = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
     const flow = path === 'markdown' ? ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'source', 'skill', 'import', ...suffix] : ['ideas', 'brainstorm', 'owners', 'week', 'skill', ...suffix];
     for (const action of flow) {
@@ -67,11 +67,11 @@ try {
         const app = shell.frameLocator('#demo-app');
         await app.getByText('launchpad-demo · through GitHub CLI', {exact: true}).first().waitFor();
         await app.getByText('demo-launchpad/app', {exact: true}).first().waitFor();
-        if (evidence) await page.screenshot({path: join(evidence, `${path}-github.png`)});
+        if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-github.png`)});
       }
       if (action === 'history') {
         await shell.frameLocator('#demo-app').getByText(/^70 tickets closed,/).first().waitFor();
-        if (evidence) await page.screenshot({path: join(evidence, `${path}-overview.png`)});
+        if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-overview.png`)});
       }
     }
     const frame = page.frames().find(frame => /\/demo-assets\/shell(?:\.html)?$/.test(frame.url()))!;
@@ -100,9 +100,9 @@ try {
         const themeState = colorScheme === 'dark' ? 'attached' : 'detached';
         await shell.locator('html.dark').waitFor({state: themeState});
         await shell.frameLocator('#demo-app').locator('html.dark').waitFor({state: themeState});
-        await page.screenshot({path: join(evidence, `${path}-return-${colorScheme}.png`)});
+        await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-return-${colorScheme}.png`)});
         await shell.getByRole('button', {name: 'Minimize agent conversation', exact: true}).click();
-        await page.screenshot({path: join(evidence, `${path}-tray-${colorScheme}.png`)});
+        await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-tray-${colorScheme}.png`)});
         await shell.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
       }
     }
