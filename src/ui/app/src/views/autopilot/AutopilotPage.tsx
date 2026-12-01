@@ -47,7 +47,8 @@ function CopyCommand({ text }: { text: string }) {
   const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
   return (
     <div className="mt-4 flex max-w-full items-center gap-2.5 rounded-lg border bg-surface-sunken py-1.5 pr-1.5 pl-2.5 text-left font-mono text-label text-foreground">
-      <code className="min-w-0 overflow-x-auto py-0.5 whitespace-nowrap select-all">{text}</code>
+      {/* The command wraps: unbroken, its width becomes the empty state's least width and the page scrolls sideways on a phone. */}
+      <code className="min-w-0 py-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] select-all">{text}</code>
       {clipboard ? (
         <Button
           type="button"
@@ -152,8 +153,11 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
       </div>
     );
   }
-  if (loading && entries.length === 0) return <Loading />;
-  if (entries.length === 0) return <NoRuns />;
+  if (entries.length === 0) {
+    // Nothing listed yet, or a linked run still being read on its own: loading, not "no runs".
+    if (loading || (selectedRunId !== null && selectedLoading)) return <Loading />;
+    return <NoRuns />;
+  }
 
   // A selection is the reader's; a wide page with none shows a run without selecting it.
   const hasRun = selectedRunId !== null;

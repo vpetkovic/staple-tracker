@@ -271,6 +271,19 @@ describe("states", () => {
     expect(html).not.toContain("data-run-history-empty");
   });
 
+  it("a linked run being read on an empty list is loading, not \"no runs\"", () => {
+    const html = render({ entries: [], selectedRunId: "0123456789abcdef", selectedLoading: true });
+    expect(html).toContain('aria-busy="true"');
+    expect(html).not.toContain("data-run-history-empty");
+  });
+
+  it("the start command wraps, so it never widens the page", () => {
+    const html = render({ entries: [] });
+    const code = /<code class="([^"]*)"/.exec(html)![1]!;
+    expect(code).not.toContain("whitespace-nowrap");
+    expect(code).toContain("whitespace-pre-wrap");
+  });
+
   it("an error is said, not hidden behind an empty page", () => {
     const html = render({ entries: [workingEntry()], error: new Error("The runs could not be read") });
     expect(text(html)).toContain("The runs could not be read");
