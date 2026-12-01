@@ -50,7 +50,8 @@ import { statusLabel } from "@/lib/settings";
 import { WORKLOG_KEY, type DocumentRevision } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { EmptyState, MemberChip, PersonChip, PersonDisc, RelativeTime, actorLabel, cn, formatExact, isWebAppActor, personActor, useNow } from "../parts";
+import { EmptyState } from "@/components/plain/States";
+import { MemberChip, PersonChip, PersonDisc, RelativeTime, actorLabel, cn, formatExact, isWebAppActor, personActor, useNow } from "../parts";
 import { Dot } from "./Dot";
 import { commentWrite } from "./writes";
 import { isClear, shouldBringBack } from "./keep-in-view";
@@ -383,7 +384,9 @@ export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProp
       {loading ? <LoadingState rows={3} /> : null}
 
       {!loading && timeline.length === 0 ? (
-        <EmptyState icon={MessageSquare}>Nothing has happened here yet. Comments and changes will show up as they come in.</EmptyState>
+        <EmptyState size="pane" icon={MessageSquare} title="Nothing has happened here yet">
+          Comments and changes show up as they come in.
+        </EmptyState>
       ) : null}
 
       {days.map((day) => (

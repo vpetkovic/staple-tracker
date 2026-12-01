@@ -126,20 +126,46 @@ describe("the focus narrows every lens", () => {
   it("says nothing matches, with a way out, where the narrowed plan has nothing for the lens", () => {
     for (const lens of ["ideas", "horizons", "timeline"] as const) {
       const html = lensHtml(lens, "all", "no such idea");
-      expect(html).toContain("Nothing here matches.");
+      expect(html.match(/data-slot="empty-state"/g)).toHaveLength(1);
+      expect(html).toContain('data-empty-state="filtered"');
+      expect(html).toContain('data-empty-size="page"');
+      expect(html).toContain("data-plan-nothing");
+      expect(html).toContain(">Nothing in the plan matches<");
       expect(html).toContain("data-plan-clear-filter");
     }
     // Late work is all delivery: Ideas has nothing for it, Horizons does.
-    expect(lensHtml("ideas", "late")).toContain("Nothing here matches.");
-    expect(lensHtml("horizons", "late")).not.toContain("Nothing here matches.");
+    expect(lensHtml("ideas", "late")).toContain("data-plan-nothing");
+    expect(lensHtml("horizons", "late")).not.toContain("data-plan-nothing");
+  });
+
+  it("centres the filtered state in what is left under Raw's capture field on Ideas, and in the whole lens elsewhere", () => {
+    const host = (html: string) => /<div class="([^"]*)"><div data-slot="empty-state"/.exec(html)?.[1] ?? "";
+    expect(host(lensHtml("ideas", "late")).split(" ")).toEqual(expect.arrayContaining(["empty-host", "flex-1"]));
+    expect(host(lensHtml("horizons", "all", "no such idea")).split(" ")).toEqual(expect.arrayContaining(["empty-host", "h-full"]));
+  });
+
+  it("draws the timeline's empty state, not an empty grid and its key, when no idea has a horizon or dates", () => {
+    const bare: PlanData = { ...PLAN, horizons: [{ ...now, memberCount: 0, ideaCount: 0 }], ideas: [] };
+    const html = renderToStaticMarkup(<PlanLens lens="timeline" plan={bare} focus="all" text="" onClear={() => {}} write={async () => true} onOpen={() => {}} selected={null} />);
+    expect(html.match(/data-slot="empty-state"/g)).toHaveLength(1);
+    expect(html).toContain('data-empty-state="empty"');
+    expect(html).toContain('data-empty-size="page"');
+    expect(html).toContain(">Nothing on the timeline yet<");
+    expect(html).toContain("Ideas appear here once they have a horizon or dates.");
+    expect(html).not.toContain("data-plan-timeline-frame");
+    expect(html).not.toContain("data-plan-timeline-controls");
+    // An idea with no dates and no horizon is still something to date: the lens draws it.
+    const undated = renderToStaticMarkup(<PlanLens lens="timeline" plan={{ ...bare, ideas: [quiet] }} focus="all" text="" onClear={() => {}} write={async () => true} onOpen={() => {}} selected={null} />);
+    expect(undated).not.toContain("data-empty-state");
+    expect(undated).toContain("data-plan-undated");
   });
 
   it("keeps Raw's heading and capture field on Ideas when nothing matches, the way out below them", () => {
     const html = lensHtml("ideas", "late");
     expect(html).toContain('aria-label="Raw"');
     expect(html).toContain("data-plan-capture");
-    expect(html.indexOf("data-plan-capture")).toBeLessThan(html.indexOf("Nothing here matches."));
-    expect(html.indexOf("Nothing here matches.")).toBeLessThan(html.indexOf("data-plan-clear-filter"));
+    expect(html.indexOf("data-plan-capture")).toBeLessThan(html.indexOf("data-plan-nothing"));
+    expect(html.indexOf("data-plan-nothing")).toBeLessThan(html.indexOf("data-plan-clear-filter"));
     expect(lensHtml("horizons", "all", "no such idea")).not.toContain("data-plan-capture");
   });
 });

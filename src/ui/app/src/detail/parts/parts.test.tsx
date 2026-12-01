@@ -2,10 +2,9 @@
  * The shared detail primitives: the relative date formatter (pure, clock and zone injected)
  * and the markup contract of the small components both detail lanes build on.
  */
-import { Inbox } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DetailCard, EmptyState, PersonChip, RelativeTime, SectionHeading, actorLabel, formatDuration, formatExact, formatRelative, formatStamp } from "./index";
+import { DetailCard, PersonChip, RelativeTime, SectionHeading, actorLabel, formatDuration, formatExact, formatRelative, formatStamp } from "./index";
 
 const NOW = new Date("2026-09-27T15:00:00Z");
 const at = (iso: string) => formatRelative(iso, { now: NOW, timeZone: "UTC" });
@@ -140,7 +139,7 @@ describe("PersonChip — names said once, and never 'ui'", () => {
   });
 });
 
-describe("SectionHeading, DetailCard and EmptyState", () => {
+describe("SectionHeading and DetailCard", () => {
   it("heads a section in sentence case, never uppercase", () => {
     const html = renderToStaticMarkup(<SectionHeading>Acceptance criteria</SectionHeading>);
     expect(html).toContain(">Acceptance criteria</h3>");
@@ -153,16 +152,5 @@ describe("SectionHeading, DetailCard and EmptyState", () => {
     expect(html).toContain("rounded-xl");
     expect(html).toContain("border");
     expect(html).not.toContain("shadow");
-  });
-
-  it("says what is empty in one sentence, with an optional action", () => {
-    const html = renderToStaticMarkup(
-      <EmptyState icon={Inbox} action={<button type="button">Add one</button>}>
-        Nothing is connected to this task yet.
-      </EmptyState>,
-    );
-    expect(html).toContain("Nothing is connected to this task yet.");
-    expect(html).toContain(">Add one</button>");
-    expect(html).toContain("<svg");
   });
 });

@@ -216,8 +216,10 @@ describe("Connections", () => {
 
   it("says a task with no connections stands on its own, instead of drawing an empty canvas", () => {
     const html = render(RelationsTab, detail());
-    expect(html).toContain("data-empty-state");
-    expect(html).toContain("This task stands on its own");
+    expect(html).toContain('data-empty-state="empty"');
+    expect(html).toContain('data-empty-size="pane"');
+    expect(html).toContain(">This task stands on its own<");
+    expect(html).toContain("It has no parent, no sub-tasks, and nothing it waits on or holds up.");
     expect(html).not.toContain("Show map");
   });
 });
@@ -241,10 +243,11 @@ describe("Details", () => {
 });
 
 describe("Documents", () => {
-  it("says there are no documents yet in a sentence, and stays on the strip", () => {
+  it("says there are no documents yet, points at Files, and stays on the strip", () => {
     const html = render(DocumentsTab, detail());
-    expect(html).toContain("data-empty-state");
-    expect(html).toContain("No plan or notes on this ticket yet. Screenshots and other files are under Files.");
+    expect(html).toContain('data-empty-size="pane"');
+    expect(html).toContain(">No documents yet<");
+    expect(html).toContain("Screenshots and other files are under Files.");
     expect(visibleTabs(detail()).map((tab) => tab.id)).toContain("documents");
   });
 
@@ -286,7 +289,8 @@ const file = (over: Partial<IssueAttachment>): IssueAttachment => ({
 describe("Files", () => {
   it("says so when a ticket has no files", () => {
     const html = render(FilesTab, detail());
-    expect(html).toContain("No files on this ticket.");
+    expect(html).toContain('data-empty-size="pane"');
+    expect(html).toContain(">No files on this ticket<");
     expect(html).toContain('data-files=""');
     expect(html).not.toContain("data-file-group");
   });
