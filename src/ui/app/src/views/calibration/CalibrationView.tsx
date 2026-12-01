@@ -447,15 +447,16 @@ function WorkspaceCalibration({ workspace, onAuthError }: { workspace: string; o
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-wide px-page py-5">
-        {report.error ? (
-          <ErrorState error={report.error} />
-        ) : data ? (
+        {/* Content first: the report that loaded stays when a later re-read fails (lib/page-state.ts). */}
+        {data ? (
           <CalibrationReportView
             report={data}
             workspace={workspace}
             includeReconstructed={includeReconstructed}
             onToggleReconstructed={setIncludeReconstructed}
           />
+        ) : report.error ? (
+          <ErrorState error={report.error} />
         ) : (
           <LoadingState rows={3} />
         )}

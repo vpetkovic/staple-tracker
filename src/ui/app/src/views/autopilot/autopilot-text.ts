@@ -253,3 +253,29 @@ export function shownRun(entries: readonly RunEntry[], selectedRunId: string | n
   if (!wide) return null;
   return entries.find((entry) => isLiveRun(entry.run)) ?? entries[0] ?? null;
 }
+
+/**
+ * WHAT THE AUTOPILOT PAGE SHOWS before it lays out its panes.
+ *
+ *   error    the list could not be read (AutopilotView passes it only while nothing is listed).
+ *   content  runs are listed. A run the address names that the list does not hold is the run
+ *            pane's own "could not be found".
+ *   loading  nothing is listed yet, or the run the address names is still being read on its own.
+ *   missing  the list is empty and the run the address names was not found: not "no runs yet".
+ *   empty    no runs.
+ */
+export type AutopilotState = "loading" | "error" | "missing" | "empty" | "content";
+
+export function autopilotState(input: {
+  count: number;
+  loading: boolean;
+  error: Error | null;
+  selectedRunId: string | null;
+  selectedLoading: boolean;
+}): AutopilotState {
+  if (input.error) return "error";
+  if (input.count > 0) return "content";
+  if (input.loading || (input.selectedRunId !== null && input.selectedLoading)) return "loading";
+  if (input.selectedRunId !== null) return "missing";
+  return "empty";
+}

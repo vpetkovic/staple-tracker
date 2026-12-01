@@ -293,7 +293,7 @@ export function App() {
    * "hide done by default, show it on opt-in" a client-side decision rather than a refetch.
    */
   const loadIssues = useCallback(() => getIssues({ ws }), [ws]);
-  const issues = useResource(loadIssues, [ws, version], onAuthError);
+  const issues = useResource(loadIssues, [ws, version], onAuthError, ws);
 
   /**
    * The toolbar text, asked of the store too (`/api/search`, the match `staple ls -q`
@@ -462,7 +462,7 @@ export function App() {
    * dying is in the fingerprint, so a run shows here within one refresh.
    */
   const loadRuns = useCallback(() => getRuns({ ws }), [ws]);
-  const runs = useResource(loadRuns, [ws, version], onAuthError);
+  const runs = useResource(loadRuns, [ws, version], onAuthError, ws);
   const runEntries = runs.data?.runs;
   const runsNow = runs.data?.now ?? null;
   const runsLoading = runs.loading;

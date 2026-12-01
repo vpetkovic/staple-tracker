@@ -17,9 +17,7 @@
  */
 import { Milestone, Settings2 } from "lucide-react";
 import { useCallback, useId, useMemo, useState, type KeyboardEvent } from "react";
-import { PlainCard } from "@/components/plain/PlainCard";
-import { EmptyState as PlainEmptyState } from "@/components/plain/States";
-import { Button } from "@/components/ui/button";
+import { EmptyStateAction, EmptyState as PlainEmptyState } from "@/components/plain/States";
 import { AuthError, getMilestones, getQueue } from "@/lib/api";
 import { useSession, type StapleSession } from "@/lib/session";
 import { openSettings } from "@/lib/shell-events";
@@ -84,7 +82,8 @@ export function AllWorkspacesMilestones({
   const all = useMemo(() => (resource.data ? groupAllMilestones(resource.data) : null), [resource.data]);
   const open = (workspace: string, ref: string) => openMilestoneIn(session, workspace, ref);
 
-  if (resource.error) {
+  // Content first: the outline that loaded stays when a later re-read fails (lib/page-state.ts).
+  if (!all && resource.error) {
     return (
       <div className="px-gutter" data-all-milestones="">
         <ErrorState error={resource.error} />
@@ -109,14 +108,12 @@ export function AllWorkspacesOutline({ all, now = new Date(), onOpen }: { all: A
   const narrow = width === null ? !desk : width < MILESTONES_NARROW;
   const empty = all.groups.length === 0 && all.failed.length === 0;
   return (
-    <div ref={frame} className="@container/ms h-full min-h-0 overflow-y-auto overscroll-contain pb-6" data-all-milestones="">
+    <div ref={frame} className={cn("@container/ms empty-host h-full min-h-0 overflow-y-auto overscroll-contain", !empty && "pb-6")} data-all-milestones="">
       {empty ? (
         // The outline's own empty state, without "+ Milestone": creating one needs a workspace.
-        <div className="px-gutter py-10" data-all-milestones-empty="">
-          <PlainEmptyState size="pane" icon={Milestone} title="No milestones here yet">
-            A milestone gathers tasks that should be finished by a date. Open a workspace to create one, or ask an agent to.
-          </PlainEmptyState>
-        </div>
+        <PlainEmptyState kind="empty" icon={Milestone} title="No milestones yet" data-all-milestones-empty="">
+          A milestone gathers tasks that should be finished by a date. Open a workspace to create one, or ask an agent to.
+        </PlainEmptyState>
       ) : null}
       {all.groups.map((group) => (
         <WorkspaceGroup key={group.workspace} workspace={group.workspace} rows={group.rows} effective={group.effective} now={now} narrow={narrow} onOpen={onOpen} />
@@ -273,35 +270,21 @@ export function turnOnMilestones(workspace: string): void {
 /** A workspace with no milestone kind: what it means and the one place to fix it. */
 export function MilestonesOff({ workspace }: { workspace: string }) {
   return (
-    <div className="h-full overflow-y-auto" data-milestones-off={workspace}>
-      <div className="mx-auto max-w-2xl px-4 py-5">
-        <PlainCard
-          title="Milestones"
-          headline={`Milestones are not turned on in ${workspace}.`}
-          headlineTestId="milestones-off-sentence"
-          help={
-            <>
-              A milestone gathers tasks that should be finished by a date, so you can see how
-              much is left. Each workspace chooses which kinds of item it uses. The button opens
-              this workspace's kinds: add one named <span className="font-mono">milestone</span>{" "}
-              and save, and milestones are turned on here.
-            </>
-          }
-        >
-          <Button
-            variant="outline"
-            size="sm"
-            // 28px at every width; on a phone a 32px tap through an invisible inset. The inset
-            // counts from inside the border, so 4px a side, not 2, makes the 32.
-            className="relative h-7 min-h-0 self-start max-md:before:absolute max-md:before:-inset-y-1 max-md:before:inset-x-0 max-md:before:content-['']"
-            data-milestones-turn-on={workspace}
-            onClick={() => turnOnMilestones(workspace)}
-          >
+    <div className="empty-host h-full overflow-y-auto" data-milestones-off={workspace}>
+      <PlainEmptyState
+        kind="empty"
+        icon={Milestone}
+        title={`Milestones are not turned on in ${workspace}`}
+        action={
+          <EmptyStateAction data-milestones-turn-on={workspace} onClick={() => turnOnMilestones(workspace)}>
             <Settings2 aria-hidden />
             Turn on milestones in Settings
-          </Button>
-        </PlainCard>
-      </div>
+          </EmptyStateAction>
+        }
+      >
+        A milestone gathers tasks that should be finished by a date. Add a kind named <span className="font-mono">milestone</span> to this
+        workspace's kinds and save, and milestones are turned on here.
+      </PlainEmptyState>
     </div>
   );
 }

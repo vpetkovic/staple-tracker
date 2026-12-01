@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  autopilotState,
   findRun,
   headerPill,
   instructionsLine,
@@ -171,5 +172,28 @@ describe("which run the page shows", () => {
     expect(findRun([ended, live], ended.run.id)).toBe(ended);
     expect(findRun([ended, live], ended.run.id.slice(0, 8))).toBeNull();
     expect(shownRun([ended, live], "nope-nope", true)).toBeNull();
+  });
+});
+
+describe("autopilotState: what the page shows before its panes", () => {
+  const base = { count: 0, loading: false, error: null, selectedRunId: null, selectedLoading: false };
+  const runId = "0123456789abcdef";
+
+  it("is loading before the list answers, and while a linked run is read on its own", () => {
+    expect(autopilotState({ ...base, loading: true })).toBe("loading");
+    expect(autopilotState({ ...base, selectedRunId: runId, selectedLoading: true })).toBe("loading");
+  });
+
+  it("is empty with no runs and no run named", () => {
+    expect(autopilotState(base)).toBe("empty");
+  });
+
+  it("is missing, not empty, when the run named was not found", () => {
+    expect(autopilotState({ ...base, selectedRunId: runId })).toBe("missing");
+  });
+
+  it("is content once runs are listed, and an error when it is given one", () => {
+    expect(autopilotState({ ...base, count: 2, selectedRunId: runId })).toBe("content");
+    expect(autopilotState({ ...base, error: new Error("The runs could not be read") })).toBe("error");
   });
 });

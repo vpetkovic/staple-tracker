@@ -23,6 +23,7 @@
  * Both of them also have to CLEAR the published visible order, or the detail drawer's
  * prev/next arrows would keep paging a list that is no longer on the page.
  */
+import { Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { action, batchAction, dequeueTask, enqueueTask, getInbox, getQueue, getSettings, isRevisionConflict, type AuthError, type BatchOp } from "@/lib/api";
 import { RowStatusMenu } from "@/components/task-list/RowStatusMenu";
@@ -50,8 +51,11 @@ import type { RowMenuControl } from "@/components/task-list/TaskRowLine";
 import { buildGateCaptions } from "@/lib/derived-queued";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { FilterEmptyState } from "@/components/filters/FilterEmptyState";
+import { viewIcon } from "@/components/nav/nav-model";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { applyFilterDimensions } from "@/lib/filter-dimensions";
-import { hiddenParents } from "@/lib/filters";
+import { hiddenParents, withShowDone } from "@/lib/filters";
+import { openCreateIssue } from "@/lib/shell-events";
 import { placeForAxis } from "./tree/milestone-placement";
 import { AutopilotTreeContext, autopilotAncestors, useRuns } from "@/lib/runs";
 import { currentWorkspace, useSession } from "@/lib/session";
@@ -64,7 +68,8 @@ import { TreeGrid } from "./tree/TreeGrid";
 import { SelectionBar, SelectionSummary } from "./tree/SelectionBar";
 import { batchActor, batchItems, selectedRows, summarize, type BatchSummary } from "./tree/selection-actions";
 import { personActor } from "@/detail/parts/person";
-import { EmptyState, ViewState } from "./ViewChrome";
+import { ViewState } from "./ViewChrome";
+import { tasksState } from "./tree/tasks-state";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { MineToggle } from "@/components/members/MineToggle";
 import { otherMembersRule, partitionMine, useMembersCache, useMineToggle } from "@/lib/members";
@@ -603,7 +608,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           <SelectionSummary summary={summary} onDismiss={() => setSummary(null)} />
         </div>
       ) : null}
-      <div className="scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto">
+      <div className="scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
         {/*
           A queue write refused from the row menu. It renders HERE rather than over the row,
           because the refusal is about the plan rather than about the task, and the row it came
@@ -622,15 +627,52 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           The card decides from local files whether to show; usually it renders nothing.
         */}
         {joinSlug ? <JoinOfferCard ws={joinSlug} className="mx-4 mt-3" /> : null}
-        <ViewState resource={session.issues} empty="no open issues">
+        <ViewState resource={session.issues}>
           {(loaded) => {
-            if (loaded.length === 0) return <EmptyState>no issues yet</EmptyState>;
+            // Why the list is empty, if it is (views/tree/tasks-state.ts): nothing yet, all
+            // done, or narrowed to nothing by the filters or by Mine.
+            const state = tasksState({ loaded: loaded.length, filtered: filtered.length, shown: rows.length, filters });
+            if (state.kind === "empty") {
+              return (
+                <EmptyState
+                  kind="empty"
+                  icon={viewIcon("tree")}
+                  title="No tasks yet"
+                  action={
+                    <EmptyStateAction onClick={() => openCreateIssue()}>
+                      <Plus aria-hidden />
+                      New task
+                    </EmptyStateAction>
+                  }
+                >
+                  Tasks you and your agents create show up here.
+                </EmptyState>
+              );
+            }
+            if (state.kind === "done") {
+              return (
+                <EmptyState
+                  kind="done"
+                  title="Everything here is done"
+                  action={<EmptyStateAction onClick={() => session.setFilters(withShowDone(filters, true))}>Show done tasks</EmptyStateAction>}
+                >
+                  {state.hidden === 1 ? "1 finished task is hidden." : `${state.hidden} finished tasks are hidden.`}
+                </EmptyState>
+              );
+            }
+            if (state.kind === "filtered" && state.by === "mine") {
+              return (
+                <EmptyState kind="filtered" title="None of these are yours" action={<EmptyStateAction onClick={() => setMine(false)}>Show all</EmptyStateAction>}>
+                  {state.hidden === 1 ? "1 task here belongs to other people." : `${state.hidden} tasks here belong to other people.`}
+                </EmptyState>
+              );
+            }
             /*
              * R4b (STA-187). The standard empty state, plus a sentence naming the dimensions
              * responsible — including the combinations that cannot match anything at all. See
              * components/filters/FilterEmptyState.tsx.
              */
-            if (rows.length === 0) {
+            if (state.kind === "filtered") {
               return <FilterEmptyState rows={all} state={filters} context={filterContext} />;
             }
             return (

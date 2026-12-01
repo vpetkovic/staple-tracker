@@ -185,13 +185,37 @@ export function useDataVersion(onAuthError: (error: AuthError) => void): {
 export interface Resource<T> {
   data: T | undefined;
   error: Error | undefined;
-  /** True only for the first load — a poll-driven refetch must not blank the view. */
+  /** True until the first answer for this scope — a poll-driven refetch must not blank the view. */
   loading: boolean;
   reload: () => void;
 }
 
+/** What a read holds, and which scope it was answered for. */
+export interface HeldRead<T> {
+  data: T | undefined;
+  error: Error | undefined;
+  loading: boolean;
+  /** The scope the held answer was asked for. */
+  answered: string | undefined;
+}
+
+/**
+ * The held read as the page may show it. An answer for another scope (the workspace the page
+ * was on before) is not this scope's answer: the page is loading, and shows neither the old
+ * rows nor the old empty state while the new ones are read. A refetch in the same scope (a poll)
+ * keeps what is held.
+ */
+export function readFor<T>(held: HeldRead<T>, scope: string | undefined): Pick<Resource<T>, "data" | "error" | "loading"> {
+  if (held.answered !== scope) return { data: undefined, error: undefined, loading: true };
+  return { data: held.data, error: held.error, loading: held.loading };
+}
+
 /**
  * Fetch-on-mount, refetch-on-deps, refetch-on-data-version.
+ *
+ * `scope` names what the read is about (a workspace slug, say) when the page that shows it
+ * stays mounted across a change of it: an answer held for another scope reads as loading
+ * (`readFor`). Without it, every deps change keeps the last answer until the next one lands.
  *
  * Deliberately small: this is a local tool talking to loopback SQLite, so there is no
  * cache to invalidate and no request to dedupe. If wave 2 needs more than this, reach
@@ -201,10 +225,12 @@ export function useResource<T>(
   load: () => Promise<T>,
   deps: readonly unknown[],
   onAuthError: (error: AuthError) => void,
+  scope?: string,
 ): Resource<T> {
   const [data, setData] = useState<T | undefined>(undefined);
   const [error, setError] = useState<Error | undefined>(undefined);
   const [loading, setLoading] = useState(true);
+  const [answered, setAnswered] = useState<string | undefined>(scope);
   const [nonce, setNonce] = useState(0);
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -229,7 +255,9 @@ export function useResource<T>(
         setError(caught instanceof Error ? caught : new Error(String(caught)));
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (!alive) return;
+        setLoading(false);
+        setAnswered(scope);
       });
     return () => {
       alive = false;
@@ -238,5 +266,5 @@ export function useResource<T>(
   }, [...deps, nonce]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { data, error, loading, reload };
+  return { ...readFor({ data, error, loading, answered }, scope), reload };
 }

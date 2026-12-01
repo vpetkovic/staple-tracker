@@ -24,15 +24,17 @@
  * entry does nothing (`nestedRowKey`). A row that leaves the page with the focus in it (a
  * removal, a re-read, a fold) hands the focus to the row that takes its place.
  */
+import { Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { QueueRowMenu, queueRowMenuState } from "@/components/QueueRowMenu";
+import { EmptyStateAction } from "@/components/plain/States";
 import { onRowItself, useRovingFocus, type RovingFocus } from "@/components/task-list/roving";
 import type { TaskRow } from "@/components/task-list";
 import type { AuthError } from "@/lib/api";
 import { useRuns } from "@/lib/runs";
 import { useSession } from "@/lib/session";
-import { openSettings } from "@/lib/shell-events";
+import { openCreateIssue, openSettings } from "@/lib/shell-events";
 import { statusCategory } from "@/lib/settings";
 import { RESOLVED_CATEGORIES, type Issue, type IssueStatus, type WorkspaceRef } from "@/lib/types";
 import { useIsDesk } from "@/lib/use-media";
@@ -43,6 +45,7 @@ import "./queue.css";
 import { useEntryDrag } from "./queue-drag";
 import { nestedRowKey } from "./queue-keys";
 import { NO_FOLDS, revealKey, revealOf, rowKey, sectionLayout, takesPlace, withReveal, type RowPlace, type SectionFolds } from "./queue-lines";
+import { queuePageParts, queuePageState } from "./queue-page-state";
 import { queueSummary } from "./queue-summary";
 import { issueFromEffective } from "./queue-tree";
 import { addableOptions, hasOpenWork, moveAnnouncement, nothingPickable, whyNext } from "./queue-words";
@@ -164,7 +167,8 @@ function QueuePage({ label, rows, children }: { label: string; rows: ReturnType<
       }}
     >
       {children}
-      <KeyHint />
+      {/* How to move through rows, under a page that has some. */}
+      {keys.length > 0 ? <KeyHint /> : null}
       <div aria-live="polite" className="sr-only" data-queue-announce="">
         {rows.announcement}
       </div>
@@ -189,7 +193,8 @@ function WorkspaceQueue({ workspace, onAuthError }: { workspace: string; onAuthE
       </div>
     );
   }
-  const add = (
+  // One Add to queue on the page: the header's with a plan, the empty plan block's without (queue-page-state.ts).
+  const add = queuePageParts(queuePageState(queue.view, queue.error)).headerAdd ? (
     <AddToQueue
       workspace={workspace}
       options={addableOptions(queue.candidates, isResolvedStatus)}
@@ -198,10 +203,10 @@ function WorkspaceQueue({ workspace, onAuthError }: { workspace: string; onAuthE
       primary
       compact={slot === null}
     />
-  );
+  ) : null;
   return (
     <QueuePage label={`${workspace} queue`} rows={rows}>
-      {slot ? createPortal(add, slot) : null}
+      {slot && add ? createPortal(add, slot) : null}
       <SectionController queue={queue} mode="page" prefix={prefix} rows={rows} folded={false} add={slot ? null : add} />
     </QueuePage>
   );
@@ -481,7 +486,9 @@ function SectionController({
   const policyTag = view === null ? null : <PolicyTag policy={policy} workspace={workspace} onOpenSettings={() => openSettings({ section: "queue", workspace })} />;
   const summary = useMemo(() => queueSummary(view?.effective ?? []), [view]);
   const finished = view ? view.entries.filter((entry) => entry.resolved).length : 0;
-  const standing = view ? <Standing summary={summary} finished={finished} busy={queue.busy} onPrune={queue.prune} /> : null;
+  // A workspace page draws what its state calls for (queue-page-state.ts); a section on All workspaces draws everything.
+  const parts = mode === "page" ? queuePageParts(queuePageState(view, queue.error)) : null;
+  const standing = view && (parts?.standing ?? true) ? <Standing summary={summary} finished={finished} busy={queue.busy} onPrune={queue.prune} /> : null;
   const live = runs.live.find((entry) => entry.workspace === workspace && entry.run.scope.kind === "queue");
   const hasPlan = (view?.entries.length ?? 0) > 0;
 
@@ -511,7 +518,7 @@ function SectionController({
 
   return (
     <section
-      className="q-sec"
+      className="q-sec empty-host"
       aria-label={`${workspace} queue`}
       data-queue-section={workspace}
       data-folded={folded ? "" : undefined}
@@ -532,6 +539,7 @@ function SectionController({
           workspace={workspace}
           layout={layout}
           next={next}
+          showNext={parts?.next ?? true}
           folded={folded}
           hasPlan={hasPlan}
           busy={queue.busy}
@@ -560,9 +568,19 @@ function SectionController({
           drag={drag}
           listRef={listRef}
           empty={
-            mode === "page" ? (
+            parts?.emptyPlan ? (
               <EmptyPlan
-                add={<AddToQueue workspace={workspace} options={addable} onPick={(ref) => queue.add(ref)} disabled={queue.busy} primary />}
+                page={parts.bodyAction === "new-task"}
+                action={
+                  parts.bodyAction === "add" ? (
+                    <AddToQueue workspace={workspace} options={addable} onPick={(ref) => queue.add(ref)} disabled={queue.busy} empty />
+                  ) : (
+                    <EmptyStateAction onClick={() => openCreateIssue()} data-queue-new-task="">
+                      <Plus aria-hidden />
+                      New task
+                    </EmptyStateAction>
+                  )
+                }
               />
             ) : undefined
           }

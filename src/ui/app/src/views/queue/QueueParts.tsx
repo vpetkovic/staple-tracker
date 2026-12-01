@@ -6,6 +6,8 @@
  */
 import { ChevronDown, ChevronRight, Lock, Plus } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { viewIcon } from "@/components/nav/nav-model";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -79,15 +81,18 @@ export function AddToQueue({
   disabled,
   primary = false,
   compact = false,
+  empty = false,
 }: {
   workspace: string;
   options: readonly SelectOption[];
   onPick: (ref: string) => void;
   disabled: boolean;
-  /** The workspace page's own action; a section header's is outline. */
+  /** The workspace page's own action, filled like the Milestones page's "+ Milestone"; a section header's is outline. */
   primary?: boolean;
   /** Icon-only when the page is narrow. */
   compact?: boolean;
+  /** The no-plan empty state's action: the shared empty-state button. */
+  empty?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -103,17 +108,24 @@ export function AddToQueue({
       }}
     >
       <PopoverTrigger asChild>
-        <Button
-          variant={primary ? "default" : "outline"}
-          size="xs"
-          disabled={disabled}
-          data-queue-add={workspace}
-          aria-label={compact ? `Add to ${workspace}'s queue` : undefined}
-          className={cn("q-add h-7 px-2.5 text-[12px]", compact && "q-add-compact")}
-        >
-          <Plus aria-hidden />
-          <span className="q-add-word">Add to queue</span>
-        </Button>
+        {empty ? (
+          <EmptyStateAction disabled={disabled} data-queue-add={workspace}>
+            <Plus aria-hidden />
+            Add to queue
+          </EmptyStateAction>
+        ) : (
+          <Button
+            variant={primary ? "default" : "outline"}
+            size="sm"
+            disabled={disabled}
+            data-queue-add={workspace}
+            aria-label={compact ? `Add to ${workspace}'s queue` : undefined}
+            className={cn("q-add h-8 min-h-0", compact && "q-add-compact")}
+          >
+            <Plus aria-hidden />
+            <span className="q-add-word">Add to queue</span>
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={4} className="w-[min(420px,calc(100vw-16px))] p-0" data-select-list="queue-add">
         <Command shouldFilter={false}>
@@ -364,13 +376,24 @@ export function BandHead({ count, hasPlan, open, onToggle }: { count: number; ha
   );
 }
 
-/** A plan with nothing in it, on a workspace page: what that means and the way to start one. */
-export function EmptyPlan({ add }: { add: ReactNode }) {
+/**
+ * A workspace page's queue with no plan. With no open work either it is the whole page
+ * (`page`), and its action is New task; with open work it sits above that work, and its
+ * action is Add to queue.
+ */
+export function EmptyPlan({ action, page }: { action: ReactNode; page: boolean }) {
+  if (page) {
+    return (
+      <EmptyState kind="empty" icon={viewIcon("queue")} title="Nothing to queue yet" action={action} data-queue-empty="">
+        The queue is the order agents take open work in. Create a task and it shows up here.
+      </EmptyState>
+    );
+  }
   return (
-    <div className="q-empty" data-queue-empty="">
-      <h3>No plan yet</h3>
-      <p>Agents take open work in list order until you put something first. Add a task, an epic or a milestone, and it goes to the front of the line.</p>
-      {add}
+    <div className="q-noplan">
+      <EmptyState kind="empty" size="pane" icon={viewIcon("queue")} title="No plan yet" action={action} data-queue-empty="">
+        Agents take open work in list order until you put something first.
+      </EmptyState>
     </div>
   );
 }

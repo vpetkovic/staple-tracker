@@ -26,16 +26,15 @@
 import { Inbox } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
-import { EmptyState } from "@/components/plain/States";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { useRovingFocus } from "@/components/task-list/roving";
-import { Button } from "@/components/ui/button";
 import type { AuthError } from "@/lib/api";
 import { type Selection, useSession } from "@/lib/session";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import { ErrorState } from "@/views/ViewChrome";
 import { attentionSections } from "./attention-model";
 import { drawnRows, inboxKey, takesPlaceOf } from "./inbox-model";
-import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, actOnRow } from "./InboxParts";
+import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, StaleLine, actOnRow } from "./InboxParts";
 import { type AttentionHandlers, useAttention } from "./use-attention";
 import "@/components/task-list/task-list.css";
 
@@ -52,9 +51,13 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
     <div ref={scroller} tabIndex={-1} role="region" aria-label="Inbox" className="@container/inbox h-full scroll-pt-9 overflow-y-auto outline-none focus-ring-inset" data-attention-view="">
       {refusal ? <GuardRefusal refusal={refusal} onDismiss={clearRefusal} className="m-3" /> : null}
       {resource.error ? (
-        <div className="px-4">
-          <ErrorState error={resource.error} />
-        </div>
+        resource.data === undefined ? (
+          <div className="px-4">
+            <ErrorState error={resource.error} />
+          </div>
+        ) : (
+          <StaleLine message={resource.error.message} />
+        )
       ) : null}
       {resource.data === undefined ? (
         resource.error ? null : <InboxSkeleton />
@@ -167,27 +170,21 @@ export function AttentionLists({
   };
 
   return (
-    <div className="flex min-h-full flex-col">
+    <div className="empty-host flex min-h-full flex-col">
       {list.failed.map((failure) => (
         <FailedBanner key={failure.workspace} workspace={failure.workspace} message={failure.message} />
       ))}
       {sections.length === 0 ? (
-        <div data-attention-empty="" className="my-auto">
-          <EmptyState
-            icon={Inbox}
-            title="Nothing is waiting on you"
-            action={
-              elsewhere > 0 ? (
-                <Button variant="outline" size="sm" className="pointer-coarse:min-h-11" onClick={onShowAll}>
-                  {`${elsewhere} waiting in other workspaces`}
-                </Button>
-              ) : undefined
-            }
-          >
-            Approvals, reviews, blockers you own, stopped runs, silent claims and sync conflicts land here. The queue is the
-            agents' plan and is not repeated.
-          </EmptyState>
-        </div>
+        <EmptyState
+          kind="empty"
+          icon={Inbox}
+          title="Nothing is waiting on you"
+          action={elsewhere > 0 ? <EmptyStateAction onClick={onShowAll}>{`${elsewhere} waiting in other workspaces`}</EmptyStateAction> : undefined}
+          data-attention-empty=""
+        >
+          Approvals, reviews, blockers you own, stopped runs, silent claims and sync conflicts land here. The queue is the agents'
+          plan and is not repeated.
+        </EmptyState>
       ) : (
         <div
           onKeyDown={onKeyDown}
