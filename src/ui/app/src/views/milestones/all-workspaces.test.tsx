@@ -253,7 +253,7 @@ describe("All workspaces, drawn as the outline", () => {
 describe("a workspace without milestones turned on", () => {
   it("says so in a plain sentence, with no command line in sight", () => {
     const html = renderToStaticMarkup(<MilestonesOff workspace="data-pipeline" />);
-    expect(html).toContain("Milestones are not turned on in data-pipeline.");
+    expect(html).toContain("Milestones are not turned on in data-pipeline");
     expect(html).toContain("Turn on milestones in Settings");
     expect(html).not.toContain("staple kinds");
     expect(html).not.toContain("--label");

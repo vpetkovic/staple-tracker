@@ -34,7 +34,7 @@ import type { AttentionList, AttentionRow } from "@/lib/types";
 import { ErrorState } from "@/views/ViewChrome";
 import { attentionSections } from "./attention-model";
 import { drawnRows, inboxKey, takesPlaceOf } from "./inbox-model";
-import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, actOnRow } from "./InboxParts";
+import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, StaleLine, actOnRow } from "./InboxParts";
 import { type AttentionHandlers, useAttention } from "./use-attention";
 import "@/components/task-list/task-list.css";
 
@@ -51,9 +51,13 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
     <div ref={scroller} tabIndex={-1} role="region" aria-label="Inbox" className="@container/inbox h-full scroll-pt-9 overflow-y-auto outline-none focus-ring-inset" data-attention-view="">
       {refusal ? <GuardRefusal refusal={refusal} onDismiss={clearRefusal} className="m-3" /> : null}
       {resource.error ? (
-        <div className="px-4">
-          <ErrorState error={resource.error} />
-        </div>
+        resource.data === undefined ? (
+          <div className="px-4">
+            <ErrorState error={resource.error} />
+          </div>
+        ) : (
+          <StaleLine message={resource.error.message} />
+        )
       ) : null}
       {resource.data === undefined ? (
         resource.error ? null : <InboxSkeleton />
