@@ -85,9 +85,12 @@ function filteredEmpty(noun: string, state: FilterState, explanation: PlainEmpty
                 {action.label}
               </EmptyStateAction>
             ))}
-            <EmptyStateAction variant={explanation?.actions.length ? "ghost" : "outline"} data-filter-explanation-clear="" onClick={() => onChange(clearFilters())}>
-              Clear all
-            </EmptyStateAction>
+            {/* The filter bar above already clears everything: repeated here only when no single fix is on offer. */}
+            {explanation?.actions.length ? null : (
+              <EmptyStateAction data-filter-explanation-clear="" onClick={() => onChange(clearFilters())}>
+                Clear all
+              </EmptyStateAction>
+            )}
           </>
         ) : undefined
       }

@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
 import { ErrorState } from "@/views/ViewChrome";
 import { AUTOPILOT_WIDE, autopilotState, shownRun } from "./autopilot-text";
-import { BackLink, RunDetail } from "./RunDetail";
+import { RunDetail } from "./RunDetail";
 import { RunList } from "./RunList";
 
 export interface AutopilotPageProps {
@@ -91,9 +91,8 @@ function RunLoading() {
 
 function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
   return (
-    // The back link's own overlap with a run's title is dropped here, so the empty state centres under it.
-    <div data-run-unknown="" className="empty-host flex h-full flex-col px-4 pt-3 @min-[900px]/auto:px-7 @min-[900px]/auto:pt-5 [&>[data-run-back]]:mb-0">
-      <BackLink onBack={onShowAll} />
+    // No back link above it: the empty state's own action is the way back.
+    <div data-run-unknown="" className="empty-host flex h-full flex-col">
       <EmptyState
         kind="missing"
         title="This run could not be found"

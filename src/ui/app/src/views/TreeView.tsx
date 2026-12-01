@@ -662,7 +662,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
             }
             if (state.kind === "filtered" && state.by === "mine") {
               return (
-                <EmptyState kind="filtered" title="None of these are yours" action={<EmptyStateAction onClick={() => setMine(false)}>Show all</EmptyStateAction>}>
+                <EmptyState kind="filtered" title="None of these are yours" action={<EmptyStateAction onClick={() => setMine(false)}>Show everyone&apos;s tasks</EmptyStateAction>}>
                   {state.hidden === 1 ? "1 task here belongs to other people." : `${state.hidden} tasks here belong to other people.`}
                 </EmptyState>
               );

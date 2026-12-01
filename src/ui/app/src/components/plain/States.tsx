@@ -27,7 +27,7 @@
  *   EmptyStateAction  the action: one outline button, drawn 32px at every width, with a 44px
  *                 tap on a touch screen through an invisible area. While an empty state
  *                 carries a page's action, the page's header does not draw it too. Only a
- *                 filtered state carries several (one per fix, "Clear all" last and ghost).
+ *                 filtered state carries several (one per fix; "Clear all" only when there is none).
  *   CommandLine   a command to run, with Copy. It wraps and never scrolls.
  *   LoadingState  skeleton rows at the list's own rhythm (36px rows, 1px apart), so the page
  *                 does not jump when the rows arrive. Announced once as "Loading" for a

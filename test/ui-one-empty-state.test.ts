@@ -19,12 +19,6 @@ const APP = join(import.meta.dirname, "..", "src", "ui", "app", "src");
 /** The shared component, and the one exception. Paths are relative to the app's `src`. */
 const ALLOWED = new Set(["components/plain/States.tsx", "settings/page/blocks.tsx"]);
 
-/**
- * Still defining its own, and being moved onto the shared one by work in flight. Each entry is
- * checked to still need its place: drop it once its file no longer defines one.
- */
-const PENDING = new Set(["detail/parts/layout.tsx"]);
-
 const DEFINES = /\b(?:function|const|let|class)\s+EmptyState\b/;
 const CLAIMS = /data-slot=\{?["']empty-state["']/;
 
@@ -40,17 +34,12 @@ const files = sources(APP).map((path) => ({ name: relative(APP, path).split(sep)
 
 describe("the web UI has one empty state", () => {
   it("is defined only in components/plain/States.tsx (and Settings' form slot)", () => {
-    const others = files.filter((file) => DEFINES.test(file.text) && !ALLOWED.has(file.name) && !PENDING.has(file.name)).map((file) => file.name);
+    const others = files.filter((file) => DEFINES.test(file.text) && !ALLOWED.has(file.name)).map((file) => file.name);
     expect(others).toEqual([]);
   });
 
   it("is the only markup that says it is one", () => {
     const others = files.filter((file) => CLAIMS.test(file.text) && file.name !== "components/plain/States.tsx").map((file) => file.name);
     expect(others).toEqual([]);
-  });
-
-  it("lists as pending only files that still define their own", () => {
-    const stale = [...PENDING].filter((name) => !files.some((file) => file.name === name && DEFINES.test(file.text)));
-    expect(stale).toEqual([]);
   });
 });

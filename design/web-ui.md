@@ -303,8 +303,9 @@ element as `data-empty-state`:
 button drawn 32px at every width, whose tap reaches 44px on a touch screen
 through an invisible area. While an empty state carries a page's action, the
 page's header, toolbar and phone header slot do not draw the same action. Only
-a filtered state carries several: one per fix, then *Clear all* as a ghost
-button. A command to run is a `CommandLine`, which wraps and never scrolls. A
+a filtered state carries several: one per fix. The filter bar's own *Clear all*
+is not repeated beside them; it is the action only when no single fix is on
+offer. A command to run is a `CommandLine`, which wraps and never scrolls. A
 disclosure for whoever wants more (*Show details*) goes in the `footer`.
 
 **The rules.** Controls in an empty state are drawn at desk size at every

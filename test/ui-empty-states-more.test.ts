@@ -120,9 +120,9 @@ interface Measured {
 }
 
 /** Everything the rules ask of the one empty state on the page, measured where it is drawn. */
-function measure(p: Page): Promise<Measured> {
-  return p.evaluate(() => {
-    const all = [...document.querySelectorAll<HTMLElement>('[data-slot="empty-state"]')];
+function measure(p: Page, selector: string): Promise<Measured> {
+  return p.evaluate((selector) => {
+    const all = [...document.querySelectorAll<HTMLElement>(selector)];
     const empty = all[0];
     const base = {
       count: all.length,
@@ -163,18 +163,20 @@ function measure(p: Page): Promise<Measured> {
       smallTaps,
       sideways,
     };
-  });
+  }, selector);
 }
 
+const EMPTY_STATE = '[data-slot="empty-state"]';
+
 /** Open `path` at `size`, run `before` (a filter typed, say), wait for the empty state, and measure it. */
-async function emptyAt(path: string, size: Size, before?: (p: Page) => Promise<void>): Promise<{ facts: Measured; page: Page; close: () => Promise<void> }> {
+async function emptyAt(path: string, size: Size, before?: (p: Page) => Promise<void>, selector = EMPTY_STATE): Promise<{ facts: Measured; page: Page; close: () => Promise<void> }> {
   const context = await browser.newContext(SIZES[size]);
   const p = await context.newPage();
   await p.goto(`${origin}/${path}&token=${token}`, { waitUntil: "networkidle" });
   if (before) await before(p);
-  await p.locator('[data-slot="empty-state"]').first().waitFor({ timeout: 10_000 }).catch(() => {});
+  await p.locator(selector).first().waitFor({ timeout: 10_000 }).catch(() => {});
   await p.waitForTimeout(400);
-  return { facts: await measure(p), page: p, close: () => context.close() };
+  return { facts: await measure(p, selector), page: p, close: () => context.close() };
 }
 
 /** Type into the plan's filter: the field, or behind its toggle where the bar has no room. */
@@ -201,21 +203,22 @@ function expectOneLayout(facts: Measured, kind: string, size: Size): void {
   }
 }
 
-const CASES: Array<{ name: string; path: string; kind: string; before?: (p: Page) => Promise<void> }> = [
+const CASES: Array<{ name: string; path: string; kind: string; before?: (p: Page) => Promise<void>; selector?: string }> = [
   { name: "Analytics with nothing measured", path: "?ws=alpha&view=analytics", kind: "empty" },
   { name: "Estimates with nothing to compare", path: "?ws=alpha&view=estimate-accuracy", kind: "empty" },
   { name: "Usage with nothing collected", path: "?ws=alpha&view=budget", kind: "empty" },
   { name: "the Plan timeline with nothing to draw", path: "?ws=alpha&view=plan&plan-lens=timeline", kind: "empty" },
   { name: "the Plan filtered to nothing", path: "?ws=alpha&view=plan&plan-lens=horizons", kind: "filtered", before: filterPlan },
   { name: "Ideas filtered to nothing, under the capture field", path: "?ws=alpha&view=plan&plan-lens=ideas", kind: "filtered", before: filterPlan },
-  { name: "the drawer for a ticket that is not there", path: "?ws=alpha&view=tasks&issue=ALP-404", kind: "missing" },
+  // The page behind the drawer has an empty state of its own: the drawer's is the one measured.
+  { name: "the drawer for a ticket that is not there", path: "?ws=alpha&view=tasks&issue=ALP-404", kind: "missing", selector: `${EMPTY_STATE}[data-issue-not-found]` },
 ];
 
 describe.skipIf(Boolean(reason))("every other page's empty state has one layout at every width", () => {
-  for (const { name, path, kind, before } of CASES) {
+  for (const { name, path, kind, before, selector } of CASES) {
     for (const size of Object.keys(SIZES) as Size[]) {
       it(`${name}, ${size}`, async () => {
-        const { facts, close } = await emptyAt(path, size, before);
+        const { facts, close } = await emptyAt(path, size, before, selector);
         try {
           expectOneLayout(facts, kind, size);
         } finally {

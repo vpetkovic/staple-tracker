@@ -80,16 +80,26 @@ describe("the fix is one tap", () => {
     expect(search.actions[0]!.apply(state({ text: "zzz" })).text).toBe("");
   });
 
-  it("renders a button per fix and Clear all right there, with the technical sentence behind Show details", () => {
+  it("renders a button per fix, with the technical sentence behind Show details", () => {
     const asked = state({ dims: { status: ["in_progress"], priority: ["high"] } });
     const markup = renderToStaticMarkup(<FilterExplanation rows={ROWS} state={asked} context={context} onChange={() => {}} />);
     expect(markup).toContain('data-filter-explanation-action="status"');
     expect(markup).toContain('data-filter-explanation-action="priority"');
-    expect(markup).toContain("data-filter-explanation-clear");
-    expect(markup).toContain(">Clear all<");
+    // The filter bar's own Clear all is above the list: it is not repeated beside the fixes.
+    expect(markup).not.toContain("data-filter-explanation-clear");
     const headline = /data-filter-explanation-headline[^>]*>([^<]*)</.exec(markup)?.[1] ?? "";
     expect(headline).not.toMatch(FIELD_NAMES);
     expect(markup.indexOf("Show details")).toBeLessThan(markup.indexOf("data-filter-explanation-detail"));
+  });
+});
+
+describe("with no single fix, the way out is Clear all", () => {
+  it("offers Clear all when removing any one filter still leaves nothing", () => {
+    const asked = state({ dims: { status: ["todo"], priority: ["low"] }, text: "zzz" });
+    const markup = renderToStaticMarkup(<FilterExplanation rows={ROWS} state={asked} context={context} onChange={() => {}} />);
+    expect(markup).not.toContain("data-filter-explanation-action");
+    expect(markup).toContain("data-filter-explanation-clear");
+    expect(markup).toContain(">Clear all<");
   });
 });
 
