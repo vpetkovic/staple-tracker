@@ -109,14 +109,12 @@ export function AllWorkspacesOutline({ all, now = new Date(), onOpen }: { all: A
   const narrow = width === null ? !desk : width < MILESTONES_NARROW;
   const empty = all.groups.length === 0 && all.failed.length === 0;
   return (
-    <div ref={frame} className="@container/ms h-full min-h-0 overflow-y-auto overscroll-contain pb-6" data-all-milestones="">
+    <div ref={frame} className={cn("@container/ms empty-host h-full min-h-0 overflow-y-auto overscroll-contain", !empty && "pb-6")} data-all-milestones="">
       {empty ? (
         // The outline's own empty state, without "+ Milestone": creating one needs a workspace.
-        <div className="px-gutter py-10" data-all-milestones-empty="">
-          <PlainEmptyState size="pane" icon={Milestone} title="No milestones here yet">
-            A milestone gathers tasks that should be finished by a date. Open a workspace to create one, or ask an agent to.
-          </PlainEmptyState>
-        </div>
+        <PlainEmptyState kind="empty" icon={Milestone} title="No milestones yet" data-all-milestones-empty="">
+          A milestone gathers tasks that should be finished by a date. Open a workspace to create one, or ask an agent to.
+        </PlainEmptyState>
       ) : null}
       {all.groups.map((group) => (
         <WorkspaceGroup key={group.workspace} workspace={group.workspace} rows={group.rows} effective={group.effective} now={now} narrow={narrow} onOpen={onOpen} />

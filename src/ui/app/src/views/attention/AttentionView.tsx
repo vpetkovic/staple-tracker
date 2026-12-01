@@ -26,9 +26,8 @@
 import { Inbox } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
-import { EmptyState } from "@/components/plain/States";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { useRovingFocus } from "@/components/task-list/roving";
-import { Button } from "@/components/ui/button";
 import type { AuthError } from "@/lib/api";
 import { type Selection, useSession } from "@/lib/session";
 import type { AttentionList, AttentionRow } from "@/lib/types";
@@ -167,27 +166,21 @@ export function AttentionLists({
   };
 
   return (
-    <div className="flex min-h-full flex-col">
+    <div className="empty-host flex min-h-full flex-col">
       {list.failed.map((failure) => (
         <FailedBanner key={failure.workspace} workspace={failure.workspace} message={failure.message} />
       ))}
       {sections.length === 0 ? (
-        <div data-attention-empty="" className="my-auto">
-          <EmptyState
-            icon={Inbox}
-            title="Nothing is waiting on you"
-            action={
-              elsewhere > 0 ? (
-                <Button variant="outline" size="sm" className="pointer-coarse:min-h-11" onClick={onShowAll}>
-                  {`${elsewhere} waiting in other workspaces`}
-                </Button>
-              ) : undefined
-            }
-          >
-            Approvals, reviews, blockers you own, stopped runs, silent claims and sync conflicts land here. The queue is the
-            agents' plan and is not repeated.
-          </EmptyState>
-        </div>
+        <EmptyState
+          kind="empty"
+          icon={Inbox}
+          title="Nothing is waiting on you"
+          action={elsewhere > 0 ? <EmptyStateAction onClick={onShowAll}>{`${elsewhere} waiting in other workspaces`}</EmptyStateAction> : undefined}
+          data-attention-empty=""
+        >
+          Approvals, reviews, blockers you own, stopped runs, silent claims and sync conflicts land here. The queue is the agents'
+          plan and is not repeated.
+        </EmptyState>
       ) : (
         <div
           onKeyDown={onKeyDown}

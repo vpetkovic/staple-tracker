@@ -19,7 +19,7 @@
  */
 import { Milestone, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EmptyState as PlainEmptyState } from "@/components/plain/States";
+import { EmptyStateAction, EmptyState as PlainEmptyState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AuthError } from "@/lib/api";
@@ -178,16 +178,20 @@ export function MilestonesOutline({
     // The frame is always drawn: it is what the width is measured on.
     <div ref={frame} className="@container/ms flex h-full min-h-0 flex-col" data-milestones-view={workspace}>
       {rows.length === 0 ? (
-        <div className="h-full overflow-y-auto px-gutter py-10" data-milestones-empty="none">
-          <PlainEmptyState size="pane" icon={Milestone} title="No milestones here yet">
+        <div className="empty-host h-full overflow-y-auto px-gutter" data-milestones-empty="none">
+          <PlainEmptyState
+            kind="empty"
+            icon={Milestone}
+            title="No milestones yet"
+            action={
+              <EmptyStateAction onClick={createMilestone} data-create-milestone="">
+                <Plus aria-hidden />
+                Milestone
+              </EmptyStateAction>
+            }
+          >
             A milestone gathers tasks that should be finished by a date. Create one, or ask an agent to.
           </PlainEmptyState>
-          <div className="mt-3 flex justify-center">
-            <Button variant="outline" size="sm" className="h-8 min-h-0" onClick={createMilestone} data-create-milestone="">
-              <Plus aria-hidden />
-              Milestone
-            </Button>
-          </div>
         </div>
       ) : (
         <>

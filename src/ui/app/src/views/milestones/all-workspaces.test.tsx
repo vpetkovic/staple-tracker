@@ -224,7 +224,7 @@ describe("All workspaces, drawn as the outline", () => {
   it("leaves out workspaces with no milestones, and with none anywhere shows the outline's empty state without + Milestone", () => {
     const html = page([{ workspace: "empty", ok: true, rows: [] }, { workspace: "off", ok: false, error: missingKindError() }]);
     expect(html).toContain('data-all-milestones-empty=""');
-    expect(text(html)).toContain("No milestones here yet");
+    expect(text(html)).toContain("No milestones yet");
     expect(html).not.toContain("data-create-milestone");
     expect(html).not.toContain("data-milestone-group");
   });

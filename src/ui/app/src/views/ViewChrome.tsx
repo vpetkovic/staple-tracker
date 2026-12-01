@@ -3,6 +3,7 @@
  * has to decide what a spinner looks like.
  */
 import type { ReactNode } from "react";
+import { EmptyState, ProblemState } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
@@ -23,22 +24,8 @@ export function SectionHeading({ children, className }: { children: ReactNode; c
   );
 }
 
-export function EmptyState({ children }: { children: ReactNode }) {
-  return <div className="py-4 text-sm text-muted-foreground">{children}</div>;
-}
-
 export function ErrorState({ error }: { error: Error }) {
-  return (
-    // Routed through the status-chip recipe rather than hand-mixed alphas, so a
-    // failure notice, a blocked chip and a stale-claim badge are demonstrably the
-    // same red — and all three follow the theme without a second table.
-    <div
-      data-status="blocked"
-      className="status-chip my-3 rounded-md border px-3 py-2 text-[13px]"
-    >
-      {error.message}
-    </div>
-  );
+  return <ProblemState message={error.message} />;
 }
 
 export function LoadingState({ rows = 4 }: { rows?: number }) {
@@ -62,13 +49,14 @@ export function ViewState<T>({
   skeletonRows,
 }: {
   resource: { data: T | undefined; error: Error | undefined; loading: boolean };
-  empty?: ReactNode;
+  /** The title of the empty state a read that brought nothing shows. */
+  empty?: string;
   skeletonRows?: number;
   children: (data: T) => ReactNode;
 }) {
   if (resource.error) return <ErrorState error={resource.error} />;
   if (resource.data === undefined) {
-    return resource.loading ? <LoadingState rows={skeletonRows} /> : <EmptyState>{empty ?? "nothing here"}</EmptyState>;
+    return resource.loading ? <LoadingState rows={skeletonRows} /> : <EmptyState title={empty ?? "Nothing here yet"} />;
   }
   return <>{children(resource.data)}</>;
 }

@@ -189,7 +189,8 @@ function WorkspaceQueue({ workspace, onAuthError }: { workspace: string; onAuthE
       </div>
     );
   }
-  const add = (
+  // Provisional decision, until the page's state model lands: with no plan, the empty state carries the page's action.
+  const add = queue.view !== null && queue.view.entries.length === 0 ? null : (
     <AddToQueue
       workspace={workspace}
       options={addableOptions(queue.candidates, isResolvedStatus)}
@@ -201,7 +202,7 @@ function WorkspaceQueue({ workspace, onAuthError }: { workspace: string; onAuthE
   );
   return (
     <QueuePage label={`${workspace} queue`} rows={rows}>
-      {slot ? createPortal(add, slot) : null}
+      {slot && add ? createPortal(add, slot) : null}
       <SectionController queue={queue} mode="page" prefix={prefix} rows={rows} folded={false} add={slot ? null : add} />
     </QueuePage>
   );
@@ -481,9 +482,10 @@ function SectionController({
   const policyTag = view === null ? null : <PolicyTag policy={policy} workspace={workspace} onOpenSettings={() => openSettings({ section: "queue", workspace })} />;
   const summary = useMemo(() => queueSummary(view?.effective ?? []), [view]);
   const finished = view ? view.entries.filter((entry) => entry.resolved).length : 0;
-  const standing = view ? <Standing summary={summary} finished={finished} busy={queue.busy} onPrune={queue.prune} /> : null;
-  const live = runs.live.find((entry) => entry.workspace === workspace && entry.run.scope.kind === "queue");
   const hasPlan = (view?.entries.length ?? 0) > 0;
+  // A workspace page with no plan says so in its empty state, not again in the strip.
+  const standing = view && (hasPlan || mode !== "page") ? <Standing summary={summary} finished={finished} busy={queue.busy} onPrune={queue.prune} /> : null;
+  const live = runs.live.find((entry) => entry.workspace === workspace && entry.run.scope.kind === "queue");
 
   const header =
     mode === "page" ? (
@@ -511,7 +513,7 @@ function SectionController({
 
   return (
     <section
-      className="q-sec"
+      className="q-sec empty-host"
       aria-label={`${workspace} queue`}
       data-queue-section={workspace}
       data-folded={folded ? "" : undefined}
@@ -560,11 +562,11 @@ function SectionController({
           drag={drag}
           listRef={listRef}
           empty={
-            mode === "page" ? (
-              <EmptyPlan
-                add={<AddToQueue workspace={workspace} options={addable} onPick={(ref) => queue.add(ref)} disabled={queue.busy} primary />}
-              />
-            ) : undefined
+            mode === "page"
+              ? (openWork) => (
+                  <EmptyPlan openWork={openWork} add={<AddToQueue workspace={workspace} options={addable} onPick={(ref) => queue.add(ref)} disabled={queue.busy} empty />} />
+                )
+              : undefined
           }
         />
       )}

@@ -38,6 +38,8 @@ import {
   type NodeMouseHandler,
 } from "@xyflow/react";
 import { FilterEmptyState } from "@/components/filters/FilterEmptyState";
+import { viewIcon } from "@/components/nav/nav-model";
+import { EmptyState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { getGraph } from "@/lib/api";
 import type { AuthError } from "@/lib/api";
@@ -117,7 +119,7 @@ import { EpicPicker } from "./graph/EpicPicker";
 import { initialFit } from "./graph/phone-fit";
 import { scopeGraph } from "./graph/graph-scope";
 import { nodeTypes, type GraphFlowNode } from "./graph/node-types";
-import { EmptyState, ViewState } from "./ViewChrome";
+import { ViewState } from "./ViewChrome";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
 
 /** Height is explicit because React Flow measures its container and the shell scrolls. */
@@ -978,7 +980,9 @@ function GraphCanvas({
     return hidden.size > 0 ? (
       <FilterEmptyState rows={session.issues.data ?? []} state={session.filters} context={session.filterContext} noun="dependencies" />
     ) : (
-      <EmptyState>No dependencies yet. When one task has to wait for another, the two show up here, joined by a line.</EmptyState>
+      <EmptyState kind="empty" icon={viewIcon("graph")} title="No dependencies yet">
+        When one task has to wait for another, the two show up here, joined by a line.
+      </EmptyState>
     );
   }
 
@@ -1114,8 +1118,8 @@ export function GraphView({ onAuthError }: { onAuthError: (error: AuthError) => 
     // taking the rest. Unlike the tree, this view is INSET rather than full-bleed — a
     // canvas is a single object you look at, not a list that runs to the edge of the
     // window, and the border is what says where the coordinate space stops.
-    <div className="flex h-full flex-col gap-2 px-4 py-3">
-      <ViewState resource={resource} empty="no dependencies yet">
+    <div className="empty-host flex h-full flex-col gap-2 px-4 py-3">
+      <ViewState resource={resource} empty="No dependencies yet">
         {(graph) => (
           // Keyed by scope: switching hub/workspace or the ws filter is a different
           // picture with a different saved arrangement, and remounting is the honest way
