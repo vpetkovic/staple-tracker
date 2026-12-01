@@ -14,8 +14,8 @@
  *   - Its controls are drawn under 40px at every width, and a touch screen still gets a 44px
  *     tap (an invisible area round each).
  *   - It carries at most one action (several only when filters emptied the page), and while it
- *     carries the page's action the page draws that action nowhere else. The shell's own New
- *     task in the top bar is the app's, on every page, and is not counted.
+ *     carries an action nothing else on screen draws it: not the page's header, and not the
+ *     shell's own New task in the top bar, which steps aside while an empty state offers it.
  *
  * SKIPPED, SAYING WHY, when there is no built bundle or no Chromium for `playwright-core`
  * (the rule ui-queue-reliability.test.ts follows; in CI it must run). Everything is scratch.
@@ -158,7 +158,7 @@ async function read(page: Page, action: string | undefined): Promise<Reading> {
   await page.locator('[data-slot="empty-state"]').first().waitFor({ state: "visible", timeout: 15_000 });
   await page.waitForTimeout(300);
   return page.evaluate((label) => {
-    const shown = (element: Element) => element.getClientRects().length > 0;
+    const shown = (element: Element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden";
     const all = [...document.querySelectorAll<HTMLElement>('[data-slot="empty-state"]')].filter(shown);
     const empty = all[0]!;
     const box = empty.getBoundingClientRect();
@@ -184,7 +184,6 @@ async function read(page: Page, action: string | undefined): Promise<Reading> {
         height: Math.max(rect.height, rect.height - parseFloat(before.top) - parseFloat(before.bottom)),
       };
     };
-    const shellAction = "[data-top-new-task], [data-bar-new-task]";
     return {
       count: all.length,
       kind: empty.getAttribute("data-empty-state"),
@@ -200,7 +199,7 @@ async function read(page: Page, action: string | undefined): Promise<Reading> {
       buttons: buttons.length,
       actionAt: label
         ? [...document.querySelectorAll<HTMLElement>("button, a, [role=button]")]
-            .filter((element) => shown(element) && !element.matches(shellAction) && (element.textContent ?? "").trim() === label)
+            .filter((element) => shown(element) && ((element.textContent ?? "").trim() || element.getAttribute("aria-label")) === label)
             .map((element) => empty.contains(element))
         : [],
     };

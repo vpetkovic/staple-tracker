@@ -575,7 +575,7 @@ function SectionController({
                   parts.bodyAction === "add" ? (
                     <AddToQueue workspace={workspace} options={addable} onPick={(ref) => queue.add(ref)} disabled={queue.busy} empty />
                   ) : (
-                    <EmptyStateAction onClick={() => openCreateIssue()} data-queue-new-task="">
+                    <EmptyStateAction onClick={() => openCreateIssue()} data-new-task="" data-queue-new-task="">
                       <Plus aria-hidden />
                       New task
                     </EmptyStateAction>

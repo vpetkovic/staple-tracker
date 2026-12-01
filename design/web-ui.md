@@ -268,7 +268,7 @@ place and one voice: what is not here, why, and what to do next. Every one is
 exception is Settings' `EmptyState` in `settings/page/blocks.tsx`: a dashed slot
 on a form's left edge, a part of the form rather than a page with nothing.
 
-**Three sizes.**
+**Two sizes, and a line.**
 
 - **Page** (`size="page"`, the default): the whole page, or a whole drawer, has
   nothing. A 48px soft tile with the icon, a `text-title` title, one
@@ -301,8 +301,11 @@ element as `data-empty-state`:
 
 **One action, in one place.** The action is `EmptyStateAction`: an outline
 button drawn 32px at every width, whose tap reaches 44px on a touch screen
-through an invisible area. While an empty state carries a page's action, the
-page's header, toolbar and phone header slot do not draw the same action. Only
+through an invisible area. While an empty state carries an action, nothing else
+on screen draws it: not the page's header, toolbar or phone header slot, and
+not the shell. An empty Tasks page and an empty Queue offer **New task**, so the
+top bar's own New task (the phone's compose button) is hidden while they show
+and is back with the first task; its place in the bar is kept, so nothing moves. Only
 a filtered state carries several: one per fix. The filter bar's own *Clear all*
 is not repeated beside them; it is the action only when no single fix is on
 offer. A command to run is a `CommandLine`, which wraps and never scrolls. A

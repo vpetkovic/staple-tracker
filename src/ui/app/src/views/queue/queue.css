@@ -414,10 +414,9 @@
 .q-noplan { border-bottom: 1px solid var(--q-hair); }
 /*
  * No plan and no open work: the section is the page's height, so the page-size empty state
- * centres under the strip (components/plain/States.tsx); the key hint has no rows to describe.
+ * centres under the strip (components/plain/States.tsx).
  */
 .q-sec[data-page]:has(> [data-empty-size="page"]) { min-height: 100%; }
-.q-page:has([data-empty-size="page"]) .q-foot { display: none; }
 
 .q-banner {
   display: flex;

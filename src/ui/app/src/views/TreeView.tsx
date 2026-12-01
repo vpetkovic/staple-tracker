@@ -639,7 +639,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
                   icon={viewIcon("tree")}
                   title="No tasks yet"
                   action={
-                    <EmptyStateAction onClick={() => openCreateIssue()}>
+                    <EmptyStateAction onClick={() => openCreateIssue()} data-new-task="">
                       <Plus aria-hidden />
                       New task
                     </EmptyStateAction>

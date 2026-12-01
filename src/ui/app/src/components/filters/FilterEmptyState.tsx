@@ -5,7 +5,7 @@
  * question is WHICH filter to take off. So under the standard empty state this says, in the
  * chips' own words, what went wrong — "“Done” and “Ready to pick up” cannot both be true",
  * or "Removing “In progress” would show 12 tasks" — and puts the fix one tap away: a button
- * per filter worth removing, and Clear all. The model's own sentence, which names the
+ * per filter worth removing. The model's own sentence, which names the
  * filters by their menu names, stays behind "Show details" for whoever wants it.
  *
  * The decision is still `explainNoMatches`, a pure function over the same rows and filter
@@ -15,7 +15,8 @@
  * The page is the shared empty state (components/plain/States.tsx, kind `filtered`): the
  * title is this file's own ("No tasks match these filters"), the sentence is the
  * explanation's headline (or, without one, how much is narrowing the page), and the fixes are
- * its actions, one per filter worth removing and "Clear all" last.
+ * its actions, one per filter worth removing. "Clear all" is the action only when no single
+ * fix is on offer: the filter bar above the list already has it.
  */
 import { ShowDetails } from "@/components/plain/PlainCard";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";

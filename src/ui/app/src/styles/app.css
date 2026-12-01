@@ -353,6 +353,16 @@ body,
   }
 }
 
+/*
+ * One New task on screen. While a page's empty state carries it (`data-new-task`: an empty Tasks
+ * page, an empty Queue), the shell's own steps aside; it is back with the first task. Hidden,
+ * not removed: its place in the bar is kept, so nothing moves when it returns. The C shortcut
+ * and the palette's command are unchanged.
+ */
+[data-shell]:has([data-slot="empty-state"] [data-new-task]) :is([data-top-new-task], [data-bar-new-task]) {
+  visibility: hidden;
+}
+
 /* No tap flash on the chrome's own buttons; the pressed state is drawn by each control. */
 [data-shell="phone"] button {
   -webkit-tap-highlight-color: transparent;

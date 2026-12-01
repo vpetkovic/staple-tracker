@@ -26,7 +26,8 @@
  *                 the rows' left edge, with no icon and no button (design/web-ui.md).
  *   EmptyStateAction  the action: one outline button, drawn 32px at every width, with a 44px
  *                 tap on a touch screen through an invisible area. While an empty state
- *                 carries a page's action, the page's header does not draw it too. Only a
+ *                 carries an action nothing else on screen draws it: not the page's header,
+ *                 and not the shell's New task (styles/app.css hides it for `data-new-task`). Only a
  *                 filtered state carries several (one per fix; "Clear all" only when there is none).
  *   CommandLine   a command to run, with Copy. It wraps and never scrolls.
  *   LoadingState  skeleton rows at the list's own rhythm (36px rows, 1px apart), so the page
@@ -103,12 +104,13 @@ export function EmptyState({
       >
         <Icon />
       </span>
-      <p className={cn("m-0 font-semibold text-balance text-foreground", page ? "text-title" : "text-body")}>{title}</p>
+      <p className={cn("m-0 max-w-full font-semibold wrap-anywhere text-balance text-foreground", page ? "text-title" : "text-body")}>{title}</p>
       {children ? (
-        <div className={cn("w-full max-w-[34rem] min-w-0 text-pretty text-muted-foreground", page ? "text-reading" : "text-label")}>{children}</div>
+        <div className={cn("w-full max-w-[34rem] min-w-0 wrap-anywhere text-pretty text-muted-foreground", page ? "text-reading" : "text-label")}>{children}</div>
       ) : null}
       {action ? <div className="mt-1 flex w-full min-w-0 flex-wrap items-center justify-center gap-2">{action}</div> : null}
-      {footer ? <div className="w-full max-w-[34rem] min-w-0 text-label text-text-tertiary">{footer}</div> : null}
+      {/* The margin keeps the disclosure's touch area clear of the action's. */}
+      {footer ? <div className="mt-2 w-full max-w-[34rem] min-w-0 text-label text-text-tertiary">{footer}</div> : null}
     </div>
   );
 }
