@@ -39,8 +39,10 @@ try {
     // Direct entry/reload must work as well as client-side landing navigation.
     await page.goto(base + 'demo');
     await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').locator('#demo-replies button').first().waitFor();
+    await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').frameLocator('#demo-app').getByText('Ideas', {exact: true}).first().waitFor();
     await page.reload();
     await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').locator('#demo-replies button').first().waitFor();
+    await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').frameLocator('#demo-app').getByText('Ideas', {exact: true}).first().waitFor();
     page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url()); });
     await page.goto(base);
     const button = page.getByRole('link', {name: 'Try Staple', exact: true}).first();
@@ -49,6 +51,7 @@ try {
     await button.click(); await page.waitForURL(base + 'demo');
     const shell = page.frameLocator('iframe[title="Try Staple guided walkthrough"]');
     await shell.locator('#demo-replies button').first().waitFor();
+    await shell.frameLocator('#demo-app').getByText('Ideas', {exact: true}).first().waitFor();
     if (evidence) await page.screenshot({path: join(evidence, `${path}-welcome.png`)});
     const suffix = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
     const flow = path === 'markdown' ? ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'source', 'skill', 'import', ...suffix] : ['ideas', 'brainstorm', 'owners', 'week', 'skill', ...suffix];
