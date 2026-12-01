@@ -227,10 +227,8 @@ export function useResource<T>(
   onAuthError: (error: AuthError) => void,
   scope?: string,
 ): Resource<T> {
-  const [data, setData] = useState<T | undefined>(undefined);
-  const [error, setError] = useState<Error | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
-  const [answered, setAnswered] = useState<string | undefined>(scope);
+  // One state, so an answer and the scope it was asked for are always written together.
+  const [held, setHeld] = useState<HeldRead<T>>({ data: undefined, error: undefined, loading: true, answered: scope });
   const [nonce, setNonce] = useState(0);
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -239,26 +237,23 @@ export function useResource<T>(
 
   useEffect(() => {
     let alive = true;
-    loadRef
-      .current()
-      .then((next) => {
-        if (!alive) return;
-        setData(next);
-        setError(undefined);
-      })
-      .catch((caught: unknown) => {
+    loadRef.current().then(
+      (next) => {
+        if (alive) setHeld({ data: next, error: undefined, loading: false, answered: scope });
+      },
+      (caught: unknown) => {
         if (!alive) return;
         if (caught instanceof AuthError) {
+          // Signed out: the token screen takes over, and nothing is answered for this scope. Marking
+          // it answered would hand another scope's held rows to this one.
           authRef.current(caught);
           return;
         }
-        setError(caught instanceof Error ? caught : new Error(String(caught)));
-      })
-      .finally(() => {
-        if (!alive) return;
-        setLoading(false);
-        setAnswered(scope);
-      });
+        const error = caught instanceof Error ? caught : new Error(String(caught));
+        // A failed refetch keeps rows only when they were read for this same scope.
+        setHeld((prev) => ({ data: prev.answered === scope ? prev.data : undefined, error, loading: false, answered: scope }));
+      },
+    );
     return () => {
       alive = false;
     };
@@ -266,5 +261,5 @@ export function useResource<T>(
   }, [...deps, nonce]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { ...readFor({ data, error, loading, answered }, scope), reload };
+  return { ...readFor(held, scope), reload };
 }

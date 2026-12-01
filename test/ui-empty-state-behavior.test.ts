@@ -8,7 +8,7 @@
  *     none in the page strip or the phone's title line: "Add to queue" with open work to add,
  *     another action (New task) with none. No keyboard hint under a page with no rows.
  *   - Switching workspace never shows the previous workspace's answer while the next one loads:
- *     not its empty state, not its rows.
+ *     not its empty state, not its rows; nor when the next one's read fails.
  *   - A list that loaded stays on screen when a later re-read fails.
  *   - A workspace whose tasks are all done is not "filtered to nothing" when no filter is on.
  *
@@ -69,6 +69,8 @@ const EMPTY = "emp";
 const OPEN = "opn";
 /** One task, done. */
 const DONE = "fin";
+/** What the server answers when its store is busy: the envelope `ApiError` reads (src/ui/server.ts). */
+const LOCKED = { error: "database is locked", message: "database is locked", code: "unknown", retryable: false };
 
 let home: string;
 let ui: UiHandle;
@@ -168,6 +170,28 @@ describe.skipIf(Boolean(reason))("switching workspace", () => {
       release();
       await taskRows(page).first().waitFor();
       expect(await visible(page, '[data-slot="skeleton"]')).toBe(0);
+    });
+  });
+
+  it("shows the next workspace's failure, never the previous one's rows, when its read fails", async () => {
+    await withPage(SIZES.desktop, async (page) => {
+      await page.goto(url(`view=tasks&ws=${OPEN}`));
+      await taskRows(page).first().waitFor();
+
+      let failed = 0;
+      await page.route(`**/api/issues?*ws=${EMPTY}*`, async (route) => {
+        failed += 1;
+        await route.fulfill({ status: 409, json: LOCKED });
+      });
+      await page.locator('[data-workspace-switcher="head"]').click();
+      await page.locator(`[data-workspace-option="${EMPTY}"]`).click();
+      await expect.poll(() => failed).toBeGreaterThan(0);
+
+      await page.locator('[data-slot="problem-state"]').waitFor();
+      expect(await page.locator('[data-slot="problem-state"]').innerText()).toContain("database is locked");
+      expect(await taskRows(page).count()).toBe(0);
+      expect(await page.locator("main").innerText()).not.toContain("Write the release notes");
+      expect(await page.locator('[data-slot="stale-line"]').count()).toBe(0);
     });
   });
 });
