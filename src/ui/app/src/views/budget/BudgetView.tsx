@@ -86,6 +86,7 @@ import {
   PROVISIONAL_WORDS,
   boundText,
   budgetAbsentPlain,
+  budgetNothingPlain,
   forecastLine,
   limitName,
   measuredLine,
@@ -96,7 +97,11 @@ import {
   readingGaugeDescription,
   unreadableLine,
 } from "@/lib/plain-language";
+import { viewIcon } from "@/components/nav/nav-model";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
+import { openSettings } from "@/lib/shell-events";
+import { TELEMETRY_CATEGORY_ID } from "@/settings/telemetry-settings";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 
 const EYEBROW = "text-[10px] font-medium tracking-[var(--tracking-eyebrow)] text-text-tertiary uppercase";
@@ -491,15 +496,56 @@ export function BudgetReportView({
 }) {
   const absent = machineAbsentText(view);
   const unsafe = view.accounts.flatMap((account) => account.limits).filter((limit) => limit.pressure.state === "unsafe").length;
+  if (absent) {
+    // Nothing is collected on this computer: the page is its empty state, and nothing else.
+    return (
+      <EmptyState
+        icon={viewIcon("budget")}
+        title="No usage readings yet"
+        data-budget=""
+        action={
+          view.budgetCapture ? (
+            onRefresh ? (
+              <EmptyStateAction onClick={onRefresh} disabled={refresh.busy} aria-busy={refresh.busy || undefined} data-testid="budget-refresh" data-busy={refresh.busy ? "" : undefined}>
+                <RefreshCw aria-hidden className={cn(refresh.busy && "animate-spin")} />
+                {refresh.busy ? "Checking…" : "Refresh"}
+              </EmptyStateAction>
+            ) : null
+          ) : (
+            <EmptyStateAction onClick={() => openSettings({ section: TELEMETRY_CATEGORY_ID })} data-budget-settings="">
+              Open usage settings
+            </EmptyStateAction>
+          )
+        }
+        footer={
+          <>
+            <div aria-live="polite" data-testid="budget-refresh-result" className="mb-2 space-y-1 text-left empty:hidden">
+              {visibleRefreshLines(refresh)?.map((line, index) => (
+                <LiveNote key={index} line={line} testId="budget-refresh-line" />
+              ))}
+            </div>
+            <ShowDetails dense>
+              <div className="text-left" data-testid="budget-none">
+                <p className={UNKNOWN} data-unknown>
+                  {absent.reason}
+                </p>
+                <p className="mt-1 text-[11px] text-muted-foreground">{absent.hint}</p>
+              </div>
+            </ShowDetails>
+          </>
+        }
+      >
+        <span data-testid="budget-none-plain">{budgetNothingPlain(view.budgetCapture)}</span>
+      </EmptyState>
+    );
+  }
   return (
     <div className="@container space-y-5" data-budget>
       <header className="space-y-2">
         <p className="text-[15px] leading-relaxed" data-testid="budget-intro">
-          {absent
-            ? "We can't tell yet: budget tracking isn't collecting anything on this computer."
-            : `Your subscription limits on this computer, and whether your recent pace keeps a safety reserve of ${Math.round(view.reserve.percent * 10) / 10}%${
-                view.reserve.source === "provisional_default" ? " (a default until you set one)" : ""
-              }. The pace check is ${PROVISIONAL_WORDS}.`}
+          {`Your subscription limits on this computer, and whether your recent pace keeps a safety reserve of ${Math.round(view.reserve.percent * 10) / 10}%${
+            view.reserve.source === "provisional_default" ? " (a default until you set one)" : ""
+          }. The pace check is ${PROVISIONAL_WORDS}.`}
         </p>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
           {unsafe > 0 ? <StatusPill status="at_risk" label={`${unsafe} limit${unsafe === 1 ? "" : "s"} at risk`} /> : null}
@@ -541,31 +587,15 @@ export function BudgetReportView({
           </p>
         </ShowDetails>
       </header>
-      {absent ? (
-        <div className="space-y-2 rounded-xl border border-dashed p-4">
-          <p className="text-[14px]" data-testid="budget-none-plain">
-            {budgetAbsentPlain(undefined, view.budgetCapture, false)}
-          </p>
-          <ShowDetails>
-            <div data-testid="budget-none">
-              <p className={UNKNOWN} data-unknown>
-                {absent.reason}
-              </p>
-              <p className="mt-1 text-[11px] text-muted-foreground">{absent.hint}</p>
-            </div>
-          </ShowDetails>
-        </div>
-      ) : (
-        view.accounts.map((account) => (
-          <AccountSection
-            key={`${account.provider}:${account.accountRef}`}
-            account={account}
-            view={view}
-            heldSeconds={heldSeconds}
-            live={providerFor(polling, account.provider, account.accountRef)}
-          />
-        ))
-      )}
+      {view.accounts.map((account) => (
+        <AccountSection
+          key={`${account.provider}:${account.accountRef}`}
+          account={account}
+          view={view}
+          heldSeconds={heldSeconds}
+          live={providerFor(polling, account.provider, account.accountRef)}
+        />
+      ))}
     </div>
   );
 }
@@ -674,7 +704,7 @@ export function BudgetView({ onAuthError }: { onAuthError: (error: AuthError) =>
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-wide px-page py-4">
+      <div className="empty-host mx-auto min-h-full max-w-wide px-page py-4">
         {error && !held ? (
           <ErrorState error={error} />
         ) : held ? (
