@@ -65,6 +65,11 @@ export function startDemoGateway(options: {root: string; assets: string; port: n
         res.writeHead(200, {'content-type': css ? 'text/css' : 'text/javascript', 'cache-control': 'no-store'});
         res.end(readFileSync(join(options.assets, css ? 'client.css' : 'client.js'))); return;
       }
+      // Reject unrelated traffic before allocating a workspace and UI server.
+      const demoRoute = ['/', '/demo', '/demo/state', '/demo/action', '/demo/reset', '/demo/back'].includes(url.pathname);
+      if (!demoRoute && !demoAssetAllowed(url.pathname) && !url.pathname.startsWith('/api/')) {
+        json(res, 404, {message: 'Not part of the demo.'}); return;
+      }
       let sid = /(?:^|;\s*)staple-demo=([\w-]+)/.exec(req.headers.cookie ?? '')?.[1];
       let session = sid ? sessions.get(sid) : undefined;
       if (!session) {

@@ -40,6 +40,16 @@ const markdownFlow = ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'so
 const execution = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
 
 describe('demo-only gateway', () => {
+  it('does not consume visitor sessions for unrelated requests', async () => {
+    const {base} = await fixture();
+    for (let index = 0; index < 25; index++) {
+      const response = await fetch(`${base}/favicon.ico`);
+      expect(response.status).toBe(404);
+      expect(response.headers.get('set-cookie')).toBeNull();
+    }
+    expect((await fetch(`${base}/demo/state`)).status).toBe(200);
+  });
+
   it('denies mutations, provider execution and asset-path bypasses; mocks GitHub only within this visitor', async () => {
     const {base, call, act, integration} = await fixture();
     expect((await call('/api/plan/capture', {method: 'POST'})).status).toBe(409);
