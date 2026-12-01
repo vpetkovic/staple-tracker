@@ -87,11 +87,12 @@ export function IdeasBoard({ plan, write, onOpen, selected, filtering = false, c
  */
 export function IdeasNothing({ plan, write, capture, children }: { plan: PlanData; write: Write; capture: (title: string) => Promise<boolean>; children: ReactNode }) {
   const raw = ideasColumns(plan)[0]!;
+  // The pane fills the lens, so what is left under the capture field is the empty state's region.
   return (
-    <div className="h-full min-h-0 overflow-y-auto">
-      <IdeasPane column={raw} dragging={null} write={write}>
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+      <IdeasPane column={raw} dragging={null} write={write} className="flex flex-1 flex-col">
         <RawCapture onCapture={capture} />
-        {children}
+        <div className="empty-host min-h-0 flex-1">{children}</div>
       </IdeasPane>
     </div>
   );
@@ -101,7 +102,7 @@ export function IdeasNothing({ plan, write, capture, children }: { plan: PlanDat
  * A pane: its sticky heading, then what the lens puts in it (for Raw the capture field, the list
  * and the Dropped shelf). The pane is the column's drop target and, on a wide container, its own scroller.
  */
-function IdeasPane({ column, dragging, write, children }: { column: BoardColumn; dragging: IdeaData | null; write: Write; children: ReactNode }) {
+function IdeasPane({ column, dragging, write, className, children }: { column: BoardColumn; dragging: IdeaData | null; write: Write; className?: string; children: ReactNode }) {
   const [over, setOver] = useState(false);
   // Only a move the dragged idea's lifecycle state offers is a drop (plain-actions, from the core table).
   const allowed = dragging !== null && dropChanges(dragging, column.drop) && moveOffered(dragging, column.drop);
@@ -130,6 +131,7 @@ function IdeasPane({ column, dragging, write, children }: { column: BoardColumn;
         "min-h-0 min-w-0 @min-[760px]/plan:overflow-y-auto @min-[760px]/plan:overscroll-contain",
         column.key !== "m:raw" && "@min-[760px]/plan:border-l @max-[760px]/plan:border-t",
         over && "bg-surface-hover",
+        className,
       )}
     >
       <header className="sticky top-0 z-10 flex items-baseline gap-2 bg-card px-4 pt-3 pb-2 @max-[760px]/plan:px-3">

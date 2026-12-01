@@ -412,12 +412,12 @@ export function InboxSkeleton() {
 }
 
 /** A workspace the page could not read: one row-height banner, above the rows. */
+const FAILED_LINE =
+  "flex min-h-[38px] items-center gap-2.5 border-b border-[var(--plain-risk-border)] bg-[var(--plain-risk-bg)] py-2 pr-3 pl-4 text-label text-[var(--plain-risk-fg)]";
+
 export function FailedBanner({ workspace, message }: { workspace: string; message: string }) {
   return (
-    <div
-      data-attention-failed={workspace}
-      className="flex min-h-[38px] items-center gap-2.5 border-b border-[var(--plain-risk-border)] bg-[var(--plain-risk-bg)] py-2 pr-3 pl-4 text-label text-[var(--plain-risk-fg)]"
-    >
+    <div data-attention-failed={workspace} className={FAILED_LINE}>
       <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0">{`Could not read ${workspace}: ${message}`}</span>
     </div>

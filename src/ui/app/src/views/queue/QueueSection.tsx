@@ -15,6 +15,8 @@ export interface SectionBodyProps {
   workspace: string;
   layout: SectionLayout;
   next: NextState;
+  /** False on an empty workspace page, where "No open work" repeats the empty plan's block. */
+  showNext?: boolean;
   /** On All workspaces, a folded section draws only its next row. */
   folded: boolean;
   hasPlan: boolean;
@@ -56,7 +58,7 @@ export function SectionBody(props: SectionBodyProps) {
     menu: (identifier, trigger) => props.menu(place, identifier, trigger),
   });
 
-  const nextRow = <NextRow state={props.next} onOpen={props.onOpen} onShow={props.onShow} />;
+  const nextRow = props.showNext === false ? null : <NextRow state={props.next} onOpen={props.onOpen} onShow={props.onShow} />;
   if (folded) return nextRow;
 
   return (

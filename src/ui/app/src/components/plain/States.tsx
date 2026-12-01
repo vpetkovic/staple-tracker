@@ -1,67 +1,159 @@
 /**
  * The page's three waiting-and-nothing states, in the plain-language voice: empty, loading,
- * and "something went wrong". One recipe each, so no view invents its own.
+ * and "something went wrong". One recipe each, and the only one: no view draws its own.
  *
  *   EmptyState    an icon in a soft tile, one short title that says what is (not) here, one
- *                 sentence that says what to do, and at most one action. Centred in the space
- *                 it is given, never wider than a readable column.
+ *                 sentence that says what will be here or what to do, and at most one action.
+ *                 Never wider than a readable column, and nothing in it can widen the page.
+ *
+ *                 WHY it is empty is `kind`, and it is on the element (`data-empty-state`):
+ *                   empty     nothing has been made here yet. The icon is the page's own (its
+ *                             nav icon), so an empty page still looks like that page.
+ *                   done      there is work, and all of it is finished and hidden.
+ *                   filtered  the reader narrowed it to nothing; the action undoes that.
+ *                   missing   a link to something that is not here (a ticket, a run).
+ *
+ *                 WHERE it sits is `size`:
+ *                   page      the whole page, or a whole drawer, has nothing. Centred in the
+ *                             height left under the page's toolbar: its auto margins do it in
+ *                             any region that carries `empty-host` (styles/system-tokens.css),
+ *                             which is a column only while a page empty state is its child.
+ *                   pane      one part has nothing: a column, a tab, a popover, or a block
+ *                             above a list that still has rows. Smaller, and in the flow.
+ *
+ *                 A one-line hint inside a populated list ("Nothing scheduled here yet") is
+ *                 not this component: it is one tertiary sentence at the list's own size, on
+ *                 the rows' left edge, with no icon and no button (design/web-ui.md).
+ *   EmptyStateAction  the action: one outline button, drawn 32px at every width, with a 44px
+ *                 tap on a touch screen through an invisible area. While an empty state
+ *                 carries an action nothing else on screen draws it: not the page's header,
+ *                 and not the shell's New task (styles/app.css hides it for `data-new-task`). Only a
+ *                 filtered state carries several (one per fix; "Clear all" only when there is none).
+ *   CommandLine   a command to run, with Copy. It wraps and never scrolls.
  *   LoadingState  skeleton rows at the list's own rhythm (36px rows, 1px apart), so the page
  *                 does not jump when the rows arrive. Announced once as "Loading" for a
  *                 screen reader; the bars themselves are decoration.
  *   ProblemState  the plain sentence of what failed, in the at-risk tone, with an optional
  *                 retry. The raw message stays available under it.
+ *   StaleLine     a refresh failed while the page still shows what it loaded: the content
+ *                 stays, under one slim at-risk line that says it may be old. Full width at the
+ *                 top of the content region, in the flow; the raw message is its tooltip.
  *
  * Tokens only: text-title / text-reading for the words, bg-surface-sunken for the tile, the
  * --plain-risk-* family for a problem.
  */
 import type { LucideIcon } from "lucide-react";
-import { Inbox, TriangleAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { Check, CircleCheck, Copy, FilterX, Inbox, SearchX, TriangleAlert } from "lucide-react";
+import { forwardRef, useState, type ComponentProps, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
+/** Why there is nothing here. */
+export type EmptyKind = "empty" | "done" | "filtered" | "missing";
+/** Where the empty state sits: the whole page, or one part of it. */
+export type EmptySize = "page" | "pane";
+
+const KIND_ICON: Record<EmptyKind, LucideIcon> = { empty: Inbox, done: CircleCheck, filtered: FilterX, missing: SearchX };
+
+/** A control drawn at desk size whose tap reaches 44px on a touch screen. */
+const TAP = "relative min-h-0 before:absolute before:inset-x-0 before:-inset-y-1 pointer-coarse:before:-inset-y-2";
+
 export function EmptyState({
-  icon: Icon = Inbox,
+  kind = "empty",
+  size = "page",
+  icon,
   title,
   children,
   action,
+  footer,
   className,
-  compact = false,
+  ...data
 }: {
+  kind?: EmptyKind;
+  size?: EmptySize;
+  /** The page's own icon for `empty`; the other kinds have theirs. */
   icon?: LucideIcon;
-  /** What is (not) here, in a few words: "No tasks match these filters". */
+  /** What is (not) here, in a few words and no full stop: "No tasks match these filters". */
   title: string;
-  /** One sentence: what to do about it. */
+  /** One sentence: what will be here, or what to do about it. */
   children?: ReactNode;
-  /** At most one action — a Button, usually. */
+  /** An `EmptyStateAction` (several only when `kind` is filtered), or a `CommandLine`. */
   action?: ReactNode;
+  /** A quiet last line for whoever wants more: a "Show details" disclosure. */
+  footer?: ReactNode;
   className?: string;
-  /** Less vertical room: inside a menu, a popover or a small card. */
-  compact?: boolean;
-}) {
+} & { [key: `data-${string}`]: string | undefined }) {
+  const Icon = icon ?? KIND_ICON[kind];
+  const page = size === "page";
   return (
     <div
       data-slot="empty-state"
+      data-empty-state={kind}
+      data-empty-size={size}
+      {...data}
       className={cn(
-        "mx-auto flex w-full max-w-readable flex-col items-center text-center",
-        compact ? "gap-2 px-4 py-6" : "gap-3 px-6 py-16",
+        "mx-auto flex w-full max-w-readable min-w-0 flex-col items-center text-center",
+        page ? "my-auto gap-3 px-6 py-10" : "gap-2 px-4 py-6",
         className,
       )}
     >
       <span
         aria-hidden
         className={cn(
-          "flex items-center justify-center rounded-xl bg-surface-sunken text-text-tertiary",
-          compact ? "size-9 [&_svg]:size-4" : "size-12 [&_svg]:size-5",
+          "flex shrink-0 items-center justify-center rounded-xl bg-surface-sunken text-text-tertiary",
+          page ? "size-12 [&_svg]:size-5" : "size-9 [&_svg]:size-4",
         )}
       >
         <Icon />
       </span>
-      <p className={cn("font-semibold text-foreground", compact ? "text-body" : "text-title")}>{title}</p>
+      <p className={cn("m-0 max-w-full font-semibold wrap-anywhere text-balance text-foreground", page ? "text-title" : "text-body")}>{title}</p>
       {children ? (
-        <div className={cn("max-w-[34rem] text-muted-foreground", compact ? "text-label" : "text-reading")}>{children}</div>
+        <div className={cn("w-full max-w-[34rem] min-w-0 wrap-anywhere text-pretty text-muted-foreground", page ? "text-reading" : "text-label")}>{children}</div>
       ) : null}
-      {action ? <div className="mt-1">{action}</div> : null}
+      {action ? <div className="mt-1 flex w-full min-w-0 flex-wrap items-center justify-center gap-2">{action}</div> : null}
+      {/* The margin keeps the disclosure's touch area clear of the action's. */}
+      {footer ? <div className="mt-2 w-full max-w-[34rem] min-w-0 text-label text-text-tertiary">{footer}</div> : null}
+    </div>
+  );
+}
+
+/** The empty state's button. Forwards its ref, so it can be a popover's trigger (`asChild`). */
+export const EmptyStateAction = forwardRef<HTMLButtonElement, ComponentProps<typeof Button>>(function EmptyStateAction(
+  { className, variant = "outline", size = "sm", ...props },
+  ref,
+) {
+  return <Button ref={ref} variant={variant} size={size} className={cn(TAP, "h-8", className)} {...props} />;
+});
+
+/** A command to run in a terminal, with Copy. The text wraps: it never scrolls or widens what holds it. */
+export function CommandLine({ text, className }: { text: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  return (
+    <div
+      data-slot="command-line"
+      className={cn("inline-flex max-w-full min-w-0 items-start gap-2 rounded-lg border bg-surface-sunken py-1 pr-1 pl-3 text-left", className)}
+    >
+      <code className="min-w-0 py-1 font-mono text-label wrap-anywhere text-foreground select-all">{text}</code>
+      {clipboard ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={copied ? "Copied" : "Copy the command"}
+          title="Copy"
+          className="relative size-7 min-h-0 shrink-0 text-text-secondary before:absolute before:-inset-1 pointer-coarse:before:-inset-2"
+          onClick={() => {
+            clipboard.writeText(text).then(
+              () => setCopied(true),
+              () => setCopied(false),
+            );
+          }}
+        >
+          {copied ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -109,6 +201,33 @@ export function ProblemState({
         {message ? <p className="mt-0.5 text-label break-words opacity-90">{message}</p> : null}
       </div>
       {action}
+    </div>
+  );
+}
+
+/** A refresh failed and the page keeps what it had: one row-height line above it. */
+export function StaleLine({
+  message,
+  className,
+  ...data
+}: {
+  message: string;
+  /** Only to reach the region's edges past its padding: `-mx-gutter`. */
+  className?: string;
+} & { [key: `data-${string}`]: string | undefined }) {
+  return (
+    <div
+      data-slot="stale-line"
+      role="status"
+      title={message}
+      {...data}
+      className={cn(
+        "flex min-h-[38px] shrink-0 items-center gap-2.5 border-b border-[var(--plain-risk-border)] bg-[var(--plain-risk-bg)] py-2 pr-3 pl-4 text-label text-[var(--plain-risk-fg)]",
+        className,
+      )}
+    >
+      <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0">The last refresh failed. This page may be out of date.</span>
     </div>
   );
 }

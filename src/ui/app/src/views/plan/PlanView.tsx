@@ -17,6 +17,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { PlainCard } from "@/components/plain/PlainCard";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -255,12 +256,16 @@ export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<Bo
   const filtering = focusing(focus, text);
   if (filtering && !shown.ideas.some((idea) => LENS_HOLDS[lens](idea, shown))) {
     const nothing = (
-      <div className="flex flex-col items-center gap-3 px-gutter py-12 text-center" data-plan-nothing>
-        <p className="m-0 text-body text-text-secondary">Nothing here matches.</p>
-        <Button variant="outline" size="sm" onClick={onClear} data-plan-clear-filter>
-          Clear filter
-        </Button>
-      </div>
+      <EmptyState
+        kind="filtered"
+        title="Nothing in the plan matches"
+        action={
+          <EmptyStateAction onClick={onClear} data-plan-clear-filter="">
+            Clear filter
+          </EmptyStateAction>
+        }
+        data-plan-nothing=""
+      />
     );
     // On Ideas the capture field is the lens's only one: a filter never takes it away.
     return lens === "ideas" && board.capture ? (
@@ -268,7 +273,7 @@ export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<Bo
         {nothing}
       </IdeasNothing>
     ) : (
-      nothing
+      <div className="empty-host h-full overflow-y-auto">{nothing}</div>
     );
   }
   const props = { ...board, plan: shown, filtering };

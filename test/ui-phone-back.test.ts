@@ -672,8 +672,9 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     expect(new URL(estimates.page.url()).searchParams.get("view")).toBe("analytics");
     await estimates.context.close();
 
+    // Nothing is collected on this machine: the page is its empty state, and its one action is the control.
     const usage = await page("/?view=budget");
-    expect((await atLeast44(usage.page, '[data-testid="budget-refresh"]')).drawnH).toBeLessThan(30);
+    expect((await atLeast44(usage.page, '[data-slot="empty-state"] button')).drawnH).toBeLessThan(40);
     await usage.context.close();
 
     // A switch in Settings (This machine): the line it sits on is the target.
@@ -701,7 +702,7 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
         '[data-nav-item="view:tree"]',
       ]),
     ).toEqual([24, 32, 36, 32]);
-    expect(await heights("/?view=budget", ['[data-testid="budget-refresh"]'])).toEqual([24]);
+    expect(await heights("/?view=budget", ['[data-slot="empty-state"] button'])).toEqual([32]);
     expect((await heights("/?ws=alpha&view=estimate-accuracy", ["[data-workspace-filter]"]))[0]).toBeLessThanOrEqual(32);
   }, 60_000);
 
@@ -850,7 +851,9 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     await settle(p, 600);
     expect(await count(p, "[data-filter-empty-explained]")).toBe(1);
     expect(await p.locator("[data-filter-empty]").innerText()).toContain("No dependencies match these filters");
-    expect(await count(p, "[data-filter-explanation-clear]")).toBe(1);
+    // One fix per filter worth removing; the filter bar's own Clear all is not repeated beside them.
+    expect(await count(p, "[data-filter-explanation-action]")).toBeGreaterThan(0);
+    expect(await count(p, "[data-filter-explanation-clear]")).toBe(0);
     await context.close();
   }, 30_000);
 

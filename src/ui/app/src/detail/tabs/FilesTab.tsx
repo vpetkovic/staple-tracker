@@ -15,7 +15,8 @@ import { Button } from "@/components/ui/button";
 import { ApiError, fetchFile } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import type { IssueAttachment } from "@/lib/types";
-import { EmptyState, PersonChip, RelativeTime, cn } from "../parts";
+import { EmptyState } from "@/components/plain/States";
+import { PersonChip, RelativeTime, cn } from "../parts";
 import {
   FILE_PANEL_MIN,
   clampFilePanelWidth,
@@ -648,7 +649,7 @@ export function FilesTab({ detail, workspace }: TabProps) {
   if (files.length === 0) {
     return (
       <div data-files="">
-        <EmptyState icon={Paperclip}>No files on this {recordNoun(detail)}.</EmptyState>
+        <EmptyState size="pane" icon={Paperclip} title={`No files on this ${recordNoun(detail)}`} />
       </div>
     );
   }

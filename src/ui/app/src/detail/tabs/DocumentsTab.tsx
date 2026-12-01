@@ -28,11 +28,12 @@ import { action, ApiError, getDocument, getRevisions } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import type { DocumentRevision } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
-import { contentLocked, recordNoun } from "../plan-record";
+import { contentLocked } from "../plan-record";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { diffBodies } from "../diff";
 import { DocumentDiff } from "../DocumentDiff";
-import { EmptyState, PersonChip, RelativeTime, SectionHeading, cn, personActor } from "../parts";
+import { EmptyState } from "@/components/plain/States";
+import { PersonChip, RelativeTime, SectionHeading, cn, personActor } from "../parts";
 import { Dot } from "./Dot";
 import { EvidenceDocument } from "./EvidenceDocument";
 import { restoreWrite } from "./writes";
@@ -271,8 +272,8 @@ export function DocumentsTab({ detail, workspace, onAuthError, refresh }: TabPro
 
   if (detail.documents.length === 0) {
     return (
-      <EmptyState icon={FileText}>
-        No plan or notes on this {recordNoun(detail)} yet. Screenshots and other files are under Files.
+      <EmptyState size="pane" icon={FileText} title="No documents yet">
+        Screenshots and other files are under Files.
       </EmptyState>
     );
   }
@@ -474,7 +475,7 @@ export function DocumentsTab({ detail, workspace, onAuthError, refresh }: TabPro
 
           {revisions.data ? (
             revisions.data.length === 0 ? (
-              <EmptyState icon={History}>No revisions yet.</EmptyState>
+              <EmptyState size="pane" icon={History} title="No revisions yet" />
             ) : (
               <section aria-label="Revisions">
                 <SectionHeading>All revisions</SectionHeading>

@@ -102,7 +102,7 @@ describe("which pane is drawn", () => {
   it("a run that cannot be found says so and offers every run", () => {
     const html = render({ entries: [live], selectedRunId: "0000000000-gone" });
     expect(html).toContain("data-run-unknown");
-    expect(text(html)).toContain("This run could not be found.");
+    expect(text(html)).toContain("This run could not be found");
     expect(text(html)).toContain("Show all runs");
   });
 
@@ -268,6 +268,18 @@ describe("states", () => {
   it("loading: a skeleton, announced as busy", () => {
     const html = render({ entries: [], loading: true });
     expect(html).toContain('aria-busy="true"');
+    expect(html).not.toContain("data-run-history-empty");
+  });
+
+  it("a linked run being read on an empty list is loading, not \"no runs\"", () => {
+    const html = render({ entries: [], selectedRunId: "0123456789abcdef", selectedLoading: true });
+    expect(html).toContain('aria-busy="true"');
+    expect(html).not.toContain("data-run-history-empty");
+  });
+
+  it("a linked run that was not found on an empty list says so, not \"no runs\"", () => {
+    const html = render({ entries: [], selectedRunId: "0123456789abcdef", selectedLoading: false });
+    expect(html).toContain("data-run-unknown");
     expect(html).not.toContain("data-run-history-empty");
   });
 

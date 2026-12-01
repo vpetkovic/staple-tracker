@@ -524,6 +524,12 @@
   scrollbar-color: transparent transparent;
 }
 
+/* A list that is only a page's empty state has nothing to scroll: without the reserved gutter
+   it centres on the same axis as every other page's (components/plain/States.tsx). */
+.scrollbar-auto-hide:has(> [data-empty-size="page"]) {
+  scrollbar-gutter: auto;
+}
+
 .scrollbar-auto-hide::-webkit-scrollbar {
   width: 8px !important;
   height: 8px !important;

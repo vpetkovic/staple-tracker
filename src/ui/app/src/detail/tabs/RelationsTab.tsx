@@ -64,7 +64,8 @@ import { emphasisFor, type Emphasis } from "@/views/graph/graph-planning";
 import { selectionTarget } from "@/views/graph/graph-folding";
 import { nodeTypes, type GraphFlowNode } from "@/views/graph/node-types";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { EmptyState, SectionHeading, cn } from "../parts";
+import { EmptyState } from "@/components/plain/States";
+import { SectionHeading, cn } from "../parts";
 import { directCounts, findingNote, relationStats, unreachableWords } from "../relation-stats";
 import type { TabProps } from "./registry";
 
@@ -472,8 +473,8 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
   if (nothing) {
     return (
       <div className="w-full max-w-readable">
-        <EmptyState icon={Network}>
-          This task stands on its own: it has no parent, no sub-tasks, and nothing it waits on or holds up.
+        <EmptyState size="pane" icon={Network} title="This task stands on its own">
+          It has no parent, no sub-tasks, and nothing it waits on or holds up.
         </EmptyState>
       </div>
     );

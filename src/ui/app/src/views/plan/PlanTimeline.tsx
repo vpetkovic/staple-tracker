@@ -14,6 +14,8 @@
  */
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { viewIcon } from "@/components/nav/nav-model";
+import { EmptyState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import type { HorizonData, IdeaData } from "@/lib/plan-types";
 import { useIsDesk } from "@/lib/use-media";
@@ -181,6 +183,17 @@ export function Timeline({ plan, write, onOpen, selected, filtering = false, wid
 
   const addDates = (idea: IdeaData) => void write("update", { ref: idea.id, plannedStart: plan.today, plannedTarget: dayOf(today + 28) });
   const canvasWidth = nameWidth + chartWidth;
+
+  // No row and no undated line: the empty state instead of an empty grid and its key.
+  if (groups.length === 0) {
+    return (
+      <div className="empty-host min-h-0 flex-1 overflow-y-auto">
+        <EmptyState icon={viewIcon("plan")} title="Nothing on the timeline yet" data-plan-timeline-empty="">
+          Ideas appear here once they have a horizon or dates.
+        </EmptyState>
+      </div>
+    );
+  }
 
   return (
     <>

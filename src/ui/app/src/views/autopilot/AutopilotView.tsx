@@ -32,6 +32,7 @@ export function AutopilotView({ onAuthError }: { onAuthError: (error: AuthError)
       entries={entries}
       selectedRunId={session.run}
       selectedLoading={read.loading}
+      selectedError={read.error ?? null}
       onSelectRun={session.openRun}
       onOpenTicket={(workspace, ref) => session.open(workspace, ref)}
       showWorkspace={isAllWorkspaces(session)}
