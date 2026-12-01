@@ -164,6 +164,13 @@ npm run site          # dev server with live reload
 npm run site:build    # static build into site/build
 ```
 
+The landing's “Try Staple” links open `/demo` on this same site. The build also
+generates the walkthrough's fictional workspaces and copies the real Staple UI
+into static assets. It needs the root dependencies installed (`npm ci`) as well
+as the site dependencies. Run a site build before trying the demo in the dev
+server. Visitors need no local Staple server, account or separate demo host;
+their choices, Back and reset stay in the page, and reload starts a fresh tour.
+
 The docs pages are `docs/*.md`, rendered in place (the docs plugin reads
 `../docs`); never copy them into `site/`. Contributor material (protocols, schemas,
 storage, internal modules) goes in `design/`, never in `docs/`. The build fails on a broken link or a
@@ -199,8 +206,10 @@ workflow again. The workflow passes it to the build; no code change is needed.
 ### Deploying the website
 
 `.github/workflows/site.yml` builds the site on every pull request that touches
-`site/`, `docs/`, a Markdown file at the repository root or the workflow itself,
-into any base branch, and runs `wrangler deploy --dry-run` against the output. It
+`site/`, `docs/`, the walkthrough exporter, application sources, dependency files,
+a Markdown file at the repository root or the workflow itself, into any base
+branch. It checks both demo paths on static hosting at the root and the Pages
+subpath, and runs `wrangler deploy --dry-run` against the output. It
 never deploys from a pull request. On master it deploys the site to GitHub Pages,
 at `https://vpetkovic.github.io/staple-tracker/`. A Cloudflare deploy sits beside
 it, dormant until its secrets exist (below). The sync Worker in `worker/` is
