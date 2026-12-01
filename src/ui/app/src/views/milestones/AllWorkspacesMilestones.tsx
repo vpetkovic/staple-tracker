@@ -17,7 +17,7 @@
  */
 import { Milestone, Settings2 } from "lucide-react";
 import { useCallback, useId, useMemo, useState, type KeyboardEvent } from "react";
-import { EmptyStateAction, EmptyState as PlainEmptyState } from "@/components/plain/States";
+import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
 import { AuthError, getMilestones, getQueue } from "@/lib/api";
 import { useSession, type StapleSession } from "@/lib/session";
 import { openSettings } from "@/lib/shell-events";
@@ -97,11 +97,22 @@ export function AllWorkspacesMilestones({
       </div>
     );
   }
-  return <AllWorkspacesOutline all={all} onOpen={open} />;
+  return <AllWorkspacesOutline all={all} stale={resource.error} onOpen={open} />;
 }
 
 /** Every workspace's milestones as the outline, read-only. Drawn from the grouped lists alone. */
-export function AllWorkspacesOutline({ all, now = new Date(), onOpen }: { all: AllMilestones; now?: Date; onOpen: (workspace: string, ref: string) => void }) {
+export function AllWorkspacesOutline({
+  all,
+  now = new Date(),
+  stale,
+  onOpen,
+}: {
+  all: AllMilestones;
+  now?: Date;
+  /** The latest re-read failed: the outline stays, under the stale line. */
+  stale?: Error;
+  onOpen: (workspace: string, ref: string) => void;
+}) {
   const desk = useIsDesk();
   const { ref: frame, width } = useElementWidth<HTMLDivElement>();
   // The page container's width; before it is measured (and in a string render), the shell's.
@@ -109,6 +120,7 @@ export function AllWorkspacesOutline({ all, now = new Date(), onOpen }: { all: A
   const empty = all.groups.length === 0 && all.failed.length === 0;
   return (
     <div ref={frame} className={cn("@container/ms empty-host h-full min-h-0 overflow-y-auto overscroll-contain", !empty && "pb-6")} data-all-milestones="">
+      {stale ? <StaleLine message={stale.message} /> : null}
       {empty ? (
         // The outline's own empty state, without "+ Milestone": creating one needs a workspace.
         <PlainEmptyState kind="empty" icon={Milestone} title="No milestones yet" data-all-milestones-empty="">

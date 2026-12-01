@@ -43,10 +43,11 @@ function WorkspaceMilestones({ workspace, onAuthError }: { workspace: string; on
   const queue = useResource(loadQueue, [ws, session.version], onAuthError);
   const effective = queue.data?.effective ?? [];
 
+  // The workspace has no milestone kind: the whole page says so, in words, with the fix. Asked
+  // before the read's state, so turning milestones off under a loaded list still says it.
+  if (isMissingMilestoneKind(list.error)) return <MilestonesOff workspace={workspace} />;
   // A list that loaded stays when a later re-read fails (lib/page-state.ts).
   const state = readState(list);
-  // The workspace has no milestone kind: the whole page says so, in words, with the fix.
-  if (state.kind === "error" && isMissingMilestoneKind(state.error)) return <MilestonesOff workspace={workspace} />;
   if (state.kind === "error") {
     return (
       <div className="px-gutter" data-milestones-error="">
@@ -55,5 +56,7 @@ function WorkspaceMilestones({ workspace, onAuthError }: { workspace: string; on
     );
   }
   if (state.kind === "loading") return <MilestonesSkeleton />;
-  return <MilestonesOutline workspace={workspace} rows={sorted} effective={effective} queueRevision={queue.data?.revision} onAuthError={onAuthError} />;
+  return (
+    <MilestonesOutline workspace={workspace} rows={sorted} effective={effective} queueRevision={queue.data?.revision} stale={state.stale} onAuthError={onAuthError} />
+  );
 }

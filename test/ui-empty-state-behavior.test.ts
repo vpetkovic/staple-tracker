@@ -8,8 +8,9 @@
  *     none in the page strip or the phone's title line: "Add to queue" with open work to add,
  *     another action (New task) with none. No keyboard hint under a page with no rows.
  *   - Switching workspace never shows the previous workspace's answer while the next one loads:
- *     not its empty state, not its rows.
- *   - A list that loaded stays on screen when a later re-read fails.
+ *     not its empty state, not its rows; nor when the next one's read fails.
+ *   - A list that loaded stays on screen when a later re-read fails, under the stale line; so
+ *     does a ticket open in the drawer.
  *   - A workspace whose tasks are all done is not "filtered to nothing" when no filter is on.
  *
  * SKIPPED, SAYING WHY, when there is no built bundle or no Chromium for `playwright-core`
@@ -69,11 +70,15 @@ const EMPTY = "emp";
 const OPEN = "opn";
 /** One task, done. */
 const DONE = "fin";
+/** What the server answers when its store is busy: the envelope `ApiError` reads (src/ui/server.ts). */
+const LOCKED = { error: "database is locked", message: "database is locked", code: "unknown", retryable: false };
 
 let home: string;
 let ui: UiHandle;
 let browser: Browser;
 let origin: string;
+/** The open task in OPEN. */
+let openTask: string;
 
 async function cli(...args: string[]): Promise<string> {
   const result = await runCliAsync([...args, "--json"], { STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT });
@@ -91,7 +96,7 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
   for (const ws of [EMPTY, OPEN, DONE]) await cli("init", "--global", ws);
-  await newTask(OPEN, "Write the release notes");
+  openTask = await newTask(OPEN, "Write the release notes");
   const done = await newTask(DONE, "Ship the release");
   await cli("done", done, "-m", "shipped", "--ws", DONE);
   ui = startUiServer({ port: 0, hub: true });
@@ -170,10 +175,32 @@ describe.skipIf(Boolean(reason))("switching workspace", () => {
       expect(await visible(page, '[data-slot="skeleton"]')).toBe(0);
     });
   });
+
+  it("shows the next workspace's failure, never the previous one's rows, when its read fails", async () => {
+    await withPage(SIZES.desktop, async (page) => {
+      await page.goto(url(`view=tasks&ws=${OPEN}`));
+      await taskRows(page).first().waitFor();
+
+      let failed = 0;
+      await page.route(`**/api/issues?*ws=${EMPTY}*`, async (route) => {
+        failed += 1;
+        await route.fulfill({ status: 409, json: LOCKED });
+      });
+      await page.locator('[data-workspace-switcher="head"]').click();
+      await page.locator(`[data-workspace-option="${EMPTY}"]`).click();
+      await expect.poll(() => failed).toBeGreaterThan(0);
+
+      await page.locator('[data-slot="problem-state"]').waitFor();
+      expect(await page.locator('[data-slot="problem-state"]').innerText()).toContain("database is locked");
+      expect(await taskRows(page).count()).toBe(0);
+      expect(await page.locator("main").innerText()).not.toContain("Write the release notes");
+      expect(await page.locator('[data-slot="stale-line"]').count()).toBe(0);
+    });
+  });
 });
 
 describe.skipIf(Boolean(reason))("a re-read that fails", () => {
-  it("keeps the list that loaded on screen", async () => {
+  it("keeps the list that loaded on screen, under the stale line", async () => {
     await withPage(SIZES.desktop, async (page) => {
       await page.goto(url(`view=tasks&ws=${OPEN}`));
       await taskRows(page).first().waitFor();
@@ -184,14 +211,44 @@ describe.skipIf(Boolean(reason))("a re-read that fails", () => {
       let failed = 0;
       await page.route(`**/api/issues?*ws=${OPEN}*`, async (route) => {
         failed += 1;
-        await route.fulfill({ status: 500, json: { error: { code: "unknown", message: "database is locked" } } });
+        await route.fulfill({ status: 409, json: LOCKED });
       });
       await newTask(OPEN, "Tag the release");
       await expect.poll(() => failed, { timeout: 10_000 }).toBeGreaterThan(0);
-      await page.waitForTimeout(300);
 
-      expect(await taskRows(page).count()).toBeGreaterThan(0);
+      const stale = page.locator('[data-slot="stale-line"]');
+      await stale.waitFor();
+      expect(await stale.innerText()).toBe("The last refresh failed. This page may be out of date.");
+      // The raw message is there for whoever wants it, never as the page's words.
+      expect(await stale.getAttribute("title")).toBe("database is locked");
       expect(await page.locator("body").innerText()).not.toContain("database is locked");
+      expect(await taskRows(page).count()).toBeGreaterThan(0);
+      expect(await page.locator('[data-slot="problem-state"]').count()).toBe(0);
+    });
+  });
+
+  it("keeps the ticket open in the drawer, under the stale line, with no problem card", async () => {
+    await withPage(SIZES.desktop, async (page) => {
+      await page.goto(url(`view=tasks&ws=${OPEN}&issue=${openTask}`));
+      const drawer = page.locator('aside[aria-label="Issue detail"]');
+      await drawer.getByText("Write the release notes").first().waitFor();
+      // Past the poll's baseline, so the next change is a change.
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+
+      let failed = 0;
+      await page.route((address) => address.pathname === "/api/issue", async (route) => {
+        failed += 1;
+        await route.fulfill({ status: 409, json: LOCKED });
+      });
+      await newTask(OPEN, "Announce the release");
+      await expect.poll(() => failed, { timeout: 10_000 }).toBeGreaterThan(0);
+
+      await drawer.locator('[data-slot="stale-line"]').waitFor();
+      expect(await drawer.locator('[data-slot="stale-line"]').getAttribute("title")).toBe("database is locked");
+      expect(await drawer.innerText()).toContain("Write the release notes");
+      expect(await drawer.locator('[data-slot="problem-state"]').count()).toBe(0);
+      expect(await drawer.locator('[data-slot="empty-state"]').count()).toBe(0);
     });
   });
 });

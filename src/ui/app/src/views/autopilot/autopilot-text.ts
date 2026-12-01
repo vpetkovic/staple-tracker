@@ -257,9 +257,10 @@ export function shownRun(entries: readonly RunEntry[], selectedRunId: string | n
 /**
  * WHAT THE AUTOPILOT PAGE SHOWS before it lays out its panes.
  *
- *   error    the list could not be read (AutopilotView passes it only while nothing is listed).
+ *   error    the list could not be read (AutopilotView passes it only while nothing is listed), or
+ *            the list is empty and the read of the run the address names failed.
  *   content  runs are listed. A run the address names that the list does not hold is the run
- *            pane's own "could not be found".
+ *            pane's own question (`runPaneState`).
  *   loading  nothing is listed yet, or the run the address names is still being read on its own.
  *   missing  the list is empty and the run the address names was not found: not "no runs yet".
  *   empty    no runs.
@@ -272,10 +273,36 @@ export function autopilotState(input: {
   error: Error | null;
   selectedRunId: string | null;
   selectedLoading: boolean;
+  /** How the read of the run the address names failed, when it did. */
+  selectedError?: Error | null;
 }): AutopilotState {
   if (input.error) return "error";
   if (input.count > 0) return "content";
   if (input.loading || (input.selectedRunId !== null && input.selectedLoading)) return "loading";
-  if (input.selectedRunId !== null) return "missing";
+  if (input.selectedRunId !== null) return readFailed(input.selectedError) ? "error" : "missing";
   return "empty";
+}
+
+/**
+ * The run pane beside a listed page: the run, the run being read on its own, a read that
+ * failed, a run that is not there, or nothing selected.
+ */
+export type RunPaneState = "run" | "loading" | "error" | "missing" | "none";
+
+export function runPaneState(input: {
+  /** A run is there to show. */
+  shown: boolean;
+  selectedRunId: string | null;
+  selectedLoading: boolean;
+  selectedError: Error | null | undefined;
+}): RunPaneState {
+  if (input.shown) return "run";
+  if (input.selectedRunId === null) return "none";
+  if (input.selectedLoading) return "loading";
+  return readFailed(input.selectedError) ? "error" : "missing";
+}
+
+/** The run's read failed for a reason other than "there is no such run" (a 404). */
+function readFailed(error: Error | null | undefined): boolean {
+  return error != null && (error as { status?: number }).status !== 404;
 }

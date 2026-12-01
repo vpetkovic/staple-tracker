@@ -1139,7 +1139,7 @@ export function GraphView({ onAuthError }: { onAuthError: (error: AuthError) => 
     // canvas is a single object you look at, not a list that runs to the edge of the
     // window, and the border is what says where the coordinate space stops.
     <div className="empty-host flex h-full flex-col gap-2 px-4 py-3">
-      <ViewState resource={resource}>
+      <ViewState resource={resource} staleClassName="-mx-4 -mt-3">
         {(graph) => (
           // Keyed by scope: switching hub/workspace or the ws filter is a different
           // picture with a different saved arrangement, and remounting is the honest way

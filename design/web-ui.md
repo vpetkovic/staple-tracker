@@ -319,7 +319,9 @@ here or what to do, in one sentence (two short ones at most). An action is
 labelled with the same words as the page's own command. Test hooks a page
 already had (`data-plan-nothing`, `data-issue-not-found` and the like) ride on
 the `EmptyState` itself through its `data-*` passthrough. Loading and errors
-are not empty states: they are `LoadingState` and `ProblemState`.
+are not empty states: they are `LoadingState` and `ProblemState`. A refresh
+that fails while the page shows what it loaded keeps it, under one slim
+`StaleLine` at the top of the content region.
 
 **Where they are.** Besides the task pages, Analytics and its Estimates lens
 with nothing measured, Usage with nothing collected, the Plan Timeline with

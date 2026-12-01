@@ -3,7 +3,7 @@
  * has to decide what a spinner looks like.
  */
 import type { ReactNode } from "react";
-import { ProblemState } from "@/components/plain/States";
+import { ProblemState, StaleLine } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
 import { readState } from "@/lib/page-state";
 import { cn } from "@/lib/utils";
@@ -41,20 +41,28 @@ export function LoadingState({ rows = 4 }: { rows?: number }) {
 
 /**
  * One wrapper for the loading/error ladder so views stay a single return. `data` is handed to
- * the child once it exists, and stays on screen when a later refetch fails (`readState`);
- * whether it is empty is the child's question.
+ * the child once it exists, and stays on screen when a later refetch fails (`readState`), under
+ * the stale line; whether it is empty is the child's question.
  */
 export function ViewState<T>({
   resource,
   children,
   skeletonRows,
+  staleClassName,
 }: {
   resource: { data: T | undefined; error: Error | undefined };
   skeletonRows?: number;
+  /** For a padded region: what takes the stale line out to its edges. */
+  staleClassName?: string;
   children: (data: T) => ReactNode;
 }) {
   const state = readState(resource);
   if (state.kind === "error") return <ErrorState error={state.error} />;
   if (state.kind === "loading") return <LoadingState rows={skeletonRows} />;
-  return <>{children(state.data)}</>;
+  return (
+    <>
+      {state.stale ? <StaleLine message={state.stale.message} className={staleClassName} /> : null}
+      {children(state.data)}
+    </>
+  );
 }

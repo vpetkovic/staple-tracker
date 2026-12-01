@@ -26,7 +26,7 @@
 import { Inbox } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
-import { EmptyState, EmptyStateAction } from "@/components/plain/States";
+import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
 import { useRovingFocus } from "@/components/task-list/roving";
 import type { AuthError } from "@/lib/api";
 import { type Selection, useSession } from "@/lib/session";
@@ -34,7 +34,7 @@ import type { AttentionList, AttentionRow } from "@/lib/types";
 import { ErrorState } from "@/views/ViewChrome";
 import { attentionSections } from "./attention-model";
 import { drawnRows, inboxKey, takesPlaceOf } from "./inbox-model";
-import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, StaleLine, actOnRow } from "./InboxParts";
+import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, actOnRow } from "./InboxParts";
 import { type AttentionHandlers, useAttention } from "./use-attention";
 import "@/components/task-list/task-list.css";
 
@@ -56,7 +56,7 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
             <ErrorState error={resource.error} />
           </div>
         ) : (
-          <StaleLine message={resource.error.message} />
+          <StaleLine message={resource.error.message} data-attention-stale="" />
         )
       ) : null}
       {resource.data === undefined ? (

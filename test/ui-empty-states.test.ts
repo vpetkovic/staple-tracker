@@ -253,13 +253,18 @@ describe.skipIf(Boolean(reason))("an Inbox whose later refresh fails", () => {
       let failed = 0;
       await page.route((address) => address.pathname === "/api/attention", async (route) => {
         failed += 1;
-        await route.fulfill({ status: 500, json: { error: { code: "unknown", message: "database is locked" } } });
+        // The envelope the server sends (src/ui/server.ts), so the client reads its message.
+        await route.fulfill({ status: 409, json: { error: "database is locked", message: "database is locked", code: "unknown", retryable: false } });
       });
       await newTask(OPEN, "Tag the release");
       await expect.poll(() => failed, { timeout: 10_000 }).toBeGreaterThan(0);
-      await page.waitForTimeout(300);
 
-      expect(await page.locator("[data-attention-stale]").innerText()).toBe("The last refresh failed. This list may be out of date.");
+      const stale = page.locator("[data-attention-stale]");
+      await stale.waitFor();
+      expect(await stale.innerText()).toBe("The last refresh failed. This page may be out of date.");
+      // The raw message is the line's tooltip, never the page's words.
+      expect(await stale.getAttribute("title")).toBe("database is locked");
+      expect(await page.locator("body").innerText()).not.toContain("database is locked");
       expect(await page.locator("[data-attention-empty]").count()).toBe(1);
       expect(await page.locator('[data-slot="problem-state"]').count()).toBe(0);
     } finally {

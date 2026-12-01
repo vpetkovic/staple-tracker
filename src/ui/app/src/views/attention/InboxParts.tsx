@@ -424,16 +424,6 @@ export function FailedBanner({ workspace, message }: { workspace: string; messag
   );
 }
 
-/** A refresh failed while a list is on screen: the list stays, and this line says it may be old. */
-export function StaleLine({ message }: { message: string }) {
-  return (
-    <div role="status" data-attention-stale="" title={message} className={FAILED_LINE}>
-      <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0">The last refresh failed. This list may be out of date.</span>
-    </div>
-  );
-}
-
 /** The foot of a one-workspace list: how many wait elsewhere, and the way to see them. */
 export function ElsewhereLine({ count, onShowAll }: { count: number; onShowAll?: () => void }) {
   return (

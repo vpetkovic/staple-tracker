@@ -19,7 +19,7 @@ import type { RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
 import { ErrorState } from "@/views/ViewChrome";
-import { AUTOPILOT_WIDE, autopilotState, shownRun } from "./autopilot-text";
+import { AUTOPILOT_WIDE, autopilotState, runPaneState, shownRun } from "./autopilot-text";
 import { RunDetail } from "./RunDetail";
 import { RunList } from "./RunList";
 
@@ -29,6 +29,8 @@ export interface AutopilotPageProps {
   selectedRunId: string | null;
   /** The selected run is being read on its own (a link to a run the list does not hold). */
   selectedLoading?: boolean;
+  /** That read failed: not found (a 404), or another failure. */
+  selectedError?: Error | null;
   onSelectRun: (runId: string | null) => void;
   onOpenTicket: (workspace: string, ref: string) => void;
   /** All workspaces: each run names its workspace. */
@@ -111,12 +113,13 @@ function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
  * first measure, when CSS alone decides). Exported for tests, which render it with a width.
  */
 export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide: boolean | null }) {
-  const { entries, selectedRunId, selectedLoading = false, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
-  const state = autopilotState({ count: entries.length, loading, error, selectedRunId, selectedLoading });
-  if (state === "error" && error) {
+  const { entries, selectedRunId, selectedLoading = false, selectedError = null, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
+  const state = autopilotState({ count: entries.length, loading, error, selectedRunId, selectedLoading, selectedError });
+  const failure = error ?? selectedError;
+  if (state === "error" && failure) {
     return (
       <div className="px-4 py-3">
-        <ErrorState error={error} />
+        <ErrorState error={failure} />
       </div>
     );
   }
@@ -129,6 +132,7 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
   const current = shownRun(entries, selectedRunId, wide === true);
   const showList = wide !== false || !hasRun;
   const showDetail = wide !== false || hasRun;
+  const pane = runPaneState({ shown: current !== null, selectedRunId, selectedLoading, selectedError });
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @min-[900px]/auto:flex-row @min-[900px]/auto:overflow-hidden" data-autopilot-panes={hasRun ? "run" : "list"}>
       {showList ? (
@@ -145,9 +149,13 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
         <div className={cn("min-w-0 flex-1 @min-[900px]/auto:overflow-y-auto", !hasRun && "@max-[900px]/auto:hidden")}>
           {current ? (
             <RunDetail key={current.run.id} entry={current} showWorkspace={showWorkspace} onOpenTicket={onOpenTicket} onBack={() => onSelectRun(null)} now={now} />
-          ) : hasRun && selectedLoading ? (
+          ) : pane === "loading" ? (
             <RunLoading />
-          ) : hasRun ? (
+          ) : pane === "error" && selectedError ? (
+            <div className="px-4 py-3">
+              <ErrorState error={selectedError} />
+            </div>
+          ) : pane === "missing" ? (
             <UnknownRun onShowAll={() => onSelectRun(null)} />
           ) : null}
         </div>
