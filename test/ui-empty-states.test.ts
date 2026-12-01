@@ -239,3 +239,32 @@ describe.skipIf(Boolean(reason))("every page's empty state is the shared one", (
     });
   }
 });
+
+describe.skipIf(Boolean(reason))("an Inbox whose later refresh fails", () => {
+  it("keeps the page it had, under one slim line, and never the could-not-be-loaded card", async () => {
+    const context = await browser.newContext({ viewport: { width: SIZES.desktop.width, height: SIZES.desktop.height } });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${origin}/?token=${ui.token}&ws=${OPEN}&view=inbox`);
+      await page.locator("[data-attention-empty]").waitFor();
+      // Past the poll's baseline, so the next change is a change.
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+
+      let failed = 0;
+      await page.route((address) => address.pathname === "/api/attention", async (route) => {
+        failed += 1;
+        await route.fulfill({ status: 500, json: { error: { code: "unknown", message: "database is locked" } } });
+      });
+      await newTask(OPEN, "Tag the release");
+      await expect.poll(() => failed, { timeout: 10_000 }).toBeGreaterThan(0);
+      await page.waitForTimeout(300);
+
+      expect(await page.locator("[data-attention-stale]").innerText()).toBe("The last refresh failed. This list may be out of date.");
+      expect(await page.locator("[data-attention-empty]").count()).toBe(1);
+      expect(await page.locator('[data-slot="problem-state"]').count()).toBe(0);
+    } finally {
+      await context.close();
+    }
+  });
+});
