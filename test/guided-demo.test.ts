@@ -3,6 +3,10 @@ import {openDb} from '../src/core/db.js';
 import {migrateWorkspace} from '../src/core/schema.js';
 import {WorkspaceStore} from '../src/core/store.js';
 import {ExternalLinkStore} from '../src/core/integrations/link-store.js';
+import {seedDemoHistory} from '../scripts/demo/history.js';
+import {readWorkspaceRows} from '../src/core/analytics/rows.js';
+import {analyticsReport} from '../src/core/analytics/metrics.js';
+import {nowMs} from '../src/core/types.js';
 import {DemoScenario} from '../scripts/demo/scenario.js';
 import {DEMO_ISSUE_URL, SKILL_COMMAND} from '../scripts/demo/fixtures.js';
 
@@ -24,6 +28,23 @@ const markdownFlow = ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'so
 const execution = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue'];
 
 describe('conversation-driven real workspace demo', () => {
+  it('generates three months of believable, isolated analytics and restores the write clock', () => {
+    const {store} = fixture();
+    const other = fixture();
+    const realNow = Date.now();
+    expect(seedDemoHistory(store, Date.parse('2026-12-01T12:00:00Z'))).toBe(60);
+    const rows = readWorkspaceRows(store.db, {slug: 'launchpad', prefix: 'APP'});
+    const report = analyticsReport([rows], {kind: 'workspace', workspaces: [{slug: 'launchpad', prefix: 'APP', available: true}]}, {from: '2026-09-03', to: '2026-12-01', now: '2026-12-01T12:00:00Z', tz: 'UTC'});
+    expect(report.headline.done).toBe(66);
+    expect(report.headline.agentHours).toBeGreaterThan(50);
+    expect(report.headline.plannedHours).toBeGreaterThan(report.headline.agentHours);
+    expect(report.agentTypes.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(rows.attempts.map(attempt => attempt.model)).size).toBeGreaterThanOrEqual(2);
+    expect(nowMs()).toBeGreaterThanOrEqual(realNow);
+    seedDemoHistory(store);
+    expect(store.listIssues({includeResolved: true}).filter(issue => issue.labels.includes('demo-history') && issue.kind !== 'epic')).toHaveLength(60);
+    expect(other.store.listIssues({includeResolved: true}).filter(issue => issue.labels.includes('demo-history'))).toHaveLength(0);
+  });
   it('captures two ideas directly in Plan and never opens a Markdown surface on that path', () => {
     const {store, demo} = fixture();
     const captured = act(demo, 'ideas');
@@ -92,7 +113,8 @@ describe('conversation-driven real workspace demo', () => {
     expect(() => act(demo, 'link')).toThrow();
     const connected = act(demo, 'github');
     expect(demo.mockGitHubConnected).toBe(true);
-    expect(connected.tab).toBe('external-links');
+    expect(connected.location).toContain('settings=integrations');
+    expect(connected.tab).toBeNull();
     const linked = act(demo, 'link');
     expect(linked.tab).toBe('external-links');
     expect(linked.location).toContain('view=tasks');
@@ -138,29 +160,33 @@ describe('conversation-driven real workspace demo', () => {
     expect(store.milestones().get(milestoneId).members).toHaveLength(1);
     const run = act(demo, 'autopilot');
     const runId = new URL(run.location, 'http://demo').searchParams.get('run')!;
-    const completed = [first];
-    for (let index = 0; index < 2; index++) {
-      const task = demo.snapshot().task!;
-      expect(completed).not.toContain(task);
-      expect(store.getIssue(task).status).toBe('in_progress');
-      expect(store.getIssue(task).checkoutAgent).toBe('claude');
-      expect(store.blockersOf(task).every(blocker => blocker.status === 'done')).toBe(true);
-      expect(act(demo, 'review').tab).toBe('activity');
-      expect(store.getIssue(task).status).toBe('in_review');
-      expect(store.getDocument(task, 'worklog').body).toContain('No code or tests executed');
-      const approved = act(demo, 'approve');
-      expect(store.getIssue(task).status).toBe('done');
-      expect(approved.stage).toBe(index === 0 ? 'advanced' : 'epic-review');
-      completed.push(task);
-    }
+    const remaining = demo.snapshot().task!;
+    expect(store.getIssue(remaining).status).toBe('in_progress');
+    expect(run.replies.map(reply => reply.id)).toEqual(['finish-run']);
+    const finished = act(demo, 'finish-run');
+    expect(finished.stage).toBe('epic-review');
+    const children = store.listIssues({parent: epic, includeResolved: true});
+    expect(children).toHaveLength(3);
+    expect(children.every(task => task.status === 'done')).toBe(true);
+    expect(finished.messages.filter(message => message.role === 'you' && /Approve/.test(message.text))).toHaveLength(1);
     expect(store.getIssue(epic).status).toBe('in_review');
     expect(store.runs().status(runId).run.state).toBe('completed');
     act(demo, 'close');
     expect(store.getIssue(epic).status).toBe('done');
     expect(store.getIssue(milestoneId).status).toBe('done');
     const final = act(demo, 'analytics');
-    expect(final.location).toBe('/app/?view=analytics');
-    expect(final.replies).toEqual([]);
+    expect(final.location).toContain('view=analytics');
+    expect(final.replies.map(reply => reply.id)).toEqual(['history']);
+    const history = act(demo, 'history');
+    expect(history.location).toContain('period=90d');
+    const samples = store.listIssues({includeResolved: true}).filter(issue => issue.labels.includes('demo-history'));
+    expect(samples.length).toBeGreaterThanOrEqual(50);
+    expect(samples.every(issue => issue.status === 'done')).toBe(true);
+    expect(new Set(samples.map(issue => issue.completedAt!.slice(0, 7))).size).toBeGreaterThanOrEqual(3);
+    const returned = act(demo, 'analytics-return');
+    expect(returned.location).toContain('lens=return');
+    expect(returned.replies).toEqual([]);
+    expect(returned.stepNumber).toBe(returned.totalSteps);
     expect(final.canGoBack).toBe(true);
   });
 });

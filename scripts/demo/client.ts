@@ -4,10 +4,10 @@ import type {DemoSnapshot} from './protocol.js';
 import './client.css';
 
 const root = document.getElementById('demo-root')!;
-root.innerHTML = `<header class="demo-bar"><strong>staple <span> / try it yourself</span></strong><span class="demo-disclosure">Real demo workspace · simulated agent and coding</span><button id="demo-back" type="button" disabled>← Back</button><button id="demo-reset" type="button">Start over</button></header>
+root.innerHTML = `<header class="demo-bar"><strong>staple <span> / try it yourself</span></strong><span id="demo-counter" class="demo-counter"></span><span class="demo-disclosure">Real demo workspace · simulated agent and coding</span><button id="demo-back" type="button" disabled>← Back</button><button id="demo-reset" type="button">Start over</button></header>
 <iframe id="demo-app" title="Staple demo workspace" class="demo-app"></iframe>
 <section id="demo-files" class="demo-file-workspace" aria-label="Demo Markdown plan" hidden><aside><p class="demo-file-kicker">LAUNCHPAD / PLANS</p><h1>Plan with your agent</h1><p>Context, steps and verification in one plan. Your answers update this document.</p><nav id="demo-file-list" aria-label="Plan document"></nav><p class="demo-file-note">Authored demo plan · simulated writes<br>No changes to your repository.</p></aside><main class="demo-file-editor"><header><strong id="demo-file-name"></strong><span>Markdown preview</span></header><pre id="demo-file-body" tabindex="0" aria-label="Markdown file contents"></pre></main></section>
-<section class="demo-terminal" aria-label="Simulated agent conversation"><header class="demo-terminal-header"><span class="demo-dot"></span><strong>Agent session</strong><span id="demo-agent-mode" class="demo-simulated">SIMULATED</span><button id="demo-toggle" type="button" aria-expanded="true" aria-label="Minimize agent conversation">−</button></header>
+<section class="demo-terminal" aria-label="Simulated agent conversation"><header class="demo-terminal-header"><span class="demo-dot"></span><strong>Agent session</strong><span id="demo-agent-mode" class="demo-simulated">SIMULATED</span><button id="demo-toggle" type="button" aria-controls="demo-content" aria-expanded="true" aria-label="Minimize agent conversation">−</button></header>
 <div id="demo-content"><div class="demo-context">Choose what to say next and watch the plan and workspace update.</div><div id="demo-messages" class="demo-messages" tabindex="0" aria-label="Conversation history"></div><div class="demo-compose"><p id="demo-status" role="status"></p><section id="demo-estimate" aria-label="Plan estimates" hidden></section><div id="demo-replies" aria-label="Suggested replies"></div><div class="demo-tools"><button id="demo-inspect" type="button">Inspect in Staple ↗</button><span id="demo-step"></span></div></div></div></section>`;
 let frame = document.getElementById('demo-app') as HTMLIFrameElement;
 const terminal = root.querySelector<HTMLElement>('.demo-terminal')!;
@@ -54,6 +54,9 @@ function minimize(value: boolean) {
   toggle.setAttribute('aria-label', value ? 'Expand agent conversation' : 'Minimize agent conversation');
 }
 toggle.onclick = () => minimize(!minimized);
+terminal.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !minimized) { minimize(true); toggle.focus(); }
+});
 function show(next: DemoSnapshot, navigate: boolean) {
   snapshot = next;
   (document.getElementById('demo-back') as HTMLButtonElement).disabled = busy || !next.canGoBack;
@@ -68,8 +71,14 @@ function show(next: DemoSnapshot, navigate: boolean) {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = reply.text;
     button.disabled = busy; button.onclick = () => void act(reply.id); return button;
   }));
-  status.textContent = next.stage === 'analytics' ? 'Walkthrough complete. Inspect the workspace, or start over to try another path.' : 'Your reply';
-  document.getElementById('demo-step')!.textContent = next.progress;
+  status.textContent = next.stage === 'analytics-return' ? 'Walkthrough complete. Inspect the workspace, or start over to try another path.' : 'Your reply';
+  const stepLabel = `Step ${next.stepNumber}${next.totalSteps ? ` of ${next.totalSteps}` : ''}`;
+  document.getElementById('demo-counter')!.textContent = stepLabel;
+  document.getElementById('demo-step')!.textContent = `${stepLabel} · ${next.progress}`;
+  const sample = ['analytics-history', 'analytics-return'].includes(next.stage);
+  root.classList.toggle('demo-sample-history', sample);
+  if (sample) document.getElementById('demo-agent-mode')!.textContent = 'SIMULATED · 90-DAY HISTORY';
+  root.querySelector('.demo-disclosure')!.textContent = sample ? 'Fictional 90-day history · assumed costs' : 'Real demo workspace · simulated agent and coding';
   const estimate = document.getElementById('demo-estimate')!;
   estimate.hidden = next.stage !== 'estimated';
   estimate.replaceChildren();
@@ -97,6 +106,7 @@ function show(next: DemoSnapshot, navigate: boolean) {
   }
   if (navigate && !viewingFiles) {
     cancelArrival();
+    themeObserver?.disconnect();
     // Discard the old app before clearing its remembered Plan selection: reset
     // and Back recreate records, so saved IDs belong to the previous workspace.
     const arrival = frame.cloneNode(false) as HTMLIFrameElement;
@@ -111,8 +121,29 @@ function show(next: DemoSnapshot, navigate: boolean) {
 // The app owns its tabs. Wait for the requested panel to mount, then make
 // one arrival selection. Stop observing so inspection stays under the visitor’s control.
 let cancelArrival = () => {};
+let themeObserver: MutationObserver | null = null;
+function followFrameTheme() {
+  themeObserver?.disconnect();
+  const page = frame.contentDocument?.documentElement;
+  if (!page) return;
+  const sync = () => document.documentElement.classList.toggle('dark', page.classList.contains('dark'));
+  themeObserver = new MutationObserver(sync);
+  themeObserver.observe(page, {attributes: true, attributeFilter: ['class']});
+  sync();
+}
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+function initialTheme() {
+  let choice: string | null = null;
+  try { choice = localStorage.getItem('staple:theme:v2'); } catch { /* Follow system. */ }
+  document.documentElement.classList.toggle('dark', choice === 'dark' || (choice !== 'light' && systemTheme.matches));
+}
+initialTheme();
+// A different tab may update the persisted choice while the file view is open.
+window.addEventListener('storage', event => { if (event.key === 'staple:theme:v2') initialTheme(); });
+systemTheme.addEventListener('change', initialTheme);
 function onFrameLoad() {
   cancelArrival();
+  followFrameTheme();
   const tabId = snapshot?.tab;
   const doc = frame.contentDocument;
   if (!tabId || !doc) return;

@@ -9,7 +9,7 @@ import {WorkspaceStore} from '../../src/core/store.js';
 import {writeMetaPairs} from '../../src/core/open.js';
 import {startUiServer, UI_DIST_DIR, type UiHandle} from '../../src/ui/server.js';
 import {ExternalLinkStore} from '../../src/core/integrations/link-store.js';
-import {DEMO_GITHUB_CONNECTION} from './fixtures.js';
+import {DEMO_GITHUB_CONNECTION, DEMO_GITHUB_TARGET} from './fixtures.js';
 import {DemoScenario} from './scenario.js';
 
 const READS = new Set(['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/issue', '/api/search', '/api/inbox', '/api/plan', '/api/plan-idea', '/api/plan-files', '/api/projects', '/api/milestones', '/api/milestone', '/api/attention', '/api/runs', '/api/run', '/api/queues', '/api/graph', '/api/document', '/api/file', '/api/revisions', '/api/events', '/api/agent-context', '/api/members-cache', '/api/forecast', '/api/calibration', '/api/timing/quality']);
@@ -89,7 +89,8 @@ export function startDemoGateway(options: {root: string; assets: string; port: n
       if (url.pathname === '/api/integrations/read' && req.method === 'POST') {
         const body = await bodyOf(req) as {action?: unknown; ref?: unknown};
         const connections = session.scenario.mockGitHubConnected ? [DEMO_GITHUB_CONNECTION] : [];
-        if (body.action === 'connections') { json(res, 200, {connections, detected: [], counts: {}, execution: 'cached_only', pollIntervalSeconds: 60}); return; }
+        if (body.action === 'connections') { json(res, 200, {connections, detected: [], counts: {}, execution: 'local', pollIntervalSeconds: 60}); return; }
+        if (body.action === 'mapping') { json(res, 200, {workspaces: [{workspace: 'launchpad', targets: session.scenario.mockGitHubConnected ? [{...DEMO_GITHUB_TARGET, key: 'github.com/4242', connectionId: 'demo-github'}] : []}]}); return; }
         if (body.action === 'health') { json(res, 200, {health: connections.map(connection => connection.health), pollIntervalSeconds: 60}); return; }
         if (body.action === 'counts') { json(res, 200, {}); return; }
         if (body.action === 'list' && typeof body.ref === 'string') { json(res, 200, new ExternalLinkStore(session.store).list(body.ref)); return; }

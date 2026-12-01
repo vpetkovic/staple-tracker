@@ -37,7 +37,7 @@ async function fixture() {
   return {base, call, state, post, act, back, integration};
 }
 const markdownFlow = ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'source', 'skill', 'import'];
-const execution = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'review', 'approve', 'review', 'approve', 'close', 'analytics'];
+const execution = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
 
 describe('demo-only gateway', () => {
   it('denies mutations, provider execution and asset-path bypasses; mocks GitHub only within this visitor', async () => {
@@ -47,10 +47,12 @@ describe('demo-only gateway', () => {
     expect((await call('/app/api/integrations')).status).toBe(404);
     expect((await call('/app/api/plan/capture', {method: 'POST'})).status).toBe(404);
     expect((await integration({action: 'search', text: 'anything'})).status).toBe(409);
-    expect(await integration({action: 'connections'}).then(r => r.json())).toMatchObject({connections: [], detected: [], execution: 'cached_only'});
+    expect(await integration({action: 'connections'}).then(r => r.json())).toMatchObject({connections: [], detected: [], execution: 'local'});
     for (const id of ['ideas', 'brainstorm', 'owners', 'week', 'skill', 'shape', 'scaffold', 'github', 'link']) await act(id);
     const connections = await integration({action: 'connections'}).then(r => r.json());
     expect(connections.connections).toHaveLength(1);
+    const mapping = await integration({action: 'mapping'}).then(r => r.json());
+    expect(mapping.workspaces).toMatchObject([{workspace: 'launchpad', targets: [{providerId: 'github', containerId: '4242', name: 'demo-launchpad/app', connectionId: 'demo-github'}]}]);
     expect(connections.connections[0]).toMatchObject({providerId: 'github', account: 'launchpad-demo', health: {state: 'ready'}});
     expect((await integration({action: 'health'}).then(r => r.json())).health[0].state).toBe('ready');
     const ref = (await call('/demo/state').then(r => r.json())).idea;
@@ -89,7 +91,18 @@ describe('demo-only gateway', () => {
     const {act, back, state, call, integration} = await fixture();
     const steps = [...markdownFlow, ...execution];
     for (const id of steps) await act(id);
-    expect((await state()).stage).toBe('analytics');
+    expect((await state()).stage).toBe('analytics-return');
+    const from = new Date(Date.now() - 89 * 86_400_000).toISOString().slice(0, 10);
+    const to = new Date().toISOString().slice(0, 10);
+    const query = `scope=launchpad&from=${from}&to=${to}&tz=UTC`;
+    const analytics = await call(`/api/analytics?${query}`).then(r => r.json());
+    expect(analytics.headline.done).toBe(70);
+    expect(analytics.headline.agentHours).toBeGreaterThan(50);
+    const roi = await call(`/api/analytics/roi?${query}`).then(r => r.json());
+    expect(roi.measured.byRole).toHaveLength(3);
+    expect(roi.measured.returnOnTotalCost).toBeGreaterThan(0);
+    expect(roi.measured.director.hourlyRate).toBe(100);
+    expect(roi.measured.aiCost).toBeGreaterThan(0);
     let previousRevision = (await state()).revision;
     for (let index = steps.length - 1; index >= 0; index--) {
       const restored = await back();

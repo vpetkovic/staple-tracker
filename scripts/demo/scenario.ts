@@ -1,4 +1,8 @@
+import {tx} from '../../src/core/db.js';
 import type {WorkspaceStore} from '../../src/core/store.js';
+import {seedDemoHistory} from './history.js';
+import {writeMapping} from '../../src/core/integrations/mapping.js';
+import {DEMO_GITHUB_TARGET} from './fixtures.js';
 import {ExternalLinkStore} from '../../src/core/integrations/link-store.js';
 import {StapleError} from '../../src/core/types.js';
 import type {DemoSnapshot, DemoPath, DemoEstimate, Message, Reply, Stage} from './protocol.js';
@@ -29,12 +33,12 @@ const REPLIES: Record<Stage, Reply[]> = {
   'inbox-approved': [{id: 'milestone', text: 'Track this epic against a release milestone.'}],
   inbox: [{id: 'approve-inbox', text: 'Approve the simulated task from Inbox.'}],
   milestone: [{id: 'autopilot', text: 'Work through this epic with autopilot.'}],
-  autopilot: [{id: 'review', text: 'Continue. Show this task ready for review.'}],
-  reviewing: [{id: 'approve', text: 'Approve this simulated task and continue.'}],
-  advanced: [{id: 'review', text: 'Continue. Show this task ready for review.'}],
+  autopilot: [{id: 'finish-run', text: 'Simulate the remaining tasks through review and completion.'}],
   'epic-review': [{id: 'close', text: 'Accept the outcome and close the epic and milestone.'}],
   closed: [{id: 'analytics', text: 'Show the results in Analytics.'}],
-  analytics: [],
+  analytics: [{id: 'history', text: 'Simulate three months of work to explore Analytics.'}],
+  'analytics-history': [{id: 'analytics-return', text: 'Show how the Return table explains the value and costs.'}],
+  'analytics-return': [],
 };
 
 /** Bounded simulation of the agent; every consequence uses the real core store. */
@@ -64,17 +68,19 @@ export class DemoScenario {
     const complete = !['welcome', 'md-brief', 'permissions', 'expiry'].includes(this.stage);
     const permissions = ['md-brief', 'permissions'].includes(this.stage) ? null : this.permissions;
     const files = this.path === 'markdown' ? invitationFiles(permissions, this.expiry, complete, this.sourceUrl) : [];
-    const progress = this.stage === 'analytics' ? 'Walkthrough complete' : this.stage === 'skilled' ? 'Agent skill installed' : markdown ? 'Plan in one file' : ['inbox', 'inbox-approved', 'milestone', 'autopilot', 'reviewing', 'advanced', 'epic-review', 'closed'].includes(this.stage) ? 'Deliver the epic' : this.stage === 'welcome' ? 'Choose a starting point' : 'Plan and start work';
-    const views: Partial<Record<Stage, string>> = {queued: 'queue', working: 'tasks', scaffolded: 'tasks', 'github-ready': 'tasks', linked: 'tasks', estimated: 'tasks', inbox: 'inbox', 'inbox-approved': 'inbox', milestone: 'milestones', autopilot: 'autopilot', reviewing: 'tasks', advanced: 'tasks', 'epic-review': 'tasks', closed: 'milestones', analytics: 'analytics'};
+    const progress = this.stage === 'analytics-return' ? 'Walkthrough complete' : this.stage === 'skilled' ? 'Agent skill installed' : markdown ? 'Plan in one file' : ['inbox', 'inbox-approved', 'milestone', 'autopilot', 'epic-review', 'closed'].includes(this.stage) ? 'Deliver the epic' : this.stage === 'welcome' ? 'Choose a starting point' : 'Plan and start work';
+    const views: Partial<Record<Stage, string>> = {queued: 'queue', working: 'tasks', scaffolded: 'tasks', 'github-ready': 'tasks', linked: 'tasks', estimated: 'tasks', inbox: 'inbox', 'inbox-approved': 'inbox', milestone: 'milestones', autopilot: 'autopilot', 'epic-review': 'tasks', closed: 'milestones', analytics: 'analytics', 'analytics-history': 'analytics', 'analytics-return': 'analytics'};
     const view = views[this.stage] ?? 'plan';
     const params = new URLSearchParams({view});
     if (['milestone', 'closed'].includes(this.stage) && this.milestone) params.set('focus', this.store.getIssue(this.milestone).identifier);
     if (this.stage === 'autopilot' && this.run) params.set('run', this.run);
-    const ref = ['working', 'reviewing', 'advanced'].includes(this.stage) ? this.task : this.idea;
+    const ref = ['working'].includes(this.stage) ? this.task : this.idea;
     if (ref && ['plan', 'tasks'].includes(view)) params.set('issue', ref);
+    if (this.stage === 'github-ready') { params.set('settings', 'integrations'); params.set('settings-ws', 'launchpad'); params.delete('issue'); }
+    if (view === 'analytics') { params.set('lens', this.stage === 'analytics-return' ? 'return' : 'overview'); params.set('period', this.stage === 'analytics' ? '30d' : '90d'); }
     if (['epic-review', 'closed'].includes(this.stage)) params.set('done', '1');
-    const tab = this.stage === 'estimated' ? 'analytics' : this.stage === 'working' ? 'documents' : this.stage === 'reviewing' ? 'activity' : ['scaffolded', 'github-ready', 'linked'].includes(this.stage) ? 'external-links' : this.stage === 'advanced' ? 'overview' : this.stage === 'epic-review' ? 'overview' : null;
-    return {estimate: this.estimate, path: this.path, files, progress, revision: this.revision, stage: this.stage, messages: this.messages.map(item => ({...item})), replies: (this.stage === 'plan' && !this.skillInstalled ? [{id: 'skill', text: 'Install the Staple skill with npx before we continue.'}] : this.stage === 'skilled' && this.path === 'ideas' ? REPLIES.plan : REPLIES[this.stage]).map(item => ({...item})), idea: this.idea, task: this.task, location: `/app/?${params}`, tab, activeFile: markdown ? 'plan.md' : null, canGoBack: this.steps > 0, skillInstalled: this.skillInstalled, changed: this.changed};
+    const tab = this.stage === 'estimated' ? 'analytics' : this.stage === 'working' ? 'documents' : ['scaffolded', 'linked'].includes(this.stage) ? 'external-links' : this.stage === 'epic-review' ? 'overview' : null;
+    return {estimate: this.estimate, path: this.path, files, progress, stepNumber: this.steps + 1, totalSteps: this.path === null ? null : this.path === 'markdown' ? 25 : 22, revision: this.revision, stage: this.stage, messages: this.messages.map(item => ({...item})), replies: (this.stage === 'plan' && !this.skillInstalled ? [{id: 'skill', text: 'Install the Staple skill with npx before we continue.'}] : this.stage === 'skilled' && this.path === 'ideas' ? REPLIES.plan : REPLIES[this.stage]).map(item => ({...item})), idea: this.idea, task: this.task, location: `/app/?${params}`, tab, activeFile: markdown ? 'plan.md' : null, canGoBack: this.steps > 0, skillInstalled: this.skillInstalled, changed: this.changed};
   }
 
   act(id: string, revision: number): DemoSnapshot {
@@ -84,7 +90,7 @@ export class DemoScenario {
     const plan = this.store.plan();
     // All DB effects in a step either commit together or roll back. Stage and
     // transcript update only after success, so a failure is safe to retry.
-    const result = this.store.journaled((): {stage: Stage; changed: string; messages: Message[]; idea?: string; task?: string; path?: DemoPath; expiry?: string; estimate?: DemoEstimate; milestone?: string; run?: string; sourceUrl?: string; skillInstalled?: boolean; githubConnected?: boolean} => {
+    const execute = (): {stage: Stage; changed: string; messages: Message[]; idea?: string; task?: string; path?: DemoPath; expiry?: string; estimate?: DemoEstimate; milestone?: string; run?: string; sourceUrl?: string; skillInstalled?: boolean; githubConnected?: boolean} => {
       if (id === 'markdown') {
         return {stage: 'md-brief', path: 'markdown', changed: 'One draft plan.md is open with context and two unresolved questions.', messages: [
           {role: 'files', text: 'read → plan.md'},
@@ -107,10 +113,13 @@ export class DemoScenario {
         {role: 'terminal', text: `$ ${SKILL_COMMAND}\nResolving vpetkovic/staple-tracker…\nDownloading skills/staple/SKILL.md…\nInstalling → .claude/skills/staple/SKILL.md\n✓ Staple skill installed\nStarting a new agent session…\nLoaded skill: staple\nSIMULATION ONLY · no package downloaded or installed on your machine.`},
         {role: 'agent', text: this.path === 'markdown' ? 'I’ve loaded the Staple skill. “Bring this plan into Staple” is enough now: I’ll preserve your original, map the steps and decisions, and ask for your approval before shaping it.' : 'I’ve loaded the Staple skill. I can now follow the saved Plan, choose ready work, checkpoint progress and hand it off for review. You still approve shaping and completion. Approve this plan when you’re ready.'},
       ]};
-      if (id === 'github') return {stage: 'github-ready', githubConnected: true, changed: 'Mock GitHub integration connected as launchpad-demo. External links is open and ready for the issue URL.', messages: [
-        {role: 'terminal', text: '$ gh auth status\ngithub.com · launchpad-demo · authenticated\nStaple GitHub connection → Connected\nMOCK INTEGRATION · fixture responses only, no GitHub requests.'},
-        {role: 'agent', text: `GitHub is connected in this demo. ${this.path === 'markdown' ? 'I found the issue URL in the imported plan.' : 'Paste the customer issue URL to link it to this epic.'} The External links tab is open. I’ll resolve ${DEMO_ISSUE_URL} and save the association.`},
-      ]};
+      if (id === 'github') {
+        writeMapping(this.store, [DEMO_GITHUB_TARGET], 'demo-person');
+        return {stage: 'github-ready', githubConnected: true, changed: 'Settings → Integrations shows the simulated GitHub account and launchpad → demo-launchpad/app mapping.', messages: [
+          {role: 'terminal', text: '$ gh auth status\ngithub.com · launchpad-demo · authenticated\nStaple GitHub connection → Connected\nWorkspace launchpad → github.com/demo-launchpad/app\nMOCK INTEGRATION · fixture responses only, no GitHub requests.'},
+          {role: 'agent', text: 'Settings → Integrations is open. The connection identifies the GitHub account on this computer. The workspace mapping below it selects demo-launchpad/app for launchpad to search and link. Both are simulated here. Next, link the customer issue and I’ll return to the epic’s External links tab.'},
+        ]};
+      }
       if (id === 'link') {
         new ExternalLinkStore(this.store).link(this.idea!, DEMO_ISSUE, 'claude');
         return {stage: 'linked', changed: 'GitHub issue #42 is linked to the epic. External links shows the mocked issue metadata.', messages: [
@@ -226,35 +235,39 @@ export class DemoScenario {
         if (answer.action !== 'take') throw new Error('Expected autopilot to resume the current task');
         return {stage: 'autopilot', run: run.id, task: answer.issueId, changed: 'Autopilot is open on a real stored run scoped to this epic. Coding remains simulated.', messages: [
           {role: 'staple', text: `start_run → epic scope\ncontinue_run → take ${answer.ref}`},
-          {role: 'agent', text: 'Autopilot has claimed the next ready task, the invitation API. It decides what comes next from the saved dependencies and stops when the scope is complete. This demo pauses for you to see every handoff; no background agent or code execution is launched.'},
+          {role: 'agent', text: 'Autopilot has claimed the next ready task, the invitation API. It decides what comes next from the saved dependencies and stops when the scope is complete. You have already reviewed the first task. The next step summarizes the same work/review cycle for the remaining two tasks, without asking you to repeat it. No background agent or code execution is launched.'},
         ]};
       }
-      if (id === 'review' || id === 'inbox') {
+      if (id === 'inbox') {
         const task = this.store.getIssue(this.task!);
         this.store.putDocument(task.id, 'worklog', `## Done\n- Simulated implementation of ${task.title}.\n- Walked through the saved acceptance criteria in this scripted demo. No code or tests executed.\n\n## Next\n- Person reviews this simulated outcome before closure.\n\n## Files touched\n- None. Demo only.`, {author: 'claude'});
         this.store.addComment(task.id, 'review: Simulated acceptance review recorded. No real implementation or test run is claimed. Demo outcome ready for person approval.', 'claude', 'agent');
         this.store.updateIssue(task.id, {status: 'in_review'}, 'claude');
-        return {stage: id === 'inbox' ? 'inbox' : 'reviewing', changed: `${task.identifier} is in review. Its checkpoint and review are saved.`, messages: [
+        return {stage: 'inbox', changed: `${task.identifier} is in review. Its checkpoint and review are saved.`, messages: [
           {role: 'staple', text: `checkpoint → ${task.identifier}\nreview: simulated acceptance check\nstatus → in_review`},
           {role: 'agent', text: `${task.title} is ready for your simulated review. ${id === 'inbox' ? 'Inbox is open with this review waiting for you. Active claims stay in Tasks and Queue; Inbox surfaces what needs a person.' : 'Activity is open so you can see the handoff.'} The dependency stays unresolved until you accept this task.`},
         ]};
       }
-      if (id === 'approve') {
-        const task = this.store.updateIssue(this.task!, {status: 'done'}, 'you');
-        const answer = this.store.runs().continue({run: this.run!, actor: 'claude'});
-        if (answer.action === 'take') {
-          this.store.putDocument(answer.issueId, 'worklog', `## Done\n- Read the saved plan and predecessor’s handoff. Claimed ${answer.title}.\n\n## Next\n- Simulate implementation and acceptance review.\n\n## Files touched\n- None. Demo only.`, {author: 'claude'});
-          return {stage: 'advanced', task: answer.issueId, changed: `${task.identifier} is done. ${answer.ref} is now in progress.`, messages: [
-            {role: 'staple', text: `person approval → ${task.identifier} done\ncontinue_run → take ${answer.ref}\ncheckpoint → saved`},
-            {role: 'agent', text: `${task.title} is done. Its dependent task, ${answer.title}, is now unblocked and claimed. The new agent context includes the saved plan and predecessor. Continue to follow this task through review.`},
-          ]};
+      if (id === 'finish-run') {
+        const completed: string[] = [];
+        let taskId = this.task!;
+        // The person has seen one full review. Summarize the remaining bounded run.
+        for (let index = 0; index < 2; index++) {
+          const task = this.store.getIssue(taskId);
+          this.store.putDocument(task.id, 'worklog', '## Done\n- Simulated implementation and acceptance review. No code or tests executed.\n\n## Next\n- Included in the demo release acceptance.\n\n## Files touched\n- None. Demo only.', {author: 'claude'});
+          this.store.addComment(task.id, 'review: Scripted demo acceptance review and approval, summarized after the first interactive task review. No real implementation.', 'claude', 'agent');
+          this.store.updateIssue(task.id, {status: 'in_review'}, 'claude');
+          this.store.updateIssue(task.id, {status: 'done'}, 'demo-person');
+          completed.push(`${task.identifier} · ${task.title}: in progress → review → done`);
+          const answer = this.store.runs().continue({run: this.run!, actor: 'claude'});
+          if (index === 0 && answer.action === 'take') taskId = answer.issueId;
+          else if (index !== 1 || answer.action !== 'stop' || answer.reason !== 'scope_empty') throw new Error('Expected two remaining tasks and a completed epic run');
         }
-        if (answer.action !== 'stop' || answer.reason !== 'scope_empty') throw new Error('Expected the epic run to finish after the last task');
         this.store.updateIssue(ref, {status: 'in_review'}, 'claude');
         this.store.addComment(ref, 'review: All three demo tasks completed with saved simulated acceptance reviews. No production implementation was executed.', 'claude', 'agent');
-        return {stage: 'epic-review', changed: 'All three tasks are done. Autopilot stopped with scope_empty. The epic awaits final acceptance.', messages: [
-          {role: 'staple', text: `person approval → ${task.identifier} done\ncontinue_run → stop · scope_empty\nepic → in_review`},
-          {role: 'agent', text: 'All three tasks are complete. Autopilot stopped because the epic has no remaining work. Review the full outcome and accept the release to close the epic and milestone.'},
+        return {stage: 'epic-review', changed: 'The two remaining tasks completed their simulated work and review cycles. All three are done.', messages: [
+          {role: 'staple', text: `${completed.join('\n')}\ncontinue_run → stop · scope_empty\nepic → ready for release acceptance`},
+          {role: 'agent', text: 'We skipped repeating the review interaction. The remaining tasks each have their own saved worklog and simulated review, and every dependency is resolved. Autopilot stopped because the scope is complete. Accept the release outcome to close the epic and milestone.'},
         ]};
       }
       if (id === 'close') {
@@ -266,8 +279,18 @@ export class DemoScenario {
           {role: 'agent', text: 'The release milestone now shows the completed outcome. The source issue, plan, decisions, task handoffs and reviews are retained. Finally, let’s look at the measurements.'},
         ]};
       }
-      if (id === 'analytics') return {stage: 'analytics', changed: 'Analytics is open on this demo workspace’s recorded activity.', messages: [
-        {role: 'agent', text: 'Analytics brings the recorded work together. These timings come from your walkthrough clicks, not real development effort. No model usage is measured here. Financial figures apply the app’s default cost assumptions to sample estimates and walkthrough activity; they are not measured spend or savings. In real work, this view uses actual sessions and completed tickets. You’ve taken a source issue through planning, execution, review and a closed epic. Inspect any view, or start over to try the other path.'},
+      if (id === 'analytics') return {stage: 'analytics', changed: 'Analytics is open on the just-completed walkthrough.', messages: [
+        {role: 'agent', text: 'This is the small release you just completed. Its timings reflect walkthrough clicks, not development effort. To see how Analytics helps over time, the next step adds a separate, clearly labelled three-month sample history to this disposable workspace.'},
+      ]};
+      if (id === 'history') {
+        const count = seedDemoHistory(this.store);
+        return {stage: 'analytics-history', changed: `${count} fictional completed tickets and their sessions added across the last 90 days.`, messages: [
+          {role: 'terminal', text: `SIMULATED HISTORY · ${count} sample tasks · 6 sample releases · 90 days\nGenerated estimates, agent sessions, worklogs and reviews.\nSample costs: 0.5 h/day directing, $100/h lead, $200/month AI subscription.\nNo production activity, model usage or spend was imported.`},
+          {role: 'agent', text: 'Overview now covers the last 90 days. Read the delivery trend to see whether work keeps shipping, then compare effort and cycle time: active agent work and time waiting for review answer different questions. The mix of engineering, design, documentation and research shows where the work went. Every “Sample:” ticket is fictional. Next, open Return to inspect how estimates, time and cost assumptions become a value comparison.'},
+        ]};
+      }
+      if (id === 'analytics-return') return {stage: 'analytics-return', changed: 'Return is open on the 90-day sample, with its value and cost breakdown.', messages: [
+        {role: 'agent', text: 'In Return, compare the estimated human work with recorded agent effort, then inspect the role rows and ticket breakdown to understand what drives the totals. The estimated comparison and measured effort are different bases; neither is guaranteed savings. The fictional profile assumes 0.5 hours directing per active day at $100/hour and a $200/month AI subscription. Role rates retain the app’s labelled defaults. Change assumptions in a real workspace to match your team. These generated sessions and estimates illustrate the calculation, not measured productivity, bills or ROI. You can now inspect the sample or go Back to compare with the small release.'},
       ]};
       const next = this.store.queue().effectiveQueue().next;
       if (!next) throw new StapleError('conflict', 'The scenario has no ready implementation task. Reset the demo.');
@@ -278,7 +301,10 @@ export class DemoScenario {
         {role: 'staple', text: `next_task → ${task.identifier}\ncheckout_task → claude\ncheckpoint → Done, Next, Files touched`},
         {role: 'agent', text: `I've claimed ${task.identifier} and saved where the next session should continue. The coding is simulated; the claim, dependency rules and worklog you see in Staple are real demo records. You can inspect this ticket, its documents and the plan. Next, let’s see Inbox and track the rest of this epic through delivery.`},
       ]};
-    });
+    };
+    // Historical mutations need their own journal instants while the whole seed
+    // remains atomic. Other conversation steps share one journal mutation.
+    const result = id === 'history' ? tx(this.store.db, execute) : this.store.journaled(execute);
     if (id === 'owners' || id === 'everyone') this.permissions = id === 'owners' ? 'Only team owners' : 'Any team member';
     this.skillInstalled = result.skillInstalled ?? this.skillInstalled;
     this.sourceUrl = result.sourceUrl ?? this.sourceUrl;
