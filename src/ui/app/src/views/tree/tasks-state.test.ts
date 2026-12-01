@@ -16,12 +16,12 @@ describe("tasksState: why the Tasks list is empty", () => {
   });
 
   it("is done, not filtered, when every task is finished and no filter is on", () => {
-    expect(tasksState({ loaded: 4, filtered: 0, shown: 0, filters: none })).toEqual({ kind: "done", count: 4 });
+    expect(tasksState({ loaded: 4, filtered: 0, shown: 0, filters: none })).toEqual({ kind: "done", hidden: 4 });
   });
 
   it("is filtered when a filter narrowed it to nothing", () => {
-    expect(tasksState({ loaded: 4, filtered: 0, shown: 0, filters: narrowed })).toEqual({ kind: "filtered", by: "filters" });
-    expect(tasksState({ loaded: 4, filtered: 0, shown: 0, filters: withShowDone(narrowed, true) })).toEqual({ kind: "filtered", by: "filters" });
+    expect(tasksState({ loaded: 4, filtered: 0, shown: 0, filters: narrowed })).toEqual({ kind: "filtered", by: "filters", hidden: 4 });
+    expect(tasksState({ loaded: 4, filtered: 0, shown: 0, filters: withShowDone(narrowed, true) })).toEqual({ kind: "filtered", by: "filters", hidden: 4 });
   });
 
   it("is filtered by Mine when the filters leave rows and Mine leaves out every one", () => {

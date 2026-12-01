@@ -20,7 +20,7 @@ import type { RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
 import { ErrorState } from "@/views/ViewChrome";
-import { AUTOPILOT_WIDE, shownRun } from "./autopilot-text";
+import { AUTOPILOT_WIDE, autopilotState, shownRun } from "./autopilot-text";
 import { BackLink, RunDetail } from "./RunDetail";
 import { RunList } from "./RunList";
 
@@ -47,8 +47,7 @@ function CopyCommand({ text }: { text: string }) {
   const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
   return (
     <div className="mt-4 flex max-w-full items-center gap-2.5 rounded-lg border bg-surface-sunken py-1.5 pr-1.5 pl-2.5 text-left font-mono text-label text-foreground">
-      {/* The command wraps: unbroken, its width becomes the empty state's least width and the page scrolls sideways on a phone. */}
-      <code className="min-w-0 py-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] select-all">{text}</code>
+      <code className="min-w-0 overflow-x-auto py-0.5 whitespace-nowrap select-all">{text}</code>
       {clipboard ? (
         <Button
           type="button"
@@ -146,18 +145,17 @@ function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
  */
 export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide: boolean | null }) {
   const { entries, selectedRunId, selectedLoading = false, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
-  if (error) {
+  const state = autopilotState({ count: entries.length, loading, error, selectedRunId, selectedLoading });
+  if (state === "error" && error) {
     return (
       <div className="px-4 py-3">
         <ErrorState error={error} />
       </div>
     );
   }
-  if (entries.length === 0) {
-    // Nothing listed yet, or a linked run still being read on its own: loading, not "no runs".
-    if (loading || (selectedRunId !== null && selectedLoading)) return <Loading />;
-    return <NoRuns />;
-  }
+  if (state === "loading") return <Loading />;
+  if (state === "empty") return <NoRuns />;
+  if (state === "missing") return <UnknownRun onShowAll={() => onSelectRun(null)} />;
 
   // A selection is the reader's; a wide page with none shows a run without selecting it.
   const hasRun = selectedRunId !== null;

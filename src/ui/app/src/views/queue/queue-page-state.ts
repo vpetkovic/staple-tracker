@@ -8,9 +8,10 @@
  *             work, as a hint in a page that has rows.
  *   content   a plan.
  *
- * The page has ONE "Add to queue". With no plan, it is the empty plan block's; the page strip
- * and the phone's title line draw none, or the page offers the same action twice in two
- * styles. With a plan, it is the strip's (the title line's on a phone). While loading there is
+ * The page has ONE action for its plan. With a plan, the strip's "Add to queue" (the title
+ * line's on a phone). With none, the empty plan block's own, and the strip and the title line
+ * draw none, or the page offers the same action twice in two styles: "Add to queue" when there
+ * is open work to add, "New task" when there is nothing to add yet. While loading there is
  * none, so the strip does not draw an Add the empty page would then take away.
  *
  * With no plan the strip's "No plan" says what the block under it says, so it is not drawn,
@@ -30,8 +31,10 @@ export function queuePageState(view: QueueView | null, error: Error | undefined)
 export interface QueuePageParts {
   /** The strip's Add, or the phone title line's. */
   headerAdd: boolean;
-  /** The empty plan's block, with its own Add. */
+  /** The empty plan's block, with its own action. */
   emptyPlan: boolean;
+  /** That block's action: add open work to the plan, or create the first task. */
+  bodyAction: "add" | "new-task" | null;
   /** The strip's plan counts ("No plan" when there is none). */
   standing: boolean;
   /** The pinned "Next" row. */
@@ -40,5 +43,6 @@ export interface QueuePageParts {
 
 export function queuePageParts(state: QueuePageState): QueuePageParts {
   const noPlan = state === "empty" || state === "no-plan";
-  return { headerAdd: state === "content", emptyPlan: noPlan, standing: !noPlan, next: state !== "empty" };
+  const bodyAction = state === "no-plan" ? "add" : state === "empty" ? "new-task" : null;
+  return { headerAdd: state === "content", emptyPlan: noPlan, bodyAction, standing: !noPlan, next: state !== "empty" };
 }

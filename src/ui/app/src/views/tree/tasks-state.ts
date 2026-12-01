@@ -13,11 +13,11 @@
 import { isFilteringNow } from "@/lib/filter-dimensions";
 import type { FilterState } from "@/lib/filters";
 
+/** `hidden`: how many tasks the state keeps off the page. */
 export type TasksState =
   | { kind: "empty" }
-  | { kind: "done"; count: number }
-  | { kind: "filtered"; by: "filters" }
-  | { kind: "filtered"; by: "mine"; hidden: number }
+  | { kind: "done"; hidden: number }
+  | { kind: "filtered"; by: "filters" | "mine"; hidden: number }
   | { kind: "content" };
 
 export function tasksState(input: {
@@ -33,6 +33,6 @@ export function tasksState(input: {
   if (loaded === 0) return { kind: "empty" };
   if (shown > 0) return { kind: "content" };
   if (filtered > 0) return { kind: "filtered", by: "mine", hidden: filtered };
-  if (!isFilteringNow(filters) && !filters.showDone) return { kind: "done", count: loaded };
-  return { kind: "filtered", by: "filters" };
+  if (!isFilteringNow(filters) && !filters.showDone) return { kind: "done", hidden: loaded };
+  return { kind: "filtered", by: "filters", hidden: loaded };
 }

@@ -27,12 +27,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { QueueRowMenu, queueRowMenuState } from "@/components/QueueRowMenu";
+import { Button } from "@/components/ui/button";
 import { onRowItself, useRovingFocus, type RovingFocus } from "@/components/task-list/roving";
 import type { TaskRow } from "@/components/task-list";
 import type { AuthError } from "@/lib/api";
 import { useRuns } from "@/lib/runs";
 import { useSession } from "@/lib/session";
-import { openSettings } from "@/lib/shell-events";
+import { openCreateIssue, openSettings } from "@/lib/shell-events";
 import { statusCategory } from "@/lib/settings";
 import { RESOLVED_CATEGORIES, type Issue, type IssueStatus, type WorkspaceRef } from "@/lib/types";
 import { useIsDesk } from "@/lib/use-media";
@@ -566,9 +567,17 @@ function SectionController({
           drag={drag}
           listRef={listRef}
           empty={
-            mode === "page" ? (
+            parts?.emptyPlan ? (
               <EmptyPlan
-                add={<AddToQueue workspace={workspace} options={addable} onPick={(ref) => queue.add(ref)} disabled={queue.busy} primary />}
+                add={
+                  parts.bodyAction === "add" ? (
+                    <AddToQueue workspace={workspace} options={addable} onPick={(ref) => queue.add(ref)} disabled={queue.busy} primary />
+                  ) : (
+                    <Button variant="outline" size="sm" onClick={() => openCreateIssue()} data-queue-new-task="">
+                      New task
+                    </Button>
+                  )
+                }
               />
             ) : undefined
           }

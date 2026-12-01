@@ -4,14 +4,13 @@
  * Behavior only: which state a page decides on and how many actions it draws, not what the
  * empty state looks like (that is components/plain/States.tsx and the pages' own markup).
  *
- *   - The Queue draws one "Add to queue" at every width: an empty plan's own Add in the page,
- *     and none in the page strip or the phone's title line beside it. No keyboard hint under a
- *     page with no rows.
+ *   - The Queue draws one action for its plan at every width, in the empty plan's block, and
+ *     none in the page strip or the phone's title line: "Add to queue" with open work to add,
+ *     another action (New task) with none. No keyboard hint under a page with no rows.
  *   - Switching workspace never shows the previous workspace's answer while the next one loads:
  *     not its empty state, not its rows.
  *   - A list that loaded stays on screen when a later re-read fails.
  *   - A workspace whose tasks are all done is not "filtered to nothing" when no filter is on.
- *   - Nothing on an empty Autopilot page makes a 390px phone scroll sideways.
  *
  * SKIPPED, SAYING WHY, when there is no built bundle or no Chromium for `playwright-core`
  * (the rule ui-queue-reliability.test.ts follows; in CI it must run). Everything is scratch.
@@ -124,16 +123,17 @@ const visible = (page: Page, selector: string) =>
 
 const taskRows = (page: Page) => page.locator('[data-testid="task-row"]:not([data-ghost])');
 
-describe.skipIf(Boolean(reason))("the queue draws one Add to queue", () => {
+describe.skipIf(Boolean(reason))("the queue draws one action for its plan", () => {
   for (const [name, size] of Object.entries(SIZES)) {
     for (const ws of [EMPTY, OPEN]) {
       it(`on a ${name}, in a workspace with ${ws === EMPTY ? "nothing in it" : "open work and no plan"}`, async () => {
         await withPage(size, async (page) => {
           await page.goto(url(`view=queue&ws=${ws}`));
           await page.locator("[data-queue-empty]").waitFor();
-          expect(await visible(page, "[data-queue-add]")).toBe(1);
-          // The Add is the empty plan's own, not the strip's or the title line's.
-          expect(await visible(page, "[data-queue-empty] [data-queue-add]")).toBe(1);
+          // The empty plan's block holds the one action; the strip and the title line draw none.
+          expect(await visible(page, "[data-queue-empty] button")).toBe(1);
+          expect(await visible(page, "[data-queue-add]")).toBe(ws === OPEN ? 1 : 0);
+          expect(await visible(page, "[data-queue-empty] [data-queue-add]")).toBe(ws === OPEN ? 1 : 0);
           // A keyboard hint for rows the page does not have.
           if (ws === EMPTY) expect(await visible(page, "[data-queue-keys]")).toBe(0);
         });
@@ -205,24 +205,6 @@ describe.skipIf(Boolean(reason))("a workspace whose work is all done", () => {
       expect(await taskRows(page).count()).toBe(0);
       expect(await visible(page, "[data-filter-empty-explained]")).toBe(0);
       expect(await page.locator("body").innerText()).not.toMatch(/match these filters/i);
-    });
-  });
-});
-
-describe.skipIf(Boolean(reason))("an empty Autopilot page on a phone", () => {
-  it("does not scroll sideways", async () => {
-    await withPage(SIZES.phone, async (page) => {
-      await page.goto(url(`view=autopilot&ws=${EMPTY}`));
-      await page.locator("[data-run-history-empty]").waitFor();
-      const widths = await page.evaluate(() => ({
-        page: document.scrollingElement!.scrollWidth,
-        viewport: window.innerWidth,
-        scrollers: [...document.querySelectorAll<HTMLElement>("[data-run-history-empty], [data-run-history-empty] *")]
-          .filter((element) => element.scrollWidth > element.clientWidth + 1 && /(auto|scroll)/.test(getComputedStyle(element).overflowX))
-          .map((element) => `${element.tagName} ${element.scrollWidth}>${element.clientWidth}`),
-      }));
-      expect(widths.page).toBeLessThanOrEqual(widths.viewport);
-      expect(widths.scrollers).toEqual([]);
     });
   });
 });

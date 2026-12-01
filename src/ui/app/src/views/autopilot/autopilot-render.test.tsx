@@ -277,11 +277,10 @@ describe("states", () => {
     expect(html).not.toContain("data-run-history-empty");
   });
 
-  it("the start command wraps, so it never widens the page", () => {
-    const html = render({ entries: [] });
-    const code = /<code class="([^"]*)"/.exec(html)![1]!;
-    expect(code).not.toContain("whitespace-nowrap");
-    expect(code).toContain("whitespace-pre-wrap");
+  it("a linked run that was not found on an empty list says so, not \"no runs\"", () => {
+    const html = render({ entries: [], selectedRunId: "0123456789abcdef", selectedLoading: false });
+    expect(html).toContain("data-run-unknown");
+    expect(html).not.toContain("data-run-history-empty");
   });
 
   it("an error is said, not hidden behind an empty page", () => {

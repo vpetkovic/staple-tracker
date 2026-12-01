@@ -35,8 +35,13 @@ describe("queuePageParts: one Add to queue, and nothing said twice", () => {
   });
 
   it("puts it in the header with a plan, and draws none while loading", () => {
-    expect(queuePageParts("content")).toEqual({ headerAdd: true, emptyPlan: false, standing: true, next: true });
+    expect(queuePageParts("content")).toEqual({ headerAdd: true, emptyPlan: false, bodyAction: null, standing: true, next: true });
     expect(queuePageParts("loading").headerAdd).toBe(false);
+  });
+
+  it("offers Add to queue with open work to add, and New task with nothing to add", () => {
+    expect(queuePageParts("no-plan").bodyAction).toBe("add");
+    expect(queuePageParts("empty").bodyAction).toBe("new-task");
   });
 
   it("drops the Next row only on an empty page, where it has nothing to say", () => {
