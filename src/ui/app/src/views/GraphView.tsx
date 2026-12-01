@@ -118,6 +118,7 @@ import { initialFit } from "./graph/phone-fit";
 import { scopeGraph } from "./graph/graph-scope";
 import { nodeTypes, type GraphFlowNode } from "./graph/node-types";
 import { EmptyState, ViewState } from "./ViewChrome";
+import { graphState } from "./graph/graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
 
 /** Height is explicit because React Flow measures its container and the shell scrolls. */
@@ -207,6 +208,8 @@ const MINIMAP_COLORS: Record<IssueStatus, string> = {
   blocked: "var(--status-task-blocked)",
   cancelled: "var(--status-task-cancelled)",
 };
+
+const NO_IDS: ReadonlySet<string> = new Set();
 
 function GraphCanvas({
   graph,
@@ -972,14 +975,20 @@ function GraphCanvas({
     [flowNodes],
   );
 
-  if (nodes.length === 0) {
-    // Same distinction the tree makes: a graph with nothing in it and a graph the filter
-    // emptied are different facts, and only one of them is fixed by clearing filters.
-    return hidden.size > 0 ? (
-      <FilterEmptyState rows={session.issues.data ?? []} state={session.filters} context={session.filterContext} noun="dependencies" />
-    ) : (
-      <EmptyState>No dependencies yet. When one task has to wait for another, the two show up here, joined by a line.</EmptyState>
-    );
+  // Same distinction the tree makes: a graph with nothing in it, one with only hidden finished
+  // work, and one the filter emptied are different facts (views/graph/graph-state.ts).
+  const state = graphState({
+    drawn: nodes.length,
+    candidates: canvas.nodes.map((node) => node.id),
+    hiddenByFilter,
+    hiddenAsDone: doneMode === "hide" ? resolvedIds : NO_IDS,
+  });
+  if (state === "filtered") {
+    return <FilterEmptyState rows={session.issues.data ?? []} state={session.filters} context={session.filterContext} noun="dependencies" />;
+  }
+  if (state === "done") return <EmptyState>Every task with a dependency here is done. Show done work to see them.</EmptyState>;
+  if (state === "empty") {
+    return <EmptyState>No dependencies yet. When one task has to wait for another, the two show up here, joined by a line.</EmptyState>;
   }
 
   return (
@@ -1072,7 +1081,10 @@ export function GraphView({ onAuthError }: { onAuthError: (error: AuthError) => 
     () => (loaded.data && session.mode === "hub" ? scopeGraph(loaded.data, session.ws) : loaded.data),
     [loaded.data, session.mode, session.ws],
   );
-  const resource = useMemo(() => ({ ...loaded, data: scopedData }), [loaded, scopedData]);
+  // The filter is decided from the issue list (`hiddenByFilter` below), so the graph waits for
+  // it too: drawn before it, the canvas would show what the filter hides, then take it away.
+  const issuesSettled = session.issues.data !== undefined || session.issues.error !== undefined;
+  const resource = useMemo(() => ({ ...loaded, data: issuesSettled ? scopedData : undefined }), [loaded, scopedData, issuesSettled]);
 
   /**
    * The global filter, translated into graph terms — V4 (STA-89).
@@ -1115,7 +1127,7 @@ export function GraphView({ onAuthError }: { onAuthError: (error: AuthError) => 
     // canvas is a single object you look at, not a list that runs to the edge of the
     // window, and the border is what says where the coordinate space stops.
     <div className="flex h-full flex-col gap-2 px-4 py-3">
-      <ViewState resource={resource} empty="no dependencies yet">
+      <ViewState resource={resource}>
         {(graph) => (
           // Keyed by scope: switching hub/workspace or the ws filter is a different
           // picture with a different saved arrangement, and remounting is the honest way

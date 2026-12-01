@@ -65,6 +65,7 @@ import { SelectionBar, SelectionSummary } from "./tree/SelectionBar";
 import { batchActor, batchItems, selectedRows, summarize, type BatchSummary } from "./tree/selection-actions";
 import { personActor } from "@/detail/parts/person";
 import { EmptyState, ViewState } from "./ViewChrome";
+import { tasksState } from "./tree/tasks-state";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { MineToggle } from "@/components/members/MineToggle";
 import { otherMembersRule, partitionMine, useMembersCache, useMineToggle } from "@/lib/members";
@@ -622,15 +623,22 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           The card decides from local files whether to show; usually it renders nothing.
         */}
         {joinSlug ? <JoinOfferCard ws={joinSlug} className="mx-4 mt-3" /> : null}
-        <ViewState resource={session.issues} empty="no open issues">
+        <ViewState resource={session.issues}>
           {(loaded) => {
-            if (loaded.length === 0) return <EmptyState>no issues yet</EmptyState>;
+            // Why the list is empty, if it is (views/tree/tasks-state.ts): nothing yet, all
+            // done, or narrowed to nothing by the filters or by Mine.
+            const state = tasksState({ loaded: loaded.length, filtered: filtered.length, shown: rows.length, filters });
+            if (state.kind === "empty") return <EmptyState>no issues yet</EmptyState>;
+            if (state.kind === "done") return <EmptyState>Every task here is done.</EmptyState>;
+            if (state.kind === "filtered" && state.by === "mine") {
+              return <EmptyState>Nothing here is assigned to you. Mine leaves out the rest.</EmptyState>;
+            }
             /*
              * R4b (STA-187). The standard empty state, plus a sentence naming the dimensions
              * responsible — including the combinations that cannot match anything at all. See
              * components/filters/FilterEmptyState.tsx.
              */
-            if (rows.length === 0) {
+            if (state.kind === "filtered") {
               return <FilterEmptyState rows={all} state={filters} context={filterContext} />;
             }
             return (
