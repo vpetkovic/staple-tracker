@@ -331,6 +331,10 @@ body,
   .staple-sheet-overlay[data-state="open"] {
     animation: staple-fade-in 180ms ease-out;
   }
+  /* A page that just became empty (the last row dismissed, a filter applied) eases in. */
+  [data-slot="empty-state"][data-empty-size="page"] {
+    animation: staple-fade-in 180ms ease-out;
+  }
 }
 @keyframes staple-sheet-in {
   from {

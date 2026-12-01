@@ -113,7 +113,7 @@ export function AllWorkspacesOutline({ all, now = new Date(), onOpen }: { all: A
       {empty ? (
         // The outline's own empty state, without "+ Milestone": creating one needs a workspace.
         <div className="px-gutter py-10" data-all-milestones-empty="">
-          <PlainEmptyState compact icon={Milestone} title="No milestones here yet">
+          <PlainEmptyState size="pane" icon={Milestone} title="No milestones here yet">
             A milestone gathers tasks that should be finished by a date. Open a workspace to create one, or ask an agent to.
           </PlainEmptyState>
         </div>

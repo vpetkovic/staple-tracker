@@ -179,7 +179,7 @@ export function MilestonesOutline({
     <div ref={frame} className="@container/ms flex h-full min-h-0 flex-col" data-milestones-view={workspace}>
       {rows.length === 0 ? (
         <div className="h-full overflow-y-auto px-gutter py-10" data-milestones-empty="none">
-          <PlainEmptyState compact icon={Milestone} title="No milestones here yet">
+          <PlainEmptyState size="pane" icon={Milestone} title="No milestones here yet">
             A milestone gathers tasks that should be finished by a date. Create one, or ask an agent to.
           </PlainEmptyState>
           <div className="mt-3 flex justify-center">
