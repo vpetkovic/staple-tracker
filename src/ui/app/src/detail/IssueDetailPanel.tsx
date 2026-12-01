@@ -43,13 +43,14 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { getIssue, getQueue, getSettings } from "@/lib/api";
 import type { AuthError } from "@/lib/api";
+import { readState } from "@/lib/page-state";
 import { selectionTarget, useSession, type Selection } from "@/lib/session";
 import { settingValueIn, statusCategory } from "@/lib/settings";
 import type { IssueDetail, UiMode } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "./parts/cn";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { EmptyState, EmptyStateAction } from "@/components/plain/States";
+import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
 import { issueNotFoundText } from "@/lib/issue-url";
 import type { DetailMode, DetailPresentation } from "./drawer";
 import type { NavState, NavTarget } from "./navigation";
@@ -121,6 +122,8 @@ export function IssueDetailPanel({
   const target = selectionTarget(selection);
   const load = useCallback(() => getIssue({ ws: selection.workspace, ref: target }), [selection.workspace, target]);
   const resource = useResource(load, [selection.workspace, target, session.version], onAuthError);
+  // A ticket that loaded stays when a later re-read fails, under the stale line (lib/page-state.ts).
+  const state = readState(resource);
 
   const detail = resource.data;
   const issue = detail?.issue;
@@ -168,8 +171,9 @@ export function IssueDetailPanel({
       {/* ONE scroll container in every presentation. A sticky rail inside one scroll gets the
           two-column page without two scrollbars to choose between. */}
       <div className="staple-detail-scroll scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
-        {resource.error ? <IssueLoadFailure error={resource.error} selection={selection} onClose={onClose} /> : null}
-        {!detail && resource.loading ? (
+        {state.kind === "error" ? <IssueLoadFailure error={state.error} selection={selection} onClose={onClose} /> : null}
+        {state.kind === "ready" && state.stale ? <StaleLine message={state.stale.message} /> : null}
+        {state.kind === "loading" ? (
           <div className="px-5 py-4">
             <LoadingState rows={4} />
           </div>

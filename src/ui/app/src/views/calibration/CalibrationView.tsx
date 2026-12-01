@@ -68,6 +68,7 @@ import { cn } from "@/lib/utils";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { WarningChips } from "@/detail/ForecastSection";
 import { PlainCard, ShowDetails } from "@/components/plain/PlainCard";
+import { StaleLine } from "@/components/plain/States";
 import { RangeBar } from "@/components/plain/RangeBar";
 import { ConfidencePill, StatusPill } from "@/components/plain/StatusPill";
 import { ChooseWorkspace } from "@/views/ChooseWorkspace";
@@ -446,6 +447,7 @@ function WorkspaceCalibration({ workspace, onAuthError }: { workspace: string; o
 
   return (
     <div className="h-full overflow-y-auto">
+      {data && report.error ? <StaleLine message={report.error.message} /> : null}
       <div className="mx-auto max-w-wide px-page py-5">
         {/* Content first: the report that loaded stays when a later re-read fails (lib/page-state.ts). */}
         {data ? (

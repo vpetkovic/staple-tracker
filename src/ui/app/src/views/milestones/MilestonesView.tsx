@@ -56,5 +56,7 @@ function WorkspaceMilestones({ workspace, onAuthError }: { workspace: string; on
     );
   }
   if (state.kind === "loading") return <MilestonesSkeleton />;
-  return <MilestonesOutline workspace={workspace} rows={sorted} effective={effective} queueRevision={queue.data?.revision} onAuthError={onAuthError} />;
+  return (
+    <MilestonesOutline workspace={workspace} rows={sorted} effective={effective} queueRevision={queue.data?.revision} stale={state.stale} onAuthError={onAuthError} />
+  );
 }

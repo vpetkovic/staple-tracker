@@ -35,6 +35,9 @@
  *                 screen reader; the bars themselves are decoration.
  *   ProblemState  the plain sentence of what failed, in the at-risk tone, with an optional
  *                 retry. The raw message stays available under it.
+ *   StaleLine     a refresh failed while the page still shows what it loaded: the content
+ *                 stays, under one slim at-risk line that says it may be old. Full width at the
+ *                 top of the content region, in the flow; the raw message is its tooltip.
  *
  * Tokens only: text-title / text-reading for the words, bg-surface-sunken for the tile, the
  * --plain-risk-* family for a problem.
@@ -198,6 +201,33 @@ export function ProblemState({
         {message ? <p className="mt-0.5 text-label break-words opacity-90">{message}</p> : null}
       </div>
       {action}
+    </div>
+  );
+}
+
+/** A refresh failed and the page keeps what it had: one row-height line above it. */
+export function StaleLine({
+  message,
+  className,
+  ...data
+}: {
+  message: string;
+  /** Only to reach the region's edges past its padding: `-mx-gutter`. */
+  className?: string;
+} & { [key: `data-${string}`]: string | undefined }) {
+  return (
+    <div
+      data-slot="stale-line"
+      role="status"
+      title={message}
+      {...data}
+      className={cn(
+        "flex min-h-[38px] shrink-0 items-center gap-2.5 border-b border-[var(--plain-risk-border)] bg-[var(--plain-risk-bg)] py-2 pr-3 pl-4 text-label text-[var(--plain-risk-fg)]",
+        className,
+      )}
+    >
+      <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0">The last refresh failed. This page may be out of date.</span>
     </div>
   );
 }

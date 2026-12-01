@@ -1,6 +1,7 @@
 /**
  * One workspace's Milestones page, decided from its list read when that read failed after the
- * list had loaded: milestones turned off under it is the "not turned on" page. The read is stubbed with the answer under
+ * list had loaded: milestones turned off under it is the "not turned on" page, any other
+ * failure keeps the outline under the stale line. The read is stubbed with the answer under
  * test; the "no milestone kind" error is the real store guard's, through the real envelope.
  */
 import { renderToStaticMarkup } from "react-dom/server";
@@ -62,4 +63,12 @@ describe("one workspace's Milestones after a re-read fails", () => {
     expect(html).not.toContain('data-slot="stale-line"');
   });
 
+  it("keeps the loaded list under the stale line for any other failure", () => {
+    reads.list = { data: loaded, error: new ApiError(409, { error: "database is locked", message: "database is locked", code: "unknown" }) };
+    const html = render();
+    expect(html).toContain('data-milestones-view="app"');
+    expect(html).toContain('data-slot="stale-line"');
+    expect(html).toContain('title="database is locked"');
+    expect(html).not.toContain("Milestones are not turned on");
+  });
 });
