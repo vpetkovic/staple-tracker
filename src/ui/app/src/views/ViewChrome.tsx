@@ -3,8 +3,9 @@
  * has to decide what a spinner looks like.
  */
 import type { ReactNode } from "react";
-import { EmptyState, ProblemState } from "@/components/plain/States";
+import { ProblemState } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
+import { readState } from "@/lib/page-state";
 import { cn } from "@/lib/utils";
 
 export function SectionHeading({ children, className }: { children: ReactNode; className?: string }) {
@@ -39,24 +40,21 @@ export function LoadingState({ rows = 4 }: { rows?: number }) {
 }
 
 /**
- * One wrapper for the loading/error/empty ladder so views stay a single return.
- * `data` is only handed to the child once it exists.
+ * One wrapper for the loading/error ladder so views stay a single return. `data` is handed to
+ * the child once it exists, and stays on screen when a later refetch fails (`readState`);
+ * whether it is empty is the child's question.
  */
 export function ViewState<T>({
   resource,
-  empty,
   children,
   skeletonRows,
 }: {
-  resource: { data: T | undefined; error: Error | undefined; loading: boolean };
-  /** The title of the empty state a read that brought nothing shows. */
-  empty?: string;
+  resource: { data: T | undefined; error: Error | undefined };
   skeletonRows?: number;
   children: (data: T) => ReactNode;
 }) {
-  if (resource.error) return <ErrorState error={resource.error} />;
-  if (resource.data === undefined) {
-    return resource.loading ? <LoadingState rows={skeletonRows} /> : <EmptyState title={empty ?? "Nothing here yet"} />;
-  }
-  return <>{children(resource.data)}</>;
+  const state = readState(resource);
+  if (state.kind === "error") return <ErrorState error={state.error} />;
+  if (state.kind === "loading") return <LoadingState rows={skeletonRows} />;
+  return <>{children(state.data)}</>;
 }

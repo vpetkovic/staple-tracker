@@ -53,7 +53,7 @@ import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { FilterEmptyState } from "@/components/filters/FilterEmptyState";
 import { viewIcon } from "@/components/nav/nav-model";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
-import { applyFilterDimensions, isFilteringNow } from "@/lib/filter-dimensions";
+import { applyFilterDimensions } from "@/lib/filter-dimensions";
 import { hiddenParents, withShowDone } from "@/lib/filters";
 import { openCreateIssue } from "@/lib/shell-events";
 import { placeForAxis } from "./tree/milestone-placement";
@@ -69,6 +69,7 @@ import { SelectionBar, SelectionSummary } from "./tree/SelectionBar";
 import { batchActor, batchItems, selectedRows, summarize, type BatchSummary } from "./tree/selection-actions";
 import { personActor } from "@/detail/parts/person";
 import { ViewState } from "./ViewChrome";
+import { tasksState } from "./tree/tasks-state";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { MineToggle } from "@/components/members/MineToggle";
 import { otherMembersRule, partitionMine, useMembersCache, useMineToggle } from "@/lib/members";
@@ -626,9 +627,12 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           The card decides from local files whether to show; usually it renders nothing.
         */}
         {joinSlug ? <JoinOfferCard ws={joinSlug} className="mx-4 mt-3" /> : null}
-        <ViewState resource={session.issues} empty="No tasks yet">
+        <ViewState resource={session.issues}>
           {(loaded) => {
-            if (loaded.length === 0) {
+            // Why the list is empty, if it is (views/tree/tasks-state.ts): nothing yet, all
+            // done, or narrowed to nothing by the filters or by Mine.
+            const state = tasksState({ loaded: loaded.length, filtered: filtered.length, shown: rows.length, filters });
+            if (state.kind === "empty") {
               return (
                 <EmptyState
                   kind="empty"
@@ -645,15 +649,21 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
                 </EmptyState>
               );
             }
-            // Provisional decision, until the page's state model lands: rows, none shown, only the done default hiding them.
-            if (filtered.length === 0 && !isFilteringNow(filters) && !filters.showDone) {
+            if (state.kind === "done") {
               return (
                 <EmptyState
                   kind="done"
                   title="Everything here is done"
                   action={<EmptyStateAction onClick={() => session.setFilters(withShowDone(filters, true))}>Show done tasks</EmptyStateAction>}
                 >
-                  {loaded.length === 1 ? "1 finished task is hidden." : `${loaded.length} finished tasks are hidden.`}
+                  {state.hidden === 1 ? "1 finished task is hidden." : `${state.hidden} finished tasks are hidden.`}
+                </EmptyState>
+              );
+            }
+            if (state.kind === "filtered" && state.by === "mine") {
+              return (
+                <EmptyState kind="filtered" title="None of these are yours" action={<EmptyStateAction onClick={() => setMine(false)}>Show all</EmptyStateAction>}>
+                  {state.hidden === 1 ? "1 task here belongs to other people." : `${state.hidden} tasks here belong to other people.`}
                 </EmptyState>
               );
             }
@@ -662,7 +672,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
              * responsible — including the combinations that cannot match anything at all. See
              * components/filters/FilterEmptyState.tsx.
              */
-            if (rows.length === 0) {
+            if (state.kind === "filtered") {
               return <FilterEmptyState rows={all} state={filters} context={filterContext} />;
             }
             return (

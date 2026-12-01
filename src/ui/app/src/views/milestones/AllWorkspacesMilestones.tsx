@@ -84,7 +84,8 @@ export function AllWorkspacesMilestones({
   const all = useMemo(() => (resource.data ? groupAllMilestones(resource.data) : null), [resource.data]);
   const open = (workspace: string, ref: string) => openMilestoneIn(session, workspace, ref);
 
-  if (resource.error) {
+  // Content first: the outline that loaded stays when a later re-read fails (lib/page-state.ts).
+  if (!all && resource.error) {
     return (
       <div className="px-gutter" data-all-milestones="">
         <ErrorState error={resource.error} />

@@ -19,7 +19,7 @@ import type { RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
 import { ErrorState } from "@/views/ViewChrome";
-import { AUTOPILOT_WIDE, shownRun } from "./autopilot-text";
+import { AUTOPILOT_WIDE, autopilotState, shownRun } from "./autopilot-text";
 import { BackLink, RunDetail } from "./RunDetail";
 import { RunList } from "./RunList";
 
@@ -112,15 +112,17 @@ function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
  */
 export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide: boolean | null }) {
   const { entries, selectedRunId, selectedLoading = false, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
-  if (error) {
+  const state = autopilotState({ count: entries.length, loading, error, selectedRunId, selectedLoading });
+  if (state === "error" && error) {
     return (
       <div className="px-4 py-3">
         <ErrorState error={error} />
       </div>
     );
   }
-  if (loading && entries.length === 0) return <Loading />;
-  if (entries.length === 0) return <NoRuns />;
+  if (state === "loading") return <Loading />;
+  if (state === "empty") return <NoRuns />;
+  if (state === "missing") return <UnknownRun onShowAll={() => onSelectRun(null)} />;
 
   // A selection is the reader's; a wide page with none shows a run without selecting it.
   const hasRun = selectedRunId !== null;

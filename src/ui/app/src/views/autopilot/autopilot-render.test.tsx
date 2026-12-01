@@ -271,6 +271,18 @@ describe("states", () => {
     expect(html).not.toContain("data-run-history-empty");
   });
 
+  it("a linked run being read on an empty list is loading, not \"no runs\"", () => {
+    const html = render({ entries: [], selectedRunId: "0123456789abcdef", selectedLoading: true });
+    expect(html).toContain('aria-busy="true"');
+    expect(html).not.toContain("data-run-history-empty");
+  });
+
+  it("a linked run that was not found on an empty list says so, not \"no runs\"", () => {
+    const html = render({ entries: [], selectedRunId: "0123456789abcdef", selectedLoading: false });
+    expect(html).toContain("data-run-unknown");
+    expect(html).not.toContain("data-run-history-empty");
+  });
+
   it("an error is said, not hidden behind an empty page", () => {
     const html = render({ entries: [workingEntry()], error: new Error("The runs could not be read") });
     expect(text(html)).toContain("The runs could not be read");

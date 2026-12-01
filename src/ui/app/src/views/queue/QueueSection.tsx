@@ -15,6 +15,8 @@ export interface SectionBodyProps {
   workspace: string;
   layout: SectionLayout;
   next: NextState;
+  /** False on an empty workspace page, where "No open work" repeats the empty plan's block. */
+  showNext?: boolean;
   /** On All workspaces, a folded section draws only its next row. */
   folded: boolean;
   hasPlan: boolean;
@@ -39,8 +41,8 @@ export interface SectionBodyProps {
   menu: (place: RowPlace, identifier: string, trigger: ReactNode) => ReactNode;
   drag?: EntryDrag;
   listRef?: RefObject<HTMLDivElement | null>;
-  /** The empty plan's block on a workspace page, told whether open work follows it; absent on All workspaces. */
-  empty?: (openWork: boolean) => ReactNode;
+  /** The empty plan's block on a workspace page; absent on All workspaces. */
+  empty?: ReactNode;
 }
 
 export function SectionBody(props: SectionBodyProps) {
@@ -56,10 +58,8 @@ export function SectionBody(props: SectionBodyProps) {
     menu: (identifier, trigger) => props.menu(place, identifier, trigger),
   });
 
-  const nextRow = <NextRow state={props.next} onOpen={props.onOpen} onShow={props.onShow} />;
+  const nextRow = props.showNext === false ? null : <NextRow state={props.next} onOpen={props.onOpen} onShow={props.onShow} />;
   if (folded) return nextRow;
-  // Provisional decision, until the page's state model lands: no plan and no open work is the page's empty state, which says it all.
-  const pageEmpty = props.empty !== undefined && layout.entries.length === 0 && !layout.band;
 
   return (
     <>
@@ -72,9 +72,9 @@ export function SectionBody(props: SectionBodyProps) {
           </div>
         )
       ) : null}
-      {pageEmpty ? null : nextRow}
+      {nextRow}
       {layout.entries.length === 0 ? (
-        (props.empty?.(layout.band !== null) ?? null)
+        props.empty ?? null
       ) : (
         <div role="list" aria-label={`${workspace}'s plan`} ref={props.listRef} className="q-list" data-queue-list={workspace}>
           {layout.entries.map((block) => (

@@ -14,7 +14,6 @@ import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { filterOptions, type SelectOption } from "@/components/ui/searchable-select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { openCreateIssue } from "@/lib/shell-events";
 import type { EffectiveQueueRow, QueuePolicy } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Meter } from "./QueueRow";
@@ -378,31 +377,21 @@ export function BandHead({ count, hasPlan, open, onToggle }: { count: number; ha
 }
 
 /**
- * A workspace page's queue with no plan. With no open work either it is the whole page, and
- * its action is New task; with open work it sits above that work, and its action is Add.
+ * A workspace page's queue with no plan. With no open work either it is the whole page
+ * (`page`), and its action is New task; with open work it sits above that work, and its
+ * action is Add to queue.
  */
-export function EmptyPlan({ add, openWork }: { add: ReactNode; openWork: boolean }) {
-  if (!openWork) {
+export function EmptyPlan({ action, page }: { action: ReactNode; page: boolean }) {
+  if (page) {
     return (
-      <EmptyState
-        kind="empty"
-        icon={viewIcon("queue")}
-        title="Nothing to queue yet"
-        action={
-          <EmptyStateAction onClick={() => openCreateIssue()}>
-            <Plus aria-hidden />
-            New task
-          </EmptyStateAction>
-        }
-        data-queue-empty="none"
-      >
+      <EmptyState kind="empty" icon={viewIcon("queue")} title="Nothing to queue yet" action={action} data-queue-empty="">
         The queue is the order agents take open work in. Create a task and it shows up here.
       </EmptyState>
     );
   }
   return (
     <div className="q-noplan">
-      <EmptyState kind="empty" size="pane" icon={viewIcon("queue")} title="No plan yet" action={add} data-queue-empty="">
+      <EmptyState kind="empty" size="pane" icon={viewIcon("queue")} title="No plan yet" action={action} data-queue-empty="">
         Agents take open work in list order until you put something first.
       </EmptyState>
     </div>
