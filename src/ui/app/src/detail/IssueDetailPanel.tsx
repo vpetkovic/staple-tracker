@@ -36,7 +36,7 @@ import { ProvenanceChips } from "./Provenance";
  */
 import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
 import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, SearchX, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
@@ -49,7 +49,7 @@ import type { IssueDetail, UiMode } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "./parts/cn";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { EmptyState } from "@/components/plain/States";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { issueNotFoundText } from "@/lib/issue-url";
 import type { DetailMode, DetailPresentation } from "./drawer";
 import type { NavState, NavTarget } from "./navigation";
@@ -167,12 +167,8 @@ export function IssueDetailPanel({
 
       {/* ONE scroll container in every presentation. A sticky rail inside one scroll gets the
           two-column page without two scrollbars to choose between. */}
-      <div className="staple-detail-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto">
-        {resource.error ? (
-          <div className="px-5 py-4">
-            <IssueLoadFailure error={resource.error} selection={selection} onClose={onClose} />
-          </div>
-        ) : null}
+      <div className="staple-detail-scroll scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
+        {resource.error ? <IssueLoadFailure error={resource.error} selection={selection} onClose={onClose} /> : null}
         {!detail && resource.loading ? (
           <div className="px-5 py-4">
             <LoadingState rows={4} />
@@ -262,21 +258,18 @@ function prefersReducedMotion(): boolean {
 function IssueLoadFailure({ error, selection, onClose }: { error: Error; selection: Selection; onClose: () => void }) {
   const session = useSession();
   const notFound = issueNotFoundText(error as Error & { status?: number }, selection, session);
-  if (!notFound) return <ErrorState error={error} />;
+  if (!notFound) {
+    return (
+      <div className="px-5 py-4">
+        <ErrorState error={error} />
+      </div>
+    );
+  }
+  // The whole drawer has nothing: a page-size state, centred in the drawer's body.
   return (
-    <div data-issue-not-found="">
-      <EmptyState
-        icon={SearchX}
-        title={notFound.title}
-        action={
-          <Button variant="outline" onClick={onClose}>
-            Close
-          </Button>
-        }
-      >
-        {notFound.body}
-      </EmptyState>
-    </div>
+    <EmptyState kind="missing" title={notFound.title} action={<EmptyStateAction onClick={onClose}>Close</EmptyStateAction>} data-issue-not-found="">
+      {notFound.body}
+    </EmptyState>
   );
 }
 

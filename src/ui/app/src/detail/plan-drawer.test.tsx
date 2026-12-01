@@ -276,9 +276,10 @@ describe("the idea's tabs speak of an idea", () => {
     expect(describeEvent({ seq: 1, kind: "issue_created", actor: "vp", createdAt: "2026-11-01T00:00:00.000Z", payload: {} } as never, "idea")?.summary).toBe("captured this idea");
     expect(describeEvent({ seq: 1, kind: "issue_created", actor: "vp", createdAt: "2026-11-01T00:00:00.000Z", payload: {} } as never)?.summary).toBe("created this task");
     const docs = renderToStaticMarkup(<SessionContext.Provider value={fakeSession()}><DocumentsTab {...tabProps(d)} /></SessionContext.Provider>);
-    expect(docs).toContain("No plan or notes on this idea yet.");
+    expect(docs).toContain(">No documents yet<");
+    expect(docs).not.toContain("ticket");
     const files = renderToStaticMarkup(<SessionContext.Provider value={fakeSession()}><FilesTab {...tabProps(d)} /></SessionContext.Provider>);
-    expect(files).toContain("No files on this idea.");
+    expect(files).toContain(">No files on this idea<");
   });
 });
 
