@@ -70,7 +70,7 @@ try {
         if (evidence) await page.screenshot({path: join(evidence, `${path}-github.png`)});
       }
       if (action === 'history') {
-        await shell.frameLocator('#demo-app').getByText('70', {exact: true}).first().waitFor();
+        await shell.frameLocator('#demo-app').getByText(/^70 tickets closed,/).first().waitFor();
         if (evidence) await page.screenshot({path: join(evidence, `${path}-overview.png`)});
       }
     }
