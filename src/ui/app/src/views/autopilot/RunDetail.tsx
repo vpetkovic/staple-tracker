@@ -380,7 +380,7 @@ export function RunDetail({
 }
 
 /** "‹ All runs": back to the run list, on the one-pane page only (the page's own title already says Autopilot). */
-export function BackLink({ onBack }: { onBack: () => void }) {
+function BackLink({ onBack }: { onBack: () => void }) {
   return (
     <button
       type="button"

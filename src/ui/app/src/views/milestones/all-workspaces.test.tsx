@@ -224,7 +224,7 @@ describe("All workspaces, drawn as the outline", () => {
   it("leaves out workspaces with no milestones, and with none anywhere shows the outline's empty state without + Milestone", () => {
     const html = page([{ workspace: "empty", ok: true, rows: [] }, { workspace: "off", ok: false, error: missingKindError() }]);
     expect(html).toContain('data-all-milestones-empty=""');
-    expect(text(html)).toContain("No milestones here yet");
+    expect(text(html)).toContain("No milestones yet");
     expect(html).not.toContain("data-create-milestone");
     expect(html).not.toContain("data-milestone-group");
   });
@@ -253,7 +253,7 @@ describe("All workspaces, drawn as the outline", () => {
 describe("a workspace without milestones turned on", () => {
   it("says so in a plain sentence, with no command line in sight", () => {
     const html = renderToStaticMarkup(<MilestonesOff workspace="data-pipeline" />);
-    expect(html).toContain("Milestones are not turned on in data-pipeline.");
+    expect(html).toContain("Milestones are not turned on in data-pipeline");
     expect(html).toContain("Turn on milestones in Settings");
     expect(html).not.toContain("staple kinds");
     expect(html).not.toContain("--label");

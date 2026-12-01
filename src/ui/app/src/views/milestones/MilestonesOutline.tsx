@@ -19,7 +19,7 @@
  */
 import { Milestone, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EmptyState as PlainEmptyState } from "@/components/plain/States";
+import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AuthError } from "@/lib/api";
@@ -62,6 +62,7 @@ export function MilestonesOutline({
   rows,
   effective,
   queueRevision,
+  stale,
   onAuthError,
 }: {
   workspace: string;
@@ -69,6 +70,8 @@ export function MilestonesOutline({
   rows: readonly MilestoneListRow[];
   effective: readonly EffectiveQueueRow[];
   queueRevision: number | undefined;
+  /** The latest re-read failed: the list stays, under the stale line. */
+  stale?: Error;
   onAuthError: (error: AuthError) => void;
 }) {
   const session = useSession();
@@ -178,16 +181,21 @@ export function MilestonesOutline({
     // The frame is always drawn: it is what the width is measured on.
     <div ref={frame} className="@container/ms flex h-full min-h-0 flex-col" data-milestones-view={workspace}>
       {rows.length === 0 ? (
-        <div className="h-full overflow-y-auto px-gutter py-10" data-milestones-empty="none">
-          <PlainEmptyState compact icon={Milestone} title="No milestones here yet">
+        <div className="empty-host h-full overflow-y-auto px-gutter" data-milestones-empty="none">
+          {stale ? <StaleLine message={stale.message} className="-mx-gutter" /> : null}
+          <PlainEmptyState
+            kind="empty"
+            icon={Milestone}
+            title="No milestones yet"
+            action={
+              <EmptyStateAction onClick={createMilestone} data-create-milestone="">
+                <Plus aria-hidden />
+                Milestone
+              </EmptyStateAction>
+            }
+          >
             A milestone gathers tasks that should be finished by a date. Create one, or ask an agent to.
           </PlainEmptyState>
-          <div className="mt-3 flex justify-center">
-            <Button variant="outline" size="sm" className="h-8 min-h-0" onClick={createMilestone} data-create-milestone="">
-              <Plus aria-hidden />
-              Milestone
-            </Button>
-          </div>
         </div>
       ) : (
         <>
@@ -195,6 +203,7 @@ export function MilestonesOutline({
           <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-6" data-milestones-outline="">
             {measured ? (
               <div data-milestones-content="">
+                {stale ? <StaleLine message={stale.message} /> : null}
                 {landing?.kind === "missing" ? (
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-label text-text-secondary @max-[760px]/ms:px-3" data-milestone-missing={landing.identifier}>
                     <span>{landing.identifier} is not in this list.</span>

@@ -93,7 +93,7 @@ export function HelpToggle({ children, label = "What does this mean?", dense = f
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen((value) => !value)}
-        className={cn("inline-flex min-h-6 items-center gap-1.5 rounded-md text-[12px] text-muted-foreground hover:text-foreground", dense ? "relative before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-['']" : "[@media(pointer:coarse)]:min-h-11", FOCUS)}
+        className={cn("inline-flex min-h-6 items-center gap-1.5 rounded-md text-[12px] text-muted-foreground hover:text-foreground", dense ? "relative before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-[''] pointer-coarse:before:-inset-y-2.5" : "[@media(pointer:coarse)]:min-h-11", FOCUS)}
       >
         <CircleHelp aria-hidden className="size-3.5" />
         {label}
@@ -112,7 +112,7 @@ export function ShowDetails({ children, testId, label = "Show details", dense = 
       <summary
         className={cn(
           "inline-flex min-h-6 cursor-pointer list-none items-center gap-1 rounded-md text-[12px] text-muted-foreground select-none hover:text-foreground [&::-webkit-details-marker]:hidden",
-          dense ? "relative before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-['']" : "[@media(pointer:coarse)]:min-h-11",
+          dense ? "relative before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-[''] pointer-coarse:before:-inset-y-2.5" : "[@media(pointer:coarse)]:min-h-11",
           FOCUS,
         )}
       >

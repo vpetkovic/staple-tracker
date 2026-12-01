@@ -17,7 +17,8 @@ import { useCallback, useState } from "react";
 import { formatHours, formatPercent } from "@/components/analytics/format";
 import { StatTile } from "@/components/analytics/StatTile";
 import { ConfidencePill } from "@/components/plain/StatusPill";
-import { EmptyState, ProblemState } from "@/components/plain/States";
+import { viewIcon } from "@/components/nav/nav-model";
+import { EmptyState, EmptyStateAction, ProblemState } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getCalibration, type AuthError } from "@/lib/api";
 import { accuracyGroups, accuracyHeadline, cohortConfidence, cohortRangeWords, groupSentence, kindName, ratioFigure, type AccuracyGroup } from "@/lib/plain-language";
@@ -91,9 +92,9 @@ export function leadReading(ratio: number): string {
 
 function RetryButton({ onRetry }: { onRetry: () => void }) {
   return (
-    <button type="button" onClick={onRetry} className="focus-ring relative min-h-0 rounded-md border px-2.5 py-1 text-label font-medium before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-['']">
+    <EmptyStateAction onClick={onRetry}>
       Try again
-    </button>
+    </EmptyStateAction>
   );
 }
 
@@ -111,7 +112,7 @@ function OneWorkspace({ workspace, onAuthError, version }: { workspace: string; 
   const exact = data.sets.find((set) => set.set === "exact");
   if (rows.length === 0) {
     return (
-      <EmptyState title="No estimates to compare yet">
+      <EmptyState icon={viewIcon("calibration")} title="No estimates to compare yet">
         This fills in once tickets that carry an estimate are finished by an agent. Estimate tickets when you plan them.
       </EmptyState>
     );
@@ -229,7 +230,7 @@ function AllWorkspaces({ workspaces, onChoose, onAuthError, version }: { workspa
   if (rows.length === 0 && unread.length > 0) return <ProblemState title="Estimates could not be loaded" message={`Could not be read: ${unread.join(", ")}.`} action={<RetryButton onRetry={all.reload} />} />;
   if (rows.length === 0) {
     return (
-      <EmptyState title="No estimates to compare yet">
+      <EmptyState icon={viewIcon("calibration")} title="No estimates to compare yet">
         This fills in once tickets that carry an estimate are finished by an agent. Estimate tickets when you plan them.
       </EmptyState>
     );

@@ -298,10 +298,29 @@ describe("the plain-language layer of the Budget view", () => {
     expect(insideClosedDetails(empty, 'data-testid="budget-account-unknown"')).toBe(true);
     expect(text(section(html, `data-account="${PRESSURE_ACCOUNTS.within}"`))).toMatch(/^(Claude \(Anthropic\)|Codex \(OpenAI\))/);
     const none = render(bare);
-    expect(text(section(none, 'data-testid="budget-none-plain"'))).toBe(
-      "Usage tracking is off on this computer, so there is nothing to show yet. The one-time setup is under Show details.",
-    );
+    expect(text(section(none, 'data-testid="budget-none-plain"'))).toBe("Usage tracking is off on this computer, so there is nothing to show yet.");
     expect(insideClosedDetails(none, 'data-testid="budget-none"')).toBe(true);
     expect(text(section(none, 'data-testid="budget-none"'))).toContain(SETUP_HINT);
+  });
+
+  it("is one empty state when nothing is collected: a title, one sentence, one action, the setup behind details", () => {
+    const none = render(bare);
+    const empty = section(none, 'data-slot="empty-state"');
+    expect(none.match(/data-slot="empty-state"/g)).toHaveLength(1);
+    expect(empty).toContain('data-empty-state="empty"');
+    expect(empty).toContain('data-empty-size="page"');
+    expect(text(empty)).toContain("No usage readings yet");
+    // Capture off: the way out is the setting, not a refresh that can find nothing.
+    expect(empty).toContain("Open usage settings");
+    expect(empty).not.toContain('data-testid="budget-refresh"');
+    // The header line, its timestamp and the rule details are not drawn behind it.
+    expect(none).not.toContain('data-testid="budget-intro"');
+    expect(none).not.toContain("Show rule details");
+    expect(none).not.toContain("Updated ");
+    // Capture on and still nothing: Refresh is the one action.
+    const on = section(render({ ...bare, budgetCapture: true }), 'data-slot="empty-state"');
+    expect(text(section(on, 'data-testid="budget-none-plain"'))).toBe("Usage tracking is on, but no reading has arrived on this computer yet.");
+    expect(text(section(on, 'data-testid="budget-refresh"'))).toBe("Refresh");
+    expect(on).not.toContain("Open usage settings");
   });
 });

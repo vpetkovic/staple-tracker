@@ -176,6 +176,19 @@
   }
 }
 
+/*
+ * A region that can hold a whole-page empty state (components/plain/States.tsx). While one is
+ * its direct child the region is a column, so the empty state's auto margins centre it in the
+ * height left under whatever sits above it (a banner, a capture field). With content the
+ * region lays out as it always did. The region needs a height of its own (h-full, flex-1).
+ */
+@utility empty-host {
+  &:has(> [data-empty-size="page"]) {
+    display: flex;
+    flex-direction: column;
+  }
+}
+
 @utility focus-ring-inset {
   outline: none;
   &:focus-visible {

@@ -11,17 +11,16 @@
  * `AutopilotPage` is props in: the caller owns the runs, the selection and what opening a
  * ticket means. AutopilotView.tsx is the thin wrapper that reads them from the app.
  */
-import { Bot, Check, Copy } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { EmptyState } from "@/components/plain/States";
-import { Button } from "@/components/ui/button";
+import { Bot } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { CommandLine, EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
 import { ErrorState } from "@/views/ViewChrome";
-import { AUTOPILOT_WIDE, shownRun } from "./autopilot-text";
-import { BackLink, RunDetail } from "./RunDetail";
+import { AUTOPILOT_WIDE, autopilotState, runPaneState, shownRun } from "./autopilot-text";
+import { RunDetail } from "./RunDetail";
 import { RunList } from "./RunList";
 
 export interface AutopilotPageProps {
@@ -30,6 +29,8 @@ export interface AutopilotPageProps {
   selectedRunId: string | null;
   /** The selected run is being read on its own (a link to a run the list does not hold). */
   selectedLoading?: boolean;
+  /** That read failed: not found (a 404), or another failure. */
+  selectedError?: Error | null;
   onSelectRun: (runId: string | null) => void;
   onOpenTicket: (workspace: string, ref: string) => void;
   /** All workspaces: each run names its workspace. */
@@ -42,44 +43,12 @@ export interface AutopilotPageProps {
 /** The command an agent runs to start a run, as the empty page shows it. */
 export const START_COMMAND = "staple run drive --scope queue --agent claude --max-tickets 5";
 
-function CopyCommand({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
-  return (
-    <div className="mt-4 flex max-w-full items-center gap-2.5 rounded-lg border bg-surface-sunken py-1.5 pr-1.5 pl-2.5 text-left font-mono text-label text-foreground">
-      <code className="min-w-0 overflow-x-auto py-0.5 whitespace-nowrap select-all">{text}</code>
-      {clipboard ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={copied ? "Copied" : "Copy the command"}
-          title="Copy"
-          className="shrink-0 pointer-coarse:size-11"
-          onClick={() => {
-            clipboard.writeText(text).then(
-              () => setCopied(true),
-              () => setCopied(false),
-            );
-          }}
-        >
-          {copied ? <Check aria-hidden className="size-4" /> : <Copy aria-hidden className="size-4" />}
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
 function NoRuns() {
   return (
-    <div data-run-history-empty="" className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto">
-      <EmptyState icon={Bot} title="No autopilot runs yet">
-        <p className="m-0">
-          A run is an agent working through the queue, an epic or a milestone, ticket after ticket, until a limit you set stops it. You watch, pause and stop runs here.
-          An agent starts one.
-        </p>
-        <CopyCommand text={START_COMMAND} />
-        <p className="m-0 mt-3 text-label text-text-tertiary">Or ask an agent to keep working through the queue.</p>
+    <div data-run-history-empty="" className="empty-host min-h-0 flex-1 overflow-y-auto">
+      <EmptyState kind="empty" icon={Bot} title="No autopilot runs yet" action={<CommandLine text={START_COMMAND} />}>
+        A run is an agent working through the queue, an epic or a milestone, ticket after ticket, until a limit you set stops it. Start one with this
+        command, or ask an agent to keep working through the queue.
       </EmptyState>
     </div>
   );
@@ -124,15 +93,15 @@ function RunLoading() {
 
 function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
   return (
-    <div data-run-unknown="" className="flex flex-col gap-4 px-4 pt-3 pb-8 @min-[900px]/auto:px-7 @min-[900px]/auto:pt-5">
-      <BackLink onBack={onShowAll} />
+    // No back link above it: the empty state's own action is the way back.
+    <div data-run-unknown="" className="empty-host flex h-full flex-col">
       <EmptyState
-        icon={Bot}
-        title="This run could not be found."
+        kind="missing"
+        title="This run could not be found"
         action={
-          <Button type="button" variant="outline" size="sm" onClick={onShowAll} className="pointer-coarse:h-11">
+          <EmptyStateAction type="button" onClick={onShowAll}>
             Show all runs
-          </Button>
+          </EmptyStateAction>
         }
       />
     </div>
@@ -144,22 +113,26 @@ function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
  * first measure, when CSS alone decides). Exported for tests, which render it with a width.
  */
 export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide: boolean | null }) {
-  const { entries, selectedRunId, selectedLoading = false, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
-  if (error) {
+  const { entries, selectedRunId, selectedLoading = false, selectedError = null, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
+  const state = autopilotState({ count: entries.length, loading, error, selectedRunId, selectedLoading, selectedError });
+  const failure = error ?? selectedError;
+  if (state === "error" && failure) {
     return (
       <div className="px-4 py-3">
-        <ErrorState error={error} />
+        <ErrorState error={failure} />
       </div>
     );
   }
-  if (loading && entries.length === 0) return <Loading />;
-  if (entries.length === 0) return <NoRuns />;
+  if (state === "loading") return <Loading />;
+  if (state === "empty") return <NoRuns />;
+  if (state === "missing") return <UnknownRun onShowAll={() => onSelectRun(null)} />;
 
   // A selection is the reader's; a wide page with none shows a run without selecting it.
   const hasRun = selectedRunId !== null;
   const current = shownRun(entries, selectedRunId, wide === true);
   const showList = wide !== false || !hasRun;
   const showDetail = wide !== false || hasRun;
+  const pane = runPaneState({ shown: current !== null, selectedRunId, selectedLoading, selectedError });
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @min-[900px]/auto:flex-row @min-[900px]/auto:overflow-hidden" data-autopilot-panes={hasRun ? "run" : "list"}>
       {showList ? (
@@ -176,9 +149,13 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
         <div className={cn("min-w-0 flex-1 @min-[900px]/auto:overflow-y-auto", !hasRun && "@max-[900px]/auto:hidden")}>
           {current ? (
             <RunDetail key={current.run.id} entry={current} showWorkspace={showWorkspace} onOpenTicket={onOpenTicket} onBack={() => onSelectRun(null)} now={now} />
-          ) : hasRun && selectedLoading ? (
+          ) : pane === "loading" ? (
             <RunLoading />
-          ) : hasRun ? (
+          ) : pane === "error" && selectedError ? (
+            <div className="px-4 py-3">
+              <ErrorState error={selectedError} />
+            </div>
+          ) : pane === "missing" ? (
             <UnknownRun onShowAll={() => onSelectRun(null)} />
           ) : null}
         </div>

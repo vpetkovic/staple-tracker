@@ -20,7 +20,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from "react-dom";
 import "@/components/analytics/analytics.css";
 import { formatDayRange } from "@/components/analytics/format";
-import { EmptyState, ProblemState } from "@/components/plain/States";
+import { viewIcon } from "@/components/nav/nav-model";
+import { EmptyState, EmptyStateAction, ProblemState } from "@/components/plain/States";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs } from "@/components/ui/tabs";
@@ -208,7 +209,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
           </div>
         )}
         <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto transition-opacity", stale && lens !== "estimates" && "opacity-60")} aria-busy={stale || report.loading} data-analytics-scroll>
-          <div className="px-page py-4 max-md:px-3 max-md:py-3">{body}</div>
+          <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">{body}</div>
         </div>
       </div>
     </Tabs>
@@ -223,11 +224,11 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
 export function PageState({ report, error, stale, onRetry, children }: { report: AnalyticsReport | undefined; error: Error | undefined; stale: boolean; onRetry: () => void; children: ReactNode }) {
   // No answer for this period and workspace: none at all, or only an earlier one the failed read left behind.
   if (error && (!report || stale)) {
-    return <ProblemState title="Analytics could not be loaded" message={error.message} action={<button type="button" onClick={onRetry} className="focus-ring relative min-h-0 rounded-md border px-2.5 py-1 text-label font-medium before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-['']">Try again</button>} />;
+    return <ProblemState title="Analytics could not be loaded" message={error.message} action={<EmptyStateAction onClick={onRetry}>Try again</EmptyStateAction>} />;
   }
   if (report && !stale && isEmptyScope(report)) {
     return (
-      <EmptyState title="Nothing to measure here yet">
+      <EmptyState icon={viewIcon("analytics")} title="Nothing to measure here yet">
         Analytics fills in as tickets are created, claimed and finished. Finish a ticket with an agent and it shows up here.
       </EmptyState>
     );

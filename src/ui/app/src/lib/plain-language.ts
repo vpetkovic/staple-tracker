@@ -1055,7 +1055,14 @@ export function boundText(bound: boolean): string {
   return bound ? "measured on this computer" : "not set up on this computer";
 }
 
-/** Why an account (or the whole machine) shows nothing, in everyday words; the exact command stays under details. */
+/** Why the whole computer shows nothing, in the one sentence of the Usage page's empty state; the setup stays under its details. */
+export function budgetNothingPlain(budgetCapture: boolean): string {
+  return budgetCapture
+    ? "Usage tracking is on, but no reading has arrived on this computer yet."
+    : "Usage tracking is off on this computer, so there is nothing to show yet.";
+}
+
+/** Why an account shows nothing, in everyday words; the exact command stays under details. */
 export function budgetAbsentPlain(code: string | undefined, budgetCapture: boolean, bound: boolean): string {
   if (!budgetCapture) return "Usage tracking is off on this computer, so there is nothing to show yet. The one-time setup is under Show details.";
   if (code === "no_sample_yet") return "Set up, but no reading has arrived yet. It should appear the next time the tool reports its usage.";

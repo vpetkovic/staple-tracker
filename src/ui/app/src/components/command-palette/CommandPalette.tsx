@@ -587,7 +587,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
             ) : (
               <>
                 <CommandEmpty className="py-0">
-                  <EmptyState compact icon={SearchX} title={`Nothing matches “${query}”`}>
+                  <EmptyState kind="filtered" size="pane" icon={SearchX} title={`Nothing matches “${query}”`}>
                     Try fewer words, or a task’s number.
                   </EmptyState>
                 </CommandEmpty>

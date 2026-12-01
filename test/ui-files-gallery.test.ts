@@ -247,10 +247,10 @@ describe.skipIf(Boolean(reason))("the files gallery", () => {
 
   it("says when a ticket has no files", async () => {
     const { page: p, context } = await openFiles(PHONE, emptyRef);
-    expect(await p.locator("[data-files]").innerText()).toContain("No files on this ticket.");
+    expect(await p.locator("[data-files]").innerText()).toContain("No files on this ticket");
     expect(await p.locator("[data-file-filter]").count()).toBe(0);
     await p.getByRole("tab", { name: "Documents" }).click();
-    expect(await p.locator("[data-empty-state]").innerText()).toContain("No plan or notes on this ticket yet.");
+    expect(await p.locator("[data-empty-state]").innerText()).toContain("No documents yet");
     await context.close();
   });
 

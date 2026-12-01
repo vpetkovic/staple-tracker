@@ -410,9 +410,13 @@
 .q-band-chev { flex: none; color: var(--text-tertiary); transition: transform 0.12s; }
 .q-band[data-open] .q-band-chev { transform: rotate(90deg); }
 
-.q-empty { padding: 28px 16px 26px; text-align: center; border-bottom: 1px solid var(--q-hair); }
-.q-empty h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
-.q-empty p { max-width: 54ch; margin: 0 auto 12px; color: var(--text-secondary); }
+/* No plan, open work under it: the pane-size empty state, hairline below as the rows have. */
+.q-noplan { border-bottom: 1px solid var(--q-hair); }
+/*
+ * No plan and no open work: the section is the page's height, so the page-size empty state
+ * centres under the strip (components/plain/States.tsx).
+ */
+.q-sec[data-page]:has(> [data-empty-size="page"]) { min-height: 100%; }
 
 .q-banner {
   display: flex;
@@ -489,7 +493,7 @@
   .q-strip > .q-sp { display: none; }
   .q-allstrip { padding-left: 12px; }
 
-  .q-add-compact { width: 28px; padding: 0; }
+  .q-add-compact { width: 32px; padding: 0; }
   .q-add-compact .q-add-word { display: none; }
 
   .q-row {

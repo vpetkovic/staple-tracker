@@ -3,7 +3,9 @@
  * has to decide what a spinner looks like.
  */
 import type { ReactNode } from "react";
+import { ProblemState, StaleLine } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
+import { readState } from "@/lib/page-state";
 import { cn } from "@/lib/utils";
 
 export function SectionHeading({ children, className }: { children: ReactNode; className?: string }) {
@@ -23,22 +25,8 @@ export function SectionHeading({ children, className }: { children: ReactNode; c
   );
 }
 
-export function EmptyState({ children }: { children: ReactNode }) {
-  return <div className="py-4 text-sm text-muted-foreground">{children}</div>;
-}
-
 export function ErrorState({ error }: { error: Error }) {
-  return (
-    // Routed through the status-chip recipe rather than hand-mixed alphas, so a
-    // failure notice, a blocked chip and a stale-claim badge are demonstrably the
-    // same red — and all three follow the theme without a second table.
-    <div
-      data-status="blocked"
-      className="status-chip my-3 rounded-md border px-3 py-2 text-[13px]"
-    >
-      {error.message}
-    </div>
-  );
+  return <ProblemState message={error.message} />;
 }
 
 export function LoadingState({ rows = 4 }: { rows?: number }) {
@@ -52,23 +40,29 @@ export function LoadingState({ rows = 4 }: { rows?: number }) {
 }
 
 /**
- * One wrapper for the loading/error/empty ladder so views stay a single return.
- * `data` is only handed to the child once it exists.
+ * One wrapper for the loading/error ladder so views stay a single return. `data` is handed to
+ * the child once it exists, and stays on screen when a later refetch fails (`readState`), under
+ * the stale line; whether it is empty is the child's question.
  */
 export function ViewState<T>({
   resource,
-  empty,
   children,
   skeletonRows,
+  staleClassName,
 }: {
-  resource: { data: T | undefined; error: Error | undefined; loading: boolean };
-  empty?: ReactNode;
+  resource: { data: T | undefined; error: Error | undefined };
   skeletonRows?: number;
+  /** For a padded region: what takes the stale line out to its edges. */
+  staleClassName?: string;
   children: (data: T) => ReactNode;
 }) {
-  if (resource.error) return <ErrorState error={resource.error} />;
-  if (resource.data === undefined) {
-    return resource.loading ? <LoadingState rows={skeletonRows} /> : <EmptyState>{empty ?? "nothing here"}</EmptyState>;
-  }
-  return <>{children(resource.data)}</>;
+  const state = readState(resource);
+  if (state.kind === "error") return <ErrorState error={state.error} />;
+  if (state.kind === "loading") return <LoadingState rows={skeletonRows} />;
+  return (
+    <>
+      {state.stale ? <StaleLine message={state.stale.message} className={staleClassName} /> : null}
+      {children(state.data)}
+    </>
+  );
 }
