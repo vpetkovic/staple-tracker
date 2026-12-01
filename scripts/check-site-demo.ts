@@ -57,15 +57,23 @@ try {
       }
     }
     const frame = page.frames().find(frame => frame.url().endsWith('/demo-assets/index.html'))!;
-    const result = await frame.evaluate(async () => ({
-      state: await window.stapleDemo!.request('/demo/state'),
-      analytics: await (await window.stapleDemo!.read('/api/analytics')).json(),
-      roi: await (await window.stapleDemo!.read('/api/analytics/roi')).json(),
-      denied: (await window.stapleDemo!.read('/api/action', {method: 'POST', body: '{}'})).status,
-    }));
+    const result = await frame.evaluate(async () => {
+      const demo = window.stapleDemo!;
+      const state = await demo.request('/demo/state');
+      return {
+        state,
+        analytics: await (await demo.read('/api/analytics')).json(),
+        roi: await (await demo.read('/api/analytics/roi')).json(),
+        activity: await (await demo.read(`/api/events?issue=${state.task}`)).json(),
+        task: await (await demo.read(`/api/issue?ref=${state.task}`)).json(),
+        denied: (await demo.read('/api/action', {method: 'POST', body: '{}'})).status,
+      };
+    });
     assert.equal(result.state.stage, 'analytics-return');
     assert.equal(result.analytics.headline.done, 70);
     assert.ok(result.roi.measured.returnOnTotalCost > 0);
+    assert.ok(Array.isArray(result.activity) && result.activity.length > 0);
+    assert.equal(result.task.issue.status, 'done');
     assert.equal(result.denied, 409);
     await shell.frameLocator('#demo-app').getByText('Return on total cost', {exact: false}).first().waitFor();
     if (evidence) await page.screenshot({path: join(evidence, `${path}-return.png`)});
