@@ -91,7 +91,8 @@ function RunLoading() {
 
 function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
   return (
-    <div data-run-unknown="" className="empty-host flex h-full flex-col gap-4 px-4 pt-3 pb-8 @min-[900px]/auto:px-7 @min-[900px]/auto:pt-5">
+    // The back link's own overlap with a run's title is dropped here, so the empty state centres under it.
+    <div data-run-unknown="" className="empty-host flex h-full flex-col px-4 pt-3 @min-[900px]/auto:px-7 @min-[900px]/auto:pt-5 [&>[data-run-back]]:mb-0">
       <BackLink onBack={onShowAll} />
       <EmptyState
         kind="missing"
