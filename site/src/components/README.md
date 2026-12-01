@@ -109,6 +109,13 @@ To add a scene:
 6. Add it to `scenes/catalog.ts` and `scenes/index.ts`, then look at it on the review
    page at every width, in both themes, and with reduced motion.
 
+## Guided demo links
+
+Set `DEMO_URL` to the separately hosted guided demo to show “Try Staple” in the
+blend hero, closing actions and site navigation. The site deployment workflow reads
+the `DEMO_URL` repository variable. Without it, those links stay hidden. The static
+site does not serve the demo gateway.
+
 ## The bento landing page
 
 Kept in reserve: it has no route, and `LANDING_VARIANT=bento` makes `/` serve it.
