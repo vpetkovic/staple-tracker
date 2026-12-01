@@ -1,36 +1,46 @@
 /// <reference lib="dom" />
 // Browser smoke test against ONLY the generated static site. No demo/API server.
 import {strict as assert} from 'node:assert';
-import {createServer} from 'node:http';
+import {createServer} from 'node:net';
+import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {readFileSync, existsSync, mkdirSync, renameSync} from 'node:fs';
-import {resolve, extname, join} from 'node:path';
+import {mkdirSync, renameSync} from 'node:fs';
+import {resolve, join} from 'node:path';
 import {chromium} from 'playwright-core';
 
 const root = resolve(process.env.SITE_DEMO_BUILD_DIR ?? 'site/build');
 const evidence = process.env.DEMO_EVIDENCE_DIR;
 if (evidence) mkdirSync(evidence, {recursive: true});
 const prefix = `/${(process.env.BASE_URL ?? '').replace(/^\/+|\/+$/g, '')}/`.replace('//', '/');
-const types: Record<string, string> = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2'};
-const server = createServer((req, res) => {
-  const url = new URL(req.url ?? '/', 'http://localhost');
-  if (!url.pathname.startsWith(prefix)) { res.writeHead(404); res.end(); return; }
-  let path = resolve(root, `.${'/' + url.pathname.slice(prefix.length)}`);
-  if (path !== root && !path.startsWith(root + '/')) { res.writeHead(404); res.end(); return; }
-  if (url.pathname.endsWith('/')) path = join(path, 'index.html');
-  else if (!extname(path)) path += '.html';
-  if (!existsSync(path)) { res.writeHead(404); res.end(); return; }
-  res.writeHead(200, {'content-type': types[extname(path)] ?? 'application/octet-stream'}); res.end(readFileSync(path));
-});
-server.listen(0, '127.0.0.1'); await once(server, 'listening');
-const address = server.address(); if (!address || typeof address === 'string') throw new Error('No static test port');
+// Use the actual production-preview server, including clean-URL redirects.
+const reservation = createServer(); reservation.listen(0, '127.0.0.1');
+await once(reservation, 'listening');
+const address = reservation.address(); if (!address || typeof address === 'string') throw new Error('No static test port');
+await new Promise<void>(resolve => reservation.close(() => resolve()));
 const base = `http://127.0.0.1:${address.port}${prefix}`;
 const browser = await chromium.launch({headless: true});
+const server = spawn(process.execPath, ['site/node_modules/@docusaurus/core/bin/docusaurus.mjs', 'serve', 'site', '--dir', root, '--host', '127.0.0.1', '--port', String(address.port), '--no-open'], {stdio: ['ignore', 'pipe', 'pipe']});
+let output = '';
+server.stdout.on('data', chunk => { output = (output + String(chunk)).slice(-8000); });
+server.stderr.on('data', chunk => { output = (output + String(chunk)).slice(-8000); });
 try {
+  for (let attempt = 0; ; attempt++) {
+    if (await fetch(base).then(response => response.ok).catch(() => false)) break;
+    if (server.exitCode !== null || attempt >= 100) throw new Error(`Docusaurus did not start: ${output}`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   for (const path of ['ideas', 'markdown']) {
     const context = await browser.newContext({viewport: path === 'ideas' ? {width: 1440, height: 900} : {width: 390, height: 844}, ...(evidence ? {recordVideo: {dir: evidence, size: {width: 1280, height: 720}}} : {})});
     const page = await context.newPage();
     const apiRequests: string[] = [];
+    const failures: string[] = [];
+    page.on('response', response => { if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
+    page.on('pageerror', error => failures.push(error.message));
+    // Direct entry/reload must work as well as client-side landing navigation.
+    await page.goto(base + 'demo');
+    await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').locator('#demo-replies button').first().waitFor();
+    await page.reload();
+    await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').locator('#demo-replies button').first().waitFor();
     page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url()); });
     await page.goto(base);
     const button = page.getByRole('link', {name: 'Try Staple', exact: true}).first();
@@ -39,10 +49,11 @@ try {
     await button.click(); await page.waitForURL(base + 'demo');
     const shell = page.frameLocator('iframe[title="Try Staple guided walkthrough"]');
     await shell.locator('#demo-replies button').first().waitFor();
+    if (evidence) await page.screenshot({path: join(evidence, `${path}-welcome.png`)});
     const suffix = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
     const flow = path === 'markdown' ? ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'source', 'skill', 'import', ...suffix] : ['ideas', 'brainstorm', 'owners', 'week', 'skill', ...suffix];
     for (const action of flow) {
-      const frame = page.frames().find(frame => frame.url().endsWith('/demo-assets/index.html'))!;
+      const frame = page.frames().find(frame => /\/demo-assets\/shell(?:\.html)?$/.test(frame.url()))!;
       const state = await frame.evaluate(() => window.stapleDemo!.request('/demo/state'));
       const reply = state.replies.find(reply => reply.id === action)!;
       await shell.getByRole('button', {name: reply.text, exact: true}).click();
@@ -55,8 +66,12 @@ try {
         await app.getByText('demo-launchpad/app', {exact: true}).first().waitFor();
         if (evidence) await page.screenshot({path: join(evidence, `${path}-github.png`)});
       }
+      if (action === 'history') {
+        await shell.frameLocator('#demo-app').getByText('70', {exact: true}).first().waitFor();
+        if (evidence) await page.screenshot({path: join(evidence, `${path}-overview.png`)});
+      }
     }
-    const frame = page.frames().find(frame => frame.url().endsWith('/demo-assets/index.html'))!;
+    const frame = page.frames().find(frame => /\/demo-assets\/shell(?:\.html)?$/.test(frame.url()))!;
     const result = await frame.evaluate(async () => {
       const demo = window.stapleDemo!;
       const state = await demo.request('/demo/state');
@@ -76,16 +91,28 @@ try {
     assert.equal(result.task.issue.status, 'done');
     assert.equal(result.denied, 409);
     await shell.frameLocator('#demo-app').getByText('Return on total cost', {exact: false}).first().waitFor();
-    if (evidence) await page.screenshot({path: join(evidence, `${path}-return.png`)});
+    if (evidence) {
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({colorScheme});
+        const themeState = colorScheme === 'dark' ? 'attached' : 'detached';
+        await shell.locator('html.dark').waitFor({state: themeState});
+        await shell.frameLocator('#demo-app').locator('html.dark').waitFor({state: themeState});
+        await page.screenshot({path: join(evidence, `${path}-return-${colorScheme}.png`)});
+        await shell.getByRole('button', {name: 'Minimize agent conversation', exact: true}).click();
+        await page.screenshot({path: join(evidence, `${path}-tray-${colorScheme}.png`)});
+        await shell.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
+      }
+    }
     await shell.getByRole('button', {name: '← Back', exact: true}).click();
     await shell.getByRole('button', {name: 'Show how the Return table explains the value and costs.', exact: true}).waitFor();
     await shell.getByRole('button', {name: 'Start over', exact: true}).click();
     await shell.getByRole('button', {name: 'I already plan with my agent in Markdown.', exact: true}).waitFor();
     assert.equal(apiRequests.length, 0, 'Static demo must not require an API server');
+    assert.deepEqual(failures, [], 'No missing assets or page errors on the actual server');
     assert.equal((await context.cookies()).length, 0);
     const video = page.video();
     await context.close();
     if (evidence && video) renameSync(await video.path(), join(evidence, `${path}-walkthrough.webm`));
     console.log(`PASS: landing → /demo, ${path}, GitHub mapping, 70 done tickets, Return, Back, reset, no API or cookies`);
   }
-} finally { await browser.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+} finally { await browser.close(); server.kill('SIGTERM'); }

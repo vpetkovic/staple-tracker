@@ -15,7 +15,7 @@ window.stapleDemo = {
     // The real app's initial token screen needs a token-shaped marker. The
     // transport never authenticates or sends this public demo marker anywhere.
     query.set('token', 'static-demo');
-    return new URL(`app/index.html?${query}`, base).href;
+    return new URL(`app/workspace.html?${query}`, base).href;
   },
   async request(path, body) { return path === '/demo/state' ? session.snapshot() : session.move(path, body ?? {}); },
   async read(path, init) {
