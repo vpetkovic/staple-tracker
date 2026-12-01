@@ -56,7 +56,7 @@ try {
     const suffix = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
     const flow = path === 'markdown' ? ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'source', 'skill', 'import', ...suffix] : ['ideas', 'brainstorm', 'owners', 'week', 'skill', ...suffix];
     for (const action of flow) {
-      const frame = page.frames().find(frame => /\/demo-assets\/shell(?:\.html)?$/.test(frame.url()))!;
+      const frame = page.frames().find(frame => /\/demo-assets\/shell\.htm$/.test(frame.url()))!;
       const state = await frame.evaluate(() => window.stapleDemo!.request('/demo/state'));
       const reply = state.replies.find(reply => reply.id === action)!;
       await shell.getByRole('button', {name: reply.text, exact: true}).click();
@@ -74,7 +74,7 @@ try {
         if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-overview.png`)});
       }
     }
-    const frame = page.frames().find(frame => /\/demo-assets\/shell(?:\.html)?$/.test(frame.url()))!;
+    const frame = page.frames().find(frame => /\/demo-assets\/shell\.htm$/.test(frame.url()))!;
     const result = await frame.evaluate(async () => {
       const demo = window.stapleDemo!;
       const state = await demo.request('/demo/state');

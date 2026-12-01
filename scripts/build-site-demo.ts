@@ -39,7 +39,7 @@ try {
   writeFileSync(join(output, 'app/workspace.htm'), app.replace('<head>', `<head>${bridge}`));
   await build({entryPoints: [join(repo, 'scripts/demo/static-client.ts')], outdir: output, bundle: true, format: 'esm', target: 'es2022'});
   const styles = [...app.matchAll(/<link[^>]+rel="stylesheet"[^>]*>/g)].map(match => match[0].replaceAll('./assets/', './app/assets/')).join('');
-  writeFileSync(join(output, 'shell.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Try Staple</title>${styles}<link rel="stylesheet" href="./static-client.css"></head><body><div id="demo-root"></div><script type="module" src="./static-client.js"></script></body></html>`);
+  writeFileSync(join(output, 'shell.htm'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Try Staple</title>${styles}<link rel="stylesheet" href="./static-client.css"></head><body><div id="demo-root"></div><script type="module" src="./static-client.js"></script></body></html>`);
 
   for (const path of ['markdown', 'ideas']) for (const permission of ['owners', 'everyone']) for (const expiry of ['day', 'week']) {
     const session = await createSession(scratch);
