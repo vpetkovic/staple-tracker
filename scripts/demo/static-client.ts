@@ -4,7 +4,7 @@ import {staticReader} from './static-reader.js';
 
 const base = new URL('./', import.meta.url);
 const session = new StaticDemoSession(async id => {
-  const response = await fetch(new URL(`nodes/${id}.json`, base));
+  const response = await fetch(new URL(`nodes/${id}.json`, base), {cache: 'no-store'});
   if (!response.ok) throw new Error('Could not load this walkthrough step. Try again.');
   return response.json() as Promise<StaticDemoNode>;
 });

@@ -11,7 +11,7 @@ const id = /^(?:start|[a-f0-9]{20})$/.test(selected) ? selected : 'start';
 const nativeFetch = window.fetch.bind(window);
 let node: Promise<StaticDemoNode> | undefined;
 const read = staticReader(base, async (path, body) => {
-  node ??= nativeFetch(new URL(`nodes/${id}.json`, base)).then(response => {
+  node ??= nativeFetch(new URL(`nodes/${id}.json`, base), {cache: 'no-store'}).then(response => {
     if (!response.ok) throw new Error('Could not load this demo workspace. Reload to retry.');
     return response.json() as Promise<StaticDemoNode>;
   });

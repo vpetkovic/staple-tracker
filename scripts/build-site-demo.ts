@@ -92,7 +92,7 @@ try {
           if (run) await capture(`/api/run?id=${encodeURIComponent(run)}`);
           await capture('/api/analytics/cost-model');
           const now = new Date();
-          const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+          const today = now.toISOString().slice(0, 10); // Exported reports use tz=UTC.
           const periods = ['', ...[7, 30, 90].map(days => `&from=${new Date(Date.parse(today) - (days - 1) * 86_400_000).toISOString().slice(0, 10)}&to=${today}`), `&from=${today.slice(0, 4)}-01-01&to=${today}`];
           for (const period of periods) {
             for (const route of ['/api/analytics', '/api/analytics/roi']) await capture(`${route}?scope=launchpad&tz=UTC${period}`);

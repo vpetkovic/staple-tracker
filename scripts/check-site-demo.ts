@@ -70,7 +70,9 @@ try {
         if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-github.png`)});
       }
       if (action === 'history') {
-        await shell.frameLocator('#demo-app').getByText(/^70 tickets closed,/).first().waitFor();
+        await shell.frameLocator('#demo-app').getByText(/^70 tickets closed,/).first().waitFor().catch(async error => {
+          throw new Error(`${String(error)}\nWorkspace: ${await shell.frameLocator('#demo-app').locator('body').innerText()}`);
+        });
         if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-overview.png`)});
       }
     }
