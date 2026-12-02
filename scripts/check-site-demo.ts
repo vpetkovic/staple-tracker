@@ -113,6 +113,8 @@ try {
     if (path === 'markdown') await app.locator('[data-view-tab="more"]').click();
     await app.getByRole('button', {name: 'Settings', exact: true}).click();
     await app.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
+    await shell.locator('.demo-terminal').waitFor();
+    assert.equal(page.url(), base + 'demo', 'Settings must not leave the walkthrough');
     if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-settings.png`)});
     // Restoring/opening the workspace outside its parent must retain the final
     // snapshot and Settings, rather than crash on parent.stapleDemo.read.
@@ -121,20 +123,32 @@ try {
     detached.on('pageerror', error => failures.push(error.message));
     detached.on('response', response => { if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
     await detached.goto(workspace.url());
-    await detached.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
-    await detached.getByRole('navigation', {name: 'Settings categories'}).getByRole('button', {name: 'Integrations', exact: true}).click();
-    await detached.getByText('launchpad-demo · through GitHub CLI', {exact: true}).first().waitFor();
+    const recovered = detached.frameLocator('iframe[title="Try Staple guided walkthrough"]');
+    const recoveredApp = recovered.frameLocator('#demo-app');
+    await recovered.locator('.demo-terminal').waitFor();
+    await recovered.getByRole('link', {name: 'Exit demo', exact: true}).waitFor();
+    await recoveredApp.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
+    await recoveredApp.getByRole('navigation', {name: 'Settings categories'}).getByRole('button', {name: 'Integrations', exact: true}).click();
+    await recoveredApp.getByText('launchpad-demo · through GitHub CLI', {exact: true}).first().waitFor();
     if (evidence) await detached.screenshot({animations: 'disabled', path: join(evidence, `${path}-standalone-settings.png`)});
-    await detached.getByRole('button', {name: 'Close settings', exact: true}).click();
-    await detached.getByText('Return on total cost', {exact: false}).first().waitFor();
+    await recoveredApp.getByRole('button', {name: 'Close settings', exact: true}).click();
+    await recoveredApp.getByText('Return on total cost', {exact: false}).first().waitFor();
     await detached.reload();
-    await detached.getByText('Return on total cost', {exact: false}).first().waitFor();
-    const retained = await detached.evaluate(async () => ({
-      done: (await (await fetch('/api/analytics')).json()).headline.done,
-      denied: (await fetch('/api/action', {method: 'POST', body: '{}'})).status,
+    await recoveredApp.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
+    await recovered.locator('.demo-terminal').waitFor();
+    const recoveredFrame = detached.frames().find(frame => frame.url().includes('/demo-assets/shell.htm'))!;
+    const retained = await recoveredFrame.evaluate(async () => ({
+      done: (await (await window.stapleDemo!.read('/api/analytics')).json()).headline.done,
+      denied: (await window.stapleDemo!.read('/api/action', {method: 'POST', body: '{}'})).status,
     }));
-    assert.equal(retained.done, 70, 'Standalone Settings must retain the completed history');
-    assert.equal(retained.denied, 409, 'Standalone workspace must remain read-only');
+    assert.equal(retained.done, 70, 'Restored walkthrough must retain completed history');
+    assert.equal(retained.denied, 409, 'Restored workspace must remain read-only');
+    await recovered.getByRole('button', {name: '← Back', exact: true}).click();
+    await recovered.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
+    await recovered.getByRole('button', {name: 'Show how the Return table explains the value and costs.', exact: true}).waitFor();
+    await recovered.getByRole('link', {name: 'Exit demo', exact: true}).click();
+    await detached.waitForURL(base);
+    await detached.getByRole('link', {name: 'Try Staple', exact: true}).first().waitFor();
     await detached.close();
     await app.getByRole('button', {name: 'Close settings', exact: true}).click();
     await app.getByRole('button', {name: 'Close settings', exact: true}).waitFor({state: 'hidden'});

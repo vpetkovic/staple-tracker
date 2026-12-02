@@ -27,6 +27,9 @@ if (window.stapleDemo) {
   link.href = window.stapleDemo.home; link.target = '_top'; link.textContent = 'staple';
   link.style.cssText = 'color:inherit;text-decoration:none';
   brand.firstChild?.replaceWith(link);
+  const exit = document.createElement('a');
+  exit.href = window.stapleDemo.home; exit.target = '_top'; exit.textContent = 'Exit demo'; exit.className = 'demo-exit';
+  root.querySelector('.demo-bar')!.append(exit);
 }
 const terminal = root.querySelector<HTMLElement>('.demo-terminal')!;
 const messages = document.getElementById('demo-messages')!;
@@ -72,6 +75,7 @@ function minimize(value: boolean) {
   toggle.setAttribute('aria-label', value ? 'Expand agent conversation' : 'Minimize agent conversation');
 }
 toggle.onclick = () => minimize(!minimized);
+if (new URLSearchParams(location.search).get('demo-agent') === 'collapsed') minimize(true);
 terminal.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !minimized) { minimize(true); toggle.focus(); }
 });

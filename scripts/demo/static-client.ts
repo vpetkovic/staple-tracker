@@ -3,16 +3,20 @@ import {StaticDemoSession, type StaticDemoNode} from './static-contract.js';
 import {staticReader} from './static-reader.js';
 
 const base = new URL('./', import.meta.url);
+const restore = new URLSearchParams(location.search);
+const position = restore.get('demo-node') ?? 'start';
+let initialRoute = restore.has('demo-node') ? restore : null;
 const session = new StaticDemoSession(async id => {
   const response = await fetch(new URL(`nodes/${id}.json`, base), {cache: 'no-store'});
   if (!response.ok) throw new Error('Could not load this walkthrough step. Try again.');
   return response.json() as Promise<StaticDemoNode>;
 });
-await session.start();
+await session.start(/^(?:start|[a-f0-9]{20})$/.test(position) ? position : 'start');
 window.stapleDemo = {
   home: new URL('../', base).href,
   location: path => {
-    const query = new URL(path, base).searchParams;
+    const query = initialRoute ?? new URL(path, base).searchParams;
+    initialRoute = null;
     // The real app's initial token screen needs a token-shaped marker. The
     // transport never authenticates or sends this public demo marker anywhere.
     query.set('token', 'static-demo');

@@ -3,6 +3,7 @@ import type {DemoSnapshot} from './protocol.js';
 export interface DemoRead {status: number; body: unknown; encoding?: 'base64'; contentType?: string}
 export interface StaticDemoNode {
   snapshot: DemoSnapshot;
+  trail?: string[];
   reads: Record<string, string>;
   next: Record<string, string>;
 }
@@ -34,7 +35,12 @@ export class StaticDemoSession {
   private revision = 0;
   private node: StaticDemoNode | null = null;
   constructor(private readonly load: (id: string) => Promise<StaticDemoNode>) {}
-  async start(): Promise<DemoSnapshot> { this.node = await this.load('start'); return this.snapshot(); }
+  async start(position = 'start'): Promise<DemoSnapshot> {
+    const node = await this.load(position);
+    this.node = node;
+    this.history = node.trail ?? (position === 'start' ? [] : [position]);
+    return this.snapshot();
+  }
   get position(): string { return this.history.at(-1) ?? 'start'; }
   snapshot(): DemoSnapshot {
     if (!this.node) throw new Error('Demo is still loading.');

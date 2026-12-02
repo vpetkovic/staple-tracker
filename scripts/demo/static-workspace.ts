@@ -8,6 +8,16 @@ const base = new URL('./', (document.currentScript as HTMLScriptElement).src);
 const params = new URLSearchParams(location.search);
 const selected = params.get('demo-node') ?? 'start';
 const id = /^(?:start|[a-f0-9]{20})$/.test(selected) ? selected : 'start';
+// An orphan workspace is not a standalone demo: recover the conversation,
+// its Back history and a visible exit instead of stranding the visitor here.
+if (parent === window || !parent.stapleDemo) {
+  const walkthrough = new URL('../demo', base);
+  params.delete('token');
+  params.set('demo-node', id);
+  params.set('demo-agent', 'collapsed');
+  walkthrough.search = params.toString();
+  location.replace(walkthrough.href);
+}
 const nativeFetch = window.fetch.bind(window);
 let node: Promise<StaticDemoNode> | undefined;
 const read = staticReader(base, async (path, body) => {

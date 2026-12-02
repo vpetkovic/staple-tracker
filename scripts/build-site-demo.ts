@@ -53,7 +53,7 @@ try {
         const id = nodeId(prefix);
         if (!finished.has(id)) {
           const snapshot = session.scenario.snapshot();
-          const node: StaticDemoNode = {snapshot, reads: {}, next: Object.fromEntries(snapshot.replies.map(reply => [reply.id, nodeId([...prefix, reply.id])]))};
+          const node: StaticDemoNode = {snapshot, trail: prefix.map((_, index) => nodeId(prefix.slice(0, index + 1))), reads: {}, next: Object.fromEntries(snapshot.replies.map(reply => [reply.id, nodeId([...prefix, reply.id])]))};
           const capture = async (path: string) => {
             const response = await fetch(`http://127.0.0.1:${session.port}${path}`, {headers: {'x-staple-token': session.ui.token}});
             const body: unknown = await response.json();

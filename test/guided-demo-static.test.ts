@@ -5,6 +5,7 @@ import type {DemoSnapshot} from '../scripts/demo/protocol.js';
 function fixture() {
   const nodes = Object.fromEntries(['start', 'idea', 'plan', 'alternative'].map((id, revision): [string, StaticDemoNode] => [id, {
     snapshot: {stage: id, revision} as unknown as DemoSnapshot,
+    trail: id === 'start' ? [] : id === 'plan' ? ['idea', 'plan'] : [id],
     reads: {'/api/issue?ref=APP-1': id},
     next: id === 'start' ? {ideas: 'idea', markdown: 'alternative'} : id === 'idea' ? {brainstorm: 'plan'} : {},
   }]));
@@ -12,6 +13,14 @@ function fixture() {
 }
 
 describe('static site walkthrough navigation', () => {
+  it('restores the conversation position and complete Back history', async () => {
+    const visitor = fixture().create();
+    expect((await visitor.start('plan')).stage).toBe('plan');
+    expect(visitor.snapshot().canGoBack).toBe(true);
+    expect((await visitor.move('/demo/back', {revision: 0})).stage).toBe('idea');
+    expect((await visitor.move('/demo/back', {revision: 1})).stage).toBe('start');
+    expect(visitor.snapshot().canGoBack).toBe(false);
+  });
   it('rewinds, changes paths and resets without restoring stale revisions', async () => {
     const {create} = fixture(); const visitor = create();
     await visitor.start();
