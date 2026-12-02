@@ -17,11 +17,14 @@ describe('static site walkthrough navigation', () => {
     await visitor.start();
     await visitor.move('/demo/action', {id: 'ideas', revision: 0});
     await visitor.move('/demo/action', {id: 'brainstorm', revision: 1});
+    expect(visitor.position).toBe('plan');
     expect((await visitor.move('/demo/back', {revision: 2})).stage).toBe('idea');
+    expect(visitor.position).toBe('idea');
     expect((await visitor.move('/demo/back', {revision: 3})).canGoBack).toBe(false);
     expect((await visitor.move('/demo/action', {id: 'markdown', revision: 4})).stage).toBe('alternative');
     await expect(visitor.move('/demo/reset', {revision: 1})).rejects.toThrow('advanced');
     expect((await visitor.move('/demo/reset', {revision: 5})).revision).toBe(6);
+    expect(visitor.position).toBe('start');
     expect(visitor.read('/api/issue?ws=launchpad&ref=APP-1')).toBe('start');
   });
 

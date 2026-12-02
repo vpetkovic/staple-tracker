@@ -106,6 +106,41 @@ try {
         await shell.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
       }
     }
+    await shell.getByRole('button', {name: 'Minimize agent conversation', exact: true}).click();
+    const app = shell.frameLocator('#demo-app');
+    if (path === 'markdown') await app.locator('[data-view-tab="more"]').click();
+    await app.getByRole('button', {name: 'Settings', exact: true}).click();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
+    if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-settings.png`)});
+    // Restoring/opening the workspace outside its parent must retain the final
+    // snapshot and Settings, rather than crash on parent.stapleDemo.read.
+    const workspace = page.frames().find(frame => frame.url().includes('/app/workspace.htm'))!;
+    const detached = await context.newPage();
+    detached.on('pageerror', error => failures.push(error.message));
+    detached.on('response', response => { if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
+    await detached.goto(workspace.url());
+    await detached.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
+    await detached.getByRole('navigation', {name: 'Settings categories'}).getByRole('button', {name: 'Integrations', exact: true}).click();
+    await detached.getByText('launchpad-demo · through GitHub CLI', {exact: true}).first().waitFor();
+    if (evidence) await detached.screenshot({animations: 'disabled', path: join(evidence, `${path}-standalone-settings.png`)});
+    await detached.getByRole('button', {name: 'Close settings', exact: true}).click();
+    await detached.getByText('Return on total cost', {exact: false}).first().waitFor();
+    await detached.reload();
+    await detached.getByText('Return on total cost', {exact: false}).first().waitFor();
+    const retained = await detached.evaluate(async () => ({
+      done: (await (await fetch('/api/analytics')).json()).headline.done,
+      denied: (await fetch('/api/action', {method: 'POST', body: '{}'})).status,
+    }));
+    assert.equal(retained.done, 70, 'Standalone Settings must retain the completed history');
+    assert.equal(retained.denied, 409, 'Standalone workspace must remain read-only');
+    await detached.close();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).click();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).waitFor({state: 'hidden'});
+    if (path === 'markdown') await app.locator('[data-view-tab="more"]').click();
+    await app.getByRole('button', {name: 'Settings', exact: true}).click();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).click();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).waitFor({state: 'hidden'});
+    await shell.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
     await shell.getByRole('button', {name: '← Back', exact: true}).click();
     await shell.getByRole('button', {name: 'Show how the Return table explains the value and costs.', exact: true}).waitFor();
     await shell.getByRole('button', {name: 'Start over', exact: true}).click();
@@ -116,6 +151,6 @@ try {
     const video = page.video();
     await context.close();
     if (evidence && video) renameSync(await video.path(), join(evidence, `${path}-walkthrough.webm`));
-    console.log(`PASS: landing → /demo, ${path}, GitHub mapping, 70 done tickets, Return, Back, reset, no API or cookies`);
+    console.log(`PASS: landing → /demo, ${path}, GitHub mapping, 70 done tickets, Return, Settings, standalone reload, Back, reset, no API or cookies`);
   }
 } finally { await browser.close(); server.kill('SIGTERM'); }

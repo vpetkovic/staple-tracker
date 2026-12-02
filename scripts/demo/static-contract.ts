@@ -35,6 +35,7 @@ export class StaticDemoSession {
   private node: StaticDemoNode | null = null;
   constructor(private readonly load: (id: string) => Promise<StaticDemoNode>) {}
   async start(): Promise<DemoSnapshot> { this.node = await this.load('start'); return this.snapshot(); }
+  get position(): string { return this.history.at(-1) ?? 'start'; }
   snapshot(): DemoSnapshot {
     if (!this.node) throw new Error('Demo is still loading.');
     return {...this.node.snapshot, revision: this.revision, canGoBack: this.history.length > 0};
