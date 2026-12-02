@@ -176,6 +176,7 @@ src/views/dist/
 # The website build (site/, its own npm package), same reasoning. site/.docusaurus
 # and site/node_modules are covered by the rules above.
 site/build/
+site/static/demo-assets/
 # Wrangler's local state from `wrangler deploy --dry-run` in site/.
 site/.wrangler/
 # The publishable staple-cli payload and its packed tarballs (scripts/build-package.ts).

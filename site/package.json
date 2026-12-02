@@ -5,6 +5,7 @@
   "description": "The staple website: landing page plus the docs rendered from ../docs.",
   "scripts": {
     "start": "docusaurus start",
+    "prebuild": "tsx ../scripts/build-site-demo.ts",
     "build": "docusaurus build",
     "serve": "docusaurus serve",
     "clear": "docusaurus clear",

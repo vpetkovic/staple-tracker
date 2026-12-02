@@ -10,6 +10,11 @@ on:
     types: [opened, synchronize, reopened, edited]
     paths:
       - "site/**"
+      - "scripts/demo/**"
+      - "scripts/build-site-demo.ts"
+      - "src/**"
+      - "package.json"
+      - "package-lock.json"
       - "docs/**"
       # design/ and the root Markdown files are not rendered, but docs/ links to
       # them and the build fails when a link target is gone.
@@ -20,6 +25,11 @@ on:
     branches: [master]
     paths:
       - "site/**"
+      - "scripts/demo/**"
+      - "scripts/build-site-demo.ts"
+      - "src/**"
+      - "package.json"
+      - "package-lock.json"
       - "docs/**"
       - "design/**"
       - "*.md"
@@ -56,6 +66,9 @@ jobs:
           cache: npm
           cache-dependency-path: site/package-lock.json
 
+      - name: Install application dependencies for the guided demo
+        run: npm ci
+
       - name: Install site dependencies
         run: npm --prefix site ci
 
@@ -64,8 +77,25 @@ jobs:
         env:
           # Which landing page / serves (blend or bento); unset means blend.
           LANDING_VARIANT: ${{ vars.LANDING_VARIANT }}
-          DEMO_URL: ${{ vars.DEMO_URL }}
         run: npm --prefix site run build
+
+      - name: Install Chromium for the static walkthrough check
+        run: npx playwright-core install --with-deps chromium
+
+      - name: Check landing and guided walkthrough on static hosting
+        run: npx tsx scripts/check-site-demo.ts
+
+      - name: Build under the GitHub Pages subpath
+        working-directory: site
+        env:
+          BASE_URL: /staple-tracker/
+        run: npx docusaurus build --out-dir /tmp/staple-site-subpath
+
+      - name: Check landing and walkthrough under the Pages subpath
+        env:
+          BASE_URL: /staple-tracker/
+          SITE_DEMO_BUILD_DIR: /tmp/staple-site-subpath
+        run: npx tsx scripts/check-site-demo.ts
 
       # Checks site/wrangler.jsonc against the build output. Uploads nothing and
       # needs no credentials.
@@ -98,6 +128,9 @@ jobs:
           cache: npm
           cache-dependency-path: site/package-lock.json
 
+      - name: Install application dependencies for the guided demo
+        run: npm ci
+
       - name: Install site dependencies
         run: npm --prefix site ci
 
@@ -106,7 +139,6 @@ jobs:
           SITE_URL: ${{ steps.pages.outputs.origin }}
           BASE_URL: ${{ steps.pages.outputs.base_path }}
           LANDING_VARIANT: ${{ vars.LANDING_VARIANT }}
-          DEMO_URL: ${{ vars.DEMO_URL }}
         run: npm --prefix site run build
 
       - name: Upload the site
@@ -191,6 +223,10 @@ jobs:
           cache: npm
           cache-dependency-path: site/package-lock.json
 
+      - name: Install application dependencies for the guided demo
+        if: steps.creds.outputs.ready == 'true'
+        run: npm ci
+
       - name: Install site dependencies
         if: steps.creds.outputs.ready == 'true'
         run: npm --prefix site ci
@@ -200,7 +236,6 @@ jobs:
         env:
           SITE_URL: ${{ steps.url.outputs.site_url }}
           LANDING_VARIANT: ${{ vars.LANDING_VARIANT }}
-          DEMO_URL: ${{ vars.DEMO_URL }}
         run: npm --prefix site run build
 
       - name: Deploy

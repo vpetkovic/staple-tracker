@@ -3,6 +3,17 @@ import {SKILL_COMMAND} from './fixtures.js';
 import type {DemoSnapshot} from './protocol.js';
 import './client.css';
 
+declare global {
+  interface Window {
+    stapleDemo?: {
+      home: string;
+      location(path: string): string;
+      request(path: string, body?: {id?: unknown; revision?: unknown}): Promise<DemoSnapshot>;
+      read(path: string, init?: RequestInit): Promise<Response>;
+    };
+  }
+}
+
 const root = document.getElementById('demo-root')!;
 root.innerHTML = `<header class="demo-bar"><strong>staple <span> / try it yourself</span></strong><span id="demo-counter" class="demo-counter"></span><span class="demo-disclosure">Real demo workspace · simulated agent and coding</span><button id="demo-back" type="button" disabled>← Back</button><button id="demo-reset" type="button">Start over</button></header>
 <iframe id="demo-app" title="Staple demo workspace" class="demo-app"></iframe>
@@ -10,6 +21,16 @@ root.innerHTML = `<header class="demo-bar"><strong>staple <span> / try it yourse
 <section class="demo-terminal" aria-label="Simulated agent conversation"><header class="demo-terminal-header"><span class="demo-dot"></span><strong>Agent session</strong><span id="demo-agent-mode" class="demo-simulated">SIMULATED</span><button id="demo-toggle" type="button" aria-controls="demo-content" aria-expanded="true" aria-label="Minimize agent conversation">−</button></header>
 <div id="demo-content"><div class="demo-context">Choose what to say next and watch the plan and workspace update.</div><div id="demo-messages" class="demo-messages" tabindex="0" aria-label="Conversation history"></div><div class="demo-compose"><p id="demo-status" role="status"></p><section id="demo-estimate" aria-label="Plan estimates" hidden></section><div id="demo-replies" aria-label="Suggested replies"></div><div class="demo-tools"><button id="demo-inspect" type="button">Inspect in Staple ↗</button><span id="demo-step"></span></div></div></div></section>`;
 let frame = document.getElementById('demo-app') as HTMLIFrameElement;
+if (window.stapleDemo) {
+  const brand = root.querySelector('.demo-bar strong')!;
+  const link = document.createElement('a');
+  link.href = window.stapleDemo.home; link.target = '_top'; link.textContent = 'staple';
+  link.style.cssText = 'color:inherit;text-decoration:none';
+  brand.firstChild?.replaceWith(link);
+  const exit = document.createElement('a');
+  exit.href = window.stapleDemo.home; exit.target = '_top'; exit.textContent = 'Exit demo'; exit.className = 'demo-exit';
+  root.querySelector('.demo-bar')!.append(exit);
+}
 const terminal = root.querySelector<HTMLElement>('.demo-terminal')!;
 const messages = document.getElementById('demo-messages')!;
 const replies = document.getElementById('demo-replies')!;
@@ -54,6 +75,7 @@ function minimize(value: boolean) {
   toggle.setAttribute('aria-label', value ? 'Expand agent conversation' : 'Minimize agent conversation');
 }
 toggle.onclick = () => minimize(!minimized);
+if (new URLSearchParams(location.search).get('demo-agent') === 'collapsed') minimize(true);
 terminal.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !minimized) { minimize(true); toggle.focus(); }
 });
@@ -114,7 +136,7 @@ function show(next: DemoSnapshot, navigate: boolean) {
     frame.replaceWith(arrival);
     frame = arrival;
     try { localStorage.removeItem('staple:plan:v1:launchpad'); } catch { /* Storage may be blocked. */ }
-    frame.src = next.location;
+    frame.src = window.stapleDemo?.location(next.location) ?? next.location;
   }
   requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight; });
 }
@@ -174,6 +196,7 @@ function onFrameLoad() {
   select();
 }
 async function request(path: string, body?: unknown): Promise<DemoSnapshot> {
+  if (window.stapleDemo) return window.stapleDemo.request(path, body as {id?: unknown; revision?: unknown} | undefined);
   const response = await fetch(path, body === undefined ? {} : {method: 'POST', headers: {'content-type': 'application/json', 'x-demo-action': '1'}, body: JSON.stringify(body)});
   const data = await response.json() as DemoSnapshot & {message?: string};
   if (!response.ok) throw new Error(data.message ?? 'The demo could not continue.');

@@ -1,0 +1,172 @@
+/// <reference lib="dom" />
+// Browser smoke test against ONLY the generated static site. No demo/API server.
+import {strict as assert} from 'node:assert';
+import {createServer} from 'node:net';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdirSync, renameSync} from 'node:fs';
+import {resolve, join} from 'node:path';
+import {chromium} from 'playwright-core';
+
+const root = resolve(process.env.SITE_DEMO_BUILD_DIR ?? 'site/build');
+const evidence = process.env.DEMO_EVIDENCE_DIR;
+if (evidence) mkdirSync(evidence, {recursive: true});
+const prefix = `/${(process.env.BASE_URL ?? '').replace(/^\/+|\/+$/g, '')}/`.replace('//', '/');
+// Use the actual production-preview server, including clean-URL redirects.
+const reservation = createServer(); reservation.listen(0, '127.0.0.1');
+await once(reservation, 'listening');
+const address = reservation.address(); if (!address || typeof address === 'string') throw new Error('No static test port');
+await new Promise<void>(resolve => reservation.close(() => resolve()));
+const base = `http://127.0.0.1:${address.port}${prefix}`;
+const browser = await chromium.launch({headless: true});
+const server = spawn(process.execPath, ['site/node_modules/@docusaurus/core/bin/docusaurus.mjs', 'serve', 'site', '--dir', root, '--host', '127.0.0.1', '--port', String(address.port), '--no-open'], {stdio: ['ignore', 'pipe', 'pipe']});
+let output = '';
+server.stdout.on('data', chunk => { output = (output + String(chunk)).slice(-8000); });
+server.stderr.on('data', chunk => { output = (output + String(chunk)).slice(-8000); });
+try {
+  for (let attempt = 0; ; attempt++) {
+    if (await fetch(base).then(response => response.ok).catch(() => false)) break;
+    if (server.exitCode !== null || attempt >= 100) throw new Error(`Docusaurus did not start: ${output}`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  for (const path of ['ideas', 'markdown']) {
+    const context = await browser.newContext({viewport: path === 'ideas' ? {width: 1440, height: 900} : {width: 390, height: 844}, ...(evidence ? {recordVideo: {dir: evidence, size: {width: 1280, height: 720}}} : {})});
+    const page = await context.newPage();
+    const apiRequests: string[] = [];
+    const failures: string[] = [];
+    page.on('response', response => { if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
+    page.on('pageerror', error => failures.push(error.message));
+    // Direct entry/reload must work as well as client-side landing navigation.
+    await page.goto(base + 'demo');
+    await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').locator('#demo-replies button').first().waitFor();
+    await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').frameLocator('#demo-app').getByText('Ideas', {exact: true}).first().waitFor();
+    await page.reload();
+    await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').locator('#demo-replies button').first().waitFor();
+    await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').frameLocator('#demo-app').getByText('Ideas', {exact: true}).first().waitFor();
+    page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url()); });
+    await page.goto(base);
+    const button = page.getByRole('link', {name: 'Try Staple', exact: true}).first();
+    assert.equal(new URL(await button.getAttribute('href') ?? '', base).href, base + 'demo');
+    if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-landing.png`)});
+    await button.click(); await page.waitForURL(base + 'demo');
+    const shell = page.frameLocator('iframe[title="Try Staple guided walkthrough"]');
+    await shell.locator('#demo-replies button').first().waitFor();
+    await shell.frameLocator('#demo-app').getByText('Ideas', {exact: true}).first().waitFor();
+    if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-welcome.png`)});
+    const suffix = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
+    const flow = path === 'markdown' ? ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'source', 'skill', 'import', ...suffix] : ['ideas', 'brainstorm', 'owners', 'week', 'skill', ...suffix];
+    for (const action of flow) {
+      const frame = page.frames().find(frame => /\/demo-assets\/shell\.htm$/.test(frame.url()))!;
+      const state = await frame.evaluate(() => window.stapleDemo!.request('/demo/state'));
+      const reply = state.replies.find(reply => reply.id === action)!;
+      await shell.getByRole('button', {name: reply.text, exact: true}).click();
+      await shell.locator('#demo-status').filter({hasText: 'Agent is updating'}).waitFor({state: 'hidden'});
+      const advanced = await frame.evaluate(() => window.stapleDemo!.request('/demo/state'));
+      assert.equal(advanced.revision, state.revision + 1, `Failed ${path}/${action}`);
+      if (action === 'github') {
+        const app = shell.frameLocator('#demo-app');
+        await app.getByText('launchpad-demo · through GitHub CLI', {exact: true}).first().waitFor();
+        await app.getByText('demo-launchpad/app', {exact: true}).first().waitFor();
+        if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-github.png`)});
+      }
+      if (action === 'history') {
+        await shell.frameLocator('#demo-app').getByText(/^70 tickets closed,/).first().waitFor().catch(async error => {
+          throw new Error(`${String(error)}\nWorkspace: ${await shell.frameLocator('#demo-app').locator('body').innerText()}`);
+        });
+        if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-overview.png`)});
+      }
+    }
+    const frame = page.frames().find(frame => /\/demo-assets\/shell\.htm$/.test(frame.url()))!;
+    const result = await frame.evaluate(async () => {
+      const demo = window.stapleDemo!;
+      const state = await demo.request('/demo/state');
+      return {
+        state,
+        analytics: await (await demo.read('/api/analytics')).json(),
+        roi: await (await demo.read('/api/analytics/roi')).json(),
+        activity: await (await demo.read(`/api/events?issue=${state.task}`)).json(),
+        task: await (await demo.read(`/api/issue?ref=${state.task}`)).json(),
+        denied: (await demo.read('/api/action', {method: 'POST', body: '{}'})).status,
+      };
+    });
+    assert.equal(result.state.stage, 'analytics-return');
+    assert.equal(result.analytics.headline.done, 70);
+    assert.ok(result.roi.measured.returnOnTotalCost > 0);
+    assert.ok(Array.isArray(result.activity) && result.activity.length > 0);
+    assert.equal(result.task.issue.status, 'done');
+    assert.equal(result.denied, 409);
+    await shell.frameLocator('#demo-app').getByText('Return on total cost', {exact: false}).first().waitFor();
+    if (evidence) {
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({colorScheme});
+        const themeState = colorScheme === 'dark' ? 'attached' : 'detached';
+        await shell.locator('html.dark').waitFor({state: themeState});
+        await shell.frameLocator('#demo-app').locator('html.dark').waitFor({state: themeState});
+        await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-return-${colorScheme}.png`)});
+        await shell.getByRole('button', {name: 'Minimize agent conversation', exact: true}).click();
+        await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-tray-${colorScheme}.png`)});
+        await shell.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
+      }
+    }
+    await shell.getByRole('button', {name: 'Minimize agent conversation', exact: true}).click();
+    const app = shell.frameLocator('#demo-app');
+    if (path === 'markdown') await app.locator('[data-view-tab="more"]').click();
+    await app.getByRole('button', {name: 'Settings', exact: true}).click();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
+    await shell.locator('.demo-terminal').waitFor();
+    assert.equal(page.url(), base + 'demo', 'Settings must not leave the walkthrough');
+    if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `${path}-settings.png`)});
+    // Restoring/opening the workspace outside its parent must retain the final
+    // snapshot and Settings, rather than crash on parent.stapleDemo.read.
+    const workspace = page.frames().find(frame => frame.url().includes('/app/workspace.htm'))!;
+    const detached = await context.newPage();
+    detached.on('pageerror', error => failures.push(error.message));
+    detached.on('response', response => { if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
+    await detached.goto(workspace.url());
+    const recovered = detached.frameLocator('iframe[title="Try Staple guided walkthrough"]');
+    const recoveredApp = recovered.frameLocator('#demo-app');
+    await recovered.locator('.demo-terminal').waitFor();
+    await recovered.getByRole('link', {name: 'Exit demo', exact: true}).waitFor();
+    await recoveredApp.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
+    await recoveredApp.getByRole('navigation', {name: 'Settings categories'}).getByRole('button', {name: 'Integrations', exact: true}).click();
+    await recoveredApp.getByText('launchpad-demo · through GitHub CLI', {exact: true}).first().waitFor();
+    if (evidence) await detached.screenshot({animations: 'disabled', path: join(evidence, `${path}-standalone-settings.png`)});
+    await recoveredApp.getByRole('button', {name: 'Close settings', exact: true}).click();
+    await recoveredApp.getByText('Return on total cost', {exact: false}).first().waitFor();
+    await detached.reload();
+    await recoveredApp.getByRole('button', {name: 'Close settings', exact: true}).waitFor();
+    await recovered.locator('.demo-terminal').waitFor();
+    const recoveredFrame = detached.frames().find(frame => frame.url().includes('/demo-assets/shell.htm'))!;
+    const retained = await recoveredFrame.evaluate(async () => ({
+      done: (await (await window.stapleDemo!.read('/api/analytics')).json()).headline.done,
+      denied: (await window.stapleDemo!.read('/api/action', {method: 'POST', body: '{}'})).status,
+    }));
+    assert.equal(retained.done, 70, 'Restored walkthrough must retain completed history');
+    assert.equal(retained.denied, 409, 'Restored workspace must remain read-only');
+    await recovered.getByRole('button', {name: '← Back', exact: true}).click();
+    await recovered.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
+    await recovered.getByRole('button', {name: 'Show how the Return table explains the value and costs.', exact: true}).waitFor();
+    await recovered.getByRole('link', {name: 'Exit demo', exact: true}).click();
+    await detached.waitForURL(base);
+    await detached.getByRole('link', {name: 'Try Staple', exact: true}).first().waitFor();
+    await detached.close();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).click();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).waitFor({state: 'hidden'});
+    if (path === 'markdown') await app.locator('[data-view-tab="more"]').click();
+    await app.getByRole('button', {name: 'Settings', exact: true}).click();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).click();
+    await app.getByRole('button', {name: 'Close settings', exact: true}).waitFor({state: 'hidden'});
+    await shell.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
+    await shell.getByRole('button', {name: '← Back', exact: true}).click();
+    await shell.getByRole('button', {name: 'Show how the Return table explains the value and costs.', exact: true}).waitFor();
+    await shell.getByRole('button', {name: 'Start over', exact: true}).click();
+    await shell.getByRole('button', {name: 'I already plan with my agent in Markdown.', exact: true}).waitFor();
+    assert.equal(apiRequests.length, 0, 'Static demo must not require an API server');
+    assert.deepEqual(failures, [], 'No missing assets or page errors on the actual server');
+    assert.equal((await context.cookies()).length, 0);
+    const video = page.video();
+    await context.close();
+    if (evidence && video) renameSync(await video.path(), join(evidence, `${path}-walkthrough.webm`));
+    console.log(`PASS: landing → /demo, ${path}, GitHub mapping, 70 done tickets, Return, Settings, standalone reload, Back, reset, no API or cookies`);
+  }
+} finally { await browser.close(); server.kill('SIGTERM'); }

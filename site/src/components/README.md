@@ -111,10 +111,11 @@ To add a scene:
 
 ## Guided demo links
 
-Set `DEMO_URL` to the separately hosted guided demo to show “Try Staple” in the
-blend hero, closing actions and site navigation. The site deployment workflow reads
-the `DEMO_URL` repository variable. Without it, those links stay hidden. The static
-site does not serve the demo gateway.
+“Try Staple” opens `/demo` on this site, respecting the configured base path.
+The site build exports the fictional walkthrough from the real Staple scenario and
+API into static assets, alongside the real UI bundle. Choices, Back and reset are
+local to each page. No external demo host, provider access or live workspace is used.
+Run the site build before serving it locally so the generated demo assets exist.
 
 ## The bento landing page
 
