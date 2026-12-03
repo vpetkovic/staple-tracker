@@ -2,10 +2,12 @@
 import {SKILL_COMMAND} from './fixtures.js';
 import type {DemoSnapshot} from './protocol.js';
 import './client.css';
+import type {DemoTracker} from './analytics.js';
 
 declare global {
   interface Window {
     stapleDemo?: {
+      track?: DemoTracker;
       home: string;
       location(path: string): string;
       request(path: string, body?: {id?: unknown; revision?: unknown}): Promise<DemoSnapshot>;
@@ -91,7 +93,11 @@ function show(next: DemoSnapshot, navigate: boolean) {
   }));
   replies.replaceChildren(...next.replies.map(reply => {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = reply.text;
-    button.disabled = busy; button.onclick = () => void act(reply.id); return button;
+    button.disabled = busy; button.onclick = () => {
+      if (busy || !snapshot) return;
+      window.stapleDemo?.track?.({event: 'demo_reply_clicked', reply_id: reply.id}, snapshot);
+      void act(reply.id);
+    }; return button;
   }));
   status.textContent = next.stage === 'analytics-return' ? 'Walkthrough complete. Inspect the workspace, or start over to try another path.' : 'Your reply';
   const stepLabel = `Step ${next.stepNumber}${next.totalSteps ? ` of ${next.totalSteps}` : ''}`;
@@ -246,6 +252,13 @@ async function act(id: string, path = '/demo/action') {
 }
 document.getElementById('demo-back')!.onclick = () => void act('back', '/demo/back');
 document.getElementById('demo-reset')!.onclick = () => { selectedFile = 'plan.md'; minimize(false); void act('reset', '/demo/reset'); };
-inspect.onclick = () => { minimize(true); if (!fileSurface.hidden) document.getElementById('demo-file-body')!.focus({preventScroll: true}); else frame.focus(); };
-try { show(await request('/demo/state'), true); }
+inspect.onclick = () => {
+  if (snapshot) window.stapleDemo?.track?.({event: 'demo_inspect_clicked', surface: fileSurface.hidden ? 'workspace' : 'plan'}, snapshot);
+  minimize(true);
+  if (!fileSurface.hidden) document.getElementById('demo-file-body')!.focus({preventScroll: true}); else frame.focus();
+};
+try {
+  show(await request('/demo/state'), true);
+  window.stapleDemo?.track?.({event: 'demo_opened'}, snapshot!);
+}
 catch (error) { status.textContent = `Could not open the demo: ${String(error)}. Reload this page to retry.`; }

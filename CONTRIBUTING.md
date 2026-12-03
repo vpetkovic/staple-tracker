@@ -183,6 +183,82 @@ comes from the `SITE_URL` environment variable and its base path from `BASE_URL`
 and a local build uses a placeholder origin at the root. To check a build as GitHub
 Pages serves it, build with `BASE_URL=/staple-tracker/`.
 
+### Trying the demo analytics POC
+
+The public static demo has two tracked interactions: selecting a suggested reply
+and clicking Inspect. It also records `demo_opened` after the walkthrough loads.
+The SDK initializes only when `DEMO_POSTHOG_KEY` is set at build time. The local
+Staple app, local demo server, landing page and docs do not initialize analytics.
+
+To see the sample without a PostHog account, build and serve the site:
+
+```bash
+bun run site:build
+bun --cwd site run serve
+```
+
+Open `/demo?demo-analytics=debug` and open the browser's developer console.
+Select a suggested reply, then click Inspect. Filter console output by
+`[demo analytics]`. Debug mode logs the same payloads the live integration sends,
+and never loads the SDK or contacts PostHog, even if the build has a project key.
+The query parameter passes through the outer page to the walkthrough shell.
+
+| Event | Trigger | Extra property |
+| --- | --- | --- |
+| `demo_opened` | Walkthrough loaded, including reloads | None |
+| `demo_reply_clicked` | Visitor clicks a suggested reply | `reply_id`, e.g. `markdown` or `ideas` |
+| `demo_inspect_clicked` | Visitor clicks Inspect | `surface`, either `plan` or `workspace` |
+
+Each event also carries `demo_version: poc-1`, `demo_stage`, `demo_path` and
+`demo_step`. A reply event records the step **before** the choice advances, and
+counts the click even if loading the next step fails. Scripted workspace
+navigation, Back, Start over and ordinary workspace clicks are outside this POC.
+
+To connect real events:
+
+1. Create a PostHog account and a separate project for the demo. Choose its data
+   region. In the project's settings, copy the **project token**, also called the
+   project API key, and the ingestion host shown in its JavaScript setup snippet.
+   Do not use a personal API key. Reference: [PostHog JavaScript setup](https://posthog.com/docs/libraries/js).
+2. Build with the public project configuration. US Cloud uses
+   `https://us.i.posthog.com`; EU Cloud uses `https://eu.i.posthog.com`.
+
+   ```bash
+   DEMO_POSTHOG_KEY=phc_YOUR_PROJECT_TOKEN \
+   DEMO_POSTHOG_HOST=https://eu.i.posthog.com \
+   bun run site:build
+   bun --cwd site run serve
+   ```
+
+3. Open `/demo` **without** the debug parameter, choose a reply, then click
+   Inspect. In PostHog's Activity view, filter event names to `demo_` and open an
+   event to inspect its properties. Wait a few seconds for SDK batching. If
+   nothing arrives, inspect network requests and check for a blocking extension
+   or the wrong regional host.
+4. In Product analytics, create a Trends insight using `demo_reply_clicked`,
+   total event count, broken down by `reply_id`. Create another using
+   `demo_inspect_clicked`, broken down by `surface`. A funnel of `demo_opened`,
+   `demo_reply_clicked`, then `demo_inspect_clicked` shows that particular sequence.
+   Save these to a demo dashboard. These are manual setup steps, not provisioned
+   automatically by the code.
+5. After reviewing the sample, enable it for the deployed site by adding
+   `DEMO_POSTHOG_KEY` and `DEMO_POSTHOG_HOST` as GitHub repository **variables**
+   under Settings, Secrets and variables, Actions. Both deployment builds read
+   them. Merge the implementation and run the Site workflow to rebuild. Removing
+   the key and rebuilding turns tracking off again. Changing a variable alone
+   does not change an already deployed bundle.
+
+The POC disables autocapture, automatic page events, session replay, surveys,
+feature flag requests and person profiles. Identity stays in memory, with no
+analytics cookie or persisted visitor identifier. Events in one page load share
+an anonymous identity; reloads create a new one. Counts therefore describe demo
+opens and interactions, **not deduplicated people or returning visitors**.
+No conversation text, file contents or query strings are sent as event
+properties. PostHog still receives its normal browser/device metadata and network
+traffic, including the request IP. SDK loading or capture failures do not stop
+the walkthrough. Broader click coverage, completion/drop-off events and visitor
+identity choices come after reviewing this sample.
+
 ### Choosing the landing page
 
 The landing page is `site/src/components/landing/Blend.tsx`: serif headlines on a

@@ -45,6 +45,12 @@ concurrency:
   # A newer push supersedes a PR check; deploys finish in order.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Public project configuration, embedded only in the static demo bundle.
+# Unset key keeps analytics off. Never put a PostHog personal API key here.
+env:
+  DEMO_POSTHOG_KEY: ${{ vars.DEMO_POSTHOG_KEY }}
+  DEMO_POSTHOG_HOST: ${{ vars.DEMO_POSTHOG_HOST }}
+
 jobs:
   check:
     name: Build check

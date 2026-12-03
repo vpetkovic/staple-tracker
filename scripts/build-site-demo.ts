@@ -37,7 +37,14 @@ try {
   // and admits the app. .htm is served as HTML without that redirect.
   rmSync(join(output, 'app/index.html'));
   writeFileSync(join(output, 'app/workspace.htm'), app.replace('<head>', `<head>${bridge}`));
-  await build({entryPoints: [join(repo, 'scripts/demo/static-client.ts')], outdir: output, bundle: true, format: 'esm', target: 'es2022'});
+  await build({
+    entryPoints: [join(repo, 'scripts/demo/static-client.ts')], outdir: output,
+    bundle: true, format: 'esm', splitting: true, target: 'es2022',
+    define: {
+      DEMO_POSTHOG_KEY: JSON.stringify(process.env.DEMO_POSTHOG_KEY ?? ''),
+      DEMO_POSTHOG_HOST: JSON.stringify(process.env.DEMO_POSTHOG_HOST || 'https://us.i.posthog.com'),
+    },
+  });
   await build({entryPoints: [join(repo, 'scripts/demo/static-workspace.ts')], outdir: output, bundle: true, format: 'iife', target: 'es2022'});
   const styles = [...app.matchAll(/<link[^>]+rel="stylesheet"[^>]*>/g)].map(match => match[0].replaceAll('./assets/', './app/assets/')).join('');
   writeFileSync(join(output, 'shell.htm'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Try Staple</title>${styles}<link rel="stylesheet" href="./static-client.css"></head><body><div id="demo-root"></div><script type="module" src="./static-client.js"></script></body></html>`);

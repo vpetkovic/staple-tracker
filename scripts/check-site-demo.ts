@@ -4,8 +4,9 @@ import {strict as assert} from 'node:assert';
 import {createServer} from 'node:net';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdirSync, renameSync} from 'node:fs';
+import {mkdirSync, readdirSync, renameSync} from 'node:fs';
 import {resolve, join} from 'node:path';
+import {gunzipSync} from 'node:zlib';
 import {chromium} from 'playwright-core';
 
 const root = resolve(process.env.SITE_DEMO_BUILD_DIR ?? 'site/build');
@@ -29,8 +30,80 @@ try {
     if (server.exitCode !== null || attempt >= 100) throw new Error(`Docusaurus did not start: ${output}`);
     await new Promise(resolve => setTimeout(resolve, 100));
   }
+  // Exercise real click handlers in debug mode. No PostHog account or traffic.
+  const analyticsContext = await browser.newContext();
+  const analyticsPage = await analyticsContext.newPage();
+  const events: Array<Promise<unknown[]>> = [];
+  const analyticsRequests: string[] = [];
+  analyticsPage.on('console', message => {
+    if (message.text().startsWith('[demo analytics]')) events.push(Promise.all(message.args().slice(1).map(arg => arg.jsonValue())));
+  });
+  analyticsPage.on('request', request => {
+    if (/posthog/i.test(request.url())) analyticsRequests.push(request.url());
+  });
+  await analyticsPage.goto(base + 'demo?demo-analytics=debug');
+  const analyticsShell = analyticsPage.frameLocator('iframe[title="Try Staple guided walkthrough"]');
+  await analyticsShell.locator('#demo-replies button').first().waitFor();
+  await analyticsShell.locator('#demo-inspect').click();
+  await analyticsShell.locator('#demo-toggle').click();
+  const analyticsFrame = analyticsPage.frames().find(frame => frame.url().includes('/demo-assets/shell.htm'))!;
+  const welcome = await analyticsFrame.evaluate(() => window.stapleDemo!.request('/demo/state'));
+  await analyticsShell.getByRole('button', {name: welcome.replies.find(reply => reply.id === 'markdown')!.text, exact: true}).click();
+  await analyticsShell.locator('#demo-status').filter({hasText: 'Agent is updating'}).waitFor({state: 'hidden'});
+  await analyticsShell.locator('#demo-inspect').click();
+  const captured = await Promise.all(events);
+  assert.deepEqual(captured.map(event => event[0]), ['demo_opened', 'demo_inspect_clicked', 'demo_reply_clicked', 'demo_inspect_clicked']);
+  assert.deepEqual(captured[2], ['demo_reply_clicked', {demo_version: 'poc-1', demo_stage: 'welcome', demo_path: 'undecided', demo_step: welcome.stepNumber, reply_id: 'markdown'}]);
+  assert.equal((captured[1]![1] as {surface: string}).surface, 'workspace');
+  assert.equal((captured[3]![1] as {surface: string}).surface, 'plan');
+  assert.deepEqual(analyticsRequests, [], 'Debug must not load the SDK or contact PostHog');
+  console.log('Demo analytics sample:', JSON.stringify(captured));
+  await analyticsContext.close();
+
+  // Load the shipped SDK adapter against a stub ingestion endpoint, never a
+  // real project. This catches import/init failures a mocked unit test cannot.
+  // PostHog filters automated browsers. Simulate a human browser only for this
+  // transport check, leaving production bot filtering enabled.
+  const sdkContext = await browser.newContext({userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'});
+  // Keep this literal: tsx's function-name helpers cannot run in page context.
+  await sdkContext.addInitScript("Object.defineProperty(navigator, 'webdriver', {get: () => false}); Object.defineProperty(navigator, 'userAgentData', {get: () => undefined});");
+  const sdkPage = await sdkContext.newPage();
+  sdkPage.on('console', message => { if (message.type() === 'error') console.error('PostHog SDK check:', message.text()); });
+  await sdkContext.route('https://posthog-poc.invalid/**', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    headers: {'access-control-allow-origin': '*', 'access-control-allow-headers': '*'}, body: '{"status":1}',
+  }));
+  await sdkPage.goto(base + '?token=analytics-must-not-leak');
+  const sdkChunk = readdirSync(join(root, 'demo-assets')).find(name => /^posthog-.*\.js$/.test(name));
+  assert.ok(sdkChunk, 'SDK must be a separate lazy-loaded chunk');
+  const sent = sdkPage.waitForRequest(request => request.url().startsWith('https://posthog-poc.invalid/') && request.method() === 'POST');
+  await sdkPage.evaluate(async moduleUrl => {
+    const {initializePostHog} = await import(moduleUrl);
+    const send = initializePostHog({key: 'phc_poc_validation', host: 'https://posthog-poc.invalid', debug: false});
+    send('demo_opened', {demo_version: 'poc-1', demo_stage: 'welcome', demo_path: 'undecided', demo_step: 1});
+  }, base + 'demo-assets/' + sdkChunk);
+  const ingestion = await sent;
+  const body = ingestion.postDataBuffer();
+  assert.ok(body?.length, 'SDK must send an ingestion payload');
+  const compression = new URL(ingestion.url()).searchParams.get('compression');
+  const json = body[0] === 0x1f ? gunzipSync(body).toString() : compression === 'base64'
+    ? Buffer.from(new URLSearchParams(body.toString()).get('data') ?? body.toString(), 'base64').toString()
+    : body.toString();
+  assert.ok(!json.includes('analytics-must-not-leak'), 'SDK metadata must not leak URL query strings');
+  const payload = JSON.parse(json);
+  const submitted = Array.isArray(payload) ? payload : payload.batch ?? [payload];
+  const opened = submitted.find((event: {event: string; properties: Record<string, unknown>}) => event.event === 'demo_opened');
+  assert.equal(opened?.properties.demo_stage, 'welcome');
+  assert.equal(opened?.properties.demo_version, 'poc-1');
+  assert.equal((await sdkContext.cookies()).filter(cookie => cookie.name.startsWith('ph_')).length, 0);
+  console.log('Demo analytics SDK sent to stub ingestion; no PostHog cookie persisted.');
+  await sdkContext.close();
+
   for (const path of ['ideas', 'markdown']) {
     const context = await browser.newContext({viewport: path === 'ideas' ? {width: 1440, height: 900} : {width: 390, height: 844}, ...(evidence ? {recordVideo: {dir: evidence, size: {width: 1280, height: 720}}} : {})});
+    // CI may have a configured project. Smoke runs must never pollute its data.
+    const ingestionHost = new URL(process.env.DEMO_POSTHOG_HOST || 'https://us.i.posthog.com').origin;
+    await context.route(ingestionHost + '/**', route => route.fulfill({status: 200, contentType: 'application/json', body: '{"status":1}'}));
     const page = await context.newPage();
     const apiRequests: string[] = [];
     const failures: string[] = [];

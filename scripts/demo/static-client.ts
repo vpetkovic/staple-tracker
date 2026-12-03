@@ -1,6 +1,19 @@
 /// <reference lib="dom" />
 import {StaticDemoSession, type StaticDemoNode} from './static-contract.js';
 import {staticReader} from './static-reader.js';
+import {createDemoTracker, type DemoAnalyticsConfig} from './analytics.js';
+
+// Replaced by the static exporter. No analytics configuration enters the real app.
+declare const DEMO_POSTHOG_KEY: string;
+declare const DEMO_POSTHOG_HOST: string;
+const analyticsConfig: DemoAnalyticsConfig = {
+  key: DEMO_POSTHOG_KEY, host: DEMO_POSTHOG_HOST,
+  debug: new URLSearchParams(location.search).get('demo-analytics') === 'debug',
+};
+const track = createDemoTracker(analyticsConfig, async () => {
+  const {initializePostHog} = await import('./posthog.js');
+  return initializePostHog(analyticsConfig);
+});
 
 const base = new URL('./', import.meta.url);
 const restore = new URLSearchParams(location.search);
@@ -13,6 +26,7 @@ const session = new StaticDemoSession(async id => {
 });
 await session.start(/^(?:start|[a-f0-9]{20})$/.test(position) ? position : 'start');
 window.stapleDemo = {
+  track,
   home: new URL('../', base).href,
   location: path => {
     const query = initialRoute ?? new URL(path, base).searchParams;
