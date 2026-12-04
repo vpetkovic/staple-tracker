@@ -33,7 +33,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { MilestoneCreateResult } from "../src/core/milestone-store.js";
 import { initWorkspace } from "../src/core/workspace.js";
@@ -191,6 +191,10 @@ afterAll(async () => {
   await browser?.close();
   ui?.close();
   if (home) rmSync(home, { recursive: true, force: true });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 async function open(focus: string, ws = WS, viewport = { width: 1440, height: 900 }, touch = false): Promise<{ page: Page; context: BrowserContext }> {
@@ -405,6 +409,10 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
   });
 
   it("asks the server nothing for a folded section, also one read before, and two reads when it is unfolded", async () => {
+    // Started work also refreshes on the server's 30-second clock bucket. Hold that
+    // clock still so these counts measure folding and writes, not a scheduled refresh.
+    // Browser timers stay real; ui-poll-clock.test.ts covers the clock-driven refresh.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const { page, context } = await open("");
     /** The one-milestone reads, by the reference each names. */
     const reads: string[] = [];
