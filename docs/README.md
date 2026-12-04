@@ -21,7 +21,19 @@ claude mcp add staple -e STAPLE_AGENT=claude -- npx -y staple-cli mcp
 ```
 
 Use `npx staple-cli@latest` to fetch the current npm release. Pushing source changes
-does not publish a new version; releases are cut from version tags.
+does not publish a new version; publishing a stable GitHub release starts the npm
+release workflow.
+
+To ship a version, open the repository's **Releases** page, choose **Draft a new
+release**, create a tag such as `v0.3.0` targeting the current `master`, and publish
+the release. The workflow takes the package version from the tag, runs the build,
+tests and clean-install checks, then publishes `staple-cli` with its bundled agent
+skill to npm. No version-bump PR is needed. The committed package version is a
+development baseline; the release tag determines the published version.
+
+Use a new stable `vX.Y.Z` tag for each release. Drafts, prereleases and tag pushes
+alone do not publish to npm. If publication fails, rerun the failed workflow after
+fixing the cause; npm versions that have already been published cannot be reused.
 
 **Already set up?** Find what you want to do below. Guides walk you through a task;
 the reference pages at the end are for looking things up.

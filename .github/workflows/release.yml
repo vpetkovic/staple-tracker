@@ -1,18 +1,26 @@
 name: Release
 
-# Publishing is reachable ONLY via a version tag push (refs/tags/v*).
-# No branch triggers, no workflow_dispatch, no schedule. Authentication is
-# npm trusted publishing (OIDC) — there is no NPM_TOKEN secret anywhere.
+# Publishing a stable GitHub release is the only publishing trigger.
+# Its vX.Y.Z tag supplies the package version; no version-bump commit is needed.
+# Authentication uses npm trusted publishing (OIDC), with no NPM_TOKEN secret.
 on:
-  push:
-    tags:
-      - "v*"
+  release:
+    types: [published]
+
+# Serialize publications so registry verification cannot race another release.
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name }}
 
 permissions:
   contents: read
 
 jobs:
   gates:
+    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
     name: Gates + clean-machine drill
     runs-on: ubuntu-latest
     steps:
@@ -24,6 +32,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+
+      - name: Prepare version from release tag
+        run: node scripts/prepare-release.mjs
 
       - name: Install dependencies
         run: npm ci
@@ -87,17 +98,19 @@ jobs:
           npm install -g npm@11
           npm --version
 
+      - name: Prepare version from release tag
+        run: node scripts/prepare-release.mjs
+
       - name: Install dependencies
         run: npm ci
 
       - name: Build package artifact
         run: npm run build:package
 
-      # Refuse to publish unless the tag, the source package.json, and the
-      # built dist-package/package.json all agree on the version.
+      # Verify the release version reached both source and built metadata.
       - name: Verify tag matches package versions
         run: |
-          tag="${GITHUB_REF_NAME}"
+          tag="${RELEASE_TAG}"
           tag_version="${tag#v}"
           src_version="$(node -p "require('./package.json').version")"
           dist_version="$(node -p "require('./dist-package/package.json').version")"
@@ -118,7 +131,7 @@ jobs:
       # about 4.5 minutes after npm accepted it. Wait up to 10.
       - name: Verify published version matches tag
         run: |
-          expected="${GITHUB_REF_NAME#v}"
+          expected="${RELEASE_TAG#v}"
           for i in $(seq 1 30); do
             actual="$(npm view staple-cli version 2>/dev/null || true)"
             if [ "${actual}" = "${expected}" ]; then
