@@ -42,6 +42,10 @@ body { font-family: var(--font-sans), sans-serif; background: var(--background);
 .demo-counter { white-space: nowrap; font: 11px var(--font-mono), monospace; color: var(--muted-foreground); }
 .demo-tools > span { text-align: right; }
 #demo-root button:focus-visible, .demo-messages:focus-visible { outline: 2px solid var(--foreground); outline-offset: 2px; }
+@media (min-width: 901px) {
+  #demo-root.demo-agent-collapsed { grid-template-rows: 40px minmax(0, 1fr); }
+  .demo-minimized { position: fixed; z-index: 50; right: 12px; bottom: 8px; margin: 0; }
+}
 @media (max-width: 900px) {
   #demo-root, #demo-root.demo-agent-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: 40px minmax(0, 1fr) calc(60px + env(safe-area-inset-bottom)); }
   .demo-terminal { position: fixed; z-index: 50; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); margin: 0; height: min(70dvh, 600px); box-shadow: 0 -8px 36px #0003; }
