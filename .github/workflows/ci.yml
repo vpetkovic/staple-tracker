@@ -1,7 +1,7 @@
 name: CI
 
 # Gates only. This workflow never publishes anything; publishing lives
-# exclusively in release.yml and is reachable only via a v* tag ref.
+# exclusively in release.yml when a stable GitHub release is published.
 on:
   push:
     branches: [master]
