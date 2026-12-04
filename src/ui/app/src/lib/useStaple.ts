@@ -142,6 +142,28 @@ export function startPolling(options: PollingOptions): () => void {
 }
 
 /**
+ * A write on this page refreshes it once: the fingerprint is read and adopted as the baseline,
+ * then the page refetches. The poll can land between the write and that read; it has then
+ * seen the new fingerprint and refetched already, so a second refetch is skipped. A write that
+ * left the fingerprint where it was still refetches, and so does a failed read.
+ */
+export function refreshAfterWrite(
+  fingerprint: { current: string | null },
+  read: () => Promise<{ fingerprint: string }>,
+  advance: () => void,
+): Promise<void> {
+  const shown = fingerprint.current;
+  return read().then(
+    ({ fingerprint: next }) => {
+      if (next !== shown && next === fingerprint.current) return;
+      fingerprint.current = next;
+      advance();
+    },
+    () => advance(),
+  );
+}
+
+/**
  * Ticks whenever the workspace data changed under us. Also exposes a manual bump, so a
  * write can refresh immediately instead of waiting up to a poll interval for its own
  * change to come back around.
@@ -158,21 +180,10 @@ export function useDataVersion(onAuthError: (error: AuthError) => void): {
   const advance = useCallback(() => setVersion((v) => v + 1), []);
 
   /**
-   * A write on this page refreshes it — and only once. The write also changed the data
-   * fingerprint, so the next poll would see "something changed" and refetch everything a
-   * second time. So the fingerprint is read FIRST and adopted as the baseline, then the page
-   * refetches: everything that fingerprint covers is in the refetch, and the poll recognises
-   * it as already shown. If the read fails the page refetches anyway.
+   * A write on this page refreshes it, once (refreshAfterWrite): the write also moved the
+   * fingerprint, and the poll must not refetch for it a second time.
    */
-  const bump = useCallback(() => {
-    getPoll().then(
-      ({ fingerprint: next }) => {
-        fingerprint.current = next;
-        advance();
-      },
-      () => advance(),
-    );
-  }, [advance]);
+  const bump = useCallback(() => void refreshAfterWrite(fingerprint, getPoll, advance), [advance]);
 
   useEffect(
     () => startPolling({ poll: getPoll, fingerprint, onChange: advance, onAuthError: (error) => authRef.current(error) }),

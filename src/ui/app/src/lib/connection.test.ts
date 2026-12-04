@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthError } from "./api";
-import { RECONNECTING_AFTER_MS, createConnectionTracker, currentConnection, startPolling } from "./useStaple";
+import { RECONNECTING_AFTER_MS, createConnectionTracker, currentConnection, refreshAfterWrite, startPolling } from "./useStaple";
 
 describe("whether the server is answering", () => {
   it("is live while polls are answered, however far apart they are", () => {
@@ -80,5 +80,47 @@ describe("the page's poll loop", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(currentConnection()).toBe("live");
     again.stop();
+  });
+});
+
+describe("a write's refresh", () => {
+  it("refetches once with the fingerprint the write left", async () => {
+    const fingerprint = { current: "f1" as string | null };
+    const advance = vi.fn();
+    await refreshAfterWrite(fingerprint, async () => ({ fingerprint: "f2" }), advance);
+    expect(fingerprint.current).toBe("f2");
+    expect(advance).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not refetch again when a poll answered first with the write's fingerprint and refetched", async () => {
+    const fingerprint = { current: "f1" as string | null };
+    const advance = vi.fn();
+    const refreshed = refreshAfterWrite(
+      fingerprint,
+      async () => {
+        // The page's poll landed between the write and this read: it saw f2 and refetched.
+        fingerprint.current = "f2";
+        advance();
+        return { fingerprint: "f2" };
+      },
+      advance,
+    );
+    await refreshed;
+    expect(advance).toHaveBeenCalledTimes(1);
+  });
+
+  it("still refetches when the write left the fingerprint where it was", async () => {
+    const fingerprint = { current: "f1" as string | null };
+    const advance = vi.fn();
+    await refreshAfterWrite(fingerprint, async () => ({ fingerprint: "f1" }), advance);
+    expect(advance).toHaveBeenCalledTimes(1);
+  });
+
+  it("refetches anyway when the fingerprint cannot be read", async () => {
+    const fingerprint = { current: "f1" as string | null };
+    const advance = vi.fn();
+    await refreshAfterWrite(fingerprint, async () => Promise.reject(new Error("down")), advance);
+    expect(fingerprint.current).toBe("f1");
+    expect(advance).toHaveBeenCalledTimes(1);
   });
 });
