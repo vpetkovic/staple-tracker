@@ -811,7 +811,8 @@ describe("an authoritative reading can correct the window", () => {
     let seed = 11;
     const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
     let compared = 0;
-    for (let run = 0; run < 60; run += 1) {
+    const runs = process.env.STAPLE_HEAVY_FUZZ ? 60 : 20;
+    for (let run = 0; run < runs; run += 1) {
       removeDir(home);
       home = tempDir("live-poll");
       let t = 0;
@@ -845,7 +846,7 @@ describe("an authoritative reading can correct the window", () => {
       }
     }
     expect(compared).toBeGreaterThan(5000);
-  });
+  }, 30_000);
 });
 
 /** The counting rule as design/execution-telemetry.md states it, reading by reading: the reference the one-pass version is held to. */

@@ -863,7 +863,7 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
 
   it("saving a setting reloads the page's data once, not once for the write and again for the poll", async () => {
     const { page: p, context } = await page("/?ws=alpha&view=tasks&settings=statuses", DESK);
-    await settle(p, 1800);
+    await p.waitForTimeout(1800);
     const reads: string[] = [];
     p.on("request", (request) => {
       if (request.url().includes("/api/issues")) reads.push(request.url());
@@ -874,7 +874,7 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     // DELIBERATELY CHANGED: the Statuses footer names its button "Save".
     await p.getByRole("button", { name: "Save", exact: true }).click();
     // Past two poll intervals: a second reload would have happened by now.
-    await settle(p, 4000);
+    await p.waitForTimeout(4000);
     expect(reads).toHaveLength(1);
     await context.close();
   }, 30_000);
