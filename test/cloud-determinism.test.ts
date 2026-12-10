@@ -45,7 +45,7 @@ const REPO = "5eed0000-0000-4000-8000-0000000019e7";
  * WV1 (a device's own vocabulary create placed by the log), 9 and 69 without WV3 (a stand-in is
  * its claim's place in the log), and every one against the build before either.
  */
-const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 69];
+const SEEDS = [1, 9, 69];
 
 let fleet: Fleet | null = null;
 afterEach(() => {

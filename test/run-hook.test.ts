@@ -19,7 +19,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
+import { REPO_ROOT, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
+import { initWorkspace } from "../src/core/workspace.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 const ACTOR = "hook-bot";
 const SAMPLE = JSON.parse(readFileSync(join(REPO_ROOT, "test/fixtures/run-hook/claude-stop.json"), "utf8")) as Record<string, unknown>;
@@ -49,7 +51,7 @@ function env(extra: Record<string, string> = {}): Record<string, string> {
 }
 
 function cli(cwd: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}): Result {
-  const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args], {
+  const result = spawnSync(process.execPath, cliNodeArgs(args), {
     cwd,
     env: env(options.env),
     input: options.input ?? "",
@@ -69,10 +71,21 @@ function ok(cwd: string, args: string[], options: { env?: Record<string, string>
 function workspace(titles: string[]): { dir: string; epic: string; refs: string[] } {
   const dir = tempDir("run-hook-ws");
   cleanup.push(dir);
-  ok(dir, ["init"]);
-  const epic = ok(dir, ["new", "The epic", "--kind", "epic"]).identifier as string;
-  const refs = titles.map((title) => ok(dir, ["new", title, "--parent", epic]).identifier as string);
-  return { dir, epic, refs };
+  const prevHome = process.env.STAPLE_HOME;
+  process.env.STAPLE_HOME = join(home, ".staple");
+  try {
+    const ws = initWorkspace({ dir });
+    try {
+      const epic = ws.store.createIssue({ title: "The epic", kind: "epic" }).identifier;
+      const refs = titles.map((title) => ws.store.createIssue({ title, parent: epic }).identifier);
+      return { dir, epic, refs };
+    } finally {
+      ws.store.db.close();
+    }
+  } finally {
+    if (prevHome === undefined) delete process.env.STAPLE_HOME;
+    else process.env.STAPLE_HOME = prevHome;
+  }
 }
 
 function checkpoint(dir: string, ref: string): void {

@@ -34,6 +34,7 @@ import { initWorkspace } from "../src/core/workspace.js";
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, checkpointArgs, runCli, startMcpClient } from "./fixtures/contract-support.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 const REPO = "5eed0000-0000-4000-8000-000000000170";
 const DAY = 24 * 60 * 60 * 1000;
@@ -135,7 +136,7 @@ describe("a number that moved under the process holding it", () => {
     const blocker = c.b.store.createIssue({ title: "What B's second waits on" });
     c.b.store.setBlockedBy(c.mine.id, [blocker.id], "agent-b");
 
-    const child = spawn(process.execPath, [TSX_CLI, CLI_ENTRY, "wait", "TRA-4", "--db", c.b.dbPath, "--json", "--timeout", "60", "--interval", "100"], {
+    const child = spawn(process.execPath, cliNodeArgs(["wait", "TRA-4", "--db", c.b.dbPath, "--json", "--timeout", "60", "--interval", "100"]), {
       cwd: REPO_ROOT,
       env: { ...process.env, ...env(c.b, "waiter"), NODE_NO_WARNINGS: "1" },
     });
@@ -145,11 +146,11 @@ describe("a number that moved under the process holding it", () => {
     child.stdout.on("data", (chunk: string) => (stdout += chunk));
     const done = new Promise<number>((resolve) => child.on("close", (code) => ((exited = true), resolve(code ?? 0))));
     // Let it resolve TRA-4 before anything moves.
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    await new Promise((resolve) => setTimeout(resolve, 700));
     expect(exited).toBe(false);
 
     const moved = await c.settle();
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await new Promise((resolve) => setTimeout(resolve, 400));
     // TRA-4 is A's now, and ready; the wait is on B's, which is still blocked.
     expect(exited).toBe(false);
 

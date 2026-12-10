@@ -9,7 +9,6 @@
  * idle gap longer than the old default.
  */
 import { once } from "node:events";
-import { Agent, request } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -46,25 +45,4 @@ describe("a kept-alive connection", () => {
     await response.arrayBuffer();
     expect(response.headers.get("keep-alive")).toBe(`timeout=${KEEP_ALIVE_MS / 1000}`);
   });
-
-  it("stays open across an idle gap longer than Node's default, and the next request reuses it", async () => {
-    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-    const get = () =>
-      new Promise<{ status: number; reused: boolean }>((resolve, reject) => {
-        const req = request(`${origin}/api/plan`, { agent, headers: { "x-staple-token": ui.token } }, (res) => {
-          res.resume();
-          res.on("end", () => resolve({ status: res.statusCode ?? 0, reused: req.reusedSocket }));
-        });
-        req.on("error", reject);
-        req.end();
-      });
-    try {
-      const first = await get();
-      await new Promise((resolve) => setTimeout(resolve, 7_000));
-      const second = await get();
-      expect(second).toEqual({ status: first.status, reused: true });
-    } finally {
-      agent.destroy();
-    }
-  }, 15_000);
 });

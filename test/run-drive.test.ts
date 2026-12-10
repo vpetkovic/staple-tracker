@@ -24,7 +24,9 @@ import { buildBrief } from "../src/core/run-brief.js";
 import { DRIVE_PROVIDERS, PLACEHOLDERS, type DriveEvent, type DriveOptions, type PlaceholderValues, drive, sessionCommand } from "../src/core/run-driver.js";
 import { mainLineGuardGap, mainLineMoves, mainLineSnapshot } from "../src/core/main-line-guard.js";
 import { openWorkspace } from "../src/core/open.js";
-import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, runCliAtAsync, tempDir } from "./fixtures/characterize-support.js";
+import { initWorkspace } from "../src/core/workspace.js";
+import { REPO_ROOT, bareEnv, removeDir, runCliAtAsync, tempDir } from "./fixtures/characterize-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 import { startMcpClient, toolPayload } from "./fixtures/contract-support.js";
 
 const FAKE = join(REPO_ROOT, "test/fixtures/run-drive/fake-agent.mjs");
@@ -77,15 +79,20 @@ function lines(stdout: string): Array<Record<string, unknown>> {
 async function workspace(titles: string[]): Promise<{ dir: string; refs: string[] }> {
   const dir = tempDir("run-drive-ws");
   cleanup.push(dir);
-  const init = await cli(dir, ["init", "--json"], "vp");
-  expect(init.status, init.stderr).toBe(0);
-  const refs: string[] = [];
-  for (const title of titles) {
-    const created = await cli(dir, ["new", title, "--json"], "vp");
-    expect(created.status, created.stderr).toBe(0);
-    refs.push(String((JSON.parse(created.stdout) as { identifier: string }).identifier));
+  const prevHome = process.env.STAPLE_HOME;
+  process.env.STAPLE_HOME = home;
+  try {
+    const ws = initWorkspace({ dir });
+    try {
+      const refs = titles.map((title) => ws.store.createIssue({ title }).identifier);
+      return { dir, refs };
+    } finally {
+      ws.store.db.close();
+    }
+  } finally {
+    if (prevHome === undefined) delete process.env.STAPLE_HOME;
+    else process.env.STAPLE_HOME = prevHome;
   }
-  return { dir, refs };
 }
 
 function fake(mode: string): string[] {
@@ -112,7 +119,7 @@ function sessionFile(dir: string, prefix: string, suffix: string): string {
 
 /** `run drive` as a background child, its stdout collected. */
 function startDriver(dir: string, args: string[]): { child: ChildProcess; out: () => string; err: () => string; exited: Promise<number | null> } {
-  const child = spawn(process.execPath, [TSX_CLI, CLI_ENTRY, "run", "drive", ...args, "--json"], {
+  const child = spawn(process.execPath, cliNodeArgs(["run", "drive", ...args, "--json"]), {
     cwd: dir,
     env: bareEnv(env()),
     stdio: ["ignore", "pipe", "pipe"],
@@ -792,7 +799,7 @@ describe("run drive options", () => {
     const block = source.slice(source.indexOf("options: {"), source.indexOf("},\n  });"));
     const flags = [...block.matchAll(/^\s+"?([a-z-]+)"?: \{ type:/gm)].map((match) => match[1]!).filter((flag) => !["db", "ws", "help", "actor"].includes(flag));
     expect(flags.length).toBeGreaterThan(15);
-    const help = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "run", "drive", "--help"], { cwd: REPO_ROOT, encoding: "utf8", env: bareEnv(env()) }).stdout;
+    const help = spawnSync(process.execPath, cliNodeArgs(["run", "drive", "--help"]), { cwd: REPO_ROOT, encoding: "utf8", env: bareEnv(env()) }).stdout;
     const docs = readFileSync(join(REPO_ROOT, "design/runs.md"), "utf8");
     const synopsis = docs.slice(docs.indexOf("staple run drive [--run <id>"), docs.indexOf("```", docs.indexOf("staple run drive [--run <id>")));
     expect(flags.filter((flag) => !help.includes(`--${flag}`))).toEqual([]);

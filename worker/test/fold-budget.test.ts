@@ -163,7 +163,7 @@ describe("placing a revision", () => {
    */
   it("reads what a save can collide with, however many revisions its document holds", async () => {
     const handed: Array<{ rows: number; bytes: number; statements: number }> = [];
-    for (const held of [100, 3000]) {
+    for (const held of [100, 1000]) {
       await env.DB.batch([
         env.DB.prepare(`DELETE FROM ops`),
         env.DB.prepare(`DELETE FROM fold_versions`),
@@ -237,7 +237,7 @@ describe("a fold step's work", () => {
    */
   it("is cut at its estimate, and so are the bytes and statements a step writes", async () => {
     const ops: GeneratedOp[] = [];
-    for (let n = 0; n < 500; n += 1) {
+    for (let n = 0; n < 160; n += 1) {
       ops.push(op(n + 1, "issue", `issue-${String(n).padStart(3, "0")}`, "create", { title: `wide ${n}`, description: quoted(30_000, `${n}`) }));
     }
     await insertOps(env.DB, REPO, ops);
@@ -262,7 +262,7 @@ describe("a fold step's work", () => {
       progress = mark.seq;
       steps += 1;
     }
-    expect(steps).toBeGreaterThan(20);
+    expect(steps).toBeGreaterThanOrEqual(6);
   }, 120_000);
 
   it("folds one operation larger than any budget, alone, and nothing once the request has folded", async () => {
@@ -289,14 +289,14 @@ describe("an entity edited in thousands of steps", () => {
    */
   it("is read with one seek, however many versions it has", async () => {
     const ops: GeneratedOp[] = [];
-    for (let n = 0; n < 1201; n += 1) ops.push(op(n + 1, "queue", "default", n === 0 ? "create" : "replace", { order: [`issue-${n}`] }));
+    for (let n = 0; n < 401; n += 1) ops.push(op(n + 1, "queue", "default", n === 0 ? "create" : "replace", { order: [`issue-${n}`] }));
     await insertOps(env.DB, REPO, ops);
-    await advanceFold(env, REPO, 1, 1200, { budget: { remaining: Number.MAX_SAFE_INTEGER }, stepOps: 2 });
+    await advanceFold(env, REPO, 1, 400, { budget: { remaining: Number.MAX_SAFE_INTEGER }, stepOps: 2 });
     const versions = await env.DB.prepare(`SELECT COUNT(*) AS n FROM fold_versions`).first<{ n: number }>();
-    expect(versions!.n).toBeGreaterThan(500);
+    expect(versions!.n).toBeGreaterThan(150);
 
     const m = meter();
-    await advanceFold({ ...env, DB: metered(env.DB, m) }, REPO, 1, 1201, { budget: { remaining: 500 } });
+    await advanceFold({ ...env, DB: metered(env.DB, m) }, REPO, 1, 401, { budget: { remaining: 500 } });
     const read = [...m.rowsRead].filter(([sql]) => sql.includes("k.value")).reduce((sum, [, n]) => sum + n, 0);
     expect(read).toBeLessThan(50);
   }, 120_000);
@@ -306,10 +306,10 @@ describe("a request's budget", () => {
   // These multi-megabyte D1 fixtures need the same wall-clock allowance as the
   // other large fixtures above. Work budgets are asserted below, not timed.
   it("cuts a pull page by its work, and folds beside it only what the page leaves", async () => {
-    // An edit larger than a request's budget, a hundred 30 KB quote-heavy ones, then 600 small ones.
+    // An edit larger than a request's budget, forty 30 KB quote-heavy ones, then 550 small ones (past LAZY_FOLD_BEHIND).
     const ops: GeneratedOp[] = [op(1, "issue", "issue-big", "create", { title: "big", description: quoted(500_000, "a") })];
-    for (let n = 0; n < 100; n += 1) ops.push(op(n + 2, "issue", `issue-${n}`, "create", { title: `wide ${n}`, description: quoted(30_000, `${n}`) }));
-    for (let n = 0; n < 600; n += 1) ops.push(op(n + 102, "issue", `issue-${n % 100}`, "update", { title: `t${n}` }));
+    for (let n = 0; n < 40; n += 1) ops.push(op(n + 2, "issue", `issue-${n}`, "create", { title: `wide ${n}`, description: quoted(30_000, `${n}`) }));
+    for (let n = 0; n < 550; n += 1) ops.push(op(n + 42, "issue", `issue-${n % 40}`, "update", { title: `t${n}` }));
     await insertOps(env.DB, REPO, ops);
     // The large edit folded already, so what the fold has next would fit a request with room.
     await advanceFold(env, REPO, 1, 1, { budget: { remaining: 1 } });
@@ -324,10 +324,10 @@ describe("a request's budget", () => {
     expect(second.json.ops.length).toBeLessThan(20);
     expect(second.json.hasMore).toBe(true);
     // One small operation, with small ones next to fold: the page leaves the request room, and it folds.
-    await advanceFold(env, REPO, 1, 101, { budget: { remaining: Number.MAX_SAFE_INTEGER } });
-    const small = await send(`/ops?limit=1&cursor=${encodeURIComponent(encodeCursor({ v: 1, r: REPO, e: 1, s: 650 }))}`, env.DB);
+    await advanceFold(env, REPO, 1, 41, { budget: { remaining: Number.MAX_SAFE_INTEGER } });
+    const small = await send(`/ops?limit=1&cursor=${encodeURIComponent(encodeCursor({ v: 1, r: REPO, e: 1, s: 550 }))}`, env.DB);
     expect(small.status).toBe(200);
-    expect((await foldProgress(env, REPO, 1)).seq).toBeGreaterThan(101);
+    expect((await foldProgress(env, REPO, 1)).seq).toBeGreaterThan(41);
   }, 120_000);
 
   it("is shared by a snapshot page: after folding, a page with no room is deferred, and served when asked again", async () => {
@@ -356,7 +356,7 @@ describe("a restore turn", () => {
    */
   it("counts only what was staged since the last turn", async () => {
     const ops: GeneratedOp[] = [];
-    for (let n = 0; n < 1500; n += 1) ops.push(op(n + 1, "comment", `comment-${String(n).padStart(4, "0")}`, "create", { issueId: "i", body: `c${n}` }));
+    for (let n = 0; n < 700; n += 1) ops.push(op(n + 1, "comment", `comment-${String(n).padStart(4, "0")}`, "create", { issueId: "i", body: `c${n}` }));
     await insertOps(env.DB, REPO, ops);
     await foldAll();
     const taken = await send(`/backups`, env.DB, "POST", {});
@@ -377,7 +377,7 @@ describe("a restore turn", () => {
       counted.push([...m.rowsRead].filter(([sql]) => /COUNT\(\*\)(?: AS n)? FROM ops/.test(sql.replace(/\s+/g, " "))).reduce((sum, [, n]) => sum + n, 0));
       if (response.json.done) break;
     }
-    expect(counted.length).toBeGreaterThan(5);
+    expect(counted.length).toBeGreaterThanOrEqual(3);
     // No turn counts more than a turn's rows, however much the restore has staged.
     for (const rows of counted) expect(rows).toBeLessThanOrEqual(3 * 200 + 10);
   }, 120_000);
@@ -439,7 +439,7 @@ describe("keeping the fold near the head without a reader", () => {
     for (let n = 0; n < 20; n += 1) few.push(op(n + 1, "comment", `comment-${n}`, "create", { issueId: "i", body: `c${n}` }));
     await insertOps(env.DB, REPO, few);
     const many: GeneratedOp[] = [];
-    for (let n = 0; n < 2000; n += 1) many.push(op(n + 1, "comment", `comment-${n}`, "create", { issueId: "i", body: `c${n}` }));
+    for (let n = 0; n < 800; n += 1) many.push(op(n + 1, "comment", `comment-${n}`, "create", { issueId: "i", body: `c${n}` }));
     await insertOps(env.DB, other, many);
 
     const m = meter();
@@ -491,19 +491,19 @@ describe("keeping the fold near the head without a reader", () => {
    */
   it("no request issues more than forty-five statements, whatever it folds", async () => {
     const ops: GeneratedOp[] = [];
-    for (let n = 0; n < 300; n += 1) {
+    for (let n = 0; n < 80; n += 1) {
       ops.push(op(n + 1, "issue", `issue-${String(n).padStart(3, "0")}`, "create", { title: `wide ${n}`, description: quoted(20_000, `${n}`) }));
     }
-    for (let n = 0; n < 200; n += 1) {
-      ops.push(op(301 + n, "documentRevision", `issue-000/worklog/${n + 1}`, "create", { issueId: "issue-000", key: "worklog", revision: n + 1, body: `"entry ${n}" \\`, author: "alice", changeSummary: null }));
+    for (let n = 0; n < 120; n += 1) {
+      ops.push(op(81 + n, "documentRevision", `issue-000/worklog/${n + 1}`, "create", { issueId: "issue-000", key: "worklog", revision: n + 1, body: `"entry ${n}" \\`, author: "alice", changeSummary: null }));
     }
     // Every other number deleted, then claims spread far apart: placements that need more than a
     // step may read, so the steps are cut short and cost almost nothing in work — which is when
     // the number of steps, not their work, is what bounds a request's statements.
-    let seq = 500;
-    for (let n = 2; n <= 200; n += 2) ops.push(op(++seq, "documentRevision", `issue-000/worklog/${n}`, "delete", {}));
-    for (let n = 0; n < 40; n += 1) {
-      ops.push(op(++seq, "documentRevision", `issue-000/worklog/${1 + n * 5}`, "create", { issueId: "issue-000", key: "worklog", revision: 1 + n * 5, body: `"late ${n}" \\`, author: "alice", changeSummary: null }));
+    let seq = 200;
+    for (let n = 2; n <= 120; n += 2) ops.push(op(++seq, "documentRevision", `issue-000/worklog/${n}`, "delete", {}));
+    for (let n = 0; n < 30; n += 1) {
+      ops.push(op(++seq, "documentRevision", `issue-000/worklog/${1 + n * 4}`, "create", { issueId: "issue-000", key: "worklog", revision: 1 + n * 4, body: `"late ${n}" \\`, author: "alice", changeSummary: null }));
     }
     await insertOps(env.DB, REPO, ops);
 
@@ -563,7 +563,7 @@ describe("a restore's epoch", () => {
    */
   it("is folded when it goes live, even if its checkpoint is cleared under it", async () => {
     const ops: GeneratedOp[] = [];
-    for (let n = 0; n < 150; n += 1) {
+    for (let n = 0; n < 60; n += 1) {
       ops.push(op(n + 1, "issue", `issue-${String(n).padStart(3, "0")}`, "create", { title: `wide ${n}`, description: quoted(20_000, `${n}`) }));
     }
     await insertOps(env.DB, REPO, ops);

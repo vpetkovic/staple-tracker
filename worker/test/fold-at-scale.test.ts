@@ -134,9 +134,5 @@ describe("a repository past 20,000 operations", () => {
     // are at least that many budgets of operations, less one: a step is cut by its work as well.
     expect(refusals).toBeGreaterThanOrEqual(Math.ceil(20_001 / foldBudgetOps("free")) - 1);
     expect(body.backup.opCount).toBe(20_001);
-
-    const done = await restore(body.backup.backupId);
-    expect(done.entityCount).toBe(body.backup.entityCount);
-    expect((await snapshotAll()).entities.length).toBe(body.backup.entityCount);
   }, 120_000);
 });

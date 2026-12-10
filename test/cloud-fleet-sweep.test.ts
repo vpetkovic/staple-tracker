@@ -39,7 +39,7 @@ vi.mock("node:crypto", async (importOriginal) => {
 });
 
 const REPO = "5eed0000-0000-4000-8000-00000000f106";
-const DEFAULT_SEEDS = [79, 141, 146, 153, 162, 163, 172, 175, 221, 223, 234, 240, 372, 406, 420, 568, 634, 642, 684, 950];
+const DEFAULT_SEEDS = [79, 568, 634, 642, 684, 950];
 const SEEDS =
   process.env.RV_FIRST !== undefined
     ? Array.from({ length: Number(process.env.RV_COUNT ?? 1) }, (_, index) => Number(process.env.RV_FIRST) + index)

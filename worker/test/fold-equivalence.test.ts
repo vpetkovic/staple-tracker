@@ -131,7 +131,8 @@ async function compareAt(repoId: string, epoch: number, cutoff: number, random: 
   }
 }
 
-const SEEDS = Array.from({ length: 24 }, (_, index) => 1000 + index * 37);
+const HEAVY_FUZZ = process.env.STAPLE_HEAVY_FUZZ === "1";
+const SEEDS = Array.from({ length: HEAVY_FUZZ ? 24 : 6 }, (_, index) => 1000 + index * 37);
 
 describe("the checkpoint reproduces the single-pass fold", () => {
   it.each(SEEDS)("seed %i: at every cutoff, whatever the steps and budgets", async (seed) => {
@@ -140,7 +141,7 @@ describe("the checkpoint reproduces the single-pass fold", () => {
     await repoRow(repoId);
     const ops = generateLog({
       seed,
-      count: 150 + Math.floor(random() * 1500),
+      count: HEAVY_FUZZ ? 150 + Math.floor(random() * 1500) : 120 + Math.floor(random() * 350),
       pool: 6 + Math.floor(random() * 30),
       registry: seed % 3 === 0,
     });
@@ -163,7 +164,9 @@ describe("the checkpoint reproduces the single-pass fold", () => {
       expect(mark.seq).toBeGreaterThan(progress);
       progress = mark.seq;
       rounds += 1;
-      await compareAt(repoId, 1, someCutoff(ops, progress, random), random, `seed=${seed} round=${rounds}`);
+      if (HEAVY_FUZZ || rounds % 2 === 1) {
+        await compareAt(repoId, 1, someCutoff(ops, progress, random), random, `seed=${seed} round=${rounds}`);
+      }
     }
     await compareAt(repoId, 1, head, random, `seed=${seed} head`);
   }, 120_000);
@@ -179,16 +182,16 @@ describe("long revision histories and wide states, in steps of every size down t
    * placement reads and walk are all random — a step of one operation often, and a budget spent so
    * that a step folds nothing — and compared with `foldLog` at cutoffs along the way.
    */
-  const HEAVY = Array.from({ length: 10 }, (_, index) => 5000 + index * 101);
+  const HEAVY = Array.from({ length: HEAVY_FUZZ ? 10 : 3 }, (_, index) => 5000 + index * 101);
   it.each(HEAVY)("seed %i", async (seed) => {
     const random = prng(seed * 31337);
     const repoId = `heavy-${seed}`;
     await repoRow(repoId);
     const ops = generateLog({
       seed,
-      count: 700 + Math.floor(random() * 1300),
+      count: HEAVY_FUZZ ? 700 + Math.floor(random() * 1300) : 250 + Math.floor(random() * 300),
       pool: 8,
-      heavyRevisions: 150,
+      heavyRevisions: HEAVY_FUZZ ? 150 : 60,
       wide: seed % 2 === 0 ? 2 : 0,
     });
     await insertOps(env.DB, repoId, ops);
@@ -230,11 +233,16 @@ describe("the snapshot route serves the single-pass fold", () => {
    * cursor from an older Worker takes, since this one never handed it out. The wire form
    * is `toWireEntity` in `src/snapshot.ts`, rebuilt from the oracle's entities.
    */
-  it.each(SEEDS.slice(0, 6))("seed %i", async (seed) => {
+  it.each(HEAVY_FUZZ ? SEEDS.slice(0, 6) : [SEEDS[0]!, SEEDS[2]!])("seed %i", async (seed) => {
     const random = prng(seed * 104729);
     const token = await seedRepo();
     const repoId = "11111111-1111-4111-8111-111111111111";
-    const ops = generateLog({ seed, count: 300 + Math.floor(random() * 1200), pool: 10, registry: seed % 3 === 0 });
+    const ops = generateLog({
+      seed,
+      count: HEAVY_FUZZ ? 300 + Math.floor(random() * 1200) : 180 + Math.floor(random() * 250),
+      pool: 10,
+      registry: seed % 3 === 0,
+    });
     await insertOps(env.DB, repoId, ops);
     const head = ops[ops.length - 1]!.seq;
     const protocol = seed % 3 === 0 ? 2 : 1;
