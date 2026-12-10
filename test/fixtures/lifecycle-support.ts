@@ -15,10 +15,8 @@
  * status `src/commands/open.ts` chose.
  */
 import { spawn } from "node:child_process";
-import { join } from "node:path";
-import { bareEnv, CLI_ENTRY, REPO_ROOT } from "./characterize-support.js";
-
-const TSX_LOADER = join(REPO_ROOT, "node_modules/tsx/dist/loader.mjs");
+import { bareEnv } from "./characterize-support.js";
+import { directCliNodeArgs } from "./test-bundles.js";
 
 export interface LifecycleProcess {
   pid: number | undefined;
@@ -51,7 +49,7 @@ export function spawnCli(
     nodeArgs?: string[];
   },
 ): LifecycleProcess {
-  const child = spawn(process.execPath, ["--import", TSX_LOADER, ...(options.nodeArgs ?? []), CLI_ENTRY, ...args], {
+  const child = spawn(process.execPath, directCliNodeArgs(args, options.nodeArgs ?? []), {
     cwd: options.cwd,
     env: bareEnv(options.env ?? {}),
   });

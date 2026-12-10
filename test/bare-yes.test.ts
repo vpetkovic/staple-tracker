@@ -32,6 +32,7 @@ import {
   tempDir,
 } from "./fixtures/characterize-support.js";
 import { BARE_NON_TTY_MESSAGE, BARE_YES_NON_TTY_MESSAGE } from "../src/commands/bare.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let root: string;
@@ -185,7 +186,7 @@ describe("bare `staple` without --yes and without a terminal (pinned unchanged)"
  * probes. BSD (macOS) and util-linux spell the invocation differently.
  */
 function spawnUnderPty(cwd: string, env: Record<string, string>, cliArgs: string[]) {
-  const inner = [process.execPath, TSX_CLI, CLI_ENTRY, ...cliArgs];
+  const inner = [process.execPath, ...cliNodeArgs(cliArgs)];
   const args =
     process.platform === "darwin"
       ? ["-q", "/dev/null", ...inner]

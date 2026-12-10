@@ -21,6 +21,7 @@
  *     `detail.retryable`, and the CLI's exit code.
  */
 import { spawn, spawnSync } from "node:child_process";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -175,7 +176,7 @@ function scenario(
 /** `staple …` in the scenario's workspace. Async, so this process can keep serving the fake. */
 function staple(s: Scenario, ...args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [TSX, CLI, ...args], {
+    const child = spawn(process.execPath, cliNodeArgs(args), {
       cwd: s.dir,
       env: { ...process.env, STAPLE_HOME: s.home, STAPLE_AGENT: "error-codes", NODE_NO_WARNINGS: "1" },
     });

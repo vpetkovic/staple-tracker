@@ -20,6 +20,7 @@ import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { checkpointArgs, mcpEnvelope, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let mcp: McpHarness;
@@ -29,7 +30,7 @@ const WS = "readviews";
 const OTHER = "elsewhere";
 
 async function run(args: string[], agent = "agent-cli"): Promise<{ status: number; stdout: string; stderr: string }> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args], {
+  const result = await spawnAsync(process.execPath, cliNodeArgs(args), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home, STAPLE_AGENT: agent }),
     encoding: "utf8",
@@ -94,7 +95,7 @@ let otherAttempt: string;
 beforeAll(async () => {
   home = tempDir("read-surfaces");
   for (const slug of [WS, OTHER]) {
-    const init = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "init", "--global", slug], {
+    const init = await spawnAsync(process.execPath, cliNodeArgs(["init", "--global", slug]), {
       cwd: REPO_ROOT,
       env: bareEnv({ STAPLE_HOME: home, HOME: home }),
       encoding: "utf8",

@@ -18,6 +18,7 @@
  * and the disclosure the person never agreed to is already true.
  */
 import { spawnSync } from "node:child_process";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,7 +72,7 @@ function staple(...args: string[]): Run {
  */
 function stapleIn(cwd: string, ...args: string[]): Run {
   rmSync(logPath, { force: true });
-  const result = spawnSync(process.execPath, [TSX, CLI, ...args], {
+  const result = spawnSync(process.execPath, cliNodeArgs(args), {
     env: {
       ...process.env,
       STAPLE_HOME: home,

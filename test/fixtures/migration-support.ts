@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { bareEnv, runCliAt, tempDir, REPO_ROOT, type CliResult } from "./characterize-support.js";
+import { migrateChildNodeArgs } from "./test-bundles.js";
 
 export const MIGRATE_CHILD = join(REPO_ROOT, "test/fixtures/migrate-child.ts");
 
@@ -119,7 +120,7 @@ export interface ChildOutcome {
  * state boundary.
  */
 export function migrateInChild(box: Sandbox, crashAt?: string): ChildOutcome {
-  const result = spawnSync(process.execPath, ["--import", TSX_LOADER, MIGRATE_CHILD, box.repo], {
+  const result = spawnSync(process.execPath, migrateChildNodeArgs([box.repo]), {
     cwd: box.repo,
     env: bareEnv({ ...box.env, ...(crashAt ? { STAPLE_MIGRATE_CRASH_AT: crashAt } : {}) }),
     encoding: "utf8",

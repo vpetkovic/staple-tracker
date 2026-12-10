@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { mcpEnvelope, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { statusline } from "./fixtures/budget-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let claudeDir: string;
@@ -24,7 +25,7 @@ function childEnv(extra: Record<string, string> = {}): Record<string, string> {
 
 /** Run the CLI with raw bytes on stdin, and keep stdout as bytes. */
 function budget(args: string[], stdin?: Buffer): { status: number; stdout: Buffer; stderr: string } {
-  const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", ...args], {
+  const result = spawnSync(process.execPath, cliNodeArgs(["budget", ...args]), {
     cwd: REPO_ROOT,
     env: childEnv(),
     input: stdin ?? Buffer.alloc(0),
@@ -74,7 +75,7 @@ describe("staple budget ingest --tee", () => {
   }, 60_000);
 
   it("refuses --tee with a source that takes no stdin without waiting for stdin to close", async () => {
-    const child = spawn(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", "ingest", "--source", "codex-rollout", "x.jsonl", "--tee"], {
+    const child = spawn(process.execPath, cliNodeArgs(["budget", "ingest", "--source", "codex-rollout", "x.jsonl", "--tee"]), {
       cwd: REPO_ROOT,
       env: childEnv(),
       stdio: ["pipe", "pipe", "pipe"],
@@ -125,7 +126,7 @@ describe("staple budget refusals and configuration", () => {
 
 describe("a hand-broken binding", () => {
   function run(command: string, args: string[]) {
-    const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, command, ...args], { cwd: REPO_ROOT, env: childEnv(), timeout: 30_000 });
+    const result = spawnSync(process.execPath, cliNodeArgs([command, ...args]), { cwd: REPO_ROOT, env: childEnv(), timeout: 30_000 });
     return { status: result.status ?? -1, stdout: result.stdout.toString("utf8") };
   }
 
@@ -193,7 +194,7 @@ describe("one shape on every surface", () => {
 
   it("answers a manual reading with the same payload from the CLI and from MCP", async () => {
     // The MCP side needs the operator's opt-in; the CLI side is the operator typing it.
-    const optIn = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", "capture", "on"], { cwd: REPO_ROOT, env: bareEnv({ STAPLE_HOME: mcpHome, HOME: mcpHome }) });
+    const optIn = spawnSync(process.execPath, cliNodeArgs(["budget", "capture", "on"]), { cwd: REPO_ROOT, env: bareEnv({ STAPLE_HOME: mcpHome, HOME: mcpHome }) });
     expect(optIn.status).toBe(0);
     const cli = budget(["ingest", "--source", "manual", "--account", "personal-max", "--provider", "anthropic", "--limit-key", "five_hour", "--used", "37.5", "--resets-at", "2h", "--json"]);
     expect(cli.status).toBe(0);

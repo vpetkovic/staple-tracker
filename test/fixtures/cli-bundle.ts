@@ -10,7 +10,7 @@
  * the repository, so bare imports resolve from its node_modules, and is removed when the
  * process exits.
  */
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, type Plugin } from "esbuild";
@@ -35,8 +35,10 @@ const ownMetaUrl: Plugin = {
   },
 };
 
-/** The bundled CLI's path, built on first use in this process. */
+/** The bundled CLI's path, reusing the globalSetup bundle when available or building once per process. */
 export function bundledCli(): Promise<string> {
+  const prebuilt = process.env.STAPLE_TEST_CLI_BUNDLE;
+  if (prebuilt && existsSync(prebuilt)) return Promise.resolve(prebuilt);
   built ??= (async () => {
     const dir = join(REPO_ROOT, ".cache", "test-cli");
     mkdirSync(dir, { recursive: true });

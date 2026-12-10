@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 const REPO_ROOT = process.cwd();
 const TSX = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
@@ -32,7 +33,7 @@ let repoDir: string;
 let repositoryId: string;
 
 function staple(...args: string[]) {
-  const result = spawnSync(process.execPath, [TSX, CLI, ...args], {
+  const result = spawnSync(process.execPath, cliNodeArgs(args), {
     env: { ...process.env, STAPLE_HOME: home, STAPLE_AGENT: "backup-cli", NODE_NO_WARNINGS: "1" },
     encoding: "utf8",
     cwd: repoDir,

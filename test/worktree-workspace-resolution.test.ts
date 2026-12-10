@@ -18,6 +18,7 @@ import { findMigrationRoot } from "../src/core/path-migration.js";
 import { StapleError } from "../src/core/types.js";
 import { cleanupSandboxes, cli, makeCurrentRepo, type Sandbox } from "./fixtures/migration-support.js";
 import { bareEnv, MCP_ENTRY, runCliAt, TSX_CLI, tempDir } from "./fixtures/characterize-support.js";
+import { mcpNodeArgs } from "./fixtures/test-bundles.js";
 
 afterEach(() => cleanupSandboxes());
 
@@ -170,7 +171,7 @@ describe("walk-up resolution in a linked git worktree", () => {
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: [TSX_CLI, MCP_ENTRY],
+        args: mcpNodeArgs(),
         cwd: worktree,
         env: bareEnv({ STAPLE_HOME: tempDir("wt-mcp-home"), STAPLE_AGENT: "worktree-refusal" }),
         stderr: "ignore",

@@ -22,3 +22,13 @@ if (!(process.env.PATH ?? "").split(":").includes(fakeBin)) process.env.PATH = `
 process.env.STAPLE_TEST_LAUNCHCTL = join(fakeBin, "launchctl");
 // No database outside the run's scratch root or the temp directory opens (src/core/test-sandbox.ts).
 process.env.STAPLE_TEST_SANDBOX = sandbox;
+
+const bundles = inject("testBundles");
+if (bundles) {
+  process.env.STAPLE_TEST_CLI_BUNDLE = bundles.cli;
+  process.env.STAPLE_TEST_MCP_BUNDLE = bundles.mcp;
+  process.env.STAPLE_TEST_MIGRATE_BUNDLE = bundles.migrateChild;
+  process.env.STAPLE_TEST_PACKAGE_ENTRY_BUNDLE = bundles.packageEntry;
+  process.env.STAPLE_TEST_CHROMIUM_AVAILABLE = bundles.chromiumAvailable ? "1" : "0";
+  if (!process.env.NODE_COMPILE_CACHE) process.env.NODE_COMPILE_CACHE = bundles.compileCache;
+}

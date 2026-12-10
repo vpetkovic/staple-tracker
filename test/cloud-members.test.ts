@@ -70,6 +70,7 @@ afterEach(() => {
 });
 
 import { MembersServer, OWNER_DEVICE, OWNER_MEMBER, OWNER_TOKEN, REPO_ID } from "./fixtures/fake-members-server.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 /** This machine, connected as the owner's device. */
 function connectAsOwner(): void {
@@ -704,7 +705,7 @@ describe("the CLI", () => {
   const CLI = join(REPO_ROOT, "src", "cli.ts");
 
   function staple(cwd: string, ...args: string[]) {
-    const result = spawnSync(process.execPath, [TSX, CLI, ...args], {
+    const result = spawnSync(process.execPath, cliNodeArgs(args), {
       env: { ...process.env, STAPLE_HOME: home, STAPLE_AGENT: "cloud-members", NODE_NO_WARNINGS: "1" },
       encoding: "utf8",
       cwd,

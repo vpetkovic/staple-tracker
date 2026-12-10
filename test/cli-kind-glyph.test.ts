@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let dbPath: string;
@@ -27,7 +28,7 @@ let dbPath: string;
 function staple(...args: string[]) {
   const result = spawnSync(
     process.execPath,
-    ["node_modules/tsx/dist/cli.mjs", "src/cli.ts", ...args, "--db", dbPath],
+    cliNodeArgs([...args, "--db", dbPath]),
     {
       env: { ...process.env, STAPLE_HOME: home, STAPLE_AGENT: "glyph-test", NODE_NO_WARNINGS: "1" },
       encoding: "utf8",

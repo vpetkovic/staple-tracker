@@ -21,6 +21,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnAsync } from "./spawn-async.js";
+import { cliNodeArgs, mcpNodeArgs } from "./test-bundles.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -447,9 +448,10 @@ export async function startMcpClient(options: {
     ...(options.agent ? { STAPLE_AGENT: options.agent } : {}),
     ...(options.env ?? {}),
   });
+  const useSource = Boolean(env.NODE_OPTIONS?.includes("tsx/dist/loader"));
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [TSX_CLI, MCP_ENTRY],
+    args: useSource ? [TSX_CLI, MCP_ENTRY] : mcpNodeArgs(),
     cwd: options.cwd,
     env,
     stderr: "ignore",
@@ -529,9 +531,11 @@ export interface CliResult {
 
 /** Run the real CLI in a child process, exactly as an agent shells out to it. */
 export function runCli(args: string[], env: Record<string, string>): CliResult {
-  const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args], {
+  const childEnv = cleanEnv(env);
+  const useSource = Boolean(childEnv.NODE_OPTIONS?.includes("tsx/dist/loader"));
+  const result = spawnSync(process.execPath, useSource ? [TSX_CLI, CLI_ENTRY, ...args] : cliNodeArgs(args), {
     cwd: REPO_ROOT,
-    env: cleanEnv(env),
+    env: childEnv,
     encoding: "utf8",
   });
   return { status: result.status ?? 0, stdout: result.stdout, stderr: result.stderr };
@@ -544,9 +548,11 @@ export function runCli(args: string[], env: Record<string, string>): CliResult {
  * `spawn-async.ts`).
  */
 export async function runCliAsync(args: string[], env: Record<string, string>): Promise<CliResult> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args], {
+  const childEnv = cleanEnv(env);
+  const useSource = Boolean(childEnv.NODE_OPTIONS?.includes("tsx/dist/loader"));
+  const result = await spawnAsync(process.execPath, useSource ? [TSX_CLI, CLI_ENTRY, ...args] : cliNodeArgs(args), {
     cwd: REPO_ROOT,
-    env: cleanEnv(env),
+    env: childEnv,
     encoding: "utf8",
   });
   return { status: result.status ?? 0, stdout: result.stdout, stderr: result.stderr };
