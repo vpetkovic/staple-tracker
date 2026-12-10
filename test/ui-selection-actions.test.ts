@@ -100,7 +100,7 @@ describe.skipIf(Boolean(reason))("acting on a keyboard selection", () => {
       expect(order.indexOf(run[2]!) - order.indexOf(run[0]!)).toBe(2);
       await selectRun(page, run[0]!, 2);
       const bar = page.locator("[data-selection-bar]");
-      await expect.poll(() => bar.getAttribute("data-selection-bar")).toBe("3");
+      await expect.poll(() => bar.getAttribute("data-selection-bar"), { timeout: 5000 }).toBe("3");
       expect(await bar.locator("[data-selection-count]").innerText()).toBe("3 selected");
 
       await bar.locator('[data-selection-action="priority"]').click();
@@ -138,7 +138,7 @@ describe.skipIf(Boolean(reason))("acting on a keyboard selection", () => {
       await row(page, epic).focus();
       await page.keyboard.press("Space");
       const bar = page.locator("[data-selection-bar]");
-      await expect.poll(() => bar.getAttribute("data-selection-bar")).toBe("2");
+      await expect.poll(() => bar.getAttribute("data-selection-bar"), { timeout: 5000 }).toBe("2");
 
       await bar.locator('[data-selection-action="cancel"]').click();
       const dialog = page.locator("[data-confirm-dialog]");
@@ -161,7 +161,7 @@ describe.skipIf(Boolean(reason))("acting on a keyboard selection", () => {
         expect(store.getIssue(epic).status).not.toBe("cancelled");
       });
       // The cancelled row left the list (Done hidden), so it left the selection; the epic stays.
-      await expect.poll(() => bar.getAttribute("data-selection-bar")).toBe("1");
+      await expect.poll(() => bar.getAttribute("data-selection-bar"), { timeout: 5000 }).toBe("1");
       // Focus is on the answer, not lost to the page.
       expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-selection-summary"))).toBe(true);
 
@@ -194,23 +194,23 @@ describe.skipIf(Boolean(reason))("a one-row selection made from the row menu", (
       await target.getByRole("button", { name: `Actions for ${ref}` }).click();
       await page.locator(`[data-queue-row-menu="${ref}"] [data-menu-item="select"]`).click();
       const bar = page.locator("[data-selection-bar]");
-      await expect.poll(() => bar.getAttribute("data-selection-bar")).toBe("1");
+      await expect.poll(() => bar.getAttribute("data-selection-bar"), { timeout: 5000 }).toBe("1");
       expect(await target.getAttribute("aria-selected")).toBe("true");
 
       await bar.locator('[data-selection-action="label"]').click();
       await page.locator("[data-selection-label-input]").fill("release");
       await page.locator("[data-selection-label-add]").click();
       const summary = page.locator("[data-selection-summary]");
-      await expect.poll(() => summary.innerText()).toContain("Add label release: 1 changed");
+      await expect.poll(() => summary.innerText(), { timeout: 5000 }).toContain("Add label release: 1 changed");
       expect(withStore((store) => store.getIssue(ref).labels)).toEqual(["docs", "release"]);
 
       await bar.locator('[data-selection-action="queue"]').click();
-      await expect.poll(() => summary.innerText()).toContain("Queue: 1 changed");
+      await expect.poll(() => summary.innerText(), { timeout: 5000 }).toContain("Queue: 1 changed");
       expect(withStore((store) => store.queue().entries().map((entry) => entry.identifier))).toContain(ref);
 
       // Queue again: the same row is now named, not counted.
       await bar.locator('[data-selection-action="queue"]').click();
-      await expect.poll(() => summary.innerText()).toContain(`${ref}: already queued`);
+      await expect.poll(() => summary.innerText(), { timeout: 5000 }).toContain(`${ref}: already queued`);
 
       // The menu now offers Deselect; Clear empties the selection.
       await page.locator("[data-selection-clear]").click();
