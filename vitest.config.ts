@@ -53,7 +53,7 @@ export default defineConfig({
      * repository's `dist-package/`, which is a developer's build output and can be
      * absent, stale, or mid-rebuild.
      */
-    globalSetup: ["test/setup/isolated-home.ts", "test/setup/package-payload.ts"],
+    globalSetup: ["test/setup/isolated-home.ts", "test/setup/test-bundles.ts", "test/setup/package-payload.ts"],
 
     /**
      * Every worker runs with the run's private HOME and STAPLE_HOME, and the run fails
@@ -108,7 +108,9 @@ export default defineConfig({
      * CI splits the suite into parallel shards (below), each on its own runner, so the
      * cap holds per shard and the time comes back from the shards instead.
      */
-    ...(process.env.CI ? { maxWorkers: 2, minWorkers: 1 } : {}),
+    ...(process.env.CI
+      ? { maxWorkers: Number(process.env.STAPLE_TEST_WORKERS || 4), minWorkers: 1 }
+      : {}),
 
     /**
      * CI runs the suite as four `--shard=i/4` jobs. Vitest's own split gives each shard
