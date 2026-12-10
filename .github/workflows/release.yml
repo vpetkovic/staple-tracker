@@ -18,10 +18,93 @@ env:
 permissions:
   contents: read
 
+# Mirror ci.yml's parallel sharded lanes so release gates finish in ~3 minutes
+# instead of ~35 minutes, and browser suites run with the same worker cap.
 jobs:
-  gates:
+  unit:
     if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
-    name: Gates + clean-machine drill
+    name: Unit tests (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node 22 (engines require >= 22.5)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Prepare version from release tag
+        run: node scripts/prepare-release.mjs
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests
+        env:
+          STAPLE_TEST_LANE: unit
+          STAPLE_TEST_SKIP_PACKAGE_PAYLOAD: "1"
+          STAPLE_TEST_SKIP_BROWSER_PROBE: "1"
+          STAPLE_TEST_WORKERS: "4"
+        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/4
+
+  browser:
+    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    name: Browser & package tests (shard ${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node 22 (engines require >= 22.5)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Prepare version from release tag
+        run: node scripts/prepare-release.mjs
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Read playwright-core version
+        id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright headless shell
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-shell-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Chromium headless shell for playwright-core
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright-core install-deps chromium
+          else
+            npx playwright-core install --only-shell --with-deps chromium
+          fi
+
+      - name: Browser & package tests
+        env:
+          STAPLE_TEST_LANE: browser
+          STAPLE_TEST_WORKERS: "2"
+        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/3
+
+  worker:
+    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    name: Worker tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -42,10 +125,31 @@ jobs:
       - name: Install Worker dependencies
         run: npm ci --prefix worker
 
-      # Same as ci.yml: the browser suites (test/ui-*.test.ts) need Chromium for
-      # playwright-core, and with CI set they fail rather than skip without it.
-      - name: Install Chromium for playwright-core
-        run: npx playwright-core install --with-deps chromium
+      - name: Worker tests
+        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm run test:worker
+
+  build:
+    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    name: Build, typecheck, MCP smoke + npx drill
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node 22 (engines require >= 22.5)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Prepare version from release tag
+        run: node scripts/prepare-release.mjs
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Worker dependencies
+        run: npm ci --prefix worker
 
       - name: Build package
         run: npm run build:package
@@ -56,12 +160,6 @@ jobs:
       - name: Typecheck Worker
         run: npm run typecheck:worker
 
-      - name: Unit tests
-        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test
-
-      - name: Worker tests
-        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm run test:worker
-
       - name: MCP smoke test
         run: npm run smoke:mcp
 
@@ -70,7 +168,8 @@ jobs:
 
   publish:
     name: Publish to npm with provenance
-    needs: gates
+    needs: [unit, browser, worker, build]
+    if: ${{ success() && !github.event.release.prerelease && !github.event.release.draft }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
