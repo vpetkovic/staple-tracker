@@ -17,7 +17,8 @@ import { ingestBudget } from "../src/core/telemetry/ingest.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { STATUSLINE_SESSION_ID, after, epoch, sessionMetaLine, statusline, tokenCountLine, writeRollout } from "./fixtures/budget-support.js";
 import { spawnSync } from "node:child_process";
-import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv } from "./fixtures/characterize-support.js";
+import { REPO_ROOT, bareEnv } from "./fixtures/characterize-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 import { startMcpClient, toolPayload } from "./fixtures/contract-support.js";
 
 let home: string;
@@ -155,7 +156,7 @@ describe("the surfaces pass the linker", () => {
     store.checkoutIssue(issue.id, "agent-a", undefined, { attempt: claimFromSession });
     const attemptId = attemptsOfIssue(store.db, issue.id)[0]!.id;
     const env = bareEnv({ STAPLE_HOME: home, HOME: home, CLAUDE_CONFIG_DIR: claudeDir });
-    const viaCli = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", "ingest", "--source", "claude-statusline", "--json"], {
+    const viaCli = spawnSync(process.execPath, cliNodeArgs(["budget", "ingest", "--source", "claude-statusline", "--json"]), {
       cwd: REPO_ROOT,
       env,
       input: statusline({ rate_limits: { five_hour: { used_percentage: 61, resets_at: 1790269200 } } }),

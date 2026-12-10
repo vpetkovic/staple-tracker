@@ -46,6 +46,9 @@ function ensureUiBundle(): void {
 export const PAYLOAD_PREFIX = "staple-test-package-";
 
 export default async function setup(project: TestProject): Promise<() => void> {
+  if (process.env.STAPLE_TEST_SKIP_PACKAGE_PAYLOAD === "1") {
+    return () => {};
+  }
   ensureUiBundle();
   await buildViews();
   // A run stopped by Ctrl-C (or killed) never reaches its teardown, and its

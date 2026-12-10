@@ -37,6 +37,7 @@ import { spawnAsync } from "./fixtures/spawn-async.js";
 import { mcpEnvelope, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { STATUSLINE_SESSION_ID, epoch, sessionMetaLine, statusline, tokenCountLine, writeRollout } from "./fixtures/budget-support.js";
 import { asForeignPage } from "./fixtures/foreign-page.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 /**
  * Ids are random UUIDs, so two sharing an 8-character prefix cannot be arranged by chance.
@@ -414,7 +415,7 @@ describe("forgetting the fake status-line readings", () => {
 
 /** The CLI, without blocking: this file serves HTTP in-process (test/fixtures/spawn-async.ts). */
 async function cli(args: string[]): Promise<{ status: number; stdout: string; stderr: string }> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", ...args], {
+  const result = await spawnAsync(process.execPath, cliNodeArgs(["budget", ...args]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home, CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: codexDir }),
     timeout: 30_000,

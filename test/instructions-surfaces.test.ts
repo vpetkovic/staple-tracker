@@ -14,13 +14,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { checkpointArgs, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let mcp: McpHarness;
 const WS = "instr";
 
 async function run(agent: string, args: string[], json = true): Promise<{ status: number; stdout: string; stderr: string; json: Record<string, unknown> }> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args, "--ws", WS, ...(json ? ["--json"] : [])], {
+  const result = await spawnAsync(process.execPath, cliNodeArgs([...args, "--ws", WS, ...(json ? ["--json"] : [])]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home, STAPLE_AGENT: agent }),
     encoding: "utf8",
@@ -49,7 +50,7 @@ let rulesFile = "";
 
 beforeAll(async () => {
   home = tempDir("instruction-surfaces");
-  const init = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "init", "--global", WS], {
+  const init = await spawnAsync(process.execPath, cliNodeArgs(["init", "--global", WS]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home }),
     encoding: "utf8",

@@ -10,6 +10,7 @@ import { WorkspaceStore } from "../src/core/store.js";
 import { WORKSPACE_TARGET } from "../src/core/migrations/workspace/index.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { DEFAULT_ISSUE_KIND, ISSUE_KINDS, KIND_RANK } from "../src/core/types.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 /**
  * O1a (STA-124) — every issue declares a KIND.
@@ -202,7 +203,7 @@ describe("staple new --kind / staple ls --kind", () => {
   function staple(...args: string[]) {
     const result = spawnSync(
       process.execPath,
-      ["node_modules/tsx/dist/cli.mjs", "src/cli.ts", ...args, "--db", dbPath],
+      cliNodeArgs([...args, "--db", dbPath]),
       {
         env: { ...process.env, STAPLE_HOME: home, STAPLE_AGENT: "kind-test", NODE_NO_WARNINGS: "1" },
         encoding: "utf8",

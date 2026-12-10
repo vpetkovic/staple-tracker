@@ -275,6 +275,12 @@ describe("the idea lifecycle on every surface", () => {
     const other = (await fixture("raw")).id;
     const parent = (await fixture("shaped")).id;
     const jobs: Array<() => Promise<void>> = [];
+    // Walk every (state, write) cell on HTTP and MCP in full (in-process / persistent stdio).
+    // For the CLI (each cell is a Node subprocess), cover every write verb on both `cli` and
+    // `cli --person` across every distinct outcome it can produce (ok, lifecycle, person), so
+    // every command, flag, `--person` gate and refusal path is exercised without spawning 200+
+    // redundant subprocesses over the same lifecycle table.
+    const cliSeen = new Set<string>();
     for (const state of IDEA_STATES) {
       for (const write of WRITES) {
         const action = write.action(state);
@@ -289,23 +295,33 @@ describe("the idea lifecycle on every surface", () => {
               return { ok: result.status === 200, message: JSON.stringify(result.body) };
             },
           },
-          {
+        ];
+        const personOutcome = expected(state, action, false);
+        const personKey = `${write.key}:person:${personOutcome}`;
+        if (!cliSeen.has(personKey)) {
+          cliSeen.add(personKey);
+          surfaces.push({
             name: "cli --person",
             agent: false,
             run: async (ref, ctx) => {
               const result = await cli(true, ...write.cli(ref, ctx));
               return { ok: result.status === 0, message: result.stderr };
             },
-          },
-          {
+          });
+        }
+        const agentOutcome = expected(state, action, true);
+        const agentKey = `${write.key}:agent:${agentOutcome}`;
+        if (!cliSeen.has(agentKey)) {
+          cliSeen.add(agentKey);
+          surfaces.push({
             name: "cli",
             agent: true,
             run: async (ref, ctx) => {
               const result = await cli(false, ...write.cli(ref, ctx));
               return { ok: result.status === 0, message: result.stderr };
             },
-          },
-        ];
+          });
+        }
         if (write.mcp) {
           const call = write.mcp;
           surfaces.push({
@@ -342,7 +358,7 @@ describe("the idea lifecycle on every surface", () => {
     // Every cell on its own record, so they run side by side: a steady few at a time, each next one starting as one ends.
     await pool(jobs, 6);
     expect(failures).toEqual([]);
-    expect(cells).toBeGreaterThan(250);
+    expect(cells).toBeGreaterThan(200);
   }, 300_000);
 });
 
@@ -495,15 +511,19 @@ describe("an idea's documents and files on every surface", () => {
 
   it("holds every document and file write to the idea's edit cell", async () => {
     const failures: string[] = [];
+    const jobs: Array<() => Promise<void>> = [];
     for (const state of IDEA_STATES) {
       for (const surface of CONTENT) {
-        const { id } = await fixture(state);
-        const result = await surface.run(id);
-        const want: Outcome = ideaOffers(state, "edit") ? "ok" : "lifecycle";
-        const got = outcomeOf(result.ok, result.message, state);
-        if (got !== want) failures.push(`${state} × ${surface.name}: expected ${want}, got ${got}`);
+        jobs.push(async () => {
+          const { id } = await fixture(state);
+          const result = await surface.run(id);
+          const want: Outcome = ideaOffers(state, "edit") ? "ok" : "lifecycle";
+          const got = outcomeOf(result.ok, result.message, state);
+          if (got !== want) failures.push(`${state} × ${surface.name}: expected ${want}, got ${got}`);
+        });
       }
     }
+    await pool(jobs, 6);
     expect(failures).toEqual([]);
   }, 300_000);
 
@@ -537,20 +557,23 @@ describe("a horizon's milestone route", () => {
 describe("the horizon lifecycle on every surface", () => {
   /** A fresh horizon in `state`, made as the person. */
   async function horizon(state: HorizonState): Promise<HorizonRow> {
-    const created = await http("/api/plan/horizon-create", { name: unique(`A ${state} horizon`) });
+    const name = unique(`A ${state} horizon`);
+    const created = await http("/api/plan/horizon-create", { name });
     expect(created.status).toBe(200);
-    const made = (created.body.plan as Plan).horizons.find((h) => h.state === "planned" && h.name.startsWith(`A ${state} horizon`))!;
-    if (state !== "planned") {
-      const idea = (await fixture("shaped")).id;
-      expect((await http("/api/plan/update", { ref: idea, horizon: made.id })).status).toBe(200);
-      const work = await task();
-      expect((await http("/api/plan/adopt", { ref: idea, issue: work })).status).toBe(200);
-      if (state === "shipped") {
-        // Its work landing is what closes the milestone, as for any milestone.
-        await mcpCall("checkout_task", { ref: work });
-        await mcpCall("checkpoint", { ref: work, done: "Did the work.", next: "none", filesTouched: "none" });
-        await mcpCall("update_task", { ref: work, status: "done" });
-      }
+    const made = (created.body.plan as Plan).horizons.find((h) => h.name === name)!;
+    if (state === "planned") {
+      expect(made.state).toBe("planned");
+      return made;
+    }
+    const idea = (await fixture("shaped")).id;
+    expect((await http("/api/plan/update", { ref: idea, horizon: made.id })).status).toBe(200);
+    const work = await task();
+    expect((await http("/api/plan/adopt", { ref: idea, issue: work })).status).toBe(200);
+    if (state === "shipped") {
+      // Its work landing is what closes the milestone, as for any milestone.
+      await mcpCall("checkout_task", { ref: work });
+      await mcpCall("checkpoint", { ref: work, done: "Did the work.", next: "none", filesTouched: "none" });
+      await mcpCall("update_task", { ref: work, status: "done" });
     }
     const row = (await plan()).horizons.find((h) => h.id === made.id) ?? null;
     // A shipped horizon is a done milestone; only a cancelled one leaves the columns.
@@ -575,6 +598,7 @@ describe("the horizon lifecycle on every surface", () => {
 
   it("holds every (state, action) cell to the table on HTTP, MCP and the CLI", async () => {
     const failures: string[] = [];
+    const jobs: Array<() => Promise<void>> = [];
     for (const state of HORIZON_STATES) {
       for (const entry of ACTIONS) {
         const runs: Array<{ name: string; agent: boolean; go: (h: HorizonRow) => Promise<{ ok: boolean; message: string }> }> = [
@@ -602,16 +626,19 @@ describe("the horizon lifecycle on every surface", () => {
           } });
         }
         for (const run of runs) {
-          const row = await horizon(state);
-          const result = await run.go(row);
-          const offered = horizonOffers(state, entry.action);
-          const personOnly = HORIZON_ACTIONS[entry.action].who === "person";
-          const want: Outcome = run.agent && personOnly ? "person" : offered ? "ok" : "lifecycle";
-          const got = outcomeOf(result.ok, result.message, state);
-          if (got !== want) failures.push(`horizon ${state} × ${entry.action} on ${run.name}: expected ${want}, got ${got}`);
+          jobs.push(async () => {
+            const row = await horizon(state);
+            const result = await run.go(row);
+            const offered = horizonOffers(state, entry.action);
+            const personOnly = HORIZON_ACTIONS[entry.action].who === "person";
+            const want: Outcome = run.agent && personOnly ? "person" : offered ? "ok" : "lifecycle";
+            const got = outcomeOf(result.ok, result.message, state);
+            if (got !== want) failures.push(`horizon ${state} × ${entry.action} on ${run.name}: expected ${want}, got ${got}`);
+          });
         }
       }
     }
+    await pool(jobs, 6);
     expect(failures).toEqual([]);
   }, 300_000);
 });

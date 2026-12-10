@@ -17,13 +17,14 @@ import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { spawnAsync } from "./fixtures/spawn-async.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let mcp: McpHarness;
 const WS = "surfaces";
 
 async function cli(...args: string[]): Promise<{ status: number; json: Record<string, unknown>; stderr: string }> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args, "--ws", WS, "--json"], {
+  const result = await spawnAsync(process.execPath, cliNodeArgs([...args, "--ws", WS, "--json"]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home, STAPLE_AGENT: "agent-cli" }),
     encoding: "utf8",
@@ -37,7 +38,7 @@ const attemptOf = (payload: Record<string, unknown>): Record<string, unknown> =>
 
 beforeAll(async () => {
   home = tempDir("attempt-surfaces");
-  const init = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "init", "--global", WS], {
+  const init = await spawnAsync(process.execPath, cliNodeArgs(["init", "--global", WS]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home }),
     encoding: "utf8",

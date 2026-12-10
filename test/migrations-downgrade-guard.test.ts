@@ -10,7 +10,8 @@ import { normalizedSchema } from "../src/core/migrations/dump.js";
 import { StapleError } from "../src/core/types.js";
 import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
 import { HUB_LATEST_VERSION } from "../src/core/migrations/hub/index.js";
-import { CLI_ENTRY, TSX_CLI, bareEnv } from "./fixtures/characterize-support.js";
+import { bareEnv } from "./fixtures/characterize-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 import { FIXTURES, fixturePath, withFixture } from "./fixtures/schema/support.js";
 
 /**
@@ -145,7 +146,7 @@ describe("through the CLI", () => {
       mkdirSync(join(project, ".tasks"), { recursive: true });
       copyFileSync(fixturePath(FIXTURES.workspaceV99), join(project, ".tasks", "tasks.db"));
 
-      const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "ls"], {
+      const result = spawnSync(process.execPath, cliNodeArgs(["ls"]), {
         cwd: project,
         env: bareEnv({ STAPLE_HOME: home }),
         encoding: "utf8",

@@ -33,6 +33,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnAsync } from "./spawn-async.js";
+import { cliNodeArgs, entryNodeArgs } from "./test-bundles.js";
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const TSX_CLI = join(REPO_ROOT, "node_modules/tsx/dist/cli.mjs");
@@ -95,7 +96,7 @@ export function runCliAt(
   env: Record<string, string> = {},
   timeoutMs = 30_000,
 ): CliResult {
-  const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args], {
+  const result = spawnSync(process.execPath, cliNodeArgs(args), {
     cwd,
     env: bareEnv(env),
     encoding: "utf8",
@@ -122,7 +123,7 @@ export async function runCliAtAsync(
   env: Record<string, string> = {},
   timeoutMs = 30_000,
 ): Promise<CliResult> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args], {
+  const result = await spawnAsync(process.execPath, cliNodeArgs(args), {
     cwd,
     env: bareEnv(env),
     encoding: "utf8",
@@ -223,7 +224,7 @@ export function spawnStaple(
   // orphans whatever is holding the listening socket — which is a property of
   // the test runner, not of staple, and would otherwise leak a bound port into
   // the next test. Signalling the group kills the launcher and the server both.
-  const child = spawn(process.execPath, [TSX_CLI, entry, ...args], {
+  const child = spawn(process.execPath, entryNodeArgs(entry, args), {
     cwd: options.cwd,
     env: bareEnv(options.env ?? {}),
     detached: true,

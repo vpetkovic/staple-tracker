@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IDEA_ROUTING, renderAgentsGuide, writeAgentsGuide } from "../src/core/agents-template.js";
 import { initWorkspace, stapleHome } from "../src/core/workspace.js";
 import { CLI_ENTRY, TSX_CLI, cleanEnv, startMcpClient, toolPayload } from "./fixtures/contract-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 const PLANS_HEADING = "### Plans and specs are staple records";
@@ -34,7 +35,7 @@ function scratch(label: string): string {
 
 /** The CLI in a chosen cwd — repo-local init has no --dir, it uses process.cwd(). */
 function cliIn(cwd: string, ...args: string[]): { status: number; stdout: string; stderr: string } {
-  const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args], {
+  const result = spawnSync(process.execPath, cliNodeArgs(args), {
     cwd,
     env: cleanEnv({ STAPLE_HOME: home }),
     encoding: "utf8",

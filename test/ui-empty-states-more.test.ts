@@ -30,39 +30,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Page } from "playwright-core";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-// Playwright looks for its browsers under HOME, which the suite points at a scratch dir.
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const bundle = uiBundleExists();
-const browserReady = bundle && (await chromiumAvailable());
-const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
-if (reason) console.warn(`ui-empty-states-more: skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("ui-empty-states-more: a browser to run in", () => {
-    it("has the UI bundle and Chromium", () => {
-      throw new Error(`ui-empty-states-more cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("ui-empty-states-more");
 
 let home: string;
 let ui: UiHandle;
@@ -172,10 +142,10 @@ const EMPTY_STATE = '[data-slot="empty-state"]';
 async function emptyAt(path: string, size: Size, before?: (p: Page) => Promise<void>, selector = EMPTY_STATE): Promise<{ facts: Measured; page: Page; close: () => Promise<void> }> {
   const context = await browser.newContext(SIZES[size]);
   const p = await context.newPage();
-  await p.goto(`${origin}/${path}&token=${token}`, { waitUntil: "networkidle" });
+  await p.goto(`${origin}/${path}&token=${token}`);
   if (before) await before(p);
   await p.locator(selector).first().waitFor({ timeout: 10_000 }).catch(() => {});
-  await p.waitForTimeout(400);
+  await p.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   return { facts: await measure(p, selector), page: p, close: () => context.close() };
 }
 
@@ -215,17 +185,32 @@ const CASES: Array<{ name: string; path: string; kind: string; before?: (p: Page
 ];
 
 describe.skipIf(Boolean(reason))("every other page's empty state has one layout at every width", () => {
-  for (const { name, path, kind, before, selector } of CASES) {
-    for (const size of Object.keys(SIZES) as Size[]) {
-      it(`${name}, ${size}`, async () => {
-        const { facts, close } = await emptyAt(path, size, before, selector);
-        try {
-          expectOneLayout(facts, kind, size);
-        } finally {
-          await close();
-        }
-      }, 30_000);
-    }
+  for (const size of Object.keys(SIZES) as Size[]) {
+    describe(`${size}`, () => {
+      let sharedContext: Awaited<ReturnType<Browser["newContext"]>>;
+      let sharedPage: Page;
+      beforeAll(async () => {
+        if (reason) return;
+        sharedContext = await browser.newContext(SIZES[size]);
+        sharedPage = await sharedContext.newPage();
+      });
+      afterAll(async () => {
+        await sharedContext?.close();
+      });
+      for (const { name, path, kind, before, selector } of CASES) {
+        it(`${name}, ${size}`, async () => {
+          const sel = selector ?? EMPTY_STATE;
+          await sharedPage.goto(`${origin}/${path}&token=${token}`);
+          if (before) await before(sharedPage);
+          await sharedPage.locator(sel).first().waitFor({ timeout: 10_000 }).catch(() => {});
+          await sharedPage.evaluate(async () => {
+            await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})));
+            await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+          });
+          expectOneLayout(await measure(sharedPage, sel), kind, size);
+        }, 30_000);
+      }
+    });
   }
 
   it("Usage's one action opens Settings on its Usage section", async () => {

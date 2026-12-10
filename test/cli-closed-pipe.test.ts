@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
+import { directCliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let dbPath: string;
@@ -32,7 +33,7 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-const cliArgs = (args: string[]) => ["--import", "tsx", "src/cli.ts", ...args];
+const cliArgs = (args: string[]) => directCliNodeArgs(args);
 const cliEnv = () => ({ ...process.env, STAPLE_HOME: home, STAPLE_AGENT: "pipe-test", NODE_NO_WARNINGS: "1" });
 
 /**

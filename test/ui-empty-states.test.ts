@@ -27,39 +27,10 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Page } from "playwright-core";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
-import { CONTRACT_AGENT, runCliAsync } from "./fixtures/contract-support.js";
+import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const bundle = uiBundleExists();
-const browserReady = bundle && (await chromiumAvailable());
-const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
-if (reason) console.warn(`ui-empty-states: skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("ui-empty-states: a browser to run in", () => {
-    it("has the UI bundle and Chromium", () => {
-      throw new Error(`ui-empty-states cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("ui-empty-states");
 
 const SIZES = {
   phone: { width: 390, height: 844, touch: true },
@@ -101,25 +72,22 @@ let ui: UiHandle;
 let browser: Browser;
 let origin: string;
 
-async function cli(...args: string[]): Promise<string> {
-  const result = await runCliAsync([...args, "--json"], { STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT });
-  expect(result.status, result.stderr).toBe(0);
-  return result.stdout;
-}
-
-async function newTask(ws: string, title: string): Promise<string> {
-  return (JSON.parse(await cli("new", title, "--ws", ws)) as { identifier: string }).identifier;
-}
+let openDbPath: string;
 
 beforeAll(async () => {
   if (reason) return;
   home = mkdtempSync(join(tmpdir(), "staple-empty-states-"));
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
-  for (const ws of [EMPTY, OPEN, DONE]) await cli("init", "--global", ws);
-  await newTask(OPEN, "Write the release notes");
-  const done = await newTask(DONE, "Ship the release");
-  await cli("done", done, "-m", "shipped", "--ws", DONE);
+  initWorkspace({ global: true, slug: EMPTY }).store.db.close();
+  const openWs = initWorkspace({ global: true, slug: OPEN });
+  openDbPath = openWs.dbPath;
+  openWs.store.createIssue({ title: "Write the release notes" });
+  openWs.store.db.close();
+  const doneWs = initWorkspace({ global: true, slug: DONE });
+  const doneIssue = doneWs.store.createIssue({ title: "Ship the release" });
+  doneWs.store.updateIssue(doneIssue.id, { status: "done" }, "setup");
+  doneWs.store.db.close();
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   origin = `http://127.0.0.1:${(ui.server.address() as { port: number }).port}`;
@@ -156,7 +124,7 @@ interface Reading {
 
 async function read(page: Page, action: string | undefined): Promise<Reading> {
   await page.locator('[data-slot="empty-state"]').first().waitFor({ state: "visible", timeout: 15_000 });
-  await page.waitForTimeout(300);
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   return page.evaluate((label) => {
     const shown = (element: Element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden";
     const all = [...document.querySelectorAll<HTMLElement>('[data-slot="empty-state"]')].filter(shown);
@@ -209,30 +177,34 @@ async function read(page: Page, action: string | undefined): Promise<Reading> {
 describe.skipIf(Boolean(reason))("every page's empty state is the shared one", () => {
   for (const [sizeName, viewport] of Object.entries(SIZES)) {
     describe(`on a ${sizeName} (${viewport.width}px${viewport.touch ? ", touch" : ""})`, () => {
+      let sharedPage: Page;
+      let sharedContext: Awaited<ReturnType<Browser["newContext"]>>;
+      beforeAll(async () => {
+        if (reason) return;
+        sharedContext = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, hasTouch: viewport.touch, isMobile: viewport.touch });
+        sharedPage = await sharedContext.newPage();
+      });
+      afterAll(async () => {
+        await sharedContext?.close();
+      });
       for (const c of CASES) {
         it(`${c.name}: one ${c.kind} empty state, placed, inside the width, desk-size controls, one action`, async () => {
-          const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, hasTouch: viewport.touch, isMobile: viewport.touch });
-          try {
-            const page = await context.newPage();
-            await page.goto(`${origin}/?token=${ui.token}&${c.search}`);
-            const reading = await read(page, c.action);
-            expect(reading.count).toBe(1);
-            expect(reading.kind).toBe(c.kind);
-            expect(reading.size).toBe(c.size ?? "page");
-            if ((c.size ?? "page") === "page") {
-              expect(Math.abs(reading.offsetX), "centred across its region").toBeLessThanOrEqual(2);
-              expect(Math.abs(reading.offsetY), "centred down its region").toBeLessThanOrEqual(2);
-              expect(Math.abs(reading.offsetMainX), "on the page's axis").toBeLessThanOrEqual(2);
-            }
-            expect(reading.scrollWidth).toBeLessThanOrEqual(reading.innerWidth);
-            expect(reading.sideways).toEqual([]);
-            expect(reading.tall).toEqual([]);
-            if (viewport.touch) expect(reading.smallTaps).toEqual([]);
-            if (c.kind !== "filtered") expect(reading.buttons).toBeLessThanOrEqual(1);
-            if (c.action) expect(reading.actionAt, `"${c.action}" once, in the empty state`).toEqual([true]);
-          } finally {
-            await context.close();
+          await sharedPage.goto(`${origin}/?token=${ui.token}&${c.search}`);
+          const reading = await read(sharedPage, c.action);
+          expect(reading.count).toBe(1);
+          expect(reading.kind).toBe(c.kind);
+          expect(reading.size).toBe(c.size ?? "page");
+          if ((c.size ?? "page") === "page") {
+            expect(Math.abs(reading.offsetX), "centred across its region").toBeLessThanOrEqual(2);
+            expect(Math.abs(reading.offsetY), "centred down its region").toBeLessThanOrEqual(2);
+            expect(Math.abs(reading.offsetMainX), "on the page's axis").toBeLessThanOrEqual(2);
           }
+          expect(reading.scrollWidth).toBeLessThanOrEqual(reading.innerWidth);
+          expect(reading.sideways).toEqual([]);
+          expect(reading.tall).toEqual([]);
+          if (viewport.touch) expect(reading.smallTaps).toEqual([]);
+          if (c.kind !== "filtered") expect(reading.buttons).toBeLessThanOrEqual(1);
+          if (c.action) expect(reading.actionAt, `"${c.action}" once, in the empty state`).toEqual([true]);
         });
       }
     });
@@ -256,7 +228,9 @@ describe.skipIf(Boolean(reason))("an Inbox whose later refresh fails", () => {
         // The envelope the server sends (src/ui/server.ts), so the client reads its message.
         await route.fulfill({ status: 409, json: { error: "database is locked", message: "database is locked", code: "unknown", retryable: false } });
       });
-      await newTask(OPEN, "Tag the release");
+      const openStore = openWorkspace(openDbPath);
+      openStore.store.createIssue({ title: "Tag the release" });
+      openStore.store.db.close();
       await expect.poll(() => failed, { timeout: 10_000 }).toBeGreaterThan(0);
 
       const stale = page.locator("[data-attention-stale]");

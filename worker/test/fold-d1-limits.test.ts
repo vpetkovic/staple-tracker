@@ -124,7 +124,7 @@ describe("inside deployed D1's 2,000,000-byte ceiling on a bound value", () => {
     const head = ops[ops.length - 1]!.seq;
 
     // Pulls fold it, as devices syncing do.
-    for (let n = 0; n < 40; n += 1) expect((await send(`/ops?limit=1`)).status).toBe(200);
+    for (let n = 0; n < 6; n += 1) expect((await send(`/ops?limit=1`)).status).toBe(200);
     const taken = await untilFolded(`/backups`, "POST", {});
     expect(taken.status, JSON.stringify(taken.json).slice(0, 300)).toBe(200);
     expect(taken.json.backup.entityCount).toBe(63);

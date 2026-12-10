@@ -35,6 +35,7 @@ import { describeSeed, readSeedMarker, workspaceHoldings } from "../src/core/clo
 import { syncRepository, type SyncOptions, type SyncReport } from "../src/core/cloud/sync.js";
 import { readSyncState } from "../src/core/cloud/sync-state.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 const REPO_ROOT = process.cwd();
 const TSX = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
@@ -56,7 +57,7 @@ function tmp(label: string): string {
 
 /** The real CLI, in a home that has never connected: the journal is disarmed. */
 function staple(cwd: string, home: string, args: string[], input?: string): string {
-  const result = spawnSync(process.execPath, [TSX, CLI, ...args], {
+  const result = spawnSync(process.execPath, cliNodeArgs(args), {
     cwd,
     env: { ...process.env, STAPLE_HOME: home, STAPLE_AGENT: "seed-test", STAPLE_DEVICE_ID: "", NODE_NO_WARNINGS: "1" },
     encoding: "utf8",

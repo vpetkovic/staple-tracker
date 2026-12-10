@@ -21,12 +21,10 @@ concurrency:
 # The jobs below run in parallel and none waits on another, except the last one,
 # which only collects their results. A run takes as long as its slowest job.
 jobs:
-  # The unit suite is most of the run: in one job it took 19-23 minutes on two
-  # workers. Four shards run it in parallel, each on its own runner with the same
-  # two-worker cap (vitest.config.ts explains the cap). The split is by running
-  # time, not file count (test/setup/shard-sequencer.ts), and every file runs in
-  # exactly one shard. fail-fast is off so one red shard does not cancel the others
-  # and hide their results.
+  # Pure Node / CLI / store / cloud / plan tests (exact complement of the `browser` lane,
+  # partitioned dynamically in test/setup/shard-sequencer.ts). These shards never install
+  # Chromium and never build the Vite UI bundle or packaged payload, so tests start seconds
+  # after checkout.
   unit:
     name: Unit tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
@@ -47,16 +45,61 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # The browser suites (test/ui-*.test.ts) drive the built app in Chromium through
-      # playwright-core, which brings no browser of its own. Without this they would skip; with
-      # CI set they fail instead, so the gate never passes having pressed nothing.
-      - name: Install Chromium for playwright-core
-        run: npx playwright-core install --with-deps chromium
-
-      # No build step: the suite's globalSetup builds the UI bundle, the MCP views and
-      # the package payload it tests (test/setup/package-payload.ts).
       - name: Unit tests
+        env:
+          STAPLE_TEST_LANE: unit
+          STAPLE_TEST_SKIP_PACKAGE_PAYLOAD: "1"
+          STAPLE_TEST_SKIP_BROWSER_PROBE: "1"
+          STAPLE_TEST_WORKERS: "4"
         run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/4
+
+  # Browser (Playwright) and packaged-payload suites (test/ui-*.test.ts, test/mcp-views*.test.ts,
+  # and suites calling testPackageDir()). Only this lane installs Chromium headless shell and
+  # builds the UI/views/package payload in globalSetup.
+  browser:
+    name: Browser & package tests (shard ${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node 22 (engines require >= 22.5)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Read playwright-core version
+        id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright headless shell
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-shell-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Chromium headless shell for playwright-core
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright-core install-deps chromium
+          else
+            npx playwright-core install --only-shell --with-deps chromium
+          fi
+
+      - name: Browser & package tests
+        env:
+          STAPLE_TEST_LANE: browser
+          STAPLE_TEST_WORKERS: "2"
+        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/3
 
   # worker/ is a separate package on its own vitest. Its sources import from the
   # root src/, so the root dependencies are installed too.
@@ -126,7 +169,7 @@ jobs:
   gates:
     name: Gates + clean-machine drill
     runs-on: ubuntu-latest
-    needs: [unit, worker, build]
+    needs: [unit, browser, worker, build]
     if: always()
     steps:
       - name: Every job passed

@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { checkpointArgs, mcpEnvelope, normalize, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let mcp: McpHarness;
@@ -28,7 +29,7 @@ async function cli(...args: string[]): Promise<{ status: number; json: Record<st
 }
 
 async function cliAs(agent: string, ...args: string[]): Promise<{ status: number; json: Record<string, unknown>; stderr: string }> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args, "--ws", WS, "--json"], {
+  const result = await spawnAsync(process.execPath, cliNodeArgs([...args, "--ws", WS, "--json"]), {
     cwd: REPO_ROOT,
     env: env(agent),
     encoding: "utf8",
@@ -53,7 +54,7 @@ let epic = "";
 
 beforeAll(async () => {
   home = tempDir("run-surfaces");
-  const init = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "init", "--global", WS], {
+  const init = await spawnAsync(process.execPath, cliNodeArgs(["init", "--global", WS]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home }),
     encoding: "utf8",
@@ -108,7 +109,7 @@ describe("run start, status and stop", () => {
   it("refuse a second live run for the same actor and scope with one envelope, naming the first", async () => {
     const first = await cli("run", "start", "--scope", "queue");
     expect(first.status).toBe(0);
-    const again = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "run", "start", "--scope", "queue", "--ws", WS, "--json"], {
+    const again = await spawnAsync(process.execPath, cliNodeArgs(["run", "start", "--scope", "queue", "--ws", WS, "--json"]), {
       cwd: REPO_ROOT,
       env: env("agent-cli"),
       encoding: "utf8",
@@ -124,7 +125,7 @@ describe("run start, status and stop", () => {
   }, 60_000);
 
   it("show in events --follow as they happen", async () => {
-    const follower = spawn(process.execPath, [TSX_CLI, CLI_ENTRY, "events", "--follow", "--ws", WS, "--json", "--interval", "25", "--max", "2"], {
+    const follower = spawn(process.execPath, cliNodeArgs(["events", "--follow", "--ws", WS, "--json", "--interval", "25", "--max", "2"]), {
       cwd: REPO_ROOT,
       env: env("agent-cli"),
     });
@@ -133,7 +134,7 @@ describe("run start, status and stop", () => {
     follower.stdout.on("data", (chunk: string) => (stdout += chunk));
     const exited = new Promise<number>((resolve) => follower.on("close", (code) => resolve(code ?? -1)));
     // The follower starts at the head of the log: give it time to boot before writing.
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await new Promise((resolve) => setTimeout(resolve, 700));
     const run = await cli("run", "start", "--scope", epic);
     await cli("run", "stop", String(run.json.id), "-m", "seen");
     expect(await exited).toBe(0);
@@ -201,7 +202,7 @@ describe("run continue, driven through the CLI as a driver loop drives it", () =
     const first = await next(who);
     expect(await next(who, "--outcome", "failed", "--reason", "build broke")).toMatchObject({ action: "take", ref: first.ref });
     expect((await cliAs(who, "run", "status")).json).toMatchObject({ runs: [{ run: { counts: { tickets: 1, taken: 2, failed: 1, open: 1 } } }] });
-    const text = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "run", "status", "--ws", WS], { cwd: REPO_ROOT, env: env(who), encoding: "utf8", timeout: 30_000 });
+    const text = await spawnAsync(process.execPath, cliNodeArgs(["run", "status", "--ws", WS]), { cwd: REPO_ROOT, env: env(who), encoding: "utf8", timeout: 30_000 });
     expect(text.status, text.stderr).toBe(0);
     expect(text.stdout).toContain("1/5 tickets (2 takes)");
     expect(text.stdout).not.toContain("2/5 tickets");
@@ -223,7 +224,7 @@ describe("run continue, driven through the CLI as a driver loop drives it", () =
 
     // Budget readings are machine-level: no --ws.
     const budget = (...args: string[]) =>
-      spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", ...args, "--json"], { cwd: REPO_ROOT, env: env("agent-cli"), encoding: "utf8", timeout: 30_000 });
+      spawnAsync(process.execPath, cliNodeArgs(["budget", ...args, "--json"]), { cwd: REPO_ROOT, env: env("agent-cli"), encoding: "utf8", timeout: 30_000 });
     expect((await budget("capture", "on")).status).toBe(0);
     const reading = await budget("ingest", "--source", "manual", "--account", "acct", "--provider", "anthropic", "--limit-key", "five_hour", "--used", "95", "--resets-at", new Date(Date.now() + 3_600_000).toISOString());
     expect(reading.status, reading.stderr).toBe(0);
@@ -321,7 +322,7 @@ describe("run continue, driven through the CLI as a driver loop drives it", () =
       const started = await cliAs("drv-over", "run", "start", "--scope", scope, "--override", "-m", "epic first today");
       expect(started.json).toMatchObject({ override: "epic first today" });
       expect(await next("drv-over")).toMatchObject({ action: "take", ref: s1 });
-      const log = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "events", "--ws", WS, "--json"], { cwd: REPO_ROOT, env: env("agent-cli"), encoding: "utf8", timeout: 30_000 });
+      const log = await spawnAsync(process.execPath, cliNodeArgs(["events", "--ws", WS, "--json"]), { cwd: REPO_ROOT, env: env("agent-cli"), encoding: "utf8", timeout: 30_000 });
       const overridden = log.stdout
         .trim()
         .split("\n")

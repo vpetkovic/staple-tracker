@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let dbPath: string;
@@ -19,7 +20,7 @@ let gatedA: string;
 let blockerB: string;
 let gatedB: string;
 
-const CLI = ["node_modules/tsx/dist/cli.mjs", "src/cli.ts"];
+const CLI = cliNodeArgs([]);
 
 function childEnv(): NodeJS.ProcessEnv {
   // NODE_NO_WARNINGS silences node:sqlite's ExperimentalWarning, which is

@@ -30,37 +30,9 @@ import { updateConfig } from "../src/config/file.js";
 import type { QueueLanes } from "../src/mcp-queue.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
 import { MCP_APPS_EXTENSION, expectPainted, loadView, measurePaint, renderView, type RenderedView } from "./fixtures/mcp-apps-harness.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const browserReady = await chromiumAvailable();
-const reason = browserReady ? "" : "no Chromium for playwright-core";
-if (reason) console.warn(`mcp-views-queue: browser tests skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("mcp-views-queue: a browser to run in", () => {
-    it("has Chromium", () => {
-      throw new Error(`mcp-views-queue cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("mcp-views-queue", { requireUiBundle: false });
 
 const WIDTH = 360;
 const AGENT = "queue-test";

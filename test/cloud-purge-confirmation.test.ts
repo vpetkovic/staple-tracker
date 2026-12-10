@@ -33,6 +33,7 @@ import { StapleError } from "../src/core/types.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { PURGE_REFUSALS } from "../worker/test/purge-fixture.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 const REPO_ID = "0e77fa01-1111-4222-8333-444455556666";
 const OTHER_REPO_ID = "0e77fa01-9999-4222-8333-444455556666";
@@ -361,7 +362,7 @@ async function listen(hop: (inner: typeof fetch) => typeof fetch = (inner) => in
 
 /** Async, because the loopback server lives on this process's event loop. */
 function staple(cwd: string, ...args: string[]): Promise<{ status: number; stdout: string; stderr: string }> {
-  const child = spawn(process.execPath, [TSX, CLI, ...args], {
+  const child = spawn(process.execPath, cliNodeArgs(args), {
     env: { ...process.env, STAPLE_HOME: home, STAPLE_AGENT: "purge-test", NODE_NO_WARNINGS: "1" },
     cwd,
   });

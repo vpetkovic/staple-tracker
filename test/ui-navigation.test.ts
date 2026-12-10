@@ -72,7 +72,7 @@ async function withPage(
     }
     const page = await context.newPage();
     const target = at.server ?? ui;
-    await page.goto(`http://127.0.0.1:${(target.server.address() as AddressInfo).port}/?token=${target.token}${at.search ?? ""}`, { waitUntil: "networkidle" });
+    await page.goto(`http://127.0.0.1:${(target.server.address() as AddressInfo).port}/?token=${target.token}${at.search ?? ""}`);
     await (at.ready ?? ((ready) => ready.getByText("A task to list").first().waitFor()))(page);
     await run(page);
   } finally {
@@ -101,7 +101,8 @@ describe("the theme", () => {
       await page.emulateMedia({ colorScheme: "light" });
       await page.waitForTimeout(100);
       expect(await dark(page)).toBe(true);
-      await page.reload({ waitUntil: "networkidle" });
+      await page.reload();
+      await page.getByText("A task to list").first().waitFor();
       expect(await dark(page)).toBe(true);
     });
   });
@@ -151,7 +152,7 @@ describe("the rail's Tasks row", () => {
       // Another filter on the same page, which the Tasks row must leave alone.
       const withDone = new URL(page.url());
       withDone.searchParams.set("done", "1");
-      await page.goto(withDone.toString(), { waitUntil: "networkidle" });
+      await page.goto(withDone.toString());
 
       await page.locator("[data-nav-item='view:tree']").click();
       await expect.poll(() => new URL(page.url()).searchParams.getAll("project")).toEqual([]);

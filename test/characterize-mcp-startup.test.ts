@@ -26,8 +26,8 @@ import {
   runCliAt,
   spawnStaple,
   tempDir,
-  TSX_CLI,
 } from "./fixtures/characterize-support.js";
+import { mcpNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let root: string;
@@ -117,7 +117,7 @@ describe("a server started with no workspace in reach", () => {
   beforeAll(async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [TSX_CLI, MCP_ENTRY],
+      args: mcpNodeArgs(),
       cwd: orphan,
       env: bareEnv({ STAPLE_HOME: home, STAPLE_AGENT: "char-mcp" }),
       stderr: "ignore",

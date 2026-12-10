@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AzureDevOpsApiAdapter, discoverAzureDevOps, type AzureDevOpsApiConnection } from "../src/core/integrations/azure-devops-api.js";
 import { IntegrationOperations } from "../src/core/integrations/operations.js";
 import { initWorkspace } from "../src/core/workspace.js";
-import { CLI_ENTRY, startMcpClient, TSX_CLI, type McpHarness } from "./fixtures/contract-support.js";
+import { startMcpClient, type McpHarness } from "./fixtures/contract-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 const account = "11111111-1111-4111-8111-111111111111";
 const acmeOrg = "22222222-2222-4222-8222-222222222222";
@@ -148,13 +149,13 @@ describe("Azure DevOps through the shared integration operations", () => {
       key: "Fabrikam Web#12", url: "https://dev.azure.com/acme/Fabrikam%20Web/_workitems/edit/12", title: "Saved title", body: null, status: { id: "Active", name: "Active" }, fetchedAt: "2026-11-25T12:00:00Z" }, "ada");
     const dbPath = ws.dbPath; ws.store.db.close();
     const env = { ...process.env, STAPLE_HOME: home, NODE_NO_WARNINGS: "1", STAPLE_ABSENT_ADO_PAT: "" };
-    const cli = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "integrations", "configure", "--provider", "azure_devops", "--organization", "acme", "--account", account, "--scope", acmeOrg,
-      "--credential-env", "STAPLE_ABSENT_ADO_PAT", "--connection", "ado-cli", "--db", dbPath, "--json"], { env, encoding: "utf8" });
+    const cli = spawnSync(process.execPath, cliNodeArgs(["integrations", "configure", "--provider", "azure_devops", "--organization", "acme", "--account", account, "--scope", acmeOrg,
+      "--credential-env", "STAPLE_ABSENT_ADO_PAT", "--connection", "ado-cli", "--db", dbPath, "--json"]), { env, encoding: "utf8" });
     expect(cli.status, cli.stderr).toBe(0);
     expect(JSON.parse(cli.stdout)).toEqual({ id: "ado-cli", providerId: "azure_devops", mode: "api", host: "dev.azure.com", organization: "acme", account, scopeId: acmeOrg, credentialEnv: "STAPLE_ABSENT_ADO_PAT" });
     // Without explicit GUIDs the CLI has to read them with the token, and says which variable is missing.
-    const unbound = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "integrations", "configure", "--provider", "azure_devops", "--organization", "acme",
-      "--credential-env", "STAPLE_ABSENT_ADO_PAT", "--db", dbPath, "--json"], { env, encoding: "utf8" });
+    const unbound = spawnSync(process.execPath, cliNodeArgs(["integrations", "configure", "--provider", "azure_devops", "--organization", "acme",
+      "--credential-env", "STAPLE_ABSENT_ADO_PAT", "--db", dbPath, "--json"]), { env, encoding: "utf8" });
     expect(unbound.status).not.toBe(0);
     expect(unbound.stdout + unbound.stderr).toContain("STAPLE_ABSENT_ADO_PAT");
     harness = await startMcpClient({ home, cwd: home, agent: "integration-test", env: { STAPLE_DB: dbPath, STAPLE_ABSENT_ADO_PAT: "" } });

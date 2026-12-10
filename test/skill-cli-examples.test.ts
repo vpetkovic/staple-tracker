@@ -13,7 +13,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { REPO_ROOT, TSX_CLI, bareEnv, removeDir, runCliAt, tempDir } from "./fixtures/characterize-support.js";
+import { REPO_ROOT, bareEnv, removeDir, runCliAt, tempDir } from "./fixtures/characterize-support.js";
+import { packageEntryNodeArgs } from "./fixtures/test-bundles.js";
 
 const SKILL = join(REPO_ROOT, "skills", "staple", "SKILL.md");
 const PACKAGE_ENTRY = join(REPO_ROOT, "src", "package", "staple.ts");
@@ -76,7 +77,7 @@ function argv(example: string, index: number): string[] {
 }
 
 function staple(args: string[], cwd = repo) {
-  const result = spawnSync(process.execPath, [TSX_CLI, PACKAGE_ENTRY, ...args], {
+  const result = spawnSync(process.execPath, packageEntryNodeArgs(args), {
     cwd,
     env: bareEnv({ STAPLE_HOME: home, HOME: home, STAPLE_AGENT: "eng-skill" }),
     encoding: "utf8",

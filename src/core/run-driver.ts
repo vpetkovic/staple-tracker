@@ -64,7 +64,7 @@
  * work on a branch and never to land it on the main line.
  */
 import { spawn } from "node:child_process";
-import { closeSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { mainLineGuardGap, mainLineMoves, mainLineSnapshot } from "./main-line-guard.js";
@@ -366,9 +366,12 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
       options.report({ event: "take", ref: answer.ref, title: answer.title, resumed: answer.resumed, why: answer.why, recorded: answer.recorded });
       sessions += 1;
       const seq = answer.run.tickets.at(-1)?.seq ?? sessions;
-      // The instant makes each session's files its own, across drivers resuming the same ticket.
-      const stamp = nowIso().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-      const stem = join(logDir, `${String(seq).padStart(3, "0")}-${answer.ref}-${stamp}`);
+      // The millisecond instant (and collision suffix if two sessions start in the same ms)
+      // makes each session's files its own, across drivers resuming the same ticket.
+      const stamp = nowIso().replace(/[-:.]/g, "");
+      const baseStem = join(logDir, `${String(seq).padStart(3, "0")}-${answer.ref}-${stamp}`);
+      let stem = baseStem;
+      for (let n = 2; existsSync(`${stem}.brief.md`); n += 1) stem = `${baseStem}_${n}`;
       const values: PlaceholderValues = {
         ref: answer.ref,
         title: answer.title,

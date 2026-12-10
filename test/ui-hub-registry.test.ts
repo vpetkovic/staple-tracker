@@ -44,6 +44,7 @@ import { HUB_NOT_PROVISIONED, publishRegistry } from "../src/core/cloud/hub-regi
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
 import { asForeignPage } from "./fixtures/foreign-page.js";
+import { directCliNodeArgs } from "./fixtures/test-bundles.js";
 
 const ENROLLMENT = "hub-enrollment-secret";
 const REPO_ROOT = new URL("..", import.meta.url).pathname;
@@ -792,7 +793,7 @@ describe("publish, backups, adopt and restore against the service", () => {
     );
     const cli = await spawnAsync(
       process.execPath,
-      ["--import", "tsx", join(REPO_ROOT, "src/cli.ts"), "hub", "registry", "restore", "some-backup", "--json"],
+      directCliNodeArgs(["hub", "registry", "restore", "some-backup", "--json"]),
       { env: { ...process.env, STAPLE_HOME: home, NODE_NO_WARNINGS: "1" }, encoding: "utf8" },
     );
     expect(cli.status).toBe(2);

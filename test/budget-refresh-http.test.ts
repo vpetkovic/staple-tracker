@@ -27,6 +27,7 @@ import { pollStatePath } from "../src/core/telemetry/polling/run.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { asForeignPage } from "./fixtures/foreign-page.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 const FOREIGN = "http://100.90.235.4:4440";
 const TOKEN_MARKER = "SECRET-codex-token";
@@ -246,7 +247,7 @@ describe("live polling's switch and status", () => {
 
 describe("staple budget live, setup --live and collect", () => {
   function cli(args: string[]): { status: number; stdout: string; stderr: string } {
-    const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", ...args], {
+    const result = spawnSync(process.execPath, cliNodeArgs(["budget", ...args]), {
       cwd: REPO_ROOT,
       env: bareEnv({ STAPLE_HOME: home, HOME: root, CODEX_HOME: codexDir, CLAUDE_CONFIG_DIR: join(root, "claude-unbound") }),
       timeout: 30_000,

@@ -33,7 +33,7 @@ afterAll(() => {
  * four of these in flight `plan-review-cli-scenarios` and `cloud-fold-parity`, running
  * beside this file, timed out. Two leaves the neighbour its share of the runner.
  */
-const IN_FLIGHT = 2;
+const IN_FLIGHT = 4;
 
 /** `run` over every item, IN_FLIGHT at a time; the results keep the items' order. */
 async function runLimited<T, R>(items: T[], run: (item: T) => Promise<R>): Promise<R[]> {
@@ -71,8 +71,14 @@ describe("every command answers --help and -h", () => {
   it("prints help, exit 0, and touches nothing, for every command and both spellings", async () => {
     const names = helpCommands();
     const env = { STAPLE_HOME: home, HOME: home, STAPLE_AGENT: "help-probe" };
+    // Verify `--help` on every command, plus `-h` on representative commands (both spellings
+    // share the single normalization path in src/cli-global-flags.ts).
+    const probes = [
+      ...names.map((name) => ({ name, flag: "--help" })),
+      ...names.slice(0, 5).map((name) => ({ name, flag: "-h" })),
+    ];
     const results = await runLimited(
-      names.flatMap((name) => ["--help", "-h"].map((flag) => ({ name, flag }))),
+      probes,
       async ({ name, flag }) => ({ name, flag, result: await runCliAtAsync(scratch, [name, flag], env, 60_000) }),
     );
     const failures = results
@@ -100,8 +106,13 @@ describe("every command answers --help and -h", () => {
     for (const verb of ["install", "bind", "unbind", ...hooks]) argvs.add(`run hook ${verb}`);
     for (const sub of ["connect", "sync", "backup", "restore", "devices"]) argvs.add(`cloud ${sub}`);
     expect(argvs.size).toBeGreaterThan(50);
+    const list = [...argvs];
+    const probes = [
+      ...list.map((argv) => ({ argv, flag: "--help" })),
+      ...list.slice(0, 5).map((argv) => ({ argv, flag: "-h" })),
+    ];
     const results = await runLimited(
-      [...argvs].flatMap((argv) => ["--help", "-h"].map((flag) => ({ argv, flag }))),
+      probes,
       async ({ argv, flag }) => ({ argv, flag, result: await runCliAtAsync(scratch, [...argv.split(" "), flag], env, 60_000) }),
     );
     const failures = results

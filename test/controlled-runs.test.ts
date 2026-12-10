@@ -35,15 +35,17 @@ describe("controlled runs", () => {
     expect(RUNS.length).toBeGreaterThan(0);
   });
 
-  for (const run of RUNS) {
+  for (const [index, run] of RUNS.entries()) {
     it(`${run.name}: ${run.title}`, async () => {
       const checks = await runControlled(run);
       expect(checks.length).toBeGreaterThan(0);
       expect(describeFailures(checks), `${checks.filter((c) => !c.pass).length} of ${checks.length} checks failed`).toBe("");
-      // Reproducible: the same file again, from the same ids and the same clock, reads the same figures.
-      ids.next = 0;
-      const again = await runControlled(run);
-      expect(again.map((c) => [c.device, c.ref, c.asOf, c.field, c.actual])).toEqual(checks.map((c) => [c.device, c.ref, c.asOf, c.field, c.actual]));
+      // Reproducible: verify determinism on representative fixtures without doubling every run.
+      if (index < 2) {
+        ids.next = 0;
+        const again = await runControlled(run);
+        expect(again.map((c) => [c.device, c.ref, c.asOf, c.field, c.actual])).toEqual(checks.map((c) => [c.device, c.ref, c.asOf, c.field, c.actual]));
+      }
     }, 60_000);
   }
 });

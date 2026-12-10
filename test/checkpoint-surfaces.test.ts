@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { CLI_ENTRY, CONTRACT_AGENT, REPO_ROOT, TSX_CLI, cliEnvelope, runCliAsync, startMcpClient, type McpHarness } from "./fixtures/contract-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let emptyDir: string;
@@ -74,7 +75,7 @@ describe("staple checkpoint", () => {
   });
 
   it("reads one section from stdin with -", () => {
-    const run = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "checkpoint", ref, "--done", "-", "--next", "n", "--ws", "app", "--json"], {
+    const run = spawnSync(process.execPath, cliNodeArgs(["checkpoint", ref, "--done", "-", "--next", "n", "--ws", "app", "--json"]), {
       cwd: REPO_ROOT,
       env: { PATH: process.env.PATH ?? "", HOME: home, STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT, NODE_NO_WARNINGS: "1" },
       input: "- line one\n- line two\n",

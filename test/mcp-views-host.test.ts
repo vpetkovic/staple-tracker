@@ -30,37 +30,9 @@ import {
   renderView,
   type PaintReport,
 } from "./fixtures/mcp-apps-harness.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const browserReady = await chromiumAvailable();
-const reason = browserReady ? "" : "no Chromium for playwright-core";
-if (reason) console.warn(`mcp-views-host: browser tests skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("mcp-views-host: a browser to run in", () => {
-    it("has Chromium", () => {
-      throw new Error(`mcp-views-host cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("mcp-views-host", { requireUiBundle: false });
 
 const WIDTH = 360;
 const LIGHT_CARD = "rgb(246, 246, 247)"; // the host palette's --color-background-secondary

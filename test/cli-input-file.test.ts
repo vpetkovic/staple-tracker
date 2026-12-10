@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bareEnv, CLI_ENTRY, runCliAt, tempDir, TSX_CLI, type CliResult } from "./fixtures/characterize-support.js";
 import { startMcpClient } from "./fixtures/contract-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let repo: string;
@@ -100,7 +101,7 @@ describe("doc --put <file>", () => {
     expect(put.status, put.stderr).toBe(0);
     expect(put.stdout).toContain("notes @ revision 1");
 
-    const piped = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "doc", ref, "notes", "--put", "-"], {
+    const piped = spawnSync(process.execPath, cliNodeArgs(["doc", ref, "notes", "--put", "-"]), {
       cwd: repo,
       env: bareEnv(env),
       input: "from stdin\n",

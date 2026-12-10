@@ -25,7 +25,7 @@
     "test": "vitest run",
     "validate:timing": "vitest run test/controlled-runs.test.ts",
     "test:views": "vitest run test/mcp-views",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p src/ui/app/tsconfig.json && tsc --noEmit -p src/views/tsconfig.json",
+    "typecheck": "node scripts/typecheck.mjs",
     "seed-demo": "tsx scripts/seed-demo.ts",
     "demo": "bun run build:ui && tsx scripts/serve-demo.ts",
     "smoke:mcp": "tsx scripts/smoke-mcp.ts",

@@ -39,6 +39,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { initWorkspace } from "../src/core/workspace.js";
 import { describeViolations, installNetworkSpy, isExempt } from "./fixtures/network-spy.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
+import { cliNodeArgs, mcpNodeArgs } from "./fixtures/test-bundles.js";
 
 const REPO_ROOT = process.cwd();
 const PRELOAD = join(REPO_ROOT, "test", "fixtures", "network-spy-preload.mjs");
@@ -76,7 +77,7 @@ let logPath: string;
  */
 async function staple(args: string[], extraEnv: Record<string, string> = {}) {
   rmSync(logPath, { force: true });
-  const result = await spawnAsync(process.execPath, [TSX, CLI, ...args], {
+  const result = await spawnAsync(process.execPath, cliNodeArgs(args), {
     env: {
       ...process.env,
       STAPLE_HOME: home,
@@ -127,7 +128,7 @@ function call(id: number, name: string, args: Record<string, unknown>) {
  */
 async function mcp(messages: Array<Record<string, unknown>>, extraEnv: Record<string, string> = {}) {
   rmSync(logPath, { force: true });
-  const result = await spawnAsync(process.execPath, [TSX, MCP], {
+  const result = await spawnAsync(process.execPath, mcpNodeArgs(), {
     input: `${messages.map((m) => JSON.stringify(m)).join("\n")}\n`,
     env: {
       ...process.env,

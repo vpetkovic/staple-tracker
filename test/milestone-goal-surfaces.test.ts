@@ -9,13 +9,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { normalize, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
 let mcp: McpHarness;
 const WS = "goals";
 
 async function cli(...args: string[]): Promise<{ status: number; json: Record<string, unknown>; stderr: string }> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args, "--ws", WS, "--json"], {
+  const result = await spawnAsync(process.execPath, cliNodeArgs([...args, "--ws", WS, "--json"]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home, STAPLE_AGENT: "agent-cli" }),
     encoding: "utf8",
@@ -39,7 +40,7 @@ function goalOf(view: Record<string, unknown>): unknown {
 
 beforeAll(async () => {
   home = tempDir("goal-surfaces");
-  const init = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "init", "--global", WS], {
+  const init = await spawnAsync(process.execPath, cliNodeArgs(["init", "--global", WS]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home }),
     encoding: "utf8",
@@ -107,7 +108,7 @@ describe("goal mode on the CLI and over MCP", () => {
     const epic = String((await cli("new", "Held epic", "--kind", "epic")).json.identifier);
     expect((await cli("new", "Held child", "--parent", epic)).status).toBe(0);
     // Any command, not only a gate: the name is refused before the command runs.
-    const viaEnv = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "comment", epic, "hello", "--ws", WS, "--json"], {
+    const viaEnv = await spawnAsync(process.execPath, cliNodeArgs(["comment", epic, "hello", "--ws", WS, "--json"]), {
       cwd: REPO_ROOT,
       env: bareEnv({ STAPLE_HOME: home, HOME: home, STAPLE_AGENT: "goal-run:mallory" }),
       encoding: "utf8",
@@ -116,7 +117,7 @@ describe("goal mode on the CLI and over MCP", () => {
     expect(viaEnv.status).toBe(2);
     expect(viaEnv.stderr).toContain("reserved");
     // With no STAPLE_AGENT and no flag, the actor is $USER: refused the same way.
-    const viaUser = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "comment", epic, "hello", "--ws", WS, "--json"], {
+    const viaUser = await spawnAsync(process.execPath, cliNodeArgs(["comment", epic, "hello", "--ws", WS, "--json"]), {
       cwd: REPO_ROOT,
       env: bareEnv({ STAPLE_HOME: home, HOME: home, USER: "goal-run:mallory" }),
       encoding: "utf8",
@@ -125,7 +126,7 @@ describe("goal mode on the CLI and over MCP", () => {
     expect(viaUser.status).toBe(2);
     expect(viaUser.stderr).toContain("reserved");
     // A flag naming a usable actor makes $USER irrelevant.
-    const named = await spawnAsync(process.execPath, [TSX_CLI, CLI_ENTRY, "comment", epic, "hello", "--author", "someone", "--ws", WS, "--json"], {
+    const named = await spawnAsync(process.execPath, cliNodeArgs(["comment", epic, "hello", "--author", "someone", "--ws", WS, "--json"]), {
       cwd: REPO_ROOT,
       env: bareEnv({ STAPLE_HOME: home, HOME: home, USER: "goal-run:mallory" }),
       encoding: "utf8",

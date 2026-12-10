@@ -56,6 +56,7 @@ import {
 import { StapleError } from "../src/core/types.js";
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { after, epoch, sessionMetaLine, statusline, tokenCountLine, writeRollout } from "./fixtures/budget-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let root: string;
 let home: string;
@@ -460,7 +461,7 @@ describe("setup changes nothing without consent", () => {
     writeFileSync(SETTINGS(), PRETTY);
     const before = snapshot();
     // --no-watcher: a child process reaches the real launchctl, which this suite never loads into.
-    const run = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", "setup", "--claude-account", "claude-max", "--no-watcher", "--json"], {
+    const run = spawnSync(process.execPath, cliNodeArgs(["budget", "setup", "--claude-account", "claude-max", "--no-watcher", "--json"]), {
       cwd: REPO_ROOT,
       env: bareEnv({ STAPLE_HOME: home, HOME: userHome, CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: codexDir }),
       encoding: "utf8",
@@ -669,7 +670,7 @@ describe("budget status", () => {
   });
 
   it("the CLI's status --json is the service's value", () => {
-    const run = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, "budget", "status", "--json"], {
+    const run = spawnSync(process.execPath, cliNodeArgs(["budget", "status", "--json"]), {
       cwd: REPO_ROOT,
       env: bareEnv({ STAPLE_HOME: home, HOME: userHome, CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: codexDir }),
       encoding: "utf8",

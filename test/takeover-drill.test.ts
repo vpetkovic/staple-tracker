@@ -55,6 +55,7 @@ import {
   type McpHarness,
   type ToolCallResult,
 } from "./fixtures/contract-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 /** The doomed agent. Works through the CLI. */
 const A = "drill-claude";
@@ -135,7 +136,7 @@ interface StoredEvent {
  * which is exactly the wrong cwd for a drill about a repo somewhere else.
  */
 function cliAs(agent: string, ...args: string[]): CliResult {
-  const result = spawnSync(process.execPath, [TSX_CLI, CLI_ENTRY, ...args], {
+  const result = spawnSync(process.execPath, cliNodeArgs(args), {
     cwd: repo,
     env: cleanEnv({ STAPLE_HOME: home, STAPLE_AGENT: agent }),
     encoding: "utf8",
