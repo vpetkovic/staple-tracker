@@ -322,22 +322,21 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await section(page, refs.plan!).locator("[data-milestone-due-button]").click();
     await page.locator('[data-milestone-due-picker] input[type="date"]').fill("2030-01-15");
     await page.locator("[data-milestone-due-save]").click();
-    await page.waitForTimeout(80);
-    const set = await get<{ milestone: { targetDate: string | null } }>(`/api/milestone?ws=${WS}&ref=${refs.plan}`);
-    expect(set.milestone.targetDate).toBe("2030-01-15");
-    expect(await target.getAttribute("data-due-source")).toBe("target");
+    await expect
+      .poll(async () => (await get<{ milestone: { targetDate: string | null } }>(`/api/milestone?ws=${WS}&ref=${refs.plan}`)).milestone.targetDate, { timeout: 5000 })
+      .toBe("2030-01-15");
+    await expect.poll(() => target.getAttribute("data-due-source"), { timeout: 5000 }).toBe("target");
     expect(lastEventActor("milestone_updated")).toBe(PERSON);
 
     // The `⋯` menu's Change due date opens the same field.
     await section(page, refs.plan!).locator("[data-milestone-menu]").click();
     await page.locator('[role=menu] [data-menu-item="due"]').click();
-    await page.waitForTimeout(120);
-    expect(await page.locator("[data-milestone-due-picker]").isVisible()).toBe(true);
+    await expect.poll(() => page.locator("[data-milestone-due-picker]").isVisible(), { timeout: 5000 }).toBe(true);
     await page.locator("[data-milestone-due-clear]").click();
-    await page.waitForTimeout(80);
-    const cleared = await get<{ milestone: { targetDate: string | null } }>(`/api/milestone?ws=${WS}&ref=${refs.plan}`);
-    expect(cleared.milestone.targetDate).toBeNull();
-    expect(await target.getAttribute("data-due-source")).toBe(before);
+    await expect
+      .poll(async () => (await get<{ milestone: { targetDate: string | null } }>(`/api/milestone?ws=${WS}&ref=${refs.plan}`)).milestone.targetDate, { timeout: 5000 })
+      .toBeNull();
+    await expect.poll(() => target.getAttribute("data-due-source"), { timeout: 5000 }).toBe(before);
     await context.close();
   });
 
@@ -355,24 +354,21 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await section(page, refs.plan!).locator("[data-milestone-due-button]").click();
     await page.locator('[data-milestone-due-picker] input[type="date"]').fill("2030-02-20");
     await page.locator("[data-milestone-due-save]").click();
-    await page.waitForTimeout(80);
-    expect((await targetOf()).targetDate).toBe("2030-02-20");
-    expect(await page.locator("[data-milestone-due-picker]").count()).toBe(0);
+    await expect.poll(async () => (await targetOf()).targetDate, { timeout: 5000 }).toBe("2030-02-20");
+    await expect.poll(() => page.locator("[data-milestone-due-picker]").count(), { timeout: 5000 }).toBe(0);
     // The menu's Change due date, still folded: the reads its menu started have not landed yet.
     await section(page, refs.plan!).locator("[data-milestone-menu]").click();
     await page.locator('[role=menu] [data-menu-item="due"]').click();
     await page.locator('[data-milestone-due-picker] input[type="date"]').fill("2030-03-21");
     await page.locator("[data-milestone-due-save]").click();
-    await page.waitForTimeout(80);
+    await expect.poll(async () => (await targetOf()).targetDate, { timeout: 5000 }).toBe("2030-03-21");
     const after = await targetOf();
-    expect(after.targetDate).toBe("2030-03-21");
     // Every write named the milestone; none went out with an empty reference.
     expect(written).toEqual([after.id, after.id]);
     await page.locator("[data-milestone-due-button]").first().waitFor();
     await section(page, refs.plan!).locator("[data-milestone-due-button]").click();
     await page.locator("[data-milestone-due-clear]").click();
-    await page.waitForTimeout(80);
-    expect((await targetOf()).targetDate).toBeNull();
+    await expect.poll(async () => (await targetOf()).targetDate, { timeout: 5000 }).toBeNull();
     await context.close();
   });
 
@@ -414,8 +410,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     expect(others()).toEqual([]);
     // Unfolding one reads that one milestone, once each.
     await section(page, refs.order!).locator("[data-milestone-fold]").click();
-    await page.waitForTimeout(80);
-    expect(others().sort()).toEqual([`/api/issue ${refs.order}`, `/api/milestone ${refs.order}`]);
+    await expect.poll(() => others().sort(), { timeout: 5000 }).toEqual([`/api/issue ${refs.order}`, `/api/milestone ${refs.order}`]);
     // Its menu reads it while open (the menu's Status needs it); the others stay quiet.
     reads.length = 0;
     await refresh("dequeue");
@@ -438,12 +433,10 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await page.locator('[role=menu] [data-menu-item="down"]').click();
     await it_.locator("[data-milestone-fold]").click();
     expect(await it_.getAttribute("data-milestone-folded")).toBe("");
+    await expect.poll(() => sent, { timeout: 5000 }).toBe(1);
     release();
-    await page.waitForTimeout(80);
-    expect(sent).toBe(1);
     await it_.locator("[data-milestone-fold]").click();
-    await page.waitForTimeout(80);
-    expect(await it_.locator("[data-guard-refusal]").innerText({ timeout: 3000 })).toContain("Refused while folded.");
+    await expect.poll(() => it_.locator("[data-guard-refusal]").innerText(), { timeout: 5000 }).toContain("Refused while folded.");
     await context.close();
   });
 
@@ -543,16 +536,14 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     writing = true;
     await it_.locator(`[data-member-actions="${refs.first}"]`).click();
     await page.locator('[role=menu] [data-menu-item="down"]').click();
-    await page.waitForTimeout(80);
-    expect(await drawn()).toEqual([refs.second, refs.first]);
+    await expect.poll(() => drawn(), { timeout: 5000 }).toEqual([refs.second, refs.first]);
     release();
     await page.waitForTimeout(180);
     expect(await drawn()).toEqual([refs.second, refs.first]);
     // Put the order back for the tests after this one.
     await it_.locator(`[data-member-actions="${refs.first}"]`).click();
     await page.locator('[role=menu] [data-menu-item="up"]').click();
-    await page.waitForTimeout(80);
-    expect(await drawn()).toEqual([refs.first, refs.second]);
+    await expect.poll(() => drawn(), { timeout: 5000 }).toEqual([refs.first, refs.second]);
     await context.close();
   });
 
@@ -568,19 +559,21 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     });
     await section(page, refs.order!).locator(`[data-member-row="${refs.first}"]`).focus();
     await page.keyboard.press("Alt+ArrowDown");
-    await page.waitForTimeout(80);
+    await expect.poll(() => sent, { timeout: 5000 }).toBe(1);
     await page.keyboard.press("Alt+ArrowDown");
     await page.keyboard.press("Alt+ArrowUp");
     await page.waitForTimeout(100);
     expect(sent).toBe(1);
     release();
-    await page.waitForTimeout(80);
-    const order = (await get<{ members: Array<{ identifier: string }> }>(`/api/milestone?ws=${WS}&ref=${refs.order}`)).members.map((m) => m.identifier);
-    expect(order).toEqual([refs.second, refs.first]);
+    await expect
+      .poll(async () => (await get<{ members: Array<{ identifier: string }> }>(`/api/milestone?ws=${WS}&ref=${refs.order}`)).members.map((m) => m.identifier), { timeout: 5000 })
+      .toEqual([refs.second, refs.first]);
     // Put it back.
     await section(page, refs.order!).locator(`[data-member-row="${refs.first}"]`).focus();
     await page.keyboard.press("Alt+ArrowUp");
-    await page.waitForTimeout(80);
+    await expect
+      .poll(async () => (await get<{ members: Array<{ identifier: string }> }>(`/api/milestone?ws=${WS}&ref=${refs.order}`)).members.map((m) => m.identifier), { timeout: 5000 })
+      .toEqual([refs.first, refs.second]);
     await context.close();
   });
 
@@ -716,48 +709,40 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     // alt+arrow on the row, said through the live region.
     await it_.locator(`[data-member-row="${refs.first}"]`).focus();
     await page.keyboard.press("Alt+ArrowDown");
-    await page.waitForTimeout(80);
-    expect(await order()).toEqual([refs.second, refs.first]);
+    await expect.poll(() => order(), { timeout: 5000 }).toEqual([refs.second, refs.first]);
     expect(await it_.locator("[data-work-announce]").getAttribute("aria-live")).toBe("polite");
-    expect(await it_.locator("[data-work-announce]").innerText()).toBe("Moved to 2 of 2");
+    await expect.poll(() => it_.locator("[data-work-announce]").innerText(), { timeout: 5000 }).toBe("Moved to 2 of 2");
     // The row's menu opens on its place, then moves it to the top.
     await it_.locator(`[data-member-actions="${refs.first}"]`).click();
     expect(await page.locator("[role=menu] [data-member-place]").innerText()).toBe("2 of 2 in the order");
     await page.locator('[role=menu] [data-menu-item="top"]').click();
-    await page.waitForTimeout(80);
-    expect(await order()).toEqual([refs.first, refs.second]);
-    expect(await it_.locator("[data-work-announce]").innerText()).toBe("Moved to 1 of 2");
+    await expect.poll(() => order(), { timeout: 5000 }).toEqual([refs.first, refs.second]);
+    await expect.poll(() => it_.locator("[data-work-announce]").innerText(), { timeout: 5000 }).toBe("Moved to 1 of 2");
     await it_.locator(`[data-member-actions="${refs.first}"]`).click();
     await page.locator('[role=menu] [data-menu-item="down"]').click();
-    await page.waitForTimeout(80);
-    expect(await order()).toEqual([refs.second, refs.first]);
+    await expect.poll(() => order(), { timeout: 5000 }).toEqual([refs.second, refs.first]);
     await it_.locator(`[data-member-actions="${refs.second}"]`).click();
     await page.locator('[role=menu] [data-menu-item="bottom"]').click();
-    await page.waitForTimeout(80);
-    expect(await order()).toEqual([refs.first, refs.second]);
+    await expect.poll(() => order(), { timeout: 5000 }).toEqual([refs.first, refs.second]);
     // Add work from the header; the field stays open for the next one, and clears once it landed.
     await it_.locator("[data-milestone-add-open]").click();
     const field = page.locator('[data-milestone-add] [aria-label="Identifier to add"]');
     await field.fill(refs.spare!);
     await field.press("Enter");
-    await page.waitForTimeout(80);
-    expect(await order()).toEqual([refs.first, refs.second, refs.spare]);
+    await expect.poll(() => order(), { timeout: 5000 }).toEqual([refs.first, refs.second, refs.spare]);
     expect(lastEventActor("milestone_member_added")).toBe(PERSON);
     expect(await field.isVisible()).toBe(true);
-    expect(await field.inputValue()).toBe("");
+    await expect.poll(() => field.inputValue(), { timeout: 5000 }).toBe("");
     // A refused add keeps the field's text and says why, in the popover.
     await field.fill("ALPHA-99999");
     await field.press("Enter");
-    await page.waitForTimeout(80);
+    await expect.poll(() => page.locator("[data-milestone-add-error]").count(), { timeout: 5000 }).toBe(1);
     expect(await field.inputValue()).toBe("ALPHA-99999");
-    expect(await page.locator("[data-milestone-add-error]").count()).toBe(1);
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(100);
-    expect(await page.locator("[data-milestone-add]").count()).toBe(0);
+    await expect.poll(() => page.locator("[data-milestone-add]").count(), { timeout: 5000 }).toBe(0);
     await it_.locator(`[data-member-actions="${refs.spare}"]`).click();
     await page.locator('[role=menu] [data-menu-item="remove"]').click();
-    await page.waitForTimeout(80);
-    expect(await order()).toEqual([refs.first, refs.second]);
+    await expect.poll(() => order(), { timeout: 5000 }).toEqual([refs.first, refs.second]);
     // No Add work line under the work.
     expect(await it_.locator("[data-milestone-add-line]").count()).toBe(0);
     await context.close();
