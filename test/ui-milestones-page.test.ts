@@ -38,41 +38,9 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { MilestoneCreateResult } from "../src/core/milestone-store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const bundle = uiBundleExists();
-const browserReady = bundle && (await chromiumAvailable());
-const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
-if (reason) console.warn(`ui-milestones-page: skipped — ${reason}`);
-/**
- * In CI this suite MUST run: CI installs Chromium for playwright-core (.github/workflows/ci.yml),
- * and a skip there would pass the gate having pressed nothing. Locally a missing browser skips.
- */
-if (reason && process.env.CI) {
-  describe("ui-milestones-page: a browser to run in", () => {
-    it("has the UI bundle and Chromium", () => {
-      throw new Error(`ui-milestones-page cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("ui-milestones-page");
 
 const WS = "alpha";
 /** The person this browser says it is (`staple:me`, detail/parts/person.ts). */
@@ -202,9 +170,9 @@ async function open(focus: string, ws = WS, viewport = { width: 1440, height: 90
   // Who this browser is: the name every detail write is signed with.
   await context.addInitScript((name) => localStorage.setItem("staple:me", name), PERSON);
   const page = await context.newPage();
-  await page.goto(`${origin}/?ws=${ws}&view=milestones${focus ? `&focus=${focus}` : ""}&token=${token}`, { waitUntil: "networkidle" });
-  if (focus) await page.waitForSelector(`[data-milestone-section="${focus}"]`);
-  await page.waitForTimeout(300);
+  await page.goto(`${origin}/?ws=${ws}&view=milestones${focus ? `&focus=${focus}` : ""}&token=${token}`);
+  await page.waitForSelector(focus ? `[data-milestone-section="${focus}"]` : "[data-milestone-section], [data-slot='empty-state'], [data-milestones-all]");
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   return { page, context };
 }
 
@@ -243,7 +211,7 @@ const section = (page: Page, ref: string) => page.locator(`[data-milestone-secti
 /** Unfold a member epic, which starts as one line. */
 async function unfoldEpic(page: Page, ref: string, epic: string): Promise<void> {
   await section(page, ref).locator(`[aria-label="Expand ${epic}"]`).click();
-  await page.waitForTimeout(200);
+  await section(page, ref).locator(`[aria-label="Collapse ${epic}"]`).waitFor({ timeout: 5_000 });
 }
 
 /** Members of a section, in the order drawn. */
@@ -251,7 +219,7 @@ const membersOf = (page: Page, ref: string) => section(page, ref).locator("[data
 
 /** The task the detail drawer has open, or null. */
 const openedTask = async (page: Page): Promise<string | null> => {
-  await page.waitForTimeout(500);
+  await page.locator("[data-detail-identifier]").first().waitFor({ timeout: 3_000 }).catch(() => {});
   return page.evaluate(() => document.querySelector("[data-detail-identifier]")?.textContent?.trim() ?? null);
 };
 
@@ -295,7 +263,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     expect(await membersOf(page, refs.plan!)).toEqual([refs.epic]);
     await page.locator(`[data-member-row="${refs.epic}"]`).focus();
     await page.keyboard.press("ArrowRight");
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(80);
     expect(await membersOf(page, refs.plan!)).toEqual([refs.epic, refs.open]);
     await context.close();
   });
@@ -326,7 +294,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     const shelf = () => page.locator("[data-milestones-shelf]").innerText();
     expect(await shelf()).toMatch(/Finished\s+1\b/);
     await section(page, refs.plan!).locator("[data-show-done]").click();
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(180);
     expect(await membersOf(page, refs.plan!)).toEqual(expect.arrayContaining([refs.epic, refs.open, refs.cancelled, refs.done]));
     // The shelf does not follow the toggle.
     expect(await shelf()).toMatch(/Finished\s+1\b/);
@@ -339,7 +307,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     expect(await notice.innerText()).toContain("2 finished items hidden");
     expect(await section(page, refs.gated!).getByText("Nothing is in this milestone yet").count()).toBe(0);
     await notice.locator("[data-show-done]").click();
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(180);
     expect(await section(page, refs.gated!).locator("[data-member-row]").count()).toBe(2);
     await context.close();
   });
@@ -354,7 +322,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await section(page, refs.plan!).locator("[data-milestone-due-button]").click();
     await page.locator('[data-milestone-due-picker] input[type="date"]').fill("2030-01-15");
     await page.locator("[data-milestone-due-save]").click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     const set = await get<{ milestone: { targetDate: string | null } }>(`/api/milestone?ws=${WS}&ref=${refs.plan}`);
     expect(set.milestone.targetDate).toBe("2030-01-15");
     expect(await target.getAttribute("data-due-source")).toBe("target");
@@ -363,10 +331,10 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     // The `⋯` menu's Change due date opens the same field.
     await section(page, refs.plan!).locator("[data-milestone-menu]").click();
     await page.locator('[role=menu] [data-menu-item="due"]').click();
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(120);
     expect(await page.locator("[data-milestone-due-picker]").isVisible()).toBe(true);
     await page.locator("[data-milestone-due-clear]").click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     const cleared = await get<{ milestone: { targetDate: string | null } }>(`/api/milestone?ws=${WS}&ref=${refs.plan}`);
     expect(cleared.milestone.targetDate).toBeNull();
     expect(await target.getAttribute("data-due-source")).toBe(before);
@@ -377,7 +345,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     const { page, context } = await open("");
     await section(page, refs.plan!).locator("[data-milestone-fold]").click();
     await page.reload({ waitUntil: "networkidle" });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     expect(await section(page, refs.plan!).getAttribute("data-milestone-folded")).toBe("");
     const written: string[] = [];
     page.on("request", (request) => {
@@ -387,7 +355,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await section(page, refs.plan!).locator("[data-milestone-due-button]").click();
     await page.locator('[data-milestone-due-picker] input[type="date"]').fill("2030-02-20");
     await page.locator("[data-milestone-due-save]").click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect((await targetOf()).targetDate).toBe("2030-02-20");
     expect(await page.locator("[data-milestone-due-picker]").count()).toBe(0);
     // The menu's Change due date, still folded: the reads its menu started have not landed yet.
@@ -395,7 +363,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await page.locator('[role=menu] [data-menu-item="due"]').click();
     await page.locator('[data-milestone-due-picker] input[type="date"]').fill("2030-03-21");
     await page.locator("[data-milestone-due-save]").click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     const after = await targetOf();
     expect(after.targetDate).toBe("2030-03-21");
     // Every write named the milestone; none went out with an empty reference.
@@ -403,7 +371,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await page.locator("[data-milestone-due-button]").first().waitFor();
     await section(page, refs.plan!).locator("[data-milestone-due-button]").click();
     await page.locator("[data-milestone-due-clear]").click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect((await targetOf()).targetDate).toBeNull();
     await context.close();
   });
@@ -430,7 +398,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
         await page.locator('[role=menu] [data-menu-item="dequeue"]').click();
       }
       await listed;
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(80);
     };
     // A milestone waiting for approval reads while folded: its gate is shown.
     const rows = await get<Array<{ milestone: { identifier: string; status: string; state: string } }>>(`/api/milestones?ws=${WS}`);
@@ -440,13 +408,13 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     expect(await section(page, refs.plan!).getAttribute("data-milestone-folded")).toBeNull();
     await section(page, refs.plan!).locator("[data-milestone-fold]").click();
     await page.locator('[data-milestones-fold-all="collapse"]').click();
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     reads.length = 0;
     await refresh("queue");
     expect(others()).toEqual([]);
     // Unfolding one reads that one milestone, once each.
     await section(page, refs.order!).locator("[data-milestone-fold]").click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(others().sort()).toEqual([`/api/issue ${refs.order}`, `/api/milestone ${refs.order}`]);
     // Its menu reads it while open (the menu's Status needs it); the others stay quiet.
     reads.length = 0;
@@ -471,10 +439,10 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await it_.locator("[data-milestone-fold]").click();
     expect(await it_.getAttribute("data-milestone-folded")).toBe("");
     release();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(sent).toBe(1);
     await it_.locator("[data-milestone-fold]").click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await it_.locator("[data-guard-refusal]").innerText({ timeout: 3000 })).toContain("Refused while folded.");
     await context.close();
   });
@@ -482,7 +450,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
   it("opens Change due date in view on a phone, wherever the section is scrolled", async () => {
     const { page, context } = await open("", WS, { width: 375, height: 700 }, true);
     await section(page, refs.plan!).locator("[data-milestone-fold]").click();
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(180);
     // Scroll the section's facts (where the due date is in words) out of view, under its stuck first line.
     const facts = await page.evaluate((ref) => {
       const outline = document.querySelector<HTMLElement>("[data-milestones-outline]")!;
@@ -490,12 +458,12 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
       outline.scrollTop += words.getBoundingClientRect().bottom - outline.getBoundingClientRect().top + 240;
       return { bottom: words.getBoundingClientRect().bottom, top: outline.getBoundingClientRect().top };
     }, refs.plan!);
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     expect(facts.bottom, JSON.stringify(facts)).toBeLessThan(facts.top);
     // Pressed where it is drawn: a locator's click would first scroll the stuck line's natural place into view.
     await section(page, refs.plan!).locator("[data-milestone-menu]").dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
     await page.locator('[role=menu] [data-menu-item="due"]').click();
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(150);
     const field = await page.locator('[data-milestone-due-picker] input[type="date"]').evaluate((element) => {
       const box = element.getBoundingClientRect();
       return { top: box.top, bottom: box.bottom, height: window.innerHeight };
@@ -552,7 +520,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     // However long the title, a note keeps at least 9rem of the line: it is never squeezed away.
     // 1100px of window leaves the tree just over 760px: its narrowest one-line form.
     await page.setViewportSize({ width: 1100, height: 900 });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     const widths = await section(page, refs.rows!).locator("[data-work-cell] > span > [data-member-note]").evaluateAll((notes) => notes.map((element) => Math.round(element.parentElement!.getBoundingClientRect().width)));
     expect(widths.length).toBeGreaterThan(0);
     for (const width of widths) expect(width).toBeGreaterThanOrEqual(144);
@@ -575,15 +543,15 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     writing = true;
     await it_.locator(`[data-member-actions="${refs.first}"]`).click();
     await page.locator('[role=menu] [data-menu-item="down"]').click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await drawn()).toEqual([refs.second, refs.first]);
     release();
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(180);
     expect(await drawn()).toEqual([refs.second, refs.first]);
     // Put the order back for the tests after this one.
     await it_.locator(`[data-member-actions="${refs.first}"]`).click();
     await page.locator('[role=menu] [data-menu-item="up"]').click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await drawn()).toEqual([refs.first, refs.second]);
     await context.close();
   });
@@ -600,19 +568,19 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     });
     await section(page, refs.order!).locator(`[data-member-row="${refs.first}"]`).focus();
     await page.keyboard.press("Alt+ArrowDown");
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(80);
     await page.keyboard.press("Alt+ArrowDown");
     await page.keyboard.press("Alt+ArrowUp");
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     expect(sent).toBe(1);
     release();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     const order = (await get<{ members: Array<{ identifier: string }> }>(`/api/milestone?ws=${WS}&ref=${refs.order}`)).members.map((m) => m.identifier);
     expect(order).toEqual([refs.second, refs.first]);
     // Put it back.
     await section(page, refs.order!).locator(`[data-member-row="${refs.first}"]`).focus();
     await page.keyboard.press("Alt+ArrowUp");
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     await context.close();
   });
 
@@ -671,7 +639,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     expect(await landed.getAttribute("data-milestone-landed")).toBeNull();
     // For the visit only: a reload without the link starts it folded again.
     await page.goto(`${origin}/?ws=${WS}&view=milestones&token=${token}`, { waitUntil: "networkidle" });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     expect(await section(page, refs.carried!).getAttribute("data-milestone-folded")).toBe("");
     await context.close();
   });
@@ -688,12 +656,12 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     // The person scrolls away, then opens the same milestone by its name.
     await page.locator("[data-milestones-outline]").hover();
     await page.mouse.wheel(0, -5000);
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(120);
     expect((await where()).top).toBeGreaterThan(100);
     await section(page, refs.carried!).locator(`[data-milestone-open="${refs.carried}"]`).click();
     expect(await openedTask(page)).toBe(refs.carried);
     await page.locator('[data-primary="open-plan"]').first().click();
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(120);
     expect(await page.locator("[data-detail-identifier]").count()).toBe(0);
     const after = await where();
     expect(Math.abs(after.top), JSON.stringify(after)).toBeLessThan(2);
@@ -705,7 +673,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     await page.goto(`${origin}/?ws=${WS}&view=milestones&focus=${refs.open}&token=${token}`, { waitUntil: "networkidle" });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     const missing = page.locator(`[data-milestone-missing="${refs.open}"]`);
     expect(await missing.innerText()).toContain(`${refs.open} is not in this list.`);
     await missing.getByRole("button", { name: "Open it" }).click();
@@ -720,16 +688,16 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     expect(await folded()).toBe(0);
     await section(page, refs.plan!).locator("[data-milestone-fold]").click();
     await page.reload({ waitUntil: "networkidle" });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     expect(await section(page, refs.plan!).getAttribute("data-milestone-folded")).toBe("");
     expect(await folded()).toBe(1);
     await page.locator('[data-milestones-fold-all="collapse"]').click();
     await page.reload({ waitUntil: "networkidle" });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     expect(await folded()).toBe(await open_());
     await page.locator('[data-milestones-fold-all="expand"]').click();
     await page.reload({ waitUntil: "networkidle" });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     expect(await folded()).toBe(0);
     await context.close();
 
@@ -748,7 +716,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     // alt+arrow on the row, said through the live region.
     await it_.locator(`[data-member-row="${refs.first}"]`).focus();
     await page.keyboard.press("Alt+ArrowDown");
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await order()).toEqual([refs.second, refs.first]);
     expect(await it_.locator("[data-work-announce]").getAttribute("aria-live")).toBe("polite");
     expect(await it_.locator("[data-work-announce]").innerText()).toBe("Moved to 2 of 2");
@@ -756,23 +724,23 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await it_.locator(`[data-member-actions="${refs.first}"]`).click();
     expect(await page.locator("[role=menu] [data-member-place]").innerText()).toBe("2 of 2 in the order");
     await page.locator('[role=menu] [data-menu-item="top"]').click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await order()).toEqual([refs.first, refs.second]);
     expect(await it_.locator("[data-work-announce]").innerText()).toBe("Moved to 1 of 2");
     await it_.locator(`[data-member-actions="${refs.first}"]`).click();
     await page.locator('[role=menu] [data-menu-item="down"]').click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await order()).toEqual([refs.second, refs.first]);
     await it_.locator(`[data-member-actions="${refs.second}"]`).click();
     await page.locator('[role=menu] [data-menu-item="bottom"]').click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await order()).toEqual([refs.first, refs.second]);
     // Add work from the header; the field stays open for the next one, and clears once it landed.
     await it_.locator("[data-milestone-add-open]").click();
     const field = page.locator('[data-milestone-add] [aria-label="Identifier to add"]');
     await field.fill(refs.spare!);
     await field.press("Enter");
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await order()).toEqual([refs.first, refs.second, refs.spare]);
     expect(lastEventActor("milestone_member_added")).toBe(PERSON);
     expect(await field.isVisible()).toBe(true);
@@ -780,15 +748,15 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     // A refused add keeps the field's text and says why, in the popover.
     await field.fill("ALPHA-99999");
     await field.press("Enter");
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await field.inputValue()).toBe("ALPHA-99999");
     expect(await page.locator("[data-milestone-add-error]").count()).toBe(1);
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     expect(await page.locator("[data-milestone-add]").count()).toBe(0);
     await it_.locator(`[data-member-actions="${refs.spare}"]`).click();
     await page.locator('[role=menu] [data-menu-item="remove"]').click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(80);
     expect(await order()).toEqual([refs.first, refs.second]);
     // No Add work line under the work.
     expect(await it_.locator("[data-milestone-add-line]").count()).toBe(0);
@@ -829,7 +797,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     expect(await onPhone.locator("[data-milestone-add-open]").count()).toBe(0);
     await onPhone.locator("[data-milestone-menu]").click();
     await phone.page.locator('[role=menu] [data-menu-item="add"]').click();
-    await phone.page.waitForTimeout(400);
+    await phone.page.waitForTimeout(120);
     const phoneField = phone.page.locator('[data-milestone-add] [aria-label="Identifier to add"]');
     const box = await phoneField.evaluate((element) => {
       const rect = element.getBoundingClientRect();
@@ -894,13 +862,13 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     // Add work, from the section's `⋯` on a phone: its button keeps the text button's look.
     await page.locator(`${carried} [data-milestone-menu]`).click();
     await page.locator('[role=menu] [data-menu-item="add"]').click();
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(120);
     const submit = await measureTap(page, "[data-milestone-add] button[type=submit]");
     expect(submit.drawn).toBeCloseTo(28, 0);
     expect(submit.tap).toBeGreaterThanOrEqual(32);
     expect((await measureTap(page, '[data-milestone-add] [aria-label="Identifier to add"]')).drawn).toBeLessThanOrEqual(32);
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     // A finished milestone's name on the opened shelf.
     await page.locator("[data-milestones-shelf]").click();
     const finishedName = `[data-milestone-finished-line="${refs.finished}"] [data-milestone-open]`;

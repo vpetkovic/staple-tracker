@@ -23,39 +23,10 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
-import { CONTRACT_AGENT, runCliAsync } from "./fixtures/contract-support.js";
+import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const bundle = uiBundleExists();
-const browserReady = bundle && (await chromiumAvailable());
-const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
-if (reason) console.warn(`ui-empty-state-behavior: skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("ui-empty-state-behavior: a browser to run in", () => {
-    it("has the UI bundle and Chromium", () => {
-      throw new Error(`ui-empty-state-behavior cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("ui-empty-state-behavior");
 
 const SIZES = {
   phone: { width: 390, height: 844, touch: true },
@@ -80,14 +51,15 @@ let origin: string;
 /** The open task in OPEN. */
 let openTask: string;
 
-async function cli(...args: string[]): Promise<string> {
-  const result = await runCliAsync([...args, "--json"], { STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT });
-  expect(result.status, result.stderr).toBe(0);
-  return result.stdout;
-}
+let openDbPath: string;
 
-async function newTask(ws: string, title: string): Promise<string> {
-  return (JSON.parse(await cli("new", title, "--ws", ws)) as { identifier: string }).identifier;
+async function newTask(_ws: string, title: string): Promise<string> {
+  const { store } = openWorkspace(openDbPath);
+  try {
+    return store.createIssue({ title }).identifier;
+  } finally {
+    store.db.close();
+  }
 }
 
 beforeAll(async () => {
@@ -95,10 +67,15 @@ beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "staple-empty-behavior-"));
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
-  for (const ws of [EMPTY, OPEN, DONE]) await cli("init", "--global", ws);
-  openTask = await newTask(OPEN, "Write the release notes");
-  const done = await newTask(DONE, "Ship the release");
-  await cli("done", done, "-m", "shipped", "--ws", DONE);
+  initWorkspace({ global: true, slug: EMPTY }).store.db.close();
+  const openWs = initWorkspace({ global: true, slug: OPEN });
+  openDbPath = openWs.dbPath;
+  openTask = openWs.store.createIssue({ title: "Write the release notes" }).identifier;
+  openWs.store.db.close();
+  const doneWs = initWorkspace({ global: true, slug: DONE });
+  const doneIssue = doneWs.store.createIssue({ title: "Ship the release" });
+  doneWs.store.updateIssue(doneIssue.id, { status: "done" }, "setup");
+  doneWs.store.db.close();
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   origin = `http://127.0.0.1:${(ui.server.address() as { port: number }).port}`;

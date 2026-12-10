@@ -3,84 +3,21 @@
 /**
  * PHONE BACK CLOSES WHAT IS OPEN — in a real browser, against the real server and the
  * built app.
- *
- * Every overlay the web UI opens (the menu drawer, the workspace sheet, Settings and its
- * sections, the command palette, New task, the filter and view menus, the detail sheet, a
- * row's menu) pushes one history entry through `useBackToClose` (src/ui/app/src/lib/
- * back-to-close.ts), so the phone's Back gesture closes it instead of leaving the page. That
- * is a property of the browser's history and of React's effect order together, which no
- * string render can see; so this suite drives Chromium through `playwright-core` at a phone
- * size (390x844, touch) and asserts on the page and the address.
- *
- * It also pins the shell rules that only a browser can measure: the phone search never
- * pushes the page sideways, the quick-filter strip returns to its start after a tap, the
- * desktop workspace switcher answers the keyboard with six workspaces or fewer, and saving a
- * setting reloads the page's data once.
- *
- * SKIPPED, SAYING WHY, when there is no built bundle (`npm run build:ui`; the gate order
- * builds first) or no Chromium for `playwright-core` on this machine. Everything is scratch:
- * STAPLE_HOME is a temp dir, the server is in-process on port 0.
- *
- * TWO OVERLAYS BELONG TO THE TASK-LIST LANE — the detail sheet (detail/IssueDetailMount.tsx)
- * and the row menu (components/QueueRowMenu.tsx). Their cases are written here now so the
- * behaviour is pinned, and each RUNS as soon as its file uses `useBackToClose`; until then it
- * is skipped and says so. They are marked [task-list overlay] below.
  */
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { initWorkspace } from "../src/core/workspace.js";
-import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
+import { startUiServer, type UiHandle } from "../src/ui/server.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
 const APP = join(import.meta.dirname, "..", "src", "ui", "app", "src");
 
-/**
- * Where Playwright keeps its browsers. The suite runs with HOME pointed at a scratch dir, and
- * Playwright looks for its cache under HOME — so the browsers of the account running the
- * tests (the passwd home, which HOME does not change) are named explicitly. Only browser
- * binaries are read from there; nothing of staple's.
- */
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-// Imported after the path is set: Playwright reads it when the module loads.
-const { chromium } = await import("playwright-core");
-
-/** Can `playwright-core` start a browser here? Asked by starting one, which is the only sure answer. */
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const bundle = uiBundleExists();
-const browserReady = bundle && (await chromiumAvailable());
-const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
-if (reason) console.warn(`ui-phone-back: skipped — ${reason}`);
-/**
- * In CI this suite MUST run: CI installs Chromium for playwright-core (.github/workflows/ci.yml),
- * and a skip there would pass the gate having pressed nothing. Locally a missing browser skips.
- */
-if (reason && process.env.CI) {
-  describe("ui-phone-back: a browser to run in", () => {
-    it("has the UI bundle and Chromium", () => {
-      throw new Error(`ui-phone-back cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("ui-phone-back");
 
 /** Does a task-list-lane overlay use the shared hook yet? Its case runs once it does. */
 const usesHook = (file: string) => {
@@ -151,15 +88,22 @@ async function page(path: string, device: typeof PHONE | typeof DESK | typeof TA
   const errors: string[] = [];
   p.on("pageerror", (error) => errors.push(String(error)));
   (p as Page & { errors: string[] }).errors = errors;
-  await p.goto(`${origin}${path}${path.includes("?") ? "&" : "?"}token=${token}`, { waitUntil: "networkidle" });
-  await p.waitForTimeout(300);
+  await p.goto(`${origin}${path}${path.includes("?") ? "&" : "?"}token=${token}`);
+  await p.locator("[data-view-tab], [data-nav-item], [data-workspace-switcher], [data-settings-dialog]").first().waitFor({ timeout: 10_000 });
+  await p.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   return { page: p, context };
 }
 
-const settle = (p: Page, ms = 450) => p.waitForTimeout(ms);
+const settle = async (p: Page, ms = 120) => {
+  await p.waitForTimeout(Math.min(ms, 220));
+  await p.evaluate(async () => {
+    await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})));
+    await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  });
+};
 const back = async (p: Page) => {
   await p.goBack();
-  await settle(p, 500);
+  await settle(p, 160);
 };
 const viewOf = (p: Page) => new URL(p.url()).searchParams.get("view");
 const overlayIds = (p: Page) =>
@@ -357,7 +301,7 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     const box = (await p.locator('[data-testid="task-row"]').first().boundingBox())!;
     const point = { x: box.x + box.width * 0.55, y: box.y + box.height / 2 };
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-    await settle(p, 700);
+    await p.waitForTimeout(600);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await settle(p, 500);
     expect(await count(p, "[data-queue-row-menu]")).toBe(1);

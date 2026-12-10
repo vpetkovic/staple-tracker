@@ -18,38 +18,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const bundle = uiBundleExists();
-const browserReady = bundle && (await chromiumAvailable());
-const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
-if (reason) console.warn(`ui-files-gallery: skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("ui-files-gallery: a browser to run in", () => {
-    it("has the UI bundle and Chromium", () => {
-      throw new Error(`ui-files-gallery cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("ui-files-gallery");
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

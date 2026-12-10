@@ -30,18 +30,19 @@ const { chromium } = await import("playwright-core");
 const DIST = fileURLToPath(new URL("../../../dist/", import.meta.url));
 const APP_SRC = fileURLToPath(new URL("../../", import.meta.url));
 
-async function chromiumAvailable(): Promise<boolean> {
+function chromiumAvailable(): boolean {
+  if (process.env.STAPLE_TEST_CHROMIUM_AVAILABLE === "1") return true;
+  if (process.env.STAPLE_TEST_CHROMIUM_AVAILABLE === "0") return false;
   try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
+    const exe = chromium.executablePath();
+    return Boolean(exe) && existsSync(exe);
   } catch {
     return false;
   }
 }
 
 const bundle = existsSync(join(DIST, "index.html"));
-const browserReady = bundle && (await chromiumAvailable());
+const browserReady = bundle && chromiumAvailable();
 const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
 if (reason) console.warn(`widgets-browser: skipped — ${reason}`);
 if (reason && process.env.CI) {

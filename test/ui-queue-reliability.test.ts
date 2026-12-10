@@ -33,38 +33,9 @@ import { MEMBERS_CACHE_VERSION, writeMembersCache } from "../src/core/cloud/memb
 import { openWorkspace } from "../src/core/open.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const bundle = uiBundleExists();
-const browserReady = bundle && (await chromiumAvailable());
-const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
-if (reason) console.warn(`ui-queue-reliability: skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("ui-queue-reliability: a browser to run in", () => {
-    it("has the UI bundle and Chromium", () => {
-      throw new Error(`ui-queue-reliability cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("ui-queue-reliability");
 
 let home: string;
 let dbPath: string;

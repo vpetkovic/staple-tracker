@@ -21,37 +21,9 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
 import { expectPainted, measurePaint, renderView, type RenderedView } from "./fixtures/mcp-apps-harness.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const browserReady = await chromiumAvailable();
-const reason = browserReady ? "" : "no Chromium for playwright-core";
-if (reason) console.warn(`mcp-views-ticket-pull-requests: browser tests skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("mcp-views-ticket-pull-requests: a browser to run in", () => {
-    it("has Chromium", () => {
-      throw new Error(`mcp-views-ticket-pull-requests cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("mcp-views-ticket-pull-requests", { requireUiBundle: false });
 
 const WIDTH = 360;
 let browser: Browser | undefined;

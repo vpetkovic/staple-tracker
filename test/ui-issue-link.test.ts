@@ -23,38 +23,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const cache =
-    process.platform === "darwin"
-      ? join(userInfo().homedir, "Library", "Caches", "ms-playwright")
-      : join(userInfo().homedir, ".cache", "ms-playwright");
-  if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
-}
-
-const { chromium } = await import("playwright-core");
-
-async function chromiumAvailable(): Promise<boolean> {
-  try {
-    const probe = await chromium.launch();
-    await probe.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const bundle = uiBundleExists();
-const browserReady = bundle && (await chromiumAvailable());
-const reason = !bundle ? "no UI bundle (run npm run build:ui)" : !browserReady ? "no Chromium for playwright-core" : "";
-if (reason) console.warn(`ui-issue-link: skipped — ${reason}`);
-if (reason && process.env.CI) {
-  describe("ui-issue-link: a browser to run in", () => {
-    it("has the UI bundle and Chromium", () => {
-      throw new Error(`ui-issue-link cannot run in CI: ${reason}.`);
-    });
-  });
-}
+const reason = browserSkipReason("ui-issue-link");
 
 let home: string;
 let hub: UiHandle;
@@ -97,12 +68,19 @@ async function open(ui: UiHandle, path: string, device: typeof DESK | typeof PHO
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(String(error)));
-  await page.goto(`${at(ui)}${path}${path.includes("?") ? "&" : "?"}token=${ui.token}`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(400);
+  await page.goto(`${at(ui)}${path}${path.includes("?") ? "&" : "?"}token=${ui.token}`);
+  await page.locator("[data-view-tab], [data-nav-item], [data-detail-overlay], [data-settings-dialog]").first().waitFor({ timeout: 10_000 });
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   return { page, context, errors };
 }
 
-const settle = (p: Page, ms = 600) => p.waitForTimeout(ms);
+const settle = async (p: Page, ms = 220) => {
+  await p.waitForTimeout(Math.min(ms, 260));
+  await p.evaluate(async () => {
+    await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})));
+    await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  });
+};
 const param = (p: Page, name: string) => new URL(p.url()).searchParams.get(name);
 const detail = (p: Page) => p.locator("[data-detail-overlay]");
 /** The panel itself, below the dialog's hidden accessible name. */
