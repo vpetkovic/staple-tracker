@@ -28,7 +28,9 @@ import { isTelemetryCategory } from "./telemetry-settings";
 import { TelemetrySection } from "./TelemetrySection";
 import { FieldsForm } from "./FieldsForm";
 import { AttentionNotificationsField } from "./AttentionNotificationsField";
+import { StartupWorkspaceField } from "./StartupWorkspaceField";
 import { ATTENTION_NOTIFICATIONS_SETTING } from "@/lib/attention-notify";
+import { STARTUP_WORKSPACE_SETTING } from "@/lib/session-workspace";
 import { VocabularyList } from "./VocabularyList";
 import { DEFAULT_KIND_SETTING_KEY, servedGlyphMap } from "./glyph-picker/glyph-picker-model";
 import { sanitizeThroughServer } from "./glyph-picker/sanitize";
@@ -145,15 +147,27 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           write={(ops) => applyTo("settings", ops)}
           writeGlobal={(ops) => applyTo("global", ops)}
           onDirtyChange={onDirtyChange}
-          renderField={(definition) =>
-            definition.key === ATTENTION_NOTIFICATIONS_SETTING ? (
-              <AttentionNotificationsField
-                definition={definition}
-                settings={settings}
-                write={(ops) => applyTo("global", ops)}
-              />
-            ) : undefined
-          }
+          renderField={(definition) => {
+            if (definition.key === ATTENTION_NOTIFICATIONS_SETTING) {
+              return (
+                <AttentionNotificationsField
+                  definition={definition}
+                  settings={settings}
+                  write={(ops) => applyTo("global", ops)}
+                />
+              );
+            }
+            if (definition.key === STARTUP_WORKSPACE_SETTING) {
+              return (
+                <StartupWorkspaceField
+                  definition={definition}
+                  settings={settings}
+                  write={(ops) => applyTo("global", ops)}
+                />
+              );
+            }
+            return undefined;
+          }}
         />
       );
   }

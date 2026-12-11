@@ -157,7 +157,7 @@ import { readConnection, setConsent } from "../core/cloud/connection.js";
 /** Settings → Members, the approval toast and the join card (`cloud-members-routes.ts`). */
 import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.js";
 import { membersCachePath } from "../core/cloud/members-cache.js";
-import { configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
+import { DEFAULT_CONFIG, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { readDriver } from "../core/run-attachment.js";
 import { LIVE_RUN_STATES, type RunStatus } from "../core/run-store.js";
@@ -2197,10 +2197,17 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/bootstrap") {
         const handles = allHandles();
+        let startupWorkspace = DEFAULT_CONFIG.startupWorkspace;
+        try {
+          startupWorkspace = readConfig(stapleHome()).config.startupWorkspace;
+        } catch {
+          // A corrupt config.json surfaces on /api/settings and `staple config`; do not block page boot.
+        }
         json(res, 200, {
           mode: options.hub ? "hub" : "workspace",
           workspaces: handles.map((h) => ({ slug: h.slug, prefix: h.prefix })),
           features: Object.fromEntries(handles.map(h => [h.slug, { planning: h.store.planningOn() }])),
+          startupWorkspace,
           /**
            * The origins a write is accepted from (the Origin check below). A page compares
            * its own origin against these to know, before pressing anything, that it is

@@ -77,7 +77,13 @@ import {
   withShellState,
   type ShellUrlState,
 } from "@/lib/session-url";
-import { rememberWorkspace } from "@/lib/session-workspace";
+import {
+  loadLastWorkspace,
+  loadRememberedWorkspace,
+  rememberLastWorkspace,
+  rememberWorkspace,
+  resolveStartupWorkspace,
+} from "@/lib/session-workspace";
 import { linkWorkspace, withIssue } from "@/lib/issue-url";
 import {
   afterHistorySettles,
@@ -182,8 +188,20 @@ export function App() {
   const [milestoneFocus, setMilestoneFocus] = useState<string | null>(initialUrl?.focus ?? null);
   /** The run the Autopilot page is on (`?view=autopilot&run=`): the other half of `openRun`. */
   const [run, setRun] = useState<string | null>(initialUrl?.run ?? null);
-  // A short ticket link (`?ws=staple&issue=STA-12`, no `view`) still lands on its workspace.
-  const [ws, setWsState] = useState(() => initialUrl?.ws ?? linkWorkspace(window.location.search));
+  // Any explicit `ws` in the address (a short ticket link `?ws=staple&issue=STA-12` or a
+  // bare `?ws=staple`) still lands on that workspace instead of the startup default.
+  const [initialExplicitWs] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return linkWorkspace(window.location.search) || new URLSearchParams(window.location.search).get("ws")?.trim() || "";
+  });
+  const [ws, setWsState] = useState(() => initialUrl?.ws ?? initialExplicitWs);
+  /**
+   * When the address names neither a page (`view`) nor a workspace (`ws`), the opening
+   * workspace is decided by `machine.startupWorkspace` once `/api/bootstrap` reports the hub's
+   * mode, workspaces and preference. Holding the first paint and initial URL write until then
+   * avoids both a flash of All workspaces and a bogus Back entry.
+   */
+  const [startupResolved, setStartupResolved] = useState(() => initialUrl !== null || initialExplicitWs !== "");
   const [selection, setSelection] = useState<Selection | null>(null);
 
   /**
@@ -261,8 +279,9 @@ export function App() {
    * they had before the upgrade.
    */
   useEffect(() => {
+    if (!startupResolved) return;
     saveFilters(browserStorage() as Storage, filters);
-  }, [filters]);
+  }, [startupResolved, filters]);
 
   /**
    * The visible ordered list — published by whichever view is on screen, held here.
@@ -293,24 +312,25 @@ export function App() {
    * "hide done by default, show it on opt-in" a client-side decision rather than a refetch.
    */
   const loadIssues = useCallback(() => getIssues({ ws }), [ws]);
-  const issues = useResource(loadIssues, [ws, version], onAuthError, ws);
+  const issues = useResource(loadIssues, [ws, version], onAuthError, ws, !startupResolved);
 
   /**
    * The toolbar text, asked of the store too (`/api/search`, the match `staple ls -q`
    * uses), because a plan, worklog, comment or criterion is not on the rows above. The
    * answer carries the text it answered, so `applyFilters` ignores one that went stale.
    */
-  const [searchText, setSearchText] = useState(() => filters.text.trim());
+  const [searchText, setSearchText] = useState(() => (startupResolved ? filters.text.trim() : ""));
   useEffect(() => {
+    if (!startupResolved) return;
     // Ask once the typing pauses, not per keystroke; the local match narrows meanwhile.
     const timer = window.setTimeout(() => setSearchText(filters.text.trim()), 200);
     return () => window.clearTimeout(timer);
-  }, [filters.text]);
+  }, [startupResolved, filters.text]);
   const loadSearch = useCallback(
     () => (searchText ? searchIssues({ ws, q: searchText }) : Promise.resolve({ q: "", ids: [] })),
     [ws, searchText],
   );
-  const search = useResource(loadSearch, [ws, searchText, version], onAuthError);
+  const search = useResource(loadSearch, [ws, searchText, version], onAuthError, undefined, !startupResolved);
   const textMatches = useMemo(
     () => (search.data ? { q: search.data.q, ids: new Set(search.data.ids) } : null),
     [search.data],
@@ -354,7 +374,7 @@ export function App() {
     all: vocabularyOfAll,
     version,
     onAuthError,
-    wait: bootstrap.data === undefined,
+    wait: bootstrap.data === undefined || !startupResolved,
   });
 
   /**
@@ -376,7 +396,7 @@ export function App() {
    */
   const showDone = filters.showDone;
   /** All workspaces asks every workspace: `readMilestoneList` in lib/milestone-list.ts. */
-  const booted = bootstrap.data !== undefined;
+  const booted = bootstrap.data !== undefined && startupResolved;
   const allWorkspaces = bootstrap.data?.mode === "hub" && ws === "";
   const workspaceSlugs = (bootstrap.data?.workspaces ?? []).map((entry) => entry.slug).join(",");
   const loadMilestoneList = useCallback(
@@ -413,6 +433,8 @@ export function App() {
     loadMilestoneMembers,
     [ws, selectedMilestones, milestoneHomes, version],
     onAuthError,
+    undefined,
+    !booted,
   );
 
   /**
@@ -462,7 +484,7 @@ export function App() {
    * dying is in the fingerprint, so a run shows here within one refresh.
    */
   const loadRuns = useCallback(() => getRuns({ ws }), [ws]);
-  const runs = useResource(loadRuns, [ws, version], onAuthError, ws);
+  const runs = useResource(loadRuns, [ws, version], onAuthError, ws, !startupResolved);
   const runEntries = runs.data?.runs;
   const runsNow = runs.data?.now ?? null;
   const runsLoading = runs.loading;
@@ -584,6 +606,9 @@ export function App() {
    * A chosen workspace is also remembered as the default for "which workspace?" questions
    * asked later from All workspaces (lib/session-workspace.ts).
    */
+  const knownWorkspaces = bootstrap.data?.workspaces;
+  const hubMode = bootstrap.data?.mode === "hub";
+
   const setWs = useCallback(
     (next: string) => {
       const landing = afterWorkspaceSwitch({ view }, next, () => filters);
@@ -591,9 +616,10 @@ export function App() {
       setView(landing.view);
       setMilestoneFocus(landing.focus);
       setRun(landing.run);
+      if (hubMode) rememberLastWorkspace(landing.ws);
       if (next) rememberWorkspace(next);
     },
-    [view, filters],
+    [view, filters, hubMode],
   );
 
   /**
@@ -641,6 +667,37 @@ export function App() {
   );
   const planWorkspace = ws || (bootstrap.data?.workspaces.length === 1 || bootstrap.data?.mode === "workspace" ? bootstrap.data?.workspaces[0]?.slug : "") || "";
   useEffect(() => {
+    if (startupResolved || !bootstrap.data) return;
+    const openingWs = resolveStartupWorkspace({
+      mode: bootstrap.data.mode,
+      workspaces: bootstrap.data.workspaces,
+      preference: bootstrap.data.startupWorkspace,
+      lastWorkspace: loadLastWorkspace(),
+      rememberedWorkspace: loadRememberedWorkspace(),
+    });
+    if (openingWs !== ws) {
+      correcting.current = true;
+      setWsState(openingWs);
+    }
+    setStartupResolved(true);
+  }, [startupResolved, bootstrap.data, ws]);
+
+  // An explicit hub link that landed on a valid workspace (or All workspaces) counts as the
+  // last workspace used; an unknown workspace that gets corrected away does not overwrite it.
+  const recordedInitialWs = useRef(false);
+  useEffect(() => {
+    if (recordedInitialWs.current || !bootstrap.data || !startupResolved) return;
+    recordedInitialWs.current = true;
+    if (bootstrap.data.mode !== "hub") return;
+    if (initialUrl === null && initialExplicitWs === "") return;
+    const initialWs = initialUrl?.ws ?? initialExplicitWs;
+    if (initialWs === "" || bootstrap.data.workspaces.some((workspace) => workspace.slug === initialWs)) {
+      rememberLastWorkspace(initialWs);
+    }
+  }, [bootstrap.data, startupResolved, initialUrl, initialExplicitWs]);
+
+  useEffect(() => {
+    if (!startupResolved) return;
     const navigating = !correcting.current && isNavigation(lastSynced.current, shellState);
     correcting.current = false;
     lastSynced.current = shellState;
@@ -667,7 +724,7 @@ export function App() {
     // returns to the old page and not to a stale overlay entry of it.
     if (navigating) leaveOverlays(write);
     else afterHistorySettles(write);
-  }, [shellState, planWorkspace, planningResolved, planningEnabled]);
+  }, [startupResolved, shellState, planWorkspace, planningResolved, planningEnabled]);
 
   useEffect(() => {
     const onPop = () => {
@@ -696,6 +753,9 @@ export function App() {
       const next = { ...read, view: landing.view };
       setAnalyticsLanding(landing.analytics);
       lastSynced.current = next;
+      if (hubMode && (next.ws === "" || knownWorkspaces?.some((workspace) => workspace.slug === next.ws))) {
+        rememberLastWorkspace(next.ws);
+      }
       setWsState(next.ws);
       setView(next.view);
       setMilestoneFocus(next.focus);
@@ -704,7 +764,7 @@ export function App() {
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [planningResolved, planningEnabled]);
+  }, [planningResolved, planningEnabled, hubMode, knownWorkspaces]);
 
   /**
    * A workspace this hub does not have (named by a link from another machine, or unregistered
@@ -715,8 +775,6 @@ export function App() {
    * remembered ones answer. A milestone focus or a run of a workspace that is gone goes, as on
    * a switch (`afterWorkspaceSwitch`).
    */
-  const knownWorkspaces = bootstrap.data?.workspaces;
-  const hubMode = bootstrap.data?.mode === "hub";
   useEffect(() => {
     if (!knownWorkspaces || ws === "") return;
     const known = knownWorkspaces.some((workspace) => workspace.slug === ws);
@@ -748,7 +806,7 @@ export function App() {
   }, [filters, planningEnabled]);
 
   const session = useMemo<StapleSession | null>(() => {
-    if (!bootstrap.data) return null;
+    if (!bootstrap.data || !startupResolved) return null;
     return {
       planningEnabled,
       mode: bootstrap.data.mode,
@@ -790,6 +848,7 @@ export function App() {
     planningEnabled,
     effectiveFilters,
     bootstrap.data,
+    startupResolved,
     // Not read by the session — held as a dependency so that a vocabulary change
     // rebuilds it and every view re-renders against the new statuses. See above.
     settingsSnapshot,

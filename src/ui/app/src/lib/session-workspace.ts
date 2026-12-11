@@ -13,8 +13,21 @@
  * default the person never picked is exactly the silent first-workspace fallback again.
  */
 import { currentWorkspace, isAllWorkspaces, type WorkspaceScope } from "./session";
+import type { UiMode, WorkspaceRef } from "./types";
 
 export const TARGET_WORKSPACE_KEY = "staple:target-workspace:v1";
+
+/**
+ * The last workspace scope this browser had open in hub mode (either `"all"` for
+ * All workspaces, or `"workspace:<slug>"` for a specific workspace). Kept separate from
+ * `TARGET_WORKSPACE_KEY` so switching to All workspaces remembers All workspaces as the
+ * last opened view without forgetting which single workspace "Create task" should suggest.
+ */
+export const LAST_WORKSPACE_KEY = "staple:last-workspace:v1";
+
+/** Registry key for the machine startup-workspace preference (`config.json`: `startupWorkspace`). */
+export const STARTUP_WORKSPACE_SETTING = "machine.startupWorkspace";
+export const STARTUP_WORKSPACE_PREFIX = "workspace:";
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 
@@ -61,4 +74,91 @@ export function defaultTargetWorkspace(scope: WorkspaceScope, remembered: string
 /** Must this action show a "which workspace" question at all? Only with more than one to choose from. */
 export function asksForWorkspace(scope: WorkspaceScope): boolean {
   return scope.mode === "hub" && scope.workspaces.length > 1;
+}
+
+/** Encode a specific workspace slug as a `machine.startupWorkspace` / `LAST_WORKSPACE_KEY` value. */
+export function startupWorkspaceValue(slug: string): string {
+  return `${STARTUP_WORKSPACE_PREFIX}${slug}`;
+}
+
+export type ParsedStartupWorkspace =
+  | { kind: "last" }
+  | { kind: "all" }
+  | { kind: "workspace"; slug: string };
+
+/** Decode a `machine.startupWorkspace` setting value; unknown or missing values default to `"last"`. */
+export function parseStartupWorkspace(raw: unknown): ParsedStartupWorkspace {
+  if (raw === "all") return { kind: "all" };
+  if (typeof raw === "string" && raw.startsWith(STARTUP_WORKSPACE_PREFIX)) {
+    const slug = raw.slice(STARTUP_WORKSPACE_PREFIX.length);
+    if (slug !== "") return { kind: "workspace", slug };
+  }
+  return { kind: "last" };
+}
+
+/**
+ * The workspace scope this browser last had open in hub mode:
+ * - `""` when the person last opened All workspaces;
+ * - a non-empty slug when they last opened that workspace;
+ * - `null` when nothing has been recorded yet (or storage is unreadable).
+ */
+export function loadLastWorkspace(store: Pick<Storage, "getItem"> | undefined = storage()): string | null {
+  if (!store) return null;
+  try {
+    const raw = store.getItem(LAST_WORKSPACE_KEY);
+    if (raw === null || raw === "") return null;
+    if (raw === "all") return "";
+    if (raw.startsWith(STARTUP_WORKSPACE_PREFIX)) {
+      const slug = raw.slice(STARTUP_WORKSPACE_PREFIX.length);
+      return slug !== "" ? slug : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remember the workspace scope the person just opened in hub mode (`""` = All workspaces).
+ * Prefixed with `workspace:` for named workspaces so a workspace literally called `"all"`
+ * never collides with All workspaces.
+ */
+export function rememberLastWorkspace(slug: string, store: Store | undefined = storage()): void {
+  if (!store) return;
+  try {
+    store.setItem(LAST_WORKSPACE_KEY, slug === "" ? "all" : startupWorkspaceValue(slug));
+  } catch {
+    /* private mode: remembered for this page load only */
+  }
+}
+
+/**
+ * WHICH WORKSPACE A FRESH HUB OPEN LANDS ON (when the address names neither a view nor a
+ * workspace). Single-workspace mode always returns `""`.
+ *
+ *   - `"all"`: always `""` (All workspaces).
+ *   - `"workspace:<slug>"`: `<slug>` when still registered in the hub, else `""`.
+ *   - `"last"` (default): `lastWorkspace` when recorded (`""` for All workspaces, or a still-
+ *     registered slug); otherwise the legacy `rememberedWorkspace` (`TARGET_WORKSPACE_KEY`)
+ *     when still registered, so upgrading users immediately keep their last workspace;
+ *     otherwise `""` (All workspaces).
+ */
+export function resolveStartupWorkspace(input: {
+  mode: UiMode;
+  workspaces: readonly WorkspaceRef[];
+  preference?: unknown;
+  lastWorkspace: string | null;
+  rememberedWorkspace?: string;
+}): string {
+  if (input.mode !== "hub") return "";
+  const isKnown = (slug: string) => slug !== "" && input.workspaces.some((workspace) => workspace.slug === slug);
+  const parsed = parseStartupWorkspace(input.preference);
+  if (parsed.kind === "all") return "";
+  if (parsed.kind === "workspace") return isKnown(parsed.slug) ? parsed.slug : "";
+  if (input.lastWorkspace !== null) {
+    if (input.lastWorkspace === "") return "";
+    return isKnown(input.lastWorkspace) ? input.lastWorkspace : "";
+  }
+  if (input.rememberedWorkspace && isKnown(input.rememberedWorkspace)) return input.rememberedWorkspace;
+  return "";
 }

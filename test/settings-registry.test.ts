@@ -61,13 +61,14 @@ describe("the registered set", () => {
     }
   });
 
-  it("registers the five machine preferences as global and five workspace field settings", () => {
+  it("registers the six machine preferences as global and workspace field settings", () => {
     expect(settingDefinitionsFor("global").map((d) => [d.key, d.configKey])).toEqual([
       ["machine.browser", "browser"],
       ["machine.port", "port"],
       ["machine.setupComplete", "setupComplete"],
       ["machine.humanName", "humanName"],
       ["machine.attentionNotifications", "attentionNotifications"],
+      ["machine.startupWorkspace", "startupWorkspace"],
     ]);
     expect(settingDefinitionsFor("workspace").map((d) => d.key)).toEqual([
       "integrations.repositories",
@@ -315,6 +316,7 @@ describe("wire views", () => {
       "kinds.default",
       "machine.browser",
       "queue.policy",
+      "machine.startupWorkspace",
       "kinds.appearance",
       "machine.port",
       "queue.silentClaimMinutes",
@@ -415,7 +417,7 @@ describe("repository search preferences", () => {
 });
 
 describe("the machine settings the web page writes", () => {
-  it("are the Inbox notification, your name and the browser preference, and nothing else", () => {
+  it("are the Inbox notification, your name, the browser preference and the startup workspace, and nothing else", () => {
     const definition = requireSettingDefinition("machine.attentionNotifications", "global");
     expect(definition).toMatchObject({ schema: { type: "boolean" }, default: false, configKey: "attentionNotifications" });
     expect(settingDefinitionView(definition).ui.browserWritable).toBe(true);
@@ -424,6 +426,7 @@ describe("the machine settings the web page writes", () => {
       "machine.browser",
       "machine.humanName",
       "machine.attentionNotifications",
+      "machine.startupWorkspace",
     ]);
   });
 
@@ -449,6 +452,13 @@ describe("the machine settings the web page writes", () => {
     expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.humanName", value: " padded" }])).toThrow();
     expect(coerceGlobalBrowserOps([{ op: "set", key: "machine.browser", value: "never" }])).toEqual({ browser: "never" });
     expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.browser", value: "sometimes" }])).toThrow();
+    expect(coerceGlobalBrowserOps([{ op: "set", key: "machine.startupWorkspace", value: "all" }])).toEqual({ startupWorkspace: "all" });
+    expect(coerceGlobalBrowserOps([{ op: "set", key: "machine.startupWorkspace", value: "last" }])).toEqual({ startupWorkspace: "last" });
+    expect(coerceGlobalBrowserOps([{ op: "set", key: "machine.startupWorkspace", value: "workspace:staple" }])).toEqual({
+      startupWorkspace: "workspace:staple",
+    });
+    expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.startupWorkspace", value: "staple" }])).toThrow(/last, all, or workspace:<slug>/);
+    expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.startupWorkspace", value: "workspace:" }])).toThrow();
     expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.setupComplete", value: true }])).toThrow(/not set from the web page/);
   });
 });

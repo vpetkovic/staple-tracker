@@ -469,6 +469,7 @@ describe("registered settings on /api/settings", () => {
       "kinds.default:workspace",
       "machine.browser:global",
       "queue.policy:workspace",
+      "machine.startupWorkspace:global",
       "kinds.appearance:workspace",
       "machine.port:global",
       "queue.silentClaimMinutes:workspace",
@@ -615,5 +616,37 @@ describe("the browser-writable global setting on /api/settings", () => {
     const { status } = await write("global", [{ op: "set", key: "machine.attentionNotifications", value: true }], { origin: "http://evil.example" });
     expect(status).toBe(403);
     expect(configFile().attentionNotifications).toBe(false);
+  });
+
+  it("persists machine.startupWorkspace to config.json and serves it on /api/bootstrap", async () => {
+    const bootstrap = async () =>
+      (await (await fetch(`${origin}/api/bootstrap`, { headers: { "x-staple-token": token } })).json()) as {
+        startupWorkspace?: string;
+      };
+    expect((await read()).global.values["machine.startupWorkspace"]).toMatchObject({ value: "last", source: "default" });
+    expect((await bootstrap()).startupWorkspace).toBe("last");
+
+    const all = await write("global", [{ op: "set", key: "machine.startupWorkspace", value: "all" }]);
+    expect(all.status).toBe(200);
+    expect((all.body as unknown as SettingsEnvelope).global.values["machine.startupWorkspace"]).toMatchObject({
+      value: "all",
+      source: "config",
+    });
+    expect(configFile().startupWorkspace).toBe("all");
+    expect((await bootstrap()).startupWorkspace).toBe("all");
+
+    const specific = await write("global", [{ op: "set", key: "machine.startupWorkspace", value: "workspace:staple" }]);
+    expect(specific.status).toBe(200);
+    expect(configFile().startupWorkspace).toBe("workspace:staple");
+    expect((await bootstrap()).startupWorkspace).toBe("workspace:staple");
+
+    const bad = await refuse("global", [{ op: "set", key: "machine.startupWorkspace", value: "staple" }]);
+    expect(bad.http).toBe(409);
+    expect(bad.refusal.message).toMatch(/last, all, or workspace:<slug>/);
+
+    // Restore default so later checks see the default value.
+    const restored = await write("global", [{ op: "set", key: "machine.startupWorkspace", value: "last" }]);
+    expect(restored.status).toBe(200);
+    expect((await bootstrap()).startupWorkspace).toBe("last");
   });
 });
