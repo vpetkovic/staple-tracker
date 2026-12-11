@@ -67,7 +67,7 @@ Guide: [Install and first workspace](getting-started.md).
 | `staple doctor --fix --only <check> --yes` | Apply one named repair. |
 | `staple mcp` | Start the MCP server on stdio. Your agent's client runs it ([Connect your agent](connect-your-agent.md)). |
 | `staple config` | This machine's settings and where each came from. |
-| `staple config set <key> <value>` | Set `browser`, `port`, `setupComplete`, `humanName` or `attentionNotifications` (an open web page notifies when the Inbox gains a row; off by default). |
+| `staple config set <key> <value>` | Set `browser`, `port`, `setupComplete`, `humanName`, `attentionNotifications` (an open web page notifies when the Inbox gains a row; off by default) or `startupWorkspace` (`last`, `all` or `workspace:<slug>`; which workspace a fresh hub page opens on; `last` by default). |
 | `staple config home <path> --move --yes` | Move the staple home, verify it, then switch to it. |
 | `staple settings` | This workspace's settings. `settings get <key>` and `settings set <key> <value>` read and write one. |
 | `staple statuses ls` | This workspace's statuses, in order. `add`, `rename`, `recategorize`, `reorder` and `rm` change them. |

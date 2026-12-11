@@ -31,6 +31,7 @@ export interface EffectiveConfig {
     setupComplete: SettingView<boolean>;
     humanName: SettingView<string>;
     attentionNotifications: SettingView<boolean>;
+    startupWorkspace: SettingView<StapleConfig["startupWorkspace"]>;
   };
   connectors: Record<string, ConnectorReceipt>;
   /** Keys written by a newer staple that this binary preserves but cannot interpret. */
@@ -57,6 +58,7 @@ export function effectiveConfig(): EffectiveConfig {
       setupComplete: { value: loaded.config.setupComplete, source: sourceOf("setupComplete") },
       humanName: { value: loaded.config.humanName, source: sourceOf("humanName") },
       attentionNotifications: { value: loaded.config.attentionNotifications, source: sourceOf("attentionNotifications") },
+      startupWorkspace: { value: loaded.config.startupWorkspace, source: sourceOf("startupWorkspace") },
     },
     connectors: loaded.config.connectors,
     unknownKeys: loaded.unknownKeys,

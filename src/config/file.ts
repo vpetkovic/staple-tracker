@@ -20,10 +20,12 @@ import { join } from "node:path";
 import { StapleError } from "../core/types.js";
 import {
   BROWSER_PREFERENCES,
+  STARTUP_WORKSPACE_PATTERN,
   settingDefinitionsFor,
   validateSettingValue,
   type BrowserPreference,
   type SettingDefinition,
+  type StartupWorkspacePreference,
 } from "../core/settings-registry.js";
 import { writeFileAtomic } from "./atomic.js";
 import { DEFAULT_TELEMETRY, validateTelemetryConfig, type TelemetryConfig } from "../core/telemetry/config.js";
@@ -32,10 +34,16 @@ export const CONFIG_SCHEMA_VERSION = 1;
 export const CONFIG_FILENAME = "config.json";
 
 /**
- * The browser preference's closed set lives on its registry definition
- * (`machine.browser`, R6a); re-exported so `config/index.ts` callers keep one import.
+ * The browser and startup workspace definitions live on their registry entries
+ * (`machine.browser`, `machine.startupWorkspace`, R6a); re-exported so `config/index.ts`
+ * callers keep one import.
  */
-export { BROWSER_PREFERENCES, type BrowserPreference };
+export {
+  BROWSER_PREFERENCES,
+  STARTUP_WORKSPACE_PATTERN,
+  type BrowserPreference,
+  type StartupWorkspacePreference,
+};
 
 /** What a connector (A8/B1-B4) records so it can be diagnosed and safely removed. */
 export type ConnectorReceipt = Record<string, unknown>;
@@ -49,6 +57,8 @@ export interface StapleConfig {
   humanName: string;
   /** Desktop notifications from an open page when the Inbox gains a row (`machine.attentionNotifications`). */
   attentionNotifications: boolean;
+  /** Which workspace a fresh hub page opens on (`machine.startupWorkspace`). */
+  startupWorkspace: StartupWorkspacePreference;
   connectors: Record<string, ConnectorReceipt>;
   /**
    * Budget capture and its source bindings (design/execution-telemetry.md). A structured
@@ -79,6 +89,7 @@ export const SETTING_KEYS = GLOBAL_SETTINGS.map((definition) => definition.confi
   "setupComplete",
   "humanName",
   "attentionNotifications",
+  "startupWorkspace",
 ];
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
@@ -213,6 +224,7 @@ export interface ConfigPatch {
   setupComplete?: boolean;
   humanName?: string;
   attentionNotifications?: boolean;
+  startupWorkspace?: StartupWorkspacePreference;
   /** Merged key-by-key into the existing receipts rather than replacing them. */
   connectors?: Record<string, ConnectorReceipt>;
   /** Replaces the whole `telemetry` value; callers read, change and write it back. */

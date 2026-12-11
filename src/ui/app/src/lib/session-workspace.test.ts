@@ -5,11 +5,17 @@
 import { describe, expect, it } from "vitest";
 import { currentWorkspace, isAllWorkspaces, scopeName, type WorkspaceScope } from "./session";
 import {
+  LAST_WORKSPACE_KEY,
   TARGET_WORKSPACE_KEY,
   asksForWorkspace,
   defaultTargetWorkspace,
+  loadLastWorkspace,
   loadRememberedWorkspace,
+  parseStartupWorkspace,
+  rememberLastWorkspace,
   rememberWorkspace,
+  resolveStartupWorkspace,
+  startupWorkspaceValue,
 } from "./session-workspace";
 
 const WORKSPACES = [
@@ -98,5 +104,113 @@ describe("the remembered choice", () => {
     const broken = { getItem: () => { throw new Error("private mode"); }, setItem: () => { throw new Error("private mode"); } };
     expect(loadRememberedWorkspace(broken)).toBe("");
     expect(() => rememberWorkspace("staple", broken)).not.toThrow();
+  });
+});
+
+describe("the last visited workspace scope", () => {
+  it("distinguishes never-recorded, All workspaces, and a specific workspace (even one named 'all')", () => {
+    const store = memory();
+    expect(loadLastWorkspace(store)).toBeNull();
+
+    rememberLastWorkspace("staple", store);
+    expect(store.getItem(LAST_WORKSPACE_KEY)).toBe("workspace:staple");
+    expect(loadLastWorkspace(store)).toBe("staple");
+
+    rememberLastWorkspace("", store);
+    expect(store.getItem(LAST_WORKSPACE_KEY)).toBe("all");
+    expect(loadLastWorkspace(store)).toBe("");
+
+    rememberLastWorkspace("all", store);
+    expect(store.getItem(LAST_WORKSPACE_KEY)).toBe("workspace:all");
+    expect(loadLastWorkspace(store)).toBe("all");
+  });
+
+  it("ignores malformed or unreadable storage safely", () => {
+    const store = memory();
+    store.setItem(LAST_WORKSPACE_KEY, "garbage");
+    expect(loadLastWorkspace(store)).toBeNull();
+    store.setItem(LAST_WORKSPACE_KEY, "workspace:");
+    expect(loadLastWorkspace(store)).toBeNull();
+
+    const broken = { getItem: () => { throw new Error("private mode"); }, setItem: () => { throw new Error("private mode"); } };
+    expect(loadLastWorkspace(broken)).toBeNull();
+    expect(() => rememberLastWorkspace("staple", broken)).not.toThrow();
+  });
+});
+
+describe("resolving the startup workspace on fresh open", () => {
+  it("parses startup workspace preferences safely", () => {
+    expect(parseStartupWorkspace("last")).toEqual({ kind: "last" });
+    expect(parseStartupWorkspace("all")).toEqual({ kind: "all" });
+    expect(parseStartupWorkspace(startupWorkspaceValue("staple"))).toEqual({ kind: "workspace", slug: "staple" });
+    expect(parseStartupWorkspace("workspace:")).toEqual({ kind: "last" });
+    expect(parseStartupWorkspace(undefined)).toEqual({ kind: "last" });
+    expect(parseStartupWorkspace("unexpected")).toEqual({ kind: "last" });
+  });
+
+  it("always returns '' in single-workspace mode", () => {
+    expect(
+      resolveStartupWorkspace({
+        mode: "workspace",
+        workspaces: [{ slug: "staple", prefix: "STA" }],
+        preference: "workspace:staple",
+        lastWorkspace: "staple",
+        rememberedWorkspace: "staple",
+      }),
+    ).toBe("");
+  });
+
+  it("under 'last' (default), opens the last used workspace or All workspaces", () => {
+    expect(
+      resolveStartupWorkspace({ mode: "hub", workspaces: WORKSPACES, preference: "last", lastWorkspace: "pinecone" }),
+    ).toBe("pinecone");
+    expect(
+      resolveStartupWorkspace({ mode: "hub", workspaces: WORKSPACES, preference: "last", lastWorkspace: "", rememberedWorkspace: "pinecone" }),
+    ).toBe("");
+    // Legacy migration: no LAST_WORKSPACE_KEY yet, falls back to TARGET_WORKSPACE_KEY when registered.
+    expect(
+      resolveStartupWorkspace({ mode: "hub", workspaces: WORKSPACES, preference: "last", lastWorkspace: null, rememberedWorkspace: "staple" }),
+    ).toBe("staple");
+    // Unregistered last workspace or fresh browser falls back to All workspaces.
+    expect(
+      resolveStartupWorkspace({ mode: "hub", workspaces: WORKSPACES, preference: "last", lastWorkspace: "deleted" }),
+    ).toBe("");
+    expect(
+      resolveStartupWorkspace({ mode: "hub", workspaces: WORKSPACES, preference: "last", lastWorkspace: null, rememberedWorkspace: "" }),
+    ).toBe("");
+  });
+
+  it("under 'all', always opens All workspaces regardless of last used workspace", () => {
+    expect(
+      resolveStartupWorkspace({ mode: "hub", workspaces: WORKSPACES, preference: "all", lastWorkspace: "staple", rememberedWorkspace: "staple" }),
+    ).toBe("");
+  });
+
+  it("under 'workspace:<slug>', opens that workspace when registered and falls back to All when absent", () => {
+    expect(
+      resolveStartupWorkspace({
+        mode: "hub",
+        workspaces: WORKSPACES,
+        preference: "workspace:pinecone",
+        lastWorkspace: "staple",
+      }),
+    ).toBe("pinecone");
+    expect(
+      resolveStartupWorkspace({
+        mode: "hub",
+        workspaces: WORKSPACES,
+        preference: "workspace:gone",
+        lastWorkspace: "staple",
+      }),
+    ).toBe("");
+    // A workspace literally named "all" is unambiguous under workspace:all.
+    expect(
+      resolveStartupWorkspace({
+        mode: "hub",
+        workspaces: [{ slug: "all", prefix: "ALL" }],
+        preference: "workspace:all",
+        lastWorkspace: "",
+      }),
+    ).toBe("all");
   });
 });

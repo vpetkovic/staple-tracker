@@ -237,6 +237,7 @@ export function useResource<T>(
   deps: readonly unknown[],
   onAuthError: (error: AuthError) => void,
   scope?: string,
+  wait = false,
 ): Resource<T> {
   // One state, so an answer and the scope it was asked for are always written together.
   const [held, setHeld] = useState<HeldRead<T>>({ data: undefined, error: undefined, loading: true, answered: scope });
@@ -247,6 +248,7 @@ export function useResource<T>(
   authRef.current = onAuthError;
 
   useEffect(() => {
+    if (wait) return;
     let alive = true;
     loadRef.current().then(
       (next) => {
@@ -269,7 +271,7 @@ export function useResource<T>(
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, nonce]);
+  }, [...deps, nonce, wait]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { ...readFor(held, scope), reload };

@@ -860,6 +860,8 @@ export interface Bootstrap {
   features?: Record<string, { planning: boolean }>;
   mode: UiMode;
   workspaces: WorkspaceRef[];
+  /** Which workspace a fresh hub page opens on (`machine.startupWorkspace`). */
+  startupWorkspace?: string;
   /** The page origins the server accepts writes from (its Origin check). */
   writeOrigins?: string[];
 }
