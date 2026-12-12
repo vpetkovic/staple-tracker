@@ -124,6 +124,7 @@ import { nodeTypes, type GraphFlowNode } from "./graph/node-types";
 import { ViewState } from "./ViewChrome";
 import { graphState } from "./graph/graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
+import "@/styles/graph.css";
 
 /** Height is explicit because React Flow measures its container and the shell scrolls. */
 /*

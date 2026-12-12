@@ -69,6 +69,7 @@ import { SectionHeading, cn } from "../parts";
 import { directCounts, findingNote, relationStats, unreachableWords } from "../relation-stats";
 import type { TabProps } from "./registry";
 
+import "@/styles/graph.css";
 import "./tabs.css";
 
 /** Collapsing has no meaning on a canvas that exists to show one tree fully expanded. */
