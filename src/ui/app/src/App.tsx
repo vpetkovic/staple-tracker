@@ -278,7 +278,7 @@ export function App() {
   }, []);
 
   const { version, bump } = useDataVersion(onAuthError);
-  const bootstrap = useResource(() => getBootstrap(), [version], onAuthError);
+  const bootstrap = useResource((signal) => getBootstrap(signal), [version], onAuthError);
   const featureWorkspace = ws || (bootstrap.data?.mode === "workspace" ? bootstrap.data.workspaces[0]?.slug : "");
   const planningEnabled = bootstrap.data?.features?.[featureWorkspace ?? ""]?.planning === true;
   const planningResolved = bootstrap.data !== undefined;
@@ -292,7 +292,7 @@ export function App() {
    * `/api/issues` returns resolved work too (`includeResolved: true`), which is what makes
    * "hide done by default, show it on opt-in" a client-side decision rather than a refetch.
    */
-  const loadIssues = useCallback(() => getIssues({ ws }), [ws]);
+  const loadIssues = useCallback((signal?: AbortSignal) => getIssues({ ws }, signal), [ws]);
   const issues = useResource(loadIssues, [ws, version], onAuthError, ws);
 
   /**
@@ -307,7 +307,7 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [filters.text]);
   const loadSearch = useCallback(
-    () => (searchText ? searchIssues({ ws, q: searchText }) : Promise.resolve({ q: "", ids: [] })),
+    (signal?: AbortSignal) => (searchText ? searchIssues({ ws, q: searchText }, signal) : Promise.resolve({ q: "", ids: [] })),
     [ws, searchText],
   );
   const search = useResource(loadSearch, [ws, searchText, version], onAuthError);
@@ -380,10 +380,12 @@ export function App() {
   const allWorkspaces = bootstrap.data?.mode === "hub" && ws === "";
   const workspaceSlugs = (bootstrap.data?.workspaces ?? []).map((entry) => entry.slug).join(",");
   const loadMilestoneList = useCallback(
-    () =>
+    (signal?: AbortSignal) =>
       readMilestoneList(
         { booted, allWorkspaces, ws, workspaces: workspaceSlugs ? workspaceSlugs.split(",") : [], showDone },
         getMilestones,
+        getMilestones,
+        signal,
       ),
     [ws, showDone, booted, allWorkspaces, workspaceSlugs],
   );
@@ -399,13 +401,13 @@ export function App() {
     () => (milestoneList.data ?? []).map((entry) => `${entry.row.milestone.identifier}=${entry.ws}`).join(","),
     [milestoneList.data],
   );
-  const loadMilestoneMembers = useCallback(() => {
+  const loadMilestoneMembers = useCallback((signal?: AbortSignal) => {
     const homes = new Map(
       (milestoneHomes ? milestoneHomes.split(",") : []).map((pair) => pair.split("=") as [string, string]),
     );
     return Promise.all(
       (selectedMilestones ? selectedMilestones.split(",") : []).map((ref) =>
-        getMilestone({ ws: homes.get(ref) ?? ws, ref }),
+        getMilestone({ ws: homes.get(ref) ?? ws, ref }, signal),
       ),
     );
   }, [ws, selectedMilestones, milestoneHomes]);
@@ -461,7 +463,7 @@ export function App() {
    * `RunsContext` (lib/runs.ts). Every run write emits an event and a driver attaching or
    * dying is in the fingerprint, so a run shows here within one refresh.
    */
-  const loadRuns = useCallback(() => getRuns({ ws }), [ws]);
+  const loadRuns = useCallback((signal?: AbortSignal) => getRuns({ ws }, signal), [ws]);
   const runs = useResource(loadRuns, [ws, version], onAuthError, ws);
   const runEntries = runs.data?.runs;
   const runsNow = runs.data?.now ?? null;
@@ -477,7 +479,7 @@ export function App() {
    * like the runs, so the rail's count and the Inbox page agree (lib/attention.ts). Each read
    * also moves this browser's "seen" baseline (lib/inbox-seen.ts).
    */
-  const loadAttention = useCallback(() => getAttention({}), []);
+  const loadAttention = useCallback((signal?: AbortSignal) => getAttention({}, signal), []);
   const attention = useResource(loadAttention, [version], onAuthError);
   useEffect(() => {
     if (attention.data) reconcileInboxSeen(attention.data);

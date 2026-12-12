@@ -1840,6 +1840,18 @@ export class WorkspaceStore {
     return row?.n ?? 0;
   }
 
+  /** Counts of issues per status for a list of configured status ids, in one GROUP BY scan. */
+  statusUsageCounts(ids: readonly string[]): Record<string, number> {
+    const counts = new Map<string, number>();
+    for (const row of this.stmt("SELECT status, COUNT(*) AS n FROM issues GROUP BY status").all() as Array<{
+      status: string;
+      n: number;
+    }>) {
+      counts.set(row.status, row.n);
+    }
+    return Object.fromEntries(ids.map((id) => [id, counts.get(id) ?? 0]));
+  }
+
   /**
    * How many issues carry this kind — 0 until O1a (STA-124) adds `issues.kind`.
    *
@@ -1856,6 +1868,22 @@ export class WorkspaceStore {
       | { n: number }
       | undefined;
     return row?.n ?? 0;
+  }
+
+  /** Counts of issues per kind for a list of configured kind ids, in one GROUP BY scan. */
+  kindUsageCounts(ids: readonly string[]): Record<string, number> {
+    const hasColumn = (
+      this.stmt("SELECT name FROM pragma_table_info('issues')").all() as Array<{ name: string }>
+    ).some((column) => column.name === "kind");
+    if (!hasColumn) return Object.fromEntries(ids.map((id) => [id, 0]));
+    const counts = new Map<string, number>();
+    for (const row of this.stmt("SELECT kind, COUNT(*) AS n FROM issues GROUP BY kind").all() as Array<{
+      kind: string;
+      n: number;
+    }>) {
+      counts.set(row.kind, row.n);
+    }
+    return Object.fromEntries(ids.map((id) => [id, counts.get(id) ?? 0]));
   }
 
   /**

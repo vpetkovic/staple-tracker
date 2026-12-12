@@ -39,16 +39,18 @@ export function AgentViewTab({ detail, workspace, onAuthError }: TabProps) {
     .join(".")}`;
 
   // Two real calls, one per value of include_documents, rather than deriving one from
-  // the other client-side. The derivation would be right today and wrong the first time
-  // store.context() does anything else with the flag.
+  // the other client-side. Fetch the heavy `?documents=1` payload only when toggled on.
   const lean = useResource<AgentContext>(
-    useCallback(() => getAgentContext({ ws: workspace, ref }), [workspace, ref]),
+    useCallback((signal?: AbortSignal) => getAgentContext({ ws: workspace, ref }, signal), [workspace, ref]),
     [workspace, ref, version],
     onAuthError,
   );
-  const full = useResource<AgentContext>(
-    useCallback(() => getAgentContext({ ws: workspace, ref, documents: true }), [workspace, ref]),
-    [workspace, ref, version],
+  const full = useResource<AgentContext | undefined>(
+    useCallback(
+      (signal?: AbortSignal) => (withDocuments ? getAgentContext({ ws: workspace, ref, documents: true }, signal) : Promise.resolve(undefined)),
+      [workspace, ref, withDocuments],
+    ),
+    [workspace, ref, version, withDocuments],
     onAuthError,
   );
 

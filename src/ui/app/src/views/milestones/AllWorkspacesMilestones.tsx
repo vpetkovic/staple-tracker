@@ -18,7 +18,7 @@
 import { Milestone, Settings2 } from "lucide-react";
 import { useCallback, useId, useMemo, useState, type KeyboardEvent } from "react";
 import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
-import { AuthError, getMilestones, getQueue } from "@/lib/api";
+import { AuthError, getMilestones, getQueue, getQueues } from "@/lib/api";
 import { useSession, type StapleSession } from "@/lib/session";
 import { openSettings } from "@/lib/shell-events";
 import type { EffectiveQueueRow, MilestoneListRow, QueueView, WorkspaceRef } from "@/lib/types";
@@ -45,7 +45,34 @@ export async function readAllMilestones(
   all: boolean,
   read: typeof getMilestones = getMilestones,
   readQueue: (params: { ws: string }) => Promise<Pick<QueueView, "effective">> = getQueue,
+  signal?: AbortSignal,
 ): Promise<WorkspaceMilestonesResult[]> {
+  if (read === getMilestones && readQueue === getQueue) {
+    const [rows, queues] = await Promise.all([
+      getMilestones({ all }, signal) as Promise<Array<MilestoneListRow & { workspace?: string }>>,
+      getQueues({}, signal).catch((error: unknown) => {
+        if (error instanceof AuthError) throw error;
+        return null;
+      }),
+    ]);
+    const rowsByWs = new Map<string, MilestoneListRow[]>();
+    for (const row of rows) {
+      const slug = row.workspace ?? "";
+      const bucket = rowsByWs.get(slug);
+      if (bucket) bucket.push(row);
+      else rowsByWs.set(slug, [row]);
+    }
+    const effectiveByWs = new Map<string, EffectiveQueueRow[]>();
+    for (const entry of queues?.workspaces ?? []) {
+      effectiveByWs.set(entry.slug, entry.effective);
+    }
+    return workspaces.map(({ slug }): WorkspaceMilestonesResult => ({
+      workspace: slug,
+      ok: true,
+      rows: rowsByWs.get(slug) ?? [],
+      effective: effectiveByWs.get(slug) ?? [],
+    }));
+  }
   return Promise.all(
     workspaces.map(async ({ slug }): Promise<WorkspaceMilestonesResult> => {
       try {
@@ -77,7 +104,10 @@ export function AllWorkspacesMilestones({
   // and listed, finished ones included: the open ones are headers, the rest each group's
   // Finished line. The Done toggle governs rows inside a milestone's work, not this list.
   const slugs = workspaces.map((workspace) => workspace.slug).join("\n");
-  const load = useCallback(() => readAllMilestones(slugs.split("\n").map((slug) => ({ slug })), true), [slugs]);
+  const load = useCallback(
+    (signal?: AbortSignal) => readAllMilestones(slugs.split("\n").map((slug) => ({ slug })), true, getMilestones, getQueue, signal),
+    [slugs],
+  );
   const resource = useResource(load, [slugs, session.version], onAuthError);
   const all = useMemo(() => (resource.data ? groupAllMilestones(resource.data) : null), [resource.data]);
   const open = (workspace: string, ref: string) => openMilestoneIn(session, workspace, ref);

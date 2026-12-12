@@ -81,6 +81,37 @@ describe("the page's poll loop", () => {
     expect(currentConnection()).toBe("live");
     again.stop();
   });
+
+  it("pauses polling while hidden and polls immediately when visible again", async () => {
+    const listeners = new Set<() => void>();
+    let visibilityState: "visible" | "hidden" = "visible";
+    vi.stubGlobal("document", {
+      get visibilityState() {
+        return visibilityState;
+      },
+      addEventListener: (_type: string, fn: () => void) => void listeners.add(fn),
+      removeEventListener: (_type: string, fn: () => void) => void listeners.delete(fn),
+    });
+    try {
+      const poll = vi.fn(async () => ({ fingerprint: "f1" }));
+      const { stop } = start(poll);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(poll).toHaveBeenCalledTimes(1);
+
+      visibilityState = "hidden";
+      for (const fn of listeners) fn();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(poll).toHaveBeenCalledTimes(1);
+
+      visibilityState = "visible";
+      for (const fn of listeners) fn();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(poll).toHaveBeenCalledTimes(2);
+      stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("a write's refresh", () => {

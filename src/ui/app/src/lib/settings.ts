@@ -35,7 +35,7 @@
  * can always carry a status that was added a second ago by another process, and a render
  * path is the worst possible place to discover that.
  */
-import { AuthError, getSettings } from "./api";
+import { AuthError, getAllSettings, getSettings } from "./api";
 import { fallbackKindAppearance, type KindAppearance, type KindRow } from "./kind-appearance";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
@@ -228,11 +228,18 @@ const EMPTY_REGISTRY: Pick<WorkspaceSettingsEnvelope, "registry" | "values" | "u
 // ---------------------------------------------------------------- the snapshot
 
 let current: WorkspaceSettingsEnvelope = { ...SEED, ...EMPTY_REGISTRY };
+const byWorkspace = new Map<string, WorkspaceSettingsEnvelope>();
 const listeners = new Set<() => void>();
 
 /** What the server last said. Never null — see "the seed is not a placeholder" above. */
 export function workspaceSettings(): WorkspaceSettingsEnvelope {
   return current;
+}
+
+/** The most recently fetched settings envelope for one workspace, when already loaded. */
+export function workspaceSettingsFor(ws: string | undefined): WorkspaceSettingsEnvelope | undefined {
+  if (!ws) return undefined;
+  return byWorkspace.get(ws) ?? (current.workspace === ws ? current : undefined);
 }
 
 /**
@@ -246,11 +253,13 @@ export function workspaceSettings(): WorkspaceSettingsEnvelope {
  */
 export function publishWorkspaceSettings(next: WorkspaceSettings | WorkspaceSettingsEnvelope): void {
   current = { ...EMPTY_REGISTRY, ...next };
+  if (current.workspace) byWorkspace.set(current.workspace, current);
   for (const listener of [...listeners]) listener();
 }
 
 /** Back to the built-in seed. Exists for tests; nothing in the app calls it. */
 export function resetWorkspaceSettings(): void {
+  byWorkspace.clear();
   publishWorkspaceSettings(SEED);
 }
 
@@ -570,13 +579,24 @@ export function useWorkspaceSettings(options: {
   useEffect(() => {
     if (wait) return;
     let alive = true;
+    const controller = new AbortController();
     const slugs = allKey ? allKey.split(",") : [];
     const read =
       slugs.length > 0
-        ? Promise.all(slugs.map((slug) => getSettings({ ws: slug }))).then(
-            (envelopes) => mergeWorkspaceVocabularies(envelopes as WorkspaceSettingsEnvelope[])!,
-          )
-        : getSettings({ ws });
+        ? getAllSettings(controller.signal).then(({ workspaces }) => {
+            byWorkspace.clear();
+            const map = new Map<string, WorkspaceSettingsEnvelope>();
+            for (const env of workspaces) {
+              const full = { ...EMPTY_REGISTRY, ...env };
+              if (full.workspace) {
+                byWorkspace.set(full.workspace, full);
+                map.set(full.workspace, full);
+              }
+            }
+            const ordered = slugs.map((slug) => map.get(slug)).filter((e): e is WorkspaceSettingsEnvelope => e !== undefined);
+            return mergeWorkspaceVocabularies(ordered.length > 0 ? ordered : workspaces)!;
+          })
+        : getSettings({ ws }, controller.signal);
     read
       .then((next) => {
         if (!alive) return;
@@ -586,7 +606,7 @@ export function useWorkspaceSettings(options: {
         publishWorkspaceSettings(next);
       })
       .catch((caught: unknown) => {
-        if (!alive) return;
+        if (!alive || controller.signal.aborted) return;
         if (caught instanceof AuthError) {
           onAuthError?.(caught);
           return;
@@ -598,6 +618,7 @@ export function useWorkspaceSettings(options: {
       });
     return () => {
       alive = false;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws, allKey, version, nonce, wait]);

@@ -39,4 +39,39 @@ describe("reading a response body", () => {
     const api = await import("./api");
     await expect(api.getPoll(new AbortController().signal)).resolves.toEqual({});
   });
+
+  it("starts a fresh GET immediately after the previous shared GET is aborted", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+      calls += 1;
+      const callNumber = calls;
+      return new Promise((resolve, reject) => {
+        if (init?.signal?.aborted) {
+          reject(init.signal.reason);
+          return;
+        }
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        if (callNumber === 2) {
+          resolve({
+            ok: true,
+            status: 200,
+            json: async () => [{ ok: true }],
+            clone: () => ({ json: async () => [{ ok: true }] }),
+          } as unknown as Response);
+        }
+      });
+    });
+    const api = await import("./api");
+    const firstController = new AbortController();
+    const first = api.getIssues({ ws: "alpha" }, firstController.signal);
+    firstController.abort(new DOMException("aborted", "AbortError"));
+    // Immediately issue a new request for the exact same URL before microtasks flush.
+    const secondController = new AbortController();
+    const second = api.getIssues({ ws: "alpha" }, secondController.signal);
+
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(second).resolves.toEqual([{ ok: true }]);
+    expect(calls).toBe(2);
+    expect(secondController.signal.aborted).toBe(false);
+  });
 });

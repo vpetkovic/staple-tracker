@@ -48,7 +48,7 @@ import {
 import { SearchX } from "lucide-react";
 import { EmptyState } from "@/components/plain/States";
 import { personActor } from "@/detail/parts/person";
-import { ApiError, action, getIssues, getPlan, getSettings, planWrite, putSettings } from "@/lib/api";
+import { ApiError, action, getPlan, getSettings, planWrite, putSettings } from "@/lib/api";
 import { withDimension } from "@/lib/filters";
 import {
   SAVED_FILTERS_KEY,
@@ -136,21 +136,16 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     [savedWs, settingsSnapshot, savedRead],
   );
 
-  // Deliberately unfiltered by session.assignee: "jump to issue" has to reach an issue
-  // the current filter is hiding, or it is not a jump, it is a scroll.
-  //
-  // Auth failures are swallowed here rather than surfaced: the palette has no route to
-  // App's onAuthError (its mount takes no props and App.tsx is not ours to edit), and
-  // useDataVersion's poll hits the same 401 within 1.5s and swaps in the token screen.
-  const load = useCallback(() => getIssues({ ws: session.ws }), [session.ws]);
-  const issues = useResource(load, [session.ws, session.version], () => undefined);
-
-  const rows = useMemo(() => issues.data ?? [], [issues.data]);
+  // Reuse the session's workspace-scoped issue list (unfiltered by assignee; filters apply client-side).
+  const rows = useMemo(() => session.issues.data ?? [], [session.issues.data]);
   const selected = session.selection;
-  // The selection's plan record, if it is one: its actions come from its lifecycle state.
+  // The selection's plan record, if it is one: fetch only while the palette is open.
   const selectedWs = selected?.workspace ?? null;
-  const loadPlan = useCallback(() => (selectedWs && session.planningEnabled === true ? getPlan({ ws: selectedWs }) : Promise.resolve(null)), [selectedWs, session.planningEnabled]);
-  const plan = useResource(loadPlan, [selectedWs, session.version], () => undefined);
+  const loadPlan = useCallback(
+    () => (open && selectedWs && session.planningEnabled === true ? getPlan({ ws: selectedWs }) : Promise.resolve(null)),
+    [open, selectedWs, session.planningEnabled],
+  );
+  const plan = useResource(loadPlan, [open, selectedWs, session.version], () => undefined);
   const planRecord = useMemo(() => {
     if (!selected || !plan.data?.enabled) return null;
     return plan.data.ideas.find((idea) => idea.id === selected.ref || idea.identifier === selected.ref || namesIdeaNumber(idea, selected.ref)) ?? null;

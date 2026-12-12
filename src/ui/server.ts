@@ -23,7 +23,8 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Hub, describeAbsentRow } from "../core/hub.js";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
+import { Hub, describeAbsentRow, type WorkspaceEntry } from "../core/hub.js";
 import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
@@ -758,13 +759,86 @@ export const KEEP_ALIVE_MS = 65_000;
  * request; `undefined` in the list means the default workspace.
  */
 const SYNC_TARGETS = new WeakMap<ServerResponse, readonly (string | undefined)[]>();
+const REQ_META = new WeakMap<
+  ServerResponse,
+  { method: string; pathname: string; acceptEncoding: string; ifNoneMatch: string | null }
+>();
 
 function syncTargets(res: ServerResponse, targets: readonly (string | undefined)[]): void {
   SYNC_TARGETS.set(res, targets);
 }
 
+const COMPRESS_MIN_BYTES = 1024;
+const ETAG_MIN_BYTES = 512;
+
 export function startUiServer(options: UiOptions): UiHandle {
   const stores = new Map<string, StoreHandle>();
+  const staticAssetCache = new Map<
+    string,
+    { raw: Buffer; compressible: boolean; gzip?: Buffer; br?: Buffer; contentType: string }
+  >();
+  let cachedIndexHtml: { path: string; mtimeMs: number; body: string } | null = null;
+
+  // Persistent Hub handle for this server lifetime, eliminating repeated openDb + migrateHub
+  // + close on every /api/poll and hub route. Reopens automatically if STAPLE_HOME changes.
+  let cachedHub: Hub | null = null;
+  let cachedHubEntries: WorkspaceEntry[] | null = null;
+  let cachedHubDv = -1;
+  let cachedHubChanges = -1;
+  let cachedHubCheckedAt = 0;
+
+  function sharedHub(): Hub {
+    const targetPath = Hub.hubPath();
+    if (cachedHub && (!cachedHub.db.isOpen || cachedHub.path !== targetPath)) {
+      try {
+        cachedHub.close();
+      } catch {
+        /* already closed */
+      }
+      cachedHub = null;
+      cachedHubEntries = null;
+    }
+    if (!cachedHub) {
+      cachedHub = Hub.open();
+      cachedHubEntries = null;
+    }
+    return cachedHub;
+  }
+
+  function sharedHubSafe(): Hub | null {
+    try {
+      return sharedHub();
+    } catch {
+      return null;
+    }
+  }
+
+  function hubEntries(freshAvailability = false): WorkspaceEntry[] {
+    const hub = sharedHub();
+    const dv = (hub.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+    const changes = (hub.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const now = Date.now();
+    if (
+      !freshAvailability &&
+      cachedHubEntries !== null &&
+      dv === cachedHubDv &&
+      changes === cachedHubChanges &&
+      now - cachedHubCheckedAt < 250
+    ) {
+      return cachedHubEntries;
+    }
+    cachedHubEntries = hub.list();
+    cachedHubDv = dv;
+    cachedHubChanges = changes;
+    cachedHubCheckedAt = now;
+    return cachedHubEntries;
+  }
+
+  function openStoreMap(): Map<string, WorkspaceStore> {
+    const map = new Map<string, WorkspaceStore>();
+    for (const h of stores.values()) map.set(h.slug, h.store);
+    return map;
+  }
 
   // 32 random bytes, base64url so it survives a query string untouched. This module
   // never persists it; the CLI may pass a token it keeps in a 0600 file so that
@@ -774,27 +848,22 @@ export function startUiServer(options: UiOptions): UiHandle {
 
   function handleFor(slug?: string): StoreHandle {
     if (options.hub) {
-      const hub = Hub.open();
-      try {
-        const entries = hub.list().filter((e) => e.available);
-        for (const entry of entries) {
-          if (!stores.has(entry.slug)) {
-            const ws = openWorkspace(entry.path);
-            stores.set(entry.slug, {
-              slug: entry.slug,
-              prefix: entry.prefix,
-              store: ws.store,
-              dbPath: ws.dbPath,
-            });
-          }
+      const entries = hubEntries().filter((e) => e.available);
+      for (const entry of entries) {
+        if (!stores.has(entry.slug)) {
+          const ws = openWorkspace(entry.path);
+          stores.set(entry.slug, {
+            slug: entry.slug,
+            prefix: entry.prefix,
+            store: ws.store,
+            dbPath: ws.dbPath,
+          });
         }
-        const wanted = slug ?? entries[0]?.slug;
-        const handle = wanted ? stores.get(wanted) : undefined;
-        if (!handle) throw new StapleError("not_found", `No available workspace${slug ? ` "${slug}"` : ""}`);
-        return handle;
-      } finally {
-        hub.close();
       }
+      const wanted = slug ?? entries[0]?.slug;
+      const handle = wanted ? stores.get(wanted) : undefined;
+      if (!handle) throw new StapleError("not_found", `No available workspace${slug ? ` "${slug}"` : ""}`);
+      return handle;
     }
     let handle = stores.get("__single__");
     if (!handle) {
@@ -811,23 +880,6 @@ export function startUiServer(options: UiOptions): UiHandle {
   }
 
   /**
-   * The hub, or null when there isn't one this process can use.
-   *
-   * The read routes already open the hub inside a try/catch and degrade to an empty
-   * `crossBlockers` on failure; the create branch needs the same tolerance for the same
-   * reason. A hub that cannot be opened means every ref is local, which is precisely the
-   * behaviour this surface had before R8 — so a broken or absent hub costs the
-   * cross-workspace feature and nothing else.
-   */
-  function openHubSafe(): Hub | null {
-    try {
-      return Hub.open();
-    } catch {
-      return null;
-    }
-  }
-
-  /**
    * The workspaces integration scope reads: every available one this machine's hub knows, even when
    * this server shows a single workspace, so an unmapped workspace inherits what the computer maps
    * exactly as the CLI and MCP do. The served workspace reuses its own handle.
@@ -839,9 +891,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
     const served = real(current.dbPath);
     try {
-      const hub = Hub.open();
-      let entries;
-      try { entries = hub.list().filter((e) => e.available); } finally { hub.close(); }
+      const entries = hubEntries().filter((e) => e.available);
       const listed = entries.map((entry) => {
         if (real(entry.path) === served) return { slug: entry.slug, store: current.store };
         let store = integrationStores.get(entry.path);
@@ -874,14 +924,18 @@ export function startUiServer(options: UiOptions): UiHandle {
     });
     if (!options.hub) return one(handleFor());
     if (wanted !== null && wanted !== "" && wanted !== "hub") return one(handleFor(wanted));
-    const hub = Hub.open();
-    let entries: Array<{ slug: string; prefix: string; available: boolean }>;
-    try {
-      entries = hub.list();
-    } finally {
-      hub.close();
+    const entries = hubEntries(true);
+    for (const entry of entries) {
+      if (entry.available && !stores.has(entry.slug)) {
+        const ws = openWorkspace(entry.path);
+        stores.set(entry.slug, {
+          slug: entry.slug,
+          prefix: entry.prefix,
+          store: ws.store,
+          dbPath: ws.dbPath,
+        });
+      }
     }
-    handleFor(); // opens every available workspace into the cache
     const opened = entries.map((entry) => ({ entry, handle: entry.available ? stores.get(entry.slug) : undefined }));
     return {
       kind: "hub",
@@ -939,10 +993,49 @@ export function startUiServer(options: UiOptions): UiHandle {
   }
 
   function json(res: ServerResponse, status: number, payload: unknown, headers: Record<string, string> = {}): void {
-    // Every API answer: no draft identifier leaves the server (design/plan.md, "Idea numbers").
-    const body = JSON.stringify(payload, hideDraftIdentifiers);
-    res.writeHead(status, { "content-type": "application/json; charset=utf-8", ...headers });
-    res.end(body);
+    // Fast-path V8's C++ JSON serializer; only re-run with the JS draft-identifier replacer
+    // when the serialized payload actually contains a `~` draft prefix.
+    let body = JSON.stringify(payload);
+    if (body.includes("~")) body = JSON.stringify(payload, hideDraftIdentifiers);
+    const meta = REQ_META.get(res);
+    const outHeaders: Record<string, string> = { "content-type": "application/json; charset=utf-8", ...headers };
+    const buf = Buffer.from(body, "utf8");
+
+    // Conditional ETag / 304 on GET 200 responses >= 512 B (skip tiny /api/poll).
+    if (meta && meta.method === "GET" && status === 200 && meta.pathname !== "/api/poll" && buf.length >= ETAG_MIN_BYTES) {
+      const etag = `W/"${createHash("sha256").update(buf).digest("base64url").slice(0, 22)}"`;
+      outHeaders["etag"] = etag;
+      outHeaders["cache-control"] ??= "no-cache";
+      if (meta.ifNoneMatch && meta.ifNoneMatch.split(",").some((tag) => tag.trim() === etag)) {
+        outHeaders["vary"] = "accept-encoding";
+        res.writeHead(304, outHeaders);
+        res.end();
+        return;
+      }
+    }
+
+    if (meta && buf.length >= COMPRESS_MIN_BYTES) {
+      outHeaders["vary"] = "accept-encoding";
+      if (meta.acceptEncoding.includes("gzip")) {
+        const compressed = gzipSync(buf, { level: 1 });
+        outHeaders["content-encoding"] = "gzip";
+        res.writeHead(status, outHeaders);
+        res.end(compressed);
+        return;
+      }
+      if (meta.acceptEncoding.includes("br")) {
+        const compressed = brotliCompressSync(buf, {
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+        });
+        outHeaders["content-encoding"] = "br";
+        res.writeHead(status, outHeaders);
+        res.end(compressed);
+        return;
+      }
+    }
+
+    res.writeHead(status, outHeaders);
+    res.end(buf);
   }
 
   /** Same envelope shape as errorEnvelope(), for the codes HTTP owns rather than the core. */
@@ -1098,23 +1191,91 @@ export function startUiServer(options: UiOptions): UiHandle {
     if (lastDiscovery.get(dbPath)?.report) rememberDiscovery(dbPath, undefined);
   }
 
-  function fingerprint(): string {
-    return allHandles()
-      .map((h) => {
-        const events = h.store.db.prepare("SELECT COALESCE(MAX(seq),0) AS s FROM events").get() as { s: number };
-        const issues = h.store.db
-          .prepare("SELECT COUNT(*) AS c, COALESCE(MAX(updated_at),'') AS u FROM issues")
-          .get() as { c: number; u: string };
-        const comments = h.store.db.prepare("SELECT COUNT(*) AS c FROM comments").get() as { c: number };
-        // Sync invalidates settings without writing local issue or event rows.
-        const settings = h.store.db.prepare("SELECT value FROM meta WHERE key = 'settings_revision'").get() as { value: string } | undefined;
-        // Integration links and private cache refreshes can change without an issue event.
-        // data_version observes other connections; total_changes observes this server handle.
-        const dataVersion = (h.store.db.prepare("PRAGMA data_version").get() as {data_version:number}).data_version;
-        const changes = (h.store.db.prepare("SELECT total_changes() AS n").get() as {n:number}).n;
-        return `${h.slug}:db${dataVersion}:${changes}:${events.s}:${issues.c}:${issues.u}:${comments.c}:s${settings?.value ?? "0"}${driverFingerprint(h)}${clockFingerprint(h)}${membersFingerprint(h)}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
-      })
-      .join("|") + configFingerprint();
+  interface WorkspaceFpCache {
+    dataVersion: number;
+    totalChanges: number;
+    dbPart: string;
+    hasStarted: boolean;
+    liveRunIds: string[];
+    repositoryId: string | null;
+  }
+  const fpCache = new Map<string, WorkspaceFpCache>();
+
+  function workspaceFpEntry(h: StoreHandle): WorkspaceFpCache {
+    const dv = (h.store.stmt("PRAGMA data_version").get() as { data_version: number }).data_version;
+    const changes = (h.store.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+    const cached = fpCache.get(h.dbPath);
+    if (cached && cached.dataVersion === dv && cached.totalChanges === changes) return cached;
+
+    const events = h.store.stmt("SELECT COALESCE(MAX(seq),0) AS s FROM events").get() as { s: number };
+    const issues = h.store
+      .stmt("SELECT COUNT(*) AS c, COALESCE(MAX(updated_at),'') AS u FROM issues")
+      .get() as { c: number; u: string };
+    const comments = h.store.stmt("SELECT COUNT(*) AS c FROM comments").get() as { c: number };
+    const settings = h.store.stmt("SELECT value FROM meta WHERE key = 'settings_revision'").get() as
+      | { value: string }
+      | undefined;
+    const started = h.store
+      .getStatuses()
+      .filter((status) => STARTED_CATEGORIES.includes(status.category))
+      .map((status) => status.id);
+    const hasStarted =
+      started.length > 0 &&
+      (
+        h.store.db
+          .prepare(`SELECT EXISTS(SELECT 1 FROM issues WHERE status IN (${started.map(() => "?").join(", ")})) AS any`)
+          .get(...started) as { any: number }
+      ).any === 1;
+    const liveRunIds = (
+      h.store
+        .stmt(`SELECT id FROM runs WHERE state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")}) ORDER BY id`)
+        .all(...LIVE_RUN_STATES) as Array<{ id: string }>
+    ).map((r) => r.id);
+    const repositoryId = readStoredRepositoryId(h.store.db);
+
+    const entry: WorkspaceFpCache = {
+      dataVersion: dv,
+      totalChanges: changes,
+      dbPart: `db${dv}:${changes}:${events.s}:${issues.c}:${issues.u}:${comments.c}:s${settings?.value ?? "0"}`,
+      hasStarted,
+      liveRunIds,
+      repositoryId,
+    };
+    fpCache.set(h.dbPath, entry);
+    return entry;
+  }
+
+  function fingerprint(handles: StoreHandle[] = allHandles()): string {
+    return (
+      handles
+        .map((h) => {
+          const entry = workspaceFpEntry(h);
+          const driverPart =
+            entry.liveRunIds.length === 0
+              ? ""
+              : (() => {
+                  const parts = entry.liveRunIds.flatMap((id) => {
+                    const driver = readDriver(h.dbPath, id);
+                    return driver === null
+                      ? []
+                      : [`${id.slice(0, 8)}=${driver.pid}/${driver.alive === null ? "?" : driver.alive ? 1 : 0}`];
+                  });
+                  return parts.length === 0 ? "" : `:${parts.join(",")}`;
+                })();
+          const clockPart = entry.hasStarted ? `:t${Math.floor(Date.now() / STARTED_REFRESH_MS)}` : "";
+          let membersPart = "";
+          if (entry.repositoryId !== null) {
+            try {
+              const stat = statSync(membersCachePath(stapleHome(), entry.repositoryId), { throwIfNoEntry: false });
+              if (stat) membersPart = `:m${Math.floor(stat.mtimeMs)}`;
+            } catch {
+              /* ignore */
+            }
+          }
+          return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
+        })
+        .join("|") + configFingerprint()
+    );
   }
 
   /**
@@ -1129,60 +1290,6 @@ export function startUiServer(options: UiOptions): UiHandle {
     } catch {
       return "";
     }
-  }
-
-  /**
-   * When this machine's member list for the workspace last changed. Pickup, Mine/All, the
-   * assignee picker and the member chips all read it, and it changes without a database write
-   * (a sync, an approval, a rename), so without this the page would keep the old member rule
-   * until something else moved. A stat of one file, and nothing when there is no list.
-   */
-  function membersFingerprint(h: StoreHandle): string {
-    try {
-      const repositoryId = readStoredRepositoryId(h.store.db);
-      if (repositoryId === null) return "";
-      const stat = statSync(membersCachePath(stapleHome(), repositoryId), { throwIfNoEntry: false });
-      return stat ? `:m${Math.floor(stat.mtimeMs)}` : "";
-    } catch {
-      return "";
-    }
-  }
-
-  /**
-   * A time bucket, but only for a workspace with started work. Without it an agent working a
-   * ticket for three hours without a write leaves the page showing the idle time and durations
-   * it read three hours ago. A workspace with nothing started adds nothing, so an idle
-   * tracker still refetches only on a write.
-   */
-  function clockFingerprint(h: StoreHandle): string {
-    const started = h.store
-      .getStatuses()
-      .filter((status) => STARTED_CATEGORIES.includes(status.category))
-      .map((status) => status.id);
-    if (started.length === 0) return "";
-    const row = h.store.db
-      .prepare(`SELECT EXISTS(SELECT 1 FROM issues WHERE status IN (${started.map(() => "?").join(", ")})) AS any`)
-      .get(...started) as { any: number };
-    return row.any ? `:t${Math.floor(Date.now() / STARTED_REFRESH_MS)}` : "";
-  }
-
-  /**
-   * Which live runs have a `staple run drive` process attached, and whether it is still
-   * running. A run's state moves the event seq above (every run write emits an event), but a
-   * driver attaching, exiting or dying writes only its `driver.json` (core/run-attachment.ts),
-   * so without this the page would keep saying "driver attached" about a driver that is gone.
-   * The heartbeat is deliberately left out: it changes every few seconds while a driver
-   * runs, and would refetch the whole page that often for nothing a reader can see.
-   */
-  function driverFingerprint(h: StoreHandle): string {
-    const live = h.store.db
-      .prepare(`SELECT id FROM runs WHERE state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")}) ORDER BY id`)
-      .all(...LIVE_RUN_STATES) as Array<{ id: string }>;
-    const parts = live.flatMap(({ id }) => {
-      const driver = readDriver(h.dbPath, id);
-      return driver === null ? [] : [`${id.slice(0, 8)}=${driver.pid}/${driver.alive === null ? "?" : driver.alive ? 1 : 0}`];
-    });
-    return parts.length === 0 ? "" : `:${parts.join(",")}`;
   }
 
   /**
@@ -1212,20 +1319,19 @@ export function startUiServer(options: UiOptions): UiHandle {
    * sees. The divergence is the point, and sharing a builder would erase it.
    */
   function issueDetail(handle: ReturnType<typeof handleFor>, ref: string): Record<string, unknown> {
+    return handle.store.readScope(() => {
     const context = handle.store.context(ref);
     let crossBlockers: unknown[] = [];
-    try {
-      const hub = Hub.open();
+    const hub = sharedHubSafe();
+    if (hub) {
       try {
         // With titles: the detail's Connections tab names a blocker in another workspace
-        // the way it names every other row. /api/agent-context stays without them, because
-        // it is pinned byte for byte to MCP get_task.
-        crossBlockers = hub.crossBlockersWithTitles(context.issue.identifier);
-      } finally {
-        hub.close();
+        // the way it names every other row. Reuse cached open stores instead of reopening DBs.
+        if (options.hub) allHandles();
+        crossBlockers = hub.crossBlockersWithTitles(context.issue.identifier, openStoreMap());
+      } catch {
+        crossBlockers = [];
       }
-    } catch {
-      crossBlockers = [];
     }
     /**
      * WHAT THIS GATE IS HOLDING — the detail panel's review checklist (Q2, STA-144;
@@ -1306,6 +1412,7 @@ export function startUiServer(options: UiOptions): UiHandle {
       milestonePlan: context.issue.kind === MILESTONE_KIND ? orNull(() => milestones.get(context.issue.id)) : null,
       ...planDetail(handle, context.issue.id),
     };
+    });
   }
 
   /**
@@ -1319,6 +1426,14 @@ export function startUiServer(options: UiOptions): UiHandle {
   function planDetail(handle: ReturnType<typeof handleFor>, issueId: string): { planRecord?: unknown; horizonPlan?: unknown } {
     const plan = handle.store.plan();
     if (!plan.enabled()) return {};
+    // Ordinary tasks have neither plan_maturity nor plan_rank; skip loading the entire
+    // workspace plan view on every ticket open.
+    const probe = handle.store
+      .stmt("SELECT plan_maturity, plan_rank FROM issues WHERE id = ?")
+      .get(issueId) as { plan_maturity: string | null; plan_rank: number | null } | undefined;
+    if (!probe || (probe.plan_maturity === null && probe.plan_rank === null)) {
+      return { planRecord: null, horizonPlan: null };
+    }
     const view = plan.view();
     const horizon = view.horizons.find((h) => h.id === issueId) ?? null;
     if (horizon) return { planRecord: null, horizonPlan: { horizon, ideas: horizonTreeRecords(view.ideas, issueId), horizons: view.horizons.map((h) => ({ id: h.id, name: h.name })) } };
@@ -1725,13 +1840,30 @@ export function startUiServer(options: UiOptions): UiHandle {
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    REQ_META.set(res, {
+      method: req.method ?? "GET",
+      pathname: url.pathname,
+      acceptEncoding: String(req.headers["accept-encoding"] ?? ""),
+      ifNoneMatch: typeof req.headers["if-none-match"] === "string" ? req.headers["if-none-match"] : null,
+    });
     try {
       // The page itself is served without a token: it has to load in order to read the
       // token out of its own URL. Everything it then asks for is gated below.
       if (req.method === "GET" && !url.pathname.startsWith("/api/")) {
         if (url.pathname === "/" || url.pathname === "/index.html") {
           const index = join(UI_DIST_DIR, "index.html");
-          let body: Buffer | string = uiBundleExists() ? readFileSync(index, "utf8") : UNBUILT_PAGE;
+          let body: Buffer | string;
+          const indexStat = statSync(index, { throwIfNoEntry: false });
+          if (indexStat && indexStat.isFile()) {
+            if (cachedIndexHtml && cachedIndexHtml.path === index && cachedIndexHtml.mtimeMs === indexStat.mtimeMs) {
+              body = cachedIndexHtml.body;
+            } else {
+              body = readFileSync(index, "utf8");
+              cachedIndexHtml = { path: index, mtimeMs: indexStat.mtimeMs, body };
+            }
+          } else {
+            body = UNBUILT_PAGE;
+          }
           // Loopback visitors get the token seeded into the page, so plain
           // http://localhost:4400 works with no ?token= ritual. Safe because:
           // cross-origin JS cannot read this document (same-origin policy), writes
@@ -1755,14 +1887,54 @@ export function startUiServer(options: UiOptions): UiHandle {
           return;
         }
 
-        const asset = resolveAsset(url.pathname);
-        if (asset) {
-          res.writeHead(200, {
-            "content-type": contentTypeFor(asset),
+        let cachedAsset = staticAssetCache.get(url.pathname);
+        if (!cachedAsset) {
+          const asset = resolveAsset(url.pathname);
+          if (asset) {
+            const raw = readFileSync(asset);
+            const contentType = contentTypeFor(asset);
+            const compressible =
+              raw.length >= COMPRESS_MIN_BYTES &&
+              (contentType.startsWith("text/") ||
+                contentType.includes("javascript") ||
+                contentType.includes("json") ||
+                contentType.includes("svg"));
+            cachedAsset = {
+              raw,
+              compressible,
+              contentType,
+            };
+            staticAssetCache.set(url.pathname, cachedAsset);
+          }
+        }
+        if (cachedAsset) {
+          const ae = String(req.headers["accept-encoding"] ?? "");
+          const headers: Record<string, string> = {
+            "content-type": cachedAsset.contentType,
             // Vite fingerprints these filenames, so a hit is always the right bytes.
             "cache-control": "public, max-age=31536000, immutable",
-          });
-          res.end(readFileSync(asset));
+          };
+          if (cachedAsset.compressible) {
+            headers["vary"] = "accept-encoding";
+            if (ae.includes("br")) {
+              cachedAsset.br ??= brotliCompressSync(cachedAsset.raw, {
+                params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+              });
+              headers["content-encoding"] = "br";
+              res.writeHead(200, headers);
+              res.end(cachedAsset.br);
+              return;
+            }
+            if (ae.includes("gzip")) {
+              cachedAsset.gzip ??= gzipSync(cachedAsset.raw, { level: 6 });
+              headers["content-encoding"] = "gzip";
+              res.writeHead(200, headers);
+              res.end(cachedAsset.gzip);
+              return;
+            }
+          }
+          res.writeHead(200, headers);
+          res.end(cachedAsset.raw);
           return;
         }
       }
@@ -4171,8 +4343,9 @@ export function startUiServer(options: UiOptions): UiHandle {
       }
 
       if (url.pathname === "/api/poll") {
-        if (options.discoverPullRequests !== false) for (const h of allHandles()) schedulePullRequestDiscovery(h);
-        json(res, 200, { fingerprint: fingerprint() });
+        const handles = allHandles();
+        if (options.discoverPullRequests !== false) for (const h of handles) schedulePullRequestDiscovery(h);
+        json(res, 200, { fingerprint: fingerprint(handles) });
         return;
       }
 
@@ -4180,86 +4353,48 @@ export function startUiServer(options: UiOptions): UiHandle {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const assignee = url.searchParams.get("assignee") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
-        const out = targets.flatMap((h) => {
-          // A horizon is not a task: it shows as a heading under Group: Horizon and as each row's
-          // chip. Plain milestones stay rows.
-          const horizonIds = h.store.plan().horizonIds();
-          const issues = h.store
-            .listIssues({
-              includeResolved: true,
-              assignee: assignee || undefined,
-            })
-            .filter((issue) => !horizonIds.has(issue.id));
-          const ids = issues.map((i) => i.id);
-          // One batched liveness query per workspace, not one per row.
-          const claims = h.store.claimActivityFor(ids);
-          /**
-           * The same treatment for "when did anyone last leave a handoff" (STA-113).
-           * One batched query per workspace, for the reason spelled out in §2a of the
-           * STA-108 spec: a client-side path would be 114 `/api/document` calls against
-           * a page polled every 1.5s, which is a non-starter rather than a slow option.
-           *
-           * A SIBLING of `issue`, never a field on it — the argument `lib/types.ts`
-           * already makes for `claim` and `pullRequests`. A worklog summary is a
-           * different clock than the issue, and freezing a clock reading into a cached
-           * entity is a lie waiting to happen.
-           */
-          const worklogs = h.store.worklogSummaryFor(ids);
-          const externalSummaries = h.store.externalLinks().summaries();
-          // The row's pull request badge (PrBadge): every linked pull request, one query. A
-          // parent's badge draws its subtree's set instead: one subtree walk for every parent
-          // on the page, over the same pull request read.
-          const pullRequests = h.store.externalLinks().pullRequests();
-          const subtreePullRequests = subtreePullRequestsFor(h.store, ids, pullRequests);
-          /**
-           * O6 (STA-138): what each row is waiting on, and what is waiting on it.
-           *
-           * ADDITIVE and batched, exactly like `claims` above — two index scans for the
-           * whole page rather than four round trips per row. It rides as ONE sibling field
-           * (`deps`) rather than two, so a reader sees the pair as the pair it is.
-           *
-           * Deliberately here and NOT on `/api/issue` or `/api/agent-context`: the detail
-           * route already sends the full `blockedBy`/`blocks` with titles and statuses, and
-           * `test/ui-agent-context.test.ts` pins that route byte-for-byte against the MCP
-           * `get_task` tool. This is a list affordance and it stays on the list route.
-           */
-          const blockedBy = h.store.unresolvedBlockersFor(ids);
-          const blocks = h.store.openDependentsFor(ids);
-          /**
-           * Q1 (STA-143): the gate pair, batched exactly like everything above it.
-           *
-           * Two SIBLINGS rather than one wrapper, because they are complementary
-           * rather than a pair of a thing: `gate` is "this row holds a queue",
-           * `queuedBy` is "this row stands in one". At most one is ever non-null,
-           * and which one it is changes what the row should say completely.
-           */
-          const gates = h.store.gateFor(ids);
-          const queuedBy = h.store.queuedByFor(ids);
-          // The direct milestone of each member, one query for the page: the list nests a
-          // parentless member under its milestone, and membership is not a parent link.
-          const milestoneOf = h.store.milestones().queueSeam().milestoneOf;
-          // The horizon each row's work belongs to, its own membership or an ancestor's.
-          const horizons = h.store.plan().horizonsOf(ids);
-          return issues.map((issue) => ({
-            workspace: h.slug,
-            issue,
-            claim: claims.get(issue.id) ?? null,
-            gate: gates.get(issue.id) ?? null,
-            queuedBy: queuedBy.get(issue.id) ?? null,
-            // Absent-from-the-map becomes an explicit null on the wire, exactly as
-            // `claim` does, so the page never has to tell "no worklog" from "field
-            // missing" — it never invents a fact it was not sent.
-            worklog: worklogs.get(issue.id) ?? null,
-            ...(externalSummaries[issue.id] ? {externalLinks:externalSummaries[issue.id]} : {}),
-            ...rowPullRequests(subtreePullRequests.get(issue.id) ?? pullRequests.get(issue.id)),
-            deps: {
-              blockedBy: blockedBy.get(issue.id) ?? [],
-              blocks: blocks.get(issue.id) ?? [],
-            },
-            milestoneId: milestoneOf.get(issue.id) ?? null,
-            ...(h.store.planningOn() ? { horizon: horizons.get(issue.id) ?? null } : {}),
-          }));
-        });
+        const out = targets.flatMap((h) =>
+          h.store.readScope(() => {
+            // A horizon is not a task: it shows as a heading under Group: Horizon and as each row's
+            // chip. Plain milestones stay rows.
+            const planningOn = h.store.planningOn();
+            const horizonIds = planningOn ? h.store.plan().horizonIds() : new Set<string>();
+            const issues = h.store
+              .listIssues({
+                includeResolved: true,
+                assignee: assignee || undefined,
+              })
+              .filter((issue) => !horizonIds.has(issue.id));
+            const ids = issues.map((i) => i.id);
+            const claims = h.store.claimActivityFor(ids);
+            const worklogs = h.store.worklogSummaryFor(ids);
+            const externalSummaries = h.store.externalLinks().summaries();
+            const pullRequests = h.store.externalLinks().pullRequests();
+            const subtreePullRequests = subtreePullRequestsFor(h.store, ids, pullRequests);
+            const blockedBy = h.store.unresolvedBlockersFor(ids);
+            const blocks = h.store.openDependentsFor(ids);
+            const gates = h.store.gateFor(ids);
+            const queuedBy = h.store.queuedByFor(ids);
+            const milestoneOf = h.store.milestones().queueSeam().milestoneOf;
+            const horizons = planningOn ? h.store.plan().horizonsOf(ids) : new Map<string, null>();
+            return issues.map((issue) => ({
+              workspace: h.slug,
+              issue,
+              claim: claims.get(issue.id) ?? null,
+              gate: gates.get(issue.id) ?? null,
+              queuedBy: queuedBy.get(issue.id) ?? null,
+              worklog: worklogs.get(issue.id) ?? null,
+              ...(externalSummaries[issue.id] ? { externalLinks: externalSummaries[issue.id] } : {}),
+              ...rowPullRequests(subtreePullRequests.get(issue.id) ?? pullRequests.get(issue.id)),
+              deps: {
+                blockedBy: blockedBy.get(issue.id) ?? [],
+                blocks: blocks.get(issue.id) ?? [],
+              },
+              milestoneId: milestoneOf.get(issue.id) ?? null,
+              ...(planningOn ? { horizon: horizons.get(issue.id) ?? null } : {}),
+            }));
+          }),
+        );
         json(res, 200, out);
         return;
       }
@@ -4455,39 +4590,41 @@ export function startUiServer(options: UiOptions): UiHandle {
        */
       if (url.pathname === "/api/agent-context") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        const context = handle.store.context(url.searchParams.get("ref")!, {
-          includeDocuments: url.searchParams.get("documents") === "1",
-        });
-        let crossBlockers: unknown[] = [];
-        try {
-          const hub = Hub.open();
-          try {
-            crossBlockers = hub.crossBlockersOf(context.issue.identifier);
-          } finally {
-            hub.close();
+        const payload = handle.store.readScope(() => {
+          const context = handle.store.context(url.searchParams.get("ref")!, {
+            includeDocuments: url.searchParams.get("documents") === "1",
+          });
+          let crossBlockers: unknown[] = [];
+          const hub = sharedHubSafe();
+          if (hub) {
+            try {
+              if (options.hub) allHandles();
+              crossBlockers = hub.crossBlockersOf(context.issue.identifier, openStoreMap());
+            } catch {
+              crossBlockers = [];
+            }
           }
-        } catch {
-          crossBlockers = [];
-        }
-        // get_task carries `claim` and the timing pair, so this route must too —
-        // the whole point of this pane is that it differs from the agent's view
-        // by exactly nothing.
-        json(res, 200, {
-          ...context,
-          crossBlockers,
-          claim: handle.store.claimActivity(context.issue.id),
-          // Added here and in the get_task handler in src/mcp.ts in the same
-          // change, deliberately: ui-agent-context.test.ts asserts deep equality
-          // between the two, so one without the other is a red test, which is
-          // exactly the guard that pin exists to be.
-          gate: handle.store.gate(context.issue.id),
-          queuedBy: handle.store.queuedBy(context.issue.id),
-          ...handle.store.detailTiming(context.issue.id),
-          attempts: handle.store.attemptSummary(context.issue.id),
-          orchestration: handle.store.orchestrationSummary(context.issue.id),
-          planSummary: handle.store.planSummary(context.issue.id),
-          ...subtreePullRequestsField(handle.store, context.issue.id),
+          // get_task carries `claim` and the timing pair, so this route must too —
+          // the whole point of this pane is that it differs from the agent's view
+          // by exactly nothing.
+          return {
+            ...context,
+            crossBlockers,
+            claim: handle.store.claimActivity(context.issue.id),
+            // Added here and in the get_task handler in src/mcp.ts in the same
+            // change, deliberately: ui-agent-context.test.ts asserts deep equality
+            // between the two, so one without the other is a red test, which is
+            // exactly the guard that pin exists to be.
+            gate: handle.store.gate(context.issue.id),
+            queuedBy: handle.store.queuedBy(context.issue.id),
+            ...handle.store.detailTiming(context.issue.id),
+            attempts: handle.store.attemptSummary(context.issue.id),
+            orchestration: handle.store.orchestrationSummary(context.issue.id),
+            planSummary: handle.store.planSummary(context.issue.id),
+            ...subtreePullRequestsField(handle.store, context.issue.id),
+          };
         });
+        json(res, 200, payload);
         return;
       }
 
@@ -4683,12 +4820,8 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/graph") {
         if (options.hub) {
-          const hub = Hub.open();
-          try {
-            json(res, 200, hub.graph());
-          } finally {
-            hub.close();
-          }
+          allHandles();
+          json(res, 200, sharedHub().graph(openStoreMap()));
         } else {
           const handle = handleFor();
           const issues = handle.store.listIssues({ includeResolved: true });
@@ -4925,10 +5058,6 @@ export function startUiServer(options: UiOptions): UiHandle {
        * through the catch below. The count only decides which control renders.
        */
       if (url.pathname === "/api/settings") {
-        const handle = handleFor(
-          (req.method === "POST" ? undefined : url.searchParams.get("ws")) ?? undefined,
-        );
-
         /** The whole vocabulary, plus what a removal would have to move. */
         const envelope = (h: StoreHandle) => {
           const statuses = h.store.getStatuses();
@@ -4965,8 +5094,8 @@ export function startUiServer(options: UiOptions): UiHandle {
             categories: [...STATUS_CATEGORIES],
             requiredCategories: [...REQUIRED_STATUS_CATEGORIES],
             usage: {
-              statuses: Object.fromEntries(statuses.map((s) => [s.id, h.store.statusUsageCount(s.id)])),
-              kinds: Object.fromEntries(kinds.map((k) => [k.id, h.store.kindUsageCount(k.id)])),
+              statuses: h.store.statusUsageCounts(statuses.map((s) => s.id)),
+              kinds: h.store.kindUsageCounts(kinds.map((k) => k.id)),
             },
             /**
              * THE REGISTRY (R6a, STA-176): every category and every typed setting
@@ -4988,7 +5117,12 @@ export function startUiServer(options: UiOptions): UiHandle {
         };
 
         if (req.method === "GET") {
-          json(res, 200, envelope(handle));
+          const wanted = url.searchParams.get("ws") ?? undefined;
+          if (options.hub && !wanted && url.searchParams.get("all") === "1") {
+            json(res, 200, { workspaces: allHandles().map((h) => envelope(h)) });
+            return;
+          }
+          json(res, 200, envelope(handleFor(wanted)));
           return;
         }
 
@@ -5043,7 +5177,18 @@ export function startUiServer(options: UiOptions): UiHandle {
         const body = await readBody(req);
         const op = parseBatchOp(body);
         const items = parseBatchItems(body);
-        const result = applyBatch(handleFor, items, op, bodyActor(body));
+        const result = applyBatch(handleFor, items, op, bodyActor(body), (resolved) => {
+          const hub = sharedHubSafe();
+          if (!hub) return;
+          const storeMap = openStoreMap();
+          for (const entry of resolved) {
+            try {
+              hub.notifyResolved(entry.slug, entry.identifier, storeMap);
+            } catch {
+              /* hub notification failure must not undo local status change */
+            }
+          }
+        });
         // Every workspace a row lives in syncs after the write, not only the query string's.
         syncTargets(res, options.hub ? [...new Set(items.map((item) => item.ws))] : [undefined]);
         json(res, 200, result);
@@ -5157,8 +5302,8 @@ export function startUiServer(options: UiOptions): UiHandle {
            * behaviour preserved exactly: the store's own `requireRow` still refuses it,
            * in its own words, and non-hub mode never touches this code at all.
            */
-          const hub = options.hub ? openHubSafe() : null;
-          try {
+          const hub = options.hub ? sharedHubSafe() : null;
+          {
             /**
              * The page names a task it picked by id — `<slug>:<id>` for one in another
              * workspace (`src/ui/app/src/lib/write-ref.ts`) — so a number that has moved never
@@ -5303,8 +5448,6 @@ export function startUiServer(options: UiOptions): UiHandle {
             }
 
             result = created;
-          } finally {
-            hub?.close();
           }
         } else if (type === "update") {
           /**
@@ -6070,6 +6213,17 @@ export function startUiServer(options: UiOptions): UiHandle {
         }
       }
       integrationStores.clear();
+      if (cachedHub) {
+        try {
+          cachedHub.close();
+        } catch {
+          /* already closed */
+        }
+        cachedHub = null;
+      }
+      cachedHubEntries = null;
+      fpCache.clear();
+      staticAssetCache.clear();
     },
   };
 }
