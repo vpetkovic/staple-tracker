@@ -63,10 +63,12 @@ import { projectsForWorkspace } from "@/lib/projects";
 import {
   DEFAULT_VIEW,
   SessionContext,
+  SessionNavContext,
   pinSelection,
   viewLanding,
   type AnalyticsLanding,
   type Selection,
+  type SessionNav,
   type StapleSession,
   type ViewName,
 } from "@/lib/session";
@@ -134,6 +136,10 @@ const VIEW_COMPONENTS: Record<ViewName, typeof TreeView | typeof PlanView> = {
   calibration: AnalyticsView,
   budget: BudgetView,
 };
+
+/** The answers to a read with nothing to ask: constants, so a poll re-answering them is no change. */
+const NO_SEARCH = { q: "", ids: [] as string[] };
+const NO_MILESTONE_MEMBERS: MilestoneView[] = [];
 
 /**
  * Same list, same order? Compared by value so a rebuilt-but-identical order keeps its old
@@ -307,7 +313,7 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [filters.text]);
   const loadSearch = useCallback(
-    (signal?: AbortSignal) => (searchText ? searchIssues({ ws, q: searchText }, signal) : Promise.resolve({ q: "", ids: [] })),
+    (signal?: AbortSignal) => (searchText ? searchIssues({ ws, q: searchText }, signal) : Promise.resolve(NO_SEARCH)),
     [ws, searchText],
   );
   const search = useResource(loadSearch, [ws, searchText, version], onAuthError);
@@ -405,10 +411,9 @@ export function App() {
     const homes = new Map(
       (milestoneHomes ? milestoneHomes.split(",") : []).map((pair) => pair.split("=") as [string, string]),
     );
+    if (!selectedMilestones) return Promise.resolve(NO_MILESTONE_MEMBERS);
     return Promise.all(
-      (selectedMilestones ? selectedMilestones.split(",") : []).map((ref) =>
-        getMilestone({ ws: homes.get(ref) ?? ws, ref }, signal),
-      ),
+      selectedMilestones.split(",").map((ref) => getMilestone({ ws: homes.get(ref) ?? ws, ref }, signal)),
     );
   }, [ws, selectedMilestones, milestoneHomes]);
   const milestoneMembers = useResource<MilestoneView[]>(
@@ -586,17 +591,17 @@ export function App() {
    * A chosen workspace is also remembered as the default for "which workspace?" questions
    * asked later from All workspaces (lib/session-workspace.ts).
    */
-  const setWs = useCallback(
-    (next: string) => {
-      const landing = afterWorkspaceSwitch({ view }, next, () => filters);
-      setWsState(landing.ws);
-      setView(landing.view);
-      setMilestoneFocus(landing.focus);
-      setRun(landing.run);
-      if (next) rememberWorkspace(next);
-    },
-    [view, filters],
-  );
+  // Read when the switch happens, so the callback keeps one identity while the filters move.
+  const switchFrom = useRef({ view, filters });
+  switchFrom.current = { view, filters };
+  const setWs = useCallback((next: string) => {
+    const landing = afterWorkspaceSwitch({ view: switchFrom.current.view }, next, () => switchFrom.current.filters);
+    setWsState(landing.ws);
+    setView(landing.view);
+    setMilestoneFocus(landing.focus);
+    setRun(landing.run);
+    if (next) rememberWorkspace(next);
+  }, []);
 
   /**
    * lib/session.ts `openHorizon`: Plan's Horizons lens, landing on the horizon. Planning is the
@@ -749,7 +754,8 @@ export function App() {
     return { ...filters, dims };
   }, [filters, planningEnabled]);
 
-  const session = useMemo<StapleSession | null>(() => {
+  /** The session without its fast-moving half (lib/session.ts `SessionNav`). */
+  const sessionNav = useMemo<SessionNav | null>(() => {
     if (!bootstrap.data) return null;
     return {
       planningEnabled,
@@ -770,18 +776,12 @@ export function App() {
       ws,
       setWs,
       issues,
-      filters: effectiveFilters,
       setFilters,
-      filterContext,
       groupBy: groupBy === "horizon" && !planningEnabled ? "none" : groupBy,
       setGroupBy,
       sort,
       setSort,
-      visibleOrder,
       publishVisibleOrder,
-      assignee,
-      setAssignee,
-      selection,
       open,
       pin,
       close,
@@ -790,10 +790,8 @@ export function App() {
     };
   }, [
     planningEnabled,
-    effectiveFilters,
     bootstrap.data,
-    // Not read by the session — held as a dependency so that a vocabulary change
-    // rebuilds it and every view re-renders against the new statuses. See above.
+    // A vocabulary change re-renders the chrome against the new statuses too. See above.
     settingsSnapshot,
     view,
     goToView,
@@ -808,24 +806,78 @@ export function App() {
     showAllTasks,
     openAddress,
     ws,
+    setWs,
     issues,
-    filters,
     setFilters,
-    filterContext,
     groupBy,
     sort,
     setSort,
-    visibleOrder,
     publishVisibleOrder,
-    assignee,
-    setAssignee,
-    selection,
     open,
     pin,
     close,
     version,
     bump,
   ]);
+
+  const session = useMemo<StapleSession | null>(() => {
+    if (!sessionNav) return null;
+    return {
+      ...sessionNav,
+      filters: effectiveFilters,
+      filterContext,
+      assignee,
+      setAssignee,
+      visibleOrder,
+      selection,
+    };
+  }, [sessionNav, effectiveFilters, filterContext, assignee, setAssignee, visibleOrder, selection]);
+
+  /*
+   * THE MOUNTS AND THE SHELL ARE BUILT ONCE PER PAGE, not per render. This component
+   * re-renders on every keystroke of a search; elements rebuilt here would re-render every
+   * mount, the rail and the header with it. Held, they re-render only for the session half
+   * they read (`useSession` or `useSessionNav`).
+   */
+  const viewName = session?.view;
+  const overlays = useMemo(
+    () => (
+      <>
+        {/*
+          All four mounts sit above the shell on purpose. A palette has to outlive view
+          switches, a create dialog has to be triggerable from the header or a keystroke
+          without either owning it, and the detail drawer portals out of the layout
+          entirely. None of them are affected by what the shell does below.
+        */}
+        <MountBoundary label="Command palette" placement="overlay"><CommandPaletteMount /></MountBoundary>
+        <MountBoundary label="New task" placement="overlay"><CreateIssueMount /></MountBoundary>
+        <MountBoundary label="Link issue or PR" placement="overlay"><LinkExternalMount /></MountBoundary>
+        <MountBoundary label="Task details" placement="overlay"><IssueDetailMount /></MountBoundary>
+        {/*
+          A fourth mount for the same reason as the other three: the
+          workspace vocabulary editor has to be openable from the header and from the
+          palette without either owning its open flag, and it must survive a view switch.
+        */}
+        <MountBoundary label="Settings" placement="overlay"><SettingsMount /></MountBoundary>
+        {/* The project dialog (migration 009): opened from the rail's `+` and each project's gear. */}
+        <MountBoundary label="Project settings" placement="overlay"><ProjectDialogMount /></MountBoundary>
+        {/* `?join=<link>`: join a shared workspace from a link, on any page, even with no workspace. */}
+        <LinkJoinMount hubMode={hubMode} />
+        {/* The Inbox notification: raises a desktop notification for a new row while its setting is on. */}
+        <AttentionNotifier />
+      </>
+    ),
+    [hubMode],
+  );
+  const shell = useMemo(() => {
+    if (!viewName) return null;
+    const View = VIEW_COMPONENTS[viewName];
+    return (
+      <AppShell>
+        <MountBoundary key={viewName} label="This view" placement="inline"><View onAuthError={onAuthError} /></MountBoundary>
+      </AppShell>
+    );
+  }, [viewName, onAuthError]);
 
   if (authFailure !== null) {
     return <TokenGate reason={authFailure === "" ? undefined : authFailure} />;
@@ -860,40 +912,16 @@ export function App() {
     );
   }
 
-  const View = VIEW_COMPONENTS[session.view];
-
   return (
     <SessionContext value={session}>
+      <SessionNavContext value={sessionNav}>
       <RunsContext value={runsState}>
       <AttentionContext value={attention}>
-        {/*
-          All four mounts sit above the shell on purpose. A palette has to outlive view
-          switches, a create dialog has to be triggerable from the header or a keystroke
-          without either owning it, and the detail drawer portals out of the layout
-          entirely. None of them are affected by what the shell does below.
-        */}
-        <MountBoundary label="Command palette" placement="overlay"><CommandPaletteMount /></MountBoundary>
-        <MountBoundary label="New task" placement="overlay"><CreateIssueMount /></MountBoundary>
-        <MountBoundary label="Link issue or PR" placement="overlay"><LinkExternalMount /></MountBoundary>
-        <MountBoundary label="Task details" placement="overlay"><IssueDetailMount /></MountBoundary>
-        {/*
-          O7b (STA-141). A fourth mount for the same reason as the other three: the
-          workspace vocabulary editor has to be openable from the header and from the
-          palette without either owning its open flag, and it must survive a view switch.
-        */}
-        <MountBoundary label="Settings" placement="overlay"><SettingsMount /></MountBoundary>
-        {/* The project dialog (migration 009): opened from the rail's `+` and each project's gear. */}
-        <MountBoundary label="Project settings" placement="overlay"><ProjectDialogMount /></MountBoundary>
-        {/* `?join=<link>`: join a shared workspace from a link, on any page, even with no workspace. */}
-        <LinkJoinMount hubMode={session.mode === "hub"} />
-        {/* The Inbox notification: raises a desktop notification for a new row while its setting is on. */}
-        <AttentionNotifier />
-
-        <AppShell>
-          <MountBoundary key={session.view} label="This view" placement="inline"><View onAuthError={onAuthError} /></MountBoundary>
-        </AppShell>
+        {overlays}
+        {shell}
       </AttentionContext>
       </RunsContext>
+      </SessionNavContext>
     </SessionContext>
   );
 }

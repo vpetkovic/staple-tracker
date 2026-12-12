@@ -20,7 +20,7 @@ import {
   syncAttentionNotifications,
   underNotifyLock,
 } from "@/lib/attention-notify";
-import { navigateTo, useSession } from "@/lib/session";
+import { navigateTo, useSessionNav } from "@/lib/session";
 import { settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
 import type { AttentionRow } from "@/lib/types";
 
@@ -28,7 +28,7 @@ const store = createNotifiedStore(() => (typeof localStorage === "undefined" ? n
 const api = browserNotificationApi();
 
 export function AttentionNotifier() {
-  const session = useSession();
+  const session = useSessionNav();
   const { data } = useAttentionRead();
   const snapshot = useSyncExternalStore(subscribeWorkspaceSettings, workspaceSettings, workspaceSettings);
   const setting = notificationsSetting(settingValueIn(snapshot, ATTENTION_NOTIFICATIONS_SETTING)?.value);

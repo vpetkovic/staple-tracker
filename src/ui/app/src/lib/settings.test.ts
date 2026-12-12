@@ -36,6 +36,7 @@ import {
   statusCategory,
   statusLabel,
   statusRank,
+  subscribeWorkspaceSettings,
   titleCaseId,
   usageCount,
   workspaceSettings,
@@ -440,5 +441,37 @@ describe("the registry accessors", () => {
       version: 1,
     });
     expect(settingValue("nobody.knows")).toBeUndefined();
+  });
+});
+
+describe("publishing (the poll)", () => {
+  it("an identical vocabulary keeps its identity and notifies nobody", () => {
+    publishWorkspaceSettings(settings({ statuses: [status("doing", "active", "Doing")] }));
+    const before = workspaceSettings();
+    let notified = 0;
+    const unsubscribe = subscribeWorkspaceSettings(() => (notified += 1));
+    try {
+      publishWorkspaceSettings(settings({ statuses: [status("doing", "active", "Doing")] }));
+      expect(workspaceSettings()).toBe(before);
+      expect(notified).toBe(0);
+
+      publishWorkspaceSettings(settings({ statuses: [status("doing", "review", "Doing")] }));
+      expect(workspaceSettings()).not.toBe(before);
+      expect(notified).toBe(1);
+      expect(statusCategory("doing")).toBe("review");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("the lookups follow a changed vocabulary", () => {
+    publishWorkspaceSettings(settings({ statuses: [status("a", "active", "Alpha"), status("b", "ready", "Beta")] }));
+    expect(statusLabel("a")).toBe("Alpha");
+    expect(statusRank("b")).toBe(1);
+    publishWorkspaceSettings(settings({ statuses: [status("b", "active", "Bee")] }));
+    expect(statusLabel("a")).toBe("A");
+    expect(statusLabel("b")).toBe("Bee");
+    expect(statusRank("b")).toBe(0);
+    expect(statusRank("a")).toBe(Number.MAX_SAFE_INTEGER);
   });
 });
