@@ -49,8 +49,13 @@ export function lazyNamed<M, K extends keyof M>(
   const Component = (props: P) => {
     const [, arrived] = useState(0);
     const [failure, setFailure] = useState<unknown>(null);
+    const ready = loaded;
     useEffect(() => {
-      if (loaded) return;
+      if (ready) return;
+      if (loaded) {
+        arrived((n) => n + 1);
+        return;
+      }
       let alive = true;
       preload().then(
         () => alive && arrived((n) => n + 1),
@@ -59,9 +64,9 @@ export function lazyNamed<M, K extends keyof M>(
       return () => {
         alive = false;
       };
-    }, []);
+    }, [ready]);
     if (failure !== null) throw failure;
-    return loaded ? createElement(loaded as unknown as ComponentType<object>, props as object) : fallback;
+    return ready ? createElement(ready as unknown as ComponentType<object>, props as object) : fallback;
   };
   Component.displayName = `Lazy(${String(name)})`;
   surfaces.push(preload);
