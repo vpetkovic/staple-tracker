@@ -106,6 +106,7 @@ import {
   type ViewPrefs,
 } from "@/lib/view-prefs";
 import { useDataVersion, useResource } from "@/lib/useStaple";
+import { useDeferredWrite } from "@/lib/deferred-write";
 import { AnalyticsView } from "@/views/analytics/AnalyticsView";
 import { BudgetView } from "@/views/budget/BudgetView";
 import { GraphView } from "@/views/GraphView";
@@ -237,10 +238,12 @@ export function App() {
    * `staple:view:v1` would race on the render where both changed, and the loser would
    * overwrite the winner with the value it had captured.
    */
+  // Deferred (lib/deferred-write.ts): typing into search changes this on every keystroke.
+  const deferViewPrefs = useDeferredWrite(250);
   useEffect(() => {
     const prefs: ViewPrefs = { groupBy, sort: sortPrefs, filters: filterPrefs };
-    saveViewPrefs(browserStorage() as Storage, prefs);
-  }, [groupBy, sortPrefs, filterPrefs]);
+    deferViewPrefs(() => saveViewPrefs(browserStorage() as Storage, prefs));
+  }, [groupBy, sortPrefs, filterPrefs, deferViewPrefs]);
 
   /**
    * WHICH SORT AND WHICH FILTER ARE ON SCREEN — the workspace and the view, resolved to one
@@ -266,9 +269,10 @@ export function App() {
    * R4b, or a tab still running one, reads the filter the user last used rather than the one
    * they had before the upgrade.
    */
+  const deferFilters = useDeferredWrite(250);
   useEffect(() => {
-    saveFilters(browserStorage() as Storage, filters);
-  }, [filters]);
+    deferFilters(() => saveFilters(browserStorage() as Storage, filters));
+  }, [filters, deferFilters]);
 
   /**
    * The visible ordered list — published by whichever view is on screen, held here.
