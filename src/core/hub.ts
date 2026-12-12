@@ -8,6 +8,7 @@ import { migrateHub } from "./schema.js";
 import { derivePrefixBase, parseIdentifier, prefixSuffixForAttempt } from "./ids.js";
 import { formatIdeaNumber, parseIdeaNumber } from "./idea-numbers.js";
 import { openWorkspace } from "./open.js";
+import type { WorkspaceStore } from "./store.js";
 import { readWorkspaceManifest } from "./repo-identity.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError, nowIso } from "./types.js";
@@ -237,6 +238,31 @@ export interface PruneResult {
   /** Dead rows left in place, with the reason. */
   skipped: PruneCandidate[];
   dryRun: boolean;
+}
+
+/** A `workspaces` row as SQLite returns it. */
+interface WorkspaceRow {
+  slug: string;
+  prefix: string;
+  path: string;
+  kind: string;
+  added_at: string;
+  last_seen_at: string | null;
+  repository_id: string | null;
+}
+
+/** A registration as callers see it; `available` is whether its file is on this machine now. */
+function entryOf(row: WorkspaceRow): WorkspaceEntry {
+  return {
+    slug: row.slug,
+    prefix: row.prefix,
+    path: row.path,
+    kind: row.kind,
+    addedAt: row.added_at,
+    lastSeenAt: row.last_seen_at,
+    available: !isAbsentRow(row) && existsSync(row.path),
+    repositoryId: row.repository_id ?? null,
+  };
 }
 
 function crossLinkRowsFor(db: DatabaseSync, slug: string): CrossLink[] {
@@ -475,28 +501,18 @@ export class Hub {
    * single indexed lookup on the primary key and no filesystem work at all.
    */
   findBySlug(slug: string): WorkspaceEntry | undefined {
-    const row = this.stmt("SELECT * FROM workspaces WHERE slug = ?").get(slug) as
-      | {
-          slug: string;
-          prefix: string;
-          path: string;
-          kind: string;
-          added_at: string;
-          last_seen_at: string | null;
-          repository_id: string | null;
-        }
-      | undefined;
-    if (!row) return undefined;
-    return {
-      slug: row.slug,
-      prefix: row.prefix,
-      path: row.path,
-      kind: row.kind,
-      addedAt: row.added_at,
-      lastSeenAt: row.last_seen_at,
-      available: !isAbsentRow(row) && existsSync(row.path),
-      repositoryId: row.repository_id ?? null,
-    };
+    const row = this.stmt("SELECT * FROM workspaces WHERE slug = ?").get(slug) as WorkspaceRow | undefined;
+    return row === undefined ? undefined : entryOf(row);
+  }
+
+  /**
+   * The first registration, in `list()` order, that a lookup names: one indexed read, and
+   * the one `existsSync` its `available` needs, where `list().find` stat'ed every
+   * registered path on the way.
+   */
+  private firstWhere(where: string, ...params: string[]): WorkspaceEntry | undefined {
+    const row = this.stmt(`SELECT * FROM workspaces WHERE ${where} ORDER BY slug LIMIT 1`).get(...params) as WorkspaceRow | undefined;
+    return row === undefined ? undefined : entryOf(row);
   }
 
   /** The slug that already holds a prefix, if any — the guard against stealing one. */
@@ -548,26 +564,7 @@ export class Hub {
   }
 
   list(): WorkspaceEntry[] {
-    const rows = this.stmt("SELECT * FROM workspaces ORDER BY slug")
-      .all() as Array<{
-      slug: string;
-      prefix: string;
-      path: string;
-      kind: string;
-      added_at: string;
-      last_seen_at: string | null;
-      repository_id: string | null;
-    }>;
-    return rows.map((r) => ({
-      slug: r.slug,
-      prefix: r.prefix,
-      path: r.path,
-      kind: r.kind,
-      addedAt: r.added_at,
-      lastSeenAt: r.last_seen_at,
-      available: !isAbsentRow(r) && existsSync(r.path),
-      repositoryId: r.repository_id ?? null,
-    }));
+    return (this.stmt("SELECT * FROM workspaces ORDER BY slug").all() as unknown as WorkspaceRow[]).map(entryOf);
   }
 
   // ---------- identity, absent rows and the opt-out list ----------
@@ -662,7 +659,13 @@ export class Hub {
 
   /** The row holding this sync identity, if this machine has one. */
   findByRepositoryId(repositoryId: string): WorkspaceEntry | undefined {
-    return this.list().find((w) => w.repositoryId === repositoryId);
+    // A read-only hub can predate the column (`openReadOnly`): no row there names an identity.
+    if (!this.hasRepositoryIds()) return undefined;
+    return this.firstWhere("repository_id = ?", repositoryId);
+  }
+
+  private hasRepositoryIds(): boolean {
+    return this.stmt("SELECT 1 AS hit FROM pragma_table_info('workspaces') WHERE name = 'repository_id'").get() !== undefined;
   }
 
   /**
@@ -767,9 +770,7 @@ export class Hub {
   }
 
   get(slugOrPrefix: string): WorkspaceEntry | undefined {
-    return this.list().find(
-      (w) => w.slug === slugOrPrefix || w.prefix === slugOrPrefix.toUpperCase(),
-    );
+    return this.firstWhere("slug = ? OR prefix = ?", slugOrPrefix, slugOrPrefix.toUpperCase());
   }
 
   /** Every cross-link naming this workspace, on either side of the edge. */
@@ -915,7 +916,7 @@ export class Hub {
     if (!parsed || (suffix !== "" && !/^\+\d+$/.test(suffix))) {
       throw new StapleError("validation", `"${identifier}" is not an identifier (expected PREFIX-N or I-PREFIX-N)`);
     }
-    const entry = this.list().find((w) => w.prefix === parsed.prefix);
+    const entry = this.firstWhere("prefix = ?", parsed.prefix);
     if (!entry) {
       throw new StapleError("not_found", `No workspace with prefix ${parsed.prefix} in the hub`);
     }
@@ -966,7 +967,7 @@ export class Hub {
   private resolveLinkEnd(ref: string): { entry: WorkspaceEntry; identifier: string } {
     const byId = /^([^:\s]+):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(ref.trim());
     if (byId) {
-      const entry = this.list().find((w) => w.slug === byId[1]);
+      const entry = this.findBySlug(byId[1]!);
       if (!entry) throw new StapleError("not_found", `No workspace "${byId[1]}" in the hub`);
       if (!entry.available) {
         throw new StapleError("validation", `Workspace "${entry.slug}" is not on this machine, so issue ${byId[2]} cannot be looked up; name it by identifier`);
@@ -1374,6 +1375,11 @@ export class Hub {
     });
   }
 
+  /** How many cross links the hub holds, without reading them. */
+  countCrossLinks(): number {
+    return (this.stmt("SELECT COUNT(*) AS n FROM cross_links").get() as { n: number }).n;
+  }
+
   listCrossLinks(): CrossLink[] {
     const rows = this.stmt("SELECT * FROM cross_links ORDER BY id")
       .all() as Array<{
@@ -1396,17 +1402,49 @@ export class Hub {
    * missing on this machine reports unresolvable => treat as blocked (the
    * graceful-degradation rule from the evaluation).
    */
-  crossBlockersOf(identifier: string): CrossBlockerState[] {
-    return this.crossBlockerRows(identifier).map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
+  crossBlockersOf(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): CrossBlockerState[] {
+    return this.withStores(stores, (storeOf) =>
+      this.crossBlockerRows(identifier, storeOf).map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state),
+    );
   }
 
   /** {@link crossBlockersOf}, plus each blocker's title. Read by the web UI's detail only. */
-  crossBlockersWithTitles(identifier: string): CrossBlockerDetail[] {
-    return this.crossBlockerRows(identifier).map(({ resolvedAt: _at, ...detail }) => detail);
+  crossBlockersWithTitles(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): CrossBlockerDetail[] {
+    return this.withStores(stores, (storeOf) => this.crossBlockerRows(identifier, storeOf).map(({ resolvedAt: _at, ...detail }) => detail));
+  }
+
+  /**
+   * Run `fn` with a store per workspace slug, for one hub read that visits several.
+   *
+   * A store the caller already holds open (`stores`, keyed by slug: a UI or MCP server's
+   * long-lived handles) is used as it is and left open. Any other workspace is opened at
+   * most once, however many links name it, and closed when `fn` returns. A slug with no
+   * registration, or whose file is not on this machine, answers null. An open that fails
+   * throws, as opening it directly would.
+   */
+  private withStores<T>(stores: ReadonlyMap<string, WorkspaceStore> | undefined, fn: (storeOf: (slug: string) => WorkspaceStore | null) => T): T {
+    const opened = new Map<string, WorkspaceStore | null>();
+    const storeOf = (slug: string): WorkspaceStore | null => {
+      const held = stores?.get(slug);
+      if (held !== undefined) return held;
+      if (opened.has(slug)) return opened.get(slug)!;
+      const entry = this.get(slug);
+      const store = entry?.available ? openWorkspace(entry.path).store : null;
+      opened.set(slug, store);
+      return store;
+    };
+    try {
+      return fn(storeOf);
+    } finally {
+      for (const store of opened.values()) store?.db.close();
+    }
   }
 
   /** Each row also carries when its blocker finished, which tells one close from the next. */
-  private crossBlockerRows(identifier: string): Array<CrossBlockerDetail & { resolvedAt: string | null }> {
+  private crossBlockerRows(
+    identifier: string,
+    storeOf: (slug: string) => WorkspaceStore | null,
+  ): Array<CrossBlockerDetail & { resolvedAt: string | null }> {
     const target = this.resolveIdentifier(identifier);
     const links = this.stmt("SELECT * FROM cross_links WHERE blocked_ws = ? AND blocked_identifier = ?")
       .all(target.entry.slug, target.identifier) as Array<{
@@ -1414,8 +1452,8 @@ export class Hub {
       blocker_identifier: string;
     }>;
     return links.map((link) => {
-      const entry = this.get(link.blocker_ws);
-      if (!entry || !entry.available) {
+      const store = storeOf(link.blocker_ws);
+      if (store === null) {
         return {
           identifier: link.blocker_identifier,
           workspace: link.blocker_ws,
@@ -1427,15 +1465,14 @@ export class Hub {
           resolvedAt: null,
         };
       }
-      const ws = openWorkspace(entry.path);
       try {
-        const issue = ws.store.getIssue(link.blocker_identifier);
+        const issue = store.getIssue(link.blocker_identifier);
         return {
           identifier: link.blocker_identifier,
           workspace: link.blocker_ws,
           status: issue.status,
           // By the blocker workspace's own categories: a `shipped` filed under done resolves.
-          resolved: ws.store.isResolvedStatus(issue.status),
+          resolved: store.isResolvedStatus(issue.status),
           unresolvable: false,
           title: issue.title,
           missing: null,
@@ -1452,8 +1489,6 @@ export class Hub {
           missing: "task",
           resolvedAt: null,
         };
-      } finally {
-        ws.store.db.close();
       }
     });
   }
@@ -1462,41 +1497,50 @@ export class Hub {
    * Called after an issue resolves: emits a level-triggered hub event for each
    * cross-workspace dependent whose cross blockers are now all resolved.
    */
-  notifyResolved(workspaceSlug: string, identifier: string): void {
+  notifyResolved(workspaceSlug: string, identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): void {
     const dependents = this.stmt("SELECT blocked_ws, blocked_identifier FROM cross_links WHERE blocker_ws = ? AND blocker_identifier = ?")
       .all(workspaceSlug, identifier.toUpperCase()) as Array<{
       blocked_ws: string;
       blocked_identifier: string;
     }>;
-    for (const dependent of dependents) {
-      const rows = this.crossBlockerRows(dependent.blocked_identifier);
-      const states: CrossBlockerState[] = rows.map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
-      if (states.length === 0 || states.some((s) => !s.resolved)) continue;
-      const digest = createHash("sha256")
-        .update(states.map((s) => s.identifier).sort().join(","))
-        .digest("hex")
-        .slice(0, 32);
-      this.stmt(`INSERT OR IGNORE INTO hub_events (kind, payload, dedup_key, created_at)
-           VALUES ('cross_blockers_resolved', ?, ?, ?)`)
-        .run(
-          JSON.stringify({
-            workspace: dependent.blocked_ws,
-            identifier: dependent.blocked_identifier,
-            blockers: states.map((s) => s.identifier),
-          }),
-          `cross_blockers_resolved:${dependent.blocked_identifier}:${digest}`,
-          nowIso(),
-        );
-      /**
-       * Keyed on when each blocker finished too, so closing a blocker again after a reopen is
-       * a new fact on the waiting ticket, while a repeated fan-out for the same close is not.
-       */
-      const closure = createHash("sha256")
-        .update(rows.map((row) => `${row.identifier}@${row.resolvedAt ?? ""}`).sort().join(","))
-        .digest("hex")
-        .slice(0, 32);
-      this.recordResolvedInWorkspace(dependent.blocked_ws, dependent.blocked_identifier, states, closure);
-    }
+    if (dependents.length === 0) return;
+    // Every blocker workspace the dependents name is opened once for the whole fan-out.
+    this.withStores(stores, (storeOf) => {
+      for (const dependent of dependents) this.notifyDependent(dependent, storeOf);
+    });
+  }
+
+  private notifyDependent(
+    dependent: { blocked_ws: string; blocked_identifier: string },
+    storeOf: (slug: string) => WorkspaceStore | null,
+  ): void {
+    const rows = this.crossBlockerRows(dependent.blocked_identifier, storeOf);
+    const states: CrossBlockerState[] = rows.map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
+    if (states.length === 0 || states.some((s) => !s.resolved)) return;
+    const digest = createHash("sha256")
+      .update(states.map((s) => s.identifier).sort().join(","))
+      .digest("hex")
+      .slice(0, 32);
+    this.stmt(`INSERT OR IGNORE INTO hub_events (kind, payload, dedup_key, created_at)
+         VALUES ('cross_blockers_resolved', ?, ?, ?)`)
+      .run(
+        JSON.stringify({
+          workspace: dependent.blocked_ws,
+          identifier: dependent.blocked_identifier,
+          blockers: states.map((s) => s.identifier),
+        }),
+        `cross_blockers_resolved:${dependent.blocked_identifier}:${digest}`,
+        nowIso(),
+      );
+    /**
+     * Keyed on when each blocker finished too, so closing a blocker again after a reopen is
+     * a new fact on the waiting ticket, while a repeated fan-out for the same close is not.
+     */
+    const closure = createHash("sha256")
+      .update(rows.map((row) => `${row.identifier}@${row.resolvedAt ?? ""}`).sort().join(","))
+      .digest("hex")
+      .slice(0, 32);
+    this.recordResolvedInWorkspace(dependent.blocked_ws, dependent.blocked_identifier, states, closure, storeOf);
   }
 
   /**
@@ -1504,16 +1548,15 @@ export class Hub {
    * list reads it and where `staple wait` notices it. Best effort: the waiting workspace may
    * not be on this machine, and the hub event above stands either way.
    */
-  private recordResolvedInWorkspace(slug: string, identifier: string, states: CrossBlockerState[], digest: string): void {
-    const entry = this.get(slug);
-    if (!entry?.available) return;
+  private recordResolvedInWorkspace(
+    slug: string,
+    identifier: string,
+    states: CrossBlockerState[],
+    digest: string,
+    storeOf: (slug: string) => WorkspaceStore | null,
+  ): void {
     try {
-      const ws = openWorkspace(entry.path);
-      try {
-        ws.store.recordCrossBlockersResolved(identifier, states, `cross_blockers_resolved:${identifier}:${digest}`);
-      } finally {
-        ws.store.db.close();
-      }
+      storeOf(slug)?.recordCrossBlockersResolved(identifier, states, `cross_blockers_resolved:${identifier}:${digest}`);
     } catch {
       // The workspace could not be opened or no longer has the ticket: nothing to record on.
     }
@@ -1567,7 +1610,7 @@ export class Hub {
   }
 
   /** Cross-workspace dependency graph: nodes + both local and hub edges. */
-  graph(): {
+  graph(stores?: ReadonlyMap<string, WorkspaceStore>): {
     nodes: Array<{
       id: string;
       workspace: string;
@@ -1589,9 +1632,11 @@ export class Hub {
     const edges: Array<{ from: string; to: string; cross: boolean }> = [];
     for (const entry of this.list()) {
       if (!entry.available) continue;
-      const ws = openWorkspace(entry.path);
+      // A store the caller already holds is read and left open; any other is opened for this read.
+      const held = stores?.get(entry.slug);
+      const store = held ?? openWorkspace(entry.path).store;
       try {
-        const issues = ws.store.listIssues({ includeResolved: true });
+        const issues = store.listGraphNodes({ includeResolved: true });
         // parent is the parent's IDENTIFIER (like every other id in this payload),
         // mapped from the rows already in hand — same contract as the single-
         // workspace graph route, so epic clusters work in hub mode too. Parents
@@ -1611,11 +1656,11 @@ export class Hub {
             parent: issue.parentId ? (identifierOf.get(issue.parentId) ?? null) : null,
           });
         }
-        for (const edge of ws.store.edges()) {
+        for (const edge of store.edges()) {
           edges.push({ from: edge.blocker, to: edge.blocked, cross: false });
         }
       } finally {
-        ws.store.db.close();
+        if (held === undefined) store.db.close();
       }
     }
     for (const link of this.listCrossLinks()) {

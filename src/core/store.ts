@@ -8721,6 +8721,19 @@ export class WorkspaceStore {
     });
   }
 
+  /**
+   * The graph's view of `listIssues(filters)`: the same rows in the same order, as the six
+   * fields a node draws, without building an `Issue` per row.
+   */
+  listGraphNodes(filters: IssueFilters = {}): Array<{ id: string; identifier: string; title: string; status: string; kind: string; parentId: string | null }> {
+    return this.readScope(() => {
+      const { sql, params } = this.issuesQuery(filters, "id, identifier, title, status, kind, parent_id");
+      return (this.db.prepare(sql).all(...(params as never[])) as Array<{ id: string; identifier: string; title: string; status: string; kind: string; parent_id: string | null }>).map(
+        (row) => ({ id: row.id, identifier: row.identifier, title: row.title, status: row.status, kind: row.kind, parentId: row.parent_id }),
+      );
+    });
+  }
+
   listIssues(filters: IssueFilters = {}): Issue[] {
     return this.readScope(() => {
       const { sql, params } = this.issuesQuery(filters);
