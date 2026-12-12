@@ -425,6 +425,8 @@ describe("schema migration against a live database", () => {
       // Rewind to the v1 shape: the column and its index disappear, the rows stay.
       // Migration 020's partial index reads issues.kind, which an earlier rewind below drops.
       legacyDb.exec("DROP INDEX IF EXISTS issues_plan_ranked_idx");
+      // Migration 031's indexes read columns the rewind below drops (`kind`, `plan_maturity`, ...).
+      for (const index of ["events_kind_seq_idx", "events_kind_issue_seq_idx", "issues_plan_maturity_idx", "issues_kind_idx", "issues_origin_idx", "plan_links_issue_idx", "external_resources_url_idx", "external_resources_kind_idx", "runs_state_scope_idx"]) legacyDb.exec(`DROP INDEX IF EXISTS ${index}`);
       legacyDb.exec("DROP INDEX IF EXISTS comments_idempotency_uq");
       legacyDb.exec("ALTER TABLE comments DROP COLUMN idempotency_key");
       // STA-81 added migration 003. This rewind builds a synthetic v1 out of a
