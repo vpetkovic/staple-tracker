@@ -522,9 +522,12 @@ interface RunRow {
   started_at: string;
   updated_at: string;
   ended_at: string | null;
+  /** Joined in by `list`; absent from a plain `SELECT * FROM runs`. */
+  scope_identifier?: string | null;
 }
 
 interface TicketRow {
+  run_id: string;
   seq: number;
   issue_id: string;
   identifier: string;
@@ -660,13 +663,31 @@ export class RunStore {
 
   /** The actor's live runs, or with `all` every run of every actor, newest first. */
   list(options: { actor?: string | null; all?: boolean } = {}): Run[] {
+    // The scope's identifier joined in, and every run's tickets and goal children read once
+    // for the page: these were three reads per run.
+    const select = `SELECT r.*, s.identifier AS scope_identifier FROM runs r LEFT JOIN issues s ON s.id = r.scope_issue_id`;
     const rows =
       options.all === true
-        ? (this.store.stmt("SELECT * FROM runs ORDER BY started_at DESC, id DESC").all() as unknown as RunRow[])
-        : (this.db
-            .prepare(`SELECT * FROM runs WHERE actor = ? AND state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")}) ORDER BY started_at DESC, id DESC`)
+        ? (this.store.stmt(`${select} ORDER BY r.started_at DESC, r.id DESC`).all() as unknown as RunRow[])
+        : (this.store
+            .stmt(`${select} WHERE r.actor = ? AND r.state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")}) ORDER BY r.started_at DESC, r.id DESC`)
             .all(options.actor ?? "", ...LIVE_RUN_STATES) as unknown as RunRow[]);
-    return rows.map((row) => this.toRun(row));
+    if (rows.length === 0) return [];
+    const ticketsOf = new Map<string, TicketRow[]>();
+    for (let at = 0; at < rows.length; at += 500) {
+      const ids = rows.slice(at, at + 500).map((row) => row.id);
+      const tickets = this.db
+        .prepare(`SELECT * FROM run_tickets WHERE run_id IN (${ids.map(() => "?").join(",")}) ORDER BY run_id, seq`)
+        .all(...ids) as unknown as TicketRow[];
+      for (const ticket of tickets) {
+        const list = ticketsOf.get(ticket.run_id);
+        if (list) list.push(ticket);
+        else ticketsOf.set(ticket.run_id, [ticket]);
+      }
+    }
+    const goals = rows.some((row) => row.goal_gate_owner !== null && row.goal_child_cap !== null);
+    const childrenOf = goals ? this.childrenByRun() : new Map<string, RunGoal["children"]>();
+    return rows.map((row) => this.toRun(row, { tickets: ticketsOf.get(row.id) ?? [], children: childrenOf.get(row.id) ?? [] }));
   }
 
   /**
@@ -985,12 +1006,23 @@ export class RunStore {
 
   private childrenOf(runId: string): RunGoal["children"] {
     return (this.store.stmt("SELECT identifier, title, status, labels FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
-      .all(RUN_ORIGIN_KIND, runId.length + 1, `${runId}/`) as Array<{ identifier: string; title: string; status: string; labels: string }>).map((row) => ({
-      identifier: row.identifier,
-      title: row.title,
-      status: row.status,
-      purpose: (JSON.parse(row.labels) as string[]).includes(GOAL_CHILD_LABELS.goal_check) ? "goal_check" : "follow_up",
-    }));
+      .all(RUN_ORIGIN_KIND, runId.length + 1, `${runId}/`) as Array<{ identifier: string; title: string; status: string; labels: string }>).map(goalChild);
+  }
+
+  /** Every run's goal children, keyed by run id, in one read (`list`). */
+  private childrenByRun(): Map<string, RunGoal["children"]> {
+    const rows = this.store.stmt("SELECT origin_id, identifier, title, status, labels FROM issues WHERE origin_kind = ? ORDER BY created_at, identifier")
+      .all(RUN_ORIGIN_KIND) as Array<{ origin_id: string | null; identifier: string; title: string; status: string; labels: string }>;
+    const out = new Map<string, RunGoal["children"]>();
+    for (const row of rows) {
+      const slash = row.origin_id?.indexOf("/") ?? -1;
+      if (slash < 0) continue;
+      const runId = row.origin_id!.slice(0, slash);
+      const list = out.get(runId);
+      if (list) list.push(goalChild(row));
+      else out.set(runId, [goalChild(row)]);
+    }
+    return out;
   }
 
   /** The goal-check ticket's text: fixed, so the tracker stays deterministic; the session does the judging. */
@@ -1653,12 +1685,15 @@ export class RunStore {
 
   private scopeOf(row: RunRow): RunScope {
     if (row.scope_kind === "queue" || row.scope_issue_id === null) return { kind: "queue" };
-    const identifier = (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(row.scope_issue_id) as { identifier: string } | undefined)?.identifier ?? null;
+    const identifier =
+      row.scope_identifier !== undefined
+        ? row.scope_identifier
+        : ((this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(row.scope_issue_id) as { identifier: string } | undefined)?.identifier ?? null);
     return { kind: row.scope_kind === "milestone" ? "milestone" : "issue", issueId: row.scope_issue_id, identifier };
   }
 
-  private toRun(row: RunRow): Run {
-    const tickets = (this.store.stmt("SELECT * FROM run_tickets WHERE run_id = ? ORDER BY seq").all(row.id) as unknown as TicketRow[]).map(
+  private toRun(row: RunRow, read?: { tickets: readonly TicketRow[]; children: RunGoal["children"] }): Run {
+    const tickets = (read?.tickets ?? (this.store.stmt("SELECT * FROM run_tickets WHERE run_id = ? ORDER BY seq").all(row.id) as unknown as TicketRow[])).map(
       (ticket): RunTicket => ({
         seq: ticket.seq,
         issueId: ticket.issue_id,
@@ -1681,7 +1716,7 @@ export class RunStore {
       goal:
         row.goal_gate_owner === null || row.goal_child_cap === null
           ? null
-          : { gateOwner: row.goal_gate_owner, childCap: row.goal_child_cap, children: this.childrenOf(row.id), gatedAt: row.goal_gated_at },
+          : { gateOwner: row.goal_gate_owner, childCap: row.goal_child_cap, children: read?.children ?? this.childrenOf(row.id), gatedAt: row.goal_gated_at },
       tickets,
       counts: {
         tickets: new Set(tickets.map((ticket) => ticket.issueId)).size,
@@ -1699,6 +1734,16 @@ export class RunStore {
       endedAt: row.ended_at,
     };
   }
+}
+
+/** One goal child as a run reports it: a goal check or a follow-up, by its label. */
+function goalChild(row: { identifier: string; title: string; status: string; labels: string }): RunGoal["children"][number] {
+  return {
+    identifier: row.identifier,
+    title: row.title,
+    status: row.status,
+    purpose: (JSON.parse(row.labels) as string[]).includes(GOAL_CHILD_LABELS.goal_check) ? "goal_check" : "follow_up",
+  };
 }
 
 function isLive(state: string): boolean {

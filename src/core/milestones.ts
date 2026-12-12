@@ -321,9 +321,14 @@ export function milestoneProgress(
   members: readonly ProgressNode[],
   descendantsByMember: ReadonlyMap<string, readonly ProgressNode[]>,
 ): MilestoneProgress {
+  return progressOfLeaves(milestoneLeaves(members, descendantsByMember));
+}
+
+/** `milestoneProgress` over leaves a caller already has from `milestoneLeaves`. */
+export function progressOfLeaves(leaves: readonly ProgressNode[]): MilestoneProgress {
   const counts = emptyCounts();
   let total = 0;
-  for (const node of milestoneLeaves(members, descendantsByMember)) {
+  for (const node of leaves) {
     counts[node.category] += 1;
     total += 1;
   }

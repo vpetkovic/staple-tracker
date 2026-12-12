@@ -110,7 +110,9 @@ export function openReadOnlyDb(path: string): DatabaseSync {
 export class StatementCache {
   private readonly byText = new Map<string, StatementSync>();
 
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    cacheOfConnection.set(db, new WeakRef(this));
+  }
 
   /**
    * The statement for `sql`, compiled on first use.
@@ -206,6 +208,26 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
     }
     throw error;
   }
+}
+
+/**
+ * The cache an owner keeps for a connection, found from the connection alone.
+ *
+ * The value is a `WeakRef`, which is what makes a map keyed on the connection safe
+ * here when it is not as the cache itself (see `StatementCache`): nothing in this map
+ * keeps a statement, so nothing in it roots the connection. The owner keeps the cache
+ * alive; once the owner goes, the cache, its statements and the connection follow.
+ */
+const cacheOfConnection = new WeakMap<DatabaseSync, WeakRef<StatementCache>>();
+
+/**
+ * The compiled statement for a fixed SQL text, for code that holds only the connection
+ * (`telemetry/*`, `plan-members`). Uses the cache of the store or hub that owns `db`;
+ * a connection nobody caches for (a short-lived read-only open) compiles as before.
+ */
+export function stmt(db: DatabaseSync, sql: string): StatementSync {
+  const cache = cacheOfConnection.get(db)?.deref();
+  return cache === undefined ? db.prepare(sql) : cache.get(sql);
 }
 
 /** Cheap cross-process change signal: bumps whenever another connection commits. */

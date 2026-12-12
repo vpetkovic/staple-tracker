@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { StatementCache, openDb, openReadOnlyDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { workspaceAttention } from "../src/core/attention.js";
 
 /**
  * The connection-level read-path changes: compiled statements are reused, a read scope
@@ -147,5 +148,94 @@ describe("connection pragmas", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("a read scope's shared reads", () => {
+  it("are computed once per scope and dropped by any write on the connection", () => {
+    const store = new WorkspaceStore(openDb(path), "ws", "WS");
+    try {
+      let reads = 0;
+      const read = (): number => store.inScope("probe", () => (reads += 1));
+      store.readScope(() => {
+        expect([read(), read()]).toEqual([1, 1]);
+        store.createIssue({ title: "a write inside the scope" });
+        expect(read()).toBe(2);
+      });
+      // Outside a scope nothing is kept.
+      expect([read(), read()]).toEqual([3, 4]);
+    } finally {
+      store.db.close();
+    }
+  });
+});
+
+/**
+ * The list and view reads cost a fixed number of statements, however many issues the
+ * workspace holds: no read per row, per member or per hop. Counted at the statement, so a
+ * per-row read that comes back fails here before it shows in a benchmark.
+ */
+describe("statements per view", () => {
+  function workspaceOf(epics: number): WorkspaceStore {
+    const store = new WorkspaceStore(openDb(path), "ws", "WS");
+    store.addKind({ id: "milestone", label: "Milestone" }, "vp");
+    const created = store.milestones().create({ title: "Cut" }, "vp");
+    if (created.preview) throw new Error("unreachable");
+    let previous: string | null = null;
+    for (let e = 0; e < epics; e += 1) {
+      const epic = store.createIssue({ title: `epic ${e}`, kind: "epic" });
+      store.milestones().addMember(created.milestone.identifier, epic.identifier, {}, "vp");
+      for (let c = 0; c < 3; c += 1) {
+        const child = store.createIssue({ title: `task ${e}.${c}`, parent: epic.id, ...(previous ? { blockedBy: [previous] } : {}) });
+        previous = child.id;
+        if (c === 0) store.queue().enqueue(child.identifier, {}, "vp");
+        if (c === 1) store.updateIssue(child.id, { status: "in_review" }, "vp");
+      }
+    }
+    return store;
+  }
+
+  function executions(store: WorkspaceStore, read: () => unknown): number {
+    const proto = Object.getPrototypeOf(store.db.prepare("SELECT 1")) as Record<"get" | "all" | "run", (...args: unknown[]) => unknown>;
+    const originals = { get: proto.get, all: proto.all, run: proto.run };
+    let count = 0;
+    for (const name of ["get", "all", "run"] as const) {
+      proto[name] = function (this: unknown, ...args: unknown[]) {
+        count += 1;
+        return originals[name].apply(this, args);
+      };
+    }
+    try {
+      read();
+    } finally {
+      Object.assign(proto, originals);
+    }
+    return count;
+  }
+
+  const views: Array<[string, (store: WorkspaceStore) => unknown]> = [
+    ["tree", (store) => store.tree()],
+    ["inbox", (store) => store.inbox()],
+    ["queue view", (store) => store.queue().view({ all: true })],
+    ["milestone list", (store) => store.milestones().list()],
+    ["runs list", (store) => store.runs().list({ all: true })],
+    ["attention", (store) => workspaceAttention(store, "ws", { home: dir })],
+  ];
+
+  it.each(views)("%s reads as many statements for 12 epics as for 3", (_name, read) => {
+    const counts = [3, 12].map((epics) => {
+      rmSync(path, { force: true });
+      const db = openDb(path);
+      migrateWorkspace(db);
+      db.close();
+      const store = workspaceOf(epics);
+      try {
+        read(store);
+        return executions(store, () => read(store));
+      } finally {
+        store.db.close();
+      }
+    });
+    expect(counts[1]).toBe(counts[0]);
   });
 });

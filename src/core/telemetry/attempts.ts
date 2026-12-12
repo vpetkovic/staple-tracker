@@ -75,6 +75,7 @@ import {
 import { ORPHAN_END_REASONS } from "../cloud/attempt-ends.js";
 import { presenceCounts, refreshWorkspacePresence } from "./presence.js";
 import { qualifyAttempt, type QualifiedAttempt } from "./attempt-quality.js";
+import { stmt } from "../db.js";
 
 /** What an agent may self-report on an attempt-opening or claim-clearing write. */
 export interface AttemptOptions {
@@ -199,7 +200,7 @@ const withAttempts = new WeakSet<DatabaseSync>();
 /** Whether this database has reached migration 013. Remembered once true. */
 function hasAttemptTables(db: DatabaseSync): boolean {
   if (withAttempts.has(db)) return true;
-  const hit = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempts'").get() !== undefined;
+  const hit = stmt(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempts'").get() !== undefined;
   if (hit) withAttempts.add(db);
   return hit;
 }
@@ -280,7 +281,7 @@ export class AttemptLedger {
      * same millisecond as the one before it — an interruption reported and re-claimed by a
      * script — starts a millisecond later, and the order is the order they happened in.
      */
-    const latest = (this.db.prepare("SELECT MAX(started_at) AS at FROM attempts WHERE issue_id = ?").get(issue.id) as { at: string | null }).at;
+    const latest = (stmt(this.db, "SELECT MAX(started_at) AS at FROM attempts WHERE issue_id = ?").get(issue.id) as { at: string | null }).at;
     const now = mutationAt ?? this.host.journal.mutationAt();
     const at = latest !== null && now <= latest ? new Date(Date.parse(latest) + 1).toISOString() : now;
     // The resume rule is the worker lane's: an orchestrator attempt resumes nothing.
@@ -587,13 +588,13 @@ export class AttemptLedger {
         if (!label || !ONE_LINE.test(label)) throw new StapleError("validation", "A milestone needs a one-line label (-m).");
         const detail: Record<string, unknown> = { label };
         if (input.commentId !== undefined) {
-          if (!this.db.prepare("SELECT 1 FROM comments WHERE id = ? AND issue_id = ?").get(input.commentId, issue.id)) {
+          if (!stmt(this.db, "SELECT 1 FROM comments WHERE id = ? AND issue_id = ?").get(input.commentId, issue.id)) {
             throw new StapleError("validation", `No comment ${input.commentId} on ${issue.identifier} to point the milestone at.`);
           }
           detail.commentId = input.commentId;
         }
         if (input.document !== undefined) {
-          if (!this.db.prepare("SELECT 1 FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?").get(issue.id, input.document.key, input.document.revision)) {
+          if (!stmt(this.db, "SELECT 1 FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?").get(issue.id, input.document.key, input.document.revision)) {
             throw new StapleError("validation", `No document ${input.document.key} r${input.document.revision} on ${issue.identifier} to point the milestone at.`);
           }
           detail.document = { key: input.document.key, revision: input.document.revision };
@@ -609,11 +610,8 @@ export class AttemptLedger {
          * attempt's timing is untouched; it keeps the holder's claim from reading as silent.
          * Running or paused both count: a paused attempt is still open and still held.
          */
-        this.db
-          .prepare(
-            `INSERT INTO attempt_heartbeats (attempt_id, at) VALUES (?, ?)
-             ON CONFLICT (attempt_id) DO UPDATE SET at = excluded.at WHERE excluded.at > attempt_heartbeats.at`,
-          )
+        stmt(this.db, `INSERT INTO attempt_heartbeats (attempt_id, at) VALUES (?, ?)
+             ON CONFLICT (attempt_id) DO UPDATE SET at = excluded.at WHERE excluded.at > attempt_heartbeats.at`)
           .run(attempt.id, at);
         break;
       }
@@ -766,15 +764,14 @@ export class AttemptLedger {
    */
   mayOweOrphanEnds(): boolean {
     if (!hasAttemptTables(this.db)) return false;
-    return this.db.prepare("SELECT 1 FROM attempts WHERE state <> 'ended' LIMIT 1").get() !== undefined;
+    return stmt(this.db, "SELECT 1 FROM attempts WHERE state <> 'ended' LIMIT 1").get() !== undefined;
   }
 
   writeOrphanEnds(): number {
     // A database a store was opened on before its migrations ran (a test, a repair path).
     if (!hasAttemptTables(this.db)) return 0;
     const device = this.deviceId();
-    const state = this.db
-      .prepare("SELECT epoch, cursor, head_reached_cursor FROM sync_state WHERE id = 1")
+    const state = stmt(this.db, "SELECT epoch, cursor, head_reached_cursor FROM sync_state WHERE id = 1")
       .get() as { epoch: number; cursor: string | null; head_reached_cursor: string | null } | undefined;
     const synchronized = state !== undefined && (state.cursor !== null || state.epoch > 0);
     if (synchronized && (state!.head_reached_cursor === null || state!.head_reached_cursor !== state!.cursor)) return 0;
@@ -782,17 +779,13 @@ export class AttemptLedger {
     if (mine.length === 0) return 0;
     let written = 0;
     for (const issueId of new Set(mine.map((attempt) => attempt.issueId))) {
-      const contested = this.db
-        .prepare(
-          `SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND resolved_at IS NULL
-             AND field IN ('checkout_agent', 'checkout_at') LIMIT 1`,
-        )
+      const contested = stmt(this.db, `SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND resolved_at IS NULL
+             AND field IN ('checkout_agent', 'checkout_at') LIMIT 1`)
         .get(issueId);
       if (contested) continue;
       // Nor over an end this device holds an open record about: that end is a human's to settle.
       const disputedEnds = new Set(
-        (this.db
-          .prepare("SELECT entity_id AS id FROM sync_conflicts WHERE entity = 'attempt' AND field = 'end' AND resolved_at IS NULL")
+        (stmt(this.db, "SELECT entity_id AS id FROM sync_conflicts WHERE entity = 'attempt' AND field = 'end' AND resolved_at IS NULL")
           .all() as Array<{ id: string }>).map((row) => row.id),
       );
       const attempts = attemptsOfIssue(this.db, issueId);
@@ -847,7 +840,7 @@ export class AttemptLedger {
      * attempt inside one millisecond — a start and an end in a fast script — would be ordered
      * by chance. So an attempt's transitions written here are strictly increasing in `at`.
      */
-    const last = (this.db.prepare("SELECT MAX(at) AS at FROM attempt_transitions WHERE attempt_id = ?").get(attempt.id) as { at: string | null }).at;
+    const last = (stmt(this.db, "SELECT MAX(at) AS at FROM attempt_transitions WHERE attempt_id = ?").get(attempt.id) as { at: string | null }).at;
     const at = last !== null && input.at <= last ? new Date(Date.parse(last) + 1).toISOString() : input.at;
     const transition: AttemptTransition = {
       id: randomUUID(),
@@ -907,7 +900,7 @@ export class AttemptLedger {
     if (accountRef === null) missing.storedOpenAttemptsOnAccountStartedHere = "no_provider_binding";
     else if (counts === null || counts.account === null) missing.storedOpenAttemptsOnAccountStartedHere = "source_unavailable";
     else storedOpenAttemptsOnAccountStartedHere = counts.account + startedHere;
-    const synced = this.db.prepare("SELECT last_sync_at FROM sync_state WHERE id = 1").get() as { last_sync_at: string | null } | undefined;
+    const synced = stmt(this.db, "SELECT last_sync_at FROM sync_state WHERE id = 1").get() as { last_sync_at: string | null } | undefined;
     const workspaceSyncedThrough = synced?.last_sync_at ?? null;
     if (workspaceSyncedThrough === null) missing.workspaceSyncedThrough = "not_connected";
     return {
@@ -932,7 +925,7 @@ export class AttemptLedger {
  * device reads the same without it.
  */
 function serviceSettlesOrchestratorEnds(db: DatabaseSync): boolean {
-  const row = db.prepare("SELECT value FROM meta WHERE key = 'service_orphan_end_reasons'").get() as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = 'service_orphan_end_reasons'").get() as { value: string } | undefined;
   if (!row) return false;
   try {
     const reasons = JSON.parse(row.value) as unknown;

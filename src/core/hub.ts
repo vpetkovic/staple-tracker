@@ -341,13 +341,14 @@ function crossLinkRefusal(slug: string, links: CrossLink[]): string {
  * registered file is not present on this machine.
  */
 export class Hub {
-  private constructor(readonly db: DatabaseSync, readonly path: string) {}
+  private constructor(readonly db: DatabaseSync, readonly path: string) {
+    this.statementCache = new StatementCache(db);
+  }
 
-  private statementCache: StatementCache | null = null;
+  private readonly statementCache: StatementCache;
 
   /** This connection's compiled statement for a fixed SQL text (`StatementCache`). */
   private stmt(sql: string): StatementSync {
-    this.statementCache ??= new StatementCache(this.db);
     return this.statementCache.get(sql);
   }
 

@@ -24,6 +24,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, nearestMilestone } from "./milestones.js";
 import { RUN_MODES, isRunMode } from "./plan-lifecycle-table.js";
 import { MAX_TREE_DEPTH, StapleError } from "./types.js";
+import { stmt } from "./db.js";
 
 export const INSTRUCTION_SOURCE_KINDS = ["self", "parent", "milestone", "run"] as const;
 export type InstructionSourceKind = (typeof INSTRUCTION_SOURCE_KINDS)[number];
@@ -114,7 +115,7 @@ interface ChainRow {
 
 /** The issue first, then its parent, then the grandparent: as far as `MAX_TREE_DEPTH` reaches. */
 function chainOf(db: DatabaseSync, issueId: string): ChainRow[] {
-  const read = db.prepare("SELECT id, identifier, title, parent_id FROM issues WHERE id = ?");
+  const read = stmt(db, "SELECT id, identifier, title, parent_id FROM issues WHERE id = ?");
   const chain: ChainRow[] = [];
   const seen = new Set<string>();
   let cursor: string | null = issueId;
@@ -146,7 +147,7 @@ export function instructionSources(db: DatabaseSync, issueId: string): Array<{ k
   );
   // A ticket filed under its milestone already reads it as a parent.
   if (milestoneId !== null && !chain.some((row) => row.id === milestoneId)) {
-    const row = db.prepare("SELECT id, identifier, title, parent_id FROM issues WHERE id = ?").get(milestoneId) as ChainRow | undefined;
+    const row = stmt(db, "SELECT id, identifier, title, parent_id FROM issues WHERE id = ?").get(milestoneId) as ChainRow | undefined;
     if (row !== undefined) sources.push({ kind: "milestone", row });
   }
   return sources;
@@ -157,14 +158,11 @@ function instructionDocumentsOf(
   db: DatabaseSync,
   issueId: string,
 ): Array<{ key: string; revision: number; title: string | null; body: string; author: string | null; createdAt: string }> {
-  return db
-    .prepare(
-      `SELECT d.key, d.current_revision AS revision, d.title, r.body, r.author, r.created_at AS createdAt
+  return stmt(db, `SELECT d.key, d.current_revision AS revision, d.title, r.body, r.author, r.created_at AS createdAt
          FROM documents d
          JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
         WHERE d.issue_id = ? AND r.instructions = 1
-        ORDER BY d.key`,
-    )
+        ORDER BY d.key`)
     .all(issueId) as Array<{ key: string; revision: number; title: string | null; body: string; author: string | null; createdAt: string }>;
 }
 
@@ -177,8 +175,7 @@ export const HORIZON_RUN_KEY = "horizon-run";
  * neither set. A document the person keyed `horizon-run` on a nearer issue shadows it.
  */
 function horizonRunOf(db: DatabaseSync, issueId: string): string | null {
-  const row = db
-    .prepare("SELECT identifier, title, plan_run_mode, acceptance_criteria FROM issues WHERE id = ? AND kind = ? AND plan_rank IS NOT NULL")
+  const row = stmt(db, "SELECT identifier, title, plan_run_mode, acceptance_criteria FROM issues WHERE id = ? AND kind = ? AND plan_rank IS NOT NULL")
     .get(issueId, MILESTONE_KIND) as { identifier: string; title: string; plan_run_mode: string | null; acceptance_criteria: string | null } | undefined;
   if (row === undefined) return null;
   const mode = isRunMode(row.plan_run_mode) ? row.plan_run_mode : null;
@@ -201,7 +198,7 @@ export const HORIZON_PLAN_KEY = "horizon-plan";
  * for an issue that is not a horizon. A document keyed `horizon-plan` on a nearer issue shadows it.
  */
 function horizonPlanOf(db: DatabaseSync, issueId: string): string | null {
-  const row = db.prepare("SELECT identifier, title FROM issues WHERE id = ? AND kind = ? AND plan_rank IS NOT NULL").get(issueId, MILESTONE_KIND) as
+  const row = stmt(db, "SELECT identifier, title FROM issues WHERE id = ? AND kind = ? AND plan_rank IS NOT NULL").get(issueId, MILESTONE_KIND) as
     | { identifier: string; title: string }
     | undefined;
   if (row === undefined) return null;
@@ -219,7 +216,7 @@ function horizonPlanOf(db: DatabaseSync, issueId: string): string | null {
 
 /** A run's own instructions and when it started, or null when there is no such run. */
 function runInstructionsOf(db: DatabaseSync, runId: string): { instructions: RunInstruction[]; startedAt: string; actor: string } | null {
-  const row = db.prepare("SELECT instructions, started_at, actor FROM runs WHERE id = ?").get(runId) as
+  const row = stmt(db, "SELECT instructions, started_at, actor FROM runs WHERE id = ?").get(runId) as
     | { instructions: string | null; started_at: string; actor: string }
     | undefined;
   if (row === undefined) return null;
@@ -293,7 +290,7 @@ export interface InstructionChange {
 
 /** The newest event seq, the watermark a run starts from. */
 export function latestEventSeq(db: DatabaseSync): number {
-  const row = db.prepare("SELECT MAX(seq) AS seq FROM events").get() as { seq: number | null };
+  const row = stmt(db, "SELECT MAX(seq) AS seq FROM events").get() as { seq: number | null };
   return row.seq ?? 0;
 }
 
@@ -302,13 +299,10 @@ export function latestEventSeq(db: DatabaseSync): number {
  * when given (the sources a ticket reads, or a run's scope).
  */
 export function instructionChangesSince(db: DatabaseSync, afterSeq: number, issueIds?: ReadonlySet<string> | null): InstructionChange[] {
-  const rows = db
-    .prepare(
-      `SELECT e.seq, e.issue_id, e.actor, e.payload, e.created_at, i.identifier
+  const rows = stmt(db, `SELECT e.seq, e.issue_id, e.actor, e.payload, e.created_at, i.identifier
          FROM events e LEFT JOIN issues i ON i.id = e.issue_id
         WHERE e.kind = 'instructions_changed' AND e.seq > ?
-        ORDER BY e.seq`,
-    )
+        ORDER BY e.seq`)
     .all(afterSeq) as Array<{ seq: number; issue_id: string | null; actor: string | null; payload: string; created_at: string; identifier: string | null }>;
   const out: InstructionChange[] = [];
   for (const row of rows) {

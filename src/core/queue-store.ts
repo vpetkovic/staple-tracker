@@ -104,11 +104,14 @@ interface EntryRow {
   kind: string;
   status: string;
   parent_id: string | null;
+  parent_identifier: string | null;
 }
 
 const ENTRY_SELECT = `SELECT q.issue_id, q.rank, q.added_by, q.added_at, q.note,
-                             i.identifier, i.title, i.kind, i.status, i.parent_id
-                        FROM queue_entries q JOIN issues i ON i.id = q.issue_id`;
+                             i.identifier, i.title, i.kind, i.status, i.parent_id,
+                             p.identifier AS parent_identifier
+                        FROM queue_entries q JOIN issues i ON i.id = q.issue_id
+                        LEFT JOIN issues p ON p.id = i.parent_id`;
 
 /** The `meta` key holding the plan's revision. Absent means 0; see `revision()`. */
 const QUEUE_REVISION_KEY = "queue_revision";
@@ -248,14 +251,12 @@ export class QueueStore {
 
   // ---------- rows ----------
 
-  private rows(): EntryRow[] {
-    return this.db.prepare(`${ENTRY_SELECT} ORDER BY q.rank`).all() as unknown as EntryRow[];
+  private rows(): readonly EntryRow[] {
+    return this.store.inScope("queue.rows", () => this.store.stmt(`${ENTRY_SELECT} ORDER BY q.rank`).all() as unknown as EntryRow[]);
   }
 
   private entryOf(issueId: string): EntryRow | undefined {
-    return this.db.prepare(`${ENTRY_SELECT} WHERE q.issue_id = ?`).get(issueId) as unknown as
-      | EntryRow
-      | undefined;
+    return this.store.stmt(`${ENTRY_SELECT} WHERE q.issue_id = ?`).get(issueId) as unknown as EntryRow | undefined;
   }
 
   private positionOf(issueId: string): number {
@@ -263,12 +264,7 @@ export class QueueStore {
   }
 
   private toEntry(row: EntryRow, index: number): QueueEntry {
-    const parent =
-      row.parent_id === null
-        ? null
-        : ((this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(row.parent_id) as
-            | { identifier: string }
-            | undefined)?.identifier ?? null);
+    const parent = row.parent_identifier;
     return {
       issueId: row.issue_id,
       identifier: row.identifier,
@@ -522,16 +518,21 @@ export class QueueStore {
    * to estimate, and a container's own estimate is not what counts.
    */
   private unestimatedLeaves(issueId: string): string[] {
-    const nodes = this.nodes();
-    const estimates = new Map(
-      (this.store.stmt("SELECT id, estimated_seconds FROM issues").all() as Array<{ id: string; estimated_seconds: number | null }>).map(
-        (row) => [row.id, row.estimated_seconds],
-      ),
-    );
+    // `nodes()` and the estimates in one scan of `issues`.
+    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, assignee, estimated_seconds FROM issues")
+      .all() as unknown as Array<IssueNode & { estimated_seconds: number | null }>;
+    const nodes = new Map<string, IssueNode>();
+    const estimates = new Map<string, number | null>();
+    for (const { estimated_seconds, ...node } of rows) {
+      estimates.set(node.id, estimated_seconds);
+      if (!isPlanKind(node.kind)) nodes.set(node.id, node);
+    }
     const openChildren = new Map<string, IssueNode[]>();
     for (const node of nodes.values()) {
       if (node.parent_id === null || this.store.isResolvedStatus(node.status)) continue;
-      openChildren.set(node.parent_id, [...(openChildren.get(node.parent_id) ?? []), node]);
+      const siblings = openChildren.get(node.parent_id);
+      if (siblings) siblings.push(node);
+      else openChildren.set(node.parent_id, [node]);
     }
     const membersOf = this.store.milestones().queueSeam().membersOf;
     const seen = new Set<string>();
@@ -726,11 +727,13 @@ export class QueueStore {
   // ---------- the resolver (design/queue.md "The resolver") ----------
 
   /** Every issue in the file, keyed by id: the tree the expansion walks. */
-  private nodes(): Map<string, IssueNode> {
-    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, assignee FROM issues")
-      .all() as unknown as IssueNode[];
-    // The resolver never sees a plan: no idea or horizon is ever an effective row.
-    return new Map(rows.filter((row) => !isPlanKind(row.kind)).map((row) => [row.id, row]));
+  private nodes(): ReadonlyMap<string, IssueNode> {
+    return this.store.inScope("queue.nodes", () => {
+      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, assignee FROM issues")
+        .all() as unknown as IssueNode[];
+      // The resolver never sees a plan: no idea or horizon is ever an effective row.
+      return new Map(rows.filter((row) => !isPlanKind(row.kind)).map((row) => [row.id, row]));
+    });
   }
 
   /**
@@ -767,7 +770,7 @@ export class QueueStore {
      * container expand in presentation sort" and "the unqueued band is in
      * presentation sort" are the SAME sort by construction, not by agreement.
      */
-    const presentation = this.store.listIssues({});
+    const presentation = this.store.presentationOrder();
     const presentationIndex = new Map(presentation.map((issue, index) => [issue.id, index]));
     const openChildren = new Map<string, IssueNode[]>();
     for (const node of nodes.values()) {

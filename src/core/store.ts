@@ -1127,7 +1127,10 @@ export class WorkspaceStore {
     readonly db: DatabaseSync,
     readonly slug: string,
     private readonly openedPrefix: string,
-  ) {}
+  ) {
+    // Made now, not on first use, so code that holds only `db` (`stmt` in db.ts) finds it.
+    this.statementCache = new StatementCache(db);
+  }
 
   /**
    * The prefix this workspace mints identifiers under, read from the database each time.
@@ -1149,8 +1152,8 @@ export class WorkspaceStore {
 
   // ---------- statements ----------
 
-  /** Created on first use: a field initializer would run before `db` is assigned. */
-  private statementCache: StatementCache | null = null;
+  /** This connection's statements; set in the constructor, after `db` is assigned. */
+  private readonly statementCache: StatementCache;
 
   /**
    * This connection's compiled statement for a fixed SQL text (`StatementCache`).
@@ -1158,7 +1161,6 @@ export class WorkspaceStore {
    * connection, so a statement compiles once per open workspace.
    */
   stmt(sql: string): StatementSync {
-    this.statementCache ??= new StatementCache(this.db);
     return this.statementCache.get(sql);
   }
 
@@ -1170,6 +1172,10 @@ export class WorkspaceStore {
   private scopePrefix: string | null = null;
   /** True once `settings()` has checked the revision inside the open read scope. */
   private scopeSettingsChecked = false;
+  /** Reads computed once inside the open read scope (`inScope`). */
+  private readonly scopeMemo = new Map<string, unknown>();
+  /** This connection's `total_changes()` when `scopeMemo` was last known good. */
+  private scopeMemoChanges = -1;
 
   /**
    * Run a read-only computation against one view of this workspace's settings and prefix.
@@ -1194,8 +1200,36 @@ export class WorkspaceStore {
       if (this.readScopeDepth === 0) {
         this.scopePrefix = null;
         this.scopeSettingsChecked = false;
+        this.scopeMemo.clear();
       }
     }
+  }
+
+  /**
+   * `compute()` once per read scope: a whole-workspace read that several parts of one
+   * view need (`inbox` and the queue resolver under it both walk the gate index and read
+   * the plan). Outside a scope it simply computes.
+   *
+   * Any write on this connection inside the scope drops every memo: `total_changes()`
+   * counts each row this connection inserted, updated or deleted, triggers included, and
+   * costs no table read. The memoized value is shared, so callers treat it as read-only.
+   */
+  /** True while a `readScope` is open on this store. */
+  get inReadScope(): boolean {
+    return this.readScopeDepth > 0;
+  }
+
+  inScope<T>(key: string, compute: () => T): T {
+    if (this.readScopeDepth === 0) return compute();
+    const changes = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+    if (changes !== this.scopeMemoChanges) {
+      this.scopeMemo.clear();
+      this.scopeMemoChanges = changes;
+    }
+    if (this.scopeMemo.has(key)) return this.scopeMemo.get(key) as T;
+    const value = compute();
+    this.scopeMemo.set(key, value);
+    return value;
   }
 
   // ---------- workspace settings: statuses and kinds (STA-140) ----------
@@ -2911,6 +2945,19 @@ export class WorkspaceStore {
     return this.toIssue(this.requireRow(ref));
   }
 
+  /** The issues with these ids, by id, in one read per 500; an id with no issue is absent. */
+  issuesById(ids: readonly string[]): Map<string, Issue> {
+    const out = new Map<string, Issue>();
+    for (let at = 0; at < ids.length; at += 500) {
+      const chunk = ids.slice(at, at + 500);
+      const rows = this.db
+        .prepare(`SELECT * FROM issues WHERE id IN (${chunk.map(() => "?").join(",")})`)
+        .all(...chunk) as unknown as IssueRow[];
+      for (const row of rows) out.set(row.id, this.toIssue(row));
+    }
+    return out;
+  }
+
   // ---------- events ----------
 
   /**
@@ -3520,6 +3567,20 @@ export class WorkspaceStore {
   unresolvedBlockersFor(issueIds: string[]): Map<string, string[]> {
     const byIssue = new Map<string, string[]>(issueIds.map((id) => [id, []]));
     if (issueIds.length === 0) return byIssue;
+    if (this.readScopeDepth > 0) {
+      // Inside a view, every unresolved edge once: `inbox` and the resolver under it each ask
+      // about most of the workspace.
+      const all = this.inScope("unresolvedBlockers", () =>
+        this.stmt(
+          `SELECT r.blocked_id AS blocked_id, b.identifier AS identifier
+             FROM relations r JOIN issues b ON b.id = r.blocker_id
+            WHERE r.type = 'blocks' AND b.status NOT IN ${this.resolvedSql()}
+            ORDER BY b.identifier`,
+        ).all() as Array<{ blocked_id: string; identifier: string }>,
+      );
+      for (const row of all) byIssue.get(row.blocked_id)?.push(row.identifier);
+      return byIssue;
+    }
     const rows = this.db
       .prepare(
         `SELECT r.blocked_id AS blocked_id, b.identifier AS identifier
@@ -4463,15 +4524,15 @@ export class WorkspaceStore {
   gateFor(issueIds: readonly string[]): Map<string, IssueGate> {
     const gates = new Map<string, IssueGate>();
     if (issueIds.length === 0) return gates;
-    const rows = this.db
-      .prepare(
-        `SELECT id, gate_state, gate_owner, gate_requested_by, gate_requested_at,
-                gate_resolved_by, gate_resolved_at
-           FROM issues
-          WHERE gate_state IS NOT NULL
-            AND id IN (${issueIds.map(() => "?").join(",")})`,
-      )
-      .all(...(issueIds as never[])) as Array<
+    // Every gated row, then the asked-for ones: gates are few and partially indexed, and an
+    // `IN` list of every open issue compiled a new statement per call.
+    const wanted = new Set(issueIds);
+    const rows = (this.stmt(
+      `SELECT id, gate_state, gate_owner, gate_requested_by, gate_requested_at,
+              gate_resolved_by, gate_resolved_at
+         FROM issues
+        WHERE gate_state IS NOT NULL`,
+    ).all() as Array<{ id: string }>).filter((row) => wanted.has(row.id)) as Array<
       Pick<
         IssueRow,
         | "id"
@@ -4503,6 +4564,10 @@ export class WorkspaceStore {
    * make.
    */
   private gateWalkIndex(): GateWalkIndex {
+    return this.inScope("gateWalkIndex", () => this.readGateWalkIndex());
+  }
+
+  private readGateWalkIndex(): GateWalkIndex {
     const rows = this.stmt("SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released FROM issues")
       .all() as Array<{
       id: string;
@@ -5814,22 +5879,21 @@ export class WorkspaceStore {
     // all: per-row scope resolution would be one connection-file read and one
     // `sync_leases` query per row, which is the N+1 the batching removes.
     const scopes = claimScopeResolver(this.db);
-    const placeholders = issueIds.map(() => "?").join(",");
-    const rows = this.db
-      .prepare(
-        // The holder's latest act on the issue (HOLDER_LAST_ACTIVITY), in the same query as the page.
-        `SELECT i.id AS id, i.checkout_agent AS holder, i.checkout_at AS checkout_at,
-                COALESCE(
-                  ${HOLDER_LAST_ACTIVITY},
-                  i.checkout_at
-                ) AS last_activity_at
-           FROM issues i
-          WHERE i.id IN (${placeholders})
-            AND i.status IN ${sqlIdList(this.settings().active)}
-            AND i.checkout_agent IS NOT NULL
-            AND i.checkout_at IS NOT NULL`,
-      )
-      .all(...(issueIds as never[])) as Array<{
+    // Every live claim, then the asked-for ones: claims are few, and an `IN` list of a whole
+    // page compiled a new statement on every call.
+    const wanted = new Set(issueIds);
+    const rows = (this.stmt(
+      // The holder's latest act on the issue (HOLDER_LAST_ACTIVITY), in the same query as the page.
+      `SELECT i.id AS id, i.checkout_agent AS holder, i.checkout_at AS checkout_at,
+              COALESCE(
+                ${HOLDER_LAST_ACTIVITY},
+                i.checkout_at
+              ) AS last_activity_at
+         FROM issues i
+        WHERE i.status IN ${sqlIdList(this.settings().active)}
+          AND i.checkout_agent IS NOT NULL
+          AND i.checkout_at IS NOT NULL`,
+    ).all() as Array<{ id: string }>).filter((row) => wanted.has(row.id)) as Array<{
       id: string;
       holder: string;
       checkout_at: string;
@@ -8645,6 +8709,18 @@ export class WorkspaceStore {
 
   // ---------- queries ----------
 
+  /**
+   * The ids and kinds `listIssues({})` would list, in its order, without building an
+   * `Issue` per row. The queue resolver needs only the order and the kind, and building
+   * every open issue to read those was most of its cost.
+   */
+  presentationOrder(): ReadonlyArray<{ id: string; kind: string }> {
+    return this.inScope("presentationOrder", () => {
+      const { sql, params } = this.issuesQuery({}, "id, kind");
+      return this.stmt(sql).all(...(params as never[])) as unknown as Array<{ id: string; kind: string }>;
+    });
+  }
+
   listIssues(filters: IssueFilters = {}): Issue[] {
     return this.readScope(() => {
       const { sql, params } = this.issuesQuery(filters);
@@ -8671,7 +8747,7 @@ export class WorkspaceStore {
     });
   }
 
-  private issuesQuery(filters: IssueFilters = {}): { sql: string; params: unknown[] } {
+  private issuesQuery(filters: IssueFilters = {}, columns = "*"): { sql: string; params: unknown[] } {
     const where: string[] = [];
     const params: unknown[] = [];
     if (filters.status && filters.status.length > 0) {
@@ -8735,7 +8811,7 @@ export class WorkspaceStore {
      * somebody's attention ranks above work that is merely waiting to be picked
      * up, and a parked parent is the most attention-needing row on the list.
      */
-    const sql = `SELECT * FROM issues ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    const sql = `SELECT ${columns} FROM issues ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY
         ${this.statusRankSql()},
         CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
@@ -8834,14 +8910,8 @@ export class WorkspaceStore {
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
     );
-    const parentOf = new Map(
-      (
-        this.stmt("SELECT id, parent_id FROM issues").all() as Array<{
-          id: string;
-          parent_id: string | null;
-        }>
-      ).map((row) => [row.id, row.parent_id]),
-    );
+    // The gate index already holds every issue's parent, read once for this whole view.
+    const gateNodes = this.gateWalkIndex().nodes;
     const NOT_IN_PLAN = Number.MAX_SAFE_INTEGER;
     const planRank = new Map<string, number>();
     for (const row of effective.rows) {
@@ -8852,7 +8922,7 @@ export class WorkspaceStore {
         // An ancestor already ranked earlier ranks its own ancestors earlier too.
         if (seen !== undefined && seen <= row.position) break;
         planRank.set(cursor, row.position);
-        cursor = parentOf.get(cursor) ?? null;
+        cursor = gateNodes.get(cursor)?.parentId ?? null;
       }
     }
     const ready: InboxEntry[] = [];
@@ -8996,23 +9066,48 @@ export class WorkspaceStore {
 
   private treeInScope(ref: string | undefined): Array<{ issue: Issue; children: unknown[] }> {
     const planningVisible = this.planningOn();
-    const build = (parentId: string | null, depth: number): Array<{ issue: Issue; children: unknown[] }> => {
-      if (depth > MAX_TREE_DEPTH) return [];
-      // A sub-idea promoted before its parent is top-level work until that parent is promoted too.
-      const roots = "SELECT * FROM issues WHERE parent_id IS NULL OR (kind <> ? AND parent_id IN (SELECT id FROM issues WHERE kind = ?)) ORDER BY created_at";
-      const rows = this.db
-        .prepare(parentId === null ? roots : "SELECT * FROM issues WHERE parent_id = ? ORDER BY created_at")
-        .all(...(parentId === null ? [IDEA_KIND, IDEA_KIND] : [parentId])) as unknown as IssueRow[];
-      return rows
-        .filter((r) => !isPlanKind(r.kind) || (planningVisible && ref !== undefined && depth > 0))
-        .map((r) => ({ issue: this.toIssue(r), children: build(r.id, depth + 1) }));
-    };
-    if (ref) {
-      const row = this.requireRow(ref);
-      if (row.kind === IDEA_KIND) this.plan().assertEnabled();
-      return [{ issue: this.toIssue(row), children: build(row.id, 1) }];
+    const target = ref ? this.requireRow(ref) : null;
+    if (target?.kind === IDEA_KIND) this.plan().assertEnabled();
+    /**
+     * One read for the whole tree, then the hierarchy in memory. It used to be one
+     * `parent_id = ?` query per node, which was nearly all a tree's cost. The order
+     * within a parent is still `created_at`, now with the row id breaking ties so two
+     * issues created in the same millisecond keep one order.
+     */
+    const rows = (
+      target === null
+        ? this.stmt("SELECT * FROM issues ORDER BY created_at, rowid").all()
+        : this.stmt(
+            `WITH RECURSIVE sub(id, depth) AS (
+               SELECT id, 1 FROM issues WHERE parent_id = ?
+               UNION ALL
+               SELECT i.id, sub.depth + 1 FROM issues i JOIN sub ON i.parent_id = sub.id WHERE sub.depth < ?
+             )
+             SELECT * FROM issues WHERE id IN (SELECT id FROM sub) ORDER BY created_at, rowid`,
+          ).all(target.id, MAX_TREE_DEPTH)
+    ) as unknown as IssueRow[];
+    const childrenOf = new Map<string, IssueRow[]>();
+    for (const row of rows) {
+      if (row.parent_id === null) continue;
+      const siblings = childrenOf.get(row.parent_id);
+      if (siblings) siblings.push(row);
+      else childrenOf.set(row.parent_id, [row]);
     }
-    return build(null, 0);
+    // Plan records show only inside a subtree asked for by ref, and only while planning is visible.
+    const shown = (row: IssueRow): boolean => !isPlanKind(row.kind) || (planningVisible && target !== null);
+    const build = (parentId: string, depth: number): Array<{ issue: Issue; children: unknown[] }> => {
+      if (depth > MAX_TREE_DEPTH) return [];
+      return (childrenOf.get(parentId) ?? [])
+        .filter(shown)
+        .map((row) => ({ issue: this.toIssue(row), children: build(row.id, depth + 1) }));
+    };
+    if (target !== null) return [{ issue: this.toIssue(target), children: build(target.id, 1) }];
+    // A sub-idea promoted before its parent is top-level work until that parent is promoted too.
+    const ideaIds = new Set(rows.filter((row) => row.kind === IDEA_KIND).map((row) => row.id));
+    return rows
+      .filter((row) => row.parent_id === null || (row.kind !== IDEA_KIND && ideaIds.has(row.parent_id)))
+      .filter((row) => !isPlanKind(row.kind))
+      .map((row) => ({ issue: this.toIssue(row), children: build(row.id, 1) }));
   }
 
   /** All blocks edges, for graph rendering. */

@@ -83,6 +83,14 @@ export function externalResourceId(ref: ExternalItemRef): string { return hash(e
 export function externalLinkId(issueId: string, resourceId: string): string { return hash(JSON.stringify([issueId, resourceId])); }
 function hash(value: string) { return createHash("sha256").update(value).digest("hex"); }
 
+/** The shared row, with this machine's private copy of the context over it when that copy is as new or newer. */
+function withPrivateCache(
+  row: ResourceRow,
+  privateCache: Pick<ResourceRow, "title" | "body" | "status_json" | "fetched_at"> | undefined,
+): ExternalResource {
+  return resourceFromRow(privateCache && (!row.fetched_at || privateCache.fetched_at! >= row.fetched_at) ? { ...row, ...privateCache } : row);
+}
+
 export function resourceFromRow(row: ResourceRow): ExternalResource {
   return { id: row.id, ref: { providerId: row.provider_id, host: row.host, scopeId: row.scope_id, containerId: row.container_id, id: row.remote_id, kind: row.kind },
     key: row.display_key, url: row.url, title: row.title, body: row.body,
@@ -138,7 +146,43 @@ export class ExternalLinkStore {
     const row = this.store.stmt("SELECT * FROM external_resources WHERE id = ?").get(id) as ResourceRow | undefined;
     if (!row) throw new StapleError("not_found", "External resource was not found");
     const privateCache = this.store.stmt("SELECT title, body, status_json, fetched_at FROM external_private_cache WHERE resource_id = ?").get(id) as Pick<ResourceRow, "title" | "body" | "status_json" | "fetched_at"> | undefined;
-    return resourceFromRow(privateCache && (!row.fetched_at || privateCache.fetched_at! >= row.fetched_at) ? { ...row, ...privateCache } : row);
+    return withPrivateCache(row, privateCache);
+  }
+
+  /**
+   * `resource` for many ids, the private cache joined in, in one read per 500. A missing id
+   * answers as `resource` does, `not_found`.
+   */
+  private resources(ids: readonly string[]): Map<string, ExternalResource> {
+    const out = new Map<string, ExternalResource>();
+    const unique = [...new Set(ids)];
+    for (let at = 0; at < unique.length; at += 500) {
+      const chunk = unique.slice(at, at + 500);
+      const rows = this.db
+        .prepare(
+          `SELECT r.*, c.resource_id AS cache_resource_id, c.title AS cache_title, c.body AS cache_body,
+                  c.status_json AS cache_status_json, c.fetched_at AS cache_fetched_at
+             FROM external_resources r LEFT JOIN external_private_cache c ON c.resource_id = r.id
+            WHERE r.id IN (${chunk.map(() => "?").join(",")})`,
+        )
+        .all(...chunk) as unknown as Array<ResourceRow & {
+        cache_resource_id: string | null;
+        cache_title: string | null;
+        cache_body: string | null;
+        cache_status_json: string | null;
+        cache_fetched_at: string | null;
+      }>;
+      for (const joined of rows) {
+        const { cache_resource_id, cache_title, cache_body, cache_status_json, cache_fetched_at, ...row } = joined;
+        const privateCache =
+          cache_resource_id === null
+            ? undefined
+            : { title: cache_title, body: cache_body, status_json: cache_status_json, fetched_at: cache_fetched_at };
+        out.set(row.id, withPrivateCache(row, privateCache));
+      }
+    }
+    for (const id of unique) if (!out.has(id)) this.resource(id);
+    return out;
   }
 
   find(ref: ExternalItemRef): ExternalResource | null {
@@ -335,14 +379,17 @@ export class ExternalLinkStore {
     const issue = this.store.getIssue(ref);
     const rows = this.store.stmt("SELECT * FROM external_links WHERE issue_id = ? ORDER BY position, created_at, rowid, id").all(issue.id) as unknown as LinkRow[];
     const present = new Set(rows.map(l => l.resource_id));
-    return rows.map(row => ({ id: row.id, issueId: row.issue_id, resource: this.resource(row.resource_id), parentResourceId: row.parent_resource_id,
+    const resources = this.resources(rows.map(l => l.resource_id));
+    return rows.map(row => ({ id: row.id, issueId: row.issue_id, resource: resources.get(row.resource_id)!, parentResourceId: row.parent_resource_id,
       parentMissing: row.parent_resource_id !== null && !present.has(row.parent_resource_id), position: row.position,
       createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at }));
   }
 
   associations(resourceId: string) {
-    return (this.store.stmt("SELECT issue_id FROM external_links WHERE resource_id = ? ORDER BY created_at, issue_id").all(resourceId) as Array<{ issue_id: string }>)
-      .map(row => this.store.getIssue(row.issue_id));
+    const ids = (this.store.stmt("SELECT issue_id FROM external_links WHERE resource_id = ? ORDER BY created_at, issue_id").all(resourceId) as Array<{ issue_id: string }>)
+      .map(row => row.issue_id);
+    const issues = this.store.issuesById(ids);
+    return ids.map(id => issues.get(id) ?? this.store.getIssue(id));
   }
 
   setStack(ref: string, resourceId: string, input: { parentResourceId: string | null; position: number }, actor: string): ExternalLink {

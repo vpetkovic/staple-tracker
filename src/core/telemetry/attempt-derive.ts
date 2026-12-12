@@ -21,6 +21,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { nowIso, type ResumeGap } from "../types.js";
 import { attemptsOfIssue, isWorkerAttempt, laneOf, transitionsOf, type AttemptRecord, type AttemptTransition } from "./attempt-records.js";
+import { stmt } from "../db.js";
 
 export type EvaluationMode = "read" | "own";
 
@@ -53,12 +54,9 @@ export interface Evaluation {
 
 /** The issue as the rule reads it, from the replicated row and vocabulary. */
 export function issueFacts(db: DatabaseSync, issueId: string): IssueFacts {
-  const row = db
-    .prepare(
-      `SELECT i.checkout_agent AS agent, s.category AS category, i.completed_at AS completed_at, i.cancelled_at AS cancelled_at
+  const row = stmt(db, `SELECT i.checkout_agent AS agent, s.category AS category, i.completed_at AS completed_at, i.cancelled_at AS cancelled_at
          FROM issues i LEFT JOIN workspace_statuses s ON s.id = i.status
-        WHERE i.id = ?`,
-    )
+        WHERE i.id = ?`)
     .get(issueId) as { agent: string | null; category: string | null; completed_at: string | null; cancelled_at: string | null } | undefined;
   if (!row) return { exists: false, active: false, checkoutAgent: null, category: null, completedAt: null, cancelledAt: null };
   return {
@@ -96,13 +94,10 @@ export function earliest(...instants: Array<string | null | undefined>): string 
  * and its bound. Null when this is the agent's newest.
  */
 export function newerOrchestratorAttempt(db: DatabaseSync, attempt: AttemptRecord): { id: string; startedAt: string } | null {
-  const row = db
-    .prepare(
-      `SELECT id, started_at FROM attempts
+  const row = stmt(db, `SELECT id, started_at FROM attempts
         WHERE role = 'orchestrator' AND agent = ? AND id <> ?
           AND (started_at > ? OR (started_at = ? AND id > ?))
-        ORDER BY started_at, id LIMIT 1`,
-    )
+        ORDER BY started_at, id LIMIT 1`)
     .get(attempt.agent, attempt.id, attempt.startedAt, attempt.startedAt, attempt.id) as { id: string; started_at: string } | undefined;
   return row ? { id: row.id, startedAt: row.started_at } : null;
 }
@@ -206,7 +201,7 @@ export function effectivelyOpenOrchestrators(db: DatabaseSync, issueId: string, 
  * with the split by `role` beside it. Read-mode, as every surface reads.
  */
 export function countEffectivelyOpenByRole(db: DatabaseSync): { all: number; worker: number; orchestrator: number } {
-  const issues = (db.prepare("SELECT DISTINCT issue_id AS id FROM attempts WHERE state <> 'ended'").all() as Array<{ id: string }>).map((row) => row.id);
+  const issues = (stmt(db, "SELECT DISTINCT issue_id AS id FROM attempts WHERE state <> 'ended'").all() as Array<{ id: string }>).map((row) => row.id);
   let worker = 0;
   let orchestrator = 0;
   for (const issueId of issues) {
@@ -229,16 +224,13 @@ export function countEffectivelyOpen(db: DatabaseSync): number {
  * device that read the tail reads the writer's instant.
  */
 export function lastActivityOf(db: DatabaseSync, issueId: string, agent: string, since: string): string {
-  const row = db
-    .prepare(
-      `SELECT MAX(t) AS t FROM (
+  const row = stmt(db, `SELECT MAX(t) AS t FROM (
          SELECT MAX(created_at) AS t FROM events   WHERE issue_id = ? AND actor  = ?
          UNION ALL
          SELECT MAX(created_at) AS t FROM comments WHERE issue_id = ? AND author = ?
          UNION ALL
          SELECT MAX(created_at) AS t FROM document_revisions WHERE issue_id = ? AND author = ?
-       )`,
-    )
+       )`)
     .get(issueId, agent, issueId, agent, issueId, agent) as { t: string | null } | undefined;
   const newest = row?.t ?? null;
   return newest && newest > since ? newest : since;
@@ -370,13 +362,13 @@ export function viewsOfIssue(db: DatabaseSync, issueId: string, now: string = no
   const attempts = attemptsOfIssue(db, issueId);
   if (attempts.length === 0) return [];
   const evaluation = evaluateLanes(db, attempts, issueFacts(db, issueId), "read");
-  const identifier = (db.prepare("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? null;
+  const identifier = (stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? null;
   return attempts.map((attempt, index) => viewOf(db, attempt, index + 1, evaluation.get(attempt.id)!, identifier, attempts, now));
 }
 
 /** One attempt as it reads, or null when this database holds none by that id. */
 export function viewAttempt(db: DatabaseSync, id: string, now: string = nowIso()): AttemptView | null {
-  const row = db.prepare("SELECT issue_id FROM attempts WHERE id = ?").get(id) as { issue_id: string } | undefined;
+  const row = stmt(db, "SELECT issue_id FROM attempts WHERE id = ?").get(id) as { issue_id: string } | undefined;
   if (!row) return null;
   return viewsOfIssue(db, row.issue_id, now).find((view) => view.id === id) ?? null;
 }
@@ -451,14 +443,11 @@ function viewOf(
 /** An issue and every descendant of it, by the replicated `parent_id`. */
 export function subtreeIds(db: DatabaseSync, issueId: string): string[] {
   return (
-    db
-      .prepare(
-        `WITH RECURSIVE sub(id, depth) AS (
+    stmt(db, `WITH RECURSIVE sub(id, depth) AS (
            SELECT ?, 0
            UNION
            SELECT i.id, sub.depth + 1 FROM issues i JOIN sub ON i.parent_id = sub.id WHERE sub.depth < 64
-         ) SELECT id FROM sub`,
-      )
+         ) SELECT id FROM sub`)
       .all(issueId) as Array<{ id: string }>
   ).map((row) => row.id);
 }
@@ -492,8 +481,8 @@ export const EVIDENCE_TRANSITIONS: ReadonlySet<string> = new Set([
 export function replicatedEvidence(db: DatabaseSync, attempt: AttemptRecord, transitions: readonly AttemptTransition[] = transitionsOf(db, attempt.id)): string[] {
   const instants: string[] = transitions.filter((transition) => EVIDENCE_TRANSITIONS.has(transition.kind)).map((transition) => transition.at);
   const issues = laneOf(attempt) === "orchestrator" ? subtreeIds(db, attempt.issueId) : [attempt.issueId];
-  const comment = db.prepare("SELECT created_at AS at FROM comments WHERE issue_id = ? AND author = ? AND deleted_at IS NULL AND created_at > ?");
-  const revision = db.prepare("SELECT created_at AS at FROM document_revisions WHERE issue_id = ? AND author = ? AND created_at > ?");
+  const comment = stmt(db, "SELECT created_at AS at FROM comments WHERE issue_id = ? AND author = ? AND deleted_at IS NULL AND created_at > ?");
+  const revision = stmt(db, "SELECT created_at AS at FROM document_revisions WHERE issue_id = ? AND author = ? AND created_at > ?");
   for (const issueId of issues) {
     for (const row of comment.all(issueId, attempt.agent, attempt.startedAt) as Array<{ at: string }>) instants.push(row.at);
     for (const row of revision.all(issueId, attempt.agent, attempt.startedAt) as Array<{ at: string }>) instants.push(row.at);
