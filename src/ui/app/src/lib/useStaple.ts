@@ -150,6 +150,7 @@ export function startPolling(options: PollingOptions): () => void {
     if (isHidden()) {
       clearTimeout(timer);
       timer = undefined;
+      tracker.answered();
       stopWatch();
       return;
     }
@@ -263,10 +264,6 @@ export function readFor<T>(held: HeldRead<T>, scope: string | undefined): Pick<R
  * cache to invalidate and no request to dedupe. If wave 2 needs more than this, reach
  * for a real query library rather than growing this into one.
  */
-function isAbortError(error: unknown): boolean {
-  return (error instanceof DOMException || error instanceof Error) && error.name === "AbortError";
-}
-
 export function useResource<T>(
   load: (signal?: AbortSignal) => Promise<T>,
   deps: readonly unknown[],
@@ -289,7 +286,7 @@ export function useResource<T>(
         if (alive) setHeld({ data: next, error: undefined, loading: false, answered: scope });
       },
       (caught: unknown) => {
-        if (!alive || controller.signal.aborted || isAbortError(caught)) return;
+        if (!alive || controller.signal.aborted) return;
         if (caught instanceof AuthError) {
           // Signed out: the token screen takes over, and nothing is answered for this scope. Marking
           // it answered would hand another scope's held rows to this one.

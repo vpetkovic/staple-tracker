@@ -468,8 +468,10 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
     detail.blocks.length === 0 &&
     detail.crossBlockers.length === 0;
 
-  // Only fetch the full hub graph when the user opens the map.
-  const fetchGraph = showMap && !nothing;
+  // Fetch the full hub graph only when the map is open or unresolved blockers need transitive counts.
+  const fetchGraph =
+    !nothing &&
+    (showMap || detail.blockedBy.some((b) => !isResolvedStatus(b.status)) || detail.crossBlockers.length > 0);
   const load = useCallback(
     (signal?: AbortSignal) => (fetchGraph ? getGraph(signal) : Promise.resolve(undefined)),
     [fetchGraph],

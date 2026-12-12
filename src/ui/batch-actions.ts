@@ -103,9 +103,9 @@ export function parseBatchItems(body: Record<string, unknown>): BatchItem[] {
 }
 
 /**
- * Apply `op` to every item, each on its own savepoint (so a refused row never rolls back
- * the rest) while batching consecutive same-workspace writes into one SQLite transaction
- * and notifying hub cross-blockers once after the batch finishes.
+ * Apply `op` to every item, batching consecutive same-workspace writes into one outer SQLite
+ * transaction (each store write uses its own nested `tx` savepoint, so a refused row never rolls
+ * back previously succeeded rows) and notifying hub cross-blockers once after the batch finishes.
  */
 export function applyBatch(
   handleFor: (ws?: string) => BatchHandle,

@@ -251,7 +251,7 @@ function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (callerSignal?.aborted) return Promise.reject(abortError(callerSignal.reason));
 
   let entry = inFlightGets.get(path);
-  if (!entry) {
+  if (!entry || entry.controller.signal.aborted) {
     const controller = new AbortController();
     const promise = fetchJson<T>(path, { signal: controller.signal }).finally(() => {
       if (inFlightGets.get(path)?.promise === promise) inFlightGets.delete(path);
@@ -274,7 +274,10 @@ function request<T>(path: string, init?: RequestInit): Promise<T> {
       if (settled) return;
       settled = true;
       shared.waiters = Math.max(0, shared.waiters - 1);
-      if (shared.waiters === 0) shared.controller.abort(callerSignal.reason);
+      if (shared.waiters === 0) {
+        if (inFlightGets.get(path) === shared) inFlightGets.delete(path);
+        shared.controller.abort(callerSignal.reason);
+      }
       reject(abortError(callerSignal.reason));
     };
     callerSignal.addEventListener("abort", onAbort, { once: true });
