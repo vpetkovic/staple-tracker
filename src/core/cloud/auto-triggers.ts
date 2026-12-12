@@ -166,6 +166,8 @@ export function globalFlagsOf(argv: readonly string[]): { db?: string; ws?: stri
 export interface CommandTriggerOptions {
   readonly home: string;
   readonly cwd?: string;
+  /** Already-resolved workspace database path from the CLI command, avoiding a second hub/cwd walk. */
+  readonly dbPath?: string;
   /** Injected in tests; production opens a real handle and closes it. */
   readonly open?: (dbPath: string) => { db: DatabaseSync; close: () => void };
   readonly scheduler?: (options: AutoSyncSchedulerOptions) => AutoSyncScheduler;
@@ -211,7 +213,10 @@ export async function runCommandTrigger(
   const flags = globalFlagsOf(argv);
   let dbPath: string | null;
   try {
-    dbPath = flags.db ?? (flags.ws !== undefined ? hubWorkspaceDb(flags.ws) : findWorkspaceDb(options.cwd ?? process.cwd()));
+    dbPath =
+      options.dbPath ??
+      flags.db ??
+      (flags.ws !== undefined ? hubWorkspaceDb(flags.ws) : findWorkspaceDb(options.cwd ?? process.cwd()));
   } catch {
     return { status: "skipped", reason: "no-identity" };
   }

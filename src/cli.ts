@@ -13,38 +13,15 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { resolveWorkspace } from "./core/workspace.js";
-import { runInitCommand } from "./commands/init.js";
-import { runOpenCommand } from "./commands/open.js";
-import { runBareCommand } from "./commands/bare.js";
-import { runDoctorCommand } from "./commands/doctor.js";
 import { type NormalizedArgv, normalizeArgv } from "./cli-global-flags.js";
-import { runAddCommand } from "./commands/add.js";
-import { runDiscoverCommand } from "./commands/discover.js";
-import { runMilestoneCommand } from "./commands/milestone.js";
-import { runHorizonCommand, runIdeaCommand, runPlanCommand } from "./commands/plan.js";
 import { assertNotReservedActor } from "./core/milestones.js";
 import { renderInstructions } from "./core/instructions.js";
-import { runQueueCommand } from "./commands/queue.js";
-import { runAttentionCommand } from "./commands/attention.js";
-import { runRunCommand } from "./commands/run.js";
-import { runDriveCommand } from "./commands/run-drive.js";
-import { runHookCommand } from "./commands/run-hook.js";
-import { runBudgetCommand } from "./commands/budget.js";
-import { ATTEMPT_END_OPTIONS, ATTEMPT_OPEN_OPTIONS, attemptOptionsFrom, runAttemptCommand, withAttempt } from "./commands/attempt.js";
-import { attemptLine, runAttemptsCommand } from "./commands/attempts.js";
-import { planLines, runCompareCommand } from "./commands/compare.js";
-import { runTimingCommand } from "./commands/timing.js";
-import { runCalibrateCommand } from "./commands/calibrate.js";
-import { runForecastCommand } from "./commands/forecast.js";
+import { ATTEMPT_END_OPTIONS, ATTEMPT_OPEN_OPTIONS, attemptOptionsFrom, withAttempt } from "./commands/attempt.js";
+import { attemptLine } from "./commands/attempts.js";
+import { planLines } from "./commands/compare.js";
 import type { AttemptOptions } from "./core/telemetry/attempts.js";
-import { runCloudCommand } from "./commands/cloud.js";
-import { runIntegrationsCommand } from "./commands/integrations.js";
-import { runBranchCommand } from "./commands/branch.js";
-import { runCheckpointCommand } from "./commands/checkpoint.js";
 import { checksPhrase, subtreePullRequests, subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { ticketBranch } from "./core/ticket-branch.js";
-import { runFileCommand } from "./commands/file.js";
-import { runHubRegistryCommand } from "./commands/hub-registry.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
 import { CLI_COMMAND_TRIGGERS, runCommandTrigger } from "./core/cloud/auto-triggers.js";
 import { findMigrationRoot, planMigration, runMigration } from "./core/path-migration.js";
@@ -69,7 +46,6 @@ import {
 import { GENERIC_KIND_FALLBACK } from "./core/kind-appearance.js";
 import { Hub, notifyHubResolvedSafe } from "./core/hub.js";
 import { describeCrossBlocker, holdingCrossBlockers } from "./core/hub-cross-blockers.js";
-import { runInstallCommand } from "./install/index.js";
 import { dataVersion } from "./core/db.js";
 import { acknowledgeRenumbers, takeRenumberNotices } from "./core/identifier-moves.js";
 import {
@@ -174,6 +150,24 @@ const statusCategories = new Map<string, StatusCategory>();
  * printable text, so it is exactly as safe as the status glyph beside it.
  */
 const kindFallbacks = new Map<string, string>();
+let glyphStore: WorkspaceStore | null = null;
+let statusCategoriesLoaded = false;
+let kindFallbacksLoaded = false;
+let lastResolvedDbPath: string | undefined;
+
+function ensureStatusCategories(): void {
+  if (statusCategoriesLoaded || glyphStore === null) return;
+  statusCategoriesLoaded = true;
+  statusCategories.clear();
+  for (const status of glyphStore.getStatuses()) statusCategories.set(status.id, status.category);
+}
+
+function ensureKindFallbacks(): void {
+  if (kindFallbacksLoaded || glyphStore === null) return;
+  kindFallbacksLoaded = true;
+  kindFallbacks.clear();
+  for (const kind of glyphStore.getKindsWithAppearance()) kindFallbacks.set(kind.id, kind.appearance.fallback);
+}
 
 const PRIORITY_MARKS: Record<string, string> = {
   critical: "!!",
@@ -183,8 +177,11 @@ const PRIORITY_MARKS: Record<string, string> = {
 };
 
 function statusGlyph(status: string): string {
+  const builtin = STATUS_GLYPHS[status];
+  if (builtin !== undefined) return builtin;
+  ensureStatusCategories();
   const category = statusCategories.get(status);
-  return STATUS_GLYPHS[status] ?? (category ? CATEGORY_GLYPHS[category] : undefined) ?? "?";
+  return (category ? CATEGORY_GLYPHS[category] : undefined) ?? "?";
 }
 
 function glyph(issue: Pick<Issue, "status" | "priority">): string {
@@ -219,6 +216,7 @@ function kindSuffix(kind: string): string {
  * missing leading character would shift that one row's columns.
  */
 function kindGlyph(kind: string): string {
+  ensureKindFallbacks();
   return kindFallbacks.get(kind) ?? GENERIC_KIND_FALLBACK;
 }
 
@@ -289,14 +287,12 @@ function getStore(values: { db?: string; ws?: string; "ack-renumber"?: boolean }
   // A number this command uses may have moved, and the caller says it knows (`WorkspaceStore.requireTarget`).
   if (values["ack-renumber"] === true) acknowledgeRenumbers();
   const opened = resolveWorkspace({ db: values.db, ws: values.ws });
-  // One place, so every command that renders a row can draw a configured status
-  // (STA-140) without being handed the store just to look up a glyph.
-  statusCategories.clear();
-  for (const status of opened.store.getStatuses()) statusCategories.set(status.id, status.category);
-  // Same batch, same reason (STA-185): one resolved read of the vocabulary, so
-  // `ls` never asks the store for an appearance per row.
-  kindFallbacks.clear();
-  for (const kind of opened.store.getKindsWithAppearance()) kindFallbacks.set(kind.id, kind.appearance.fallback);
+  // Defer vocabulary reads until text rendering actually requests a glyph, so `--json`
+  // and write commands pay zero extra SQLite queries on startup.
+  glyphStore = opened.store;
+  statusCategoriesLoaded = false;
+  kindFallbacksLoaded = false;
+  lastResolvedDbPath = opened.dbPath;
   return opened;
 }
 
@@ -662,13 +658,8 @@ function eventsSince(store: WorkspaceStore, since: number): StapleEvent[] {
 
 /** Head of the log: where a follower starts when no --since is given. */
 function latestSeq(store: WorkspaceStore): number {
-  let cursor = 0;
-  for (;;) {
-    const page = store.listEvents(cursor, EVENT_PAGE);
-    if (page.length === 0) return cursor;
-    cursor = page[page.length - 1]!.seq;
-    if (page.length < EVENT_PAGE) return cursor;
-  }
+  const row = store.db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM events").get() as { s: number };
+  return row.s;
 }
 
 /** Single formatter, so one-shot and --follow output can never drift apart. */
@@ -1553,7 +1544,7 @@ function asksForHelp(args: readonly string[]): boolean {
 /** argv as the dispatcher read it, once `main` has run (`normalizeArgv`); the sync trigger below keys off it. */
 let invocation: NormalizedArgv | null = null;
 
-function main() {
+async function main() {
   // The global flags mean the same on either side of the command (src/cli-global-flags.ts).
   invocation = normalizeArgv(process.argv.slice(2));
   const { command, args: rest } = invocation;
@@ -1584,6 +1575,7 @@ function main() {
     // therefore `npx staple-cli --yes` — is still the bare lifecycle, just with
     // the questions answered up front. Any other leading flag is a global flag
     // (normalizeArgv) or refused as not being one.
+    const { runBareCommand } = await import("./commands/bare.js");
     runBareCommand(command ? [command, ...rest] : rest, { token: persistentUiToken() });
     return;
   }
@@ -1619,6 +1611,7 @@ function main() {
     case "init": {
       // Setup only — src/commands/init.ts does not import the UI server, so
       // "init never opens the UI" is structural rather than remembered.
+      const { runInitCommand } = await import("./commands/init.js");
       runInitCommand(rest);
       break;
     }
@@ -1981,29 +1974,41 @@ function main() {
       break;
     }
 
-    case "attempt":
+    case "attempt": {
+      const { runAttemptCommand } = await import("./commands/attempt.js");
       runAttemptCommand(rest);
       break;
+    }
 
-    case "compare":
+    case "compare": {
+      const { runCompareCommand } = await import("./commands/compare.js");
       runCompareCommand(rest);
       break;
+    }
 
-    case "timing":
+    case "timing": {
+      const { runTimingCommand } = await import("./commands/timing.js");
       runTimingCommand(rest);
       break;
+    }
 
-    case "calibrate":
+    case "calibrate": {
+      const { runCalibrateCommand } = await import("./commands/calibrate.js");
       runCalibrateCommand(rest);
       break;
+    }
 
-    case "forecast":
+    case "forecast": {
+      const { runForecastCommand } = await import("./commands/forecast.js");
       runForecastCommand(rest);
       break;
+    }
 
-    case "attempts":
+    case "attempts": {
+      const { runAttemptsCommand } = await import("./commands/attempts.js");
       runAttemptsCommand(rest);
       break;
+    }
 
     case "checkout":
     case "start": {
@@ -2847,18 +2852,26 @@ function main() {
       break;
     }
 
-    case "integrations":
+    case "integrations": {
+      const { runIntegrationsCommand } = await import("./commands/integrations.js");
       return runIntegrationsCommand(rest);
+    }
 
-    case "branch":
+    case "branch": {
+      const { runBranchCommand } = await import("./commands/branch.js");
       return runBranchCommand(rest);
+    }
 
-    case "checkpoint":
+    case "checkpoint": {
+      const { runCheckpointCommand } = await import("./commands/checkpoint.js");
       return runCheckpointCommand(rest);
+    }
 
-    case "file":
+    case "file": {
+      const { runFileCommand } = await import("./commands/file.js");
       runFileCommand(rest);
       break;
+    }
 
     case "doc": {
       const { values, positionals } = parseArgs({
@@ -3049,6 +3062,7 @@ function main() {
          * strictly. Splitting on the word's position in the original argv keeps every flag.
          */
         const at = rest.indexOf("registry");
+        const { runHubRegistryCommand } = await import("./commands/hub-registry.js");
         runHubRegistryCommand([...rest.slice(0, at), ...rest.slice(at + 1)]);
         break;
       }
@@ -3194,6 +3208,7 @@ function main() {
       // One implementation, two spellings. The plan keeps `ui` as "a
       // compatibility alias for `open` … for at least one minor release", and an
       // alias that is a second code path is how the two stop agreeing.
+      const { runOpenCommand } = await import("./commands/open.js");
       runOpenCommand(rest, { token: persistentUiToken() });
       break;
     }
@@ -3204,40 +3219,48 @@ function main() {
     }
 
     case "install": {
+      const { runInstallCommand } = await import("./install/index.js");
       runInstallCommand(rest);
       break;
     }
 
     case "doctor": {
+      const { runDoctorCommand } = await import("./commands/doctor.js");
       runDoctorCommand(rest);
       break;
     }
 
     case "add": {
+      const { runAddCommand } = await import("./commands/add.js");
       runAddCommand(rest);
       break;
     }
 
     case "discover": {
+      const { runDiscoverCommand } = await import("./commands/discover.js");
       runDiscoverCommand(rest);
       break;
     }
 
     case "milestone": {
+      const { runMilestoneCommand } = await import("./commands/milestone.js");
       runMilestoneCommand(rest);
       break;
     }
 
     /** The plan layer: ideas and horizons above the tracker (src/commands/plan.ts). */
     case "plan": {
+      const { runPlanCommand } = await import("./commands/plan.js");
       runPlanCommand(rest);
       break;
     }
     case "idea": {
+      const { runIdeaCommand } = await import("./commands/plan.js");
       runIdeaCommand(rest);
       break;
     }
     case "horizon": {
+      const { runHorizonCommand } = await import("./commands/plan.js");
       runHorizonCommand(rest);
       break;
     }
@@ -3248,12 +3271,14 @@ function main() {
      * HTTP call, so the three surfaces cannot drift.
      */
     case "queue": {
+      const { runQueueCommand } = await import("./commands/queue.js");
       runQueueCommand(rest);
       break;
     }
 
     /** `staple attention` — the work waiting on a person (src/commands/attention.ts). */
     case "attention": {
+      const { runAttentionCommand } = await import("./commands/attention.js");
       runAttentionCommand(rest);
       break;
     }
@@ -3261,10 +3286,18 @@ function main() {
     /** `staple run` — autopilot runs over the queue, an epic or a milestone (src/commands/run.ts). */
     case "run": {
       // `drive` is async and long-lived; it parses its own options (src/commands/run-drive.ts).
-      if (rest[0] === "drive") runDriveCommand(rest.slice(1));
+      if (rest[0] === "drive") {
+        const { runDriveCommand } = await import("./commands/run-drive.js");
+        runDriveCommand(rest.slice(1));
+      }
       // `hook` is called by agent CLIs and answers in their format (src/commands/run-hook.ts).
-      else if (rest[0] === "hook") runHookCommand(rest.slice(1));
-      else runRunCommand(rest);
+      else if (rest[0] === "hook") {
+        const { runHookCommand } = await import("./commands/run-hook.js");
+        runHookCommand(rest.slice(1));
+      } else {
+        const { runRunCommand } = await import("./commands/run.js");
+        runRunCommand(rest);
+      }
       break;
     }
 
@@ -3279,12 +3312,14 @@ function main() {
      * below is synchronous — see `settle()` there.
      */
     case "cloud": {
+      const { runCloudCommand } = await import("./commands/cloud.js");
       runCloudCommand(rest);
       break;
     }
 
     /** `staple budget` — provider budget telemetry, machine-level (src/commands/budget.ts). */
     case "budget": {
+      const { runBudgetCommand } = await import("./commands/budget.js");
       runBudgetCommand(rest);
       break;
     }
@@ -3434,6 +3469,7 @@ if (!process.exitCode && invoked?.command !== undefined && CLI_COMMAND_TRIGGERS[
      */
     void runCommandTrigger(invoked.command, invoked.args, {
       home: stapleHome(),
+      dbPath: lastResolvedDbPath,
     }).catch(() => undefined);
   } catch {
     /* an unusable home is `staple doctor`'s to report, not a background sync's */

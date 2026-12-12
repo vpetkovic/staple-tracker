@@ -245,6 +245,8 @@ export interface UiHandle {
 export function resolveUiDistDir(runtimeDir: string): string {
   const packaged = resolve(runtimeDir, "assets");
   if (existsSync(join(packaged, "index.html"))) return packaged;
+  const parentPackaged = resolve(runtimeDir, "..", "assets");
+  if (existsSync(join(parentPackaged, "index.html"))) return parentPackaged;
   return resolve(runtimeDir, "app", "dist");
 }
 

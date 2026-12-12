@@ -128,6 +128,8 @@ export function linkToolView<C extends object>(name: string, config: C, cb: Tool
 export function resolveViewsDir(runtimeDir: string): string {
   const packaged = resolve(runtimeDir, "views");
   if (existsSync(join(packaged, `${VIEWS[0]!.name}.html`))) return packaged;
+  const parentPackaged = resolve(runtimeDir, "..", "views");
+  if (existsSync(join(parentPackaged, `${VIEWS[0]!.name}.html`))) return parentPackaged;
   return resolve(runtimeDir, "views", "dist");
 }
 

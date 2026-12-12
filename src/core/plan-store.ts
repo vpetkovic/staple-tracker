@@ -1093,11 +1093,49 @@ export class PlanStore {
    * The structural upgrades a workspace owes whenever it is opened or synchronized: planning
    * itself (`setUp`), the old default horizon (`migrateLegacyLater`) and the idea numbers
    * (`numberIdeas`).
+   *
+   * On ordinary workspace opens (`onOpen: true`), skips the upgrade scans when the database's
+   * `(schema_version, max event seq)` matches the last verified stamp in `meta`, so repeated
+   * CLI opens do not full-scan `issues` on every read. Direct callers (tests, sync pulls)
+   * always run unconditionally.
    */
-  upgradeRecords(): void {
+  upgradeRecords(options: { onOpen?: boolean } = {}): void {
+    const STAMP_KEY = "plan_records_upgraded_stamp";
+    const UPGRADE_LOGIC_VERSION = 1;
+    const readStamp = (): { stamp: string; epoch: number } => {
+      const schema = (this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined)?.value ?? "0";
+      const seq = (this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM events").get() as { s: number }).s;
+      const sync = this.db.prepare("SELECT epoch, head_seq, cursor FROM sync_state WHERE id = 1").get() as
+        | { epoch: number; head_seq: number; cursor: string | null }
+        | undefined;
+      const applied = (this.db.prepare("SELECT COALESCE(MAX(rowid), 0) AS r FROM sync_applied").get() as { r: number }).r;
+      const issues = (this.db.prepare("SELECT COUNT(*) AS c FROM issues").get() as { c: number }).c;
+      const epoch = sync?.epoch ?? 0;
+      return {
+        stamp: `${UPGRADE_LOGIC_VERSION}:${schema}:${seq}:${epoch}:${sync?.head_seq ?? 0}:${sync?.cursor ?? ""}:${applied}:${issues}`,
+        epoch,
+      };
+    };
+    if (options.onOpen) {
+      const stored = (this.db.prepare("SELECT value FROM meta WHERE key = ?").get(STAMP_KEY) as { value: string } | undefined)?.value;
+      if (stored !== undefined && stored === readStamp().stamp) return;
+    }
     this.setUp();
     this.migrateLegacyLater();
     this.numberIdeas();
+    if (options.onOpen) {
+      const after = readStamp();
+      // If a connected workspace has not bound its device identity yet, upgrade steps
+      // intentionally wait; do not stamp until they are eligible to settle.
+      if (after.epoch > 0 && !this.store.journal.deviceIdentity()) return;
+      try {
+        this.db
+          .prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+          .run(STAMP_KEY, after.stamp);
+      } catch {
+        // Read-only database or concurrent writer: skip stamping, next open simply re-checks.
+      }
+    }
   }
 
   /**
