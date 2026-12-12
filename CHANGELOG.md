@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.0
+
+- **End-to-end performance optimization** across the CLI, core SQLite/hub layer, local UI HTTP server, and web frontend:
+  - **CLI startup & packaging**: in-process launcher, code-split/minified CLI chunks with lazy command imports, faster workspace opens, and bounded-concurrency pull-request discovery (`--version` `-64%`, cold commands `-48%` to `-52%`).
+  - **Core SQLite & hub**: owner-scoped prepared statement caching, covering indexes, batched queries eliminating N+1 reads across views, and shared open stores for hub reads (`inbox` `-78%`, `tree` `-77%`, `queue` `-74%`, cross-blockers `-51%`).
+  - **UI HTTP server & transport**: persistent Hub/store reuse, O(1) steady-state `/api/poll` fingerprinting, weak ETag/`304`, gzip/brotli compression, single-transaction batch writes, hidden-tab poll pause, request cancellation, and in-flight GET deduplication (endpoint latency `-44%` to `-75%`, wire payloads `-90%` to `-100%`).
+  - **Web UI bundle & rendering**: on-demand view/dialog/drawer/icon splitting with idle preloading, memoized tree rows with lazy row menus, one shared visibility-aware relative-time clock, isolated comment typing, deferred storage writes, and parallel MCP view builds (initial JS `-63.5%`, first row `-49%`, search typing `-71%`, keyboard navigation `-75%`, active intervals `34 → 1`).
+- **Startup workspace preference**: fresh hub launches now open the last used workspace by default, configurable via Settings → General or `staple config set startupWorkspace <last|all|workspace:<slug>>`.
+
+Upgrade with `npx -y staple-cli@0.4.0 --version`, or update a managed installation with `npx -y staple-cli@0.4.0 install --yes`. Restart long-running MCP servers to load the new runtime.
+
+This runtime understands workspace schema 31 and hub schema 8. Opening a schema-30 workspace takes an automatic pre-migration snapshot before adding the performance indexes. On multi-device cloud sync, upgrade all devices to 0.4.0 together: older 0.3.0 builds refuse schema-31 workspaces and sync pages (`schema_ahead`).
+
+## 0.3.0
+
+- **External integrations**: read-only connections, machine-wide workspace mapping, and ticket/PR linking for GitHub, Linear, Azure DevOps, ClickUp, monday.com, and Jira Cloud, plus parent-level child PR aggregation and check summaries.
+- **Planning & ideas**: graduated planning out of experimental for every workspace, with permanent `I-<PREFIX>-<n>` numbers, idea blockers and maturity stages, plan-file discovery/upload/import, ticket-to-idea conversion, and a redesigned Plan view and drawer.
+- **Web UI views & workflows**: added Analytics (Overview, Return, and Estimates lenses with a synced cost model), Inbox and Autopilot pages, dense Queue and Milestones outlines, multi-row batch actions, saved filters in the command palette, inbox notifications, grouped Settings, and unified empty states.
+- **Core, CLI & sync**: full-text search across criteria, comments, and documents; `staple checkpoint` handoffs; review findings; R2 blob storage for synced attachments; claim heartbeats; optional estimate-before-enqueue; and a guided `/demo` playground.
+- **Release automation**: tag-driven npm publishing directly from GitHub Releases with sharded CI release gates.
+
+Upgrade with `npx -y staple-cli@0.3.0 --version`, or update a managed installation with `npx -y staple-cli@0.3.0 install --yes`.
+
+This runtime understands workspace schema 30 and hub schema 8.
+
 ## 0.2.0
 
 - Ship the accumulated changes since 0.1.0, including MCP Apps conversation views,
