@@ -16,7 +16,10 @@
  */
 import { useEffect, useState } from "react";
 import { onOpenCommandPalette } from "@/lib/shell-events";
-import { CommandPalette } from "./command-palette/CommandPalette";
+import { lazyNamed } from "@/lib/lazy";
+
+/** The palette and its command index load the first time it opens. */
+const CommandPalette = lazyNamed(() => import("./command-palette/CommandPalette"), "CommandPalette").Component;
 import { useBackToClose } from "@/lib/back-to-close";
 
 export function CommandPaletteMount() {

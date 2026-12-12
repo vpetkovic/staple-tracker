@@ -23,7 +23,7 @@ import { browserStorage, loadPlanMemory, savePlanMemory, withPlanLens } from "./
  * graph need — sticky group headers and a canvas that fills its parent — are both
  * properties of the scroll container, and a shell that owns it owns those decisions too.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { AppShell } from "@/components/AppShell";
 import { CommandPaletteMount } from "@/components/CommandPaletteMount";
 import { LinkExternalMount } from "@/integrations/LinkExternalMount";
@@ -107,14 +107,7 @@ import {
 } from "@/lib/view-prefs";
 import { useDataVersion, useResource } from "@/lib/useStaple";
 import { useDeferredWrite } from "@/lib/deferred-write";
-import { AnalyticsView } from "@/views/analytics/AnalyticsView";
-import { BudgetView } from "@/views/budget/BudgetView";
-import { GraphView } from "@/views/GraphView";
-import { MilestonesView } from "@/views/milestones/MilestonesView";
-import { PlanView } from "@/views/plan/PlanView";
-import { QueueView } from "@/views/queue/QueueView";
-import { AttentionView } from "@/views/attention/AttentionView";
-import { AutopilotView } from "@/views/autopilot/AutopilotView";
+import { lazyNamed, preloadLazySurfaces, whenIdle } from "@/lib/lazy";
 import { TreeView } from "@/views/TreeView";
 import { LoadingState, ProblemState } from "@/components/plain/States";
 
@@ -124,7 +117,46 @@ import { LoadingState, ProblemState } from "@/components/plain/States";
  * its entry goes too, which is how the inbox and the board left without leaving a
  * dangling route behind them.
  */
-const VIEW_COMPONENTS: Record<ViewName, typeof TreeView | typeof PlanView> = {
+type ViewComponent = ComponentType<{ onAuthError: (error: AuthError) => void }>;
+
+/*
+ * Tasks is the page most visits open on, so it is in the first bundle; every other view loads
+ * with its own chunk the first time it is shown (the graph brings React Flow and its layout,
+ * Analytics and Usage their charts).
+ */
+const opening = <LoadingState label="Opening this view" />;
+const GraphViewChunk = lazyNamed(() => import("@/views/GraphView"), "GraphView", opening);
+const MilestonesViewChunk = lazyNamed(() => import("@/views/milestones/MilestonesView"), "MilestonesView", opening);
+const PlanViewChunk = lazyNamed(() => import("@/views/plan/PlanView"), "PlanView", opening);
+const QueueViewChunk = lazyNamed(() => import("@/views/queue/QueueView"), "QueueView", opening);
+const AttentionViewChunk = lazyNamed(() => import("@/views/attention/AttentionView"), "AttentionView", opening);
+const AutopilotViewChunk = lazyNamed(() => import("@/views/autopilot/AutopilotView"), "AutopilotView", opening);
+const AnalyticsViewChunk = lazyNamed(() => import("@/views/analytics/AnalyticsView"), "AnalyticsView", opening);
+const BudgetViewChunk = lazyNamed(() => import("@/views/budget/BudgetView"), "BudgetView", opening);
+
+const GraphView = GraphViewChunk.Component;
+const MilestonesView = MilestonesViewChunk.Component;
+const PlanView = PlanViewChunk.Component;
+const QueueView = QueueViewChunk.Component;
+const AttentionView = AttentionViewChunk.Component;
+const AutopilotView = AutopilotViewChunk.Component;
+const AnalyticsView = AnalyticsViewChunk.Component;
+const BudgetView = BudgetViewChunk.Component;
+
+/** Each lazy view's download, so a page that opens on one fetches it alongside its first data. */
+const VIEW_CHUNKS: Partial<Record<ViewName, () => Promise<unknown>>> = {
+  graph: GraphViewChunk.preload,
+  milestones: MilestonesViewChunk.preload,
+  plan: PlanViewChunk.preload,
+  queue: QueueViewChunk.preload,
+  attention: AttentionViewChunk.preload,
+  autopilot: AutopilotViewChunk.preload,
+  analytics: AnalyticsViewChunk.preload,
+  calibration: AnalyticsViewChunk.preload,
+  budget: BudgetViewChunk.preload,
+};
+
+const VIEW_COMPONENTS: Record<ViewName, ViewComponent> = {
   tree: TreeView,
   graph: GraphView,
   milestones: MilestonesView,
@@ -179,7 +211,11 @@ export function App() {
     const landing = viewLanding(url.view, url.ws, 1);
     return { initialUrl: { ...url, view: landing.view }, initialLanding: landing.analytics };
   });
-  const [view, setView] = useState<ViewName>(initialUrl?.view ?? DEFAULT_VIEW);
+  const [view, setView] = useState<ViewName>(() => {
+    const first = initialUrl?.view ?? DEFAULT_VIEW;
+    void VIEW_CHUNKS[first]?.().catch(() => {});
+    return first;
+  });
   const [analyticsLanding, setAnalyticsLanding] = useState<AnalyticsLanding | null>(initialLanding);
   const landingSeq = useRef(1);
   /**
@@ -844,6 +880,9 @@ export function App() {
    * they read (`useSession` or `useSessionNav`).
    */
   const viewName = session?.view;
+  // Once the page is up and idle, fetch the views and dialogs it did not load (lib/lazy.ts).
+  const pageUp = session !== null;
+  useEffect(() => (pageUp ? whenIdle(preloadLazySurfaces) : undefined), [pageUp]);
   const overlays = useMemo(
     () => (
       <>
@@ -878,7 +917,9 @@ export function App() {
     const View = VIEW_COMPONENTS[viewName];
     return (
       <AppShell>
-        <MountBoundary key={viewName} label="This view" placement="inline"><View onAuthError={onAuthError} /></MountBoundary>
+        <MountBoundary key={viewName} label="This view" placement="inline">
+          <View onAuthError={onAuthError} />
+        </MountBoundary>
       </AppShell>
     );
   }, [viewName, onAuthError]);
