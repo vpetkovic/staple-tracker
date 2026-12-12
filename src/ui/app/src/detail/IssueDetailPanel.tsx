@@ -37,7 +37,7 @@ import { ProvenanceChips } from "./Provenance";
 import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
 import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
@@ -45,7 +45,7 @@ import { getIssue, getQueue, getSettings } from "@/lib/api";
 import type { AuthError } from "@/lib/api";
 import { readState } from "@/lib/page-state";
 import { selectionTarget, useSession, type Selection } from "@/lib/session";
-import { settingValueIn, statusCategory } from "@/lib/settings";
+import { settingValueIn, statusCategory, subscribeWorkspaceSettings, workspaceSettingsFor } from "@/lib/settings";
 import type { IssueDetail, UiMode } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "./parts/cn";
@@ -120,7 +120,21 @@ export function IssueDetailPanel({
    * another issue (`selectionTarget`).
    */
   const target = selectionTarget(selection);
-  const load = useCallback(() => getIssue({ ws: selection.workspace, ref: target }), [selection.workspace, target]);
+  const pinnedLoaded = useRef<{ workspace: string; id: string; version: number; detail: IssueDetail } | null>(null);
+  const load = useCallback(
+    (signal?: AbortSignal) => {
+      const hit = pinnedLoaded.current;
+      if (hit && hit.workspace === selection.workspace && hit.id === target && hit.version === session.version) {
+        pinnedLoaded.current = null;
+        return Promise.resolve(hit.detail);
+      }
+      return getIssue({ ws: selection.workspace, ref: target }, signal).then((loaded) => {
+        pinnedLoaded.current = { workspace: selection.workspace, id: loaded.issue.id, version: session.version, detail: loaded };
+        return loaded;
+      });
+    },
+    [selection.workspace, target, session.version],
+  );
   const resource = useResource(load, [selection.workspace, target, session.version], onAuthError);
   // A ticket that loaded stays when a later re-read fails, under the stale line (lib/page-state.ts).
   const state = readState(resource);
@@ -134,7 +148,7 @@ export function IssueDetailPanel({
 
   // Strict queue: the plan row that has to be taken first, read the way the Queue view reads
   // it. Only fetched when the workspace's policy is strict.
-  const queueAhead = useQueueAhead(detail, onAuthError, session.version);
+  const queueAhead = useQueueAhead(selection.workspace, detail?.issue.id, onAuthError, session.version);
   const controller = useIssueActions(session.refresh, { queueAhead, workspaces: session.workspaces.map((w) => w.slug) });
   const [requestOpen, setRequestOpen] = useState(false);
   const gateRef = useRef<HTMLDivElement>(null);
@@ -235,15 +249,33 @@ function PrimaryReason({ detail, controller }: { detail: IssueDetail; controller
 }
 
 /** The strict queue's head for this task, or null (policy off, not loaded, or nothing ahead). */
-function useQueueAhead(detail: IssueDetail | undefined, onAuthError: (error: AuthError) => void, version: number): { identifier: string; title: string } | null {
-  const ws = detail?.workspace;
-  const issueId = detail?.issue.id;
-  const settings = useResource(useCallback(() => (ws ? getSettings({ ws }) : Promise.resolve(null)), [ws]), [ws, version], onAuthError);
-  const strict = settings.data ? settingValueIn(settings.data, "queue.policy")?.value === "strict" : false;
-  const queue = useResource(useCallback(() => (ws && strict ? getQueue({ ws }) : Promise.resolve(null)), [ws, strict]), [ws, strict, version], onAuthError);
+function useQueueAhead(
+  ws: string | undefined,
+  issueId: string | undefined,
+  onAuthError: (error: AuthError) => void,
+  version: number,
+): { identifier: string; title: string } | null {
+  const cachedSettings = useSyncExternalStore(
+    subscribeWorkspaceSettings,
+    () => workspaceSettingsFor(ws),
+    () => undefined,
+  );
+  const needsSettings = Boolean(ws) && cachedSettings === undefined;
+  const settings = useResource(
+    useCallback((signal?: AbortSignal) => (needsSettings && ws ? getSettings({ ws }, signal) : Promise.resolve(null)), [needsSettings, ws]),
+    [needsSettings, ws, version],
+    onAuthError,
+  );
+  const effectiveSettings = cachedSettings ?? settings.data ?? undefined;
+  const strict = effectiveSettings ? settingValueIn(effectiveSettings, "queue.policy")?.value === "strict" : false;
+  const queue = useResource(
+    useCallback((signal?: AbortSignal) => (ws && strict ? getQueue({ ws }, signal) : Promise.resolve(null)), [ws, strict]),
+    [ws, strict, version],
+    onAuthError,
+  );
   // The member rule, as the store's strict check applies it: another member's ticket is never ahead.
   const session = useSession();
-  const isOtherMembers = useOtherMembersRule(ws, version, onAuthError as (error: Error) => void, session.issues.data);
+  const isOtherMembers = useOtherMembersRule(strict ? ws : undefined, version, onAuthError as (error: Error) => void, session.issues.data);
   return strict && queue.data && issueId ? queueAheadOf(queue.data.effective, issueId, isOtherMembers) : null;
 }
 

@@ -23,7 +23,7 @@
  * Times are relative inside today ("12 min ago") and a clock time on older days, where
  * the day heading already says the date. The exact instant is always in the tooltip.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CirclePlus,
   CircleStop,
@@ -67,8 +67,8 @@ function personKind(entry: TimelineEntry): "agent" | "human" {
 }
 
 /** 3:04 PM, in the viewer's zone. */
-const clock = (iso: string) =>
-  new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+const CLOCK = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
+const clock = (iso: string) => CLOCK.format(new Date(iso));
 
 function When({ iso, today, now }: { iso: string; today: boolean; now: Date }) {
   // Mid-line, after "moved to Backlog ·": "just now", not "Just now".
@@ -137,7 +137,7 @@ function Sentence({ entry }: { entry: TimelineEntry }) {
 }
 
 /** A system event: one quiet line on the rail. */
-export function EventRow({ entry, today, now }: { entry: TimelineEntry; today: boolean; now: Date }) {
+export const EventRow = memo(function EventRow({ entry, today, now }: { entry: TimelineEntry; today: boolean; now: Date }) {
   // Revision and checkpoint rows carry the author's own words about the change; the
   // sentence above already says "updated plan", so the words go underneath, quoted.
   const note =
@@ -195,10 +195,10 @@ export function EventRow({ entry, today, now }: { entry: TimelineEntry; today: b
       </div>
     </li>
   );
-}
+});
 
 /** A comment: a readable card with the person and the time on top. */
-export function CommentRow({ entry, today, now }: { entry: TimelineEntry; today: boolean; now: Date }) {
+export const CommentRow = memo(function CommentRow({ entry, today, now }: { entry: TimelineEntry; today: boolean; now: Date }) {
   const kind = personKind(entry);
   return (
     <li data-timeline-kind="comment" className="activity-item relative flex gap-3 py-2">
@@ -236,14 +236,17 @@ export function CommentRow({ entry, today, now }: { entry: TimelineEntry; today:
       </article>
     </li>
   );
-}
+});
 
-export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProps) {
+/**
+ * THE COMMENT BOX, on its own. Its draft is the only state a keystroke changes, so holding it
+ * here keeps typing from re-rendering the timeline above it (a hundred comments, each with
+ * its markdown).
+ */
+function CommentComposer({ workspace, issueId, onSent }: { workspace: string; issueId: string; onSent: () => void }) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string>("");
   const [sending, setSending] = useState(false);
-  const ref = detail.issue.identifier;
-  const now = useNow();
   const composer = useRef<HTMLDivElement>(null);
 
   /**
@@ -296,6 +299,56 @@ export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProp
       if (!viewport) window.removeEventListener("resize", onResize);
     };
   }, []);
+
+  const send = async () => {
+    const body = draft.trim();
+    if (!body || sending) return;
+    setSending(true);
+    setError("");
+    try {
+      // By id: the pane's issue, whatever number it holds now (`lib/write-ref.ts`).
+      const write = commentWrite(workspace, issueId, body, personActor());
+      await action(write.target, write.payload);
+      setDraft("");
+      onSent();
+    } catch (caught) {
+      // AuthError never lands here — the api client hands those to the shell, which
+      // swaps the whole page. Everything else is this tab's problem to show.
+      setError(caught instanceof ApiError ? caught.message : String(caught));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <>
+      <div
+        ref={composer}
+        data-activity-composer=""
+        className="flex scroll-mb-3 items-center gap-2 rounded-xl border border-border bg-surface-raised p-1.5 pl-3 focus-within:border-ring/60"
+      >
+        <Input
+          value={draft}
+          placeholder="Write a comment…"
+          aria-label="Add a comment"
+          className="h-9 border-0 bg-transparent px-0 text-[14px] shadow-none focus-visible:ring-0 max-sm:h-10 dark:bg-transparent"
+          onChange={(e) => setDraft(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void send();
+          }}
+        />
+        <Button className="shrink-0 max-sm:h-10" onClick={() => void send()} disabled={sending || draft.trim() === ""}>
+          Comment
+        </Button>
+      </div>
+      {error ? <p className="text-body text-[var(--status-task-blocked)]">{error}</p> : null}
+    </>
+  );
+}
+
+export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProps) {
+  const ref = detail.issue.identifier;
+  const now = useNow();
 
   // Both refetch when the issue changes under us: the panel reloads `detail` on every
   // fingerprint change, and comment count / updatedAt move whenever anything here does.
@@ -351,26 +404,11 @@ export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProp
   const minute = Math.floor(now.getTime() / 60_000);
   const days = useMemo(() => groupByDay(timeline, { now }), [timeline, minute]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const send = async () => {
-    const body = draft.trim();
-    if (!body || sending) return;
-    setSending(true);
-    setError("");
-    try {
-      // By id: the pane's issue, whatever number it holds now (`lib/write-ref.ts`).
-      const write = commentWrite(workspace, detail.issue.id, body, personActor());
-      await action(write.target, write.payload);
-      setDraft("");
-      refresh();
-      events.reload();
-    } catch (caught) {
-      // AuthError never lands here — the api client hands those to the shell, which
-      // swaps the whole page. Everything else is this tab's problem to show.
-      setError(caught instanceof ApiError ? caught.message : String(caught));
-    } finally {
-      setSending(false);
-    }
-  };
+  const reloadEvents = events.reload;
+  const onSent = useCallback(() => {
+    refresh();
+    reloadEvents();
+  }, [refresh, reloadEvents]);
 
   const loading = (events.loading && !events.data) || (revisions.loading && !revisions.data);
 
@@ -407,26 +445,7 @@ export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProp
         </section>
       ))}
 
-      <div
-        ref={composer}
-        data-activity-composer=""
-        className="flex scroll-mb-3 items-center gap-2 rounded-xl border border-border bg-surface-raised p-1.5 pl-3 focus-within:border-ring/60"
-      >
-        <Input
-          value={draft}
-          placeholder="Write a comment…"
-          aria-label="Add a comment"
-          className="h-9 border-0 bg-transparent px-0 text-[14px] shadow-none focus-visible:ring-0 max-sm:h-10 dark:bg-transparent"
-          onChange={(e) => setDraft(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void send();
-          }}
-        />
-        <Button className="shrink-0 max-sm:h-10" onClick={() => void send()} disabled={sending || draft.trim() === ""}>
-          Comment
-        </Button>
-      </div>
-      {error ? <p className="text-body text-[var(--status-task-blocked)]">{error}</p> : null}
+      <CommentComposer workspace={workspace} issueId={detail.issue.id} onSent={onSent} />
     </div>
   );
 }

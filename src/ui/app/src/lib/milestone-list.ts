@@ -19,7 +19,11 @@ export interface MilestoneListEntry {
   ws: string;
 }
 
-export type ReadMilestones = (options: { ws: string; all: boolean }) => Promise<MilestoneListRow[]>;
+export type ReadMilestones = (options: { ws: string; all: boolean }, signal?: AbortSignal) => Promise<MilestoneListRow[]>;
+export type ReadHubMilestones = (
+  options: { all: boolean },
+  signal?: AbortSignal,
+) => Promise<Array<MilestoneListRow & { workspace?: string }>>;
 
 export async function readMilestoneList(
   scope: {
@@ -32,14 +36,20 @@ export async function readMilestoneList(
     showDone: boolean;
   },
   read: ReadMilestones,
+  readHub?: ReadHubMilestones,
+  signal?: AbortSignal,
 ): Promise<MilestoneListEntry[]> {
   if (!scope.booted) return [];
   if (!scope.allWorkspaces) {
-    return (await read({ ws: scope.ws, all: scope.showDone })).map((row) => ({ row, ws: scope.ws }));
+    return (await read({ ws: scope.ws, all: scope.showDone }, signal)).map((row) => ({ row, ws: scope.ws }));
+  }
+  if (readHub) {
+    const rows = await readHub({ all: scope.showDone }, signal);
+    return rows.map((row) => ({ row, ws: row.workspace ?? "" }));
   }
   const lists = await Promise.all(
     scope.workspaces.map((slug) =>
-      read({ ws: slug, all: scope.showDone }).then(
+      read({ ws: slug, all: scope.showDone }, signal).then(
         (rows) => rows.map((row) => ({ row, ws: slug })),
         (error: unknown) => {
           if (error instanceof AuthError) throw error;

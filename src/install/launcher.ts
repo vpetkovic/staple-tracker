@@ -23,9 +23,9 @@
  * Why the launcher is Node rather than `#!/bin/sh`: it has to read JSON. A
  * shell launcher would have to `sed` a field out of `current.json`, which turns
  * every future formatting change to that file into a silent breakage of every
- * installed launcher. The cost is one extra Node startup (~40ms) on each
- * invocation; the benefit is that the pointer file stays a real JSON document
- * that only real JSON parsers read.
+ * installed launcher. Because it loads the selected ESM entrypoint in-process
+ * via dynamic `import()`, it avoids paying a second Node.js startup on every
+ * invocation while keeping the pointer file a real JSON document.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, win32 } from "node:path";
@@ -149,13 +149,13 @@ function launcherSource(): string {
 // ${LAUNCHER_MARKER} — managed by \`staple install\`. Do not edit; re-run install to refresh.
 //
 // Resolves the machine home (STAPLE_HOME > bootstrap locator > ~/.staple), then
-// <home>/${RUNTIME_DIRNAME}/${CURRENT_FILENAME}, then execs the selected runtime.
+// <home>/${RUNTIME_DIRNAME}/${CURRENT_FILENAME}, then loads the selected runtime in-process.
 // Contains no absolute path into the home, so \`staple config home --move\`
 // needs no change here.
-import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { constants, homedir as osHomeDir } from "node:os";
 import { isAbsolute, join, posix, win32 } from "node:path";
+import { pathToFileURL } from "node:url";
 
 function nonEmpty(v) { return v !== undefined && v.length > 0 ? v : undefined; }
 
@@ -204,48 +204,58 @@ if (typeof current.entrypoint !== "string" || isAbsolute(current.entrypoint)) {
   die(pointer + ': "entrypoint" must be a path relative to ' + runtime + ".");
 }
 const entry = join(runtime, ...current.entrypoint.split("/"));
-
-const child = spawn(process.execPath, [entry, ...process.argv.slice(2)], { stdio: "inherit" });
-
-// Which signals to wait on, which to pass to the runtime, and whether to die by
-// them afterwards. The table and the reasons are \`launcherSignals()\` in
-// src/install/launcher.ts.
-const SIGNALS = process.platform === "win32" ? ${JSON.stringify(launcherSignals("win32"))} : ${JSON.stringify(launcherSignals("linux"))};
-
-// Pass on the signals a user or a supervisor sends to THIS pid, so a
-// \`kill <pid>\` of the launcher stops the runtime instead of orphaning it with
-// its port still bound. A terminal's Ctrl-C reaches both processes already;
-// the runtime's handlers absorb the forwarded copy as the repeat it is.
-let received = null;
-const relays = [];
-for (const signal of SIGNALS.listen) {
-  const relay = () => {
-    received = received ?? signal;
-    if (!SIGNALS.forward.includes(signal)) return;
-    try { child.kill(signal); } catch { /* already gone */ }
-  };
-  process.on(signal, relay);
-  relays.push([signal, relay]);
+if (!existsSync(entry)) {
+  die("could not start " + entry + ": file does not exist");
 }
 
-child.on("error", (error) => die("could not start " + entry + ": " + error.message));
-child.on("exit", (code, signal) => {
-  const death = received ?? signal;
-  if (death && SIGNALS.reraise) {
-    // Die BY the signal, not with an exit code. A shell running \`staple\` in a
-    // loop or before \`||\` reads a normal exit after Ctrl-C as "the program
-    // handled it" and carries on; a death by SIGINT makes it stop, as it
-    // would for the runtime run directly. With the listeners gone the default
-    // disposition is back, so the signal ends this process; the timer is the
-    // fallback if it somehow does not.
-    for (const [name, relay] of relays) process.off(name, relay);
-    setTimeout(() => process.exit(128 + (constants.signals[death] ?? 0)), 200);
-    process.kill(process.pid, death);
-    return;
+// Which signals to observe and whether to die by them on POSIX. The table and
+// the reasons are \`launcherSignals()\` in src/install/launcher.ts.
+const SIGNALS = process.platform === "win32" ? ${JSON.stringify(launcherSignals("win32"))} : ${JSON.stringify(launcherSignals("linux"))};
+
+if (SIGNALS.reraise) {
+  let received = null;
+  const origExit = process.exit.bind(process);
+  let reraising = false;
+  const reraise = (signal) => {
+    if (reraising) return;
+    reraising = true;
+    process.removeAllListeners(signal);
+    setTimeout(() => origExit(128 + (constants.signals[signal] ?? 0)), 200).unref();
+    process.kill(process.pid, signal);
+  };
+  for (const signal of SIGNALS.listen) {
+    process.on(signal, () => {
+      received = received ?? signal;
+      // If no runtime shutdown handler is listening (e.g. SIGHUP or a short CLI command),
+      // die by the signal immediately; otherwise let the runtime finish shutting down
+      // and re-raise the signal when it exits (via process.exit() or natural drain).
+      if (process.listenerCount(signal) <= 1) reraise(signal);
+    });
   }
-  if (death) process.exit(128 + (constants.signals[death] ?? 0));
-  process.exit(code ?? 1);
-});
+  process.exit = (code) => {
+    if (received) {
+      reraise(received);
+      return;
+    }
+    return origExit(code);
+  };
+  // Cover abort-and-drain commands (such as \`run drive\` and cloud heartbeat) that
+  // handle SIGINT/SIGTERM without calling process.exit() directly.
+  process.once("exit", () => {
+    if (received && !reraising) {
+      reraising = true;
+      process.removeAllListeners(received);
+      process.kill(process.pid, received);
+    }
+  });
+}
+
+process.argv[1] = entry;
+try {
+  await import(pathToFileURL(entry).href);
+} catch (error) {
+  die("could not start " + entry + ": " + (error?.message ?? String(error)));
+}
 `;
 }
 

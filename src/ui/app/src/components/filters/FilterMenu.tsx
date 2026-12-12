@@ -33,7 +33,7 @@ import { useOptionalSession } from "@/lib/session";
  * `FilterContext` those three need through to `options`, `matches` and `format`. A dimension
  * that does not need the context never sees it.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   Command,
@@ -143,6 +143,11 @@ export function FilterMenuBody({
   // build lands there rather than rendering an empty menu with no way out.
   const planningEnabled = useOptionalSession()?.planningEnabled === true;
   const dimension = page === null || (page === "horizon" && !planningEnabled) ? null : (findFilterDimension(page) ?? null);
+  // Counted over every row on the page: once per page shown and per change of the rows, not per render.
+  const options = useMemo(
+    () => (dimension ? filterDimensionOptions(dimension.id, rows, context) : []),
+    [dimension, rows, context],
+  );
 
   return (
       <div data-filter-menu={dimension ? dimension.id : "root"}>
@@ -202,7 +207,7 @@ export function FilterMenuBody({
             <CommandList>
               <CommandEmpty>nothing to filter by</CommandEmpty>
               <CommandGroup>
-                {filterDimensionOptions(dimension.id, rows, context).map((option) => {
+                {options.map((option) => {
                   const checked = (state.dims[dimension.id] ?? []).includes(option.value);
                   return (
                     <CommandItem

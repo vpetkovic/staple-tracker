@@ -33,6 +33,14 @@ const runtime = vi.hoisted(() => {
     useCallback<T>(fn: T) {
       return slot(() => fn)[1];
     },
+    useMemo<T>(make: () => T, deps: readonly unknown[]) {
+      const i = cursor++;
+      const prev = slots.get(i) as { deps: readonly unknown[]; value: T } | undefined;
+      if (prev && deps.length === prev.deps.length && deps.every((dep, k) => Object.is(dep, prev.deps[k]))) return prev.value;
+      const value = make();
+      slots.set(i, { deps, value });
+      return value;
+    },
     useEffect(effect: () => (() => void) | void, deps: readonly unknown[]) {
       const i = cursor++;
       const prev = slots.get(i) as Effect | undefined;
@@ -118,5 +126,50 @@ describe("useResource across a change of scope", () => {
     const { answered } = await show("web", async () => Promise.reject(signedOut), onAuthError);
     expect(onAuthError).toHaveBeenCalledWith(signedOut);
     expect(answered).toMatchObject({ data: undefined, error: undefined, loading: true });
+  });
+
+  it("aborts an in-flight read when deps change and ignores AbortError", async () => {
+    const signals: AbortSignal[] = [];
+    const load = (signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return new Promise<string[]>((resolve, reject) => {
+        if (signals.length === 1) {
+          signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          return;
+        }
+        resolve(["SECOND"]);
+      });
+    };
+    const read = (ver: number) => runtime.render(() => useResource(load, [ver], () => {}));
+    read(1);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+    read(2);
+    expect(signals[0]!.aborted).toBe(true);
+    await settle();
+    expect(read(2)).toMatchObject({ data: ["SECOND"], error: undefined, loading: false });
+  });
+});
+
+describe("useResource identity", () => {
+  it("hands back the same object while nothing about the read changed", async () => {
+    const rows = ["A"];
+    const read = (ver: number) => runtime.render(() => useResource(() => Promise.resolve(rows), [ver], () => {}, "ws"));
+    read(1);
+    await settle();
+    const first = read(1);
+    expect(first).toMatchObject({ data: rows, loading: false });
+    expect(read(1)).toBe(first);
+  });
+
+  it("treats the same answer to a refetch as no change", async () => {
+    const constant = { q: "", ids: [] as string[] };
+    const read = (ver: number) => runtime.render(() => useResource(() => Promise.resolve(constant), [ver], () => {}, "ws"));
+    read(1);
+    await settle();
+    const first = read(1);
+    read(2);
+    await settle();
+    expect(read(2)).toBe(first);
   });
 });

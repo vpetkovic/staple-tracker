@@ -168,15 +168,26 @@ describe("a parent's subtree pull requests on every surface", () => {
   });
 
   it("the rows read every parent's set in one subtree walk over the one pull request read", async () => {
-    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    // Watch statement executions rather than `prepare`: cached statements are compiled once
+    // and reused across requests, so counting `get`/`all` checks the actual query count.
+    const probe = new DatabaseSync(":memory:");
+    const proto = Object.getPrototypeOf(probe.prepare("SELECT 1")) as Record<"get" | "all", (...args: unknown[]) => unknown>;
+    probe.close();
+    const originals = { get: proto.get, all: proto.all };
+    const sql: string[] = [];
+    for (const verb of ["get", "all"] as const) {
+      proto[verb] = function (this: { sourceSQL?: string }, ...args: unknown[]) {
+        if (typeof this.sourceSQL === "string") sql.push(this.sourceSQL);
+        return originals[verb].apply(this, args);
+      };
+    }
     try {
       await http("/api/issues?ws=app");
-      const sql = prepare.mock.calls.map(([text]) => String(text));
       // Two parents on the page (the epic, the quiet parent), one walk; the rows' pull requests read once.
       expect(sql.filter((text) => text.includes("WITH RECURSIVE sub(root"))).toHaveLength(1);
       expect(sql.filter((text) => text.includes("r.kind='pull_request'"))).toHaveLength(1);
     } finally {
-      prepare.mockRestore();
+      Object.assign(proto, originals);
     }
   });
 

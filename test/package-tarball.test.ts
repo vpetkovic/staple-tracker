@@ -174,7 +174,8 @@ describe("the packed artifact", () => {
     // src/ui/app, so they are matched by shape. Everything else is pinned exactly:
     // adding a file to the published payload has to change this list.
     const hashed = tarballEntries.filter((entry) => entry.startsWith("assets/assets/"));
-    expect(tarballEntries.filter((entry) => !hashed.includes(entry))).toEqual([
+    const runtimeChunks = tarballEntries.filter((entry) => entry.startsWith("chunks/"));
+    expect(tarballEntries.filter((entry) => !hashed.includes(entry) && !runtimeChunks.includes(entry))).toEqual([
       "LICENSE",
       "README.md",
       "THIRD-PARTY-NOTICES.md",
@@ -188,24 +189,33 @@ describe("the packed artifact", () => {
       "views/queue.html",
       "views/ticket.html",
     ]);
+    expect(runtimeChunks.length).toBeGreaterThan(0);
+    for (const entry of runtimeChunks) {
+      expect(entry).toMatch(/^chunks\/[\w.-]+\.mjs$/);
+    }
     expect(hashed.length).toBeGreaterThan(0);
-    // Three shapes, and only three. The bundle pair (index-<hash>.js/css); the
-    // two Geist variable fonts vendored by the design layer (STA-86) — which are
-    // emitted by Vite as content-hashed assets exactly like the bundle is; and
-    // `icon-previews.generated-<hash>.js`, the LAZY chunk R5d (STA-184) split the
-    // Lucide components into so the glyph picker can preview the whole catalog
-    // without the main view carrying ~140 kB gzipped of icons it never draws
-    // (design/web-ui.md, "Glyph picker"). It ships because the picker fetches it at
-    // runtime; a build that folded it back into the bundle is the regression.
-    // Anything else appearing under assets/ is a payload regression, which is the
+    // Three shapes, and only three. The first bundle (index-<hash>.js/css, the Tasks
+    // page); the LAZY chunks the page loads when it first needs them
+    // (chunk-<name>-<hash>.js, plus a stylesheet for the few that carry one): every other
+    // view, the detail drawer, the dialogs, and `icon-previews.generated`, the Lucide
+    // components the glyph picker previews (design/web-ui.md, "Glyph picker"); and the two
+    // Geist variable fonts vendored by the design layer, content-hashed like the
+    // rest. Anything else appearing under assets/ is a payload regression, which is the
     // whole point of matching by shape instead of counting files.
     for (const entry of hashed) {
       expect(entry).toMatch(
-        /^assets\/assets\/(index-[\w-]+\.(js|css)|icon-previews\.generated-[\w-]+\.js|Geist(Mono)?-Variable-[\w-]+\.woff2)$/,
+        /^assets\/assets\/(index-[\w-]{8}\.(js|css)|chunk-[\w.-]+-[\w-]{8}\.(js|css)|Geist(Mono)?-Variable-[\w-]+\.woff2)$/,
       );
     }
-    // The lazy chunk is exactly one file, and it is separate from the bundle.
-    expect(hashed.filter((entry) => entry.includes("icon-previews.generated-"))).toHaveLength(1);
+    // Exactly one first bundle: a second `index-` file would be a lazy chunk named like the
+    // entry, which is what the `chunk-` prefix (vite.config.ts) exists to rule out.
+    expect(hashed.filter((entry) => /\/index-[\w-]+\.js$/.test(entry))).toHaveLength(1);
+    expect(hashed.filter((entry) => /\/index-[\w-]+\.css$/.test(entry))).toHaveLength(1);
+    // The heavy surfaces are split out of the first bundle, each once. A build that folded
+    // one back in (a static import of a view, the drawer or the icon catalog) is the regression.
+    for (const lazy of ["GraphView", "IssueDetailPanel", "SettingsDialog", "icon-catalog", "icon-previews.generated"]) {
+      expect(hashed.filter((entry) => entry.startsWith(`assets/assets/chunk-${lazy}-`) && entry.endsWith(".js")), lazy).toHaveLength(1);
+    }
     // Named explicitly so a font silently failing to bundle — which degrades the
     // whole app to a fallback typeface without breaking anything — fails here.
     expect(hashed.filter((entry) => entry.endsWith(".woff2"))).toHaveLength(2);
@@ -219,12 +229,25 @@ describe("the packed artifact", () => {
   });
 
   it("leaves only Node built-ins as imports of the bundle", () => {
-    const bundle = readFileSync(join(prefix, "node_modules", "staple-cli", "staple.mjs"), "utf8");
-    // Top-level import statements are the only place an unresolved specifier can hide;
-    // esbuild emits them all in a block at the head of the file.
-    const specifiers = [...bundle.matchAll(/^import\s[^;]*?from\s*"([^"]+)";$/gm)].map((m) => m[1]);
+    const pkgDir = join(prefix, "node_modules", "staple-cli");
+    const files = [
+      join(pkgDir, "staple.mjs"),
+      ...tarballEntries.filter((entry) => entry.startsWith("chunks/")).map((entry) => join(pkgDir, entry)),
+    ];
+    const specifiers: string[] = [];
+    // esbuild emits all static ESM imports at the head of each module; match exact
+    // static ESM import grammar (named, namespace, default, or side-effect).
+    const staticImport =
+      /(?:^|[;\n])import(?:\s*(?:\{[^}]*\}|\*\s*as\s+[\w$]+|[\w$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s*as\s+[\w$]+))?)\s*from\s*|\s*)"([^"]+)"/g;
+    for (const file of files) {
+      const code = readFileSync(file, "utf8");
+      for (const match of code.matchAll(staticImport)) {
+        const spec = match[1];
+        if (spec && !spec.startsWith("./") && !spec.startsWith("../")) specifiers.push(spec);
+      }
+    }
     expect(specifiers.length).toBeGreaterThan(0);
-    expect(specifiers.filter((s) => !s!.startsWith("node:"))).toEqual([]);
+    expect(specifiers.filter((s) => !s.startsWith("node:"))).toEqual([]);
   });
 });
 

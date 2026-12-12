@@ -35,7 +35,7 @@
  * can always carry a status that was added a second ago by another process, and a render
  * path is the worst possible place to discover that.
  */
-import { AuthError, getSettings } from "./api";
+import { AuthError, getAllSettings, getSettings } from "./api";
 import { fallbackKindAppearance, type KindAppearance, type KindRow } from "./kind-appearance";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
@@ -228,11 +228,47 @@ const EMPTY_REGISTRY: Pick<WorkspaceSettingsEnvelope, "registry" | "values" | "u
 // ---------------------------------------------------------------- the snapshot
 
 let current: WorkspaceSettingsEnvelope = { ...SEED, ...EMPTY_REGISTRY };
+const byWorkspace = new Map<string, WorkspaceSettingsEnvelope>();
 const listeners = new Set<() => void>();
+
+/**
+ * What `current` was serialised to when it was published, so an identical answer can be
+ * recognised. The poll refetches the vocabulary on every data change, and nine times out of
+ * ten it comes back unchanged; notifying on those would re-render every glyph on the page.
+ */
+let currentFingerprint = JSON.stringify(current);
+
+/**
+ * Lookups by id, built once per published vocabulary. Every row on the page asks for its
+ * status's category, label and rank and its kind's appearance, several times per render,
+ * and a linear scan per ask adds up across a few hundred rows.
+ */
+interface VocabularyIndex {
+  statuses: Map<string, WorkspaceStatus>;
+  kinds: Map<string, KindRow>;
+  groupRank: Map<string, number>;
+}
+
+function indexVocabulary(envelope: WorkspaceSettingsEnvelope): VocabularyIndex {
+  return {
+    statuses: new Map(envelope.statuses.map((status) => [status.id, status])),
+    kinds: new Map(envelope.kinds.map((kind) => [kind.id, kind])),
+    // First occurrence wins, which is what `indexOf` on the array answered.
+    groupRank: envelope.groupOrder.reduce((ranks, id, index) => (ranks.has(id) ? ranks : ranks.set(id, index)), new Map<string, number>()),
+  };
+}
+
+let vocabularyIndex: VocabularyIndex = indexVocabulary(current);
 
 /** What the server last said. Never null — see "the seed is not a placeholder" above. */
 export function workspaceSettings(): WorkspaceSettingsEnvelope {
   return current;
+}
+
+/** The most recently fetched settings envelope for one workspace, when already loaded. */
+export function workspaceSettingsFor(ws: string | undefined): WorkspaceSettingsEnvelope | undefined {
+  if (!ws) return undefined;
+  return byWorkspace.get(ws) ?? (current.workspace === ws ? current : undefined);
 }
 
 /**
@@ -245,12 +281,21 @@ export function workspaceSettings(): WorkspaceSettingsEnvelope {
  * know that settings have definitions.
  */
 export function publishWorkspaceSettings(next: WorkspaceSettings | WorkspaceSettingsEnvelope): void {
-  current = { ...EMPTY_REGISTRY, ...next };
-  for (const listener of [...listeners]) listener();
+  const candidate = { ...EMPTY_REGISTRY, ...next };
+  const fingerprint = JSON.stringify(candidate);
+  // The same vocabulary again keeps its identity and wakes nobody.
+  if (fingerprint !== currentFingerprint) {
+    current = candidate;
+    currentFingerprint = fingerprint;
+    vocabularyIndex = indexVocabulary(current);
+  }
+  if (current.workspace) byWorkspace.set(current.workspace, current);
+  if (current === candidate) for (const listener of [...listeners]) listener();
 }
 
 /** Back to the built-in seed. Exists for tests; nothing in the app calls it. */
 export function resetWorkspaceSettings(): void {
+  byWorkspace.clear();
   publishWorkspaceSettings(SEED);
 }
 
@@ -293,11 +338,11 @@ export function subscribeWorkspaceSettings(listener: () => void): () => void {
 // ---------------------------------------------------------------- plain accessors
 
 function statusById(id: StatusId): WorkspaceStatus | undefined {
-  return current.statuses.find((status) => status.id === id);
+  return vocabularyIndex.statuses.get(id);
 }
 
 function kindById(id: string): KindRow | undefined {
-  return current.kinds.find((kind) => kind.id === id);
+  return vocabularyIndex.kinds.get(id);
 }
 
 /**
@@ -329,6 +374,16 @@ export function kindAppearance(id: string): KindAppearance {
  * so one save re-renders every mounted glyph. The server snapshot is the same getter,
  * because these components are rendered to a string in tests.
  */
+/**
+ * Subscribe a component to the vocabulary: it re-renders when a CHANGED vocabulary is
+ * published, never on a poll that answered the same. For a memoized component (a list row)
+ * whose statuses and kinds are read through the accessors above, which a parent's re-render
+ * no longer reaches.
+ */
+export function useVocabulary(): WorkspaceSettingsEnvelope {
+  return useSyncExternalStore(subscribeWorkspaceSettings, workspaceSettings, workspaceSettings);
+}
+
 export function useKindAppearance(id: string): KindAppearance {
   useSyncExternalStore(subscribeWorkspaceSettings, workspaceSettings, workspaceSettings);
   return kindAppearance(id);
@@ -425,8 +480,7 @@ export function configuredPickupOrder(): StatusId[] {
 
 /** Sort key for a status: its index in `configuredGroupOrder()`; unknown ids sort last. */
 export function statusRank(id: StatusId): number {
-  const index = configuredGroupOrder().indexOf(id);
-  return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+  return vocabularyIndex.groupRank.get(id) ?? Number.MAX_SAFE_INTEGER;
 }
 
 /** Every configured kind id, in configured order. O1a (STA-124) consumes this. */
@@ -570,13 +624,24 @@ export function useWorkspaceSettings(options: {
   useEffect(() => {
     if (wait) return;
     let alive = true;
+    const controller = new AbortController();
     const slugs = allKey ? allKey.split(",") : [];
     const read =
       slugs.length > 0
-        ? Promise.all(slugs.map((slug) => getSettings({ ws: slug }))).then(
-            (envelopes) => mergeWorkspaceVocabularies(envelopes as WorkspaceSettingsEnvelope[])!,
-          )
-        : getSettings({ ws });
+        ? getAllSettings(controller.signal).then(({ workspaces }) => {
+            byWorkspace.clear();
+            const map = new Map<string, WorkspaceSettingsEnvelope>();
+            for (const env of workspaces) {
+              const full = { ...EMPTY_REGISTRY, ...env };
+              if (full.workspace) {
+                byWorkspace.set(full.workspace, full);
+                map.set(full.workspace, full);
+              }
+            }
+            const ordered = slugs.map((slug) => map.get(slug)).filter((e): e is WorkspaceSettingsEnvelope => e !== undefined);
+            return mergeWorkspaceVocabularies(ordered.length > 0 ? ordered : workspaces)!;
+          })
+        : getSettings({ ws }, controller.signal);
     read
       .then((next) => {
         if (!alive) return;
@@ -586,7 +651,7 @@ export function useWorkspaceSettings(options: {
         publishWorkspaceSettings(next);
       })
       .catch((caught: unknown) => {
-        if (!alive) return;
+        if (!alive || controller.signal.aborted) return;
         if (caught instanceof AuthError) {
           onAuthError?.(caught);
           return;
@@ -598,6 +663,7 @@ export function useWorkspaceSettings(options: {
       });
     return () => {
       alive = false;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws, allKey, version, nonce, wait]);

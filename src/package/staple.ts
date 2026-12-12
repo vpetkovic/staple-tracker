@@ -8,9 +8,8 @@
  * src/cli.ts calls main() as it loads, src/mcp.ts awaits server.connect() as it loads
  * — so neither can be statically imported without running.
  *
- * Hence the dynamic imports below. esbuild inlines them into the single output bundle
- * without code splitting while keeping them lazily evaluated, so one staple.mjs holds
- * both surfaces and exactly one of them ever executes.
+ * Hence the dynamic imports below. esbuild splits them into lazy chunks under
+ * chunks/ beside staple.mjs so only the dispatched surface is read and evaluated.
  *
  * This file is the only place the two surfaces are chosen between. It deliberately does
  * not parse anything else: every other flag belongs to the surface it is dispatched to.

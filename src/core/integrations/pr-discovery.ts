@@ -141,7 +141,8 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
   const attempt = async <T>(connection: ProviderConnection, key: string, read: () => Promise<T>): Promise<T | null> => {
     try {
       const value = await read();
-      deps.recordSuccess(connection);
+      // Do not flip a connection back to healthy if a concurrent sibling attempt already marked it failed.
+      if (readers.get(connection.id) !== null) deps.recordSuccess(connection);
       return value;
     } catch (error) {
       if (!(error instanceof StapleError)) throw error;
@@ -207,17 +208,43 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
     .filter(({ resource }) => !seen.has(`${resource.ref.host}/${resource.ref.containerId}#${resource.ref.id}`))
     .sort((a, b) => (a.pr.fetchedAt ?? "").localeCompare(b.pr.fetchedAt ?? ""))
     .slice(0, REFRESH_LIMIT);
-  for (const { resource } of stale) {
-    const target = repositories.find((t) => t.host === resource.ref.host && t.containerId === resource.ref.containerId);
-    if (!target) continue; // outside the mapping: never read
-    const served = readerFor(target);
-    if (!served) continue;
-    const item = await attempt(served.connection, target.key, () => served.reader.pullRequestDetails(resource.ref));
-    if (item) {
-      links.remember(item, deps.actor);
-      report.refreshed += 1;
-    }
-  }
+  const REFRESH_CONCURRENCY = 4;
+  const refreshQueue = stale
+    .map(({ resource }) => {
+      const target = repositories.find((t) => t.host === resource.ref.host && t.containerId === resource.ref.containerId);
+      return target ? { resource, target } : null; // outside the mapping: never read
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  let nextIdx = 0;
+  let aborted = false;
+  let firstError: unknown = null;
+  const workerCount = Math.min(REFRESH_CONCURRENCY, refreshQueue.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        if (aborted) return;
+        const index = nextIdx++;
+        if (index >= refreshQueue.length) return;
+        const { resource, target } = refreshQueue[index]!;
+        const served = readerFor(target);
+        if (!served) continue;
+        try {
+          const item = await attempt(served.connection, target.key, () => served.reader.pullRequestDetails(resource.ref));
+          if (aborted) return;
+          if (item) {
+            links.remember(item, deps.actor);
+            report.refreshed += 1;
+          }
+        } catch (error) {
+          aborted = true;
+          if (firstError === null) firstError = error;
+          return;
+        }
+      }
+    }),
+  );
+  if (firstError !== null) throw firstError;
   return finish();
 }
 

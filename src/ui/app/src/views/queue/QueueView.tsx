@@ -601,11 +601,24 @@ function isResolvedStatus(status: IssueStatus): boolean {
  * has it, else the plan entry's or the wire's, with the holder the queue names, so a claimed
  * row's menu still says who holds it.
  */
+/** First row per identifier, built once per list: `menuState` is asked for every row. */
+const firstByIdentifier = new WeakMap<readonly object[], Map<string, unknown>>();
+function firstOf<T extends object>(rows: readonly T[] | undefined, identifier: string, key: (row: T) => string): T | undefined {
+  if (!rows) return undefined;
+  let index = firstByIdentifier.get(rows) as Map<string, T> | undefined;
+  if (!index) {
+    index = new Map();
+    for (const row of rows) if (!index.has(key(row))) index.set(key(row), row);
+    firstByIdentifier.set(rows, index);
+  }
+  return index.get(identifier);
+}
+
 function menuState(queue: QueueSection, identifier: string, queuedIds: ReadonlySet<string>) {
-  const wire = queue.view?.effective.find((row) => row.identifier === identifier);
+  const wire = firstOf(queue.view?.effective, identifier, (row) => row.identifier);
   const issue: Issue | undefined =
     queue.known.get(identifier)?.issue ??
-    queue.rows.find((plan) => plan.entry.identifier === identifier)?.row.issue ??
+    firstOf(queue.rows, identifier, (plan) => plan.entry.identifier)?.row.issue ??
     (wire ? issueFromEffective(wire) : undefined);
   if (!issue) return { queued: queuedIds.has(identifier), heldBy: null };
   const holder = issue.checkoutAgent ?? wire?.claim?.heldBy ?? (typeof wire?.detail?.heldBy === "string" ? wire.detail.heldBy : null);

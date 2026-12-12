@@ -14,6 +14,7 @@ import { resumeGapsOf, viewsOfIssue, type AttemptView } from "./attempt-derive.j
 import { inferredEndsOf, issueEffort } from "./effort.js";
 import { attemptBurn, type AttemptBurn } from "./read-budget.js";
 import { qualifyAttempts, type QualifiedAttempt } from "./attempt-quality.js";
+import { stmt } from "../db.js";
 import {
   afterPosition,
   coverage,
@@ -74,11 +75,11 @@ function endOfView(view: AttemptView): string {
  * did not run.
  */
 function beforeCaptureGap(db: DatabaseSync, issueId: string, now: string): CoverageGap | null {
-  const issue = db.prepare("SELECT started_at, completed_at, cancelled_at FROM issues WHERE id = ?").get(issueId) as
+  const issue = stmt(db, "SELECT started_at, completed_at, cancelled_at FROM issues WHERE id = ?").get(issueId) as
     | { started_at: string | null; completed_at: string | null; cancelled_at: string | null }
     | undefined;
   if (!issue || issue.started_at === null) return null;
-  const began = (db.prepare("SELECT MIN(started_at) AS t FROM attempts WHERE provenance = 'recorded'").get() as { t: string | null }).t;
+  const began = (stmt(db, "SELECT MIN(started_at) AS t FROM attempts WHERE provenance = 'recorded'").get() as { t: string | null }).t;
   if (began !== null && began <= issue.started_at) return null;
   const issueEnd = issue.completed_at ?? issue.cancelled_at ?? now;
   const to = began !== null && began < issueEnd ? began : issueEnd;
@@ -111,7 +112,7 @@ export function listAttempts(db: DatabaseSync, issueId: string, request: PageReq
   // without attempts (design/timing-semantics.md, "Missingness for the new fields"): it never
   // started, or it has a start and no attempt, which capture began too late to see or a
   // derived flip opened without one.
-  const started = (db.prepare("SELECT started_at FROM issues WHERE id = ?").get(issueId) as { started_at: string | null } | undefined)?.started_at ?? null;
+  const started = (stmt(db, "SELECT started_at FROM issues WHERE id = ?").get(issueId) as { started_at: string | null } | undefined)?.started_at ?? null;
   return { ...page, coverage: coverage(from, to, page.items.length, gaps, started === null ? "never_started" : "no_worker_attempt") };
 }
 
@@ -153,7 +154,7 @@ export function attemptDetail(
   context: { home: string; device: string | null; slug: string; now?: string } & PageRequest,
 ): AttemptDetail {
   const now = context.now ?? nowIso();
-  const row = db.prepare("SELECT issue_id FROM attempts WHERE id = ?").get(attemptId) as { issue_id: string } | undefined;
+  const row = stmt(db, "SELECT issue_id FROM attempts WHERE id = ?").get(attemptId) as { issue_id: string } | undefined;
   if (!row) throw new StapleError("not_found", `No attempt "${attemptId}" in workspace ${context.slug}. Attempt ids are the \`id\` field of an attempt.`);
   const views = viewsOfIssue(db, row.issue_id, now);
   const attempt = views.find((view) => view.id === attemptId)!;

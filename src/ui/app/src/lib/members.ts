@@ -89,13 +89,31 @@ export function memberInitials(name: string): string {
   return (words[0] ?? "?").slice(0, 2).toUpperCase();
 }
 
+let membersCacheVersion = -1;
+const membersCacheByWs = new Map<string, Promise<UiMembersCache | null>>();
+
+function fetchMembersCacheForVersion(ws: string, version: number): Promise<UiMembersCache | null> {
+  if (version !== membersCacheVersion) {
+    membersCacheVersion = version;
+    membersCacheByWs.clear();
+  }
+  const existing = membersCacheByWs.get(ws);
+  if (existing) return existing;
+  const pending = getMembersCache({ ws: ws || undefined }).catch((error: unknown) => {
+    if (membersCacheByWs.get(ws) === pending) membersCacheByWs.delete(ws);
+    throw error;
+  });
+  membersCacheByWs.set(ws, pending);
+  return pending;
+}
+
 /**
  * The member list for one workspace, refetched on the page's poll. Null while loading, in
  * All workspaces (each workspace has its own members), and when there is none.
  */
 export function useMembersCache(ws: string | undefined, version: number, onAuthError: (error: Error) => void): UiMembersCache | null {
   const resource = useResource<UiMembersCache | null>(
-    () => (ws === undefined ? Promise.resolve(null) : getMembersCache({ ws: ws || undefined })),
+    () => (ws === undefined ? Promise.resolve(null) : fetchMembersCacheForVersion(ws, version)),
     [ws, version],
     onAuthError as never,
   );

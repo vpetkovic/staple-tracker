@@ -176,10 +176,10 @@ describe("a fresh repo-local `staple init`", () => {
       // 016-milestone-goals, to "17" by 017-derived-status, to "18" by
       // 018-attachments, to "19" by 019-instruction-documents, to "20" by 020-plan-fields and to
       // "21" by 021-plan-delivered, then "22" by 022-external-links, "23" by 023, "24" by
-      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored and "30" by 030-plan-blockers; the TEXT
+      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers and "31" by 031-perf-indexes; the TEXT
       // typing is the characterization, the number
       // just tracks the migration list.
-      { key: "schema_version", value: "30" },
+      { key: "schema_version", value: "31" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "metarepo" },
     ]);
@@ -207,18 +207,26 @@ describe("a fresh repo-local `staple init`", () => {
       "index:comments_issue_idx",
       "index:events_dedup_uq",
       "index:events_issue_idx",
+      // 031-perf-indexes: nine read indexes for the hot list and view queries, here and below.
+      "index:events_kind_issue_seq_idx",
+      "index:events_kind_seq_idx",
       "index:external_links_resource_idx",
+      "index:external_resources_kind_idx",
+      "index:external_resources_url_idx",
       "index:issues_assignee_status_idx",
       // STA-143: the partial index 006 creates over active gates — the "what
       // needs a human" query, indexed only over the handful of rows that ever
       // hold one.
       "index:issues_gate_state_idx",
       "index:issues_idempotency_uq",
+      "index:issues_kind_idx",
       "index:issues_live_origin_uq",
       "index:issues_normalized_title_open_idx",
+      "index:issues_origin_idx",
       "index:issues_parent_idx",
       // 026-idea-numbers: the number a promoted idea keeps, looked up by reference.
       "index:issues_plan_idea_number",
+      "index:issues_plan_maturity_idx",
       // 020-plan-fields: the partial index that says planning is on.
       "index:issues_plan_ranked_idx",
       // 028-plan-ticket-number: the ticket number a converted idea keeps, looked up by reference.
@@ -231,6 +239,7 @@ describe("a fresh repo-local `staple init`", () => {
       // STA-172 (007-milestones): the two milestone tables, their primary keys,
       // the (milestone_id, rank) uniqueness and the member-order index.
       "index:milestone_members_milestone_idx",
+      "index:plan_links_issue_idx",
       // 020-plan-fields: the membership the plan derives, read in each milestone's order.
       "index:plan_members_milestone_idx",
       "index:relations_blocked_idx",
@@ -238,6 +247,7 @@ describe("a fresh repo-local `staple init`", () => {
       // 015-autopilot-runs: the one-live-run-per-actor-per-scope rule, and the run list's order.
       "index:runs_live_scope_uq",
       "index:runs_started_idx",
+      "index:runs_state_scope_idx",
       // 018-attachments: the two tables' primary keys.
       "index:sqlite_autoindex_attachment_bytes_1",
       "index:sqlite_autoindex_attachments_1",
@@ -535,9 +545,9 @@ describe("global workspaces", () => {
       { key: "milestone_status_rederived", value: "1" },
       { key: "next_issue_number", value: "3" },
       { key: "prefix", value: "SOL" },
-      // WORKSPACE_SCHEMA_VERSION — 29 since 029-plan-explored. The hub beside it
+      // WORKSPACE_SCHEMA_VERSION — 31 since 031-perf-indexes. The hub beside it
       // is still 8; the two databases version independently.
-      { key: "schema_version", value: "30" },
+      { key: "schema_version", value: "31" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "solo" },
     ]);

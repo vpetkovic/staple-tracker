@@ -522,9 +522,12 @@ interface RunRow {
   started_at: string;
   updated_at: string;
   ended_at: string | null;
+  /** Joined in by `list`; absent from a plain `SELECT * FROM runs`. */
+  scope_identifier?: string | null;
 }
 
 interface TicketRow {
+  run_id: string;
   seq: number;
   issue_id: string;
   identifier: string;
@@ -660,13 +663,31 @@ export class RunStore {
 
   /** The actor's live runs, or with `all` every run of every actor, newest first. */
   list(options: { actor?: string | null; all?: boolean } = {}): Run[] {
+    // The scope's identifier joined in, and every run's tickets and goal children read once
+    // for the page: these were three reads per run.
+    const select = `SELECT r.*, s.identifier AS scope_identifier FROM runs r LEFT JOIN issues s ON s.id = r.scope_issue_id`;
     const rows =
       options.all === true
-        ? (this.db.prepare("SELECT * FROM runs ORDER BY started_at DESC, id DESC").all() as unknown as RunRow[])
-        : (this.db
-            .prepare(`SELECT * FROM runs WHERE actor = ? AND state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")}) ORDER BY started_at DESC, id DESC`)
+        ? (this.store.stmt(`${select} ORDER BY r.started_at DESC, r.id DESC`).all() as unknown as RunRow[])
+        : (this.store
+            .stmt(`${select} WHERE r.actor = ? AND r.state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")}) ORDER BY r.started_at DESC, r.id DESC`)
             .all(options.actor ?? "", ...LIVE_RUN_STATES) as unknown as RunRow[]);
-    return rows.map((row) => this.toRun(row));
+    if (rows.length === 0) return [];
+    const ticketsOf = new Map<string, TicketRow[]>();
+    for (let at = 0; at < rows.length; at += 500) {
+      const ids = rows.slice(at, at + 500).map((row) => row.id);
+      const tickets = this.db
+        .prepare(`SELECT * FROM run_tickets WHERE run_id IN (${ids.map(() => "?").join(",")}) ORDER BY run_id, seq`)
+        .all(...ids) as unknown as TicketRow[];
+      for (const ticket of tickets) {
+        const list = ticketsOf.get(ticket.run_id);
+        if (list) list.push(ticket);
+        else ticketsOf.set(ticket.run_id, [ticket]);
+      }
+    }
+    const goals = rows.some((row) => row.goal_gate_owner !== null && row.goal_child_cap !== null);
+    const childrenOf = goals ? this.childrenByRun() : new Map<string, RunGoal["children"]>();
+    return rows.map((row) => this.toRun(row, { tickets: ticketsOf.get(row.id) ?? [], children: childrenOf.get(row.id) ?? [] }));
   }
 
   /**
@@ -740,7 +761,7 @@ export class RunStore {
   private takeInstructions(row: RunRow, issueId: string, run: Run): { instructions: ResolvedInstruction[]; instructionsChanged: InstructionChange[] } {
     const instructions = resolveInstructions(this.db, issueId, { runId: row.id, planning: this.store.planningOn() });
     const instructionsChanged = this.pendingInstructionChanges(run);
-    this.db.prepare("UPDATE runs SET instructions_seq = ? WHERE id = ?").run(latestEventSeq(this.db), row.id);
+    this.store.stmt("UPDATE runs SET instructions_seq = ? WHERE id = ?").run(latestEventSeq(this.db), row.id);
     return { instructions, instructionsChanged };
   }
 
@@ -793,8 +814,7 @@ export class RunStore {
       else waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: row.eligibility, reason: row.reason });
     }
 
-    const unresolved = (this.db
-      .prepare("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, unblock_owner, unblock_action FROM issues ORDER BY identifier")
+    const unresolved = (this.store.stmt("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, unblock_owner, unblock_action FROM issues ORDER BY identifier")
       .all() as Array<{ id: string; identifier: string; status: string; gate_state: string | null; gate_owner: string | null; gate_requested_by: string | null; unblock_owner: string | null; unblock_action: string | null }>)
       .filter((row) => inScope(row.id) && !this.store.isResolvedStatus(row.status));
     // A goal run's gate on this goal run's milestone holds the close for review; it is not a stop.
@@ -835,7 +855,7 @@ export class RunStore {
   /** The goal check's input: null unless the run is a goal run over a milestone nobody resolved. */
   private goalFacts(run: Run): RunGoalFacts | null {
     if (run.goal === null || run.scope.kind !== "milestone") return null;
-    const milestone = this.db.prepare("SELECT identifier, status FROM issues WHERE id = ?").get(run.scope.issueId) as
+    const milestone = this.store.stmt("SELECT identifier, status FROM issues WHERE id = ?").get(run.scope.issueId) as
       | { identifier: string; status: string }
       | undefined;
     if (!milestone || this.store.isResolvedStatus(milestone.status)) return null;
@@ -860,8 +880,7 @@ export class RunStore {
   /** The goal as every answer carries it; null on a run that is not a goal run, or whose milestone is gone. */
   goalReport(run: Pick<Run, "scope" | "goal">): RunGoalReport | null {
     if (run.goal === null || run.scope.kind !== "milestone") return null;
-    const row = this.db
-      .prepare("SELECT identifier, title, status, gate_state, gate_owner, gate_requested_at, gate_requested_by FROM issues WHERE id = ?")
+    const row = this.store.stmt("SELECT identifier, title, status, gate_state, gate_owner, gate_requested_at, gate_requested_by FROM issues WHERE id = ?")
       .get(run.scope.issueId) as
       | { identifier: string; title: string; status: string; gate_state: string | null; gate_owner: string | null; gate_requested_at: string | null; gate_requested_by: string | null }
       | undefined;
@@ -922,16 +941,15 @@ export class RunStore {
    */
   private ensureGoalGate(row: RunRow, reason: string, final = false): void {
     if (row.scope_kind !== "milestone" || row.scope_issue_id === null || row.goal_gate_owner === null) return;
-    const milestone = this.db
-      .prepare("SELECT id, identifier, status, gate_state FROM issues WHERE id = ?")
+    const milestone = this.store.stmt("SELECT id, identifier, status, gate_state FROM issues WHERE id = ?")
       .get(row.scope_issue_id) as { id: string; identifier: string; status: string; gate_state: string | null } | undefined;
     if (!milestone || this.store.isResolvedStatus(milestone.status)) return;
     if (milestone.gate_state === "pending") return;
     if (milestone.gate_state === "changes_requested" && !final) return;
     // A goal-run gate, even on an empty milestone: a member added later cannot close it unreviewed.
     this.store.gateIssue(milestone.id, { owner: row.goal_gate_owner, comment: reason, requestedBy: goalRunGateRequester(row.actor) }, row.actor);
-    const gatedAt = (this.db.prepare("SELECT gate_requested_at FROM issues WHERE id = ?").get(milestone.id) as { gate_requested_at: string }).gate_requested_at;
-    this.db.prepare("UPDATE runs SET goal_gated_at = ?, updated_at = ? WHERE id = ?").run(gatedAt, nowIso(), row.id);
+    const gatedAt = (this.store.stmt("SELECT gate_requested_at FROM issues WHERE id = ?").get(milestone.id) as { gate_requested_at: string }).gate_requested_at;
+    this.store.stmt("UPDATE runs SET goal_gated_at = ?, updated_at = ? WHERE id = ?").run(gatedAt, nowIso(), row.id);
     this.emit("run_goal_gated", row.actor, { runId: row.id, actor: row.actor, milestone: milestone.identifier, owner: row.goal_gate_owner, final });
   }
 
@@ -987,14 +1005,24 @@ export class RunStore {
   }
 
   private childrenOf(runId: string): RunGoal["children"] {
-    return (this.db
-      .prepare("SELECT identifier, title, status, labels FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
-      .all(RUN_ORIGIN_KIND, runId.length + 1, `${runId}/`) as Array<{ identifier: string; title: string; status: string; labels: string }>).map((row) => ({
-      identifier: row.identifier,
-      title: row.title,
-      status: row.status,
-      purpose: (JSON.parse(row.labels) as string[]).includes(GOAL_CHILD_LABELS.goal_check) ? "goal_check" : "follow_up",
-    }));
+    return (this.store.stmt("SELECT identifier, title, status, labels FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
+      .all(RUN_ORIGIN_KIND, runId.length + 1, `${runId}/`) as Array<{ identifier: string; title: string; status: string; labels: string }>).map(goalChild);
+  }
+
+  /** Every run's goal children, keyed by run id, in one read (`list`). */
+  private childrenByRun(): Map<string, RunGoal["children"]> {
+    const rows = this.store.stmt("SELECT origin_id, identifier, title, status, labels FROM issues WHERE origin_kind = ? ORDER BY created_at, identifier")
+      .all(RUN_ORIGIN_KIND) as Array<{ origin_id: string | null; identifier: string; title: string; status: string; labels: string }>;
+    const out = new Map<string, RunGoal["children"]>();
+    for (const row of rows) {
+      const slash = row.origin_id?.indexOf("/") ?? -1;
+      if (slash < 0) continue;
+      const runId = row.origin_id!.slice(0, slash);
+      const list = out.get(runId);
+      if (list) list.push(goalChild(row));
+      else out.set(runId, [goalChild(row)]);
+    }
+    return out;
   }
 
   /** The goal-check ticket's text: fixed, so the tracker stays deterministic; the session does the judging. */
@@ -1057,12 +1085,9 @@ export class RunStore {
       const { actor, budget, override, scope, key, goal } = this.checkStart(input, now);
       const instructions = normalizeRunInstructions(input.instructions ?? []);
       const id = newId();
-      this.db
-        .prepare(
-          `INSERT INTO runs (id, actor, scope_kind, scope_key, scope_issue_id, state, max_tickets, until_at, ceiling_percent, ceiling_account, override_reason,
+      this.store.stmt(`INSERT INTO runs (id, actor, scope_kind, scope_key, scope_issue_id, state, max_tickets, until_at, ceiling_percent, ceiling_account, override_reason,
                              goal_gate_owner, goal_child_cap, instructions, instructions_seq, started_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, actor, scope.kind, key, scope.kind === "queue" ? null : scope.issueId, budget.maxTickets, budget.until, budget.ceilingPercent, budget.ceilingAccount, override, goal?.gateOwner ?? null, goal?.childCap ?? null, instructions.length === 0 ? null : JSON.stringify(instructions), latestEventSeq(this.db), now, now);
       this.emit("run_started", actor, { runId: id, actor, scope: scopeJson(scope), budget, override, goal, instructions: instructions.map((entry) => entry.key) });
       if (goal !== null && scope.kind === "milestone") {
@@ -1104,11 +1129,10 @@ export class RunStore {
 
   /** Fail and release the run's current ticket when its actor still holds it; else leave it to `continue`. */
   private releaseHeldCurrent(row: RunRow, why: string): void {
-    const open = this.db
-      .prepare("SELECT issue_id FROM run_tickets WHERE run_id = ? AND outcome IS NULL ORDER BY seq DESC LIMIT 1")
+    const open = this.store.stmt("SELECT issue_id FROM run_tickets WHERE run_id = ? AND outcome IS NULL ORDER BY seq DESC LIMIT 1")
       .get(row.id) as { issue_id: string } | undefined;
     if (!open) return;
-    const issue = this.db.prepare("SELECT checkout_agent, status FROM issues WHERE id = ?").get(open.issue_id) as
+    const issue = this.store.stmt("SELECT checkout_agent, status FROM issues WHERE id = ?").get(open.issue_id) as
       | { checkout_agent: string | null; status: string }
       | undefined;
     if (issue === undefined || issue.checkout_agent !== row.actor || !this.store.isActiveStatus(issue.status)) return;
@@ -1137,7 +1161,7 @@ export class RunStore {
       }
       if (row.state === state) return this.toRun(row);
       const now = nowIso();
-      this.db.prepare("UPDATE runs SET state = ?, updated_at = ? WHERE id = ?").run(state, now, row.id);
+      this.store.stmt("UPDATE runs SET state = ?, updated_at = ? WHERE id = ?").run(state, now, row.id);
       this.emit("run_state_changed", by, { runId: row.id, actor: row.actor, from: row.state, to: state, by });
       return this.get(row.id);
     });
@@ -1358,11 +1382,10 @@ export class RunStore {
     stated: RunTicketOutcome | undefined,
     statedReason: string | null,
   ): { recorded: ContinueRecorded | null; resume: RunFacts["workable"][number] | null } {
-    const ticket = this.db
-      .prepare("SELECT * FROM run_tickets WHERE run_id = ? AND outcome IS NULL ORDER BY seq DESC LIMIT 1")
+    const ticket = this.store.stmt("SELECT * FROM run_tickets WHERE run_id = ? AND outcome IS NULL ORDER BY seq DESC LIMIT 1")
       .get(row.id) as unknown as TicketRow | undefined;
     if (!ticket) return { recorded: null, resume: null };
-    const issue = this.db.prepare("SELECT id, identifier, status, checkout_agent FROM issues WHERE id = ?").get(ticket.issue_id) as
+    const issue = this.store.stmt("SELECT id, identifier, status, checkout_agent FROM issues WHERE id = ?").get(ticket.issue_id) as
       | { id: string; identifier: string; status: string; checkout_agent: string | null }
       | undefined;
     const ref = issue?.identifier ?? ticket.identifier;
@@ -1403,12 +1426,9 @@ export class RunStore {
       return record("failed", why, "status");
     }
 
-    const attempt = this.db
-      .prepare(
-        `SELECT id, outcome, end_reason FROM attempts
+    const attempt = this.store.stmt(`SELECT id, outcome, end_reason FROM attempts
           WHERE issue_id = ? AND agent = ? AND role = 'worker' AND state = 'ended' AND ended_at >= ?
-          ORDER BY ended_at DESC, id DESC LIMIT 1`,
-      )
+          ORDER BY ended_at DESC, id DESC LIMIT 1`)
       .get(ticket.issue_id, row.actor, ticket.taken_at) as { id: string; outcome: string | null; end_reason: string | null } | undefined;
     if (attempt?.outcome === "completed") return record("done", null, "attempt", attempt.id);
     if (attempt?.outcome === "failed") return record("failed", attempt.end_reason, "attempt", attempt.id);
@@ -1444,12 +1464,12 @@ export class RunStore {
 
   /** Append a taken ticket, unless the run already holds it open (a replay writes nothing). */
   private writeTaken(row: RunRow, issueId: string, identifier: string): boolean {
-    const open = this.db.prepare("SELECT seq FROM run_tickets WHERE run_id = ? AND issue_id = ? AND outcome IS NULL").get(row.id, issueId);
+    const open = this.store.stmt("SELECT seq FROM run_tickets WHERE run_id = ? AND issue_id = ? AND outcome IS NULL").get(row.id, issueId);
     if (open) return false;
-    const seq = ((this.db.prepare("SELECT MAX(seq) AS seq FROM run_tickets WHERE run_id = ?").get(row.id) as { seq: number | null }).seq ?? 0) + 1;
+    const seq = ((this.store.stmt("SELECT MAX(seq) AS seq FROM run_tickets WHERE run_id = ?").get(row.id) as { seq: number | null }).seq ?? 0) + 1;
     const now = nowIso();
-    this.db.prepare("INSERT INTO run_tickets (run_id, seq, issue_id, identifier, taken_at) VALUES (?, ?, ?, ?, ?)").run(row.id, seq, issueId, identifier, now);
-    this.db.prepare("UPDATE runs SET updated_at = ? WHERE id = ?").run(now, row.id);
+    this.store.stmt("INSERT INTO run_tickets (run_id, seq, issue_id, identifier, taken_at) VALUES (?, ?, ?, ?, ?)").run(row.id, seq, issueId, identifier, now);
+    this.store.stmt("UPDATE runs SET updated_at = ? WHERE id = ?").run(now, row.id);
     this.emit("run_ticket_taken", row.actor, { runId: row.id, actor: row.actor, identifier, seq });
     return true;
   }
@@ -1471,8 +1491,7 @@ export class RunStore {
     return this.store.journaled(() => {
       const row = this.requireRow(ref);
       const issue = this.store.getIssue(issueRef);
-      const ticket = this.db
-        .prepare("SELECT * FROM run_tickets WHERE run_id = ? AND issue_id = ? AND outcome IS NULL ORDER BY seq DESC LIMIT 1")
+      const ticket = this.store.stmt("SELECT * FROM run_tickets WHERE run_id = ? AND issue_id = ? AND outcome IS NULL ORDER BY seq DESC LIMIT 1")
         .get(row.id, issue.id) as unknown as TicketRow | undefined;
       if (!ticket) {
         throw new StapleError("not_found", `Run ${row.id} has no open ticket on ${issue.identifier}.`, { runId: row.id, identifier: issue.identifier });
@@ -1481,12 +1500,9 @@ export class RunStore {
       let why = reason?.trim() ? reason.trim() : null;
       let attemptId: string | null = null;
       if (resolved === null) {
-        const attempt = this.db
-          .prepare(
-            `SELECT id, outcome, end_reason FROM attempts
+        const attempt = this.store.stmt(`SELECT id, outcome, end_reason FROM attempts
               WHERE issue_id = ? AND agent = ? AND role = 'worker' AND state = 'ended' AND ended_at >= ?
-              ORDER BY ended_at DESC, id DESC LIMIT 1`,
-          )
+              ORDER BY ended_at DESC, id DESC LIMIT 1`)
           .get(issue.id, row.actor, ticket.taken_at) as { id: string; outcome: string | null; end_reason: string | null } | undefined;
         resolved = attempt?.outcome === "failed" ? "failed" : attempt?.outcome === "completed" ? "done" : null;
         if (resolved === null) {
@@ -1506,10 +1522,9 @@ export class RunStore {
 
   private writeOutcome(row: RunRow, ticket: TicketRow, outcome: RunTicketOutcome, reason: string | null, attemptId: string | null): void {
     const now = nowIso();
-    this.db
-      .prepare("UPDATE run_tickets SET outcome = ?, reason = ?, attempt_id = ?, recorded_at = ? WHERE run_id = ? AND seq = ?")
+    this.store.stmt("UPDATE run_tickets SET outcome = ?, reason = ?, attempt_id = ?, recorded_at = ? WHERE run_id = ? AND seq = ?")
       .run(outcome, reason, attemptId, now, row.id, ticket.seq);
-    this.db.prepare("UPDATE runs SET updated_at = ? WHERE id = ?").run(now, row.id);
+    this.store.stmt("UPDATE runs SET updated_at = ? WHERE id = ?").run(now, row.id);
     this.emit("run_ticket_recorded", row.actor, { runId: row.id, actor: row.actor, identifier: ticket.identifier, seq: ticket.seq, outcome, reason });
   }
 
@@ -1517,8 +1532,7 @@ export class RunStore {
 
   private end(row: RunRow, stop: { reason: RunStopReason; state: "stopped" | "completed"; detail: Record<string, unknown>; by: string | null; note: string | null }): void {
     const now = nowIso();
-    this.db
-      .prepare("UPDATE runs SET state = ?, stop_reason = ?, stop_detail = ?, stopped_by = ?, stop_note = ?, updated_at = ?, ended_at = ? WHERE id = ?")
+    this.store.stmt("UPDATE runs SET state = ?, stop_reason = ?, stop_detail = ?, stopped_by = ?, stop_note = ?, updated_at = ?, ended_at = ? WHERE id = ?")
       .run(stop.state, stop.reason, JSON.stringify(stop.detail), stop.by, stop.note, now, now, row.id);
     this.emit("run_stopped", stop.by ?? row.actor, {
       runId: row.id,
@@ -1578,7 +1592,7 @@ export class RunStore {
    * epic, is not to get (design/plan.md, "Lenses"). Its work is taken from the queue instead.
    */
   private assertHorizonRunsToGoal(issueId: string, identifier: string): void {
-    const row = this.db.prepare("SELECT plan_run_mode FROM issues WHERE id = ? AND kind = ? AND plan_rank IS NOT NULL").get(issueId, MILESTONE_KIND) as
+    const row = this.store.stmt("SELECT plan_run_mode FROM issues WHERE id = ? AND kind = ? AND plan_rank IS NOT NULL").get(issueId, MILESTONE_KIND) as
       | { plan_run_mode: string | null }
       | undefined;
     if (row === undefined) return;
@@ -1645,7 +1659,7 @@ export class RunStore {
       throw new StapleError("validation", `${issue.identifier} is ${issue.status}; a run over it would have nothing to do.`, { identifier: issue.identifier, status: issue.status });
     }
     if (issue.kind === MILESTONE_KIND) return { kind: "milestone", issueId: issue.id, identifier: issue.identifier };
-    const child = this.db.prepare("SELECT 1 AS hit FROM issues WHERE parent_id = ? LIMIT 1").get(issue.id);
+    const child = this.store.stmt("SELECT 1 AS hit FROM issues WHERE parent_id = ? LIMIT 1").get(issue.id);
     if (!child) {
       throw new StapleError(
         "validation",
@@ -1658,12 +1672,12 @@ export class RunStore {
 
   private requireRow(ref: string): RunRow {
     const text = ref.trim();
-    const exact = this.db.prepare("SELECT * FROM runs WHERE id = ?").get(text) as unknown as RunRow | undefined;
+    const exact = this.store.stmt("SELECT * FROM runs WHERE id = ?").get(text) as unknown as RunRow | undefined;
     if (exact) return exact;
     if (text.length < RUN_ID_PREFIX_MIN) {
       throw new StapleError("not_found", `No run has the id "${text}"; a run id prefix needs at least ${RUN_ID_PREFIX_MIN} characters.`, { runId: text });
     }
-    const hits = this.db.prepare("SELECT * FROM runs WHERE substr(id, 1, ?) = ? LIMIT 2").all(text.length, text) as unknown as RunRow[];
+    const hits = this.store.stmt("SELECT * FROM runs WHERE substr(id, 1, ?) = ? LIMIT 2").all(text.length, text) as unknown as RunRow[];
     if (hits.length === 1) return hits[0]!;
     if (hits.length === 0) throw new StapleError("not_found", `No run matches "${text}".`, { runId: text });
     throw new StapleError("validation", `"${text}" names more than one run; type more of the id.`, { runId: text });
@@ -1671,12 +1685,15 @@ export class RunStore {
 
   private scopeOf(row: RunRow): RunScope {
     if (row.scope_kind === "queue" || row.scope_issue_id === null) return { kind: "queue" };
-    const identifier = (this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(row.scope_issue_id) as { identifier: string } | undefined)?.identifier ?? null;
+    const identifier =
+      row.scope_identifier !== undefined
+        ? row.scope_identifier
+        : ((this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(row.scope_issue_id) as { identifier: string } | undefined)?.identifier ?? null);
     return { kind: row.scope_kind === "milestone" ? "milestone" : "issue", issueId: row.scope_issue_id, identifier };
   }
 
-  private toRun(row: RunRow): Run {
-    const tickets = (this.db.prepare("SELECT * FROM run_tickets WHERE run_id = ? ORDER BY seq").all(row.id) as unknown as TicketRow[]).map(
+  private toRun(row: RunRow, read?: { tickets: readonly TicketRow[]; children: RunGoal["children"] }): Run {
+    const tickets = (read?.tickets ?? (this.store.stmt("SELECT * FROM run_tickets WHERE run_id = ? ORDER BY seq").all(row.id) as unknown as TicketRow[])).map(
       (ticket): RunTicket => ({
         seq: ticket.seq,
         issueId: ticket.issue_id,
@@ -1699,7 +1716,7 @@ export class RunStore {
       goal:
         row.goal_gate_owner === null || row.goal_child_cap === null
           ? null
-          : { gateOwner: row.goal_gate_owner, childCap: row.goal_child_cap, children: this.childrenOf(row.id), gatedAt: row.goal_gated_at },
+          : { gateOwner: row.goal_gate_owner, childCap: row.goal_child_cap, children: read?.children ?? this.childrenOf(row.id), gatedAt: row.goal_gated_at },
       tickets,
       counts: {
         tickets: new Set(tickets.map((ticket) => ticket.issueId)).size,
@@ -1717,6 +1734,16 @@ export class RunStore {
       endedAt: row.ended_at,
     };
   }
+}
+
+/** One goal child as a run reports it: a goal check or a follow-up, by its label. */
+function goalChild(row: { identifier: string; title: string; status: string; labels: string }): RunGoal["children"][number] {
+  return {
+    identifier: row.identifier,
+    title: row.title,
+    status: row.status,
+    purpose: (JSON.parse(row.labels) as string[]).includes(GOAL_CHILD_LABELS.goal_check) ? "goal_check" : "follow_up",
+  };
 }
 
 function isLive(state: string): boolean {

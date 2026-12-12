@@ -29,6 +29,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Journal } from "../journal.js";
 import { EVENT_ORDER } from "../event-row.js";
 import { attemptPayload, insertAttempt, readAttempt, type AttemptRecord } from "./attempt-records.js";
+import { stmt } from "../db.js";
 
 interface EventRow {
   seq: number;
@@ -89,9 +90,9 @@ function leaving(category: string | null): { outcome: string; endReason: string 
 /** Rebuild the attempts the event log implies, for every issue, before capture began. */
 export function reconstructAttempts(db: DatabaseSync, journal: Journal, deviceId: string | null): ReconstructReport {
   const categories = new Map(
-    (db.prepare("SELECT id, category FROM workspace_statuses").all() as Array<{ id: string; category: string }>).map((row) => [row.id, row.category]),
+    (stmt(db, "SELECT id, category FROM workspace_statuses").all() as Array<{ id: string; category: string }>).map((row) => [row.id, row.category]),
   );
-  const issues = (db.prepare("SELECT DISTINCT issue_id AS id FROM events WHERE issue_id IS NOT NULL ORDER BY issue_id").all() as Array<{ id: string }>).map(
+  const issues = (stmt(db, "SELECT DISTINCT issue_id AS id FROM events WHERE issue_id IS NOT NULL ORDER BY issue_id").all() as Array<{ id: string }>).map(
     (row) => row.id,
   );
   let reconstructed = 0;
@@ -204,8 +205,7 @@ export function reconstructAttempts(db: DatabaseSync, journal: Journal, deviceId
      */
     if (still !== null && first !== undefined) {
       if (first.opened_by === "steal") {
-        const stealEvent = db
-          .prepare("SELECT payload, actor FROM events WHERE issue_id = ? AND kind = 'claim_stolen' AND created_at >= ? ORDER BY seq LIMIT 1")
+        const stealEvent = stmt(db, "SELECT payload, actor FROM events WHERE issue_id = ? AND kind = 'claim_stolen' AND created_at >= ? ORDER BY seq LIMIT 1")
           .get(issueId, first.started_at) as { payload: string; actor: string | null } | undefined;
         const stealPayload = stealEvent ? payloadOf({ payload: stealEvent.payload } as EventRow) : {};
         const lastActivity = typeof stealPayload.previousLastActivityAt === "string" ? stealPayload.previousLastActivityAt : null;
@@ -229,11 +229,8 @@ export function reconstructAttempts(db: DatabaseSync, journal: Journal, deviceId
        * it stands; left running, the tenure would read as orphaned and be written down as an
        * interruption, which is a release recorded as something it was not.
        */
-      const row = db
-        .prepare(
-          `SELECT i.checkout_agent, i.checkout_at, i.completed_at, i.cancelled_at, i.updated_at, s.category
-             FROM issues i LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ?`,
-        )
+      const row = stmt(db, `SELECT i.checkout_agent, i.checkout_at, i.completed_at, i.cancelled_at, i.updated_at, s.category
+             FROM issues i LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ?`)
         .get(issueId) as
         | { checkout_agent: string | null; checkout_at: string | null; completed_at: string | null; cancelled_at: string | null; updated_at: string; category: string | null }
         | undefined;

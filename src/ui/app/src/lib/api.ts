@@ -189,7 +189,20 @@ export function forgetToken(): void {
   writeSession("");
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+interface InFlightGet {
+  promise: Promise<unknown>;
+  controller: AbortController;
+  waiters: number;
+}
+
+const inFlightGets = new Map<string, InFlightGet>();
+
+function abortError(reason: unknown): Error {
+  if (reason instanceof Error) return reason;
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: { ...(init?.headers ?? {}), "x-staple-token": token },
@@ -229,6 +242,64 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isGet = (!init?.method || init.method.toUpperCase() === "GET") && !init?.body && !init?.headers;
+  // Never dedupe /api/poll: refreshAfterWrite must read a fresh fingerprint after a write.
+  if (!isGet || path === "/api/poll") return fetchJson<T>(path, init);
+
+  const callerSignal = init?.signal ?? undefined;
+  if (callerSignal?.aborted) return Promise.reject(abortError(callerSignal.reason));
+
+  let entry = inFlightGets.get(path);
+  if (!entry || entry.controller.signal.aborted) {
+    const controller = new AbortController();
+    const promise = fetchJson<T>(path, { signal: controller.signal }).finally(() => {
+      if (inFlightGets.get(path)?.promise === promise) inFlightGets.delete(path);
+    });
+    entry = { promise, controller, waiters: 0 };
+    inFlightGets.set(path, entry);
+  }
+  entry.waiters += 1;
+
+  if (!callerSignal) {
+    return (entry.promise as Promise<T>).finally(() => {
+      entry!.waiters = Math.max(0, entry!.waiters - 1);
+    });
+  }
+
+  const shared = entry;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      shared.waiters = Math.max(0, shared.waiters - 1);
+      if (shared.waiters === 0) {
+        if (inFlightGets.get(path) === shared) inFlightGets.delete(path);
+        shared.controller.abort(callerSignal.reason);
+      }
+      reject(abortError(callerSignal.reason));
+    };
+    callerSignal.addEventListener("abort", onAbort, { once: true });
+    (shared.promise as Promise<T>).then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        callerSignal.removeEventListener("abort", onAbort);
+        shared.waiters = Math.max(0, shared.waiters - 1);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        callerSignal.removeEventListener("abort", onAbort);
+        shared.waiters = Math.max(0, shared.waiters - 1);
+        reject(error);
+      },
+    );
+  });
+}
+
 const qs = (params: Record<string, string | number | undefined>): string => {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -240,7 +311,7 @@ const qs = (params: Record<string, string | number | undefined>): string => {
 
 // ---------- reads ----------
 
-export const getBootstrap = () => request<Bootstrap>("/api/bootstrap");
+export const getBootstrap = (signal?: AbortSignal) => request<Bootstrap>("/api/bootstrap", signal ? { signal } : undefined);
 
 export const getPoll = (signal?: AbortSignal) => request<Poll>("/api/poll", { signal });
 
@@ -709,18 +780,18 @@ export const restoreHubRegistry = (backup: Pick<RemoteBackup, "backupId" | "epoc
 export const adoptHubRegistry = (digest?: string) =>
   hubWrite<HubAdoptResult>("/api/hub/registry/adopt", digest ? { apply: true, digest } : {});
 
-export const getIssues = (params: { ws?: string; assignee?: string } = {}) =>
-  request<IssueRow[]>(`/api/issues${qs(params)}`);
+export const getIssues = (params: { ws?: string; assignee?: string } = {}, signal?: AbortSignal) =>
+  request<IssueRow[]>(`/api/issues${qs(params)}`, signal ? { signal } : undefined);
 
 /** The toolbar search, answered by the store's `q` match (the one `staple ls -q` uses): ids only. */
-export const searchIssues = (params: { ws?: string; q: string }) =>
-  request<{ q: string; ids: string[] }>(`/api/search${qs(params)}`);
+export const searchIssues = (params: { ws?: string; q: string }, signal?: AbortSignal) =>
+  request<{ q: string; ids: string[] }>(`/api/search${qs(params)}`, signal ? { signal } : undefined);
 
-export const getInbox = (params: { assignee?: string } = {}) =>
-  request<InboxRow[]>(`/api/inbox${qs(params)}`);
+export const getInbox = (params: { assignee?: string } = {}, signal?: AbortSignal) =>
+  request<InboxRow[]>(`/api/inbox${qs(params)}`, signal ? { signal } : undefined);
 
-export const getIssue = (params: { ws?: string; ref: string }) =>
-  request<IssueDetail>(`/api/issue${qs(params)}`).then(addressDrafts);
+export const getIssue = (params: { ws?: string; ref: string }, signal?: AbortSignal) =>
+  request<IssueDetail>(`/api/issue${qs(params)}`, signal ? { signal } : undefined).then(addressDrafts);
 
 /**
  * An unpromoted idea has no ticket number: the server sends it, and any idea among its ancestors
@@ -785,9 +856,10 @@ export const getRevisions = (params: { ws?: string; ref: string; key: string }) 
  * The MCP `get_task` payload for one issue, byte-identical to what an agent receives.
  * `documents` maps to get_task's `include_documents` and defaults off, as it does there.
  */
-export const getAgentContext = (params: { ws?: string; ref: string; documents?: boolean }) =>
+export const getAgentContext = (params: { ws?: string; ref: string; documents?: boolean }, signal?: AbortSignal) =>
   request<AgentContext>(
     `/api/agent-context${qs({ ws: params.ws, ref: params.ref, documents: params.documents ? "1" : undefined })}`,
+    signal ? { signal } : undefined,
   );
 
 /**
@@ -819,22 +891,22 @@ export const getForecast = (params: { ws?: string; ref: string }) =>
 export const getCalibration = (params: { ws?: string; include?: "reconstructed"; limit?: number; cursor?: string }) =>
   request<CalibrationReport>(`/api/calibration${qs(params)}`);
 
-export const getGraph = () => request<Graph>("/api/graph");
+export const getGraph = (signal?: AbortSignal) => request<Graph>("/api/graph", signal ? { signal } : undefined);
 
 /**
  * The event log. Workspace-scoped by default and capped at 100; pass `issue` (a ref)
  * for one issue's whole history instead — the detail timeline needs the latter, since
  * on a busy workspace an issue's first status change falls outside the 100.
  */
-export const getEvents = (params: { ws?: string; since?: number; issue?: string } = {}) =>
-  request<StapleEvent[]>(`/api/events${qs(params)}`);
+export const getEvents = (params: { ws?: string; since?: number; issue?: string } = {}, signal?: AbortSignal) =>
+  request<StapleEvent[]>(`/api/events${qs(params)}`, signal ? { signal } : undefined);
 
 /**
  * This machine's copy of the workspace's member list, or null when it is not a shared
  * workspace here. A local read: it never contacts the sync service.
  */
-export const getMembersCache = (params: { ws?: string } = {}) =>
-  request<UiMembersCache | null>(`/api/members-cache${qs(params)}`);
+export const getMembersCache = (params: { ws?: string } = {}, signal?: AbortSignal) =>
+  request<UiMembersCache | null>(`/api/members-cache${qs(params)}`, signal ? { signal } : undefined);
 
 // ---------- writes ----------
 
@@ -926,8 +998,11 @@ export const requestGateChanges = (target: { ws?: string; ref: string; comment: 
  * vocabulary is per WORKSPACE and bootstrap is per process: in hub mode switching the
  * workspace has to refetch this and must not refetch that.
  */
-export const getSettings = (params: { ws?: string } = {}) =>
-  request<WorkspaceSettingsEnvelope>(`/api/settings${qs(params)}`);
+export const getSettings = (params: { ws?: string } = {}, signal?: AbortSignal) =>
+  request<WorkspaceSettingsEnvelope>(`/api/settings${qs(params)}`, signal ? { signal } : undefined);
+
+export const getAllSettings = (signal?: AbortSignal) =>
+  request<{ workspaces: WorkspaceSettingsEnvelope[] }>("/api/settings?all=1", signal ? { signal } : undefined);
 
 /**
  * Apply an ordered batch of vocabulary edits. Same-origin POST for the same reason
@@ -976,11 +1051,14 @@ export function isRevisionConflict(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === REVISION_CONFLICT_CODE;
 }
 
-export const getMilestones = (params: { ws?: string; all?: boolean } = {}) =>
-  request<MilestoneListRow[]>(`/api/milestones${qs({ ws: params.ws, all: params.all ? "1" : undefined })}`);
+export const getMilestones = (params: { ws?: string; all?: boolean } = {}, signal?: AbortSignal) =>
+  request<MilestoneListRow[]>(
+    `/api/milestones${qs({ ws: params.ws, all: params.all ? "1" : undefined })}`,
+    signal ? { signal } : undefined,
+  );
 
-export const getMilestone = (params: { ws?: string; ref: string }) =>
-  request<MilestoneView>(`/api/milestone${qs(params)}`);
+export const getMilestone = (params: { ws?: string; ref: string }, signal?: AbortSignal) =>
+  request<MilestoneView>(`/api/milestone${qs(params)}`, signal ? { signal } : undefined);
 
 /**
  * Every write answers with the same `MilestoneView` a read does, and every membership
@@ -1054,9 +1132,10 @@ export const sanitizeGlyphSvg = (input: { svg: string; label?: string }) =>
  * `all` includes resolved entries, the way `getMilestones({all})` includes resolved
  * milestones; the editor ties it to the page's "show done" so one switch governs both.
  */
-export const getQueue = (params: { ws?: string; all?: boolean; pickup?: boolean } = {}) =>
+export const getQueue = (params: { ws?: string; all?: boolean; pickup?: boolean } = {}, signal?: AbortSignal) =>
   request<QueueView>(
     `/api/queue${qs({ ws: params.ws, all: params.all ? "1" : undefined, pickup: params.pickup ? "1" : undefined })}`,
+    signal ? { signal } : undefined,
   );
 
 /**
@@ -1064,8 +1143,11 @@ export const getQueue = (params: { ws?: string; all?: boolean; pickup?: boolean 
  * section is that workspace's own `getQueue` answer; nothing is merged, so writes stay per
  * workspace. `pickup` applies the member rung, as on `getQueue`.
  */
-export const getQueues = (params: { all?: boolean; pickup?: boolean } = {}) =>
-  request<HubQueues>(`/api/queues${qs({ all: params.all ? "1" : undefined, pickup: params.pickup ? "1" : undefined })}`);
+export const getQueues = (params: { all?: boolean; pickup?: boolean } = {}, signal?: AbortSignal) =>
+  request<HubQueues>(
+    `/api/queues${qs({ all: params.all ? "1" : undefined, pickup: params.pickup ? "1" : undefined })}`,
+    signal ? { signal } : undefined,
+  );
 
 /**
  * Every queue write answers with the same `QueueView` a read does, and every one of them
@@ -1163,7 +1245,8 @@ export const assignProject = (target: { ws?: string; ref: string; project: strin
  * The work waiting on a person (`staple attention`). With no `ws` in hub mode, every
  * workspace's rows, each naming its own.
  */
-export const getAttention = (params: { ws?: string } = {}) => request<AttentionList>(`/api/attention${qs(params)}`);
+export const getAttention = (params: { ws?: string } = {}, signal?: AbortSignal) =>
+  request<AttentionList>(`/api/attention${qs(params)}`, signal ? { signal } : undefined);
 
 /** Take a dismissible attention row off the list: a ticket made ready by closed cross-workspace blockers, or a stopped run. */
 export const dismissAttention = (body: { ws: string; target: string; actor?: string }) =>
@@ -1188,8 +1271,8 @@ export const resolveCloudConflict = (body: { ws: string; id: string; take: "loca
  * Every live run and the recent ended ones, each the object `staple run status --json`
  * prints plus its workspace. With no `ws` in hub mode, every workspace's.
  */
-export const getRuns = (params: { ws?: string; limit?: number } = {}) =>
-  request<{ runs: RunEntry[]; now: string }>(`/api/runs${qs(params)}`);
+export const getRuns = (params: { ws?: string; limit?: number } = {}, signal?: AbortSignal) =>
+  request<{ runs: RunEntry[]; now: string }>(`/api/runs${qs(params)}`, signal ? { signal } : undefined);
 
 /**
  * One run by id, ended runs past `/api/runs`'s limit included: what a link to a run opens.

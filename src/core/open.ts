@@ -214,9 +214,12 @@ export function openWorkspace(dbPath: string): OpenedWorkspace {
 
   const db = openDb(dbPath);
   migrateWorkspace(db);
-  const probe = new WorkspaceStore(db, "", "");
-  const slug = readMeta(probe, "slug");
-  const prefix = readMeta(probe, "prefix");
+  const metaRows = db
+    .prepare("SELECT key, value FROM meta WHERE key IN ('slug', 'prefix')")
+    .all() as Array<{ key: string; value: string }>;
+  const metaMap = new Map(metaRows.map((row) => [row.key, row.value]));
+  const slug = metaMap.get("slug");
+  const prefix = metaMap.get("prefix");
   if (!slug || !prefix) {
     throw new StapleError("validation", `Workspace at ${dbPath} is missing slug/prefix metadata`);
   }
@@ -252,7 +255,7 @@ export function openWorkspace(dbPath: string): OpenedWorkspace {
   if (!isCheckoutBacked(dbPath)) tryReconcileWorkspaceIdentity(db, dbPath);
 
   const opened: OpenedWorkspace = { store: new WorkspaceStore(db, slug, prefix), dbPath };
-  opened.store.plan().upgradeRecords();
+  opened.store.plan().upgradeRecords({ onOpen: true });
   if (upgrade) opened.upgrade = upgrade;
   return opened;
 }

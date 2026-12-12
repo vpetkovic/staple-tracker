@@ -1,0 +1,191 @@
+/*
+ * THE GRAPH'S STYLESHEET, loaded with the views that draw a React Flow canvas (the Graph view
+ * and the Relations tab) rather than with the page: neither is on screen when the page opens.
+ *
+ * React Flow's own sheet comes first and staple's re-points after it, in this one file, so
+ * the order the overrides depend on cannot change with the order chunks happen to load in.
+ * Vite inlines the import, which is why @xyflow/react stays a devDependency.
+ */
+@import "@xyflow/react/dist/style.css";
+
+/* ── Dependency graph (React Flow canvas) ───────────────────── */
+
+/*
+ * React Flow ships a stylesheet of hard-coded light-mode values (imported above).
+ * Everything below is a RE-POINT onto theme tokens, not a rewrite:
+ * the library keeps owning geometry, transforms, and hit areas — the parts that are load
+ * bearing and easy to break — and staple only says what colour things are, once, in terms
+ * the rest of the app already uses. That is also what makes dark mode work for free.
+ */
+.react-flow {
+  --xy-background-color: var(--card);
+  --xy-node-border-radius: var(--radius-md, 0.375rem);
+  --xy-edge-stroke: var(--muted-foreground);
+  --xy-edge-stroke-selected: var(--ring);
+  --xy-controls-button-background-color: var(--card);
+  --xy-controls-button-background-color-hover: var(--muted);
+  --xy-controls-button-color: var(--card-foreground);
+  --xy-controls-button-border-color: var(--border);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-mask-background-color: color-mix(in oklab, var(--muted) 70%, transparent);
+  --xy-attribution-background-color: transparent;
+}
+
+/*
+ * The node wrapper must not paint. TaskNode.tsx renders the whole card — border, radius,
+ * accent stripe — and a default background underneath it shows as a light rectangle
+ * peeking out from behind rounded corners in dark mode.
+ */
+.react-flow__node {
+  background: none;
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+  color: inherit;
+  text-align: left;
+  width: auto;
+}
+.react-flow__node-task {
+  cursor: grab;
+}
+.react-flow__node-task.dragging,
+.react-flow__node-task:active {
+  cursor: grabbing;
+}
+.staple-rf-node {
+  transition: opacity 120ms ease-out;
+}
+.staple-rf-node:hover {
+  border-color: var(--ring);
+}
+
+/*
+ * Epic containers.
+ *
+ * A BOX IS A PLACE, NOT A CARD, and every rule below follows from that one sentence.
+ *
+ * The fill is a wash of --muted rather than --card: the members drawn on top ARE --card,
+ * and a box painted the same colour would make a card sitting in it invisible at the
+ * edges. The border is quieter than a card's for the same reason — the loudest border on
+ * the canvas should be a ticket you can act on, not the folder it is filed in.
+ *
+ * No shadow and no hover border. ClusterNode wears a doubled shadow to say "this is
+ * several boxes"; a container does not need to say that, because you can see them.
+ *
+ * The body takes no pointer events so that panning, marquee and clicking the canvas still
+ * work over an epic that covers half the screen. The header opts back in — it is the drag
+ * handle and the click target. See EpicContainerNode.tsx.
+ */
+.staple-epic-container {
+  pointer-events: none;
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+  border-color: color-mix(in oklab, var(--border) 80%, transparent);
+  transition: opacity 120ms ease-out;
+}
+.staple-epic-container-bar {
+  pointer-events: auto;
+  cursor: grab;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  background: color-mix(in oklab, var(--card) 55%, transparent);
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+}
+.react-flow__node-container.dragging .staple-epic-container-bar,
+.staple-epic-container-bar:active {
+  cursor: grabbing;
+}
+/* Same fade as a card, applied to the box. `dimContainers` decides when it is honest. */
+.staple-epic-container[data-dim] {
+  opacity: 0.16;
+}
+
+.react-flow__attribution {
+  font-size: 9px;
+  opacity: 0.45;
+}
+
+/*
+ * The zoom and fit buttons on touch: the house floor makes them 44px tall but leaves React
+ * Flow's 26px width, so each is squared up to 44px, with its icon kept at the drawn size. The
+ * attribution link is the one other control on the canvas; on touch it gets a 44px-tall line.
+ */
+@media (pointer: coarse) {
+  .react-flow__controls-button {
+    width: 44px;
+    height: 44px;
+  }
+  .react-flow__attribution a {
+    display: inline-block;
+    min-width: 44px;
+    line-height: 44px;
+  }
+}
+
+/*
+ * Edge semantics. Exactly the two the legend names — solid for same-workspace, dashed and
+ * in_progress-hued for cross-workspace — carried over verbatim from the SVG view so the
+ * migration did not quietly change what an arrow means.
+ */
+.react-flow__edge.staple-rf-edge .react-flow__edge-path {
+  stroke: var(--muted-foreground);
+  stroke-width: 1.4;
+  opacity: 0.75;
+}
+.react-flow__edge.staple-rf-edge.cross .react-flow__edge-path {
+  stroke: var(--status-task-in_progress);
+  stroke-dasharray: 5 4;
+  opacity: 1;
+}
+/* The arrowhead is a <marker> and does not inherit the path's stroke. */
+.react-flow__edge.staple-rf-edge .react-flow__arrowhead polyline,
+.react-flow__edge.staple-rf-edge .react-flow__arrowhead path {
+  stroke: var(--muted-foreground);
+  fill: var(--muted-foreground);
+}
+.react-flow__edge.staple-rf-edge.cross .react-flow__arrowhead polyline,
+.react-flow__edge.staple-rf-edge.cross .react-flow__arrowhead path {
+  stroke: var(--status-task-in_progress);
+  fill: var(--status-task-in_progress);
+}
+
+/*
+ * Chain highlight, carried onto the canvas.
+ *
+ * OPACITY ONLY, NO NEW COLOUR. The graph already spends its whole palette on status (the
+ * accent stripe) and on same- vs cross-workspace (solid vs dashed). Highlighting with a
+ * colour would have to compete with both, and the thing being said here is not a new
+ * category — it is "these are the ones you asked about". Fading is the honest verb.
+ *
+ * The dim is deep enough to read as background rather than as a fourth status tint, and
+ * lit edges gain WEIGHT rather than hue so a traced chain reads as a line you could
+ * follow across a room — this view is meant to survive being projected in a meeting.
+ * Nothing transitions on transform, so dimming never moves a node.
+ */
+.staple-rf-node[data-dim] {
+  opacity: 0.16;
+}
+.react-flow__edge.staple-rf-edge.dim {
+  opacity: 0.1;
+}
+.react-flow__edge.staple-rf-edge.lineage .react-flow__edge-path {
+  stroke-width: 2.4;
+  opacity: 1;
+}
+
+/*
+ * The legend swatches, which are plain inline SVG rather than React Flow's. Kept on the
+ * original class names so the legend and the canvas cannot drift into describing
+ * different things.
+ */
+.staple-graph-edge {
+  fill: none;
+  stroke: var(--muted-foreground);
+  stroke-width: 1.4;
+  opacity: 0.75;
+}
+.staple-graph-edge.cross {
+  stroke: var(--status-task-in_progress);
+  stroke-dasharray: 5 4;
+  opacity: 1;
+}

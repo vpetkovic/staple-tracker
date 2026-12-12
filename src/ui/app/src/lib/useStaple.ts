@@ -9,7 +9,7 @@
  * WAVE 2: use `useResource` for anything you fetch. It participates in the refresh for
  * free, and it hands AuthError up to the shell instead of swallowing it.
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AuthError, getPoll } from "./api";
 
 const POLL_INTERVAL_MS = 1500;
@@ -96,15 +96,27 @@ export interface PollingOptions {
  */
 export function startPolling(options: PollingOptions): () => void {
   let alive = true;
+  let inFlight = false;
   const tracker = createConnectionTracker();
   // One timer per unanswered stretch, armed when it starts and cleared by the next answer: a
   // poll that hangs has no answer to report itself with. Nothing runs while the server answers.
   let watch: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const stopWatch = () => {
     clearTimeout(watch);
     watch = undefined;
   };
+  const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+  const scheduleNext = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (alive && !isHidden()) timer = setTimeout(tick, POLL_INTERVAL_MS);
+  };
   const tick = async () => {
+    if (!alive || inFlight || isHidden()) return;
+    inFlight = true;
+    clearTimeout(timer);
+    timer = undefined;
     tracker.attempted(Date.now());
     watch ??= setTimeout(() => publishConnection("reconnecting"), RECONNECTING_AFTER_MS);
     try {
@@ -127,15 +139,35 @@ export function startPolling(options: PollingOptions): () => void {
       }
       // Anything else is the server being briefly busy, or out of reach. Try again next
       // tick; the tracker decides when it has been long enough to say so.
-      if (alive) publishConnection(tracker.state(Date.now()));
+      if (alive && !isHidden()) publishConnection(tracker.state(Date.now()));
+    } finally {
+      inFlight = false;
     }
-    if (alive) timer = setTimeout(tick, POLL_INTERVAL_MS);
+    scheduleNext();
   };
-  let timer = setTimeout(tick, POLL_INTERVAL_MS);
+  const onVisibilityChange = () => {
+    if (!alive) return;
+    if (isHidden()) {
+      clearTimeout(timer);
+      timer = undefined;
+      tracker.answered();
+      stopWatch();
+      return;
+    }
+    // Tab became visible again: poll immediately so changes made while backgrounded appear right away.
+    void tick();
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+  scheduleNext();
   return () => {
     alive = false;
     clearTimeout(timer);
     stopWatch();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
     // The state is the page's, not this loop's: a page that polls again starts from "live".
     publishConnection("live");
   };
@@ -233,7 +265,7 @@ export function readFor<T>(held: HeldRead<T>, scope: string | undefined): Pick<R
  * for a real query library rather than growing this into one.
  */
 export function useResource<T>(
-  load: () => Promise<T>,
+  load: (signal?: AbortSignal) => Promise<T>,
   deps: readonly unknown[],
   onAuthError: (error: AuthError) => void,
   scope?: string,
@@ -250,12 +282,20 @@ export function useResource<T>(
   useEffect(() => {
     if (wait) return;
     let alive = true;
-    loadRef.current().then(
+    const controller = new AbortController();
+    loadRef.current(controller.signal).then(
       (next) => {
-        if (alive) setHeld({ data: next, error: undefined, loading: false, answered: scope });
+        if (!alive) return;
+        // The same answer again (a constant for a read with nothing to ask) keeps what is held,
+        // so the page does not re-render for it.
+        setHeld((prev) =>
+          prev.data === next && prev.answered === scope && !prev.loading && prev.error === undefined
+            ? prev
+            : { data: next, error: undefined, loading: false, answered: scope },
+        );
       },
       (caught: unknown) => {
-        if (!alive) return;
+        if (!alive || controller.signal.aborted) return;
         if (caught instanceof AuthError) {
           // Signed out: the token screen takes over, and nothing is answered for this scope. Marking
           // it answered would hand another scope's held rows to this one.
@@ -269,10 +309,13 @@ export function useResource<T>(
     );
     return () => {
       alive = false;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce, wait]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { ...readFor(held, scope), reload };
+  // One object per answer, so a consumer that depends on the resource (a context value, a
+  // memo) is not woken by a render that changed nothing about it.
+  return useMemo(() => ({ ...readFor(held, scope), reload }), [held, scope, reload]);
 }

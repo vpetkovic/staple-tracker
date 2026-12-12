@@ -17,6 +17,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MILESTONE_KIND } from "./milestones.js";
 import { IDEA_KIND } from "./plan.js";
+import { stmt } from "./db.js";
 
 interface RecordRow {
   id: string;
@@ -41,21 +42,32 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
   const horizons = new Set((db.prepare(`SELECT id FROM issues WHERE ${LISTED_HORIZON}`).all() as Array<{ id: string }>).map((row) => row.id));
   if (horizons.size === 0) return [];
   const records = (
-    db
-      .prepare("SELECT id, kind, plan_horizon_id, plan_rank FROM issues WHERE plan_maturity IS NOT NULL AND plan_horizon_id IS NOT NULL")
+    stmt(db, "SELECT id, kind, plan_horizon_id, plan_rank FROM issues WHERE plan_maturity IS NOT NULL AND plan_horizon_id IS NOT NULL")
       .all() as unknown as RecordRow[]
   )
     .filter((row) => horizons.has(row.plan_horizon_id))
     // The plan's order, then the UUID: the same order on every device for the same facts.
     .sort((a, b) => (a.plan_rank ?? Number.MAX_SAFE_INTEGER) - (b.plan_rank ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
-  const kindOf = db.prepare("SELECT kind FROM issues WHERE id = ?");
+  const kindOf = new Map(records.map((record) => [record.id, record.kind]));
   // Delivery links only: research and proofs of concept linked to an idea are not its horizon's work.
-  const links = db.prepare("SELECT issue_id FROM plan_links WHERE idea_id = ? AND purpose = 'delivery' ORDER BY linked_at, issue_id");
+  // Every one in one read, each target's kind joined in (null for an issue this device lacks).
+  const linksOf = new Map<string, string[]>();
+  const linkRows = stmt(
+    db,
+    `SELECT l.idea_id, l.issue_id, i.kind FROM plan_links l LEFT JOIN issues i ON i.id = l.issue_id
+      WHERE l.purpose = 'delivery' ORDER BY l.linked_at, l.issue_id`,
+  ).all() as Array<{ idea_id: string; issue_id: string; kind: string | null }>;
+  for (const link of linkRows) {
+    if (link.kind !== null) kindOf.set(link.issue_id, link.kind);
+    const list = linksOf.get(link.idea_id);
+    if (list) list.push(link.issue_id);
+    else linksOf.set(link.idea_id, [link.issue_id]);
+  }
   const out: Array<{ issueId: string; milestoneId: string }> = [];
   const placed = new Set<string>();
   const place = (issueId: string, milestoneId: string) => {
     if (placed.has(issueId) || horizons.has(issueId)) return;
-    const kind = (kindOf.get(issueId) as { kind: string } | undefined)?.kind;
+    const kind = kindOf.get(issueId);
     // Only tracker work is a member: not an idea, not a milestone, not an issue this device lacks.
     if (kind === undefined || kind === IDEA_KIND || kind === MILESTONE_KIND) return;
     placed.add(issueId);
@@ -63,7 +75,7 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
   };
   for (const record of records) {
     if (record.kind !== IDEA_KIND) place(record.id, record.plan_horizon_id);
-    for (const { issue_id } of links.all(record.id) as Array<{ issue_id: string }>) place(issue_id, record.plan_horizon_id);
+    for (const issueId of linksOf.get(record.id) ?? []) place(issueId, record.plan_horizon_id);
   }
   return out;
 }
@@ -74,11 +86,11 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
  * receives that re-derivation from the device that made the change.
  */
 export function rebuildPlanMembers(db: DatabaseSync): string[] {
-  const exists = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'plan_members'").get() !== undefined;
+  const exists = stmt(db, "SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'plan_members'").get() !== undefined;
   if (!exists) return [];
   const next = derivePlanMembers(db);
   const before = new Map(
-    (db.prepare("SELECT issue_id, milestone_id, position FROM plan_members").all() as Array<{ issue_id: string; milestone_id: string; position: number }>).map(
+    (stmt(db, "SELECT issue_id, milestone_id, position FROM plan_members").all() as Array<{ issue_id: string; milestone_id: string; position: number }>).map(
       (row) => [row.issue_id, row],
     ),
   );
@@ -87,12 +99,12 @@ export function rebuildPlanMembers(db: DatabaseSync): string[] {
   for (const [issueId, row] of before) {
     const want = wanted.get(issueId);
     if (want === undefined || want.milestoneId !== row.milestone_id || want.position !== row.position) {
-      db.prepare("DELETE FROM plan_members WHERE issue_id = ?").run(issueId);
+      stmt(db, "DELETE FROM plan_members WHERE issue_id = ?").run(issueId);
       changed.add(row.milestone_id);
       if (want !== undefined) changed.add(want.milestoneId);
     }
   }
-  const insert = db.prepare("INSERT OR IGNORE INTO plan_members (issue_id, milestone_id, position) VALUES (?, ?, ?)");
+  const insert = stmt(db, "INSERT OR IGNORE INTO plan_members (issue_id, milestone_id, position) VALUES (?, ?, ?)");
   for (const [issueId, want] of wanted) {
     const row = before.get(issueId);
     if (row !== undefined && row.milestone_id === want.milestoneId && row.position === want.position) continue;

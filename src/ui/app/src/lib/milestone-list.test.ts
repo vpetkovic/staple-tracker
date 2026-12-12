@@ -68,4 +68,22 @@ describe("readMilestoneList", () => {
     expect(await readMilestoneList({ ...HUB, booted: false }, read)).toEqual([]);
     expect(asked).toEqual([]);
   });
+
+  it("uses the single hub read when readHub is supplied on All workspaces", async () => {
+    const { read, asked } = reader({});
+    const hubCalls: boolean[] = [];
+    const list = await readMilestoneList(HUB, read, async ({ all }) => {
+      hubCalls.push(all);
+      return [
+        { ...row("ALP-1"), workspace: "alpha" },
+        { ...row("BET-7"), workspace: "beta" },
+      ];
+    });
+    expect(asked).toEqual([]);
+    expect(hubCalls).toEqual([false]);
+    expect(list.map((entry) => `${entry.ws}:${entry.row.milestone.identifier}`)).toEqual([
+      "alpha:ALP-1",
+      "beta:BET-7",
+    ]);
+  });
 });

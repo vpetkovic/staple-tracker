@@ -222,26 +222,22 @@ describe("importing a file as an idea", () => {
       for (let n = 0; n < 6; n += 1) imported(`plan-${n}.md`);
       // Every read that names the classify key, by its bound values.
       const reads: unknown[][] = [];
-      const prepare = store.db.prepare.bind(store.db);
-      // The store keeps its one-document read prepared: let it be prepared again, where it is watched.
-      (plan as unknown as { headBody?: unknown }).headBody = undefined;
-      store.db.prepare = ((sql: string) => {
-        const statement = prepare(sql);
-        for (const verb of ["get", "all"] as const) {
-          const run = statement[verb].bind(statement) as (...args: unknown[]) => unknown;
-          (statement as unknown as Record<string, unknown>)[verb] = (...args: unknown[]) => {
-            if (args.includes("classify")) reads.push(args);
-            return run(...args);
-          };
-        }
-        return statement;
-      }) as typeof store.db.prepare;
+      // Watched on every statement, not at `prepare`: the store compiles its reads once and
+      // keeps them, so a statement in use now may have been prepared before this test looked.
+      const proto = Object.getPrototypeOf(store.db.prepare("SELECT 1")) as Record<"get" | "all", (...args: unknown[]) => unknown>;
+      const originals = { get: proto.get, all: proto.all };
+      for (const verb of ["get", "all"] as const) {
+        proto[verb] = function (this: unknown, ...args: unknown[]) {
+          if (args.includes("classify")) reads.push(args);
+          return originals[verb].apply(this, args);
+        };
+      }
       try {
         // A write first: the plan's facts are derived afresh for the state it leaves.
         plan.capture({ title: "Typed in" }, "agent");
         expect(plan.view().ideas.filter((view) => view.nextStep?.need === "classify")).toHaveLength(6);
       } finally {
-        store.db.prepare = prepare;
+        Object.assign(proto, originals);
       }
       expect(reads).toHaveLength(1);
     });

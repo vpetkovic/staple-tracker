@@ -44,6 +44,7 @@
 import { isGateParked, isQueuedBehindGate } from "./derived-queued";
 import {
   applyFilters,
+  tallyKeys,
   countActive,
   toggleValue,
   withText,
@@ -256,13 +257,32 @@ function adapt(dimension: (typeof FILTER_DIMENSIONS)[number]): ContextFilterDime
 
 const matchPickup = (row: IssueRow, value: string) => pickupStateOf(row) === value;
 
-const milestoneFor = (context: FilterContext, identifier: string) =>
-  context.milestones.find((milestone) => milestone.identifier === identifier);
+/** Each context's milestones by identifier, built once per context rather than searched per row. */
+const milestonesByIdentifier = new WeakMap<readonly MilestoneFacts[], Map<string, MilestoneFacts>>();
+const milestoneFor = (context: FilterContext, identifier: string) => {
+  let index = milestonesByIdentifier.get(context.milestones);
+  if (!index) {
+    index = new Map(context.milestones.map((milestone) => [milestone.identifier, milestone]));
+    milestonesByIdentifier.set(context.milestones, index);
+  }
+  return index.get(identifier);
+};
+
+/** A milestone's members as a set, built once per members list: membership is asked per row. */
+const memberSets = new WeakMap<readonly string[], ReadonlySet<string>>();
+function memberSet(members: readonly string[]): ReadonlySet<string> {
+  let set = memberSets.get(members);
+  if (!set) {
+    set = new Set(members);
+    memberSets.set(members, set);
+  }
+  return set;
+}
 
 const matchMilestone = (row: IssueRow, value: string, context: FilterContext) => {
   const members = milestoneFor(context, value)?.members;
   // Not loaded is NOT "not a member" — but it is not a match either. See `MilestoneFacts`.
-  return members ? members.includes(row.issue.identifier) : false;
+  return members ? memberSet(members).has(row.issue.identifier) : false;
 };
 
 const matchEpic = (row: IssueRow, value: string, context: FilterContext) =>
@@ -286,35 +306,12 @@ export function projectLabel(context: FilterContext, id: string): string {
   return workspaces.size > 1 ? `${project.name} · ${project.workspace}` : project.name;
 }
 
-/** Count matches for a value list in one pass, the context-bearing twin of filters.ts's `tally`. */
-function tally(
-  rows: readonly IssueRow[],
-  values: readonly string[],
-  context: FilterContext,
-  matches: (row: IssueRow, value: string, context: FilterContext) => boolean,
-): Map<string, number> {
-  const counts = new Map<string, number>(values.map((value) => [value, 0]));
-  for (const row of rows) {
-    for (const value of values) {
-      if (matches(row, value, context)) counts.set(value, (counts.get(value) ?? 0) + 1);
-    }
-  }
-  return counts;
+function countMembers(rows: readonly IssueRow[], members: ReadonlySet<string>): number {
+  let count = 0;
+  for (const row of rows) if (members.has(row.issue.identifier)) count += 1;
+  return count;
 }
 
-/**
- * THE THREE NEW DIMENSIONS, APPENDED.
- *
- * lib/filters.ts argues its order entry by entry and inserted `kind` where kinship put it.
- * These three go at the END instead, and the reason is not timidity: every dimension in that
- * registry is a property of the TICKET or of one review, and these are properties of the
- * PLAN — where this work sits in the sequence, which milestone it was committed to, which
- * epic it belongs to. They read as a block, and the block reads last.
- *
- * Pickup state heads the block because it is the one that answers "what do I do next", and
- * it sits directly after `gate` — the dimension it partly subsumes and never contradicts,
- * since both read the gate through the same module.
- */
 export const CONTEXT_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
   {
     id: "pickup",
@@ -324,8 +321,8 @@ export const CONTEXT_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
      * `gate` make. "Is anything pickable right now?" has to be answerable, and the answer
      * "no" is only reachable if the option is there to select.
      */
-    options: (rows, context) => {
-      const counts = tally(rows, PICKUP_STATES, context, matchPickup);
+    options: (rows) => {
+      const counts = tallyKeys(rows, PICKUP_STATES, pickupStateOf);
       return PICKUP_STATES.map((value) => ({
         value,
         label: PICKUP_LABELS[value],
@@ -353,7 +350,7 @@ export const CONTEXT_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
         value: milestone.identifier,
         label: milestone.title,
         count: milestone.members
-          ? rows.filter((row) => milestone.members!.includes(row.issue.identifier)).length
+          ? countMembers(rows, memberSet(milestone.members))
           : milestone.memberCount,
       })),
     matches: matchMilestone,
@@ -379,7 +376,7 @@ export const CONTEXT_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
       const values = [...present].sort((a, b) =>
         (context.epicTitle.get(a) ?? a).localeCompare(context.epicTitle.get(b) ?? b),
       );
-      const counts = tally(rows, values, context, matchEpic);
+      const counts = tallyKeys(rows, values, (row) => context.epicOf.get(row.issue.id));
       return values.map((value) => ({
         value,
         label: context.epicTitle.get(value) ?? value,
@@ -403,7 +400,7 @@ export const CONTEXT_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
       const values = [...context.projects]
         .sort((a, b) => a.name.localeCompare(b.name) || a.workspace.localeCompare(b.workspace))
         .map((project) => project.id);
-      const counts = tally(rows, values, context, matchProject);
+      const counts = tallyKeys(rows, values, (row) => row.issue.projectId ?? null);
       return values.map((value) => ({
         value,
         label: projectLabel(context, value),

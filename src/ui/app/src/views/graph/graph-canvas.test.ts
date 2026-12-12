@@ -31,6 +31,7 @@ import {
   canvasFlowNodes,
   canvasTicket,
   expandedCanvasShape,
+  reuseUnchangedNodes,
 } from "./graph-canvas";
 import { absolutePositions, compoundLayout } from "./graph-layout";
 import { lineageOf } from "../../lib/graph-lineage";
@@ -379,5 +380,38 @@ describe("canvasTicket", () => {
 
   it("opens the EPIC a box stands for, not one of its members", () => {
     expect(canvasTicket(byId.get("epic:F")!)).toEqual({ workspace: "sta", id: "F" });
+  });
+});
+
+describe("reuseUnchangedNodes", () => {
+  const shape = expandedCanvasShape(FIXTURE.nodes, FIXTURE.edges);
+  const layout = compoundLayout(shape.compound, shape.pairs);
+  const onExpand = () => {};
+  const onCollapse = () => {};
+  const build = (focus: string | null, dimmed: ReadonlySet<string> = new Set()) =>
+    canvasFlowNodes({
+      nodes: shape.nodes,
+      containment: shape.containment,
+      positions: layout.positions,
+      sizes: layout.sizes,
+      dimmed,
+      faded: null,
+      focus,
+      showWorkspace: false,
+      onExpand,
+      onCollapse,
+    });
+
+  it("keeps every node's object when nothing about it changed, and the list itself", () => {
+    const first = build(null);
+    expect(reuseUnchangedNodes(first, build(null))).toBe(first);
+  });
+
+  it("replaces only the nodes a hover re-emphasised", () => {
+    const first = build(null);
+    const hovered = reuseUnchangedNodes(first, build("C2"));
+    expect(hovered).not.toBe(first);
+    const changed = hovered.filter((box, index) => box !== first[index]).map((box) => box.id);
+    expect(changed).toEqual(["C2"]);
   });
 });

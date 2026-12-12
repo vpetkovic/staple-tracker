@@ -69,6 +69,7 @@ import { SectionHeading, cn } from "../parts";
 import { directCounts, findingNote, relationStats, unreachableWords } from "../relation-stats";
 import type { TabProps } from "./registry";
 
+import "@/styles/graph.css";
 import "./tabs.css";
 
 /** Collapsing has no meaning on a canvas that exists to show one tree fully expanded. */
@@ -446,9 +447,7 @@ function RelationMap({ graph, focus }: { graph: Graph; focus: string }) {
  * which is why hub mode needs no branch anywhere in this file.
  */
 export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
-  const load = useCallback(() => getGraph(), []);
   const session = useSession();
-  const resource = useResource(load, [session.version], onAuthError);
   const [showMap, setShowMap] = useState(false);
 
   const open = (identifier: string, ws: string = workspace) => session.open(ws, identifier);
@@ -469,6 +468,16 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
     detail.blockedBy.length === 0 &&
     detail.blocks.length === 0 &&
     detail.crossBlockers.length === 0;
+
+  // Fetch the full hub graph only when the map is open or unresolved blockers need transitive counts.
+  const fetchGraph =
+    !nothing &&
+    (showMap || detail.blockedBy.some((b) => !isResolvedStatus(b.status)) || detail.crossBlockers.length > 0);
+  const load = useCallback(
+    (signal?: AbortSignal) => (fetchGraph ? getGraph(signal) : Promise.resolve(undefined)),
+    [fetchGraph],
+  );
+  const resource = useResource<Graph | undefined>(load, [fetchGraph, session.version], onAuthError);
 
   if (nothing) {
     return (

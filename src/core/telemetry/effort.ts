@@ -44,6 +44,7 @@ const TOLERANCE_MS = 1000;
 /** The quality inputs a reading of effort can carry (`design/timing-semantics.md`, "Quality inputs"). */
 /** The inputs themselves are listed once, in `quality.ts`, beside the level each sits at. */
 import type { EffortInput } from "./quality.js";
+import { stmt } from "../db.js";
 export type { EffortInput };
 
 /** One attempt's contribution. */
@@ -187,8 +188,7 @@ export function issueEffort(db: DatabaseSync, issueId: string): { workers: LaneE
    * attempt's `end`). Contested, as the telemetry contract has it, until the record is resolved.
    */
   const endDisputed = new Set(
-    (db
-      .prepare("SELECT entity_id AS id FROM sync_conflicts WHERE entity = 'attempt' AND field = 'end' AND resolved_at IS NULL")
+    (stmt(db, "SELECT entity_id AS id FROM sync_conflicts WHERE entity = 'attempt' AND field = 'end' AND resolved_at IS NULL")
       .all() as Array<{ id: string }>).map((row) => row.id),
   );
   const workers = attempts.filter((attempt) => laneOf(attempt) === "worker");

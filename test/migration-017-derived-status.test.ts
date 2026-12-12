@@ -63,6 +63,8 @@ describe("workspace migration 017", () => {
     db.exec("ALTER TABLE document_revisions DROP COLUMN instructions");
     db.exec("ALTER TABLE runs DROP COLUMN instructions");
     db.exec("ALTER TABLE runs DROP COLUMN instructions_seq");
+    // 031's indexes. Dropped before the columns they cover, so the walk from 16 can create them again.
+    for (const index of ["events_kind_seq_idx", "events_kind_issue_seq_idx", "issues_plan_maturity_idx", "issues_kind_idx", "issues_origin_idx", "plan_links_issue_idx", "external_resources_url_idx", "external_resources_kind_idx", "runs_state_scope_idx"]) db.exec(`DROP INDEX IF EXISTS ${index}`);
     db.exec("DROP INDEX IF EXISTS issues_plan_ranked_idx");
     for (const column of ["plan_maturity", "plan_horizon_id", "plan_start", "plan_target", "plan_baseline_start", "plan_baseline_target", "plan_rank", "plan_run_mode", "plan_delivered_on"]) db.exec(`ALTER TABLE issues DROP COLUMN ${column}`);
     db.exec("DROP TABLE IF EXISTS plan_members");
@@ -83,10 +85,10 @@ describe("workspace migration 017", () => {
     // 030's table. Dropped so the walk from 16 can create it again.
     db.exec("DROP TABLE IF EXISTS plan_blockers");
     db.prepare("UPDATE meta SET value = '16' WHERE key = 'schema_version'").run();
-    expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]);
+    expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
 
     migrateWorkspace(db);
-    expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 30, pending: [] });
+    expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 31, pending: [] });
     expect(owned()).toEqual(recorded);
     expect(db.prepare("SELECT value FROM meta WHERE key = 'derived_status_publish_owed'").get()).toEqual({ value: "1" });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual([
@@ -111,6 +113,8 @@ describe("workspace migration 017", () => {
     db.exec("ALTER TABLE document_revisions DROP COLUMN instructions");
     db.exec("ALTER TABLE runs DROP COLUMN instructions");
     db.exec("ALTER TABLE runs DROP COLUMN instructions_seq");
+    // 031's indexes. Dropped before the columns they cover, so the walk from 16 can create them again.
+    for (const index of ["events_kind_seq_idx", "events_kind_issue_seq_idx", "issues_plan_maturity_idx", "issues_kind_idx", "issues_origin_idx", "plan_links_issue_idx", "external_resources_url_idx", "external_resources_kind_idx", "runs_state_scope_idx"]) db.exec(`DROP INDEX IF EXISTS ${index}`);
     db.exec("DROP INDEX IF EXISTS issues_plan_ranked_idx");
     for (const column of ["plan_maturity", "plan_horizon_id", "plan_start", "plan_target", "plan_baseline_start", "plan_baseline_target", "plan_rank", "plan_run_mode", "plan_delivered_on"]) db.exec(`ALTER TABLE issues DROP COLUMN ${column}`);
     db.exec("DROP TABLE IF EXISTS plan_members");

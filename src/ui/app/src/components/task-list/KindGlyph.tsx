@@ -109,7 +109,6 @@
  */
 import { useEffect, useState } from "react";
 import type { LucideIcon } from "lucide-react";
-import { loadIconComponents, resolveIcon } from "@/lib/icon-catalog";
 import { safeGlyph, type KindAppearance } from "@/lib/kind-appearance";
 import { kindLabel, useKindAppearance } from "@/lib/settings";
 import type { IssueKind } from "@/lib/types";
@@ -212,8 +211,14 @@ function Mark({ kind }: { kind: IssueKind }) {
 
 // ---------------------------------------------------------------- the catalog chunk
 
-/** The catalog's key → component map, once loaded. `undefined` means "not yet". */
+/**
+ * The catalog's key → component map and its key resolver, once loaded; `undefined` means
+ * "not yet". The catalog itself (its 1,600-entry manifest and the index built from it) is in
+ * the same lazy load as the components: a page whose kinds all wear built-in marks or emoji
+ * never downloads or indexes it.
+ */
 let icons: Readonly<Record<string, LucideIcon>> | undefined;
+let resolveKey: ((key: string) => { key: string } | undefined) | undefined;
 let loading: Promise<void> | undefined;
 /** Every glyph currently waiting for the chunk, so one load repaints all of them. */
 const waiting = new Set<() => void>();
@@ -226,7 +231,9 @@ const waiting = new Set<() => void>();
  * fallback mark. The app itself never calls it: mounting a glyph is what kicks it off.
  */
 export function loadKindIcons(): Promise<void> {
-  loading ??= loadIconComponents().then((map) => {
+  loading ??= import("@/lib/icon-catalog").then(async (catalog) => {
+    const map = await catalog.loadIconComponents();
+    resolveKey = catalog.resolveIcon;
     icons = map;
     for (const repaint of [...waiting]) repaint();
     waiting.clear();
@@ -246,8 +253,8 @@ function useKindIcon(key: string | null): LucideIcon | undefined {
       waiting.delete(bump);
     };
   }, [key]);
-  if (key === null || icons === undefined) return undefined;
-  const entry = resolveIcon(key);
+  if (key === null || icons === undefined || resolveKey === undefined) return undefined;
+  const entry = resolveKey(key);
   return entry === undefined ? undefined : icons[entry.key];
 }
 

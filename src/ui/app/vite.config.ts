@@ -56,8 +56,23 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    // One page, one bundle: this is a local tool on loopback, not a CDN.
     chunkSizeWarningLimit: 1500,
+    rollupOptions: {
+      output: {
+        /*
+         * THE FIRST BUNDLE IS `index-<hash>`, AND ONLY IT. The page opens on Tasks; every
+         * other view, the drawer and the dialogs load as `chunk-<name>-<hash>` files the
+         * first time they are shown. Without the prefix a lazy chunk cut from a module named
+         * `index` would be named like the entry, and nothing reading the output (the package
+         * check, a size budget) could tell them apart.
+         */
+        chunkFileNames: "assets/chunk-[name]-[hash].js",
+        assetFileNames: (asset) =>
+          asset.names.some((name) => name.endsWith(".css")) && !asset.names.includes("index.css")
+            ? "assets/chunk-[name]-[hash][extname]"
+            : "assets/[name]-[hash][extname]",
+      },
+    },
   },
   server: {
     port: 4401,

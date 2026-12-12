@@ -141,12 +141,28 @@ function formatOptions(view: ViewHost): { locale: string | undefined; timeZone: 
   };
 }
 
+/**
+ * One formatter per locale, zone and shape. A timeline formats two or three times per entry,
+ * and building an `Intl.DateTimeFormat` each time (what `toLocaleString` does) costs far more
+ * than the formatting.
+ */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function formatterFor(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = JSON.stringify([locale ?? null, options]);
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    formatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 function formatted(iso: string, view: ViewHost, options: Intl.DateTimeFormatOptions): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   const { locale, timeZone } = formatOptions(view);
   try {
-    return date.toLocaleString(locale, { ...options, timeZone });
+    return formatterFor(locale, { ...options, timeZone }).format(date);
   } catch {
     return date.toISOString().slice(0, 16).replace("T", " ");
   }
@@ -157,9 +173,9 @@ function day(iso: string, view: ViewHost): string {
   return formatted(iso, view, { year: "numeric", month: "2-digit", day: "2-digit" });
 }
 
-/** A timeline time: the clock alone on the day of the reading, else the date too. */
-function entryTime(iso: string, asOf: string, view: ViewHost): string {
-  return day(iso, view) === day(asOf, view)
+/** A timeline time: the clock alone on the day of the reading (`asOfDay`), else the date too. */
+function entryTime(iso: string, asOfDay: string, view: ViewHost): string {
+  return day(iso, view) === asOfDay
     ? formatted(iso, view, { hour: "2-digit", minute: "2-digit" })
     : formatted(iso, view, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
@@ -259,6 +275,7 @@ function factsSection(progress: Progress): HTMLElement | null {
 
 function timelineSection(progress: Progress, view: ViewHost): HTMLElement | null {
   if (progress.attempt === null) return null;
+  const asOfDay = day(progress.asOf, view);
   const items = progress.timeline.map((entry) =>
     h(
       "li",
@@ -270,7 +287,7 @@ function timelineSection(progress: Progress, view: ViewHost): HTMLElement | null
         h(
           "p",
           { class: "progress-entry-line" },
-          h("time", { class: "progress-time view-muted", datetime: entry.at }, entryTime(entry.at, progress.asOf, view)),
+          h("time", { class: "progress-time view-muted", datetime: entry.at }, entryTime(entry.at, asOfDay, view)),
           h("span", { class: "progress-entry-text" }, entry.text),
         ),
         entry.detail !== null || (entry.kind === "comment" && entry.actor)

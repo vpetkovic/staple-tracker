@@ -18,8 +18,9 @@
 import { Milestone, Settings2 } from "lucide-react";
 import { useCallback, useId, useMemo, useState, type KeyboardEvent } from "react";
 import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
-import { AuthError, getMilestones, getQueue } from "@/lib/api";
-import { useSession, type StapleSession } from "@/lib/session";
+import { AuthError, getMilestones, getQueue, getQueues } from "@/lib/api";
+import { useSession } from "@/lib/session";
+import { openMilestoneIn } from "./open-milestone";
 import { openSettings } from "@/lib/shell-events";
 import type { EffectiveQueueRow, MilestoneListRow, QueueView, WorkspaceRef } from "@/lib/types";
 import { useIsDesk } from "@/lib/use-media";
@@ -45,7 +46,34 @@ export async function readAllMilestones(
   all: boolean,
   read: typeof getMilestones = getMilestones,
   readQueue: (params: { ws: string }) => Promise<Pick<QueueView, "effective">> = getQueue,
+  signal?: AbortSignal,
 ): Promise<WorkspaceMilestonesResult[]> {
+  if (read === getMilestones && readQueue === getQueue) {
+    const [rows, queues] = await Promise.all([
+      getMilestones({ all }, signal) as Promise<Array<MilestoneListRow & { workspace?: string }>>,
+      getQueues({}, signal).catch((error: unknown) => {
+        if (error instanceof AuthError) throw error;
+        return null;
+      }),
+    ]);
+    const rowsByWs = new Map<string, MilestoneListRow[]>();
+    for (const row of rows) {
+      const slug = row.workspace ?? "";
+      const bucket = rowsByWs.get(slug);
+      if (bucket) bucket.push(row);
+      else rowsByWs.set(slug, [row]);
+    }
+    const effectiveByWs = new Map<string, EffectiveQueueRow[]>();
+    for (const entry of queues?.workspaces ?? []) {
+      effectiveByWs.set(entry.slug, entry.effective);
+    }
+    return workspaces.map(({ slug }): WorkspaceMilestonesResult => ({
+      workspace: slug,
+      ok: true,
+      rows: rowsByWs.get(slug) ?? [],
+      effective: effectiveByWs.get(slug) ?? [],
+    }));
+  }
   return Promise.all(
     workspaces.map(async ({ slug }): Promise<WorkspaceMilestonesResult> => {
       try {
@@ -77,7 +105,10 @@ export function AllWorkspacesMilestones({
   // and listed, finished ones included: the open ones are headers, the rest each group's
   // Finished line. The Done toggle governs rows inside a milestone's work, not this list.
   const slugs = workspaces.map((workspace) => workspace.slug).join("\n");
-  const load = useCallback(() => readAllMilestones(slugs.split("\n").map((slug) => ({ slug })), true), [slugs]);
+  const load = useCallback(
+    (signal?: AbortSignal) => readAllMilestones(slugs.split("\n").map((slug) => ({ slug })), true, getMilestones, getQueue, signal),
+    [slugs],
+  );
   const resource = useResource(load, [slugs, session.version], onAuthError);
   const all = useMemo(() => (resource.data ? groupAllMilestones(resource.data) : null), [resource.data]);
   const open = (workspace: string, ref: string) => openMilestoneIn(session, workspace, ref);
@@ -257,22 +288,8 @@ function FinishedLink({ row, workspace, now, onOpen }: { row: MilestoneListRow; 
   );
 }
 
-/**
- * Opening a milestone that lives in `workspace` (the All-workspaces list, a row's milestone
- * marker, the detail drawer): switch to its workspace when the page is on another (All
- * workspaces included), then point the page at it. In this order, in one handler, so React
- * applies both together — the switch clears any milestone focus (it belonged to the workspace
- * being left), and the focus then names this one. A page already on that workspace, or a
- * single-workspace page (which has nowhere to switch to), only moves the focus.
- */
-export function openMilestoneIn(
-  session: Pick<StapleSession, "mode" | "ws" | "setWs" | "focusMilestone">,
-  workspace: string,
-  ref: string,
-): void {
-  if (session.mode === "hub" && workspace !== "" && workspace !== session.ws) session.setWs(workspace);
-  session.focusMilestone(ref);
-}
+// In ./open-milestone.ts, so a row's milestone marker can open one without loading this page.
+export { openMilestoneIn };
 
 /** The one fix for a workspace without milestones: its kinds, in Settings. */
 export function turnOnMilestones(workspace: string): void {

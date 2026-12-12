@@ -5,7 +5,7 @@
  * (`openMilestoneIn`).
  */
 import type { StapleSession } from "@/lib/session";
-import { openMilestoneIn } from "@/views/milestones/AllWorkspacesMilestones";
+import { openMilestoneIn } from "@/views/milestones/open-milestone";
 
 export function openMilestoneMarker(
   session: Pick<StapleSession, "mode" | "ws" | "setWs" | "focusMilestone" | "openHorizon">,

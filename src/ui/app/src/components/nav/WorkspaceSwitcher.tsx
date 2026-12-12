@@ -30,7 +30,7 @@ import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAttentionRead } from "@/lib/attention";
-import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSession } from "@/lib/session";
+import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSessionNav } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { BottomSheet } from "./BottomSheet";
 import { MARK_CLASS, useFocusOnClose } from "./nav-shared";
@@ -67,13 +67,13 @@ function WorkspaceTile({ workspace }: { workspace: { slug: string; prefix: strin
 
 /** The tile of the scope the page is on. */
 function ScopeTile() {
-  const session = useSession();
+  const session = useSessionNav();
   return <WorkspaceTile workspace={isAllWorkspaces(session) ? null : currentWorkspace(session)} />;
 }
 
 /** The list itself, shared by the popover and the sheet. */
 export function SwitcherList({ onChosen, phone }: { onChosen: () => void; phone: boolean }) {
-  const session = useSession();
+  const session = useSessionNav();
   const [query, setQuery] = useState("");
   const rows = switcherRows(session);
   // What waits on a person in each workspace: the Inbox's read, which is always every workspace's.
@@ -177,7 +177,7 @@ export function SwitcherList({ onChosen, phone }: { onChosen: () => void; phone:
  * which opens the same list.
  */
 export function WorkspaceSwitcher({ variant, compact = false }: { variant: "head" | "bar" | "crumb"; compact?: boolean }) {
-  const session = useSession();
+  const session = useSessionNav();
   const phone = useCompactHeader();
   const [open, setOpen] = useState(false);
   // Phone Back closes the sheet (and the desktop list) rather than leaving the page.
@@ -303,7 +303,7 @@ export function WorkspaceSwitcher({ variant, compact = false }: { variant: "head
 
 /** The scope's name in the head. On a view about this computer it steps back to the secondary tone. */
 function ScopeName() {
-  const session = useSession();
+  const session = useSessionNav();
   const machine = isMachineView(session.view);
   return (
     <span
@@ -317,7 +317,7 @@ function ScopeName() {
 
 /** The head of a single-workspace page: the workspace, named, with nothing to open. */
 function ScopeHead({ compact }: { compact: boolean }) {
-  const session = useSession();
+  const session = useSessionNav();
   if (!compact) {
     return (
       <div data-workspace-switcher="head" title={scopeName(session)} className="flex h-9 w-full min-w-0 items-center gap-2 px-1.5">

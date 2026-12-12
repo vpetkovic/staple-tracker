@@ -251,10 +251,15 @@ export function useQueueSection(workspace: string, read: QueueRead): QueueSectio
     [view, ws, write],
   );
 
-  const indexOf = useCallback(
-    (identifier: string) => view?.entries.findIndex((entry) => entry.identifier === identifier) ?? -1,
-    [view],
-  );
+  // Asked once per row on every render of the queue: indexed once per answer instead.
+  const entryIndex = useMemo(() => {
+    const index = new Map<string, number>();
+    (view?.entries ?? []).forEach((entry, at) => {
+      if (!index.has(entry.identifier)) index.set(entry.identifier, at);
+    });
+    return index;
+  }, [view]);
+  const indexOf = useCallback((identifier: string) => entryIndex.get(identifier) ?? -1, [entryIndex]);
 
   const move = useCallback(
     (from: number, to: number) => applyOrder(view ? movedOrder(view.entries, from, to) : null, view?.entries[from]?.identifier ?? null),

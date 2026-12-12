@@ -12,7 +12,7 @@ import { useCallback, useRef, useState } from "react";
 import type { AnalyticsQuery, CostModelResponse, CostModelValue, CostModelWrite } from "@/lib/analytics-api";
 import { ApiError, type AuthError } from "@/lib/api";
 import { useSession } from "@/lib/session";
-import { saveCostModel, useCostModel, useRoi } from "@/lib/use-analytics";
+import { saveCostModel, useRoi } from "@/lib/use-analytics";
 import { refusalSentence, withHome, type CostEdit } from "./cost-edits";
 import { answers } from "./overview-data";
 import type { CostApi, SaveStatus } from "./return-parts";
@@ -29,15 +29,13 @@ export function ReturnLens({ workspace, query, onAuthError, onOpenTicket }: {
   const scope = query.scope ?? (workspace || "hub");
   const session = useSession();
   const roi = useRoi(query, onAuthError);
-  const stored = useCostModel(scope, onAuthError);
-  const cost = useCostEditor(stored.data ?? roi.data?.model, scope, session.workspaces);
+  const cost = useCostEditor(roi.data?.model, scope, session.workspaces);
   // While a new period or workspace loads the hook keeps the previous answer; the page dims it and never calls it current.
   const stale = roi.data !== undefined && !answers(roi.data, query, session.mode === "hub");
   const retry = useCallback(() => {
     roi.reload();
-    stored.reload();
-  }, [roi.reload, stored.reload]);
-  return <ReturnPage roi={roi.data} stale={stale} cost={cost} error={roi.error ?? (roi.data ? undefined : stored.error)} onRetry={retry} query={query} onAuthError={onAuthError} onOpenTicket={onOpenTicket} />;
+  }, [roi.reload]);
+  return <ReturnPage roi={roi.data} stale={stale} cost={cost} error={roi.error} onRetry={retry} query={query} onAuthError={onAuthError} onOpenTicket={onOpenTicket} />;
 }
 
 /**

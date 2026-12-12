@@ -141,14 +141,39 @@ export interface AttentionKindSpec {
 
 const ws = (context: AttentionContext): string => `--ws ${context.workspace}`;
 
-/** When the issue last moved into the status it has now, from the event log; else its last update. */
-function enteredStatusAt(context: AttentionContext, issue: Issue): string {
-  const row = context.store.db
-    .prepare(
-      "SELECT MAX(created_at) AS at FROM events WHERE issue_id = ? AND kind = 'status_changed' AND json_extract(payload, '$.to') = ?",
-    )
-    .get(issue.id, issue.status) as { at: string | null } | undefined;
-  return row?.at ?? issue.updatedAt;
+/** Reads two collectors share, made once per context: the pending gates, the runs. */
+const sharedReads = new WeakMap<AttentionContext, Map<string, unknown>>();
+
+function once<T>(context: AttentionContext, key: string, read: () => T): T {
+  let reads = sharedReads.get(context);
+  if (reads === undefined) {
+    reads = new Map();
+    sharedReads.set(context, reads);
+  }
+  if (!reads.has(key)) reads.set(key, read());
+  return reads.get(key) as T;
+}
+
+/**
+ * When each issue last moved into the status it has now, from the event log; else its last
+ * update. One read per 500 issues, not one per issue.
+ */
+function enteredStatusAt(context: AttentionContext, issues: readonly Issue[]): Map<string, string> {
+  const latest = new Map<string, string>();
+  for (let at = 0; at < issues.length; at += 500) {
+    const chunk = issues.slice(at, at + 500);
+    const rows = context.store.db
+      .prepare(
+        `SELECT issue_id, json_extract(payload, '$.to') AS status, MAX(created_at) AS at FROM events
+          WHERE kind = 'status_changed' AND issue_id IN (${chunk.map(() => "?").join(",")})
+          GROUP BY issue_id, json_extract(payload, '$.to')`,
+      )
+      .all(...chunk.map((issue) => issue.id)) as Array<{ issue_id: string; status: unknown; at: string | null }>;
+    for (const row of rows) {
+      if (row.at !== null && typeof row.status === "string") latest.set(`${row.issue_id}\u0000${row.status}`, row.at);
+    }
+  }
+  return new Map(issues.map((issue) => [issue.id, latest.get(`${issue.id}\u0000${issue.status}`) ?? issue.updatedAt]));
 }
 
 /** Is the issue's pending gate a resubmission: was the gate request before this one answered with changes requested? */
@@ -163,7 +188,21 @@ function resubmitted(context: AttentionContext, issueId: string): boolean {
   return kinds[0] === "gate_requested" && kinds[1] === "gate_changes_requested";
 }
 
+interface PendingGate {
+  resubmitted: boolean;
+  row: RowDraft;
+}
+
 function gateRows(context: AttentionContext, wantResubmitted: boolean): RowDraft[] {
+  return pendingGates(context).filter((gate) => gate.resubmitted === wantResubmitted).map((gate) => gate.row);
+}
+
+/** Every pending gate a person answers now, read once for both gate kinds. */
+function pendingGates(context: AttentionContext): PendingGate[] {
+  return once(context, "pendingGates", () => readPendingGates(context));
+}
+
+function readPendingGates(context: AttentionContext): PendingGate[] {
   const gates = context.store.gateFor(context.issues.map((issue) => issue.id));
   // A goal run's gate holds its milestone while the run works; it is the person's once the run ends.
   const liveRunScopes = new Set(
@@ -173,23 +212,29 @@ function gateRows(context: AttentionContext, wantResubmitted: boolean): RowDraft
         .all(...LIVE_RUN_STATES) as Array<{ scope_issue_id: string }>
     ).map((row) => row.scope_issue_id),
   );
-  const rows: RowDraft[] = [];
+  const pending: PendingGate[] = [];
   for (const issue of context.issues) {
     const gate = gates.get(issue.id);
     if (gate?.state !== "pending") continue;
     if (isGoalRunGate(gate.requestedBy) && liveRunScopes.has(issue.id)) continue;
-    if (resubmitted(context, issue.id) !== wantResubmitted) continue;
-    rows.push({
-      id: issue.identifier,
-      ref: issue.identifier,
-      title: issue.title,
-      detail: wantResubmitted ? `resubmitted for ${gate.owner} after changes were requested` : `awaiting ${gate.owner}`,
-      since: gate.requestedAt || issue.updatedAt,
-      action: { verb: "review", label: "Approve or request changes", command: `staple approve ${issue.identifier} ${ws(context)}` },
+    const again = resubmitted(context, issue.id);
+    pending.push({
+      resubmitted: again,
+      row: {
+        id: issue.identifier,
+        ref: issue.identifier,
+        title: issue.title,
+        detail: again ? `resubmitted for ${gate.owner} after changes were requested` : `awaiting ${gate.owner}`,
+        since: gate.requestedAt || issue.updatedAt,
+        action: { verb: "review", label: "Approve or request changes", command: `staple approve ${issue.identifier} ${ws(context)}` },
+      },
     });
   }
-  return rows;
+  return pending;
 }
+
+/** Every run of the workspace, read once for both run kinds. */
+const allRuns = (context: AttentionContext): Run[] => once(context, "runs", () => context.store.runs().list({ all: true }));
 
 const REASON_WORDS: Readonly<Record<RunStopReason, string>> = {
   stopped_by_human: "stopped by its driver",
@@ -255,17 +300,18 @@ export const ATTENTION_KINDS = [
     kind: "in_review",
     label: "In review",
     dismissible: false,
-    collect: (context) =>
-      context.issues
-        .filter((issue) => context.store.categoryOf(issue.status) === "review")
-        .map((issue) => ({
-          id: issue.identifier,
-          ref: issue.identifier,
-          title: issue.title,
-          detail: issue.assignee ? `finished by ${issue.assignee}` : "finished, waiting for a review",
-          since: enteredStatusAt(context, issue),
-          action: { verb: "review", label: "Open for review", command: `staple show ${issue.identifier} ${ws(context)}` },
-        })),
+    collect: (context) => {
+      const inReview = context.issues.filter((issue) => context.store.categoryOf(issue.status) === "review");
+      const since = enteredStatusAt(context, inReview);
+      return inReview.map((issue) => ({
+        id: issue.identifier,
+        ref: issue.identifier,
+        title: issue.title,
+        detail: issue.assignee ? `finished by ${issue.assignee}` : "finished, waiting for a review",
+        since: since.get(issue.id)!,
+        action: { verb: "review", label: "Open for review", command: `staple show ${issue.identifier} ${ws(context)}` },
+      }));
+    },
   },
   {
     /**
@@ -308,6 +354,8 @@ export const ATTENTION_KINDS = [
               AND NOT EXISTS (SELECT 1 FROM events c WHERE c.issue_id = e.issue_id AND c.kind = 'checkout' AND c.seq > e.seq)`,
         )
         .all() as Array<{ seq: number; issue_id: string; created_at: string }>;
+      // Nothing resolved: no reason to open the hub and every workspace it links.
+      if (events.length === 0) return [];
       const rows: RowDraft[] = [];
       // Ready means ready now: no local blocker open, and no cross-workspace blocker holding it again.
       const local = context.store.unresolvedBlockersFor(events.map((event) => event.issue_id));
@@ -338,7 +386,7 @@ export const ATTENTION_KINDS = [
     label: "Stopped autopilot runs",
     dismissible: true,
     collect: (context) => {
-      const runs = context.store.runs().list({ all: true });
+      const runs = allRuns(context);
       const rows: RowDraft[] = [];
       for (const run of runs) {
         if (run.state !== "stopped" || run.stop === null || run.endedAt === null) continue;
@@ -375,9 +423,7 @@ export const ATTENTION_KINDS = [
     dismissible: false,
     collect: (context) => {
       const dbFile = databaseFile(context.store.db);
-      return context.store
-        .runs()
-        .list({ all: true })
+      return allRuns(context)
         .filter((run) => LIVE_RUN_STATES.includes(run.state))
         .flatMap((run) => {
           const driver = readDriver(dbFile, run.id);
@@ -427,12 +473,18 @@ export const ATTENTION_KINDS = [
     label: "Sync conflicts",
     dismissible: false,
     collect: (context) => {
-      const identifiers = new Map(
-        (context.store.db.prepare("SELECT id, identifier, title FROM issues").all() as Array<{ id: string; identifier: string; title: string }>).map(
-          (row) => [row.id, row],
-        ),
-      );
-      return listConflicts(context.store.db).map((conflict) => {
+      const conflicts = listConflicts(context.store.db);
+      // Only the issues a conflict names, and no read at all without a conflict.
+      const issueIds = [...new Set(conflicts.filter((conflict) => conflict.entity === "issue").map((conflict) => conflict.entityId))];
+      const identifiers = new Map<string, { identifier: string; title: string }>();
+      for (let at = 0; at < issueIds.length; at += 500) {
+        const chunk = issueIds.slice(at, at + 500);
+        const rows = context.store.db
+          .prepare(`SELECT id, identifier, title FROM issues WHERE id IN (${chunk.map(() => "?").join(",")})`)
+          .all(...chunk) as Array<{ id: string; identifier: string; title: string }>;
+        for (const row of rows) identifiers.set(row.id, row);
+      }
+      return conflicts.map((conflict) => {
         const issue = conflict.entity === "issue" ? identifiers.get(conflict.entityId) : undefined;
         return {
           id: conflict.id,
@@ -519,8 +571,17 @@ export function workspaceAttention(
   workspace: string = store.slug,
   options: { now?: string; home?: string } = {},
 ): AttentionRow[] {
+  return store.readScope(() => workspaceAttentionInScope(store, workspace, options));
+}
+
+function workspaceAttentionInScope(
+  store: WorkspaceStore,
+  workspace: string,
+  options: { now?: string; home?: string },
+): AttentionRow[] {
   const now = options.now ?? nowIso();
   const home = options.home ?? stapleHome();
+  let isPerson: ((name: string) => boolean) | undefined;
   const context: AttentionContext = {
     store,
     workspace,
@@ -528,7 +589,8 @@ export function workspaceAttention(
     home,
     issues: store.listIssues({}),
     dismissed: dismissedKeys(store),
-    isPerson: personRule(store, home),
+    // Built on first use: only a blocked issue with an owner asks, and the rule reads five tables.
+    isPerson: (name) => (isPerson ??= personRule(store, home))(name),
   };
   const rows: AttentionRow[] = [];
   for (const spec of ATTENTION_KINDS as readonly AttentionKindSpec[]) {

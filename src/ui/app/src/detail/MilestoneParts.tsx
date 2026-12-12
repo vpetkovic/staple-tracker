@@ -32,7 +32,7 @@ import {
 import { MilestoneDueControl, useSetMilestoneTarget } from "@/views/milestones/MilestoneDue";
 import { hiddenMemberCount, memberListRows, milestoneRisk } from "@/views/milestones/milestones-model";
 import { HiddenDoneNotice } from "@/views/milestones/HiddenDone";
-import { openMilestoneIn } from "@/views/milestones/AllWorkspacesMilestones";
+import { openMilestoneIn } from "@/views/milestones/open-milestone";
 import { requestLanding } from "@/views/milestones/landing-requests";
 import { ProgressStrip } from "@/views/ProgressStrip";
 import { DetailCard, SectionHeading, cn, useNow } from "./parts";
