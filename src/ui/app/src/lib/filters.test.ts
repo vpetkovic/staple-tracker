@@ -1072,3 +1072,45 @@ describe("the Blocked dimension and the Blocked quick filter", () => {
     expect(chips.map((chip) => chip.label)).toEqual(["Blocked or waiting on another task"]);
   });
 });
+
+// ---------- the menu counts, in one pass ----------
+
+describe("dimension counts", () => {
+  it("count a row once per label, however its labels are cased", () => {
+    const rows = [
+      row({ identifier: "ABC-1", labels: ["UI", "ui"] }),
+      row({ identifier: "ABC-2", labels: ["ui", "perf"] }),
+      row({ identifier: "ABC-3", labels: [] }),
+    ];
+    const counts = Object.fromEntries(dimensionOptions("label", rows).map((o) => [o.value.toLowerCase(), o.count]));
+    expect(counts).toEqual({ perf: 1, ui: 2 });
+  });
+
+  it("count assignees case-insensitively and the unassigned apart", () => {
+    const rows = [
+      row({ identifier: "ABC-1", assignee: "Alice" }),
+      row({ identifier: "ABC-2", assignee: "alice" }),
+      row({ identifier: "ABC-3", assignee: null }),
+      row({ identifier: "ABC-4", assignee: "" }),
+    ];
+    const options = dimensionOptions("assignee", rows);
+    expect(options.map((o) => [o.value, o.count])).toEqual([
+      ["Alice", 2],
+      [UNASSIGNED, 2],
+    ]);
+  });
+
+  it("agree with the filter for every value they offer", () => {
+    const rows = [
+      row({ identifier: "ABC-1", status: "todo", priority: "high", kind: "bug", labels: ["a"] }),
+      row({ identifier: "ABC-2", status: "done", priority: "low", kind: "task", labels: ["A", "b"] }),
+      row({ identifier: "ABC-3", status: "todo", priority: "high", kind: "task", labels: [] }),
+    ];
+    for (const dimension of ["status", "priority", "kind", "label", "assignee", "claim", "blocked"]) {
+      for (const option of dimensionOptions(dimension, rows)) {
+        const matched = rows.filter((r) => FILTER_DIMENSIONS.find((d) => d.id === dimension)!.matches(r, option.value));
+        expect(option.count, `${dimension}:${option.value}`).toBe(matched.length);
+      }
+    }
+  });
+});
