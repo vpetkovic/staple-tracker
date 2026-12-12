@@ -41,6 +41,7 @@ interface ShowJson {
     setupComplete: { value: unknown; source: string };
     humanName: { value: unknown; source: string };
     attentionNotifications: { value: unknown; source: string };
+    startupWorkspace: { value: unknown; source: string };
   };
   unknownKeys: string[];
 }
@@ -125,7 +126,7 @@ describe("config show", () => {
       .trimEnd()
       .split("\n")
       .map((l) => l.slice(0, 14).trimEnd());
-    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify"]);
+    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify", "startup"]);
   });
 
   it("lists unknown future keys instead of hiding them", () => {
@@ -173,6 +174,20 @@ describe("config set", () => {
     expect(config(home, []).stdout).toMatch(/^notify\s+on\s+\(config\)$/m);
     expect(config(home, ["set", "attentionNotifications", "false"]).status).toBe(0);
     expect(showJson(home).settings.attentionNotifications.value).toBe(false);
+  });
+
+  it("sets startupWorkspace to last, all, or workspace:<slug> and defaults to last", () => {
+    const home = freshHome("setstartup");
+    expect(showJson(home).settings.startupWorkspace).toEqual({ value: "last", source: "default" });
+    expect(config(home, []).stdout).toMatch(/^startup\s+last\s+\(default\)$/m);
+    expect(config(home, ["set", "startupWorkspace", "all"]).status).toBe(0);
+    expect(showJson(home).settings.startupWorkspace).toEqual({ value: "all", source: "config" });
+    expect(config(home, []).stdout).toMatch(/^startup\s+all\s+\(config\)$/m);
+    expect(config(home, ["set", "startupWorkspace", "workspace:staple"]).status).toBe(0);
+    expect(showJson(home).settings.startupWorkspace).toEqual({ value: "workspace:staple", source: "config" });
+    const refused = config(home, ["set", "startupWorkspace", "staple"]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain("startupWorkspace");
   });
 
   it("sets setupComplete from a boolean word", () => {

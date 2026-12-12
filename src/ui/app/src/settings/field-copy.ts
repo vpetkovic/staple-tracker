@@ -73,6 +73,15 @@ export const FIELD_COPY: Readonly<Record<string, FieldCopy>> = {
       never: { label: "Never" },
     },
   },
+  "machine.startupWorkspace": {
+    group: THIS_COMPUTER,
+    label: "Workspace on open",
+    description: "Which workspace a fresh hub page opens on. Links that name a workspace or view always win.",
+    options: {
+      last: { label: "Last used workspace" },
+      all: { label: "All workspaces" },
+    },
+  },
   "machine.port": {
     group: THIS_COMPUTER,
     note: "Change with `staple config set port <number>`",

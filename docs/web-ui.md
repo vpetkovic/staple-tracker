@@ -282,9 +282,11 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
 
 - **Across all workspaces:** *Cloud account* and *Workspaces on this computer*
   ([cloud sync](cloud-sync.md) and the [hub](hub.md)), *Usage* (provider budget
-  capture) and *This computer* (the default port, whether a browser opens, and
-  *Your name*, which Approve and Request changes clicked in a
-  [view in an agent's thread](mcp-apps.md) are recorded under).
+  capture) and *General* (the default port, whether a browser opens, *Workspace
+  on open* — defaulting to the last workspace this browser used, or settable to
+  *All workspaces* or a specific workspace — and *Your name*, which Approve and
+  Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
+  recorded under).
 - **Per workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
   milestones here), *Picking up work* (the queue's advisory or strict policy) and
   *Cloud sync* for that workspace, and *Features*, where a person turns

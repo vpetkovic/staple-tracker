@@ -12,6 +12,7 @@ export {
   CONFIG_SCHEMA_VERSION,
   DEFAULT_CONFIG,
   SETTING_KEYS,
+  STARTUP_WORKSPACE_PATTERN,
   configPath,
   readConfig,
   updateConfig,
@@ -21,6 +22,7 @@ export {
   type LoadedConfig,
   type SettingKey,
   type StapleConfig,
+  type StartupWorkspacePreference,
 } from "./file.js";
 export {
   HOME_DIRNAME,

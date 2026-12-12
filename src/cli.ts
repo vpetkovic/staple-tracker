@@ -785,7 +785,10 @@ function runConfigCommand(rest: string[]): void {
     console.log(
       configLine("notify", effective.settings.attentionNotifications.value ? "on" : "off", effective.settings.attentionNotifications.source),
     );
-    // Kept off stdout so the settings table stays a clean eight lines to parse.
+    console.log(
+      configLine("startup", effective.settings.startupWorkspace.value, effective.settings.startupWorkspace.source),
+    );
+    // Kept off stdout so the settings table stays clean to parse.
     if (effective.unknownKeys.length > 0) {
       console.error(
         `note: ${effective.configPath} carries ${effective.unknownKeys.join(", ")} — written by a newer staple, preserved unread.`,
@@ -1042,7 +1045,9 @@ Workspace
               Approve and Request changes clicked in a Staple view are recorded
               under it; empty falls back to the gate's owner) |
               attentionNotifications (true: an open web page notifies when the
-              Inbox gains a row; off by default)
+              Inbox gains a row; off by default) | startupWorkspace (last | all |
+              workspace:<slug>; which workspace a fresh hub page opens on; last
+              by default)
   config home <path> --move --yes       relocate ~/.staple, verify, then repoint the
               bootstrap locator; the old home is retained until you delete it
               --home <path> targets a home other than the resolved one

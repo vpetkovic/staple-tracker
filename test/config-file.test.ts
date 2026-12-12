@@ -67,6 +67,8 @@ describe("reading", () => {
       humanName: "",
       // The Inbox notification is opt-in: an open page stays quiet until the person turns it on.
       attentionNotifications: false,
+      // Fresh hub opens default to whichever workspace this browser last used.
+      startupWorkspace: "last",
       connectors: {},
       // Budget capture is opt-in: off, and nothing bound, until the operator says so.
       telemetry: { budgetCapture: false, bindings: [] },

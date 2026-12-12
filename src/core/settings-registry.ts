@@ -224,6 +224,16 @@ export const BROWSER_PREFERENCES = ["auto", "always", "never"] as const;
 export type BrowserPreference = (typeof BROWSER_PREFERENCES)[number];
 
 /**
+ * `machine.startupWorkspace`: which workspace a fresh hub page opens on when the URL
+ * names neither a view nor a workspace. `"last"` remembers the last visited scope (a
+ * specific workspace or All workspaces), `"all"` always opens All workspaces, and
+ * `"workspace:<slug>"` pins fresh opens to one workspace (prefixed so a workspace
+ * literally named `last` or `all` never collides with the built-in modes).
+ */
+export const STARTUP_WORKSPACE_PATTERN = /^(?:last|all|workspace:[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$/;
+export type StartupWorkspacePreference = "last" | "all" | `workspace:${string}`;
+
+/**
  * The pickup-queue policy, exactly as design/queue.md "Policy: advisory or strict"
  * defines it (R2a, STA-166). This module REGISTERS the setting; the resolver
  * that reads it on checkout is R2c's (STA-168), which imports this set rather
@@ -461,6 +471,28 @@ const definitions: SettingDefinition[] = [
       browserWritable: true,
     },
     configKey: "attentionNotifications",
+  },
+  {
+    key: "machine.startupWorkspace",
+    category: "machine",
+    scope: "global",
+    schema: {
+      type: "string",
+      pattern: STARTUP_WORKSPACE_PATTERN,
+      patternHint: "last, all, or workspace:<slug>",
+    },
+    default: "last" satisfies StartupWorkspacePreference,
+    version: 1,
+    sensitivity: "normal",
+    ui: {
+      label: "Workspace on open",
+      description:
+        "Which workspace a fresh hub page opens on: last (the last used workspace or All workspaces), all (All workspaces), or workspace:<slug>.",
+      control: "select",
+      order: 15,
+      browserWritable: true,
+    },
+    configKey: "startupWorkspace",
   },
 ];
 
