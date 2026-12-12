@@ -18,7 +18,7 @@
  *   actually is. Calling `.focus()` unconditionally in the effect is the standard way this
  *   hook goes wrong, and it presents as the page yanking focus back every 1.5s on the poll.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface RovingFocus {
   /** The key that currently holds `tabIndex=0`. Null only when the list is empty. */
@@ -49,15 +49,25 @@ export function useRovingFocus(keys: readonly string[]): RovingFocus {
     setFocusKey(key);
   }, []);
 
-  const register = useCallback(
-    (key: string) => (element: HTMLElement | null) => {
-      if (element) elements.current.set(key, element);
-      else elements.current.delete(key);
-    },
-    [],
-  );
+  /*
+   * ONE ref callback per key, for the life of the list. A fresh function per render makes
+   * React detach and re-attach every row's ref on every render, and hands a memoized row a
+   * prop that never compares equal.
+   */
+  const refs = useRef(new Map<string, (element: HTMLElement | null) => void>());
+  const register = useCallback((key: string) => {
+    let ref = refs.current.get(key);
+    if (!ref) {
+      ref = (element: HTMLElement | null) => {
+        if (element) elements.current.set(key, element);
+        else elements.current.delete(key);
+      };
+      refs.current.set(key, ref);
+    }
+    return ref;
+  }, []);
 
-  return { activeKey, go, set: setFocusKey, register };
+  return useMemo(() => ({ activeKey, go, set: setFocusKey, register }), [activeKey, go, register]);
 }
 
 /**
