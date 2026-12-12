@@ -35,7 +35,7 @@ import { useOptionalSession, useSession } from "@/lib/session";
 import { statusLabel } from "@/lib/settings";
 import type { ClearedCriterionMark, CriterionVerdict, EvidenceItem, GoalCriterion, IssueGate, MilestoneView, RunEntry } from "@/lib/types";
 import { DetailCard, SectionHeading, cn, useNow } from "./parts";
-import { openDetailTab, openTabOnArrival } from "./tabs/registry";
+import { openDetailTab, openTabOnArrival } from "./tabs/open-tab";
 
 const VERDICT_ICON: Record<CriterionVerdict, typeof CircleCheck> = { met: CircleCheck, unmet: CircleX, unknown: CircleHelp };
 

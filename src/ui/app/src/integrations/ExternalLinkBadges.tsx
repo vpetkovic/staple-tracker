@@ -1,6 +1,6 @@
 import { requestExternalSection } from "./external-section";
 import { useOptionalSession } from "@/lib/session";
-import { openTabOnArrival, openDetailTab } from "@/detail/tabs/registry";
+import { openTabOnArrival, openDetailTab } from "@/detail/tabs/open-tab";
 import type { ExternalRowSummary } from "../../../../core/integrations/link-store";
 import { leadingTone } from "./link-state";
 import { LinkGlyph } from "./parts";

@@ -17,7 +17,7 @@ import { Plus } from "lucide-react";
 import type { IssueDetail } from "@/lib/types";
 import { openLinkExternal } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
-import { openDetailTab } from "@/detail/tabs/registry";
+import { openDetailTab } from "@/detail/tabs/open-tab";
 import { requestExternalSection } from "./external-section";
 import { leadingTone, linkTone, shortKey, stateLabel } from "./link-state";
 import { countLabel, LinkHoverCard, SingleLinkCard } from "./LinkHoverCard";
