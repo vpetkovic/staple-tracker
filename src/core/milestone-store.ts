@@ -39,7 +39,7 @@ import {
   assertMilestoneDates,
   assertMilestoneKindConfigured,
   milestoneLeaves,
-  milestoneProgress,
+  progressOfLeaves,
   milestoneState,
   parseMilestoneDate,
   rankBetween,
@@ -328,6 +328,13 @@ interface TreeRow {
   status: string;
 }
 
+/** Every issue's place in the tree, read once for a whole view (`MilestoneStore.treeIndex`). */
+interface TreeIndex {
+  byId: ReadonlyMap<string, TreeRow & { identifier: string }>;
+  /** Children in row order, the order a `parent_id IN (...)` read returns them per parent. */
+  childrenOf: ReadonlyMap<string, ReadonlyArray<TreeRow & { identifier: string }>>;
+}
+
 const META_COLUMNS = "issue_id, target_date, start_date, members_revision, updated_at";
 const MEMBER_SELECT = `SELECT m.issue_id, m.milestone_id, m.rank, m.added_by, m.added_at, m.note,
                               i.identifier, i.title, i.kind, i.status, i.parent_id
@@ -451,7 +458,7 @@ export class MilestoneStore {
 
   /** The row is lazy: it appears on the first write, so a dateless, memberless milestone is just an issue. */
   private ensureMeta(id: string, now: string): void {
-    this.db.prepare("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(id, now);
+    this.store.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(id, now);
   }
 
   private revisionOf(id: string): number {
@@ -460,11 +467,8 @@ export class MilestoneStore {
 
   private bumpRevision(id: string, now: string): number {
     this.ensureMeta(id, now);
-    const row = this.db
-      .prepare(
-        `UPDATE milestone_meta SET members_revision = members_revision + 1, updated_at = ?
-          WHERE issue_id = ? RETURNING members_revision`,
-      )
+    const row = this.store.stmt(`UPDATE milestone_meta SET members_revision = members_revision + 1, updated_at = ?
+          WHERE issue_id = ? RETURNING members_revision`)
       .get(now, id) as { members_revision: number };
     return row.members_revision;
   }
@@ -496,14 +500,11 @@ export class MilestoneStore {
    * every edit below reads `memberRows`, which holds only the members a person or agent added.
    */
   private viewRows(milestoneId: string): MemberRow[] {
-    const derived = this.db
-      .prepare(
-        `SELECT p.issue_id, p.milestone_id, 1000000000 + p.position AS rank, 'plan' AS added_by, '' AS added_at, NULL AS note,
+    const derived = this.store.stmt(`SELECT p.issue_id, p.milestone_id, 1000000000 + p.position AS rank, 'plan' AS added_by, '' AS added_at, NULL AS note,
                 i.identifier, i.title, i.kind, i.status, i.parent_id
            FROM plan_members p JOIN issues i ON i.id = p.issue_id
           WHERE p.milestone_id = ? AND p.issue_id NOT IN (SELECT issue_id FROM milestone_members)
-          ORDER BY p.position`,
-      )
+          ORDER BY p.position`)
       .all(milestoneId) as unknown as MemberRow[];
     return [...this.memberRows(milestoneId), ...derived];
   }
@@ -531,7 +532,7 @@ export class MilestoneStore {
    */
   private renumber(milestoneId: string, orderedIssueIds: readonly string[]): void {
     const ranks = renumberedRanks(orderedIssueIds.length);
-    const write = this.db.prepare("UPDATE milestone_members SET rank = ? WHERE milestone_id = ? AND issue_id = ?");
+    const write = this.store.stmt("UPDATE milestone_members SET rank = ? WHERE milestone_id = ? AND issue_id = ?");
     orderedIssueIds.forEach((issueId, index) => write.run(-(index + 1), milestoneId, issueId));
     orderedIssueIds.forEach((issueId, index) => write.run(ranks[index]!, milestoneId, issueId));
   }
@@ -584,16 +585,13 @@ export class MilestoneStore {
     rank: number,
     by: { addedBy: string; addedAt: string; note: string | null },
   ): void {
-    this.db
-      .prepare(
-        `INSERT INTO milestone_members (issue_id, milestone_id, rank, added_by, added_at, note)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
+    this.store.stmt(`INSERT INTO milestone_members (issue_id, milestone_id, rank, added_by, added_at, note)
+         VALUES (?, ?, ?, ?, ?, ?)`)
       .run(issueId, milestoneId, rank, by.addedBy, by.addedAt, by.note);
   }
 
   private deleteMember(issueId: string): void {
-    this.db.prepare("DELETE FROM milestone_members WHERE issue_id = ?").run(issueId);
+    this.store.stmt("DELETE FROM milestone_members WHERE issue_id = ?").run(issueId);
   }
 
   // ---------- events ----------
@@ -628,8 +626,7 @@ export class MilestoneStore {
    * this order", which is exactly what a receiver needs and all it needs.
    */
   private recordMembership(milestoneId: string, actor: string | null): void {
-    const rows = this.db
-      .prepare("SELECT issue_id, added_by, added_at, note FROM milestone_members WHERE milestone_id = ? ORDER BY rank")
+    const rows = this.store.stmt("SELECT issue_id, added_by, added_at, note FROM milestone_members WHERE milestone_id = ? ORDER BY rank")
       .all(milestoneId) as Array<{ issue_id: string; added_by: string; added_at: string; note: string | null }>;
     this.journal.record({
       entity: "milestone",
@@ -649,13 +646,46 @@ export class MilestoneStore {
   // ---------- reads ----------
 
   /** The parent chain of `id`, nearest first, bounded like every other walk. */
+  /**
+   * The whole tree in one read, inside a view's read scope; null outside one, where a single
+   * walk is cheaper by the row than reading every issue. A list visits every member of every
+   * milestone and walked each one's ancestors and descendants a query per hop.
+   */
+  private treeIndex(): TreeIndex | null {
+    if (!this.store.inReadScope) return null;
+    return this.store.inScope("milestones.tree", () => {
+      const rows = this.store.stmt("SELECT id, parent_id, identifier, status FROM issues").all() as unknown as Array<
+        TreeRow & { identifier: string }
+      >;
+      const childrenOf = new Map<string, Array<TreeRow & { identifier: string }>>();
+      for (const row of rows) {
+        if (row.parent_id === null) continue;
+        const siblings = childrenOf.get(row.parent_id);
+        if (siblings) siblings.push(row);
+        else childrenOf.set(row.parent_id, [row]);
+      }
+      return { byId: new Map(rows.map((row) => [row.id, row])), childrenOf };
+    });
+  }
+
+  /** The identifier of an issue by id, or null when there is none. */
+  private identifierOf(id: string): string | null {
+    const index = this.treeIndex();
+    if (index !== null) return index.byId.get(id)?.identifier ?? null;
+    return (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? null;
+  }
+
   private ancestorIds(id: string): string[] {
     const out: string[] = [];
     let current = id;
+    const index = this.treeIndex();
     for (let depth = 0; depth < MAX_TREE_DEPTH; depth += 1) {
-      const row = this.db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(current) as
-        | { parent_id: string | null }
-        | undefined;
+      const row =
+        index !== null
+          ? index.byId.get(current)
+          : (this.store.stmt("SELECT parent_id FROM issues WHERE id = ?").get(current) as
+              | { parent_id: string | null }
+              | undefined);
       if (!row || row.parent_id === null || out.includes(row.parent_id)) break;
       out.push(row.parent_id);
       current = row.parent_id;
@@ -664,14 +694,18 @@ export class MilestoneStore {
   }
 
   /** Every descendant of `rootId`, at any depth, as progress nodes. */
-  private descendants(rootId: string): ProgressNode[] {
+  private descendants(rootId: string, index: TreeIndex | null = this.treeIndex()): ProgressNode[] {
     const out: ProgressNode[] = [];
     let frontier = [rootId];
     const seen = new Set<string>([rootId]);
     for (let depth = 0; depth < MAX_TREE_DEPTH && frontier.length > 0; depth += 1) {
-      const rows = this.db
-        .prepare(`SELECT id, parent_id, status FROM issues WHERE parent_id IN (${frontier.map(() => "?").join(",")})`)
-        .all(...(frontier as never[])) as unknown as TreeRow[];
+      // From the index, in the order the query returns them: parents by id, children by row.
+      const rows =
+        index !== null
+          ? [...frontier].sort().flatMap((parentId) => index.childrenOf.get(parentId) ?? [])
+          : (this.db
+              .prepare(`SELECT id, parent_id, status FROM issues WHERE parent_id IN (${frontier.map(() => "?").join(",")})`)
+              .all(...(frontier as never[])) as unknown as TreeRow[]);
       frontier = [];
       for (const row of rows) {
         if (seen.has(row.id)) continue;
@@ -694,15 +728,12 @@ export class MilestoneStore {
    * method the resolver calls here.
    */
   queueSeam(): MilestoneQueueSeam {
-    const rows = this.db
-      .prepare(
-        `SELECT milestone_id, issue_id FROM (
+    const rows = this.store.stmt(`SELECT milestone_id, issue_id FROM (
            SELECT milestone_id, issue_id, rank FROM milestone_members
            UNION ALL
            SELECT milestone_id, issue_id, 1000000000 + position AS rank FROM plan_members
             WHERE issue_id NOT IN (SELECT issue_id FROM milestone_members)
-         ) ORDER BY milestone_id, rank`,
-      )
+         ) ORDER BY milestone_id, rank`)
       .all() as Array<{ milestone_id: string; issue_id: string }>;
     const membersOf = new Map<string, string[]>();
     const milestoneOf = new Map<string, string>();
@@ -712,7 +743,7 @@ export class MilestoneStore {
       membersOf.set(row.milestone_id, members);
       milestoneOf.set(row.issue_id, row.milestone_id);
     }
-    const dates = this.db.prepare("SELECT issue_id, target_date FROM milestone_meta").all() as Array<{
+    const dates = this.store.stmt("SELECT issue_id, target_date FROM milestone_meta").all() as Array<{
       issue_id: string;
       target_date: string | null;
     }>;
@@ -796,21 +827,21 @@ export class MilestoneStore {
   }
 
   /** The view without its goal: what `list` returns per row, and what the goal's pace reads. */
-  private baseView(id: string, facts: QueueFacts): { base: Omit<MilestoneView, "goal" | "remaining">; openIds: string[] } {
+  private baseView(
+    id: string,
+    facts: QueueFacts,
+    options: { members?: boolean } = {},
+  ): { base: Omit<MilestoneView, "goal" | "remaining">; openIds: string[]; memberCount: number } {
     const issue = this.store.getIssue(id);
     const meta = this.meta(id);
     const rows = this.viewRows(id);
     const memberIds = new Set(rows.map((row) => row.issue_id));
     const identifierOf = new Map(rows.map((row) => [row.issue_id, row.identifier]));
 
-    const members: MilestoneMemberRow[] = rows.map((row, index) => {
+    // A list shows only the count, so it skips each member's ancestor walk.
+    const members: MilestoneMemberRow[] = options.members === false ? [] : rows.map((row, index) => {
       const nestedUnder = this.ancestorIds(row.issue_id).find((ancestor) => memberIds.has(ancestor)) ?? null;
-      const parent =
-        row.parent_id === null
-          ? null
-          : ((this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(row.parent_id) as
-              | { identifier: string }
-              | undefined)?.identifier ?? null);
+      const parent = row.parent_id === null ? null : this.identifierOf(row.parent_id);
       return {
         issueId: row.issue_id,
         identifier: row.identifier,
@@ -857,7 +888,7 @@ export class MilestoneStore {
       members,
       next: facts.nextOf.get(issue.identifier) ?? null,
     };
-    return { base, openIds };
+    return { base, openIds, memberCount: rows.length };
   }
 
   /** The leaves under a milestone's members, each once, and the open ones among them. */
@@ -867,11 +898,13 @@ export class MilestoneStore {
       parentId: row.parent_id,
       category: this.category(row.status),
     }));
-    const descendantsByMember = new Map(rows.map((row) => [row.issue_id, this.descendants(row.issue_id)]));
-    const openIds = milestoneLeaves(nodes, descendantsByMember)
+    const index = this.treeIndex();
+    const descendantsByMember = new Map(rows.map((row) => [row.issue_id, this.descendants(row.issue_id, index)]));
+    const leaves = milestoneLeaves(nodes, descendantsByMember);
+    const openIds = leaves
       .filter((node) => node.category !== "done" && node.category !== "cancelled")
       .map((node) => node.id);
-    return { progress: milestoneProgress(nodes, descendantsByMember), openIds };
+    return { progress: progressOfLeaves(leaves), openIds };
   }
 
   /** The ticket leaves a milestone counts, without the plan's planned work: what a horizon's accounting starts from. */
@@ -882,7 +915,7 @@ export class MilestoneStore {
   /** One milestone, one shape. `validation` for a non-milestone, `not_found` for nothing. */
   get(ref: string): MilestoneView {
     this.assertKindConfigured();
-    return this.view(this.requireMilestone(ref, false).id);
+    return this.store.readScope(() => this.view(this.requireMilestone(ref, false).id));
   }
 
   /**
@@ -892,20 +925,23 @@ export class MilestoneStore {
    */
   list(options: { all?: boolean } = {}): MilestoneListRow[] {
     this.assertKindConfigured();
-    const rows = this.db
-      .prepare(`SELECT id, status FROM issues WHERE kind = ? AND
+    return this.store.readScope(() => this.listInScope(options));
+  }
+
+  private listInScope(options: { all?: boolean }): MilestoneListRow[] {
+    const rows = this.store.stmt(`SELECT id, status FROM issues WHERE kind = ? AND
         (? = 0 OR plan_rank IS NULL OR EXISTS (SELECT 1 FROM milestone_meta m WHERE m.issue_id = issues.id AND m.target_date IS NOT NULL))`)
       .all(MILESTONE_KIND, this.store.planningOn() ? 1 : 0) as Array<{ id: string; status: string }>;
     // One resolver read for the whole list, not one per milestone.
     const facts = this.queueFacts();
     const listed = rows.filter((row) => options.all === true || !this.store.isResolvedStatus(row.status));
     // Each milestone's walk once, then one forecast read for every open leaf of every one.
-    const bases = listed.map((row) => this.baseView(row.id, facts));
+    const bases = listed.map((row) => this.baseView(row.id, facts, { members: false }));
     const forecasts = this.store.remainingForecasts([...new Set(bases.flatMap((b) => b.openIds))]);
     const views = bases
-      .map(({ base, openIds }) => {
-        const { members, ...rest } = { ...base, remaining: this.remainingOf(openIds, forecasts) };
-        return { ...rest, memberCount: members.length };
+      .map(({ base, openIds, memberCount }) => {
+        const { members: _members, ...rest } = { ...base, remaining: this.remainingOf(openIds, forecasts) };
+        return { ...rest, memberCount };
       });
     const nullsLast = (a: number | string | null, b: number | string | null): number => {
       if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
@@ -924,7 +960,7 @@ export class MilestoneStore {
   effectiveMilestone(ref: string): EffectiveMilestone | null {
     const issue = this.requireIssue(ref, false);
     const titled = (id: string) =>
-      this.db.prepare("SELECT identifier, title FROM issues WHERE id = ?").get(id) as {
+      this.store.stmt("SELECT identifier, title FROM issues WHERE id = ?").get(id) as {
         identifier: string;
         title: string;
       };
@@ -950,7 +986,7 @@ export class MilestoneStore {
     for (const id of [issue.id, ...this.ancestorIds(issue.id)]) {
       const membership = this.effectiveMembershipOf(id);
       if (membership) {
-        return (this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(membership.milestone_id) as {
+        return (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(membership.milestone_id) as {
           identifier: string;
         }).identifier;
       }
@@ -961,8 +997,7 @@ export class MilestoneStore {
   // ---------- goal (milestone-goal.ts) ----------
 
   private marksOf(milestoneId: string): Map<number, CriterionMark> {
-    const rows = this.db
-      .prepare("SELECT * FROM milestone_criterion_marks WHERE milestone_id = ? ORDER BY position")
+    const rows = this.store.stmt("SELECT * FROM milestone_criterion_marks WHERE milestone_id = ? ORDER BY position")
       .all(milestoneId) as Array<{
       position: number;
       criterion: string;
@@ -995,7 +1030,7 @@ export class MilestoneStore {
     const parsed = parseIdentifier(ref);
     if (parsed === null || parsed.prefix !== this.store.prefix) return null;
     return (
-      (this.db.prepare("SELECT id, identifier, status FROM issues WHERE identifier = ?").get(ref) as
+      (this.store.stmt("SELECT id, identifier, status FROM issues WHERE identifier = ?").get(ref) as
         | { id: string; identifier: string; status: string }
         | undefined) ?? null
     );
@@ -1012,8 +1047,7 @@ export class MilestoneStore {
     // A mark cites only what exists, so a cited issue that is gone was there and has lapsed.
     if (issue === null) return { ...parsed, status: null, holds: false, problem: `${parsed.ref} is not an issue in this workspace`, lapsed: true };
     if (parsed.kind === "document") {
-      const exists = this.db
-        .prepare("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
+      const exists = this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
         .get(issue.id, parsed.document!.toLowerCase());
       return exists
         ? { ...parsed, ref: issue.identifier, status: issue.status, holds: true, problem: null, lapsed: false }
@@ -1037,8 +1071,7 @@ export class MilestoneStore {
    * the event (history it never received), read false: the cautious "does not hold yet".
    */
   private leftDoneSince(issueId: string, since: string): boolean {
-    const rows = this.db
-      .prepare("SELECT payload FROM events WHERE issue_id = ? AND kind = 'status_changed' AND created_at > ?")
+    const rows = this.store.stmt("SELECT payload FROM events WHERE issue_id = ? AND kind = 'status_changed' AND created_at > ?")
       .all(issueId, since) as Array<{ payload: string }>;
     return rows.some((row) => {
       const from = (JSON.parse(row.payload) as { from?: unknown }).from;
@@ -1085,10 +1118,21 @@ export class MilestoneStore {
     const plans: MemberPlan[] = [];
     for (let index = 0; index < top.length; index += COMPARE_MAX_REFS) {
       const chunk = top.slice(index, index + COMPARE_MAX_REFS).map((member) => member.issueId);
-      for (const plan of this.store.comparePlans(chunk).plans) {
+      const plansOfChunk = this.store.comparePlans(chunk).plans;
+      // Every unplanned ref of the chunk's plans in one read, not one lookup per ref.
+      const unplanned = [...new Set(plansOfChunk.flatMap((plan) => plan.coverage.unplannedRefs))];
+      const statusOf = new Map<string, string>();
+      for (let at = 0; at < unplanned.length; at += 500) {
+        const refs = unplanned.slice(at, at + 500);
+        const rows = this.db
+          .prepare(`SELECT identifier, status FROM issues WHERE identifier IN (${refs.map(() => "?").join(",")})`)
+          .all(...refs) as Array<{ identifier: string; status: string }>;
+        for (const row of rows) statusOf.set(row.identifier, row.status);
+      }
+      for (const plan of plansOfChunk) {
         const openUnplanned = plan.coverage.unplannedRefs.filter((ref) => {
-          const row = this.db.prepare("SELECT status FROM issues WHERE identifier = ?").get(ref) as { status: string } | undefined;
-          return row !== undefined && !this.store.isResolvedStatus(row.status);
+          const status = statusOf.get(ref);
+          return status !== undefined && !this.store.isResolvedStatus(status);
         });
         plans.push({
           ref: plan.ref,
@@ -1151,7 +1195,7 @@ export class MilestoneStore {
       this.assertLocalRef(parsed.ref!);
       const issue = this.evidenceIssue(parsed.ref!);
       if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
-      if (parsed.kind === "document" && !this.db.prepare("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
+      if (parsed.kind === "document" && !this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
         throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
       }
     }
@@ -1203,7 +1247,7 @@ export class MilestoneStore {
       // A mark is a change to the milestone, and says when, as a date edit does: the row diff
       // carries `updatedAt` with it, so a device hydrating from the log holds the same time.
       this.ensureMeta(milestone.id, mark.markedAt);
-      this.db.prepare("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(mark.markedAt, milestone.id);
+      this.store.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(mark.markedAt, milestone.id);
       /**
        * The mark replicates as one field of the milestone (`criterion<n>`, see
        * `criterionMarkField`): a field of an entity the protocol already carries, so no new
@@ -1247,56 +1291,60 @@ export class MilestoneStore {
       throw steeringRefusal("horizons", milestone.identifier);
     }
     return this.journaled(() => {
-      /**
-       * The goal lives on the issue: description and criteria are the issue's own fields,
-       * edited through `updateIssue` so they journal and replicate as any issue edit does.
-       * Criteria are trimmed and emptied of blanks, as `staple new --criteria` splits them.
-       */
-      if (goalPatch) {
-        this.store.updateIssue(
-          milestone.id,
-          {
-            ...(patch.description !== undefined ? { description: patch.description?.trim() ? patch.description.trim() : null } : {}),
-            ...(patch.acceptanceCriteria !== undefined ? { acceptanceCriteria: cleanCriteria(patch.acceptanceCriteria) } : {}),
-          },
-          actor,
-          undefined,
-          // A horizon's goal reaches here only from the plan (checked above); a milestone's is its own.
-          { plan: true },
-        );
-      }
-      if (patch.targetDate === undefined && patch.startDate === undefined) return this.view(milestone.id);
-      const meta = this.meta(milestone.id);
-      const previous = { targetDate: meta?.target_date ?? null, startDate: meta?.start_date ?? null };
-      const next = {
-        targetDate:
-          patch.targetDate === undefined
-            ? previous.targetDate
-            : patch.targetDate === null
-              ? null
-              : parseMilestoneDate(patch.targetDate),
-        startDate:
-          patch.startDate === undefined
-            ? previous.startDate
-            : patch.startDate === null
-              ? null
-              : parseMilestoneDate(patch.startDate),
-      };
-      assertMilestoneDates(next);
-      const now = nowIso();
-      this.ensureMeta(milestone.id, now);
-      this.db
-        .prepare("UPDATE milestone_meta SET target_date = ?, start_date = ?, updated_at = ? WHERE issue_id = ?")
-        .run(next.targetDate, next.startDate, now, milestone.id);
-      this.emit("milestone_updated", milestone.id, actor, { ...next, previous });
-      this.journal.record({
-        entity: "milestone",
-        entityId: milestone.id,
-        verb: "update",
-        payload: { targetDate: next.targetDate, startDate: next.startDate },
-        actor: actor ?? null,
-      });
+      this.applyUpdate(milestone, patch, goalPatch, actor);
       return this.view(milestone.id);
+    });
+  }
+
+  /** `update`'s write, for a caller that reads the view once after several writes (`create`). */
+  private applyUpdate(milestone: Issue, patch: MilestoneDatePatch, goalPatch: boolean, actor: string | null): void {
+    /**
+     * The goal lives on the issue: description and criteria are the issue's own fields,
+     * edited through `updateIssue` so they journal and replicate as any issue edit does.
+     * Criteria are trimmed and emptied of blanks, as `staple new --criteria` splits them.
+     */
+    if (goalPatch) {
+      this.store.updateIssue(
+        milestone.id,
+        {
+          ...(patch.description !== undefined ? { description: patch.description?.trim() ? patch.description.trim() : null } : {}),
+          ...(patch.acceptanceCriteria !== undefined ? { acceptanceCriteria: cleanCriteria(patch.acceptanceCriteria) } : {}),
+        },
+        actor,
+        undefined,
+        // A horizon's goal reaches here only from the plan (checked above); a milestone's is its own.
+        { plan: true },
+      );
+    }
+    if (patch.targetDate === undefined && patch.startDate === undefined) return;
+    const meta = this.meta(milestone.id);
+    const previous = { targetDate: meta?.target_date ?? null, startDate: meta?.start_date ?? null };
+    const next = {
+      targetDate:
+        patch.targetDate === undefined
+          ? previous.targetDate
+          : patch.targetDate === null
+            ? null
+            : parseMilestoneDate(patch.targetDate),
+      startDate:
+        patch.startDate === undefined
+          ? previous.startDate
+          : patch.startDate === null
+            ? null
+            : parseMilestoneDate(patch.startDate),
+    };
+    assertMilestoneDates(next);
+    const now = nowIso();
+    this.ensureMeta(milestone.id, now);
+    this.store.stmt("UPDATE milestone_meta SET target_date = ?, start_date = ?, updated_at = ? WHERE issue_id = ?")
+      .run(next.targetDate, next.startDate, now, milestone.id);
+    this.emit("milestone_updated", milestone.id, actor, { ...next, previous });
+    this.journal.record({
+      entity: "milestone",
+      entityId: milestone.id,
+      verb: "update",
+      payload: { targetDate: next.targetDate, startDate: next.startDate },
+      actor: actor ?? null,
     });
   }
 
@@ -1315,40 +1363,49 @@ export class MilestoneStore {
     const milestone = this.requireMilestone(milestoneRef);
     const member = this.requireIssue(ref);
     return this.journaled(() => {
-      const current = this.membershipOf(member.id);
-      const currentMilestone =
-        current === undefined
-          ? null
-          : { id: current.milestone_id, identifier: this.store.getIssue(current.milestone_id).identifier };
-      assertMembershipAllowed(milestone, member, currentMilestone);
-      if (this.store.isPlanIssue(member.kind)) throw planKindRefusal(member, "added to a milestone");
-      if (current !== undefined && !hasPosition(options)) {
-        return { ...this.view(milestone.id), replayed: true };
-      }
-      this.assertBase(milestone, options.baseRevision);
-      if (current !== undefined) {
-        this.moveWithin(milestone, member, current, options, actor);
-        return { ...this.view(milestone.id), replayed: false };
-      }
-      const now = nowIso();
-      const rank = this.rankFor(milestone, options);
-      this.insertMember(milestone.id, member.id, rank, { addedBy: actor ?? "user", addedAt: now, note: options.note ?? null });
-      const revision = this.bumpRevision(milestone.id, now);
-      const position = this.positionOf(milestone.id, member.id);
-      this.emit("milestone_member_added", milestone.id, actor, {
-        identifier: member.identifier,
-        rank,
-        position,
-        revision,
-      });
-      this.emit("milestone_joined", member.id, actor, { milestone: milestone.identifier, revision });
-      // Declared only on the write path: the idempotent replay above returns
-      // before reaching here, so a repeated add mints no second operation.
-      this.recordMembership(milestone.id, actor ?? null);
-      // A member reports upward like a child, so joining can move the milestone's status.
-      this.store.rederiveMilestones([milestone.id], member.identifier, actor ?? null);
-      return { ...this.view(milestone.id), replayed: false };
+      const replayed = this.applyAddMember(milestone, member, options, actor);
+      return { ...this.view(milestone.id), replayed };
     });
+  }
+
+  /** `addMember`'s write, answering whether it was an idempotent replay; the caller reads the view. */
+  private applyAddMember(
+    milestone: Issue,
+    member: Issue,
+    options: MemberPosition & { baseRevision?: number; note?: string | null },
+    actor: string | null,
+  ): boolean {
+    const current = this.membershipOf(member.id);
+    const currentMilestone =
+      current === undefined
+        ? null
+        : { id: current.milestone_id, identifier: this.store.getIssue(current.milestone_id).identifier };
+    assertMembershipAllowed(milestone, member, currentMilestone);
+    if (this.store.isPlanIssue(member.kind)) throw planKindRefusal(member, "added to a milestone");
+    if (current !== undefined && !hasPosition(options)) return true;
+    this.assertBase(milestone, options.baseRevision);
+    if (current !== undefined) {
+      this.moveWithin(milestone, member, current, options, actor);
+      return false;
+    }
+    const now = nowIso();
+    const rank = this.rankFor(milestone, options);
+    this.insertMember(milestone.id, member.id, rank, { addedBy: actor ?? "user", addedAt: now, note: options.note ?? null });
+    const revision = this.bumpRevision(milestone.id, now);
+    const position = this.positionOf(milestone.id, member.id);
+    this.emit("milestone_member_added", milestone.id, actor, {
+      identifier: member.identifier,
+      rank,
+      position,
+      revision,
+    });
+    this.emit("milestone_joined", member.id, actor, { milestone: milestone.identifier, revision });
+    // Declared only on the write path: the idempotent replay above returns
+    // before reaching here, so a repeated add mints no second operation.
+    this.recordMembership(milestone.id, actor ?? null);
+    // A member reports upward like a child, so joining can move the milestone's status.
+    this.store.rederiveMilestones([milestone.id], member.identifier, actor ?? null);
+    return false;
   }
 
   /** Move a row inside one milestone: delete, re-rank, re-insert with its original attribution. */
@@ -1584,8 +1641,10 @@ export class MilestoneStore {
         createdBy: actor,
         ...(criteria.length > 0 ? { acceptanceCriteria: criteria } : {}),
       });
-      if (targetDate !== null || startDate !== null) this.update(issue.id, { targetDate, startDate }, actor);
-      if (epic !== null) this.addMember(issue.id, epic.id, {}, actor);
+      // The writes `update` and `addMember` make, without the view each of them would build:
+      // the milestone is read once, below, after both.
+      if (targetDate !== null || startDate !== null) this.applyUpdate(issue, { targetDate, startDate }, false, actor);
+      if (epic !== null) this.applyAddMember(issue, this.requireIssue(epic.id), {}, actor);
       return { ...this.view(issue.id), preview: false, hierarchyChanges: [] };
     });
   }

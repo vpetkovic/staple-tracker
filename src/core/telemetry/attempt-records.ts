@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
 import { sessionRefOf as sessionRefOfHarness, type HarnessName as FormatHarness } from "./formats.js";
+import { stmt } from "../db.js";
 
 /** `harness.name`: a closed set; a newer build's value is preserved verbatim. */
 export const HARNESS_NAMES = ["claude_code", "codex", "other"] as const;
@@ -220,18 +221,18 @@ function toTransition(row: TransitionRow): AttemptTransition {
 }
 
 export function readAttempt(db: DatabaseSync, id: string): AttemptRecord | null {
-  const row = db.prepare("SELECT * FROM attempts WHERE id = ?").get(id) as AttemptRow | undefined;
+  const row = stmt(db, "SELECT * FROM attempts WHERE id = ?").get(id) as AttemptRow | undefined;
   return row ? toRecord(row) : null;
 }
 
 /** Every attempt on one issue, oldest first (`startedAt`, then `id`). */
 export function attemptsOfIssue(db: DatabaseSync, issueId: string): AttemptRecord[] {
-  return (db.prepare("SELECT * FROM attempts WHERE issue_id = ? ORDER BY started_at, id").all(issueId) as unknown as AttemptRow[]).map(toRecord);
+  return (stmt(db, "SELECT * FROM attempts WHERE issue_id = ? ORDER BY started_at, id").all(issueId) as unknown as AttemptRow[]).map(toRecord);
 }
 
 /** Every attempt whose stored state is not `ended`, oldest first. */
 export function storedOpenAttempts(db: DatabaseSync): AttemptRecord[] {
-  return (db.prepare("SELECT * FROM attempts WHERE state <> 'ended' ORDER BY started_at, id").all() as unknown as AttemptRow[]).map(toRecord);
+  return (stmt(db, "SELECT * FROM attempts WHERE state <> 'ended' ORDER BY started_at, id").all() as unknown as AttemptRow[]).map(toRecord);
 }
 
 /**
@@ -241,32 +242,29 @@ export function storedOpenAttempts(db: DatabaseSync): AttemptRecord[] {
  * with no attempt at all.
  */
 export function attemptByKey(db: DatabaseSync, issueId: string, key: string): AttemptRecord | null {
-  const row = db
-    .prepare("SELECT * FROM attempts WHERE issue_id = ? AND idempotency_key = ? AND state <> 'ended' ORDER BY started_at DESC, id DESC LIMIT 1")
+  const row = stmt(db, "SELECT * FROM attempts WHERE issue_id = ? AND idempotency_key = ? AND state <> 'ended' ORDER BY started_at DESC, id DESC LIMIT 1")
     .get(issueId, key) as AttemptRow | undefined;
   return row ? toRecord(row) : null;
 }
 
 export function transitionsOf(db: DatabaseSync, attemptId: string): AttemptTransition[] {
-  return (db.prepare("SELECT * FROM attempt_transitions WHERE attempt_id = ? ORDER BY at, id").all(attemptId) as unknown as TransitionRow[]).map(
+  return (stmt(db, "SELECT * FROM attempt_transitions WHERE attempt_id = ? ORDER BY at, id").all(attemptId) as unknown as TransitionRow[]).map(
     toTransition,
   );
 }
 
 export function readTransition(db: DatabaseSync, id: string): AttemptTransition | null {
-  const row = db.prepare("SELECT * FROM attempt_transitions WHERE id = ?").get(id) as TransitionRow | undefined;
+  const row = stmt(db, "SELECT * FROM attempt_transitions WHERE id = ?").get(id) as TransitionRow | undefined;
   return row ? toTransition(row) : null;
 }
 
 const json = (value: unknown): string | null => (value === null || value === undefined ? null : JSON.stringify(value));
 
 export function insertAttempt(db: DatabaseSync, record: AttemptRecord): void {
-  db.prepare(
-    `INSERT INTO attempts (id, issue_id, agent, state, outcome, end_reason, end_detection, ended_by, opened_by,
+  stmt(db, `INSERT INTO attempts (id, issue_id, agent, state, outcome, end_reason, end_detection, ended_by, opened_by,
        resumes_attempt_id, started_at, ended_at, ended_at_source, device_id, claim_scope, claim_fencing_token,
        harness, provider_binding, estimate_at_start, idempotency_key, provenance, missing, role)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     record.id,
     record.issueId,
     record.agent,
@@ -294,18 +292,13 @@ export function insertAttempt(db: DatabaseSync, record: AttemptRecord): void {
 }
 
 export function writeEnd(db: DatabaseSync, id: string, end: AttemptEnd): void {
-  db.prepare(
-    `UPDATE attempts SET state = ?, outcome = ?, end_reason = ?, end_detection = ?, ended_by = ?, ended_at = ?,
-       ended_at_source = ? WHERE id = ?`,
-  ).run(end.state, end.outcome, end.endReason, end.endDetection, end.endedBy, end.endedAt, end.endedAtSource, id);
+  stmt(db, `UPDATE attempts SET state = ?, outcome = ?, end_reason = ?, end_detection = ?, ended_by = ?, ended_at = ?,
+       ended_at_source = ? WHERE id = ?`).run(end.state, end.outcome, end.endReason, end.endDetection, end.endedBy, end.endedAt, end.endedAtSource, id);
 }
 
 export function insertTransition(db: DatabaseSync, transition: AttemptTransition): boolean {
-  const result = db
-    .prepare(
-      `INSERT INTO attempt_transitions (id, attempt_id, kind, at, actor, detection, reason, detail, concurrency)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
-    )
+  const result = stmt(db, `INSERT INTO attempt_transitions (id, attempt_id, kind, at, actor, detection, reason, detail, concurrency)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`)
     .run(
       transition.id,
       transition.attemptId,
@@ -477,7 +470,7 @@ export function emitTransitionEvent(
   originDevice: string | null = null,
 ): void {
   const identifier =
-    issueId === null ? null : ((db.prepare("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? null);
+    issueId === null ? null : ((stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? null);
   writeEventRow(db, {
     kind: transition.kind,
     issueId,
@@ -505,14 +498,14 @@ export function noteAttemptsSeededHere(db: DatabaseSync, ids: readonly string[])
   if (ids.length === 0) return;
   const held = seededHere(db);
   for (const id of ids) held.add(id);
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
     SEEDED_ATTEMPTS_KEY,
     JSON.stringify([...held].sort()),
   );
 }
 
 export function seededHere(db: DatabaseSync): Set<string> {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(SEEDED_ATTEMPTS_KEY) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(SEEDED_ATTEMPTS_KEY) as { value: string } | undefined;
   if (!row) return new Set();
   try {
     const parsed = JSON.parse(row.value) as unknown;
@@ -534,7 +527,7 @@ export function openedHereBy(db: DatabaseSync, device: string | null): (attempt:
   return (attempt) => {
     if (attempt.deviceId !== null) return device !== null && attempt.deviceId === device;
     if (deviceless === null) {
-      const state = db.prepare("SELECT epoch, cursor FROM sync_state WHERE id = 1").get() as { epoch: number; cursor: string | null } | undefined;
+      const state = stmt(db, "SELECT epoch, cursor FROM sync_state WHERE id = 1").get() as { epoch: number; cursor: string | null } | undefined;
       const synchronized = state !== undefined && (state.cursor !== null || state.epoch > 0);
       const seeded = synchronized ? seededHere(db) : null;
       deviceless = (id) => seeded === null || seeded.has(id);

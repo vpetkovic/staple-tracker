@@ -56,7 +56,7 @@ import { readConnection } from "./connection.js";
 import { credentialStoreFor, type CredentialMechanism } from "./credential-store.js";
 import {
   describeSkip,
-  listHubWorkspaces,
+  describeWorkspace,
   skipReasonFor,
   type HubSkipReason,
   type HubWorkspace,
@@ -408,7 +408,8 @@ export interface HubReportOptions {
  * by something, and that something would be the bug.
  */
 export function hubCloudReport(home: string, options: HubReportOptions = {}): HubCloudReport {
-  const workspaces = options.workspaces ?? listHubWorkspaces();
+  const hub = readHub(options);
+  const workspaces = hub.workspaces;
   const rows = workspaces.map((workspace) => reportFor(home, workspace, options));
 
   const endpoints = [
@@ -430,11 +431,11 @@ export function hubCloudReport(home: string, options: HubReportOptions = {}): Hu
       registered: rows.length,
       present: rows.filter((row) => row.available).length,
       absent: rows.filter((row) => !row.available).length,
-      crossLinks: options.crossLinks ?? countCrossLinks(),
+      crossLinks: hub.crossLinks,
       backupHeadline: HUB_BACKUP_HEADLINE,
       backupContents: HUB_BACKUP_CONTENTS,
       backupExclusions: HUB_BACKUP_EXCLUSIONS,
-      registry: options.registry ?? readHubRegistryState(home),
+      registry: options.registry ?? readHubRegistryState(home, hub.hubId),
     },
     endpoints,
   };
@@ -461,18 +462,7 @@ export function hubCloudReport(home: string, options: HubReportOptions = {}): Hu
  * no hub file has no hub connection, and a settings page that failed to render
  * because a registry was missing is a worse answer than "not connected".
  */
-function readHubRegistryState(home: string): HubSelfReport["registry"] {
-  let hubId: string | null;
-  try {
-    const hub = Hub.openReadOnly();
-    try {
-      hubId = hub.storedHubId();
-    } finally {
-      hub.close();
-    }
-  } catch {
-    hubId = null;
-  }
+function readHubRegistryState(home: string, hubId: string | null): HubSelfReport["registry"] {
   const absent = {
     hubId,
     connected: false,
@@ -508,16 +498,42 @@ function readHubRegistryState(home: string): HubSelfReport["registry"] {
   }
 }
 
-function countCrossLinks(): number {
+/**
+ * What the report reads from the hub, through ONE read-only handle: the workspaces (unless
+ * injected), the link count and the stored hub id. Each of these used to open the hub on
+ * its own, three opens per poll of the settings page.
+ *
+ * Without a hub file the workspaces are none, the count is zero and there is no id. The
+ * count and the id never throw (see {@link readHubRegistryState}); a registry that will not
+ * list still does, as `listHubWorkspaces` always has.
+ */
+function readHub(options: HubReportOptions): { workspaces: readonly HubWorkspace[]; crossLinks: number; hubId: string | null } {
+  // Everything injected (the tests): no file to read.
+  if (options.workspaces !== undefined && options.crossLinks !== undefined && options.registry !== undefined) {
+    return { workspaces: options.workspaces, crossLinks: options.crossLinks, hubId: null };
+  }
+  let hub: Hub;
   try {
-    const hub = Hub.openReadOnly();
-    try {
-      return hub.listCrossLinks().length;
-    } finally {
-      hub.close();
-    }
+    hub = Hub.openReadOnly();
   } catch {
-    return 0;
+    return { workspaces: options.workspaces ?? [], crossLinks: options.crossLinks ?? 0, hubId: null };
+  }
+  try {
+    const workspaces = options.workspaces ?? hub.list().map(describeWorkspace);
+    const quietly = <T>(read: () => T, fallback: T): T => {
+      try {
+        return read();
+      } catch {
+        return fallback;
+      }
+    };
+    return {
+      workspaces,
+      crossLinks: options.crossLinks ?? quietly(() => hub.countCrossLinks(), 0),
+      hubId: options.registry === undefined ? quietly(() => hub.storedHubId(), null) : null,
+    };
+  } finally {
+    hub.close();
   }
 }
 

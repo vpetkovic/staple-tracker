@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a workspace database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -520,4 +520,22 @@ CREATE TABLE plan_blockers (
         blocker_id TEXT NOT NULL,
         PRIMARY KEY (idea_id, blocker_id)
       );
+
+CREATE INDEX events_kind_seq_idx ON events(kind, seq);
+
+CREATE INDEX events_kind_issue_seq_idx ON events(kind, issue_id, seq);
+
+CREATE INDEX issues_plan_maturity_idx ON issues(plan_maturity) WHERE plan_maturity IS NOT NULL;
+
+CREATE INDEX issues_kind_idx ON issues(kind);
+
+CREATE INDEX issues_origin_idx ON issues(origin_kind, origin_id);
+
+CREATE INDEX plan_links_issue_idx ON plan_links(issue_id);
+
+CREATE INDEX external_resources_url_idx ON external_resources(url);
+
+CREATE INDEX external_resources_kind_idx ON external_resources(kind);
+
+CREATE INDEX runs_state_scope_idx ON runs(state, scope_issue_id);
 `;

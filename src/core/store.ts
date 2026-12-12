@@ -1,6 +1,7 @@
 import { type ResolvedInstruction, resolveInstructions } from "./instructions.js";
 import { existsSync } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { StatementCache } from "./db.js";
 import { EVENT_ORDER, EVENT_ORDER_DESC, insertEvent } from "./event-log.js";
 import { canonicalIdeaRef, isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
 import { RENUMBER_GUARD_MS, aliasedIssueId, removedByRestore, formerHolderOf, formerHolders, formerMove, noteRenumber, recordIdentifierMove, renumbersAcknowledged } from "./identifier-moves.js";
@@ -1111,6 +1112,14 @@ const HOLDER_LAST_ACTIVITY = `(SELECT MAX(t) FROM (
       WHERE a.issue_id = i.id AND a.agent = i.checkout_agent AND a.state <> 'ended'
    ))`;
 
+/** What `WorkspaceStore.inbox` answers: open work in three buckets, one window over the scan. */
+export interface InboxBuckets {
+  ready: Array<InboxEntry>;
+  queued: Array<InboxEntry>;
+  blocked: Array<InboxEntry>;
+  hasMore: boolean;
+}
+
 export class WorkspaceStore {
   externalLinks(): ExternalLinkStore { return new ExternalLinkStore(this); }
 
@@ -1118,7 +1127,10 @@ export class WorkspaceStore {
     readonly db: DatabaseSync,
     readonly slug: string,
     private readonly openedPrefix: string,
-  ) {}
+  ) {
+    // Made now, not on first use, so code that holds only `db` (`stmt` in db.ts) finds it.
+    this.statementCache = new StatementCache(db);
+  }
 
   /**
    * The prefix this workspace mints identifiers under, read from the database each time.
@@ -1131,8 +1143,93 @@ export class WorkspaceStore {
    */
   get prefix(): string {
     if (!this.db.isOpen) return this.openedPrefix;
-    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'prefix'").get() as { value: string } | undefined;
-    return row?.value ?? this.openedPrefix;
+    if (this.readScopeDepth > 0 && this.scopePrefix !== null) return this.scopePrefix;
+    const row = this.stmt("SELECT value FROM meta WHERE key = 'prefix'").get() as { value: string } | undefined;
+    const prefix = row?.value ?? this.openedPrefix;
+    if (this.readScopeDepth > 0) this.scopePrefix = prefix;
+    return prefix;
+  }
+
+  // ---------- statements ----------
+
+  /** This connection's statements; set in the constructor, after `db` is assigned. */
+  private readonly statementCache: StatementCache;
+
+  /**
+   * This connection's compiled statement for a fixed SQL text (`StatementCache`).
+   * Shared by the sub-stores (`queue()`, `milestones()`, ...) that run on this
+   * connection, so a statement compiles once per open workspace.
+   */
+  stmt(sql: string): StatementSync {
+    return this.statementCache.get(sql);
+  }
+
+  // ---------- read scopes ----------
+
+  /** How many `readScope` calls are open on this store. */
+  private readScopeDepth = 0;
+  /** The prefix read once inside the open read scope, or null outside one. */
+  private scopePrefix: string | null = null;
+  /** True once `settings()` has checked the revision inside the open read scope. */
+  private scopeSettingsChecked = false;
+  /** Reads computed once inside the open read scope (`inScope`). */
+  private readonly scopeMemo = new Map<string, unknown>();
+  /** This connection's `total_changes()` when `scopeMemo` was last known good. */
+  private scopeMemoChanges = -1;
+
+  /**
+   * Run a read-only computation against one view of this workspace's settings and prefix.
+   *
+   * Outside a scope every `settings()` and `prefix` call re-reads `meta` so a second
+   * process's vocabulary change shows on the very next call. A list or view calls
+   * `isResolvedStatus`/`categoryOf` once per row, thousands of times, and each of those
+   * reads was most of what the row cost. Inside a scope the revision is checked once,
+   * at the first call, and reused until the outermost scope returns; the next call after
+   * it checks again. A vocabulary write made through this store inside the scope still
+   * drops the snapshot at once (`bumpSettingsRevision`).
+   *
+   * A view was never one SQLite snapshot anyway — each statement reads the latest
+   * commit — so pinning the vocabulary for one call loses no consistency it had.
+   */
+  readScope<T>(fn: () => T): T {
+    this.readScopeDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.readScopeDepth -= 1;
+      if (this.readScopeDepth === 0) {
+        this.scopePrefix = null;
+        this.scopeSettingsChecked = false;
+        this.scopeMemo.clear();
+      }
+    }
+  }
+
+  /**
+   * `compute()` once per read scope: a whole-workspace read that several parts of one
+   * view need (`inbox` and the queue resolver under it both walk the gate index and read
+   * the plan). Outside a scope it simply computes.
+   *
+   * Any write on this connection inside the scope drops every memo: `total_changes()`
+   * counts each row this connection inserted, updated or deleted, triggers included, and
+   * costs no table read. The memoized value is shared, so callers treat it as read-only.
+   */
+  /** True while a `readScope` is open on this store. */
+  get inReadScope(): boolean {
+    return this.readScopeDepth > 0;
+  }
+
+  inScope<T>(key: string, compute: () => T): T {
+    if (this.readScopeDepth === 0) return compute();
+    const changes = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+    if (changes !== this.scopeMemoChanges) {
+      this.scopeMemo.clear();
+      this.scopeMemoChanges = changes;
+    }
+    if (this.scopeMemo.has(key)) return this.scopeMemo.get(key) as T;
+    const value = compute();
+    this.scopeMemo.set(key, value);
+    return value;
   }
 
   // ---------- workspace settings: statuses and kinds (STA-140) ----------
@@ -1160,7 +1257,7 @@ export class WorkspaceStore {
   members(home: string = stapleHome()): MemberLens | null {
     let repositoryId: string | null = null;
     try {
-      const row = this.db.prepare("SELECT repository_id FROM sync_state WHERE id = 1").get() as
+      const row = this.stmt("SELECT repository_id FROM sync_state WHERE id = 1").get() as
         | { repository_id: string | null }
         | undefined;
       repositoryId = row?.repository_id ?? null;
@@ -1196,7 +1293,7 @@ export class WorkspaceStore {
    * member names fold case beyond ASCII and SQLite's `lower` does not.
    */
   otherMemberAssignees(lens: MemberLens): string[] {
-    const rows = this.db.prepare("SELECT DISTINCT assignee FROM issues WHERE assignee IS NOT NULL").all() as Array<{
+    const rows = this.stmt("SELECT DISTINCT assignee FROM issues WHERE assignee IS NOT NULL").all() as Array<{
       assignee: string;
     }>;
     return rows.map((r) => r.assignee).filter((assignee) => lens.otherMember(assignee) !== null);
@@ -1409,21 +1506,19 @@ export class WorkspaceStore {
    * caches worse than no cache.
    */
   private settingsRevision(): string {
-    const row = this.db
-      .prepare("SELECT value FROM meta WHERE key = 'settings_revision'")
-      .get() as { value: string } | undefined;
+    const row = this.stmt("SELECT value FROM meta WHERE key = 'settings_revision'").get() as
+      | { value: string }
+      | undefined;
     return row?.value ?? "0";
   }
 
   /** Bump the revision so every other connection's snapshot is stale. */
   private bumpSettingsRevision(): void {
-    this.db
-      .prepare(
-        `INSERT INTO meta (key, value) VALUES ('settings_revision', '1')
-         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT)`,
-      )
+    this.stmt(`INSERT INTO meta (key, value) VALUES ('settings_revision', '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT)`)
       .run();
     this.settingsCache = null;
+    this.scopeSettingsChecked = false;
   }
 
   /**
@@ -1434,16 +1529,15 @@ export class WorkspaceStore {
    * one indexed `meta` read and a map lookup.
    */
   private settings(): SettingsSnapshot {
-    const revision = this.settingsRevision();
     const cached = this.settingsCache;
+    if (cached && this.scopeSettingsChecked) return cached;
+    const revision = this.settingsRevision();
+    if (this.readScopeDepth > 0) this.scopeSettingsChecked = true;
     if (cached && cached.revision === revision) return cached;
 
     const statuses = (
-      this.db
-        .prepare(
-          `SELECT id, label, category, sort_order, is_builtin FROM workspace_statuses
-            ORDER BY sort_order, id`,
-        )
+      this.stmt(`SELECT id, label, category, sort_order, is_builtin FROM workspace_statuses
+            ORDER BY sort_order, id`)
         .all() as Array<{
         id: string;
         label: string;
@@ -1460,8 +1554,7 @@ export class WorkspaceStore {
     }));
 
     const kinds = (
-      this.db
-        .prepare(`SELECT id, label, sort_order, is_builtin FROM workspace_kinds ORDER BY sort_order, id`)
+      this.stmt(`SELECT id, label, sort_order, is_builtin FROM workspace_kinds ORDER BY sort_order, id`)
         .all() as Array<{ id: string; label: string; sort_order: number; is_builtin: number }>
     ).map((row) => ({
       id: row.id,
@@ -1496,8 +1589,7 @@ export class WorkspaceStore {
     const unknownSettingKeys: string[] = [];
     const stored = new Map(
       (
-        this.db
-          .prepare("SELECT key, value FROM meta WHERE key LIKE ? ORDER BY key")
+        this.stmt("SELECT key, value FROM meta WHERE key LIKE ? ORDER BY key")
           .all(`${WORKSPACE_SETTING_META_PREFIX}%`) as Array<{ key: string; value: string }>
       ).map((row) => [settingKeyFromMetaKey(row.key) ?? row.key, row.value]),
     );
@@ -1742,7 +1834,7 @@ export class WorkspaceStore {
 
   /** How many issues currently carry this status. The remove guard's evidence. */
   statusUsageCount(id: string): number {
-    const row = this.db.prepare("SELECT COUNT(*) AS n FROM issues WHERE status = ?").get(id) as
+    const row = this.stmt("SELECT COUNT(*) AS n FROM issues WHERE status = ?").get(id) as
       | { n: number }
       | undefined;
     return row?.n ?? 0;
@@ -1757,10 +1849,10 @@ export class WorkspaceStore {
    */
   kindUsageCount(id: string): number {
     const hasColumn = (
-      this.db.prepare("SELECT name FROM pragma_table_info('issues')").all() as Array<{ name: string }>
+      this.stmt("SELECT name FROM pragma_table_info('issues')").all() as Array<{ name: string }>
     ).some((column) => column.name === "kind");
     if (!hasColumn) return 0;
-    const row = this.db.prepare("SELECT COUNT(*) AS n FROM issues WHERE kind = ?").get(id) as
+    const row = this.stmt("SELECT COUNT(*) AS n FROM issues WHERE kind = ?").get(id) as
       | { n: number }
       | undefined;
     return row?.n ?? 0;
@@ -1815,10 +1907,7 @@ export class WorkspaceStore {
         this.settingsCache = null;
         order = this.insertionOrder(this.settings().statuses, input.after);
       }
-      this.db
-        .prepare(
-          `INSERT INTO workspace_statuses (id, label, category, sort_order, is_builtin) VALUES (?, ?, ?, ?, 0)`,
-        )
+      this.stmt(`INSERT INTO workspace_statuses (id, label, category, sort_order, is_builtin) VALUES (?, ?, ?, ?, 0)`)
         .run(id, label, category, order);
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -1844,7 +1933,7 @@ export class WorkspaceStore {
     if (!next) throw new StapleError("validation", "Status label cannot be empty");
     return this.atomically(() => {
       const before = this.requireStatusRow(id);
-      this.db.prepare("UPDATE workspace_statuses SET label = ? WHERE id = ?").run(next, id);
+      this.stmt("UPDATE workspace_statuses SET label = ? WHERE id = ?").run(next, id);
       this.bumpSettingsRevision();
       this.emitEvent({
         kind: "status_config_changed",
@@ -1876,7 +1965,7 @@ export class WorkspaceStore {
       const before = this.requireStatusRow(id);
       if (before.category === next) return before;
       this.assertCategoryStaysPopulated(before, next);
-      this.db.prepare("UPDATE workspace_statuses SET category = ? WHERE id = ?").run(next, id);
+      this.stmt("UPDATE workspace_statuses SET category = ? WHERE id = ?").run(next, id);
       this.bumpSettingsRevision();
       this.emitEvent({
         kind: "status_config_changed",
@@ -1923,7 +2012,7 @@ export class WorkspaceStore {
     return this.atomically(() => {
       const normalized = ids.map((id) => assertVocabularyId(id, "status"));
       this.assertPermutation(normalized, this.settings().statuses.map((s) => s.id), "status");
-      const update = this.db.prepare("UPDATE workspace_statuses SET sort_order = ? WHERE id = ?");
+      const update = this.stmt("UPDATE workspace_statuses SET sort_order = ? WHERE id = ?");
       normalized.forEach((id, index) => update.run((index + 1) * SORT_ORDER_STEP, id));
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -2020,7 +2109,7 @@ export class WorkspaceStore {
        * (`vocabulary-targets.ts`).
        */
       const target = opts.migrateTo?.trim() || fallbackTarget(this.db, "status", id, row.category);
-      this.db.prepare("DELETE FROM workspace_statuses WHERE id = ?").run(id);
+      this.stmt("DELETE FROM workspace_statuses WHERE id = ?").run(id);
       if (target) recordRemovalTarget(this.db, "status", id, target, true);
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -2110,8 +2199,7 @@ export class WorkspaceStore {
         this.settingsCache = null;
         order = this.insertionOrder(this.settings().kinds, input.after);
       }
-      this.db
-        .prepare("INSERT INTO workspace_kinds (id, label, sort_order, is_builtin) VALUES (?, ?, ?, 0)")
+      this.stmt("INSERT INTO workspace_kinds (id, label, sort_order, is_builtin) VALUES (?, ?, ?, 0)")
         .run(id, label, order);
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -2136,7 +2224,7 @@ export class WorkspaceStore {
     if (!next) throw new StapleError("validation", "Kind label cannot be empty");
     return this.atomically(() => {
       const before = this.requireKindRow(id);
-      this.db.prepare("UPDATE workspace_kinds SET label = ? WHERE id = ?").run(next, id);
+      this.stmt("UPDATE workspace_kinds SET label = ? WHERE id = ?").run(next, id);
       this.bumpSettingsRevision();
       this.emitEvent({
         kind: "kind_config_changed",
@@ -2158,7 +2246,7 @@ export class WorkspaceStore {
     return this.atomically(() => {
       const normalized = ids.map((id) => assertVocabularyId(id, "kind"));
       this.assertPermutation(normalized, this.settings().kinds.map((k) => k.id), "kind");
-      const update = this.db.prepare("UPDATE workspace_kinds SET sort_order = ? WHERE id = ?");
+      const update = this.stmt("UPDATE workspace_kinds SET sort_order = ? WHERE id = ?");
       normalized.forEach((id, index) => update.run((index + 1) * SORT_ORDER_STEP, id));
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -2197,19 +2285,16 @@ export class WorkspaceStore {
        * which `staple milestone rm`/`set --target none` to run first.
        */
       if (id === IDEA_KIND || id === MILESTONE_KIND) {
-        const records = this.db.prepare("SELECT identifier, title FROM issues WHERE kind = ? OR (kind = ? AND plan_rank IS NOT NULL) ORDER BY identifier").all(IDEA_KIND, MILESTONE_KIND) as Array<{ identifier: string; title: string }>;
+        const records = this.stmt("SELECT identifier, title FROM issues WHERE kind = ? OR (kind = ? AND plan_rank IS NOT NULL) ORDER BY identifier").all(IDEA_KIND, MILESTONE_KIND) as Array<{ identifier: string; title: string }>;
         if (records.length) throw new StapleError("validation", `Cannot remove the ${id} kind while planning records ${records.map(r => `${r.title} (${displayRef(r)})`).join(", ")} still exist.`);
       }
       if (id === MILESTONE_KIND) {
-        const owning = this.db
-          .prepare(
-            `SELECT i.identifier FROM issues i
+        const owning = this.stmt(`SELECT i.identifier FROM issues i
                WHERE i.kind = ?
                  AND (EXISTS (SELECT 1 FROM milestone_members m WHERE m.milestone_id = i.id)
                    OR EXISTS (SELECT 1 FROM milestone_meta t
                                 WHERE t.issue_id = i.id
-                                  AND (t.target_date IS NOT NULL OR t.start_date IS NOT NULL)))`,
-          )
+                                  AND (t.target_date IS NOT NULL OR t.start_date IS NOT NULL)))`)
           .all(id)
           .map((row) => (row as { identifier: string }).identifier);
         if (owning.length > 0) {
@@ -2242,7 +2327,7 @@ export class WorkspaceStore {
       }
       // As `removeStatus`: the removal names where an issue moved into it elsewhere goes.
       const target = opts.migrateTo?.trim() || fallbackTarget(this.db, "kind", id, null);
-      this.db.prepare("DELETE FROM workspace_kinds WHERE id = ?").run(id);
+      this.stmt("DELETE FROM workspace_kinds WHERE id = ?").run(id);
       if (target) recordRemovalTarget(this.db, "kind", id, target, true);
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -2413,11 +2498,8 @@ export class WorkspaceStore {
     if (key === "kinds.appearance") for (const id of Object.keys(next as KindAppearanceMap)) this.assertConfiguredKind(id);
     return this.atomically(() => {
       const from = this.getSetting(key);
-      this.db
-        .prepare(
-          `INSERT INTO meta (key, value) VALUES (?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-        )
+      this.stmt(`INSERT INTO meta (key, value) VALUES (?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
         .run(settingMetaKey(key), encodeStoredSetting(definition, next));
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -2449,8 +2531,7 @@ export class WorkspaceStore {
    */
   ignoredPlanFiles(): IgnoredPlanFile[] {
     const out: IgnoredPlanFile[] = [];
-    for (const row of this.db
-      .prepare("SELECT value FROM meta WHERE key >= ? AND key < ? ORDER BY key")
+    for (const row of this.stmt("SELECT value FROM meta WHERE key >= ? AND key < ? ORDER BY key")
       .all(settingMetaKey(IGNORED_FILE_SETTING_PREFIX), settingMetaKey(`${IGNORED_FILE_SETTING_PREFIX.slice(0, -1)};`)) as Array<{ value: string }>) {
       try {
         const value = (JSON.parse(row.value) as { value?: unknown }).value;
@@ -2472,17 +2553,17 @@ export class WorkspaceStore {
     const key = ignoredFileKey(entry);
     const metaKey = settingMetaKey(key);
     this.atomically(() => {
-      const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(metaKey) as { value: string } | undefined;
+      const row = this.stmt("SELECT value FROM meta WHERE key = ?").get(metaKey) as { value: string } | undefined;
       if (!ignored) {
         if (row === undefined) return;
-        this.db.prepare("DELETE FROM meta WHERE key = ?").run(metaKey);
+        this.stmt("DELETE FROM meta WHERE key = ?").run(metaKey);
         this.journal.record({ entity: "setting", entityId: key, verb: "delete", payload: {}, actor });
         return;
       }
       const value = { path: normalizeDiscoveryPath(entry.path), hash: entry.hash };
       const encoded = JSON.stringify({ v: 1, value });
       if (row?.value === encoded) return;
-      this.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(metaKey, encoded);
+      this.stmt("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(metaKey, encoded);
       this.journal.record({ entity: "setting", entityId: key, verb: row === undefined && this.journal.isTombstoned("setting", key) ? "create" : "update", payload: { value }, actor });
     });
   }
@@ -2495,7 +2576,7 @@ export class WorkspaceStore {
       const stored = snapshot.values.get(key);
       // An unreadable row can be reset: deleting it is the one repair this build can make.
       if (stored || snapshot.unreadable.has(key)) {
-        this.db.prepare("DELETE FROM meta WHERE key = ?").run(settingMetaKey(key));
+        this.stmt("DELETE FROM meta WHERE key = ?").run(settingMetaKey(key));
         this.bumpSettingsRevision();
         this.emitEvent({
           kind: "setting_changed",
@@ -2578,7 +2659,7 @@ export class WorkspaceStore {
   private noteIfRenumbered(ref: string, resolved: IssueRow): void {
     const moved = this.renumberedFrom(ref, resolved);
     if (moved !== null) {
-      const now = this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(moved.issueId) as { identifier: string } | undefined;
+      const now = this.stmt("SELECT identifier FROM issues WHERE id = ?").get(moved.issueId) as { identifier: string } | undefined;
       if (now && now.identifier !== moved.identifier) {
         noteRenumber({
           identifier: moved.identifier,
@@ -2589,7 +2670,7 @@ export class WorkspaceStore {
         });
       }
     }
-    const exists = this.db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?");
+    const exists = this.stmt("SELECT 1 AS hit FROM issues WHERE id = ?");
     for (const identifier of this.spellingsOf(ref, resolved)) {
       for (const holder of formerHolders(this.db, identifier)) {
         if (holder.removed === undefined || holder.issueId === resolved.id || exists.get(holder.issueId) !== undefined) continue;
@@ -2659,7 +2740,7 @@ export class WorkspaceStore {
     for (const number of spellings) {
       for (const holder of formerHolders(this.db, number)) {
         if (holder.issueId === row.id || hot.some((entry) => entry.issue.id === holder.issueId)) continue;
-        const live = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(holder.issueId) as unknown as IssueRow | undefined;
+        const live = this.stmt("SELECT * FROM issues WHERE id = ?").get(holder.issueId) as unknown as IssueRow | undefined;
         /**
          * An issue a restore removed (`cloud/rewind.ts`) is asked the same questions from what
          * was kept of it, and refuses only for a day after the removal: its checkout went with it,
@@ -2733,7 +2814,7 @@ export class WorkspaceStore {
     if (!row) return null;
     const moved = this.renumberedFrom(ref, row);
     if (moved === null || moved.issueId === row.id) return null;
-    const now = this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(moved.issueId) as { identifier: string } | undefined;
+    const now = this.stmt("SELECT identifier FROM issues WHERE id = ?").get(moved.issueId) as { identifier: string } | undefined;
     return now ? { ...moved, nowIdentifier: now.identifier } : null;
   }
 
@@ -2768,7 +2849,7 @@ export class WorkspaceStore {
 
   private lookupRow(ref: string): IssueRow | undefined {
     const trimmed = ref.trim();
-    const byId = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(trimmed) as
+    const byId = this.stmt("SELECT * FROM issues WHERE id = ?").get(trimmed) as
       | IssueRow
       | undefined;
     if (byId) return byId;
@@ -2778,7 +2859,7 @@ export class WorkspaceStore {
      * `PREFIX-N` grammar — so without this an issue could be shown in `ls` and then not
      * be found by the identifier `ls` printed.
      */
-    const exact = this.db.prepare("SELECT * FROM issues WHERE identifier = ?").get(trimmed.toUpperCase()) as
+    const exact = this.stmt("SELECT * FROM issues WHERE identifier = ?").get(trimmed.toUpperCase()) as
       | IssueRow
       | undefined;
     if (exact) return exact;
@@ -2788,7 +2869,7 @@ export class WorkspaceStore {
     // `I-5` parses as a ticket of a workspace prefixed `I` too; that one is asked first.
     for (const spelling of new Set([canonical, ideaRef])) {
       if (spelling === null) continue;
-      const row = this.db.prepare("SELECT * FROM issues WHERE identifier = ?").get(spelling) as unknown as
+      const row = this.stmt("SELECT * FROM issues WHERE identifier = ?").get(spelling) as unknown as
         | IssueRow
         | undefined;
       if (row) return row;
@@ -2798,7 +2879,7 @@ export class WorkspaceStore {
      * epic answers to the idea number it had, on every device, before any alias is asked.
      */
     if (ideaRef !== null) {
-      const kept = this.db.prepare("SELECT * FROM issues WHERE plan_idea_number = ? ORDER BY created_at, id LIMIT 1").get(ideaRef) as unknown as
+      const kept = this.stmt("SELECT * FROM issues WHERE plan_idea_number = ? ORDER BY created_at, id LIMIT 1").get(ideaRef) as unknown as
         | IssueRow
         | undefined;
       if (kept) return kept;
@@ -2809,7 +2890,7 @@ export class WorkspaceStore {
      * sync or hydrated after it, while no live issue holds the number.
      */
     if (parsed !== null) {
-      const kept = this.db.prepare("SELECT * FROM issues WHERE plan_ticket_number = ? ORDER BY created_at, id LIMIT 1").get(`${parsed.prefix}-${parsed.number}`) as unknown as
+      const kept = this.stmt("SELECT * FROM issues WHERE plan_ticket_number = ? ORDER BY created_at, id LIMIT 1").get(`${parsed.prefix}-${parsed.number}`) as unknown as
         | IssueRow
         | undefined;
       if (kept) return kept;
@@ -2824,7 +2905,7 @@ export class WorkspaceStore {
       aliasedIssueId(this.db, trimmed.toUpperCase()) ??
       (canonical ? aliasedIssueId(this.db, canonical) : null) ??
       (ideaRef ? aliasedIssueId(this.db, ideaRef) : null);
-    if (aliased) return this.db.prepare("SELECT * FROM issues WHERE id = ?").get(aliased) as unknown as IssueRow | undefined;
+    if (aliased) return this.stmt("SELECT * FROM issues WHERE id = ?").get(aliased) as unknown as IssueRow | undefined;
     return undefined;
   }
 
@@ -2864,6 +2945,19 @@ export class WorkspaceStore {
     return this.toIssue(this.requireRow(ref));
   }
 
+  /** The issues with these ids, by id, in one read per 500; an id with no issue is absent. */
+  issuesById(ids: readonly string[]): Map<string, Issue> {
+    const out = new Map<string, Issue>();
+    for (let at = 0; at < ids.length; at += 500) {
+      const chunk = ids.slice(at, at + 500);
+      const rows = this.db
+        .prepare(`SELECT * FROM issues WHERE id IN (${chunk.map(() => "?").join(",")})`)
+        .all(...chunk) as unknown as IssueRow[];
+      for (const row of rows) out.set(row.id, this.toIssue(row));
+    }
+    return out;
+  }
+
   // ---------- events ----------
 
   /**
@@ -2884,8 +2978,7 @@ export class WorkspaceStore {
   }
 
   listEvents(since = 0, limit = 200): StapleEvent[] {
-    const rows = this.db
-      .prepare("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?")
+    const rows = this.stmt("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?")
       .all(since, limit) as Array<{
       seq: number;
       kind: string;
@@ -2920,8 +3013,7 @@ export class WorkspaceStore {
   /** The issue an idempotency key already created, as a replay; null for no key or a new one. */
   private replayedCreate(key: string | null | undefined): CreateIssueResult | null {
     if (!key) return null;
-    const existing = this.db
-      .prepare("SELECT * FROM issues WHERE idempotency_key = ?")
+    const existing = this.stmt("SELECT * FROM issues WHERE idempotency_key = ?")
       .get(key) as unknown as IssueRow | undefined;
     return existing ? { issue: this.toIssue(existing), replayed: true } : null;
   }
@@ -3025,17 +3117,14 @@ export class WorkspaceStore {
        */
       const identifier = kind === IDEA_KIND ? nextIdeaNumber(this.db, this.prefix) : `${this.prefix}-${this.nextIssueNumber()}`;
       const now = this.journal.mutationAt();
-      const row = this.db
-        .prepare(
-          `INSERT INTO issues (
+      const row = this.stmt(`INSERT INTO issues (
              id, identifier, title, normalized_title, description, status, kind, priority,
              parent_id, depth, assignee, created_by, labels, acceptance_criteria,
              block_parent_until_done, unblock_owner, unblock_action, origin_kind, origin_id,
              idempotency_key, blocked_transition_at, estimated_seconds, started_at,
              project_id, created_at, updated_at
            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-           RETURNING *`,
-        )
+           RETURNING *`)
         .get(
           id,
           identifier,
@@ -3183,8 +3272,8 @@ export class WorkspaceStore {
        * idea: raw, at the end of the plan, as `capture_idea` would make it.
        */
       if (kind === IDEA_KIND && !internal.plan) {
-        const rank = (this.db.prepare("SELECT MAX(plan_rank) AS rank FROM issues WHERE kind = ?").get(IDEA_KIND) as { rank: number | null }).rank;
-        this.db.prepare("UPDATE issues SET plan_maturity = 'raw', plan_rank = ? WHERE id = ?").run((rank ?? 0) + 1024, id);
+        const rank = (this.stmt("SELECT MAX(plan_rank) AS rank FROM issues WHERE kind = ?").get(IDEA_KIND) as { rank: number | null }).rank;
+        this.stmt("UPDATE issues SET plan_maturity = 'raw', plan_rank = ? WHERE id = ?").run((rank ?? 0) + 1024, id);
       }
       // Transition site 1 of 5: a child appearing under a parent changes the
       // child landscape as surely as one moving does. The rule is about state,
@@ -3208,12 +3297,9 @@ export class WorkspaceStore {
   }
 
   private nextIssueNumber(): number {
-    const row = this.db
-      .prepare(
-        `INSERT INTO meta (key, value) VALUES ('next_issue_number', '2')
+    const row = this.stmt(`INSERT INTO meta (key, value) VALUES ('next_issue_number', '2')
          ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
-         RETURNING CAST(value AS INTEGER) - 1 AS n`,
-      )
+         RETURNING CAST(value AS INTEGER) - 1 AS n`)
       .get() as { n: number };
     return row.n;
   }
@@ -3226,18 +3312,14 @@ export class WorkspaceStore {
    * dating them all with the operation (`writeBlockers` in `cloud/apply.ts`).
    */
   private edgeFactsOf(blockedId: string): Record<string, { createdBy: string | null; createdAt: string }> {
-    const rows = this.db
-      .prepare("SELECT blocker_id, created_by, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks'")
+    const rows = this.stmt("SELECT blocker_id, created_by, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks'")
       .all(blockedId) as Array<{ blocker_id: string; created_by: string | null; created_at: string }>;
     return Object.fromEntries(rows.map((row) => [row.blocker_id, { createdBy: row.created_by, createdAt: row.created_at }]));
   }
 
   private insertEdge(blockerId: string, blockedId: string, createdBy: string | null): void {
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at)
-         VALUES (?, ?, 'blocks', ?, ?)`,
-      )
+    this.stmt(`INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at)
+         VALUES (?, ?, 'blocks', ?, ?)`)
       .run(blockerId, blockedId, createdBy, this.journal.mutationAt());
   }
 
@@ -3247,8 +3329,7 @@ export class WorkspaceStore {
    */
   private assertNoCycle(issueId: string, blockerIds: string[]): void {
     if (blockerIds.length === 0) return;
-    const edges = this.db
-      .prepare("SELECT blocker_id, blocked_id FROM relations WHERE type = 'blocks'")
+    const edges = this.stmt("SELECT blocker_id, blocked_id FROM relations WHERE type = 'blocks'")
       .all() as Array<{ blocker_id: string; blocked_id: string }>;
     const adjacency = new Map<string, string[]>();
     for (const edge of edges) {
@@ -3279,13 +3360,10 @@ export class WorkspaceStore {
    * a timeline prints) and ids (what the edge history replays, stable across a renumber).
    */
   private emitBlockerSet(blockedId: string, actor: string | null): void {
-    const set = this.db
-      .prepare(
-        `SELECT i.id AS id, i.identifier AS identifier FROM relations r JOIN issues i ON i.id = r.blocker_id
-          WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY r.created_at, i.identifier`,
-      )
+    const set = this.stmt(`SELECT i.id AS id, i.identifier AS identifier FROM relations r JOIN issues i ON i.id = r.blocker_id
+          WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY r.created_at, i.identifier`)
       .all(blockedId) as Array<{ id: string; identifier: string }>;
-    const identifier = (this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(blockedId) as { identifier: string } | undefined)?.identifier ?? null;
+    const identifier = (this.stmt("SELECT identifier FROM issues WHERE id = ?").get(blockedId) as { identifier: string } | undefined)?.identifier ?? null;
     this.emitEvent({
       kind: "blockers_changed",
       issueId: blockedId,
@@ -3311,7 +3389,7 @@ export class WorkspaceStore {
        * loop that already exists (one a link made while the other side was not on this machine).
        */
       const existing = new Set(
-        (this.db.prepare("SELECT blocker_id FROM relations WHERE blocked_id = ? AND type = 'blocks'").all(row.id) as Array<{ blocker_id: string }>).map(
+        (this.stmt("SELECT blocker_id FROM relations WHERE blocked_id = ? AND type = 'blocks'").all(row.id) as Array<{ blocker_id: string }>).map(
           (edge) => edge.blocker_id,
         ),
       );
@@ -3325,10 +3403,9 @@ export class WorkspaceStore {
        * on how long it has existed (`design/timing-semantics.md`, "Dependency edge history").
        */
       const keep = new Set(deduped.map((b) => b.id));
-      const held = this.db
-        .prepare("SELECT blocker_id FROM relations WHERE blocked_id = ? AND type = 'blocks'")
+      const held = this.stmt("SELECT blocker_id FROM relations WHERE blocked_id = ? AND type = 'blocks'")
         .all(row.id) as Array<{ blocker_id: string }>;
-      const drop = this.db.prepare("DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'");
+      const drop = this.stmt("DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'");
       for (const edge of held) if (!keep.has(edge.blocker_id)) drop.run(edge.blocker_id, row.id);
       for (const blocker of deduped) this.insertEdge(blocker.id, row.id, actor ?? null);
       this.emitBlockerSet(row.id, actor ?? null);
@@ -3408,7 +3485,7 @@ export class WorkspaceStore {
     const scopes = [row];
     let cursor = row.parent_id;
     while (cursor && scopes.length <= MAX_TREE_DEPTH) {
-      const parent = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(cursor) as IssueRow | undefined;
+      const parent = this.stmt("SELECT * FROM issues WHERE id = ?").get(cursor) as IssueRow | undefined;
       if (!parent) break;
       scopes.push(parent);
       cursor = parent.parent_id;
@@ -3440,7 +3517,7 @@ export class WorkspaceStore {
   private foundInOf(row: IssueRow): FindingRef | null {
     if (row.origin_kind !== FINDING_ORIGIN_KIND || !row.origin_id) return null;
     const originId = row.origin_id.slice(0, row.origin_id.indexOf("/"));
-    const origin = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(originId) as IssueRow | undefined;
+    const origin = this.stmt("SELECT * FROM issues WHERE id = ?").get(originId) as IssueRow | undefined;
     if (!origin) return null;
     return {
       identifier: origin.identifier,
@@ -3453,8 +3530,7 @@ export class WorkspaceStore {
   /** The findings filed against `row`, oldest first. */
   private findingsOf(row: IssueRow): FindingRef[] {
     const prefix = `${row.id}/`;
-    const rows = this.db
-      .prepare("SELECT * FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
+    const rows = this.stmt("SELECT * FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
       .all(FINDING_ORIGIN_KIND, prefix.length, prefix) as unknown as IssueRow[];
     const dispositions = this.dispositionOf(row, rows.map((finding) => finding.id));
     return rows.map((finding) => ({
@@ -3466,20 +3542,14 @@ export class WorkspaceStore {
   }
 
   blockersOf(issueId: string): IssueRow[] {
-    return this.db
-      .prepare(
-        `SELECT i.* FROM relations r JOIN issues i ON i.id = r.blocker_id
-         WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY i.identifier`,
-      )
+    return this.stmt(`SELECT i.* FROM relations r JOIN issues i ON i.id = r.blocker_id
+         WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY i.identifier`)
       .all(issueId) as unknown as IssueRow[];
   }
 
   dependentsOf(issueId: string): IssueRow[] {
-    return this.db
-      .prepare(
-        `SELECT i.* FROM relations r JOIN issues i ON i.id = r.blocked_id
-         WHERE r.blocker_id = ? AND r.type = 'blocks' ORDER BY i.identifier`,
-      )
+    return this.stmt(`SELECT i.* FROM relations r JOIN issues i ON i.id = r.blocked_id
+         WHERE r.blocker_id = ? AND r.type = 'blocks' ORDER BY i.identifier`)
       .all(issueId) as unknown as IssueRow[];
   }
 
@@ -3497,6 +3567,20 @@ export class WorkspaceStore {
   unresolvedBlockersFor(issueIds: string[]): Map<string, string[]> {
     const byIssue = new Map<string, string[]>(issueIds.map((id) => [id, []]));
     if (issueIds.length === 0) return byIssue;
+    if (this.readScopeDepth > 0) {
+      // Inside a view, every unresolved edge once: `inbox` and the resolver under it each ask
+      // about most of the workspace.
+      const all = this.inScope("unresolvedBlockers", () =>
+        this.stmt(
+          `SELECT r.blocked_id AS blocked_id, b.identifier AS identifier
+             FROM relations r JOIN issues b ON b.id = r.blocker_id
+            WHERE r.type = 'blocks' AND b.status NOT IN ${this.resolvedSql()}
+            ORDER BY b.identifier`,
+        ).all() as Array<{ blocked_id: string; identifier: string }>,
+      );
+      for (const row of all) byIssue.get(row.blocked_id)?.push(row.identifier);
+      return byIssue;
+    }
     const rows = this.db
       .prepare(
         `SELECT r.blocked_id AS blocked_id, b.identifier AS identifier
@@ -3623,7 +3707,7 @@ export class WorkspaceStore {
    * the caller decided from that has moved since is not derivation's to change.
    */
   private isDerivationOwned(row: Pick<IssueRow, "id" | "status">): boolean {
-    const held = this.db.prepare("SELECT status, derived_status FROM issues WHERE id = ?").get(row.id) as
+    const held = this.stmt("SELECT status, derived_status FROM issues WHERE id = ?").get(row.id) as
       | { status: string; derived_status: string | null }
       | undefined;
     return held !== undefined && held.derived_status !== null && held.derived_status === row.status && held.status === row.status;
@@ -3832,8 +3916,7 @@ export class WorkspaceStore {
       this.clearDerivedCompletion(id, actor);
     }
     const after = moved.length === 0 ? settled : this.planHoldInputs()!;
-    this.db
-      .prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    this.stmt("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(PLAN_HOLDS_SETTLED_KEY, JSON.stringify(after));
   }
 
@@ -3846,17 +3929,16 @@ export class WorkspaceStore {
    * its timestamps with it.
    */
   private clearDerivedCompletion(id: string, actor: string | null): void {
-    const row = this.db.prepare("SELECT status, derived_status, completed_at FROM issues WHERE id = ?").get(id) as
+    const row = this.stmt("SELECT status, derived_status, completed_at FROM issues WHERE id = ?").get(id) as
       | { status: string; derived_status: string | null; completed_at: string | null }
       | undefined;
     if (row === undefined || row.derived_status === null || row.derived_status !== row.status) return;
     if (row.completed_at === null || this.categoryOf(row.status) === "done") return;
-    const contested = this.db
-      .prepare("SELECT 1 AS hit FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND field = 'status' AND resolved_at IS NULL")
+    const contested = this.stmt("SELECT 1 AS hit FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND field = 'status' AND resolved_at IS NULL")
       .get(id);
     if (contested !== undefined) return;
     const now = nowIso();
-    this.db.prepare("UPDATE issues SET completed_at = NULL, updated_at = ? WHERE id = ?").run(now, id);
+    this.stmt("UPDATE issues SET completed_at = NULL, updated_at = ? WHERE id = ?").run(now, id);
     this.journal.record({ entity: "issue", entityId: id, verb: "update", payload: { completed_at: null, updated_at: now }, actor });
   }
 
@@ -3869,7 +3951,7 @@ export class WorkspaceStore {
   private planHoldsOwed(): { settled: Record<string, string>; moved: string[] } | null {
     const settled = this.planHoldInputs();
     if (settled === null) return null;
-    const before = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(PLAN_HOLDS_SETTLED_KEY) as { value: string } | undefined;
+    const before = this.stmt("SELECT value FROM meta WHERE key = ?").get(PLAN_HOLDS_SETTLED_KEY) as { value: string } | undefined;
     const known = before === undefined ? {} : (JSON.parse(before.value) as Record<string, string>);
     const moved = Object.keys(settled).filter((id) => known[id] !== settled[id]);
     if (moved.length === 0 && Object.keys(known).length === Object.keys(settled).length) return null;
@@ -3915,11 +3997,10 @@ export class WorkspaceStore {
    */
   private owesMilestoneRederive(): boolean {
     if (milestoneRepairFailed.has(this.db)) return false;
-    const done = this.db.prepare("SELECT 1 AS hit FROM meta WHERE key = ?").get(MILESTONE_REDERIVE_KEY);
+    const done = this.stmt("SELECT 1 AS hit FROM meta WHERE key = ?").get(MILESTONE_REDERIVE_KEY);
     if (done) return false;
     // A database a store was opened on before its migrations ran (a test, a repair path).
-    const members = this.db
-      .prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'milestone_members'")
+    const members = this.stmt("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'milestone_members'")
       .get();
     return members !== undefined;
   }
@@ -3935,8 +4016,8 @@ export class WorkspaceStore {
    */
   private synchronizes(): boolean {
     // A database a store was opened on before its migrations ran has no sync state at all.
-    if (!this.db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'").get()) return false;
-    const state = this.db.prepare("SELECT repository_id, epoch, cursor FROM sync_state WHERE id = 1").get() as
+    if (!this.stmt("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'").get()) return false;
+    const state = this.stmt("SELECT repository_id, epoch, cursor FROM sync_state WHERE id = 1").get() as
       | { repository_id: string | null; epoch: number; cursor: string | null }
       | undefined;
     if (!state) return false;
@@ -3982,22 +4063,20 @@ export class WorkspaceStore {
   }
 
   private rederiveEveryMilestoneInScope(): number {
-    const milestones = this.db
-      .prepare("SELECT id, status FROM issues WHERE kind = ? ORDER BY created_at")
+    const milestones = this.stmt("SELECT id, status FROM issues WHERE kind = ? ORDER BY created_at")
       .all(MILESTONE_KIND) as Array<{ id: string; status: string }>;
     let moved = 0;
     for (const milestone of milestones) {
-      const row = this.db.prepare("SELECT id, kind FROM issues WHERE id = ?").get(milestone.id) as Pick<IssueRow, "id" | "kind">;
+      const row = this.stmt("SELECT id, kind FROM issues WHERE id = ?").get(milestone.id) as Pick<IssueRow, "id" | "kind">;
       const cause = this.latestInputMove(row);
       this.deriveHolders([milestone.id], cause.trigger, cause.actor, new Set([milestone.id]), {
         mayCloseStart: true,
         mayCancel: false,
       });
-      const now = this.db.prepare("SELECT status FROM issues WHERE id = ?").get(milestone.id) as { status: string };
+      const now = this.stmt("SELECT status FROM issues WHERE id = ?").get(milestone.id) as { status: string };
       if (now.status !== milestone.status) moved += 1;
     }
-    this.db
-      .prepare("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    this.stmt("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(MILESTONE_REDERIVE_KEY);
     return moved;
   }
@@ -4069,7 +4148,7 @@ export class WorkspaceStore {
       frontier = next;
     }
     const derived = [...start.filter((id) => selfDerive.has(id)), ...order];
-    const read = this.db.prepare("SELECT * FROM issues WHERE id = ?");
+    const read = this.stmt("SELECT * FROM issues WHERE id = ?");
     for (let pass = 0; pass <= derived.length; pass += 1) {
       let wrote = false;
       for (const id of derived) {
@@ -4110,8 +4189,7 @@ export class WorkspaceStore {
                 ORDER BY created_at`,
             )
             .all(ancestor.id, ancestor.id)
-        : this.db
-            .prepare("SELECT id, identifier, status, title, kind FROM issues WHERE parent_id = ?")
+        : this.stmt("SELECT id, identifier, status, title, kind FROM issues WHERE parent_id = ?")
             .all(ancestor.id);
     const typed = (rows as Array<{ id: string; identifier: string; status: string; title: string; kind: string }>)
       .filter((row) => !isPlanKind(row.kind))
@@ -4123,12 +4201,12 @@ export class WorkspaceStore {
      * the two a loop that keeps each other `active` after the work under them landed.
      */
     const above = new Set<string>();
-    let cursor = (this.db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(ancestor.id) as
+    let cursor = (this.stmt("SELECT parent_id FROM issues WHERE id = ?").get(ancestor.id) as
       | { parent_id: string | null }
       | undefined)?.parent_id ?? null;
     for (let depth = 0; cursor !== null && depth < MAX_TREE_DEPTH && !above.has(cursor); depth += 1) {
       above.add(cursor);
-      cursor = (this.db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(cursor) as
+      cursor = (this.stmt("SELECT parent_id FROM issues WHERE id = ?").get(cursor) as
         | { parent_id: string | null }
         | undefined)?.parent_id ?? null;
     }
@@ -4296,7 +4374,7 @@ export class WorkspaceStore {
       )
       .get(...(Object.values(columns) as never[]), ancestor.id, ancestor.status) as { id: string } | undefined;
     if (!landed) return false;
-    const written = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(landed.id) as unknown as IssueRow;
+    const written = this.stmt("SELECT * FROM issues WHERE id = ?").get(landed.id) as unknown as IssueRow;
 
     /**
      * Reuses `status_changed` rather than minting a kind, for a concrete reason:
@@ -4402,7 +4480,7 @@ export class WorkspaceStore {
 
   /** `children_complete` on an open holder whose every input has landed: its owner writes the summary. */
   private wakeIfChildrenComplete(holderId: string): void {
-    const parent = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(holderId) as unknown as IssueRow | undefined;
+    const parent = this.stmt("SELECT * FROM issues WHERE id = ?").get(holderId) as unknown as IssueRow | undefined;
     if (!parent) return;
     const siblings = this.derivationInputRows(parent);
     const open = siblings.filter((s) => !this.isResolvedStatus(s.status));
@@ -4446,15 +4524,15 @@ export class WorkspaceStore {
   gateFor(issueIds: readonly string[]): Map<string, IssueGate> {
     const gates = new Map<string, IssueGate>();
     if (issueIds.length === 0) return gates;
-    const rows = this.db
-      .prepare(
-        `SELECT id, gate_state, gate_owner, gate_requested_by, gate_requested_at,
-                gate_resolved_by, gate_resolved_at
-           FROM issues
-          WHERE gate_state IS NOT NULL
-            AND id IN (${issueIds.map(() => "?").join(",")})`,
-      )
-      .all(...(issueIds as never[])) as Array<
+    // Every gated row, then the asked-for ones: gates are few and partially indexed, and an
+    // `IN` list of every open issue compiled a new statement per call.
+    const wanted = new Set(issueIds);
+    const rows = (this.stmt(
+      `SELECT id, gate_state, gate_owner, gate_requested_by, gate_requested_at,
+              gate_resolved_by, gate_resolved_at
+         FROM issues
+        WHERE gate_state IS NOT NULL`,
+    ).all() as Array<{ id: string }>).filter((row) => wanted.has(row.id)) as Array<
       Pick<
         IssueRow,
         | "id"
@@ -4486,10 +4564,11 @@ export class WorkspaceStore {
    * make.
    */
   private gateWalkIndex(): GateWalkIndex {
-    const rows = this.db
-      .prepare(
-        "SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released FROM issues",
-      )
+    return this.inScope("gateWalkIndex", () => this.readGateWalkIndex());
+  }
+
+  private readGateWalkIndex(): GateWalkIndex {
+    const rows = this.stmt("SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released FROM issues")
       .all() as Array<{
       id: string;
       parent_id: string | null;
@@ -4811,7 +4890,7 @@ export class WorkspaceStore {
        */
       const parkedStatus = this.primaryStatusFor("gated");
       const children = (
-        this.db.prepare("SELECT id FROM issues WHERE parent_id = ?").all(row.id) as Array<{
+        this.stmt("SELECT id FROM issues WHERE parent_id = ?").all(row.id) as Array<{
           id: string;
         }>
       ).length;
@@ -4842,9 +4921,7 @@ export class WorkspaceStore {
         );
       }
       const now = this.journal.mutationAt();
-      const updated = this.db
-        .prepare(
-          `UPDATE issues SET
+      const updated = this.stmt(`UPDATE issues SET
              status = ?,
              status_version = status_version + 1,
              gate_state = 'pending',
@@ -4857,8 +4934,7 @@ export class WorkspaceStore {
              checkout_at = NULL,
              unblock_owner = NULL, unblock_action = NULL, blocked_transition_at = NULL,
              updated_at = ?
-           WHERE id = ? RETURNING *`,
-        )
+           WHERE id = ? RETURNING *`)
         .get(parkedStatus, owner, requestedBy, now, now, row.id) as unknown as IssueRow;
 
       /**
@@ -4980,8 +5056,7 @@ export class WorkspaceStore {
               { identifier: child.identifier, gate: row.identifier },
             );
           }
-          this.db
-            .prepare("UPDATE issues SET gate_released = 1, updated_at = ? WHERE id = ?")
+          this.stmt("UPDATE issues SET gate_released = 1, updated_at = ? WHERE id = ?")
             .run(now, child.id);
           released.push(child.identifier);
           this.emitEvent({
@@ -5039,9 +5114,7 @@ export class WorkspaceStore {
           : this.primaryStatusFor(derived === "workable" ? "unstarted" : derived);
       const nextCategory = this.categoryOf(next);
 
-      const updated = this.db
-        .prepare(
-          `UPDATE issues SET
+      const updated = this.stmt(`UPDATE issues SET
              status = ?,
              status_version = status_version + 1,
              gate_state = 'approved',
@@ -5054,8 +5127,7 @@ export class WorkspaceStore {
              cancelled_at = CASE WHEN ? = 1 THEN ? ELSE cancelled_at END,
              unblock_owner = NULL, unblock_action = NULL,
              updated_at = ?
-           WHERE id = ? RETURNING *`,
-        )
+           WHERE id = ? RETURNING *`)
         .get(
           next,
           actor ?? null,
@@ -5153,9 +5225,7 @@ export class WorkspaceStore {
       // resolution `release` makes, for the same reason: this row is now
       // somebody's to pick up.
       const next = this.primaryStatusFor("ready");
-      const updated = this.db
-        .prepare(
-          `UPDATE issues SET
+      const updated = this.stmt(`UPDATE issues SET
              status = ?,
              status_version = status_version + 1,
              gate_state = 'changes_requested',
@@ -5165,8 +5235,7 @@ export class WorkspaceStore {
              checkout_at = NULL,
              unblock_owner = NULL, unblock_action = NULL, blocked_transition_at = NULL,
              updated_at = ?
-           WHERE id = ? RETURNING *`,
-        )
+           WHERE id = ? RETURNING *`)
         .get(next, actor ?? null, now, now, row.id) as unknown as IssueRow;
 
       this.emitEvent({
@@ -5470,7 +5539,7 @@ export class WorkspaceStore {
         .get(...columns.map((c) => next[c] as never), row.id) as unknown as IssueRow;
       // `depth` is derived, never journaled: the receiver derives it from `parent_id` as this does.
       if (move?.changed) {
-        this.db.prepare("UPDATE issues SET depth = ? WHERE id = ?").run(move.to === null ? 0 : move.to.depth + 1, row.id);
+        this.stmt("UPDATE issues SET depth = ? WHERE id = ?").run(move.to === null ? 0 : move.to.depth + 1, row.id);
         rederiveSubtreeDepths(this.db, row.id);
         updated = this.requireRow(row.id);
       }
@@ -5638,8 +5707,8 @@ export class WorkspaceStore {
     if (Object.keys(fields).length > 0) {
       // A mark's move is a change to the milestone and says when, as `markCriterion` does.
       const now = this.journal.mutationAt();
-      this.db.prepare("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
-      this.db.prepare("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
+      this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
       this.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: fields, actor });
     }
     return moves;
@@ -5675,7 +5744,7 @@ export class WorkspaceStore {
             parent: to.identifier,
           });
         }
-        cursor = (this.db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(cursor) as { parent_id: string | null } | undefined)?.parent_id ?? null;
+        cursor = (this.stmt("SELECT parent_id FROM issues WHERE id = ?").get(cursor) as { parent_id: string | null } | undefined)?.parent_id ?? null;
       }
       if (to.depth + 1 + subtreeHeight(this.db, row.id) > MAX_TREE_DEPTH) {
         throw new StapleError("validation", `Tree depth cap (${MAX_TREE_DEPTH}) exceeded: ${row.identifier} and what sits under it would be deeper than that under ${to.identifier}.`);
@@ -5698,7 +5767,7 @@ export class WorkspaceStore {
   private pendingGateAtOrAbove(id: string): IssueRow | null {
     let cursor: string | null = id;
     for (let hops = 0; cursor !== null && hops <= MAX_TREE_DEPTH; hops += 1) {
-      const holder = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(cursor) as unknown as IssueRow | undefined;
+      const holder = this.stmt("SELECT * FROM issues WHERE id = ?").get(cursor) as unknown as IssueRow | undefined;
       if (!holder) return null;
       if (holder.gate_state === "pending") return holder;
       cursor = holder.parent_id;
@@ -5716,7 +5785,7 @@ export class WorkspaceStore {
   private moveParentEdge(row: IssueRow, from: IssueRow | null, to: IssueRow | null, actor: string | null): void {
     if (row.block_parent_until_done !== 1) return;
     if (from !== null) {
-      const dropped = this.db.prepare("DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'").run(row.id, from.id);
+      const dropped = this.stmt("DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'").run(row.id, from.id);
       if (Number(dropped.changes) > 0) {
         this.emitBlockerSet(from.id, actor);
         this.maybeEmitBlockersResolved(this.requireRow(from.id));
@@ -5725,8 +5794,7 @@ export class WorkspaceStore {
     if (to !== null) {
       this.assertNoCycle(to.id, [row.id]);
       // Dated at the child's create, by its author, as every applier and a hydrating device date it.
-      this.db
-        .prepare(`INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`)
+      this.stmt(`INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`)
         .run(row.id, to.id, row.created_by, row.created_at);
       this.emitBlockerSet(to.id, actor);
     }
@@ -5811,22 +5879,21 @@ export class WorkspaceStore {
     // all: per-row scope resolution would be one connection-file read and one
     // `sync_leases` query per row, which is the N+1 the batching removes.
     const scopes = claimScopeResolver(this.db);
-    const placeholders = issueIds.map(() => "?").join(",");
-    const rows = this.db
-      .prepare(
-        // The holder's latest act on the issue (HOLDER_LAST_ACTIVITY), in the same query as the page.
-        `SELECT i.id AS id, i.checkout_agent AS holder, i.checkout_at AS checkout_at,
-                COALESCE(
-                  ${HOLDER_LAST_ACTIVITY},
-                  i.checkout_at
-                ) AS last_activity_at
-           FROM issues i
-          WHERE i.id IN (${placeholders})
-            AND i.status IN ${sqlIdList(this.settings().active)}
-            AND i.checkout_agent IS NOT NULL
-            AND i.checkout_at IS NOT NULL`,
-      )
-      .all(...(issueIds as never[])) as Array<{
+    // Every live claim, then the asked-for ones: claims are few, and an `IN` list of a whole
+    // page compiled a new statement on every call.
+    const wanted = new Set(issueIds);
+    const rows = (this.stmt(
+      // The holder's latest act on the issue (HOLDER_LAST_ACTIVITY), in the same query as the page.
+      `SELECT i.id AS id, i.checkout_agent AS holder, i.checkout_at AS checkout_at,
+              COALESCE(
+                ${HOLDER_LAST_ACTIVITY},
+                i.checkout_at
+              ) AS last_activity_at
+         FROM issues i
+        WHERE i.status IN ${sqlIdList(this.settings().active)}
+          AND i.checkout_agent IS NOT NULL
+          AND i.checkout_at IS NOT NULL`,
+    ).all() as Array<{ id: string }>).filter((row) => wanted.has(row.id)) as Array<{
       id: string;
       holder: string;
       checkout_at: string;
@@ -6729,7 +6796,7 @@ export class WorkspaceStore {
         byId ??
         (Array.isArray(payload.blockedBy) ? payload.blockedBy : [])
           .filter((identifier): identifier is string => typeof identifier === "string")
-          .map((identifier) => (this.db.prepare("SELECT id FROM issues WHERE identifier = ?").get(identifier) as { id: string } | undefined)?.id)
+          .map((identifier) => (this.stmt("SELECT id FROM issues WHERE identifier = ?").get(identifier) as { id: string } | undefined)?.id)
           .filter((id): id is string => id !== undefined);
       return { at: Date.parse(row.created_at), ids: new Set(ids) };
     });
@@ -6745,8 +6812,7 @@ export class WorkspaceStore {
     });
     const lastSet = events.length > 0 ? events[events.length - 1]!.ids : new Set<string>();
     const unexplainedIds = new Set<string>();
-    const held = this.db
-      .prepare("SELECT blocker_id, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks'")
+    const held = this.stmt("SELECT blocker_id, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks'")
       .all(issueId) as Array<{ blocker_id: string; created_at: string }>;
     for (const edge of held) {
       if (lastSet.has(edge.blocker_id)) continue;
@@ -6778,7 +6844,7 @@ export class WorkspaceStore {
 
   /** When an issue was open (not `done`/`cancelled`), from its own status-moving events; its row when it has none. */
   private unresolvedIntervalsOf(issueId: string, forever: number, settledBlockers?: Set<string>): Array<[number, number]> | null {
-    const row = this.db.prepare("SELECT status, created_at, completed_at, cancelled_at, updated_at FROM issues WHERE id = ?").get(issueId) as
+    const row = this.stmt("SELECT status, created_at, completed_at, cancelled_at, updated_at FROM issues WHERE id = ?").get(issueId) as
       | { status: string; created_at: string; completed_at: string | null; cancelled_at: string | null; updated_at: string }
       | undefined;
     if (!row) return null;
@@ -6861,8 +6927,7 @@ export class WorkspaceStore {
     childrenTiming: Record<string, IssueTiming>;
   } {
     const row = this.requireRow(ref);
-    const children = this.db
-      .prepare("SELECT id, identifier FROM issues WHERE parent_id = ? ORDER BY created_at")
+    const children = this.stmt("SELECT id, identifier FROM issues WHERE parent_id = ? ORDER BY created_at")
       .all(row.id) as Array<{ id: string; identifier: string }>;
     const all = this.timingFor([row.id, ...children.map((child) => child.id)]);
     const childrenTiming: Record<string, IssueTiming> = {};
@@ -6880,7 +6945,7 @@ export class WorkspaceStore {
    */
   planSummary(ref: string): PlanSummary | null {
     const row = this.requireRow(ref);
-    const hasChildren = this.db.prepare("SELECT 1 FROM issues WHERE parent_id = ? LIMIT 1").get(row.id);
+    const hasChildren = this.stmt("SELECT 1 FROM issues WHERE parent_id = ? LIMIT 1").get(row.id);
     return hasChildren ? this.planSummariesFor([row.id]).get(row.id)! : null;
   }
 
@@ -7212,13 +7277,10 @@ export class WorkspaceStore {
     const accounts: BudgetAccountInput[] = view.accounts.map((account) => {
       const currentWindows = account.limits.filter((limit) => limit.status === "current" && limit.window !== null).map((limit) => limit.window!.id);
       const readings = windowReadings(home, currentWindows, asOf);
-      const attemptRows = this.db
-        .prepare(
-          `SELECT id, issue_id FROM attempts
+      const attemptRows = this.stmt(`SELECT id, issue_id FROM attempts
             WHERE provider_binding IS NOT NULL AND json_extract(provider_binding, '$.accountRef') = ?
               AND (? IS NULL OR json_extract(provider_binding, '$.provider') = ?) AND started_at <= ?
-            ORDER BY started_at DESC, id DESC`,
-        )
+            ORDER BY started_at DESC, id DESC`)
         .all(account.accountRef, account.provider, account.provider, asOf) as Array<{ id: string; issue_id: string }>;
       const byIssue = new Map<string, Set<string>>();
       for (const row of attemptRows) byIssue.set(row.issue_id, (byIssue.get(row.issue_id) ?? new Set()).add(row.id));
@@ -7229,14 +7291,11 @@ export class WorkspaceStore {
       /** The hashed sessions each attempt ran in (its harness's, and every one added later), as presence reads them. */
       const sessionsOf = (attemptId: string): string[] =>
         (
-          this.db
-            .prepare(
-              `SELECT ref FROM (
+          this.stmt(`SELECT ref FROM (
                  SELECT json_extract(a.harness, '$.sessionRef') AS ref FROM attempts a WHERE a.id = ?
                  UNION
                  SELECT json_extract(t.detail, '$.sessionRef') FROM attempt_transitions t WHERE t.attempt_id = ? AND t.kind = 'attempt_session_added'
-               ) WHERE ref IS NOT NULL ORDER BY ref`,
-            )
+               ) WHERE ref IS NOT NULL ORDER BY ref`)
             .all(attemptId, attemptId) as Array<{ ref: string }>
         ).map((row) => row.ref);
       /** The last instant an attempt's record speaks for: its end, a derived end's bound, or `asOf` while it runs. */
@@ -7344,8 +7403,8 @@ export class WorkspaceStore {
    * reads with nothing written in between — the page's polls — reuse it.
    */
   private forecastPopulation(asOf: string): CalibrationMember[] {
-    const version = this.db.prepare("PRAGMA data_version").get() as { data_version: number };
-    const changes = this.db.prepare("SELECT total_changes() AS n").get() as { n: number };
+    const version = this.stmt("PRAGMA data_version").get() as { data_version: number };
+    const changes = this.stmt("SELECT total_changes() AS n").get() as { n: number };
     const fingerprint = `${version.data_version}:${changes.n}`;
     if (this.forecastPopulationCache?.fingerprint === fingerprint) return this.forecastPopulationCache.members;
     const { members } = this.calibrationBasis({ kinds: null, priorities: null, parentRow: null, since: null, forRows: [], pinnedModel: null }, asOf);
@@ -7453,11 +7512,8 @@ export class WorkspaceStore {
     notEligible: { parents: number; open: number; cancelled: number };
   } {
     const { kinds, priorities, parentRow, since } = filter;
-    const rows = this.db
-      .prepare(
-        `SELECT id, identifier, title, kind, priority, labels, status, parent_id, estimated_seconds, completed_at, cancelled_at
-           FROM issues ORDER BY id`,
-      )
+    const rows = this.stmt(`SELECT id, identifier, title, kind, priority, labels, status, parent_id, estimated_seconds, completed_at, cancelled_at
+           FROM issues ORDER BY id`)
       .all() as unknown as AnalyticsRow[];
     const byId = new Map(rows.map((row) => [row.id, row]));
     const withChildren = new Set(rows.map((row) => row.parent_id).filter((id): id is string => id !== null));
@@ -7505,9 +7561,7 @@ export class WorkspaceStore {
 
   /** The issue and every descendant, capped at MAX_TREE_DEPTH like `timingFor`'s closure. */
   private subtreeRows(rootId: string): PlanNode[] {
-    const rows = this.db
-      .prepare(
-        `WITH RECURSIVE closure(id, depth) AS (
+    const rows = this.stmt(`WITH RECURSIVE closure(id, depth) AS (
              SELECT id, 0 FROM issues WHERE id = ?
              UNION
              SELECT i.id, closure.depth + 1
@@ -7516,8 +7570,7 @@ export class WorkspaceStore {
            )
            SELECT DISTINCT i.id AS id, i.identifier AS identifier, i.parent_id AS parent_id,
                   i.estimated_seconds AS estimated_seconds, i.status AS status
-             FROM closure JOIN issues i ON i.id = closure.id`,
-      )
+             FROM closure JOIN issues i ON i.id = closure.id`)
       .all(rootId, MAX_TREE_DEPTH) as Array<{
       id: string;
       identifier: string;
@@ -8054,12 +8107,9 @@ export class WorkspaceStore {
           `Cannot release: held by ${row.checkout_agent}, not ${agent}`,
         );
       }
-      const updated = this.db
-        .prepare(
-          `UPDATE issues SET status = ?, status_version = status_version + 1,
+      const updated = this.stmt(`UPDATE issues SET status = ?, status_version = status_version + 1,
              checkout_agent = NULL, checkout_at = NULL, updated_at = ?
-           WHERE id = ? RETURNING *`,
-        )
+           WHERE id = ? RETURNING *`)
         .get(this.primaryStatusFor("ready"), this.journal.mutationAt(), row.id) as unknown as IssueRow;
       // Dedicated event for the stale path, mirroring claim_stolen: a plain
       // `release` cannot say whose claim was cut short, or how dead it looked.
@@ -8123,11 +8173,8 @@ export class WorkspaceStore {
   ): IssueComment {
     const id = newId();
     const now = this.journal.mutationAt();
-    this.db
-      .prepare(
-        `INSERT INTO comments (id, issue_id, author, author_type, body, idempotency_key, created_at)
-         VALUES (?,?,?,?,?,?,?)`,
-      )
+    this.stmt(`INSERT INTO comments (id, issue_id, author, author_type, body, idempotency_key, created_at)
+         VALUES (?,?,?,?,?,?,?)`)
       .run(id, issueId, author, authorType, body, idempotencyKey, now);
     this.emitEvent({
       kind: "comment_added",
@@ -8198,8 +8245,7 @@ export class WorkspaceStore {
     return this.journaled(() => {
       const row = this.requireTarget(ref);
       if (key) {
-        const existing = this.db
-          .prepare("SELECT * FROM comments WHERE issue_id = ? AND idempotency_key = ?")
+        const existing = this.stmt("SELECT * FROM comments WHERE issue_id = ? AND idempotency_key = ?")
           .get(row.id, key) as CommentRow | undefined;
         if (existing) return { comment: rowToComment(existing), replayed: true };
       }
@@ -8209,11 +8255,8 @@ export class WorkspaceStore {
 
   listComments(ref: string, limit = 100): IssueComment[] {
     const row = this.requireRow(ref);
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM comments WHERE issue_id = ? AND deleted_at IS NULL
-         ORDER BY created_at, rowid LIMIT ?`,
-      )
+    const rows = this.stmt(`SELECT * FROM comments WHERE issue_id = ? AND deleted_at IS NULL
+         ORDER BY created_at, rowid LIMIT ?`)
       .all(row.id, limit) as unknown as CommentRow[];
     return rows.map(rowToComment);
   }
@@ -8221,11 +8264,8 @@ export class WorkspaceStore {
   /** The newest `limit` comments, oldest first: what a reader looking for the latest note needs. */
   latestComments(ref: string, limit: number): IssueComment[] {
     const row = this.requireRow(ref);
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM comments WHERE issue_id = ? AND deleted_at IS NULL
-         ORDER BY created_at DESC, rowid DESC LIMIT ?`,
-      )
+    const rows = this.stmt(`SELECT * FROM comments WHERE issue_id = ? AND deleted_at IS NULL
+         ORDER BY created_at DESC, rowid DESC LIMIT ?`)
       .all(row.id, limit) as unknown as CommentRow[];
     return rows.reverse().map(rowToComment);
   }
@@ -8236,11 +8276,8 @@ export class WorkspaceStore {
     page: { limit: number; offset: number },
   ): { items: IssueComment[]; hasMore: boolean } {
     const row = this.requireRow(ref);
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM comments WHERE issue_id = ? AND deleted_at IS NULL
-         ORDER BY created_at, rowid LIMIT ? OFFSET ?`,
-      )
+    const rows = this.stmt(`SELECT * FROM comments WHERE issue_id = ? AND deleted_at IS NULL
+         ORDER BY created_at, rowid LIMIT ? OFFSET ?`)
       .all(row.id, page.limit + 1, page.offset) as unknown as CommentRow[];
     return { items: rows.slice(0, page.limit).map(rowToComment), hasMore: rows.length > page.limit };
   }
@@ -8284,14 +8321,11 @@ export class WorkspaceStore {
         this.assertIdeaContentWrite(row);
         this.plan().assertDocumentWrite(row.id, cleanKey, body);
       }
-      const current = this.db
-        .prepare(
-          `SELECT d.current_revision, COALESCE(r.instructions, 0) AS instructions
+      const current = this.stmt(`SELECT d.current_revision, COALESCE(r.instructions, 0) AS instructions
              FROM documents d
              LEFT JOIN document_revisions r
                ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-            WHERE d.issue_id = ? AND d.key = ?`,
-        )
+            WHERE d.issue_id = ? AND d.key = ?`)
         .get(row.id, cleanKey) as { current_revision: number; instructions: number } | undefined;
       const currentRevision = current?.current_revision ?? 0;
       const wasInstructions = current?.instructions === 1;
@@ -8305,21 +8339,15 @@ export class WorkspaceStore {
       }
       const revision = currentRevision + 1;
       const now = this.journal.mutationAt();
-      this.db
-        .prepare(
-          `INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions)
-           VALUES (?,?,?,?,?,?,?,?)`,
-        )
+      this.stmt(`INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions)
+           VALUES (?,?,?,?,?,?,?,?)`)
         .run(row.id, cleanKey, revision, body, opts.author ?? null, opts.changeSummary ?? null, now, instructions ? 1 : 0);
-      this.db
-        .prepare(
-          `INSERT INTO documents (issue_id, key, current_revision, title, updated_at)
+      this.stmt(`INSERT INTO documents (issue_id, key, current_revision, title, updated_at)
            VALUES (?,?,?,?,?)
            ON CONFLICT(issue_id, key) DO UPDATE SET
              current_revision = excluded.current_revision,
              title = COALESCE(excluded.title, documents.title),
-             updated_at = excluded.updated_at`,
-        )
+             updated_at = excluded.updated_at`)
         .run(row.id, cleanKey, revision, opts.title ?? null, now);
       this.emitEvent({
         kind: "doc_updated",
@@ -8394,17 +8422,13 @@ export class WorkspaceStore {
     instructions: boolean;
   } {
     const row = this.requireRow(ref);
-    const meta = this.db
-      .prepare("SELECT * FROM documents WHERE issue_id = ? AND key = ?")
+    const meta = this.stmt("SELECT * FROM documents WHERE issue_id = ? AND key = ?")
       .get(row.id, key.trim().toLowerCase()) as
       | { key: string; current_revision: number; title: string | null }
       | undefined;
     if (!meta) throw new StapleError("not_found", `No document "${key}" on ${row.identifier}`);
     const target = revision ?? meta.current_revision;
-    const rev = this.db
-      .prepare(
-        "SELECT * FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?",
-      )
+    const rev = this.stmt("SELECT * FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
       .get(row.id, meta.key, target) as
       | { body: string; author: string | null; created_at: string; instructions: number }
       | undefined;
@@ -8422,14 +8446,11 @@ export class WorkspaceStore {
 
   listDocuments(ref: string): IssueDocumentMeta[] {
     const row = this.requireRow(ref);
-    const rows = this.db
-      .prepare(
-        `SELECT d.*, COALESCE(r.instructions, 0) AS instructions
+    const rows = this.stmt(`SELECT d.*, COALESCE(r.instructions, 0) AS instructions
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.issue_id = ? ORDER BY d.key`,
-      )
+          WHERE d.issue_id = ? ORDER BY d.key`)
       .all(row.id) as Array<{
       issue_id: string;
       key: string;
@@ -8454,11 +8475,8 @@ export class WorkspaceStore {
   ): Array<{ revision: number; author: string | null; changeSummary: string | null; createdAt: string }> {
     const row = this.requireRow(ref);
     return (
-      this.db
-        .prepare(
-          `SELECT revision, author, change_summary, created_at FROM document_revisions
-           WHERE issue_id = ? AND key = ? ORDER BY revision DESC`,
-        )
+      this.stmt(`SELECT revision, author, change_summary, created_at FROM document_revisions
+           WHERE issue_id = ? AND key = ? ORDER BY revision DESC`)
         .all(row.id, key.trim().toLowerCase()) as Array<{
         revision: number;
         author: string | null;
@@ -8565,9 +8583,9 @@ export class WorkspaceStore {
     return this.journaled(() => {
       const meta = readAttachment(this.db, id);
       if (!meta) throw new StapleError("not_found", `No file ${id}.`);
-      const owner = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(meta.issueId) as unknown as IssueRow | undefined;
+      const owner = this.stmt("SELECT * FROM issues WHERE id = ?").get(meta.issueId) as unknown as IssueRow | undefined;
       if (owner) this.assertIdeaContentWrite(owner);
-      this.db.prepare("DELETE FROM attachments WHERE id = ?").run(id);
+      this.stmt("DELETE FROM attachments WHERE id = ?").run(id);
       this.emitEvent({
         kind: "file_removed",
         issueId: meta.issueId,
@@ -8691,9 +8709,36 @@ export class WorkspaceStore {
 
   // ---------- queries ----------
 
+  /**
+   * The ids and kinds `listIssues({})` would list, in its order, without building an
+   * `Issue` per row. The queue resolver needs only the order and the kind, and building
+   * every open issue to read those was most of its cost.
+   */
+  presentationOrder(): ReadonlyArray<{ id: string; kind: string }> {
+    return this.inScope("presentationOrder", () => {
+      const { sql, params } = this.issuesQuery({}, "id, kind");
+      return this.stmt(sql).all(...(params as never[])) as unknown as Array<{ id: string; kind: string }>;
+    });
+  }
+
+  /**
+   * The graph's view of `listIssues(filters)`: the same rows in the same order, as the six
+   * fields a node draws, without building an `Issue` per row.
+   */
+  listGraphNodes(filters: IssueFilters = {}): Array<{ id: string; identifier: string; title: string; status: string; kind: string; parentId: string | null }> {
+    return this.readScope(() => {
+      const { sql, params } = this.issuesQuery(filters, "id, identifier, title, status, kind, parent_id");
+      return (this.db.prepare(sql).all(...(params as never[])) as Array<{ id: string; identifier: string; title: string; status: string; kind: string; parent_id: string | null }>).map(
+        (row) => ({ id: row.id, identifier: row.identifier, title: row.title, status: row.status, kind: row.kind, parentId: row.parent_id }),
+      );
+    });
+  }
+
   listIssues(filters: IssueFilters = {}): Issue[] {
-    const { sql, params } = this.issuesQuery(filters);
-    return (this.db.prepare(sql).all(...(params as never[])) as unknown as IssueRow[]).map(this.toIssue);
+    return this.readScope(() => {
+      const { sql, params } = this.issuesQuery(filters);
+      return (this.db.prepare(sql).all(...(params as never[])) as unknown as IssueRow[]).map(this.toIssue);
+    });
   }
 
   /**
@@ -8706,14 +8751,16 @@ export class WorkspaceStore {
     items: Issue[];
     hasMore: boolean;
   } {
-    const { sql, params } = this.issuesQuery(filters);
-    const rows = this.db
-      .prepare(`${sql} LIMIT ? OFFSET ?`)
-      .all(...([...params, page.limit + 1, page.offset] as never[])) as unknown as IssueRow[];
-    return { items: rows.slice(0, page.limit).map(this.toIssue), hasMore: rows.length > page.limit };
+    return this.readScope(() => {
+      const { sql, params } = this.issuesQuery(filters);
+      const rows = this.db
+        .prepare(`${sql} LIMIT ? OFFSET ?`)
+        .all(...([...params, page.limit + 1, page.offset] as never[])) as unknown as IssueRow[];
+      return { items: rows.slice(0, page.limit).map(this.toIssue), hasMore: rows.length > page.limit };
+    });
   }
 
-  private issuesQuery(filters: IssueFilters = {}): { sql: string; params: unknown[] } {
+  private issuesQuery(filters: IssueFilters = {}, columns = "*"): { sql: string; params: unknown[] } {
     const where: string[] = [];
     const params: unknown[] = [];
     if (filters.status && filters.status.length > 0) {
@@ -8777,7 +8824,7 @@ export class WorkspaceStore {
      * somebody's attention ranks above work that is merely waiting to be picked
      * up, and a parked parent is the most attention-needing row on the list.
      */
-    const sql = `SELECT * FROM issues ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    const sql = `SELECT ${columns} FROM issues ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY
         ${this.statusRankSql()},
         CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
@@ -8829,12 +8876,15 @@ export class WorkspaceStore {
     page?: { limit: number; offset: number },
     /** `--mine`: leave out work assigned to these exact assignee strings. */
     excludeAssignees?: readonly string[],
-  ): {
-    ready: Array<InboxEntry>;
-    queued: Array<InboxEntry>;
-    blocked: Array<InboxEntry>;
-    hasMore: boolean;
-  } {
+  ): InboxBuckets {
+    return this.readScope(() => this.inboxInScope(assignee, page, excludeAssignees));
+  }
+
+  private inboxInScope(
+    assignee: string | undefined,
+    page: { limit: number; offset: number } | undefined,
+    excludeAssignees: readonly string[] | undefined,
+  ): InboxBuckets {
     // Horizons are the plan's slots, not pickup work: `next` never takes one, so the inbox
     // never lists one first for an agent to start.
     const filters: IssueFilters = assignee ? { assignee, excludeHorizons: true } : { excludeHorizons: true };
@@ -8873,14 +8923,8 @@ export class WorkspaceStore {
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
     );
-    const parentOf = new Map(
-      (
-        this.db.prepare("SELECT id, parent_id FROM issues").all() as Array<{
-          id: string;
-          parent_id: string | null;
-        }>
-      ).map((row) => [row.id, row.parent_id]),
-    );
+    // The gate index already holds every issue's parent, read once for this whole view.
+    const gateNodes = this.gateWalkIndex().nodes;
     const NOT_IN_PLAN = Number.MAX_SAFE_INTEGER;
     const planRank = new Map<string, number>();
     for (const row of effective.rows) {
@@ -8891,7 +8935,7 @@ export class WorkspaceStore {
         // An ancestor already ranked earlier ranks its own ancestors earlier too.
         if (seen !== undefined && seen <= row.position) break;
         planRank.set(cursor, row.position);
-        cursor = parentOf.get(cursor) ?? null;
+        cursor = gateNodes.get(cursor)?.parentId ?? null;
       }
     }
     const ready: InboxEntry[] = [];
@@ -8989,7 +9033,7 @@ export class WorkspaceStore {
     let cursor = row.parent_id;
     let hops = 0;
     while (cursor && hops < MAX_TREE_DEPTH) {
-      const parent = this.db.prepare("SELECT * FROM issues WHERE id = ?").get(cursor) as
+      const parent = this.stmt("SELECT * FROM issues WHERE id = ?").get(cursor) as
         | IssueRow
         | undefined;
       if (!parent) break;
@@ -8998,8 +9042,7 @@ export class WorkspaceStore {
       hops += 1;
     }
     const children = (
-      this.db
-        .prepare("SELECT * FROM issues WHERE parent_id = ? ORDER BY created_at")
+      this.stmt("SELECT * FROM issues WHERE parent_id = ? ORDER BY created_at")
         .all(row.id) as unknown as IssueRow[]
     ).filter(child => planningVisible || child.kind !== IDEA_KIND).map(this.toIssue);
     const toRef = (r: IssueRow) => ({
@@ -9031,36 +9074,62 @@ export class WorkspaceStore {
 
   /** Nested subtree (or all roots when no ref given). */
   tree(ref?: string): Array<{ issue: Issue; children: unknown[] }> {
+    return this.readScope(() => this.treeInScope(ref));
+  }
+
+  private treeInScope(ref: string | undefined): Array<{ issue: Issue; children: unknown[] }> {
     const planningVisible = this.planningOn();
-    const build = (parentId: string | null, depth: number): Array<{ issue: Issue; children: unknown[] }> => {
-      if (depth > MAX_TREE_DEPTH) return [];
-      // A sub-idea promoted before its parent is top-level work until that parent is promoted too.
-      const roots = "SELECT * FROM issues WHERE parent_id IS NULL OR (kind <> ? AND parent_id IN (SELECT id FROM issues WHERE kind = ?)) ORDER BY created_at";
-      const rows = this.db
-        .prepare(parentId === null ? roots : "SELECT * FROM issues WHERE parent_id = ? ORDER BY created_at")
-        .all(...(parentId === null ? [IDEA_KIND, IDEA_KIND] : [parentId])) as unknown as IssueRow[];
-      return rows
-        .filter((r) => !isPlanKind(r.kind) || (planningVisible && ref !== undefined && depth > 0))
-        .map((r) => ({ issue: this.toIssue(r), children: build(r.id, depth + 1) }));
-    };
-    if (ref) {
-      const row = this.requireRow(ref);
-      if (row.kind === IDEA_KIND) this.plan().assertEnabled();
-      return [{ issue: this.toIssue(row), children: build(row.id, 1) }];
+    const target = ref ? this.requireRow(ref) : null;
+    if (target?.kind === IDEA_KIND) this.plan().assertEnabled();
+    /**
+     * One read for the whole tree, then the hierarchy in memory. It used to be one
+     * `parent_id = ?` query per node, which was nearly all a tree's cost. The order
+     * within a parent is still `created_at`, now with the row id breaking ties so two
+     * issues created in the same millisecond keep one order.
+     */
+    const rows = (
+      target === null
+        ? this.stmt("SELECT * FROM issues ORDER BY created_at, rowid").all()
+        : this.stmt(
+            `WITH RECURSIVE sub(id, depth) AS (
+               SELECT id, 1 FROM issues WHERE parent_id = ?
+               UNION ALL
+               SELECT i.id, sub.depth + 1 FROM issues i JOIN sub ON i.parent_id = sub.id WHERE sub.depth < ?
+             )
+             SELECT * FROM issues WHERE id IN (SELECT id FROM sub) ORDER BY created_at, rowid`,
+          ).all(target.id, MAX_TREE_DEPTH)
+    ) as unknown as IssueRow[];
+    const childrenOf = new Map<string, IssueRow[]>();
+    for (const row of rows) {
+      if (row.parent_id === null) continue;
+      const siblings = childrenOf.get(row.parent_id);
+      if (siblings) siblings.push(row);
+      else childrenOf.set(row.parent_id, [row]);
     }
-    return build(null, 0);
+    // Plan records show only inside a subtree asked for by ref, and only while planning is visible.
+    const shown = (row: IssueRow): boolean => !isPlanKind(row.kind) || (planningVisible && target !== null);
+    const build = (parentId: string, depth: number): Array<{ issue: Issue; children: unknown[] }> => {
+      if (depth > MAX_TREE_DEPTH) return [];
+      return (childrenOf.get(parentId) ?? [])
+        .filter(shown)
+        .map((row) => ({ issue: this.toIssue(row), children: build(row.id, depth + 1) }));
+    };
+    if (target !== null) return [{ issue: this.toIssue(target), children: build(target.id, 1) }];
+    // A sub-idea promoted before its parent is top-level work until that parent is promoted too.
+    const ideaIds = new Set(rows.filter((row) => row.kind === IDEA_KIND).map((row) => row.id));
+    return rows
+      .filter((row) => row.parent_id === null || (row.kind !== IDEA_KIND && ideaIds.has(row.parent_id)))
+      .filter((row) => !isPlanKind(row.kind))
+      .map((row) => ({ issue: this.toIssue(row), children: build(row.id, 1) }));
   }
 
   /** All blocks edges, for graph rendering. */
   edges(): Array<{ blocker: string; blocked: string }> {
-    const rows = this.db
-      .prepare(
-        `SELECT b.identifier AS blocker, d.identifier AS blocked
+    const rows = this.stmt(`SELECT b.identifier AS blocker, d.identifier AS blocked
          FROM relations r
          JOIN issues b ON b.id = r.blocker_id
          JOIN issues d ON d.id = r.blocked_id
-         WHERE r.type = 'blocks'`,
-      )
+         WHERE r.type = 'blocks'`)
       .all() as Array<{ blocker: string; blocked: string }>;
     return rows;
   }
@@ -9128,7 +9197,7 @@ export class WorkspaceStore {
   planningInitialized(): boolean {
     const kinds = this.settings().kinds;
     if (!kinds.some((k) => k.id === IDEA_KIND) || !kinds.some((k) => k.id === MILESTONE_KIND)) return false;
-    return this.db.prepare("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_rank IS NOT NULL LIMIT 1").get(MILESTONE_KIND) !== undefined;
+    return this.stmt("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_rank IS NOT NULL LIMIT 1").get(MILESTONE_KIND) !== undefined;
   }
 
   /**
@@ -9151,7 +9220,7 @@ export class WorkspaceStore {
        * reads the same number beside the ticket's. The alias below is this device's only.
        */
       const kept = row.plan_idea_number ?? (isIdeaNumber(row.identifier) ? row.identifier : null);
-      this.db.prepare("UPDATE issues SET identifier = ?, kind = ?, plan_idea_number = ?, updated_at = ? WHERE id = ?").run(identifier, kind, kept, now, row.id);
+      this.stmt("UPDATE issues SET identifier = ?, kind = ?, plan_idea_number = ?, updated_at = ? WHERE id = ?").run(identifier, kind, kept, now, row.id);
       recordIdentifierMove(this.db, { issueId: row.id, from: row.identifier, to: identifier, at: now });
       // The kept number travels with the update as the column it is (`cloud/row-diff.ts`).
       this.journal.record({ entity: "issue", entityId: row.id, verb: "update", payload: { identifier, kind, updatedAt: now }, actor: actor ?? null });
@@ -9183,8 +9252,7 @@ export class WorkspaceStore {
       const now = this.journal.mutationAt();
       const identifier = nextIdeaNumber(this.db, this.prefix);
       const kept = row.identifier;
-      this.db
-        .prepare("UPDATE issues SET identifier = ?, kind = ?, plan_maturity = 'raw', plan_rank = ?, plan_ticket_number = ?, updated_at = ? WHERE id = ?")
+      this.stmt("UPDATE issues SET identifier = ?, kind = ?, plan_maturity = 'raw', plan_rank = ?, plan_ticket_number = ?, updated_at = ? WHERE id = ?")
         .run(identifier, IDEA_KIND, rank, kept, now, row.id);
       recordIdentifierMove(this.db, { issueId: row.id, from: kept, to: identifier, at: now });
       this.journal.record({
@@ -9203,7 +9271,7 @@ export class WorkspaceStore {
   isHorizon(issueId: string): boolean {
     // Migration fixtures may predate the plan columns. Without a rank a row cannot be
     // a horizon; SELECT * keeps the identity check valid on those earlier schemas too.
-    const row = this.db.prepare("SELECT * FROM issues WHERE id = ? AND kind = ?").get(issueId, MILESTONE_KIND) as { plan_rank?: number | null } | undefined;
+    const row = this.stmt("SELECT * FROM issues WHERE id = ? AND kind = ?").get(issueId, MILESTONE_KIND) as { plan_rank?: number | null } | undefined;
     return row?.plan_rank != null;
   }
 

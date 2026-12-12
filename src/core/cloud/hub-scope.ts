@@ -55,6 +55,7 @@
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../hub.js";
+import { tx } from "../db.js";
 import { isCheckoutBacked, readWorkspaceManifest, workspaceIdentityDir } from "../repo-identity.js";
 
 /**
@@ -265,7 +266,8 @@ export function reconcileRepositoryIds(hub: Hub): RegistryIdentityReconciliation
   const updated: { slug: string; repositoryId: string }[] = [];
   const problems: { slug: string; problem: string }[] = [];
 
-  for (const entry of hub.list()) {
+  const entries = hub.list();
+  for (const entry of entries) {
     const resolved = describeWorkspace(entry);
     if (resolved.problem !== null) {
       problems.push({ slug: entry.slug, problem: resolved.problem });
@@ -273,18 +275,24 @@ export function reconcileRepositoryIds(hub: Hub): RegistryIdentityReconciliation
     }
     if (resolved.repositoryId === null) continue;
     if (resolved.repositoryId === entry.repositoryId) continue;
-    hub.recordRepositoryId(entry.slug, resolved.repositoryId);
     updated.push({ slug: entry.slug, repositoryId: resolved.repositoryId });
   }
+  // One transaction for every correction, and none when there is nothing to write.
+  if (updated.length > 0) {
+    tx(hub.db, () => {
+      for (const { slug, repositoryId } of updated) hub.recordRepositoryId(slug, repositoryId);
+    });
+  }
 
-  // Read back, so duplicates are computed from what the rows now hold rather than from
-  // what they held before the writes above.
+  // Duplicates over what the rows hold now: the list read above, with the writes applied.
+  const now = new Map(updated.map((row) => [row.slug, row.repositoryId]));
   const byIdentity = new Map<string, string[]>();
-  for (const entry of hub.list()) {
-    if (entry.repositoryId === null) continue;
-    const slugs = byIdentity.get(entry.repositoryId) ?? [];
+  for (const entry of entries) {
+    const repositoryId = now.get(entry.slug) ?? entry.repositoryId;
+    if (repositoryId === null) continue;
+    const slugs = byIdentity.get(repositoryId) ?? [];
     slugs.push(entry.slug);
-    byIdentity.set(entry.repositoryId, slugs);
+    byIdentity.set(repositoryId, slugs);
   }
   const duplicates = [...byIdentity.entries()]
     .filter(([, slugs]) => slugs.length > 1)

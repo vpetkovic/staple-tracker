@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openSqlite } from "./sqlite.js";
+import { openReadOnlyDb } from "./db.js";
 import { stapleHome } from "../config/home.js";
 import { RESOLVED_CATEGORIES, RESOLVED_STATUSES, StapleError } from "./types.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
@@ -42,7 +42,7 @@ function openReadOnly(path: string): DatabaseSync | null {
   if (path === "" || !existsSync(path)) return null;
   try {
     assertInTestSandbox(path, "workspace database");
-    return openSqlite(path, { readOnly: true });
+    return openReadOnlyDb(path);
   } catch {
     return null;
   }
