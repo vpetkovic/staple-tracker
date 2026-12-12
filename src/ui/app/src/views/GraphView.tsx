@@ -34,6 +34,7 @@ import {
   ReactFlowProvider,
   useReactFlow,
   type Edge,
+  type Node,
   type NodeChange,
   type NodeMouseHandler,
 } from "@xyflow/react";
@@ -63,6 +64,7 @@ import {
   canvasDimmed,
   canvasFlowEdges,
   canvasFlowNodes,
+  reuseUnchangedNodes,
   canvasShape,
   canvasTicket,
 } from "./graph/graph-canvas";
@@ -210,6 +212,12 @@ const MINIMAP_COLORS: Record<IssueStatus, string> = {
   blocked: "var(--status-task-blocked)",
   cancelled: "var(--status-task-cancelled)",
 };
+
+/** The minimap's colour for a box: one function for the page, so the minimap is not re-handed one per render. */
+function minimapColor(node: Node): string {
+  const box = node as GraphFlowNode;
+  return MINIMAP_COLORS[box.type === "task" ? box.data.node.status : box.data.epic.status];
+}
 
 const NO_IDS: ReadonlySet<string> = new Set();
 
@@ -865,9 +873,10 @@ function GraphCanvas({
     [nodes, containment, emphasis],
   );
 
+  const previousFlowNodes = useRef<GraphFlowNode[]>([]);
   const flowNodes = useMemo<GraphFlowNode[]>(
     () =>
-      canvasFlowNodes({
+      (previousFlowNodes.current = reuseUnchangedNodes(previousFlowNodes.current, canvasFlowNodes({
         nodes,
         containment,
         positions,
@@ -878,7 +887,7 @@ function GraphCanvas({
         showWorkspace,
         onExpand: expandOne,
         onCollapse: collapseOne,
-      }),
+      }))),
     [
       nodes,
       positions,
@@ -956,12 +965,13 @@ function GraphCanvas({
    * for a real epic ticket with a real detail panel. Expanding is the chevron's job (see
    * ClusterNode), so that "click a node, read the node" survives collapsing.
    */
+  const openTicket = session.open;
   const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>(
     (_event, node) => {
       const ticket = canvasTicket(node);
-      session.open(ticket.workspace, ticket.id);
+      openTicket(ticket.workspace, ticket.id);
     },
-    [session],
+    [openTicket],
   );
 
   const onNodeMouseEnter = useCallback<NodeMouseHandler<GraphFlowNode>>(
@@ -971,10 +981,13 @@ function GraphCanvas({
   const onNodeMouseLeave = useCallback(() => setHovered(null), []);
 
   // React Flow applies these once, on its first fit; kept current until then so that fit
-  // sees the laid-out positions rather than the placeholders before layout.
+  // sees the laid-out positions rather than the placeholders before layout. Keyed on the
+  // layout, not on the nodes: a hover re-emphasises nodes and moves none of them.
+  const layoutNodes = useRef(flowNodes);
+  layoutNodes.current = flowNodes;
   const fitOptions = useMemo(
-    () => initialFit(flowNodes, window.innerWidth, Math.max(window.innerWidth - 32, 200)),
-    [flowNodes],
+    () => initialFit(layoutNodes.current, window.innerWidth, Math.max(window.innerWidth - 32, 200)),
+    [positions, containment, nodes],
   );
 
   // Same distinction the tree makes: a graph with nothing in it, one with only hidden finished
@@ -1067,12 +1080,7 @@ function GraphCanvas({
             zoomable
             // A collapsed epic shows its AGGREGATE status, so the minimap keeps saying
             // the same thing the canvas does at whatever level it is currently drawn.
-            nodeColor={(node) => {
-              const box = node as GraphFlowNode;
-              return MINIMAP_COLORS[
-                box.type === "task" ? box.data.node.status : box.data.epic.status
-              ];
-            }}
+            nodeColor={minimapColor}
             nodeStrokeWidth={0}
             // On a phone the minimap is a third of the canvas and says less than the
             // canvas beside it; pinch and drag do its job there.

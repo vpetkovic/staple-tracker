@@ -384,3 +384,43 @@ export function canvasTicket(node: GraphFlowNode): { workspace: string; id: stri
     ? { workspace: node.data.node.workspace, id: node.id }
     : { workspace: node.data.epic.workspace, id: node.data.epic.id };
 }
+
+/** Equal for a node's purposes: identical, or plain objects whose own members are identical. */
+function shallowSame(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => key in right && left[key] === right[key]);
+}
+
+/**
+ * The next node list, keeping the PREVIOUS object for every node that did not change.
+ *
+ * `canvasFlowNodes` builds every node afresh, and React Flow re-renders a node whenever its
+ * object is new. Hovering one card changes the emphasis of a handful; without this, every
+ * card on the canvas re-rendered for it. Compared one level into `position`, `style` and
+ * `data`, which is where the rebuilt-but-equal objects are.
+ */
+export function reuseUnchangedNodes(previous: readonly GraphFlowNode[], next: GraphFlowNode[]): GraphFlowNode[] {
+  if (previous.length === 0) return next;
+  const before = new Map(previous.map((node) => [node.id, node]));
+  let changed = previous.length !== next.length;
+  const out = next.map((node, index) => {
+    const old = before.get(node.id);
+    if (!old) {
+      changed = true;
+      return node;
+    }
+    const left = old as unknown as Record<string, unknown>;
+    const right = node as unknown as Record<string, unknown>;
+    const keys = Object.keys(right);
+    const same =
+      keys.length === Object.keys(left).length &&
+      keys.every((key) => (key === "position" || key === "style" || key === "data" ? shallowSame(left[key], right[key]) : left[key] === right[key]));
+    if (!same || previous[index] !== old) changed = true;
+    return same ? old : node;
+  });
+  return changed ? out : (previous as GraphFlowNode[]);
+}
