@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 /**
  * Reproducible performance benchmark runner for staple (CLI, Core SQLite/Hub,
  * UI HTTP Server/Transport, and UI Frontend Bundle + Playwright).
@@ -169,7 +170,10 @@ function runCliSuite(fixture: BenchFixture, runs: number, warmup: number): Recor
     locatorPath: join(fixture.root, "bootstrap.json"),
   });
   const launcherBin = installed.launcher.path;
-  const env = { ...process.env, STAPLE_HOME: fixture.home };
+  const env: NodeJS.ProcessEnv = { ...process.env, STAPLE_HOME: fixture.home };
+  delete env.STAPLE_DB;
+  delete env.STAPLE_WS;
+  delete env.STAPLE_AGENT;
 
   const runCmd = (bin: string, args: string[]) => {
     execFileSync(bin, args, { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -419,17 +423,32 @@ async function runServerSuite(fixture: BenchFixture, runs: number, warmup: numbe
       if (res.status !== 200) throw new Error(`/api/batch priority returned ${res.status}`);
     });
 
-    const tCancel0 = performance.now();
-    const cancelRes = await httpRequest(baseUrl, "/api/batch", token, {
-      method: "POST",
-      body: {
-        op: "cancel",
-        items: fixture.batchRefs.map((ref) => ({ ws: fixture.primary.slug, ref })),
-        actor: "bench",
-      },
-    });
-    if (cancelRes.status !== 200) throw new Error(`/api/batch cancel returned ${cancelRes.status}`);
-    metrics["server.batchCancel25Ms"] = summarize([performance.now() - tCancel0]);
+    // Batch cancel: restore the 25 open items to todo before each sample so multi-run stats are exact.
+    const cancelSamples: number[] = [];
+    const cancelRuns = Math.min(runs, 6);
+    for (let i = 0; i < cancelRuns + 1; i++) {
+      const reopen = openWorkspace(fixture.primary.dbPath);
+      try {
+        for (const ref of fixture.batchRefs) {
+          reopen.store.updateIssue(ref, { status: "todo" }, "bench");
+        }
+      } finally {
+        reopen.store.db.close();
+      }
+      const tCancel0 = performance.now();
+      const cancelRes = await httpRequest(baseUrl, "/api/batch", token, {
+        method: "POST",
+        body: {
+          op: "cancel",
+          items: fixture.batchRefs.map((ref) => ({ ws: fixture.primary.slug, ref })),
+          actor: "bench",
+        },
+      });
+      const elapsed = performance.now() - tCancel0;
+      if (cancelRes.status !== 200) throw new Error(`/api/batch cancel returned ${cancelRes.status}`);
+      if (i > 0) cancelSamples.push(elapsed);
+    }
+    metrics["server.batchCancel25Ms"] = summarize(cancelSamples);
   } finally {
     ui.close();
   }
@@ -493,42 +512,39 @@ async function runUiSuite(fixture: BenchFixture, runs: number): Promise<Record<s
   try {
     const pwRuns = Math.max(3, Math.min(5, runs));
     const coldLoadSamples: number[] = [];
-    let initialReqCount = 0;
+    const initialReqSamples: number[] = [];
     let initialJsTransferred = 0;
 
     for (let i = 0; i < pwRuns; i++) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
       let reqCount = 0;
-      let jsBytes = 0;
-      page.on("response", async (res) => {
-        const u = res.url();
-        if (u.includes("/api/")) reqCount++;
-        if (u.endsWith(".js")) {
-          const cl = res.headers()["content-length"];
-          if (cl) jsBytes += Number(cl);
-          else {
-            try {
-              jsBytes += (await res.body()).length;
-            } catch {
-              // ignore aborted
-            }
-          }
-        }
+      page.on("request", (req) => {
+        const u = req.url();
+        if (u.includes("/api/") && !u.includes("/api/poll")) reqCount++;
       });
       const t0 = performance.now();
       await page.goto(`${baseUrl}/?token=${encodeURIComponent(ui.token)}&ws=${fixture.primary.slug}&view=tree`, {
-        waitUntil: "networkidle",
+        waitUntil: "domcontentloaded",
       });
       await page.locator('[data-testid="task-row"]').first().waitFor({ state: "visible", timeout: 15_000 });
       coldLoadSamples.push(performance.now() - t0);
-      initialReqCount = reqCount;
-      initialJsTransferred = jsBytes;
+      await page.waitForTimeout(250);
+      initialReqSamples.push(reqCount);
+      initialJsTransferred = await page.evaluate(() => {
+        const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+        return entries
+          .filter((e) => e.name.endsWith(".js"))
+          .reduce((sum, e) => sum + (e.transferSize || e.encodedBodySize || 0), 0);
+      });
       await context.close();
     }
 
     metrics["ui.load.timeToFirstRowMs"] = summarize(coldLoadSamples);
-    metrics["ui.load.initialApiRequests"] = { kind: "count", value: initialReqCount };
+    metrics["ui.load.initialApiRequests"] = {
+      kind: "count",
+      value: Math.round(initialReqSamples.reduce((a, b) => a + b, 0) / initialReqSamples.length),
+    };
     metrics["ui.load.initialJsTransferredBytes"] = { kind: "bytes", value: initialJsTransferred };
 
     // Interactive session for polling, drawer, TreeGrid, ActivityTab, and GraphView metrics.
@@ -561,7 +577,7 @@ async function runUiSuite(fixture: BenchFixture, runs: number): Promise<Record<s
     });
 
     await page.goto(`${baseUrl}/?token=${encodeURIComponent(ui.token)}&ws=${fixture.primary.slug}&view=tree`, {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
     });
     await page.locator('[data-testid="task-row"]').first().waitFor({ state: "visible", timeout: 15_000 });
 
@@ -580,33 +596,61 @@ async function runUiSuite(fixture: BenchFixture, runs: number): Promise<Record<s
     const nonPollAfterWrite = apiLog.filter((p) => p !== "/api/poll");
     metrics["ui.poll.apiRequestsOnWrite"] = { kind: "count", value: nonPollAfterWrite.length };
 
-    // B) Search typing latency (10 chars in toolbar search)
+    // B) Search typing latency (5 multi-sample rounds of 10 in-page keystrokes + paint)
     const searchInput = page.locator('input[placeholder="Search this list"]');
-    if ((await searchInput.count()) > 0) {
-      const t0 = performance.now();
-      await searchInput.click();
-      await page.keyboard.type("optimize 1", { delay: 0 });
-      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-      metrics["ui.tree.searchTyping10Ms"] = summarize([performance.now() - t0]);
+    await searchInput.waitFor({ state: "visible", timeout: 10_000 });
+    const searchSamples: number[] = [];
+    for (let round = 0; round < 6; round++) {
       await searchInput.fill("");
-      await page.waitForTimeout(300);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const elapsed = await page.evaluate(async () => {
+        const input = document.querySelector<HTMLInputElement>('input[placeholder="Search this list"]');
+        if (!input) throw new Error("Missing toolbar search input");
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        const chars = "optimize 1";
+        const t0 = performance.now();
+        let current = "";
+        for (const ch of chars) {
+          current += ch;
+          setter.call(input, current);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+        return performance.now() - t0;
+      });
+      if (round > 0) searchSamples.push(elapsed);
     }
+    await searchInput.fill("");
+    await page.waitForTimeout(250);
+    metrics["ui.tree.searchTyping10Ms"] = summarize(searchSamples);
 
-    // C) Keyboard navigation (15 ArrowDown steps in 500-row TreeGrid)
+    // C) Keyboard navigation (5 multi-sample rounds of 15 ArrowDown steps in-page + paint)
     const firstRow = page.locator('[data-testid="task-row"]').first();
-    await firstRow.focus();
-    const tNav0 = performance.now();
-    for (let i = 0; i < 15; i++) {
-      await page.keyboard.press("ArrowDown");
+    await firstRow.waitFor({ state: "visible", timeout: 10_000 });
+    const navSamples: number[] = [];
+    for (let round = 0; round < 6; round++) {
+      await firstRow.focus();
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+      const elapsed = await page.evaluate(async () => {
+        const t0 = performance.now();
+        for (let i = 0; i < 15; i++) {
+          const active = document.activeElement as HTMLElement | null;
+          if (!active) throw new Error("No focused row during ArrowDown benchmark");
+          active.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+        return performance.now() - t0;
+      });
+      if (round > 0) navSamples.push(elapsed);
     }
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    metrics["ui.tree.arrowDown15Ms"] = summarize([performance.now() - tNav0]);
+    metrics["ui.tree.arrowDown15Ms"] = summarize(navSamples);
 
     // D) Open Issue Detail Drawer via row click on a clean tree page & count API requests
     await page.goto(`${baseUrl}/?token=${encodeURIComponent(ui.token)}&ws=${fixture.primary.slug}&view=tree`, {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
     });
-    await page.locator('[data-testid="task-row"]').first().waitFor({ state: "visible" });
+    await page.locator('[data-testid="task-row"]').first().waitFor({ state: "visible", timeout: 10_000 });
+    await page.waitForTimeout(400);
     apiLog.length = 0;
     await page.locator('[data-testid="task-row"]').first().click();
     await page.waitForTimeout(800);
@@ -621,10 +665,10 @@ async function runUiSuite(fixture: BenchFixture, runs: number): Promise<Record<s
       value: drawerNonPoll.filter((p) => p === "/api/members-cache").length,
     };
 
-    // E) ActivityTab (100 comments on commentHeavyRef): active setInterval count + typing 10 chars in comment composer
+    // E) ActivityTab (100 comments on commentHeavyRef): active setInterval count + 5 rounds of 10-char composer typing
     await page.goto(
       `${baseUrl}/?token=${encodeURIComponent(ui.token)}&ws=${fixture.primary.slug}&view=tree&issue=${fixture.commentHeavyRef}`,
-      { waitUntil: "networkidle" },
+      { waitUntil: "domcontentloaded" },
     );
     const activityTab = page.getByRole("tab", { name: /Activity/i }).first();
     await activityTab.waitFor({ state: "visible", timeout: 10_000 });
@@ -633,31 +677,63 @@ async function runUiSuite(fixture: BenchFixture, runs: number): Promise<Record<s
     await composer.waitFor({ state: "visible", timeout: 10_000 });
     const activeIntervals = await page.evaluate(() => {
       const fn = (window as unknown as { __stapleActiveIntervals?: () => number }).__stapleActiveIntervals;
-      return fn ? fn() : -1;
+      if (!fn) throw new Error("Missing interval instrumentation");
+      return fn();
     });
     metrics["ui.activity.activeIntervals"] = { kind: "count", value: activeIntervals };
 
-    const tType0 = performance.now();
-    await composer.click();
-    await page.keyboard.type("hello perf", { delay: 0 });
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    metrics["ui.activity.typing10CharsMs"] = summarize([performance.now() - tType0]);
+    const activityTypeSamples: number[] = [];
+    for (let round = 0; round < 6; round++) {
+      await composer.fill("");
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+      const elapsed = await page.evaluate(async () => {
+        const el = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+          'input[placeholder="Write a comment…"], textarea[placeholder="Write a comment…"]',
+        );
+        if (!el) throw new Error("Missing ActivityTab comment composer");
+        const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")!.set!;
+        const chars = "hello perf";
+        const t0 = performance.now();
+        let current = "";
+        for (const ch of chars) {
+          current += ch;
+          setter.call(el, current);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+        return performance.now() - t0;
+      });
+      if (round > 0) activityTypeSamples.push(elapsed);
+    }
+    metrics["ui.activity.typing10CharsMs"] = summarize(activityTypeSamples);
 
-    // F) GraphView hover latency across 8 nodes
+    // F) GraphView hover latency across 8 nodes (5 multi-sample rounds)
     await page.goto(`${baseUrl}/?token=${encodeURIComponent(ui.token)}&ws=${fixture.primary.slug}&view=graph`, {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
     });
     const nodes = page.locator(".react-flow__node");
+    await nodes.first().waitFor({ state: "visible", timeout: 15_000 });
     const nodeCount = await nodes.count();
-    if (nodeCount > 0) {
-      const hoverTargetCount = Math.min(8, nodeCount);
-      const tHover0 = performance.now();
-      for (let i = 0; i < hoverTargetCount; i++) {
-        await nodes.nth(i).hover({ force: true });
-      }
-      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-      metrics["ui.graph.hover8NodesMs"] = summarize([performance.now() - tHover0]);
+    if (nodeCount === 0) throw new Error("GraphView rendered 0 .react-flow__node elements");
+    const hoverTargetCount = Math.min(8, nodeCount);
+    const hoverSamples: number[] = [];
+    for (let round = 0; round < 6; round++) {
+      const elapsed = await page.evaluate(async (count) => {
+        const els = Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node")).slice(0, count);
+        if (els.length === 0) throw new Error("Missing .react-flow__node elements");
+        const t0 = performance.now();
+        for (const el of els) {
+          el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+          el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          await new Promise((r) => requestAnimationFrame(r));
+          el.dispatchEvent(new MouseEvent("mouseleave", { bubbles: false }));
+        }
+        return performance.now() - t0;
+      }, hoverTargetCount);
+      if (round > 0) hoverSamples.push(elapsed);
     }
+    metrics["ui.graph.hover8NodesMs"] = summarize(hoverSamples);
 
     await context.close();
   } finally {
@@ -684,36 +760,59 @@ async function main(): Promise<void> {
 
   const suiteArg = values.suite ?? "all";
   const suites = suiteArg === "all" ? ["cli", "core", "server", "ui"] : suiteArg.split(",").map((s) => s.trim());
-  const runs = Math.max(1, Number(values.runs ?? 12));
-  const warmup = Math.max(0, Number(values.warmup ?? 3));
+  const runs = Number(values.runs ?? 12);
+  const warmup = Number(values.warmup ?? 3);
+  if (!Number.isFinite(runs) || !Number.isInteger(runs) || runs < 1) {
+    throw new Error(`Invalid --runs value: ${String(values.runs)}`);
+  }
+  if (!Number.isFinite(warmup) || !Number.isInteger(warmup) || warmup < 0) {
+    throw new Error(`Invalid --warmup value: ${String(values.warmup)}`);
+  }
 
   if (suites.includes("cli") || suites.includes("ui")) {
     ensureBuilt(values.build === true);
   }
 
-  console.error(`[bench] Creating synthetic 5-workspace hub fixture...`);
-  const fixture = createBenchFixture();
   const metrics: Record<string, BenchMetric> = {};
+  const runWithFreshFixture = async (label: string, fn: (fixture: BenchFixture) => Promise<void> | void) => {
+    console.error(`[bench] Creating fresh 5-workspace hub fixture for ${label}...`);
+    const fixture = createBenchFixture();
+    const onSigint = () => {
+      fixture.cleanup();
+      process.exit(130);
+    };
+    process.once("SIGINT", onSigint);
+    try {
+      await fn(fixture);
+    } finally {
+      process.off("SIGINT", onSigint);
+      fixture.cleanup();
+    }
+  };
 
-  try {
-    if (suites.includes("cli")) {
+  if (suites.includes("cli")) {
+    await runWithFreshFixture("CLI suite", (fixture) => {
       console.error(`[bench] Running CLI suite (${runs} runs, ${warmup} warmup)...`);
       Object.assign(metrics, runCliSuite(fixture, runs, warmup));
-    }
-    if (suites.includes("core")) {
+    });
+  }
+  if (suites.includes("core")) {
+    await runWithFreshFixture("Core SQLite & Hub suite", (fixture) => {
       console.error(`[bench] Running Core SQLite & Hub suite (${runs} runs, ${warmup} warmup)...`);
       Object.assign(metrics, runCoreSuite(fixture, runs, warmup));
-    }
-    if (suites.includes("server")) {
+    });
+  }
+  if (suites.includes("server")) {
+    await runWithFreshFixture("UI Server & Transport suite", async (fixture) => {
       console.error(`[bench] Running UI Server & Transport suite (${runs} runs, ${warmup} warmup)...`);
       Object.assign(metrics, await runServerSuite(fixture, runs, warmup));
-    }
-    if (suites.includes("ui")) {
+    });
+  }
+  if (suites.includes("ui")) {
+    await runWithFreshFixture("UI Frontend Bundle & Playwright suite", async (fixture) => {
       console.error(`[bench] Running UI Frontend Bundle & Playwright suite...`);
       Object.assign(metrics, await runUiSuite(fixture, runs));
-    }
-  } finally {
-    fixture.cleanup();
+    });
   }
 
   const cpu = cpus();

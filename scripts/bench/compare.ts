@@ -74,15 +74,25 @@ function main(): void {
   console.log(`| Metric | Baseline (\`${base.meta.gitSha}\`) | After (\`${after.meta.gitSha}\`) | Delta |`);
   console.log("|---|---:|---:|---:|");
   const regressions: string[] = [];
+  const missingInAfter: string[] = [];
+  const addedInAfter: string[] = [];
 
   for (const key of keys) {
     const b = base.metrics[key];
     const a = after.metrics[key];
+    if (!b && a) {
+      addedInAfter.push(key);
+      continue;
+    }
+    if (b && !a) {
+      missingInAfter.push(key);
+      continue;
+    }
     if (!b || !a) continue;
     const bv = numericValue(b);
     const av = numericValue(a);
     const delta = formatDelta(bv, av);
-    // Count >5% increase as regression (except jsChunkCount where code splitting increases chunk count intentionally).
+    // Count >5% increase as regression (except jsChunkCount/jsFileCount where code splitting increases chunk count intentionally).
     if (key !== "ui.bundle.jsChunkCount" && key !== "cli.bundle.jsFileCount" && bv > 0 && (av - bv) / bv > 0.05) {
       regressions.push(`${key} (${delta})`);
     }
@@ -91,6 +101,12 @@ function main(): void {
 
   if (regressions.length > 0) {
     console.log(`\n> Regressions >5%: ${regressions.join(", ")}`);
+  }
+  if (missingInAfter.length > 0) {
+    console.log(`\n> Missing in after report: ${missingInAfter.join(", ")}`);
+  }
+  if (addedInAfter.length > 0) {
+    console.log(`\n> Added in after report: ${addedInAfter.join(", ")}`);
   }
 }
 

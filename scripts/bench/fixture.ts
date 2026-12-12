@@ -342,77 +342,83 @@ export function createBenchFixture(): BenchFixture {
   const root = mkdtempSync(join(tmpdir(), "staple-perf-bench-"));
   const home = join(root, "home");
   process.env.STAPLE_HOME = home;
+  const cleanup = () => {
+    rmSync(root, { recursive: true, force: true });
+  };
 
-  // Primary workspace (~500 issues: 20 epics * (1 + 16 children + 4*2 grandchildren) = 500)
-  const primary = populateWorkspace("alpha", {
-    epics: 20,
-    childrenPerEpic: 16,
-    grandchildrenPerChild: 2,
-    milestones: 5,
-    queueCount: 30,
-    ideas: 15,
-    runs: 6,
-    heavyCommentTarget: true,
-  });
-
-  // 4 sibling workspaces (~100 issues each: 5 epics * (1 + 15 children + 4*1 grandchildren) = 100)
-  const siblingSlugs = ["bravo", "charlie", "delta", "echo"] as const;
-  const siblings = siblingSlugs.map((slug) =>
-    populateWorkspace(slug, {
-      epics: 5,
-      childrenPerEpic: 15,
-      grandchildrenPerChild: 1,
-      milestones: 2,
-      queueCount: 10,
-      ideas: 4,
-      runs: 2,
-    }),
-  );
-
-  // Add cross-workspace blocker links into hub.db targeting alpha's hot issue and siblings.
-  const hub = Hub.open();
   try {
-    for (let i = 0; i < siblings.length; i++) {
-      const sib = siblings[i]!;
-      // 2 cross-links from each sibling blocking primary's hotIssueRef (8 cross-blockers across 4 workspaces)
-      for (let k = 0; k < 2; k++) {
-        const blockerRef = sib.allRefs[1 + k * 3];
-        if (blockerRef) {
+    // Primary workspace (~500 issues: 20 epics * (1 + 16 children + 4*2 grandchildren) = 500)
+    const primary = populateWorkspace("alpha", {
+      epics: 20,
+      childrenPerEpic: 16,
+      grandchildrenPerChild: 2,
+      milestones: 5,
+      queueCount: 30,
+      ideas: 15,
+      runs: 6,
+      heavyCommentTarget: true,
+    });
+
+    // 4 sibling workspaces (~100 issues each: 5 epics * (1 + 15 children + 4*1 grandchildren) = 100)
+    const siblingSlugs = ["bravo", "charlie", "delta", "echo"] as const;
+    const siblings = siblingSlugs.map((slug) =>
+      populateWorkspace(slug, {
+        epics: 5,
+        childrenPerEpic: 15,
+        grandchildrenPerChild: 1,
+        milestones: 2,
+        queueCount: 10,
+        ideas: 4,
+        runs: 2,
+      }),
+    );
+
+    // Add cross-workspace blocker links into hub.db targeting alpha's hot issue and siblings.
+    const hub = Hub.open();
+    try {
+      for (let i = 0; i < siblings.length; i++) {
+        const sib = siblings[i]!;
+        // 2 cross-links from each sibling blocking primary's hotIssueRef (8 cross-blockers across 4 workspaces)
+        for (let k = 0; k < 2; k++) {
+          const blockerRef = sib.allRefs[1 + k * 3];
+          if (blockerRef) {
+            try {
+              hub.addCrossLink(blockerRef, primary.hotIssueRef);
+            } catch {
+              // ignore duplicate/cycle
+            }
+          }
+        }
+        // 1 cross-link from primary blocking sibling's hotIssueRef
+        const primaryBlocker = primary.allRefs[2 + i * 5];
+        if (primaryBlocker) {
           try {
-            hub.addCrossLink(blockerRef, primary.hotIssueRef);
+            hub.addCrossLink(primaryBlocker, sib.hotIssueRef);
           } catch {
-            // ignore duplicate/cycle
+            // ignore
           }
         }
       }
-      // 1 cross-link from primary blocking sibling's hotIssueRef
-      const primaryBlocker = primary.allRefs[2 + i * 5];
-      if (primaryBlocker) {
-        try {
-          hub.addCrossLink(primaryBlocker, sib.hotIssueRef);
-        } catch {
-          // ignore
-        }
-      }
+    } finally {
+      hub.close();
     }
-  } finally {
-    hub.close();
+
+    const workspaces: BenchWorkspaceInfo[] = [primary.info, ...siblings.map((s) => s.info)];
+
+    return {
+      root,
+      home,
+      primary: primary.info,
+      workspaces,
+      hotIssueRef: primary.hotIssueRef,
+      hotIssueId: primary.hotIssueId,
+      commentHeavyRef: primary.commentHeavyRef,
+      commentHeavyId: primary.commentHeavyId,
+      batchRefs: primary.batchRefs,
+      cleanup,
+    };
+  } catch (error) {
+    cleanup();
+    throw error;
   }
-
-  const workspaces: BenchWorkspaceInfo[] = [primary.info, ...siblings.map((s) => s.info)];
-
-  return {
-    root,
-    home,
-    primary: primary.info,
-    workspaces,
-    hotIssueRef: primary.hotIssueRef,
-    hotIssueId: primary.hotIssueId,
-    commentHeavyRef: primary.commentHeavyRef,
-    commentHeavyId: primary.commentHeavyId,
-    batchRefs: primary.batchRefs,
-    cleanup: () => {
-      rmSync(root, { recursive: true, force: true });
-    },
-  };
 }
