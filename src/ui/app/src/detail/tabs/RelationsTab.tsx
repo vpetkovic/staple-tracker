@@ -446,9 +446,7 @@ function RelationMap({ graph, focus }: { graph: Graph; focus: string }) {
  * which is why hub mode needs no branch anywhere in this file.
  */
 export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
-  const load = useCallback(() => getGraph(), []);
   const session = useSession();
-  const resource = useResource(load, [session.version], onAuthError);
   const [showMap, setShowMap] = useState(false);
 
   const open = (identifier: string, ws: string = workspace) => session.open(ws, identifier);
@@ -469,6 +467,14 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
     detail.blockedBy.length === 0 &&
     detail.blocks.length === 0 &&
     detail.crossBlockers.length === 0;
+
+  // Only fetch the full hub graph when the user opens the map.
+  const fetchGraph = showMap && !nothing;
+  const load = useCallback(
+    (signal?: AbortSignal) => (fetchGraph ? getGraph(signal) : Promise.resolve(undefined)),
+    [fetchGraph],
+  );
+  const resource = useResource<Graph | undefined>(load, [fetchGraph, session.version], onAuthError);
 
   if (nothing) {
     return (

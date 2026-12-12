@@ -12,6 +12,7 @@
  * changed that the write left exactly as it was. Otherwise the store decides, as it does for one
  * row: a done task can be cancelled from its status menu, so it can be from a selection too.
  */
+import { tx } from "../core/db.js";
 import { notifyHubResolvedSafe } from "../core/hub.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { assertPriority, StapleError, type Issue, type IssuePriority, type IssueStatus } from "../core/types.js";
@@ -54,10 +55,11 @@ export function writeRowStatus(
   status: IssueStatus,
   comment: string | undefined,
   actor: string,
+  notifyResolved: (slug: string, identifier: string) => void = notifyHubResolvedSafe,
 ): Issue {
   const updated = handle.store.updateIssue(ref, { status, comment }, actor);
   if (status === "done" || status === "cancelled") {
-    notifyHubResolvedSafe(handle.slug, handle.store.getIssue(ref).identifier);
+    notifyResolved(handle.slug, updated.identifier);
   }
   return updated;
 }
@@ -100,14 +102,20 @@ export function parseBatchItems(body: Record<string, unknown>): BatchItem[] {
   });
 }
 
-/** Apply `op` to every item, each on its own. */
+/**
+ * Apply `op` to every item, each on its own savepoint (so a refused row never rolls back
+ * the rest) while batching consecutive same-workspace writes into one SQLite transaction
+ * and notifying hub cross-blockers once after the batch finishes.
+ */
 export function applyBatch(
   handleFor: (ws?: string) => BatchHandle,
   items: readonly BatchItem[],
   op: BatchOp,
   actor: string,
+  notifyBatchResolved?: (resolved: ReadonlyArray<{ slug: string; identifier: string }>) => void,
 ): BatchResult {
   const result: BatchResult = { changed: [], unchanged: [] };
+  const resolvedForHub: Array<{ slug: string; identifier: string }> = [];
   // One handle per workspace for the whole batch: in hub mode resolving one opens the hub.
   const handles = new Map<string | undefined, BatchHandle>();
   const handleOf = (ws: string | undefined): BatchHandle => {
@@ -118,24 +126,63 @@ export function applyBatch(
     }
     return handle;
   };
-  for (const item of items) {
-    let name = item.ref;
+  const deferNotify = (slug: string, identifier: string) => {
+    resolvedForHub.push({ slug, identifier });
+  };
+
+  let i = 0;
+  while (i < items.length) {
+    const first = items[i]!;
+    let handle: BatchHandle;
     try {
-      const handle = handleOf(item.ws);
-      const issue = handle.store.getIssue(item.ref);
-      name = issue.identifier;
-      const reason = applyOne(handle, issue, op, actor);
-      if (reason === null) result.changed.push(name);
-      else result.unchanged.push({ ref: name, reason });
+      handle = handleOf(first.ws);
     } catch (error) {
-      result.unchanged.push({ ref: name, reason: error instanceof Error ? error.message : String(error) });
+      result.unchanged.push({ ref: first.ref, reason: error instanceof Error ? error.message : String(error) });
+      i += 1;
+      continue;
+    }
+    // Group consecutive items targeting the same workspace into one outer transaction
+    // so SQLite commits once per workspace run instead of once per item.
+    const runStart = i;
+    let runEnd = i + 1;
+    while (runEnd < items.length && items[runEnd]!.ws === first.ws) runEnd += 1;
+
+    tx(handle.store.db, () => {
+      for (let k = runStart; k < runEnd; k += 1) {
+        const item = items[k]!;
+        let name = item.ref;
+        try {
+          const issue = handle.store.getIssue(item.ref);
+          name = issue.identifier;
+          const reason = applyOne(handle, issue, op, actor, deferNotify);
+          if (reason === null) result.changed.push(name);
+          else result.unchanged.push({ ref: name, reason });
+        } catch (error) {
+          result.unchanged.push({ ref: name, reason: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    });
+    i = runEnd;
+  }
+
+  if (resolvedForHub.length > 0) {
+    if (notifyBatchResolved) {
+      notifyBatchResolved(resolvedForHub);
+    } else {
+      for (const entry of resolvedForHub) notifyHubResolvedSafe(entry.slug, entry.identifier);
     }
   }
   return result;
 }
 
 /** One row. Null when it changed; otherwise why it did not. A refusal throws the store's own error. */
-function applyOne(handle: BatchHandle, issue: Issue, op: BatchOp, actor: string): string | null {
+function applyOne(
+  handle: BatchHandle,
+  issue: Issue,
+  op: BatchOp,
+  actor: string,
+  notifyResolved: (slug: string, identifier: string) => void,
+): string | null {
   const { store } = handle;
   switch (op.type) {
     case "queue":
@@ -152,7 +199,7 @@ function applyOne(handle: BatchHandle, issue: Issue, op: BatchOp, actor: string)
       return null;
     case "cancel":
       if (store.categoryOf(issue.status) === "cancelled") return "already cancelled";
-      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, actor);
+      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, actor, notifyResolved);
       return null;
   }
 }

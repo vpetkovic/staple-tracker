@@ -119,4 +119,26 @@ describe("useResource across a change of scope", () => {
     expect(onAuthError).toHaveBeenCalledWith(signedOut);
     expect(answered).toMatchObject({ data: undefined, error: undefined, loading: true });
   });
+
+  it("aborts an in-flight read when deps change and ignores AbortError", async () => {
+    const signals: AbortSignal[] = [];
+    const load = (signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return new Promise<string[]>((resolve, reject) => {
+        if (signals.length === 1) {
+          signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          return;
+        }
+        resolve(["SECOND"]);
+      });
+    };
+    const read = (ver: number) => runtime.render(() => useResource(load, [ver], () => {}));
+    read(1);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+    read(2);
+    expect(signals[0]!.aborted).toBe(true);
+    await settle();
+    expect(read(2)).toMatchObject({ data: ["SECOND"], error: undefined, loading: false });
+  });
 });
