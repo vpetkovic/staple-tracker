@@ -9,7 +9,7 @@
  * Extend this rather than adding a markdown dependency — the runtime bundle is a
  * devDependency-built artifact and every kilobyte here is a kilobyte the server has to hand out.
  */
-import { Fragment, type ReactNode } from "react";
+import { Fragment, memo, type ReactNode } from "react";
 
 /** `code`, **bold**, *italic*, and [text](https://…) — applied left to right. */
 function inline(text: string, keyPrefix: string): ReactNode[] {
@@ -74,7 +74,8 @@ function cells(line: string): string[] {
 
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
-export function Markdown({ text, className }: { text: string; className?: string }): ReactNode {
+/** Memoized: a comment re-parses only when its text does, not on every render of the thread around it. */
+export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }): ReactNode {
   const lines = String(text ?? "").split("\n");
   const blocks: ReactNode[] = [];
   let list: { ordered: boolean; items: Item[] } | null = null;
@@ -236,4 +237,4 @@ export function Markdown({ text, className }: { text: string; className?: string
   }
 
   return <div className={className}>{blocks.map((block, i) => <Fragment key={i}>{block}</Fragment>)}</div>;
-}
+});
