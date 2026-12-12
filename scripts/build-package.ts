@@ -79,11 +79,16 @@ const sourcePkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"
 async function bundle(dir: string): Promise<{ bundledPackages: string[]; externals: string[] }> {
   const result = await build({
     entryPoints: [join(repoRoot, "src", "package", "staple.ts")],
-    outfile: join(dir, "staple.mjs"),
+    outdir: dir,
+    entryNames: "staple",
+    chunkNames: "chunks/[name]-[hash]",
+    outExtension: { ".js": ".mjs" },
     bundle: true,
-    // No splitting: the dynamic imports in the entrypoint stay inlined and lazy, so one
-    // file holds both surfaces and only the dispatched one evaluates.
-    splitting: false,
+    // ESM code splitting + minification: staple.mjs stays tiny and each surface /
+    // lazy-loaded CLI command lives in its own chunk under chunks/ so fast commands
+    // never read or parse the MCP server, UI server, Zod, or unused commands.
+    splitting: true,
+    minify: true,
     format: "esm",
     platform: "node",
     target: "node22.5",
@@ -103,11 +108,9 @@ async function bundle(dir: string): Promise<{ bundledPackages: string[]; externa
     if (name) packages.add(name);
   }
 
-  // What esbuild actually left as an import of the output file. This is the honest
-  // question — the bundle text also contains bare specifiers inside comments and inside
-  // Ajv's standalone-codegen string templates, and neither is an import.
-  const output = Object.values(result.metafile.outputs).find((o) => o.entryPoint);
-  const externals = (output?.imports ?? [])
+  // What esbuild actually left as an external import across staple.mjs and all split chunks.
+  const externals = Object.values(result.metafile.outputs)
+    .flatMap((output) => output.imports ?? [])
     .filter((imported) => imported.external)
     .map((imported) => imported.path);
 
@@ -204,7 +207,7 @@ function writeArtifactManifest(dir: string, bundledPackages: string[], viewPacka
         staple: { workspaceSchema: WORKSPACE_LATEST_VERSION, hubSchema: HUB_LATEST_VERSION },
         // Nothing is left to install: the bundle carries its dependencies inside it.
         dependencies: {},
-        files: ["staple.mjs", "assets/", "views/", "skills/", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"],
+        files: ["staple.mjs", "chunks/", "assets/", "views/", "skills/", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"],
       },
       null,
       2,
@@ -265,6 +268,7 @@ function verifyNoSourceLeaks(dir: string): void {
   const allowed = new Set([
     "package.json",
     "staple.mjs",
+    "chunks",
     "assets",
     "views",
     "skills",

@@ -207,17 +207,32 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
     .filter(({ resource }) => !seen.has(`${resource.ref.host}/${resource.ref.containerId}#${resource.ref.id}`))
     .sort((a, b) => (a.pr.fetchedAt ?? "").localeCompare(b.pr.fetchedAt ?? ""))
     .slice(0, REFRESH_LIMIT);
-  for (const { resource } of stale) {
-    const target = repositories.find((t) => t.host === resource.ref.host && t.containerId === resource.ref.containerId);
-    if (!target) continue; // outside the mapping: never read
-    const served = readerFor(target);
-    if (!served) continue;
-    const item = await attempt(served.connection, target.key, () => served.reader.pullRequestDetails(resource.ref));
-    if (item) {
-      links.remember(item, deps.actor);
-      report.refreshed += 1;
-    }
-  }
+  const REFRESH_CONCURRENCY = 4;
+  const refreshQueue = stale
+    .map(({ resource }) => {
+      const target = repositories.find((t) => t.host === resource.ref.host && t.containerId === resource.ref.containerId);
+      if (!target) return null; // outside the mapping: never read
+      const served = readerFor(target);
+      return served ? { resource, target, served } : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  let nextIdx = 0;
+  const workerCount = Math.min(REFRESH_CONCURRENCY, refreshQueue.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const index = nextIdx++;
+        if (index >= refreshQueue.length) return;
+        const { resource, target, served } = refreshQueue[index]!;
+        const item = await attempt(served.connection, target.key, () => served.reader.pullRequestDetails(resource.ref));
+        if (item) {
+          links.remember(item, deps.actor);
+          report.refreshed += 1;
+        }
+      }
+    }),
+  );
   return finish();
 }
 

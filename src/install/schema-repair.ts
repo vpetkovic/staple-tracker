@@ -123,7 +123,9 @@ export function describeRunningRuntime(
     const root = resolve(dirname(here), "..", "..");
     return { source: "checkout", path: root, version: packageVersion(root), workspaceSchema: WORKSPACE_SCHEMA_VERSION };
   }
-  const dir = script.length > 0 ? dirname(script) : dirname(here);
+  const moduleDir = dirname(here);
+  const resolvedModuleDir = moduleDir.endsWith(`${sep}chunks`) ? dirname(moduleDir) : moduleDir;
+  const dir = script.length > 0 ? dirname(script) : resolvedModuleDir;
   return { source: "bundle", path: dir, version: packageVersion(dir), workspaceSchema: WORKSPACE_SCHEMA_VERSION };
 }
 

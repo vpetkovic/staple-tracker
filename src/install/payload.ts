@@ -121,6 +121,8 @@ export function looksLikePayload(dir: string): boolean {
 export function defaultPayloadSource(moduleUrl = import.meta.url): PayloadSource {
   const here = dirname(fileURLToPath(moduleUrl));
   if (looksLikePayload(here)) return { kind: "directory", path: here };
+  const parent = dirname(here);
+  if (looksLikePayload(parent)) return { kind: "directory", path: parent };
 
   // src/install/ -> src/ -> repo root
   const repoRoot = resolve(here, "..", "..");

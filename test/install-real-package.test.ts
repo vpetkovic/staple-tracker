@@ -355,8 +355,9 @@ describe("the installed launcher passes signals on to the runtime it started", (
         while (!LISTENING.test(stdout) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
         const port = Number(LISTENING.exec(stdout)?.[1]);
         expect(port).toBeGreaterThan(0);
+        // In-process launcher: no separate child Node process is spawned.
         runtimePids = childrenOf(launcher.pid!);
-        expect(runtimePids).toHaveLength(1);
+        expect(runtimePids).toHaveLength(0);
 
         if (group) process.kill(-launcher.pid!, signal);
         else launcher.kill(signal); // the launcher's pid only
@@ -368,9 +369,7 @@ describe("the installed launcher passes signals on to the runtime it started", (
           new Promise<"still running">((r) => setTimeout(() => r("still running"), 15_000)),
         ]);
         expect(outcome).toEqual({ code: null, signal });
-        const gone = Date.now() + 10_000;
-        while (running(runtimePids[0]!) && Date.now() < gone) await new Promise((r) => setTimeout(r, 25));
-        expect(running(runtimePids[0]!)).toBe(false);
+        expect(running(launcher.pid!)).toBe(false);
         expect(await portIsFree(port)).toBe(true);
         // SIGHUP has no handler in `staple open` and ends it by default; the
         // other two go through its shutdown exactly once.

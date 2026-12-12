@@ -174,7 +174,8 @@ describe("the packed artifact", () => {
     // src/ui/app, so they are matched by shape. Everything else is pinned exactly:
     // adding a file to the published payload has to change this list.
     const hashed = tarballEntries.filter((entry) => entry.startsWith("assets/assets/"));
-    expect(tarballEntries.filter((entry) => !hashed.includes(entry))).toEqual([
+    const runtimeChunks = tarballEntries.filter((entry) => entry.startsWith("chunks/"));
+    expect(tarballEntries.filter((entry) => !hashed.includes(entry) && !runtimeChunks.includes(entry))).toEqual([
       "LICENSE",
       "README.md",
       "THIRD-PARTY-NOTICES.md",
@@ -188,6 +189,10 @@ describe("the packed artifact", () => {
       "views/queue.html",
       "views/ticket.html",
     ]);
+    expect(runtimeChunks.length).toBeGreaterThan(0);
+    for (const entry of runtimeChunks) {
+      expect(entry).toMatch(/^chunks\/[\w.-]+\.mjs$/);
+    }
     expect(hashed.length).toBeGreaterThan(0);
     // Three shapes, and only three. The bundle pair (index-<hash>.js/css); the
     // two Geist variable fonts vendored by the design layer (STA-86) — which are
@@ -219,12 +224,25 @@ describe("the packed artifact", () => {
   });
 
   it("leaves only Node built-ins as imports of the bundle", () => {
-    const bundle = readFileSync(join(prefix, "node_modules", "staple-cli", "staple.mjs"), "utf8");
-    // Top-level import statements are the only place an unresolved specifier can hide;
-    // esbuild emits them all in a block at the head of the file.
-    const specifiers = [...bundle.matchAll(/^import\s[^;]*?from\s*"([^"]+)";$/gm)].map((m) => m[1]);
+    const pkgDir = join(prefix, "node_modules", "staple-cli");
+    const files = [
+      join(pkgDir, "staple.mjs"),
+      ...tarballEntries.filter((entry) => entry.startsWith("chunks/")).map((entry) => join(pkgDir, entry)),
+    ];
+    const specifiers: string[] = [];
+    // esbuild emits all static ESM imports at the head of each module; match exact
+    // static ESM import grammar (named, namespace, default, or side-effect).
+    const staticImport =
+      /(?:^|[;\n])import(?:\s*(?:\{[^}]*\}|\*\s*as\s+[\w$]+|[\w$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s*as\s+[\w$]+))?)\s*from\s*|\s*)"([^"]+)"/g;
+    for (const file of files) {
+      const code = readFileSync(file, "utf8");
+      for (const match of code.matchAll(staticImport)) {
+        const spec = match[1];
+        if (spec && !spec.startsWith("./") && !spec.startsWith("../")) specifiers.push(spec);
+      }
+    }
     expect(specifiers.length).toBeGreaterThan(0);
-    expect(specifiers.filter((s) => !s!.startsWith("node:"))).toEqual([]);
+    expect(specifiers.filter((s) => !s.startsWith("node:"))).toEqual([]);
   });
 });
 

@@ -1093,11 +1093,36 @@ export class PlanStore {
    * The structural upgrades a workspace owes whenever it is opened or synchronized: planning
    * itself (`setUp`), the old default horizon (`migrateLegacyLater`) and the idea numbers
    * (`numberIdeas`).
+   *
+   * On ordinary workspace opens (`onOpen: true`), skips the upgrade scans when the database's
+   * `(schema_version, max event seq)` matches the last verified stamp in `meta`, so repeated
+   * CLI opens do not full-scan `issues` on every read. Direct callers (tests, sync pulls)
+   * always run unconditionally.
    */
-  upgradeRecords(): void {
+  upgradeRecords(options: { onOpen?: boolean } = {}): void {
+    const STAMP_KEY = "plan_records_upgraded_stamp";
+    const readStamp = (): string => {
+      const schema = (this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined)?.value ?? "0";
+      const seq = (this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM events").get() as { s: number }).s;
+      return `${schema}:${seq}`;
+    };
+    if (options.onOpen) {
+      const stored = (this.db.prepare("SELECT value FROM meta WHERE key = ?").get(STAMP_KEY) as { value: string } | undefined)?.value;
+      if (stored !== undefined && stored === readStamp()) return;
+    }
     this.setUp();
     this.migrateLegacyLater();
     this.numberIdeas();
+    if (options.onOpen) {
+      try {
+        const nextStamp = readStamp();
+        this.db
+          .prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+          .run(STAMP_KEY, nextStamp);
+      } catch {
+        // Read-only database or concurrent writer: skip stamping, next open simply re-checks.
+      }
+    }
   }
 
   /**
