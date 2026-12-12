@@ -451,7 +451,7 @@ export class MilestoneStore {
 
   /** The row is lazy: it appears on the first write, so a dateless, memberless milestone is just an issue. */
   private ensureMeta(id: string, now: string): void {
-    this.db.prepare("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(id, now);
+    this.store.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(id, now);
   }
 
   private revisionOf(id: string): number {
@@ -460,11 +460,8 @@ export class MilestoneStore {
 
   private bumpRevision(id: string, now: string): number {
     this.ensureMeta(id, now);
-    const row = this.db
-      .prepare(
-        `UPDATE milestone_meta SET members_revision = members_revision + 1, updated_at = ?
-          WHERE issue_id = ? RETURNING members_revision`,
-      )
+    const row = this.store.stmt(`UPDATE milestone_meta SET members_revision = members_revision + 1, updated_at = ?
+          WHERE issue_id = ? RETURNING members_revision`)
       .get(now, id) as { members_revision: number };
     return row.members_revision;
   }
@@ -496,14 +493,11 @@ export class MilestoneStore {
    * every edit below reads `memberRows`, which holds only the members a person or agent added.
    */
   private viewRows(milestoneId: string): MemberRow[] {
-    const derived = this.db
-      .prepare(
-        `SELECT p.issue_id, p.milestone_id, 1000000000 + p.position AS rank, 'plan' AS added_by, '' AS added_at, NULL AS note,
+    const derived = this.store.stmt(`SELECT p.issue_id, p.milestone_id, 1000000000 + p.position AS rank, 'plan' AS added_by, '' AS added_at, NULL AS note,
                 i.identifier, i.title, i.kind, i.status, i.parent_id
            FROM plan_members p JOIN issues i ON i.id = p.issue_id
           WHERE p.milestone_id = ? AND p.issue_id NOT IN (SELECT issue_id FROM milestone_members)
-          ORDER BY p.position`,
-      )
+          ORDER BY p.position`)
       .all(milestoneId) as unknown as MemberRow[];
     return [...this.memberRows(milestoneId), ...derived];
   }
@@ -531,7 +525,7 @@ export class MilestoneStore {
    */
   private renumber(milestoneId: string, orderedIssueIds: readonly string[]): void {
     const ranks = renumberedRanks(orderedIssueIds.length);
-    const write = this.db.prepare("UPDATE milestone_members SET rank = ? WHERE milestone_id = ? AND issue_id = ?");
+    const write = this.store.stmt("UPDATE milestone_members SET rank = ? WHERE milestone_id = ? AND issue_id = ?");
     orderedIssueIds.forEach((issueId, index) => write.run(-(index + 1), milestoneId, issueId));
     orderedIssueIds.forEach((issueId, index) => write.run(ranks[index]!, milestoneId, issueId));
   }
@@ -584,16 +578,13 @@ export class MilestoneStore {
     rank: number,
     by: { addedBy: string; addedAt: string; note: string | null },
   ): void {
-    this.db
-      .prepare(
-        `INSERT INTO milestone_members (issue_id, milestone_id, rank, added_by, added_at, note)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
+    this.store.stmt(`INSERT INTO milestone_members (issue_id, milestone_id, rank, added_by, added_at, note)
+         VALUES (?, ?, ?, ?, ?, ?)`)
       .run(issueId, milestoneId, rank, by.addedBy, by.addedAt, by.note);
   }
 
   private deleteMember(issueId: string): void {
-    this.db.prepare("DELETE FROM milestone_members WHERE issue_id = ?").run(issueId);
+    this.store.stmt("DELETE FROM milestone_members WHERE issue_id = ?").run(issueId);
   }
 
   // ---------- events ----------
@@ -628,8 +619,7 @@ export class MilestoneStore {
    * this order", which is exactly what a receiver needs and all it needs.
    */
   private recordMembership(milestoneId: string, actor: string | null): void {
-    const rows = this.db
-      .prepare("SELECT issue_id, added_by, added_at, note FROM milestone_members WHERE milestone_id = ? ORDER BY rank")
+    const rows = this.store.stmt("SELECT issue_id, added_by, added_at, note FROM milestone_members WHERE milestone_id = ? ORDER BY rank")
       .all(milestoneId) as Array<{ issue_id: string; added_by: string; added_at: string; note: string | null }>;
     this.journal.record({
       entity: "milestone",
@@ -653,7 +643,7 @@ export class MilestoneStore {
     const out: string[] = [];
     let current = id;
     for (let depth = 0; depth < MAX_TREE_DEPTH; depth += 1) {
-      const row = this.db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(current) as
+      const row = this.store.stmt("SELECT parent_id FROM issues WHERE id = ?").get(current) as
         | { parent_id: string | null }
         | undefined;
       if (!row || row.parent_id === null || out.includes(row.parent_id)) break;
@@ -694,15 +684,12 @@ export class MilestoneStore {
    * method the resolver calls here.
    */
   queueSeam(): MilestoneQueueSeam {
-    const rows = this.db
-      .prepare(
-        `SELECT milestone_id, issue_id FROM (
+    const rows = this.store.stmt(`SELECT milestone_id, issue_id FROM (
            SELECT milestone_id, issue_id, rank FROM milestone_members
            UNION ALL
            SELECT milestone_id, issue_id, 1000000000 + position AS rank FROM plan_members
             WHERE issue_id NOT IN (SELECT issue_id FROM milestone_members)
-         ) ORDER BY milestone_id, rank`,
-      )
+         ) ORDER BY milestone_id, rank`)
       .all() as Array<{ milestone_id: string; issue_id: string }>;
     const membersOf = new Map<string, string[]>();
     const milestoneOf = new Map<string, string>();
@@ -712,7 +699,7 @@ export class MilestoneStore {
       membersOf.set(row.milestone_id, members);
       milestoneOf.set(row.issue_id, row.milestone_id);
     }
-    const dates = this.db.prepare("SELECT issue_id, target_date FROM milestone_meta").all() as Array<{
+    const dates = this.store.stmt("SELECT issue_id, target_date FROM milestone_meta").all() as Array<{
       issue_id: string;
       target_date: string | null;
     }>;
@@ -808,7 +795,7 @@ export class MilestoneStore {
       const parent =
         row.parent_id === null
           ? null
-          : ((this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(row.parent_id) as
+          : ((this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(row.parent_id) as
               | { identifier: string }
               | undefined)?.identifier ?? null);
       return {
@@ -882,7 +869,7 @@ export class MilestoneStore {
   /** One milestone, one shape. `validation` for a non-milestone, `not_found` for nothing. */
   get(ref: string): MilestoneView {
     this.assertKindConfigured();
-    return this.view(this.requireMilestone(ref, false).id);
+    return this.store.readScope(() => this.view(this.requireMilestone(ref, false).id));
   }
 
   /**
@@ -892,8 +879,11 @@ export class MilestoneStore {
    */
   list(options: { all?: boolean } = {}): MilestoneListRow[] {
     this.assertKindConfigured();
-    const rows = this.db
-      .prepare(`SELECT id, status FROM issues WHERE kind = ? AND
+    return this.store.readScope(() => this.listInScope(options));
+  }
+
+  private listInScope(options: { all?: boolean }): MilestoneListRow[] {
+    const rows = this.store.stmt(`SELECT id, status FROM issues WHERE kind = ? AND
         (? = 0 OR plan_rank IS NULL OR EXISTS (SELECT 1 FROM milestone_meta m WHERE m.issue_id = issues.id AND m.target_date IS NOT NULL))`)
       .all(MILESTONE_KIND, this.store.planningOn() ? 1 : 0) as Array<{ id: string; status: string }>;
     // One resolver read for the whole list, not one per milestone.
@@ -924,7 +914,7 @@ export class MilestoneStore {
   effectiveMilestone(ref: string): EffectiveMilestone | null {
     const issue = this.requireIssue(ref, false);
     const titled = (id: string) =>
-      this.db.prepare("SELECT identifier, title FROM issues WHERE id = ?").get(id) as {
+      this.store.stmt("SELECT identifier, title FROM issues WHERE id = ?").get(id) as {
         identifier: string;
         title: string;
       };
@@ -950,7 +940,7 @@ export class MilestoneStore {
     for (const id of [issue.id, ...this.ancestorIds(issue.id)]) {
       const membership = this.effectiveMembershipOf(id);
       if (membership) {
-        return (this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(membership.milestone_id) as {
+        return (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(membership.milestone_id) as {
           identifier: string;
         }).identifier;
       }
@@ -961,8 +951,7 @@ export class MilestoneStore {
   // ---------- goal (milestone-goal.ts) ----------
 
   private marksOf(milestoneId: string): Map<number, CriterionMark> {
-    const rows = this.db
-      .prepare("SELECT * FROM milestone_criterion_marks WHERE milestone_id = ? ORDER BY position")
+    const rows = this.store.stmt("SELECT * FROM milestone_criterion_marks WHERE milestone_id = ? ORDER BY position")
       .all(milestoneId) as Array<{
       position: number;
       criterion: string;
@@ -995,7 +984,7 @@ export class MilestoneStore {
     const parsed = parseIdentifier(ref);
     if (parsed === null || parsed.prefix !== this.store.prefix) return null;
     return (
-      (this.db.prepare("SELECT id, identifier, status FROM issues WHERE identifier = ?").get(ref) as
+      (this.store.stmt("SELECT id, identifier, status FROM issues WHERE identifier = ?").get(ref) as
         | { id: string; identifier: string; status: string }
         | undefined) ?? null
     );
@@ -1012,8 +1001,7 @@ export class MilestoneStore {
     // A mark cites only what exists, so a cited issue that is gone was there and has lapsed.
     if (issue === null) return { ...parsed, status: null, holds: false, problem: `${parsed.ref} is not an issue in this workspace`, lapsed: true };
     if (parsed.kind === "document") {
-      const exists = this.db
-        .prepare("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
+      const exists = this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
         .get(issue.id, parsed.document!.toLowerCase());
       return exists
         ? { ...parsed, ref: issue.identifier, status: issue.status, holds: true, problem: null, lapsed: false }
@@ -1037,8 +1025,7 @@ export class MilestoneStore {
    * the event (history it never received), read false: the cautious "does not hold yet".
    */
   private leftDoneSince(issueId: string, since: string): boolean {
-    const rows = this.db
-      .prepare("SELECT payload FROM events WHERE issue_id = ? AND kind = 'status_changed' AND created_at > ?")
+    const rows = this.store.stmt("SELECT payload FROM events WHERE issue_id = ? AND kind = 'status_changed' AND created_at > ?")
       .all(issueId, since) as Array<{ payload: string }>;
     return rows.some((row) => {
       const from = (JSON.parse(row.payload) as { from?: unknown }).from;
@@ -1087,7 +1074,7 @@ export class MilestoneStore {
       const chunk = top.slice(index, index + COMPARE_MAX_REFS).map((member) => member.issueId);
       for (const plan of this.store.comparePlans(chunk).plans) {
         const openUnplanned = plan.coverage.unplannedRefs.filter((ref) => {
-          const row = this.db.prepare("SELECT status FROM issues WHERE identifier = ?").get(ref) as { status: string } | undefined;
+          const row = this.store.stmt("SELECT status FROM issues WHERE identifier = ?").get(ref) as { status: string } | undefined;
           return row !== undefined && !this.store.isResolvedStatus(row.status);
         });
         plans.push({
@@ -1151,7 +1138,7 @@ export class MilestoneStore {
       this.assertLocalRef(parsed.ref!);
       const issue = this.evidenceIssue(parsed.ref!);
       if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
-      if (parsed.kind === "document" && !this.db.prepare("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
+      if (parsed.kind === "document" && !this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
         throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
       }
     }
@@ -1203,7 +1190,7 @@ export class MilestoneStore {
       // A mark is a change to the milestone, and says when, as a date edit does: the row diff
       // carries `updatedAt` with it, so a device hydrating from the log holds the same time.
       this.ensureMeta(milestone.id, mark.markedAt);
-      this.db.prepare("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(mark.markedAt, milestone.id);
+      this.store.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(mark.markedAt, milestone.id);
       /**
        * The mark replicates as one field of the milestone (`criterion<n>`, see
        * `criterionMarkField`): a field of an entity the protocol already carries, so no new
@@ -1285,8 +1272,7 @@ export class MilestoneStore {
       assertMilestoneDates(next);
       const now = nowIso();
       this.ensureMeta(milestone.id, now);
-      this.db
-        .prepare("UPDATE milestone_meta SET target_date = ?, start_date = ?, updated_at = ? WHERE issue_id = ?")
+      this.store.stmt("UPDATE milestone_meta SET target_date = ?, start_date = ?, updated_at = ? WHERE issue_id = ?")
         .run(next.targetDate, next.startDate, now, milestone.id);
       this.emit("milestone_updated", milestone.id, actor, { ...next, previous });
       this.journal.record({

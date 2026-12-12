@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { openSqlite } from "./sqlite.js";
+import { openReadOnlyDb } from "./db.js";
 import { describeSchema, runMigrations } from "./migrations/runner.js";
 import type { SchemaState } from "./migrations/types.js";
 import { WORKSPACE_TARGET, WORKSPACE_LATEST_VERSION } from "./migrations/workspace/index.js";
@@ -84,7 +84,7 @@ export function hubSchemaState(db: DatabaseSync): SchemaState {
  * caller decides anything.
  */
 export function inspectWorkspaceSchema(dbPath: string): SchemaState {
-  const db = openSqlite(dbPath, { readOnly: true });
+  const db = openReadOnlyDb(dbPath);
   try {
     return describeSchema(db, WORKSPACE_TARGET);
   } finally {

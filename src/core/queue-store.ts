@@ -218,7 +218,7 @@ export class QueueStore {
    * nothing.
    */
   revision(): number {
-    const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(QUEUE_REVISION_KEY) as
+    const row = this.store.stmt("SELECT value FROM meta WHERE key = ?").get(QUEUE_REVISION_KEY) as
       | { value: string }
       | undefined;
     const value = Number(row?.value ?? 0);
@@ -227,11 +227,8 @@ export class QueueStore {
 
   /** Every mutation bumps it exactly once, including a renumber. */
   private bumpRevision(): number {
-    this.db
-      .prepare(
-        `INSERT INTO meta (key, value) VALUES (?, '1')
-         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT)`,
-      )
+    this.store.stmt(`INSERT INTO meta (key, value) VALUES (?, '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT)`)
       .run(QUEUE_REVISION_KEY);
     return this.revision();
   }
@@ -269,7 +266,7 @@ export class QueueStore {
     const parent =
       row.parent_id === null
         ? null
-        : ((this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(row.parent_id) as
+        : ((this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(row.parent_id) as
             | { identifier: string }
             | undefined)?.identifier ?? null);
     return {
@@ -299,8 +296,10 @@ export class QueueStore {
    * it — position 3 stays position 3 whether or not position 1 is done.
    */
   entries(options: { all?: boolean } = {}): QueueEntry[] {
-    const all = this.rows().map((row, index) => this.toEntry(row, index));
-    return options.all === true ? all : all.filter((entry) => !entry.resolved);
+    return this.store.readScope(() => {
+      const all = this.rows().map((row, index) => this.toEntry(row, index));
+      return options.all === true ? all : all.filter((entry) => !entry.resolved);
+    });
   }
 
   private plan(): QueuePlan {
@@ -317,7 +316,7 @@ export class QueueStore {
    */
   private renumber(orderedIssueIds: readonly string[]): void {
     const ranks = renumberedRanks(orderedIssueIds.length);
-    const write = this.db.prepare("UPDATE queue_entries SET rank = ? WHERE issue_id = ?");
+    const write = this.store.stmt("UPDATE queue_entries SET rank = ? WHERE issue_id = ?");
     orderedIssueIds.forEach((issueId, index) => write.run(-(index + 1), issueId));
     orderedIssueIds.forEach((issueId, index) => write.run(ranks[index]!, issueId));
   }
@@ -366,15 +365,12 @@ export class QueueStore {
     rank: number,
     by: { addedBy: string; addedAt: string; note: string | null },
   ): void {
-    this.db
-      .prepare(
-        `INSERT INTO queue_entries (issue_id, rank, added_by, added_at, note) VALUES (?, ?, ?, ?, ?)`,
-      )
+    this.store.stmt(`INSERT INTO queue_entries (issue_id, rank, added_by, added_at, note) VALUES (?, ?, ?, ?, ?)`)
       .run(issueId, rank, by.addedBy, by.addedAt, by.note);
   }
 
   private remove(issueId: string): void {
-    this.db.prepare("DELETE FROM queue_entries WHERE issue_id = ?").run(issueId);
+    this.store.stmt("DELETE FROM queue_entries WHERE issue_id = ?").run(issueId);
   }
 
   // ---------- events ----------
@@ -415,8 +411,7 @@ export class QueueStore {
    * `queue_revision` CAS token.
    */
   private recordPlan(actor: string | null): void {
-    const rows = this.db
-      .prepare("SELECT issue_id, added_by, added_at, note FROM queue_entries ORDER BY rank")
+    const rows = this.store.stmt("SELECT issue_id, added_by, added_at, note FROM queue_entries ORDER BY rank")
       .all() as Array<{ issue_id: string; added_by: string; added_at: string; note: string | null }>;
     this.journal.record({
       entity: "queue",
@@ -529,7 +524,7 @@ export class QueueStore {
   private unestimatedLeaves(issueId: string): string[] {
     const nodes = this.nodes();
     const estimates = new Map(
-      (this.db.prepare("SELECT id, estimated_seconds FROM issues").all() as Array<{ id: string; estimated_seconds: number | null }>).map(
+      (this.store.stmt("SELECT id, estimated_seconds FROM issues").all() as Array<{ id: string; estimated_seconds: number | null }>).map(
         (row) => [row.id, row.estimated_seconds],
       ),
     );
@@ -732,8 +727,7 @@ export class QueueStore {
 
   /** Every issue in the file, keyed by id: the tree the expansion walks. */
   private nodes(): Map<string, IssueNode> {
-    const rows = this.db
-      .prepare("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, assignee FROM issues")
+    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, assignee FROM issues")
       .all() as unknown as IssueNode[];
     // The resolver never sees a plan: no idea or horizon is ever an effective row.
     return new Map(rows.filter((row) => !isPlanKind(row.kind)).map((row) => [row.id, row]));
@@ -750,6 +744,10 @@ export class QueueStore {
    * there is no clock, no random tiebreak and no per-surface fallback in here.
    */
   effectiveQueue(options: EffectiveQueueOptions | string | null = {}): EffectiveQueue {
+    return this.store.readScope(() => this.effectiveQueueInScope(options));
+  }
+
+  private effectiveQueueInScope(options: EffectiveQueueOptions | string | null): EffectiveQueue {
     const opts: EffectiveQueueOptions =
       typeof options === "string" || options === null ? { actor: options } : options;
     const nodes = this.nodes();
@@ -1156,12 +1154,14 @@ export class QueueStore {
    * the effective half is computed for.
    */
   view(options: { all?: boolean } & EffectiveQueueOptions = {}): QueueView {
-    const effective = this.effectiveQueue(options);
-    return {
-      revision: effective.revision,
-      entries: this.entries({ all: options.all }),
-      effective: effective.rows,
-    };
+    return this.store.readScope(() => {
+      const effective = this.effectiveQueue(options);
+      return {
+        revision: effective.revision,
+        entries: this.entries({ all: options.all }),
+        effective: effective.rows,
+      };
+    });
   }
 
   /**

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { openSqlite } from "./sqlite.js";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -69,9 +69,64 @@ export function openDb(path: string): DatabaseSync {
   // busy_timeout FIRST so every later statement queues instead of erroring.
   db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
   enableWal(db);
-  db.exec("PRAGMA foreign_keys=ON");
-  db.exec("PRAGMA synchronous=NORMAL");
+  // temp_store keeps sorter/temp b-trees (ORDER BY, GROUP BY, DISTINCT) off disk; the
+  // negative cache_size is KiB, so 16 MB of page cache per connection instead of 2 MB.
+  db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000");
   return db;
+}
+
+/**
+ * Open a database read-only, with the same busy timeout a writable open gets.
+ *
+ * A read-only handle still takes WAL read locks, and a concurrent checkpoint or
+ * recovery briefly holds them; with SQLite's default timeout of 0 the read fails
+ * instantly with `SQLITE_BUSY` instead of waiting a few milliseconds.
+ */
+export function openReadOnlyDb(path: string): DatabaseSync {
+  const db = openSqlite(path, { readOnly: true });
+  db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
+  return db;
+}
+
+/**
+ * Compiled statements for one connection, held by the object that owns the
+ * connection (`WorkspaceStore`, `Hub`). Compiling is most of what a small indexed
+ * read costs (measured: 6.2µs prepare+get against 2.5µs for the cached get), and
+ * the hot paths run the same few statements thousands of times per call.
+ *
+ * ## Why the owner holds it, not a `WeakMap` keyed on the connection
+ *
+ * A `StatementSync` keeps a strong native reference to its `DatabaseSync`, which
+ * makes the connection a GC root for as long as the statement lives. A module-level
+ * `WeakMap<DatabaseSync, Map<string, StatementSync>>` therefore never lets go: the
+ * key is rooted by its own value. Measured on Node 22, 200 opened-and-closed
+ * connections with one cached statement each: 0 finalized through a `WeakMap`,
+ * 199 through an owner object. Held by the owner, the cache goes when the owner
+ * does, and the connection after it, whether or not anyone called `close()`.
+ *
+ * Every `get`/`all`/`run` resets its statement before returning, so a cached
+ * statement never holds a read transaction open between calls.
+ */
+export class StatementCache {
+  private readonly byText = new Map<string, StatementSync>();
+
+  constructor(private readonly db: DatabaseSync) {}
+
+  /**
+   * The statement for `sql`, compiled on first use.
+   *
+   * Only for fixed SQL text. A statement built with a variable number of `?`
+   * placeholders (an `IN (?,?,...)` list) would add one entry per list length,
+   * so those keep calling `db.prepare` directly.
+   */
+  get(sql: string): StatementSync {
+    let statement = this.byText.get(sql);
+    if (statement === undefined) {
+      statement = this.db.prepare(sql);
+      this.byText.set(sql, statement);
+    }
+    return statement;
+  }
 }
 
 /**

@@ -1,10 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
-import { openSqlite } from "./sqlite.js";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
-import { openDb, tx } from "./db.js";
+import { StatementCache, openDb, openReadOnlyDb, tx } from "./db.js";
 import { migrateHub } from "./schema.js";
 import { derivePrefixBase, parseIdentifier, prefixSuffixForAttempt } from "./ids.js";
 import { formatIdeaNumber, parseIdeaNumber } from "./idea-numbers.js";
@@ -344,6 +343,14 @@ function crossLinkRefusal(slug: string, links: CrossLink[]): string {
 export class Hub {
   private constructor(readonly db: DatabaseSync, readonly path: string) {}
 
+  private statementCache: StatementCache | null = null;
+
+  /** This connection's compiled statement for a fixed SQL text (`StatementCache`). */
+  private stmt(sql: string): StatementSync {
+    this.statementCache ??= new StatementCache(this.db);
+    return this.statementCache.get(sql);
+  }
+
   static hubPath(): string {
     // One resolver for the whole process (src/config/home.ts). This used to be
     // `process.env.HOME ?? "~"`, which put the hub in a literal `~` directory
@@ -390,7 +397,7 @@ export class Hub {
     if (!existsSync(path)) {
       throw new StapleError("not_found", `No hub database at ${path}.`);
     }
-    return new Hub(openSqlite(path, { readOnly: true }), path);
+    return new Hub(openReadOnlyDb(path), path);
   }
 
   close(): void {
@@ -403,7 +410,7 @@ export class Hub {
   allocatePrefix(slug: string): string {
     const base = derivePrefixBase(slug);
     const taken = new Set(
-      (this.db.prepare("SELECT prefix FROM workspaces").all() as Array<{ prefix: string }>).map(
+      (this.stmt("SELECT prefix FROM workspaces").all() as Array<{ prefix: string }>).map(
         (r) => r.prefix,
       ),
     );
@@ -422,8 +429,7 @@ export class Hub {
    * again inside its transaction, so the checks live in one place.
    */
   assertRegistrable(entry: { slug: string; prefix: string; path: string }): void {
-    const existing = this.db
-      .prepare("SELECT slug, prefix, path, repository_id FROM workspaces WHERE slug = ?")
+    const existing = this.stmt("SELECT slug, prefix, path, repository_id FROM workspaces WHERE slug = ?")
       .get(entry.slug) as
       | { slug: string; prefix: string; path: string; repository_id: string | null }
       | undefined;
@@ -454,12 +460,9 @@ export class Hub {
   register(entry: { slug: string; prefix: string; path: string; kind: string }): void {
     tx(this.db, () => {
       this.assertRegistrable(entry);
-      this.db
-        .prepare(
-          `INSERT INTO workspaces (slug, prefix, path, kind, added_at, last_seen_at)
+      this.stmt(`INSERT INTO workspaces (slug, prefix, path, kind, added_at, last_seen_at)
            VALUES (?,?,?,?,?,?)
-           ON CONFLICT(slug) DO UPDATE SET path = excluded.path, last_seen_at = excluded.last_seen_at`,
-        )
+           ON CONFLICT(slug) DO UPDATE SET path = excluded.path, last_seen_at = excluded.last_seen_at`)
         .run(entry.slug, entry.prefix, entry.path, entry.kind, nowIso(), nowIso());
     });
   }
@@ -471,7 +474,7 @@ export class Hub {
    * single indexed lookup on the primary key and no filesystem work at all.
    */
   findBySlug(slug: string): WorkspaceEntry | undefined {
-    const row = this.db.prepare("SELECT * FROM workspaces WHERE slug = ?").get(slug) as
+    const row = this.stmt("SELECT * FROM workspaces WHERE slug = ?").get(slug) as
       | {
           slug: string;
           prefix: string;
@@ -497,7 +500,7 @@ export class Hub {
 
   /** The slug that already holds a prefix, if any — the guard against stealing one. */
   slugHoldingPrefix(prefix: string): string | undefined {
-    const row = this.db.prepare("SELECT slug FROM workspaces WHERE prefix = ?").get(prefix) as
+    const row = this.stmt("SELECT slug FROM workspaces WHERE prefix = ?").get(prefix) as
       | { slug: string }
       | undefined;
     return row?.slug;
@@ -514,8 +517,7 @@ export class Hub {
    */
   repointPath(entry: { slug: string; prefix: string; path: string; kind: string }): void {
     tx(this.db, () => {
-      const existing = this.db
-        .prepare("SELECT prefix FROM workspaces WHERE slug = ?")
+      const existing = this.stmt("SELECT prefix FROM workspaces WHERE slug = ?")
         .get(entry.slug) as { prefix: string } | undefined;
       if (existing && existing.prefix !== entry.prefix) {
         throw new StapleError(
@@ -527,7 +529,7 @@ export class Hub {
         // A registration that vanished (a deleted hub, a restored backup). The
         // prefix is not allocated here — it is the one already stamped into the
         // workspace database, so re-registering cannot renumber anything.
-        const holder = this.db.prepare("SELECT slug FROM workspaces WHERE prefix = ?").get(entry.prefix) as
+        const holder = this.stmt("SELECT slug FROM workspaces WHERE prefix = ?").get(entry.prefix) as
           | { slug: string }
           | undefined;
         if (holder) {
@@ -537,19 +539,15 @@ export class Hub {
           );
         }
       }
-      this.db
-        .prepare(
-          `INSERT INTO workspaces (slug, prefix, path, kind, added_at, last_seen_at)
+      this.stmt(`INSERT INTO workspaces (slug, prefix, path, kind, added_at, last_seen_at)
            VALUES (?,?,?,?,?,?)
-           ON CONFLICT(slug) DO UPDATE SET path = excluded.path, last_seen_at = excluded.last_seen_at`,
-        )
+           ON CONFLICT(slug) DO UPDATE SET path = excluded.path, last_seen_at = excluded.last_seen_at`)
         .run(entry.slug, entry.prefix, entry.path, entry.kind, nowIso(), nowIso());
     });
   }
 
   list(): WorkspaceEntry[] {
-    const rows = this.db
-      .prepare("SELECT * FROM workspaces ORDER BY slug")
+    const rows = this.stmt("SELECT * FROM workspaces ORDER BY slug")
       .all() as Array<{
       slug: string;
       prefix: string;
@@ -585,7 +583,7 @@ export class Hub {
     const stored = this.storedHubId();
     if (stored !== null) return stored;
     const minted = randomUUID();
-    this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('hub_id', ?)").run(minted);
+    this.stmt("INSERT OR REPLACE INTO meta (key, value) VALUES ('hub_id', ?)").run(minted);
     return minted;
   }
 
@@ -599,7 +597,7 @@ export class Hub {
    * very value it was checking for the absence of.
    */
   storedHubId(): string | null {
-    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'hub_id'").get() as
+    const row = this.stmt("SELECT value FROM meta WHERE key = 'hub_id'").get() as
       | { value: string }
       | undefined;
     return row?.value ?? null;
@@ -657,8 +655,7 @@ export class Hub {
           "still exist on the service with nothing pointing at it. Nothing was changed.",
       );
     }
-    this.db
-      .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('hub_id', ?)")
+    this.stmt("INSERT OR REPLACE INTO meta (key, value) VALUES ('hub_id', ?)")
       .run(trimmed);
   }
 
@@ -679,8 +676,7 @@ export class Hub {
    * time one showed up.
    */
   recordRepositoryId(slug: string, repositoryId: string | null): void {
-    this.db
-      .prepare("UPDATE workspaces SET repository_id = ? WHERE slug = ?")
+    this.stmt("UPDATE workspaces SET repository_id = ? WHERE slug = ?")
       .run(repositoryId, slug);
     /**
      * Binding an identity to a live row retires any opt-out about it (STA-283).
@@ -726,11 +722,8 @@ export class Hub {
     repositoryId: string | null;
     addedAt?: string;
   }): void {
-    this.db
-      .prepare(
-        `INSERT INTO workspaces (slug, prefix, path, kind, added_at, last_seen_at, repository_id)
-         VALUES (?,?,?,?,?,NULL,?)`,
-      )
+    this.stmt(`INSERT INTO workspaces (slug, prefix, path, kind, added_at, last_seen_at, repository_id)
+         VALUES (?,?,?,?,?,NULL,?)`)
             /**
        * `||`, not `??`. An empty string is not a timestamp, and `??` passes it through — from
        * the hub column into `exportRegistry`, onto the wire, into a backup, through a restore
@@ -747,18 +740,14 @@ export class Hub {
    * inside it.
    */
   addOptOut(repositoryId: string, slug: string, reason = "unregistered"): void {
-    this.db
-      .prepare(
-        `INSERT INTO registry_optouts (repository_id, slug, reason, created_at)
+    this.stmt(`INSERT INTO registry_optouts (repository_id, slug, reason, created_at)
          VALUES (?,?,?,?)
-         ON CONFLICT(repository_id) DO UPDATE SET slug = excluded.slug, reason = excluded.reason`,
-      )
+         ON CONFLICT(repository_id) DO UPDATE SET slug = excluded.slug, reason = excluded.reason`)
       .run(repositoryId, slug, reason, nowIso());
   }
 
   listOptOuts(): RegistryOptOut[] {
-    const rows = this.db
-      .prepare("SELECT * FROM registry_optouts ORDER BY created_at, repository_id")
+    const rows = this.stmt("SELECT * FROM registry_optouts ORDER BY created_at, repository_id")
       .all() as Array<{ repository_id: string; slug: string; reason: string; created_at: string }>;
     return rows.map((r) => ({
       repositoryId: r.repository_id,
@@ -771,7 +760,7 @@ export class Hub {
   /** Undo an opt-out, so the next adoption may bring the workspace back. */
   clearOptOut(repositoryId: string): boolean {
     return (
-      this.db.prepare("DELETE FROM registry_optouts WHERE repository_id = ?").run(repositoryId)
+      this.stmt("DELETE FROM registry_optouts WHERE repository_id = ?").run(repositoryId)
         .changes > 0
     );
   }
@@ -1041,7 +1030,7 @@ export class Hub {
    */
   restampPrefix(slug: string, prefix: string, openedDbPath: string): void {
     tx(this.db, () => {
-      const row = this.db.prepare("SELECT slug, path, repository_id FROM workspaces WHERE slug = ?").get(slug) as
+      const row = this.stmt("SELECT slug, path, repository_id FROM workspaces WHERE slug = ?").get(slug) as
         | { slug: string; path: string; repository_id: string | null }
         | undefined;
       if (!row) return;
@@ -1049,7 +1038,7 @@ export class Hub {
         const refusal = absentRowRefusal({ slug: row.slug, repositoryId: row.repository_id }, openedDbPath);
         if (refusal !== null) throw new StapleError("conflict", refusal, { absentRow: row.slug });
       }
-      this.db.prepare("UPDATE workspaces SET prefix = ? WHERE slug = ?").run(prefix, slug);
+      this.stmt("UPDATE workspaces SET prefix = ? WHERE slug = ?").run(prefix, slug);
     });
   }
 
@@ -1099,13 +1088,10 @@ export class Hub {
             };
             const after: CrossLink =
               side === "blocker" ? { ...before, blockerIdentifier: move.to } : { ...before, blockedIdentifier: move.to };
-            this.db.prepare("DELETE FROM cross_links WHERE id = ?").run(row.id);
-            this.db
-              .prepare(
-                `INSERT OR IGNORE INTO cross_links
+            this.stmt("DELETE FROM cross_links WHERE id = ?").run(row.id);
+            this.stmt(`INSERT OR IGNORE INTO cross_links
                    (blocker_ws, blocker_identifier, blocked_ws, blocked_identifier, type, created_at)
-                 VALUES (?,?,?,?, 'blocks', ?)`,
-              )
+                 VALUES (?,?,?,?, 'blocks', ?)`)
               .run(after.blockerWs, after.blockerIdentifier, after.blockedWs, after.blockedIdentifier, row.created_at);
             this.recordCrossLinkChange(before, false);
             this.recordCrossLinkChange(after, true);
@@ -1132,12 +1118,9 @@ export class Hub {
       type: "blocks",
     };
     tx(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT OR IGNORE INTO cross_links
+      this.stmt(`INSERT OR IGNORE INTO cross_links
              (blocker_ws, blocker_identifier, blocked_ws, blocked_identifier, type, created_at)
-           VALUES (?,?,?,?, 'blocks', ?)`,
-        )
+           VALUES (?,?,?,?, 'blocks', ?)`)
         .run(link.blockerWs, link.blockerIdentifier, link.blockedWs, link.blockedIdentifier, nowIso());
       if (record) this.recordCrossLinkChange(link, true);
     });
@@ -1169,16 +1152,13 @@ export class Hub {
   private recordCrossLinkChange(link: CrossLink, present: boolean): void {
     const identity = this.crossLinkIdentityOf(link);
     if (identity === null) return;
-    this.db
-      .prepare(
-        `INSERT INTO cross_link_changes
+    this.stmt(`INSERT INTO cross_link_changes
            (link_key, blocker_repository_id, blocker_identifier, blocked_repository_id,
             blocked_identifier, present, published, changed_at)
          VALUES (?,?,?,?,?,?,0,?)
          ON CONFLICT(link_key) DO UPDATE SET
            present = excluded.present, published = 0, sent_epoch = NULL, sent_version = NULL,
-           changed_at = excluded.changed_at`,
-      )
+           changed_at = excluded.changed_at`)
       .run(
         crossLinkEntityId(identity),
         identity.blockerRepositoryId,
@@ -1192,8 +1172,7 @@ export class Hub {
 
   /** Every cross-link change this machine has recorded. See {@link CrossLinkChange}. */
   listCrossLinkChanges(): CrossLinkChange[] {
-    const rows = this.db
-      .prepare("SELECT * FROM cross_link_changes ORDER BY changed_at, link_key")
+    const rows = this.stmt("SELECT * FROM cross_link_changes ORDER BY changed_at, link_key")
       .all() as Array<{
       link_key: string;
       blocker_repository_id: string;
@@ -1233,11 +1212,8 @@ export class Hub {
   ): void {
     tx(this.db, () => {
       for (const { change, epoch, version } of sends) {
-        this.db
-          .prepare(
-            `UPDATE cross_link_changes SET sent_epoch = ?, sent_version = ?
-              WHERE link_key = ? AND present = ? AND changed_at = ?`,
-          )
+        this.stmt(`UPDATE cross_link_changes SET sent_epoch = ?, sent_version = ?
+              WHERE link_key = ? AND present = ? AND changed_at = ?`)
           .run(epoch, version, change.key, change.present ? 1 : 0, change.changedAt);
       }
     });
@@ -1255,11 +1231,8 @@ export class Hub {
   clearCrossLinkChangesSent(changes: readonly CrossLinkChange[]): void {
     tx(this.db, () => {
       for (const change of changes) {
-        this.db
-          .prepare(
-            `UPDATE cross_link_changes SET sent_epoch = NULL, sent_version = NULL
-              WHERE link_key = ? AND present = ? AND changed_at = ?`,
-          )
+        this.stmt(`UPDATE cross_link_changes SET sent_epoch = NULL, sent_version = NULL
+              WHERE link_key = ? AND present = ? AND changed_at = ?`)
           .run(change.key, change.present ? 1 : 0, change.changedAt);
       }
     });
@@ -1277,17 +1250,11 @@ export class Hub {
     tx(this.db, () => {
       for (const change of changes) {
         if (change.present) {
-          this.db
-            .prepare(
-              "DELETE FROM cross_link_changes WHERE link_key = ? AND present = 1 AND changed_at = ?",
-            )
+          this.stmt("DELETE FROM cross_link_changes WHERE link_key = ? AND present = 1 AND changed_at = ?")
             .run(change.key, change.changedAt);
         } else {
-          this.db
-            .prepare(
-              `UPDATE cross_link_changes SET published = 1
-                WHERE link_key = ? AND present = 0 AND changed_at = ?`,
-            )
+          this.stmt(`UPDATE cross_link_changes SET published = 1
+                WHERE link_key = ? AND present = 0 AND changed_at = ?`)
             .run(change.key, change.changedAt);
         }
       }
@@ -1387,14 +1354,12 @@ export class Hub {
     const blocker = blockerIdentifier.toUpperCase();
     const blocked = blockedIdentifier.toUpperCase();
     return tx(this.db, () => {
-      const row = this.db
-        .prepare("SELECT * FROM cross_links WHERE blocker_identifier = ? AND blocked_identifier = ?")
+      const row = this.stmt("SELECT * FROM cross_links WHERE blocker_identifier = ? AND blocked_identifier = ?")
         .get(blocker, blocked) as
         | { blocker_ws: string; blocker_identifier: string; blocked_ws: string; blocked_identifier: string }
         | undefined;
       if (!row) return undefined;
-      this.db
-        .prepare("DELETE FROM cross_links WHERE blocker_identifier = ? AND blocked_identifier = ?")
+      this.stmt("DELETE FROM cross_links WHERE blocker_identifier = ? AND blocked_identifier = ?")
         .run(blocker, blocked);
       const link: CrossLink = {
         blockerWs: row.blocker_ws,
@@ -1409,8 +1374,7 @@ export class Hub {
   }
 
   listCrossLinks(): CrossLink[] {
-    const rows = this.db
-      .prepare("SELECT * FROM cross_links ORDER BY id")
+    const rows = this.stmt("SELECT * FROM cross_links ORDER BY id")
       .all() as Array<{
       blocker_ws: string;
       blocker_identifier: string;
@@ -1443,8 +1407,7 @@ export class Hub {
   /** Each row also carries when its blocker finished, which tells one close from the next. */
   private crossBlockerRows(identifier: string): Array<CrossBlockerDetail & { resolvedAt: string | null }> {
     const target = this.resolveIdentifier(identifier);
-    const links = this.db
-      .prepare("SELECT * FROM cross_links WHERE blocked_ws = ? AND blocked_identifier = ?")
+    const links = this.stmt("SELECT * FROM cross_links WHERE blocked_ws = ? AND blocked_identifier = ?")
       .all(target.entry.slug, target.identifier) as Array<{
       blocker_ws: string;
       blocker_identifier: string;
@@ -1499,8 +1462,7 @@ export class Hub {
    * cross-workspace dependent whose cross blockers are now all resolved.
    */
   notifyResolved(workspaceSlug: string, identifier: string): void {
-    const dependents = this.db
-      .prepare("SELECT blocked_ws, blocked_identifier FROM cross_links WHERE blocker_ws = ? AND blocker_identifier = ?")
+    const dependents = this.stmt("SELECT blocked_ws, blocked_identifier FROM cross_links WHERE blocker_ws = ? AND blocker_identifier = ?")
       .all(workspaceSlug, identifier.toUpperCase()) as Array<{
       blocked_ws: string;
       blocked_identifier: string;
@@ -1513,11 +1475,8 @@ export class Hub {
         .update(states.map((s) => s.identifier).sort().join(","))
         .digest("hex")
         .slice(0, 32);
-      this.db
-        .prepare(
-          `INSERT OR IGNORE INTO hub_events (kind, payload, dedup_key, created_at)
-           VALUES ('cross_blockers_resolved', ?, ?, ?)`,
-        )
+      this.stmt(`INSERT OR IGNORE INTO hub_events (kind, payload, dedup_key, created_at)
+           VALUES ('cross_blockers_resolved', ?, ?, ?)`)
         .run(
           JSON.stringify({
             workspace: dependent.blocked_ws,
@@ -1565,8 +1524,7 @@ export class Hub {
     payload: Record<string, unknown>;
     createdAt: string;
   }> {
-    const rows = this.db
-      .prepare("SELECT * FROM hub_events WHERE seq > ? ORDER BY seq LIMIT ?")
+    const rows = this.stmt("SELECT * FROM hub_events WHERE seq > ? ORDER BY seq LIMIT ?")
       .all(since, limit) as Array<{ seq: number; kind: string; payload: string; created_at: string }>;
     return rows.map((r) => ({
       seq: r.seq,

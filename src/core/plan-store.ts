@@ -1024,8 +1024,8 @@ export class PlanStore {
     // A store opened without the workspace's prefix (one a sync builds) cannot number horizons.
     if (!this.store.prefix) return;
     // An earlier build's own `idea` kind, used for work that is not a plan record.
-    if (this.db.prepare("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_maturity IS NULL LIMIT 1").get(IDEA_KIND) !== undefined) return;
-    const sync = this.db.prepare("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
+    if (this.store.stmt("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_maturity IS NULL LIMIT 1").get(IDEA_KIND) !== undefined) return;
+    const sync = this.store.stmt("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
     if ((sync?.epoch ?? 0) > 0 && !this.store.journal.deviceIdentity()) return;
     this.store.journaled(() => {
       const ids = this.store.getKinds().map((kind) => kind.id);
@@ -1033,10 +1033,10 @@ export class PlanStore {
       if (!ids.includes(MILESTONE_KIND)) this.store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, null);
       // A workspace that kept its horizons and lost a kind takes the kind back, not a second set:
       // any ranked milestone counts, a removed (cancelled) horizon too, as `planningInitialized` reads it.
-      if (this.db.prepare("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_rank IS NOT NULL LIMIT 1").get(MILESTONE_KIND) !== undefined) return;
+      if (this.store.stmt("SELECT 1 AS hit FROM issues WHERE kind = ? AND plan_rank IS NOT NULL LIMIT 1").get(MILESTONE_KIND) !== undefined) return;
       const repositoryId = readStoredRepositoryId(this.db);
       this.keepIssueCounterPastExisting();
-      const exists = this.db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?");
+      const exists = this.store.stmt("SELECT 1 AS hit FROM issues WHERE id = ?");
       DEFAULT_HORIZONS.forEach((name, index) => {
         // Two devices that set up before hearing of each other make the same records.
         // Isolated in-memory stores without repository identity keep independent random ids.
@@ -1057,14 +1057,14 @@ export class PlanStore {
   private keepIssueCounterPastExisting(): void {
     const prefix = this.store.prefix;
     if (!prefix) return;
-    const stored = this.db.prepare("SELECT value FROM meta WHERE key = 'next_issue_number'").get() as { value: string } | undefined;
+    const stored = this.store.stmt("SELECT value FROM meta WHERE key = 'next_issue_number'").get() as { value: string } | undefined;
     let next = Number(stored?.value ?? "1");
-    for (const row of this.db.prepare("SELECT identifier FROM issues WHERE identifier LIKE ?").all(`${prefix}-%`) as Array<{ identifier: string }>) {
+    for (const row of this.store.stmt("SELECT identifier FROM issues WHERE identifier LIKE ?").all(`${prefix}-%`) as Array<{ identifier: string }>) {
       const number = Number(row.identifier.slice(prefix.length + 1));
       if (Number.isInteger(number) && number >= next) next = number + 1;
     }
     if (String(next) === stored?.value) return;
-    this.db.prepare("INSERT INTO meta (key, value) VALUES ('next_issue_number', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(next));
+    this.store.stmt("INSERT INTO meta (key, value) VALUES ('next_issue_number', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(next));
   }
 
   /** Upgrade the old default bucket through ordinary synchronized issue updates.
@@ -1073,7 +1073,7 @@ export class PlanStore {
    */
   migrateLegacyLater(): void {
     if (!this.enabled()) return;
-    const sync = this.db.prepare("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
+    const sync = this.store.stmt("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
     // A connected workspace must journal this upgrade. If its device is unavailable, sync
     // retries after binding the real journal, rather than making local-only data changes.
     if ((sync?.epoch ?? 0) > 0 && !this.store.journal.deviceIdentity()) return;
@@ -1081,7 +1081,7 @@ export class PlanStore {
     if (legacy.length === 0) return;
     this.store.journaled(() => {
       for (const row of legacy) {
-        const ideas = this.db.prepare("SELECT id FROM issues WHERE plan_horizon_id = ?").all(row.id) as Array<{ id: string }>;
+        const ideas = this.store.stmt("SELECT id FROM issues WHERE plan_horizon_id = ?").all(row.id) as Array<{ id: string }>;
         for (const idea of ideas) this.write(idea.id, { plan_horizon_id: null }, null, "idea_updated", { fields: ["plan_horizon_id"], upgrade: "unscheduled" });
         this.write(row.id, { plan_rank: null }, null, "horizon_updated", { fields: ["plan_rank"], upgrade: "unscheduled" });
       }
@@ -1115,16 +1115,13 @@ export class PlanStore {
    */
   numberIdeas(): void {
     if (!this.enabled()) return;
-    const owed = this.db
-      .prepare(
-        `SELECT id, identifier, kind, plan_idea_number FROM issues
+    const owed = this.store.stmt(`SELECT id, identifier, kind, plan_idea_number FROM issues
           WHERE plan_maturity IS NOT NULL
             AND ((kind = ? AND identifier NOT GLOB 'I-[A-Z]*-[0-9]*') OR (kind <> ? AND plan_idea_number IS NULL))
-          ORDER BY created_at, id`,
-      )
+          ORDER BY created_at, id`)
       .all(IDEA_KIND, IDEA_KIND) as Array<{ id: string; identifier: string; kind: string; plan_idea_number: string | null }>;
     if (owed.length === 0) return;
-    const sync = this.db.prepare("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
+    const sync = this.store.stmt("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
     if ((sync?.epoch ?? 0) > 0 && !this.store.journal.deviceIdentity()) return;
     this.store.journaled(() => {
       for (const record of owed) {
@@ -1132,10 +1129,10 @@ export class PlanStore {
         const now = this.store.journal.mutationAt();
         if (record.kind === IDEA_KIND) {
           moveIdentifier(this.db, record.id, number, now);
-          this.db.prepare("UPDATE issues SET updated_at = ? WHERE id = ?").run(now, record.id);
+          this.store.stmt("UPDATE issues SET updated_at = ? WHERE id = ?").run(now, record.id);
           this.store.journal.record({ entity: "issue", entityId: record.id, verb: "renumber", payload: { identifier: number }, actor: "staple" });
         } else {
-          this.db.prepare("UPDATE issues SET plan_idea_number = ?, updated_at = ? WHERE id = ?").run(number, now, record.id);
+          this.store.stmt("UPDATE issues SET plan_idea_number = ?, updated_at = ? WHERE id = ?").run(number, now, record.id);
           this.store.journal.record({ entity: "issue", entityId: record.id, verb: "update", payload: { planIdeaNumber: number, updatedAt: now }, actor: "staple" });
         }
         insertEvent(this.db, { kind: "idea_numbered", issueId: record.id, actor: "staple", payload: { number, ...(record.kind === IDEA_KIND ? { from: record.identifier } : {}) } });
@@ -1167,7 +1164,7 @@ export class PlanStore {
     const horizons = new Map(this.horizonRows().map((row) => [row.id, { id: row.id, identifier: row.identifier, name: row.title, date: row.target_date, rank: row.plan_rank ?? 0 }]));
     if (horizons.size === 0) return out;
     const memberOf = new Map((this.db.prepare(`SELECT issue_id, milestone_id FROM ${MILESTONE_MEMBERSHIP}`).all() as Array<{ issue_id: string; milestone_id: string }>).map((row) => [row.issue_id, row.milestone_id]));
-    const parentOf = new Map((this.db.prepare("SELECT id, parent_id FROM issues").all() as Array<{ id: string; parent_id: string | null }>).map((row) => [row.id, row.parent_id]));
+    const parentOf = new Map((this.store.stmt("SELECT id, parent_id FROM issues").all() as Array<{ id: string; parent_id: string | null }>).map((row) => [row.id, row.parent_id]));
     for (const id of ids) {
       // A horizon is its own: it never falls under "No horizon".
       const own = horizons.get(id);
@@ -1208,6 +1205,10 @@ export class PlanStore {
 
   /** The whole plan: every horizon in order and every record with its derived facts. */
   view(): PlanView {
+    return this.store.readScope(() => this.viewInScope());
+  }
+
+  private viewInScope(): PlanView {
     const today = this.today();
     if (!this.enabled()) return { enabled: false, today, horizons: [], ideas: [] };
     const facts = this.facts();
@@ -1220,10 +1221,10 @@ export class PlanStore {
     const on = ideas.filter((idea) => idea.horizonId === row.id && idea.stage !== "dropped");
     const lateCount = on.filter((idea) => idea.late).length;
     const memberCount = (
-      this.db.prepare("SELECT COUNT(*) AS n FROM milestone_members WHERE milestone_id = ?").get(row.id) as { n: number }
-    ).n + (this.db.prepare("SELECT COUNT(*) AS n FROM plan_members WHERE milestone_id = ? AND issue_id NOT IN (SELECT issue_id FROM milestone_members)").get(row.id) as { n: number }).n;
+      this.store.stmt("SELECT COUNT(*) AS n FROM milestone_members WHERE milestone_id = ?").get(row.id) as { n: number }
+    ).n + (this.store.stmt("SELECT COUNT(*) AS n FROM plan_members WHERE milestone_id = ? AND issue_id NOT IN (SELECT issue_id FROM milestone_members)").get(row.id) as { n: number }).n;
     const open = this.openWorkOf(row.id);
-    const own = this.db.prepare("SELECT gate_state, acceptance_criteria FROM issues WHERE id = ?").get(row.id) as { gate_state: string | null; acceptance_criteria: string | null };
+    const own = this.store.stmt("SELECT gate_state, acceptance_criteria FROM issues WHERE id = ?").get(row.id) as { gate_state: string | null; acceptance_criteria: string | null };
     const accounting = this.accountingIn(facts, row.id);
     // Its status never derives done while a record it carries holds it (`heldByPlan`).
     const shipped = this.store.categoryOf(row.status) === "done";
@@ -1321,7 +1322,7 @@ export class PlanStore {
     const wanted: string[] = [];
     if (input.scope !== null) wanted.push(input.scope);
     else {
-      const queued = this.db.prepare("SELECT issue_id FROM queue_entries").all() as Array<{ issue_id: string }>;
+      const queued = this.store.stmt("SELECT issue_id FROM queue_entries").all() as Array<{ issue_id: string }>;
       wanted.push(...queued.map((row) => row.issue_id));
     }
     if (input.next !== null) {
@@ -1350,13 +1351,12 @@ export class PlanStore {
   }
 
   private isQueued(issueId: string): boolean {
-    return this.db.prepare("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(issueId) !== undefined;
+    return this.store.stmt("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(issueId) !== undefined;
   }
 
   /** Every tracker issue (never an unpromoted idea), read once per view: the work's subtrees come from this. */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]> } {
-    const all = this.db
-      .prepare("SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at FROM issues")
+    const all = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at FROM issues")
       .all() as unknown as WorkRow[];
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
@@ -1433,8 +1433,8 @@ export class PlanStore {
    * rebuilt too when the day they read dates against moves.
    */
   private facts(): PlanFacts {
-    const { changes } = this.db.prepare("SELECT total_changes() AS changes").get() as { changes: number };
-    const { data_version: version } = this.db.prepare("PRAGMA data_version").get() as { data_version: number };
+    const { changes } = this.store.stmt("SELECT total_changes() AS changes").get() as { changes: number };
+    const { data_version: version } = this.store.stmt("PRAGMA data_version").get() as { data_version: number };
     const key = `${changes}:${version}`;
     if (this.viewMemo?.key === key) return this.viewMemo.facts;
     const facts = this.buildPlanFacts();
@@ -1548,12 +1548,9 @@ export class PlanStore {
   /** Every record that waits to be classified, with its file's name, in one statement: an emptied one is none. */
   private classifications(): Map<string, string> {
     const out = new Map<string, string>();
-    for (const row of this.db
-      .prepare(
-        `SELECT d.issue_id, r.body FROM documents d
+    for (const row of this.store.stmt(`SELECT d.issue_id, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND trim(r.body) <> ''`,
-      )
+          WHERE d.key = ? AND trim(r.body) <> ''`)
       .all(CLASSIFY_KEY) as Array<{ issue_id: string; body: string }>) {
       out.set(row.issue_id, row.body.trim());
     }
@@ -1563,12 +1560,9 @@ export class PlanStore {
   /** Every record's standing proposal to be marked shaped, in one statement: an emptied one is none. */
   private proposals(): Map<string, ShapeProposal> {
     const out = new Map<string, ShapeProposal>();
-    for (const row of this.db
-      .prepare(
-        `SELECT d.issue_id, r.body, r.author, r.created_at FROM documents d
+    for (const row of this.store.stmt(`SELECT d.issue_id, r.body, r.author, r.created_at FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND trim(r.body) <> ''`,
-      )
+          WHERE d.key = ? AND trim(r.body) <> ''`)
       .all(SHAPE_PROPOSAL_KEY) as Array<{ issue_id: string; body: string; author: string | null; created_at: string }>) {
       out.set(row.issue_id, { by: row.author, at: row.created_at, note: row.body.trim() === PROPOSAL_DEFAULT_NOTE ? null : row.body.trim() });
     }
@@ -1891,7 +1885,7 @@ export class PlanStore {
 
   /** The ticket that sparked a record, and the ideas its own work sparked (`plan-provenance.ts`). */
   private provenanceOf(id: string): Pick<IdeaDetail, "sparkedBy" | "sparked"> {
-    const origin = this.db.prepare("SELECT id, parent_id, origin_kind, origin_id FROM issues WHERE id = ?").get(id) as {
+    const origin = this.store.stmt("SELECT id, parent_id, origin_kind, origin_id FROM issues WHERE id = ?").get(id) as {
       id: string;
       parent_id: string | null;
       origin_kind: string;
@@ -1921,8 +1915,7 @@ export class PlanStore {
    * passes the gate's breakdown on its sub-ideas.
    */
   private hasSubIdea(id: string): boolean {
-    const children = this.db
-      .prepare("SELECT kind, status FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND plan_maturity <> 'dropped'")
+    const children = this.store.stmt("SELECT kind, status FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND plan_maturity <> 'dropped'")
       .all(id) as Array<{ kind: string; status: string }>;
     if (children.length === 0) return false;
     const resolved = this.resolvedStatuses();
@@ -1935,7 +1928,7 @@ export class PlanStore {
   }
 
   private issueExists(id: string): boolean {
-    return this.db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(id) !== undefined;
+    return this.store.stmt("SELECT 1 AS hit FROM issues WHERE id = ?").get(id) !== undefined;
   }
 
   private planOf(id: string, idea: IdeaView): Pick<IdeaDetail, "plan" | "completeness" | "missingForShaped" | "planWarnings" | "breakdownRevision" | "scaffold"> {
@@ -2020,10 +2013,8 @@ export class PlanStore {
    * plan reads several documents of every record it shows, so this never resolves a reference.
    */
   private documentBody(id: string, key: string): string | null {
-    this.headBody ??= this.db.prepare(
-      `SELECT r.body FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-        WHERE d.issue_id = ? AND d.key = ?`,
-    );
+    this.headBody ??= this.store.stmt(`SELECT r.body FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
+        WHERE d.issue_id = ? AND d.key = ?`);
     const row = this.headBody.get(id, key) as { body: string } | undefined;
     return row === undefined ? null : row.body;
   }
@@ -2282,14 +2273,14 @@ export class PlanStore {
       let cursor: string | null = parent.id;
       for (let hops = 0; cursor !== null && hops < 64; hops += 1) {
         if (cursor === row.id) throw new StapleError("validation", `${displayRef(parent)} sits under ${displayRef(row)}; an idea cannot be its own ancestor.`);
-        cursor = (this.db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(cursor) as { parent_id: string | null } | undefined)?.parent_id ?? null;
+        cursor = (this.store.stmt("SELECT parent_id FROM issues WHERE id = ?").get(cursor) as { parent_id: string | null } | undefined)?.parent_id ?? null;
       }
     }
     const depth = parent === null ? 0 : parent.depth + 1;
     this.write(row.id, { parent_id: parent?.id ?? null, depth }, actor, "idea_moved", {});
     const walk = (id: string, level: number): void => {
-      for (const child of this.db.prepare("SELECT id FROM issues WHERE parent_id = ?").all(id) as Array<{ id: string }>) {
-        this.db.prepare("UPDATE issues SET depth = ? WHERE id = ?").run(level, child.id);
+      for (const child of this.store.stmt("SELECT id FROM issues WHERE parent_id = ?").all(id) as Array<{ id: string }>) {
+        this.store.stmt("UPDATE issues SET depth = ? WHERE id = ?").run(level, child.id);
         walk(child.id, level + 1);
       }
     };
@@ -2421,8 +2412,7 @@ export class PlanStore {
    */
   private promoteRecord(id: string, kind: string, actor: string | null): void {
     this.store.promoteInPlace(id, kind, actor);
-    const promotedChildren = this.db
-      .prepare("SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND kind <> ?")
+    const promotedChildren = this.store.stmt("SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND kind <> ?")
       .all(id, IDEA_KIND) as Array<{ id: string }>;
     if (promotedChildren.length > 0) this.store.rederiveParents(promotedChildren.map((child) => child.id), "plan", actor);
     this.keepBaselines(id, actor);
@@ -2454,7 +2444,7 @@ export class PlanStore {
     if (reasons.length > 0) {
       throw new StapleError("validation", `${subject} cannot be converted into an idea: ${reasons.join("; ")}.`, { identifier: root.identifier, reasons });
     }
-    const parent = root.parent_id === null ? null : (this.db.prepare("SELECT identifier, kind, plan_maturity FROM issues WHERE id = ?").get(root.parent_id) as { identifier: string; kind: string; plan_maturity: string | null });
+    const parent = root.parent_id === null ? null : (this.store.stmt("SELECT identifier, kind, plan_maturity FROM issues WHERE id = ?").get(root.parent_id) as { identifier: string; kind: string; plan_maturity: string | null });
     const detachedFrom = parent !== null && parent.kind !== IDEA_KIND && parent.plan_maturity === null ? parent.identifier : null;
     const converted: Array<{ from: string; to: string; title: string }> = [];
     this.store.journaled(() => {
@@ -2486,7 +2476,7 @@ export class PlanStore {
   /** Why one record of a conversion cannot become an idea, each as a clause; empty when it can. */
   private conversionProblems(row: PlanRow, isRoot: boolean): string[] {
     const problems: string[] = [];
-    const full = this.db.prepare("SELECT status, started_at, checkout_agent, branch, gate_state FROM issues WHERE id = ?").get(row.id) as {
+    const full = this.store.stmt("SELECT status, started_at, checkout_agent, branch, gate_state FROM issues WHERE id = ?").get(row.id) as {
       status: string;
       started_at: string | null;
       checkout_agent: string | null;
@@ -2510,11 +2500,10 @@ export class PlanStore {
     const waits = named("SELECT i.identifier FROM relations r JOIN issues i ON i.id = r.blocker_id WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY i.identifier");
     if (blocks.length > 0) problems.push(`blocks ${blocks.join(", ")} (an idea neither blocks nor waits; remove the dependency first)`);
     if (waits.length > 0) problems.push(`waits on ${waits.join(", ")} (an idea neither blocks nor waits; remove the dependency first)`);
-    if (this.db.prepare("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(row.id)) problems.push("is in the pickup queue (dequeue it first)");
+    if (this.store.stmt("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(row.id)) problems.push("is in the pickup queue (dequeue it first)");
     const milestones = named("SELECT i.identifier FROM milestone_members m JOIN issues i ON i.id = m.milestone_id WHERE m.issue_id = ?");
     if (milestones.length > 0) problems.push(`is a member of milestone ${milestones.join(", ")} (remove it first)`);
-    const ideas = this.db
-      .prepare("SELECT i.identifier, i.plan_idea_number, i.title FROM plan_links l JOIN issues i ON i.id = l.idea_id WHERE l.issue_id = ? ORDER BY i.created_at")
+    const ideas = this.store.stmt("SELECT i.identifier, i.plan_idea_number, i.title FROM plan_links l JOIN issues i ON i.id = l.idea_id WHERE l.issue_id = ? ORDER BY i.created_at")
       .all(row.id) as Array<{ identifier: string; plan_idea_number: string | null; title: string }>;
     if (ideas.length > 0) problems.push(`is linked to ${ideas.map((idea) => displayRef(idea)).join(", ")} (unlink it first)`);
     return problems;
@@ -2591,14 +2580,11 @@ export class PlanStore {
 
   /** Every record imported from a plan file, with where from, in one statement: a tray read, never a list path. */
   private importSources(): ImportSource[] {
-    const rows = this.db
-      .prepare(
-        `SELECT i.id, i.identifier, i.plan_idea_number, i.title, r.body FROM documents d
+    const rows = this.store.stmt(`SELECT i.id, i.identifier, i.plan_idea_number, i.title, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
            JOIN issues i ON i.id = d.issue_id
           WHERE d.key = ? AND trim(r.body) <> ''
-          ORDER BY r.created_at, i.id`,
-      )
+          ORDER BY r.created_at, i.id`)
       .all(IMPORT_SOURCE_KEY) as Array<{ id: string; identifier: string | null; plan_idea_number: string | null; title: string; body: string }>;
     const out: ImportSource[] = [];
     for (const row of rows) {
@@ -2799,8 +2785,8 @@ export class PlanStore {
     const decisions = parseDecisions(this.documentBody(row.id, DECISIONS_KEY));
     const keys = new Set(sections.breakdown.map((task) => task.key));
     const titles = new Map(sections.breakdown.map((task) => [task.key, task.title]));
-    const identifierOf = (id: string) => (this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? null;
-    const children = (this.db.prepare(`SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL ORDER BY plan_rank`).all(row.id) as Array<{ id: string }>)
+    const identifierOf = (id: string) => (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? null;
+    const children = (this.store.stmt(`SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL ORDER BY plan_rank`).all(row.id) as Array<{ id: string }>)
       .map((child) => this.ideaView(child.id))
       // A held sub-idea waits for its own turn: its parent's Scaffold leaves it, and what is beneath it.
       .filter((child) => child.heldBy === null && child.actions.some((action) => action.id === "scaffold"))
@@ -2812,7 +2798,7 @@ export class PlanStore {
       ...children.flatMap((child) => child.problems.map((problem) => `sub-idea "${child.idea.title}": ${problem}`)),
     ];
     // A held sub-idea is left out, and the preview says so: its parent's epic is made without it.
-    const left = (this.db.prepare(`SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL ORDER BY plan_rank`).all(row.id) as Array<{ id: string }>)
+    const left = (this.store.stmt(`SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL ORDER BY plan_rank`).all(row.id) as Array<{ id: string }>)
       .map((child) => this.ideaView(child.id))
       .filter((child) => child.heldBy !== null && child.state === "shaped")
       .map((child) => `sub-idea "${child.title}" is left out until its turn: ${holdLabel(child.heldBy!)}, ${holdWords(child.heldBy!)}`);
@@ -2982,7 +2968,7 @@ export class PlanStore {
       throw error;
     }
     if (purpose === null) throw new StapleError("validation", notLinked);
-    const identifier = (this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? issueId;
+    const identifier = (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? issueId;
     this.store.journaled(() => {
       writePlanLink(this.db, row.id, issueId, null);
       this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planLinkField(issueId)]: null }, actor: actor ?? null });
@@ -3080,7 +3066,7 @@ export class PlanStore {
   private link(row: PlanRow, issueId: string, actor: string | null, purpose: PlanLinkPurpose = "delivery"): void {
     const previous = planLinkPurposeOf(this.db, row.id, issueId);
     if (previous === purpose) return;
-    const identifier = (this.db.prepare("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string }).identifier;
+    const identifier = (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string }).identifier;
     const value = planLinkValue(actor ?? "unknown", this.store.journal.mutationAt(), purpose);
     writePlanLink(this.db, row.id, issueId, value);
     this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planLinkField(issueId)]: value }, actor: actor ?? null });
@@ -3209,7 +3195,7 @@ export class PlanStore {
     // open work, and this refuses exactly that, and a queued one; planned and done ones may go.
     this.assertRemovable(row);
     this.store.journaled(() => {
-      const on = this.db.prepare("SELECT id FROM issues WHERE plan_maturity IS NOT NULL AND plan_horizon_id = ?").all(row.id) as Array<{ id: string }>;
+      const on = this.store.stmt("SELECT id FROM issues WHERE plan_maturity IS NOT NULL AND plan_horizon_id = ?").all(row.id) as Array<{ id: string }>;
       for (const idea of on) this.write(idea.id, { plan_horizon_id: null }, actor, "idea_updated", { fields: ["plan_horizon_id"] });
       this.settleMembership(actor);
       this.store.updateIssue(row.id, { status: this.store.primaryStatusFor("cancelled") }, actor, undefined, { plan: true });
@@ -3219,7 +3205,7 @@ export class PlanStore {
 
   private assertRemovable(row: PlanRow): void {
     const name = `${row.title} (${row.identifier})`;
-    if (this.db.prepare("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(row.id)) {
+    if (this.store.stmt("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(row.id)) {
       throw new StapleError("validation", `${name} is in the queue. Take it off first (staple queue rm ${row.identifier}), then remove the horizon.`, {
         horizon: row.identifier,
         queued: true,
@@ -3227,8 +3213,7 @@ export class PlanStore {
     }
     const resolved = this.resolvedStatuses();
     const byHand = (
-      this.db
-        .prepare("SELECT i.identifier, i.status FROM milestone_members m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ? ORDER BY m.rank")
+      this.store.stmt("SELECT i.identifier, i.status FROM milestone_members m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ? ORDER BY m.rank")
         .all(row.id) as Array<{ identifier: string; status: string }>
     )
       .filter((member) => !resolved.has(member.status))
@@ -3237,7 +3222,7 @@ export class PlanStore {
     for (const record of this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE plan_maturity IS NOT NULL AND plan_horizon_id = ?`).all(row.id) as unknown as PlanRow[]) {
       const work = [...(record.kind === IDEA_KIND ? [] : [record.id]), ...planLinksOf(this.db, record.id)];
       const open = work.some((id) => {
-        const status = (this.db.prepare("SELECT status FROM issues WHERE id = ?").get(id) as { status: string } | undefined)?.status;
+        const status = (this.store.stmt("SELECT status FROM issues WHERE id = ?").get(id) as { status: string } | undefined)?.status;
         return status !== undefined && !resolved.has(status);
       });
       if (open) placedBy.set(record.id, record.kind === IDEA_KIND ? `the idea "${record.title}" (${record.id})` : record.identifier);
@@ -3263,7 +3248,7 @@ export class PlanStore {
   // ---------- order ----------
 
   private nextRecordRank(): number {
-    const row = this.db.prepare("SELECT MAX(plan_rank) AS rank FROM issues WHERE plan_maturity IS NOT NULL").get() as { rank: number | null };
+    const row = this.store.stmt("SELECT MAX(plan_rank) AS rank FROM issues WHERE plan_maturity IS NOT NULL").get() as { rank: number | null };
     return (row.rank ?? 0) + RANK_STEP;
   }
 

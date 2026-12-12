@@ -519,6 +519,14 @@ export function workspaceAttention(
   workspace: string = store.slug,
   options: { now?: string; home?: string } = {},
 ): AttentionRow[] {
+  return store.readScope(() => workspaceAttentionInScope(store, workspace, options));
+}
+
+function workspaceAttentionInScope(
+  store: WorkspaceStore,
+  workspace: string,
+  options: { now?: string; home?: string },
+): AttentionRow[] {
   const now = options.now ?? nowIso();
   const home = options.home ?? stapleHome();
   const context: AttentionContext = {
