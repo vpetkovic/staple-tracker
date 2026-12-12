@@ -215,7 +215,10 @@ const SIGNALS = process.platform === "win32" ? ${JSON.stringify(launcherSignals(
 if (SIGNALS.reraise) {
   let received = null;
   const origExit = process.exit.bind(process);
+  let reraising = false;
   const reraise = (signal) => {
+    if (reraising) return;
+    reraising = true;
     process.removeAllListeners(signal);
     setTimeout(() => origExit(128 + (constants.signals[signal] ?? 0)), 200).unref();
     process.kill(process.pid, signal);
@@ -225,7 +228,7 @@ if (SIGNALS.reraise) {
       received = received ?? signal;
       // If no runtime shutdown handler is listening (e.g. SIGHUP or a short CLI command),
       // die by the signal immediately; otherwise let the runtime finish shutting down
-      // and re-raise the signal when it calls process.exit().
+      // and re-raise the signal when it exits (via process.exit() or natural drain).
       if (process.listenerCount(signal) <= 1) reraise(signal);
     });
   }
@@ -236,6 +239,15 @@ if (SIGNALS.reraise) {
     }
     return origExit(code);
   };
+  // Cover abort-and-drain commands (such as \`run drive\` and cloud heartbeat) that
+  // handle SIGINT/SIGTERM without calling process.exit() directly.
+  process.once("exit", () => {
+    if (received && !reraising) {
+      reraising = true;
+      process.removeAllListeners(received);
+      process.kill(process.pid, received);
+    }
+  });
 }
 
 process.argv[1] = entry;

@@ -13,8 +13,8 @@
  * `platform` is injectable, so all three rows are provable on one OS.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   LAUNCHER_MARKER,
@@ -266,5 +266,47 @@ describe("what the launcher does with signals (STA-255)", () => {
     installLauncher({ binDir: join(scratch, "win"), platform: "win32" });
     expect(readFileSync(join(binDir, "staple"), "utf8")).toContain(table);
     expect(readFileSync(join(scratch, "win", "staple-launcher.mjs"), "utf8")).toContain(table);
+  });
+
+  it("re-raises SIGINT on POSIX even when an abort-and-drain command exits without calling process.exit()", async () => {
+    if (process.platform === "win32") return;
+    const payloadDir = writeFakePayload(join(scratch, "drain-payload"), "1.0.0");
+    const entry = join(payloadDir, "staple.mjs");
+    writeFileSync(
+      entry,
+      [
+        "#!/usr/bin/env node",
+        'const timer = setInterval(() => {}, 1000);',
+        'process.on("SIGINT", () => {',
+        '  clearInterval(timer);',
+        '  process.stderr.write("drained\\n");',
+        '});',
+        'process.stdout.write("READY\\n");',
+        "",
+      ].join("\n"),
+    );
+    chmodSync(entry, 0o755);
+    installRuntime({ home, binDir, from: payloadDir });
+
+    const child = spawn(join(binDir, "staple"), [], {
+      env: { ...process.env, STAPLE_HOME: home },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+    child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveExit) =>
+      child.on("exit", (code, signal) => resolveExit({ code, signal })),
+    );
+    const deadline = Date.now() + 10_000;
+    while (!stdout.includes("READY") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    expect(stdout).toContain("READY");
+    child.kill("SIGINT");
+    const outcome = await Promise.race([
+      exited,
+      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 10_000)),
+    ]);
+    expect(outcome).toEqual({ code: null, signal: "SIGINT" });
+    expect(stderr).toContain("drained");
   });
 });

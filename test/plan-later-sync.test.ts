@@ -44,3 +44,31 @@ it("upgrades Later on open and synchronizes Unscheduled ideas and retained hand 
     expect(machine.db.prepare("SELECT * FROM sync_conflicts WHERE resolved_at IS NULL").all(), machine.label).toEqual([]);
   }
 });
+
+it("openWorkspace upgradeRecords stamp still runs when an unnumbered idea arrives with no local event", () => {
+  const repo = "5eed0000-0000-4000-8000-0000000007a3";
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: repo }), repo);
+  const a = fleet.machine("a");
+  a.use();
+  // First open writes the upgradeRecords stamp.
+  {
+    const opened = openWorkspace(a.dbPath);
+    opened.store.db.close();
+  }
+  // Simulate a remote/hydrated unnumbered idea landing directly in issues with zero new rows in events.
+  const now = "2026-12-10T00:00:00.000Z";
+  a.db
+    .prepare(
+      `INSERT INTO issues (id, identifier, title, normalized_title, status, kind, priority, plan_maturity, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'backlog', 'idea', 'medium', 'raw', ?, ?)`,
+    )
+    .run("remote-unnumbered-idea", "~remote-draft", "Remote draft idea", "remote draft idea", now, now);
+
+  const reopened = openWorkspace(a.dbPath);
+  try {
+    const issue = reopened.store.getIssue("remote-unnumbered-idea");
+    expect(issue.identifier).toMatch(/^I-[A-Z]+-\d+$/);
+  } finally {
+    reopened.store.db.close();
+  }
+});
