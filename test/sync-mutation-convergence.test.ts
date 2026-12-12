@@ -71,8 +71,9 @@ const READS: Record<StoreName, readonly string[]> = {
   WorkspaceStore: [
     "externalLinks", "journaled", "getStatuses", "getKinds", "kindAppearance", "getKindsWithAppearance", "kindOrder", "defaultKind",
     "statusOrder", "openStatusOrder", "inboxPickupOrder", "checkoutExpectedStatuses", "categoryOf", "isResolvedStatus",
-    "isActiveStatus", "primaryStatusFor", "assertConfiguredStatus", "assertConfiguredKind", "statusUsageCount",
-    "kindUsageCount", "getSetting", "settingValue", "settingValues", "unknownSettingKeys", "ignoredPlanFiles", "movedOff", "removedByRestore", "getIssue",
+    "isActiveStatus", "primaryStatusFor", "assertConfiguredStatus", "assertConfiguredKind", "statusUsageCount", "statusUsageCounts",
+    "kindUsageCount", "kindUsageCounts", "getSetting", "settingValue", "settingValues", "unknownSettingKeys", "ignoredPlanFiles", "movedOff", "removedByRestore", "getIssue", "issuesById", "listGraphNodes", "presentationOrder",
+    "readScope", "inScope", "stmt",
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "queuedBy", "claimActivity",
     "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "listCommentsPage",

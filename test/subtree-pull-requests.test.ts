@@ -172,28 +172,40 @@ describe("a parent's subtree pull requests", () => {
     const { store, link } = setup();
     const small = store.createIssue({ title: "Small" });
     link(store.createIssue({ title: "Only child", parent: small.id }).identifier, 99);
-    const prepare = vi.spyOn(store.db, "prepare");
-    subtreePullRequestsFor(store, [small.id]);
-    const one = prepare.mock.calls.length;
-    prepare.mockClear();
-    const roots = [store.createIssue({ title: "Epic 1" }), store.createIssue({ title: "Epic 2" })];
-    for (const root of roots) {
-      let parent = root;
-      for (let depth = 0; depth < 4; depth++) {
-        for (let n = 0; n < 5; n++) link(store.createIssue({ title: `Child ${root.title} ${depth}.${n}`, parent: parent.id }).identifier, 100 + depth * 10 + n);
-        parent = store.createIssue({ title: `Level ${root.title} ${depth}`, parent: parent.id });
-      }
+    // Watch statement executions rather than `db.prepare`: cached statements are compiled once
+    // and reused across calls, so counting `get`/`all` verifies the actual query count.
+    const proto = Object.getPrototypeOf(store.db.prepare("SELECT 1")) as Record<"get" | "all", (...args: unknown[]) => unknown>;
+    const originals = { get: proto.get, all: proto.all };
+    let executed: string[] = [];
+    for (const verb of ["get", "all"] as const) {
+      proto[verb] = function (this: { sourceSQL?: string }, ...args: unknown[]) {
+        if (typeof this.sourceSQL === "string") executed.push(this.sourceSQL);
+        return originals[verb].apply(this, args);
+      };
     }
-    prepare.mockClear();
-    const sets = subtreePullRequestsFor(store, roots.map((r) => r.id));
-    // The subtree walk and the pull request read: one each, plus the planning check, which
-    // looks for a horizon in the issues table.
-    expect(prepare.mock.calls.filter(([sql]) => /\b(?:issues|external_links)\b/.test(String(sql)))).toHaveLength(3);
-    expect(prepare).toHaveBeenCalledTimes(one);
-    prepare.mockRestore();
-    expect(sets.get(roots[0]!.id)).toHaveLength(20);
-    expect(sets.get(roots[1]!.id)!.map((p) => p.key)).toEqual(sets.get(roots[0]!.id)!.map((p) => p.key));
-    store.db.close();
+    try {
+      subtreePullRequestsFor(store, [small.id]);
+      const one = executed.length;
+      const roots = [store.createIssue({ title: "Epic 1" }), store.createIssue({ title: "Epic 2" })];
+      for (const root of roots) {
+        let parent = root;
+        for (let depth = 0; depth < 4; depth++) {
+          for (let n = 0; n < 5; n++) link(store.createIssue({ title: `Child ${root.title} ${depth}.${n}`, parent: parent.id }).identifier, 100 + depth * 10 + n);
+          parent = store.createIssue({ title: `Level ${root.title} ${depth}`, parent: parent.id });
+        }
+      }
+      executed = [];
+      const sets = subtreePullRequestsFor(store, roots.map((r) => r.id));
+      // The subtree walk and the pull request read: one each, plus the planning check, which
+      // looks for a horizon in the issues table.
+      expect(executed.filter((sql) => /\b(?:issues|external_links)\b/.test(sql))).toHaveLength(3);
+      expect(executed).toHaveLength(one);
+      expect(sets.get(roots[0]!.id)).toHaveLength(20);
+      expect(sets.get(roots[1]!.id)!.map((p) => p.key)).toEqual(sets.get(roots[0]!.id)!.map((p) => p.key));
+    } finally {
+      Object.assign(proto, originals);
+      store.db.close();
+    }
   });
 
   it("says a pull request's checks only when they need attention", () => {
