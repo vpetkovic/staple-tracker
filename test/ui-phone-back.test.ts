@@ -857,7 +857,11 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     await p.goto(`${origin}/?view=tasks&token=${token}`, { waitUntil: "networkidle" });
     await settle(p, 500);
     expect(reads.length).toBeGreaterThan(0);
-    for (const url of reads) expect(new URL(url).searchParams.get("ws"), url).toBeTruthy();
+    // Each read names its workspace, or asks for every workspace's at once (`all=1`).
+    for (const url of reads) {
+      const params = new URL(url).searchParams;
+      expect(params.get("ws") || params.get("all") === "1", url).toBeTruthy();
+    }
     await context.close();
   }, 30_000);
 
