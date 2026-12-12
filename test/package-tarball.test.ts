@@ -194,23 +194,28 @@ describe("the packed artifact", () => {
       expect(entry).toMatch(/^chunks\/[\w.-]+\.mjs$/);
     }
     expect(hashed.length).toBeGreaterThan(0);
-    // Three shapes, and only three. The bundle pair (index-<hash>.js/css); the
-    // two Geist variable fonts vendored by the design layer (STA-86) — which are
-    // emitted by Vite as content-hashed assets exactly like the bundle is; and
-    // `icon-previews.generated-<hash>.js`, the LAZY chunk R5d (STA-184) split the
-    // Lucide components into so the glyph picker can preview the whole catalog
-    // without the main view carrying ~140 kB gzipped of icons it never draws
-    // (design/web-ui.md, "Glyph picker"). It ships because the picker fetches it at
-    // runtime; a build that folded it back into the bundle is the regression.
-    // Anything else appearing under assets/ is a payload regression, which is the
+    // Three shapes, and only three. The first bundle (index-<hash>.js/css, the Tasks
+    // page); the LAZY chunks the page loads when it first needs them
+    // (chunk-<name>-<hash>.js, plus a stylesheet for the few that carry one): every other
+    // view, the detail drawer, the dialogs, and `icon-previews.generated`, the Lucide
+    // components the glyph picker previews (design/web-ui.md, "Glyph picker"); and the two
+    // Geist variable fonts vendored by the design layer, content-hashed like the
+    // rest. Anything else appearing under assets/ is a payload regression, which is the
     // whole point of matching by shape instead of counting files.
     for (const entry of hashed) {
       expect(entry).toMatch(
-        /^assets\/assets\/(index-[\w-]+\.(js|css)|icon-previews\.generated-[\w-]+\.js|Geist(Mono)?-Variable-[\w-]+\.woff2)$/,
+        /^assets\/assets\/(index-[\w-]{8}\.(js|css)|chunk-[\w.-]+-[\w-]{8}\.(js|css)|Geist(Mono)?-Variable-[\w-]+\.woff2)$/,
       );
     }
-    // The lazy chunk is exactly one file, and it is separate from the bundle.
-    expect(hashed.filter((entry) => entry.includes("icon-previews.generated-"))).toHaveLength(1);
+    // Exactly one first bundle: a second `index-` file would be a lazy chunk named like the
+    // entry, which is what the `chunk-` prefix (vite.config.ts) exists to rule out.
+    expect(hashed.filter((entry) => /\/index-[\w-]+\.js$/.test(entry))).toHaveLength(1);
+    expect(hashed.filter((entry) => /\/index-[\w-]+\.css$/.test(entry))).toHaveLength(1);
+    // The heavy surfaces are split out of the first bundle, each once. A build that folded
+    // one back in (a static import of a view, the drawer or the icon catalog) is the regression.
+    for (const lazy of ["GraphView", "IssueDetailPanel", "SettingsDialog", "icon-catalog", "icon-previews.generated"]) {
+      expect(hashed.filter((entry) => entry.startsWith(`assets/assets/chunk-${lazy}-`) && entry.endsWith(".js")), lazy).toHaveLength(1);
+    }
     // Named explicitly so a font silently failing to bundle — which degrades the
     // whole app to a fallback typeface without breaking anything — fails here.
     expect(hashed.filter((entry) => entry.endsWith(".woff2"))).toHaveLength(2);

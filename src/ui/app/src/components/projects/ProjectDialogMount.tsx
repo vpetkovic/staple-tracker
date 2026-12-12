@@ -6,7 +6,10 @@
  */
 import { useEffect, useState } from "react";
 import { onOpenProjectDialog, type ProjectDialogRequest } from "@/lib/shell-events";
-import { ProjectDialog } from "./ProjectDialog";
+import { lazyNamed } from "@/lib/lazy";
+
+/** The project dialog loads the first time it opens. */
+const ProjectDialog = lazyNamed(() => import("./ProjectDialog"), "ProjectDialog").Component;
 import { useBackToClose } from "@/lib/back-to-close";
 
 export function ProjectDialogMount() {

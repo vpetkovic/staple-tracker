@@ -60,7 +60,8 @@ import { isTyping } from "@/lib/keyboard";
 import { useSession, type Selection, type StapleSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { loadMode, otherMode, panelClass, presentationFor, saveMode, SHEET_BELOW, type DetailMode } from "./drawer";
-import { IssueDetailPanel } from "./IssueDetailPanel";
+import { lazyNamed } from "@/lib/lazy";
+import { LoadingState } from "@/views/ViewChrome";
 import { focusRow } from "./focus-return";
 import { neighbours, type NavTarget } from "./navigation";
 import "./detail.css";
@@ -229,6 +230,14 @@ function useIssueAddress(session: StapleSession): void {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 }
+
+/**
+ * The panel, its tabs and everything they draw (the relations canvas, the document diff) load
+ * with this chunk; the page fetches it once idle (lib/lazy.ts), so the first open does not wait.
+ */
+const Panel = lazyNamed(() => import("./IssueDetailPanel"), "IssueDetailPanel", <LoadingState rows={6} />);
+// A page that arrives with a ticket open fetches the panel alongside its first data.
+if (typeof window !== "undefined" && readIssueUrl(window.location.search) !== null) void Panel.preload().catch(() => {});
 
 export function IssueDetailMount() {
   const session = useSession();
@@ -419,22 +428,22 @@ export function IssueDetailMount() {
           </VisuallyHidden.Root>
 
           {selection ? (
-            <IssueDetailPanel
-              // Keyed by the selected issue: tab state like a half-picked status, an
-              // armed restore, or a document key must not survive an issue switch.
-              // Opening a blocker chip from inside the panel is a real navigation and
-              // has to arrive at a clean panel — while the mode, held above this
-              // boundary, correctly does not reset.
-              key={`${selection.workspace}:${selection.ref}`}
-              selection={selection}
-              mode={mode}
-              presentation={presentation}
-              onToggleMode={toggleMode}
-              nav={nav}
-              onNavigate={navigate}
-              onClose={session.close}
-              onAuthError={onAuthError}
-            />
+          <Panel.Component
+            // Keyed by the selected issue: tab state like a half-picked status, an
+            // armed restore, or a document key must not survive an issue switch.
+            // Opening a blocker chip from inside the panel is a real navigation and
+            // has to arrive at a clean panel — while the mode, held above this
+            // boundary, correctly does not reset.
+            key={`${selection.workspace}:${selection.ref}`}
+            selection={selection}
+            mode={mode}
+            presentation={presentation}
+            onToggleMode={toggleMode}
+            nav={nav}
+            onNavigate={navigate}
+            onClose={session.close}
+            onAuthError={onAuthError}
+          />
           ) : null}
           {/* A run that ended, inside the modal: in its flow and its focus order (RunStopNotices). */}
           {selection ? <RunStopNotices placement="drawer" /> : null}

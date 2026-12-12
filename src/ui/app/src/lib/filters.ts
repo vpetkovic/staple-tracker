@@ -251,19 +251,37 @@ export function handoffRiskOf(row: IssueRow): HandoffRisk | null {
     : null;
 }
 
-/** Count matches for a fixed value list, in one pass over the rows. */
-function tally(
+/**
+ * What a row counts toward in a dimension: its one value, the several it has (labels), or
+ * none. Values are compared after `fold` (lower-casing for names), the same rule `matches`
+ * applies, so the count and the filter can never disagree.
+ */
+export type RowKeys = (row: IssueRow) => string | readonly string[] | null | undefined;
+
+/**
+ * Count matches for a value list in ONE pass over the rows: each row names what it counts
+ * toward and that bucket moves. Asking every value of every row was rows × values, which
+ * the label and assignee menus paid on every render of a long list.
+ */
+export function tallyKeys(
   rows: readonly IssueRow[],
   values: readonly string[],
-  matches: (row: IssueRow, value: string) => boolean,
+  keysOf: RowKeys,
+  fold: (value: string) => string = (value) => value,
 ): Map<string, number> {
-  const counts = new Map<string, number>(values.map((value) => [value, 0]));
+  const buckets = new Map<string, number>(values.map((value) => [fold(value), 0]));
+  const bump = (key: string) => {
+    const count = buckets.get(key);
+    if (count !== undefined) buckets.set(key, count + 1);
+  };
   for (const row of rows) {
-    for (const value of values) {
-      if (matches(row, value)) counts.set(value, (counts.get(value) ?? 0) + 1);
-    }
+    const keys = keysOf(row);
+    if (keys === null || keys === undefined) continue;
+    if (typeof keys === "string") bump(keys);
+    // A row counts once per value, however many of its labels fold to it.
+    else for (const key of new Set(keys)) bump(key);
   }
-  return counts;
+  return new Map(values.map((value) => [value, buckets.get(fold(value)) ?? 0]));
 }
 
 /** Options for a closed enum: every member, always, whether or not a row uses it. */
@@ -271,9 +289,9 @@ function closedOptions(
   rows: readonly IssueRow[],
   values: readonly string[],
   label: (value: string) => string,
-  matches: (row: IssueRow, value: string) => boolean,
+  keysOf: RowKeys,
 ): FilterOption[] {
-  const counts = tally(rows, values, matches);
+  const counts = tallyKeys(rows, values, keysOf);
   return values.map((value) => ({ value, label: label(value), count: counts.get(value) ?? 0 }));
 }
 
@@ -296,6 +314,8 @@ const GATE_LABELS: Record<string, string> = {
  * and the pickup section read, so the filter can never select a row the tree would not
  * caption, or miss one it would.
  */
+const gateKeys = (row: IssueRow): string[] => GATE_FILTER_VALUES.filter((value) => matchGate(row, value));
+
 const matchGate = (row: IssueRow, value: string) =>
   value === "awaiting" ? isGateParked(row) : value === "queued" && isQueuedBehindGate(row);
 
@@ -368,7 +388,7 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
         rows,
         [...OPEN_STATUS_ORDER, ...RESOLVED_STATUSES],
         (value) => STATUS_LABELS[value as IssueStatus] ?? titleCase(value),
-        matchStatus,
+        (row) => row.issue.status,
       ),
     matches: matchStatus,
     format: (value) => STATUS_LABELS[value as IssueStatus] ?? titleCase(value),
@@ -381,7 +401,7 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
   {
     id: "blocked",
     label: "Blocked",
-    options: (rows) => closedOptions(rows, [BLOCKED_VALUE], () => BLOCKED_LABEL, matchBlocked),
+    options: (rows) => closedOptions(rows, [BLOCKED_VALUE], () => BLOCKED_LABEL, (row) => (isBlockedRow(row) ? BLOCKED_VALUE : null)),
     matches: matchBlocked,
     format: () => BLOCKED_LABEL,
   },
@@ -436,7 +456,7 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
             a.localeCompare(b),
         );
       const values = [...known, ...unknown];
-      const counts = tally(rows, values, matchKind);
+      const counts = tallyKeys(rows, values, (row) => row.issue.kind);
       return values.map((value) => ({
         value,
         label: kindLabel(value),
@@ -467,7 +487,7 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
       if (ranked.size === 0) return [];
       const values = [...ranked.keys()].sort((a, b) => ranked.get(a)! - ranked.get(b)! || a.localeCompare(b));
       values.push(NO_HORIZON);
-      const counts = tally(rows, values, matchHorizon);
+      const counts = tallyKeys(rows, values, (row) => (row.horizon ? row.horizon.name : NO_HORIZON));
       return values.map((value) => ({ value, label: value === NO_HORIZON ? "No horizon" : value, count: counts.get(value) ?? 0 }));
     },
     matches: matchHorizon,
@@ -491,7 +511,8 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
         if (!canonical.has(key)) canonical.set(key, who);
       }
       const names = [...canonical.values()].sort((a, b) => a.localeCompare(b));
-      const counts = tally(rows, names, matchAssignee);
+      const lower = (name: string) => name.toLowerCase();
+      const counts = tallyKeys(rows, names, (row) => (row.issue.assignee ? lower(row.issue.assignee) : null), lower);
       const options: FilterOption[] = names.map((name) => ({
         value: name,
         label: name,
@@ -516,7 +537,7 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
         rows,
         ISSUE_PRIORITIES,
         (value) => PRIORITY_LABELS[value as IssuePriority] ?? titleCase(value),
-        matchPriority,
+        (row) => row.issue.priority,
       ),
     matches: matchPriority,
     format: (value) => PRIORITY_LABELS[value as IssuePriority] ?? titleCase(value),
@@ -533,7 +554,8 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
         }
       }
       const labels = [...canonical.values()].sort((a, b) => a.localeCompare(b));
-      const counts = tally(rows, labels, matchLabel);
+      const lower = (label: string) => label.toLowerCase();
+      const counts = tallyKeys(rows, labels, (row) => row.issue.labels.map(lower), lower);
       return labels.map((label) => ({ value: label, label, count: counts.get(label) ?? 0 }));
     },
     matches: matchLabel,
@@ -543,7 +565,7 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
     id: "claim",
     label: "Claim",
     options: (rows) =>
-      closedOptions(rows, CLAIM_STATES, (value) => CLAIM_LABELS[value as ClaimState] ?? value, matchClaim),
+      closedOptions(rows, CLAIM_STATES, (value) => CLAIM_LABELS[value as ClaimState] ?? value, claimStateOf),
     matches: matchClaim,
     format: (value) => CLAIM_LABELS[value as ClaimState] ?? value,
   },
@@ -563,7 +585,7 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
     id: "handoff",
     label: "Handoff",
     options: (rows) =>
-      closedOptions(rows, HANDOFF_RISKS, (value) => HANDOFF_LABELS[value as HandoffRisk] ?? value, matchHandoff),
+      closedOptions(rows, HANDOFF_RISKS, (value) => HANDOFF_LABELS[value as HandoffRisk] ?? value, handoffRiskOf),
     matches: matchHandoff,
     format: (value) => HANDOFF_LABELS[value as HandoffRisk] ?? value,
   },
@@ -609,7 +631,7 @@ export const FILTER_DIMENSIONS: readonly FilterDimension[] = [
     id: "gate",
     label: "Gate",
     options: (rows) =>
-      closedOptions(rows, GATE_FILTER_VALUES, (value) => GATE_LABELS[value] ?? value, matchGate),
+      closedOptions(rows, GATE_FILTER_VALUES, (value) => GATE_LABELS[value] ?? value, gateKeys),
     matches: matchGate,
     format: (value) => GATE_LABELS[value] ?? value,
   },

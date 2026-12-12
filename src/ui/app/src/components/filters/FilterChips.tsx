@@ -217,8 +217,15 @@ export function FilterChipStrip({
    */
   const strip = useRef<HTMLDivElement>(null);
   const onSignature = [...litPresets.map((preset) => preset.id), ...chips.map((chip) => `${chip.dimension}:${chip.value}`)].join("|");
+  /*
+   * Only a strip that is off its start is moved: writing `scrollLeft` forces a layout of the
+   * whole page, and the text chip changes on every keystroke of a search.
+   */
+  const scrolled = useRef(false);
   useLayoutEffect(() => {
-    if (strip.current) strip.current.scrollLeft = 0;
+    if (!strip.current || !scrolled.current) return;
+    strip.current.scrollLeft = 0;
+    scrolled.current = false;
   }, [onSignature]);
 
   /** One quick filter. "My tasks" with nobody known as "me" asks first, once, then filters. */
@@ -250,6 +257,7 @@ export function FilterChipStrip({
   return (
     <div
       ref={strip}
+      onScroll={(event) => (scrolled.current = event.currentTarget.scrollLeft !== 0)}
       data-filter-chips
       role="toolbar"
       aria-label="Quick filters"

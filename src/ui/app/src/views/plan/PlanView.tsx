@@ -13,9 +13,10 @@
  * lets it set maturity, horizons, dates and the baseline that an agent may not.
  */
 import { Plus, Search, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
+import { useDeferredWrite } from "@/lib/deferred-write";
 import { PlainCard } from "@/components/plain/PlainCard";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
@@ -83,6 +84,7 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
   });
   const frame = useRef<HTMLDivElement>(null);
   const scrollReady = useRef(false);
+  const deferScroll = useDeferredWrite(200);
   const restored = useRef(false);
   const chooseLens = (next: Lens) => {
     scrollReady.current = false;
@@ -120,7 +122,9 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
     if (!target.matches("[data-plan-board], [data-plan-timeline-frame], [data-plan-scroll-key]")) return;
     const key = target.dataset.planScrollKey ? `${lens}:${target.dataset.planScrollKey}` : lens;
     memory.current.scroll[key] = { left: target.scrollLeft, top: target.scrollTop };
-    savePlanMemory(workspace, memory.current);
+    // Once the scrolling stops, not per frame; only the positions, over what is stored then.
+    const scroll = { ...memory.current.scroll };
+    deferScroll(() => savePlanMemory(workspace, { ...loadPlanMemory(workspace), scroll }));
   };
   useLayoutEffect(() => {
     scrollReady.current = false;
@@ -252,7 +256,7 @@ const LENS_HOLDS: Record<Lens, (idea: IdeaData, plan: PlanData) => boolean> = {
 
 /** The active lens, drawn from the plan narrowed to the focus and the filter text. */
 export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<BoardProps, "filtering"> & { lens: Lens; focus: PlanFocus; text: string; onClear: () => void }) {
-  const shown = focusPlan(plan, focus, text);
+  const shown = useMemo(() => focusPlan(plan, focus, text), [plan, focus, text]);
   const filtering = focusing(focus, text);
   if (filtering && !shown.ideas.some((idea) => LENS_HOLDS[lens](idea, shown))) {
     const nothing = (
@@ -336,7 +340,7 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
   const { ref, width } = useElementWidth<HTMLDivElement>();
   // The segmented control under the phone width of the Plan container; before it is measured, the shell's.
   const sheet = width === null ? !desk : width < PLAN_WIDTH.phone;
-  const counts = focusCounts(plan);
+  const counts = useMemo(() => focusCounts(plan), [plan]);
   const lenses = LENSES.map((item) => ({ ...item, count: item.id === "ideas" ? plan.ideas.filter((idea) => inIdeasLens(plan, idea)).length : item.id === "horizons" ? plan.horizons.length : null }));
   // A pill with nothing to show is left out, unless it is the one on: it stays so it can be turned off.
   const pills = PILLS.filter((pill) => counts[pill.id] > 0 || focus === pill.id);

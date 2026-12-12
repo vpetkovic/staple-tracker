@@ -14,7 +14,7 @@ import { Markdown } from "@/lib/markdown";
 import type { InstructionSource, ResolvedInstruction } from "@/lib/types";
 import { cn } from "./parts/cn";
 import { DetailCard, RelativeTime, SectionHeading } from "./parts";
-import { openDetailTab } from "./tabs/registry";
+import { openDetailTab } from "./tabs/open-tab";
 
 /** Where an instruction comes from, in words: "This ticket", "Parent", "Milestone", "Run". */
 export function sourceLabel(source: InstructionSource, kind: string): string {

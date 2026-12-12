@@ -144,9 +144,9 @@ export const VIEW_PACKAGES_FILE = "packages.json";
 export async function buildViews(options: { outDir?: string } = {}): Promise<{ files: string[]; packages: string[] }> {
   const outDir = resolve(options.outDir ?? VIEWS_DIST_DIR);
   mkdirSync(outDir, { recursive: true });
-  const files: string[] = [];
   const packages = new Set<string>();
-  for (const view of VIEWS) files.push(await buildView(view.name, outDir, packages));
+  // The views share nothing but the package list, so they build at once; `files` keeps their order.
+  const files = await Promise.all(VIEWS.map((view) => buildView(view.name, outDir, packages)));
   const sorted = [...packages].sort();
   writeReplacing(join(outDir, VIEW_PACKAGES_FILE), `${JSON.stringify(sorted, null, 2)}\n`);
   return { files, packages: sorted };

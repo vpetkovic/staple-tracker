@@ -9,7 +9,7 @@
  * WAVE 2: use `useResource` for anything you fetch. It participates in the refresh for
  * free, and it hands AuthError up to the shell instead of swallowing it.
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AuthError, getPoll } from "./api";
 
 const POLL_INTERVAL_MS = 1500;
@@ -283,7 +283,14 @@ export function useResource<T>(
     const controller = new AbortController();
     loadRef.current(controller.signal).then(
       (next) => {
-        if (alive) setHeld({ data: next, error: undefined, loading: false, answered: scope });
+        if (!alive) return;
+        // The same answer again (a constant for a read with nothing to ask) keeps what is held,
+        // so the page does not re-render for it.
+        setHeld((prev) =>
+          prev.data === next && prev.answered === scope && !prev.loading && prev.error === undefined
+            ? prev
+            : { data: next, error: undefined, loading: false, answered: scope },
+        );
       },
       (caught: unknown) => {
         if (!alive || controller.signal.aborted) return;
@@ -306,5 +313,7 @@ export function useResource<T>(
   }, [...deps, nonce]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { ...readFor(held, scope), reload };
+  // One object per answer, so a consumer that depends on the resource (a context value, a
+  // memo) is not woken by a render that changed nothing about it.
+  return useMemo(() => ({ ...readFor(held, scope), reload }), [held, scope, reload]);
 }

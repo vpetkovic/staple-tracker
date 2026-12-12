@@ -29,7 +29,7 @@ import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { useRuns } from "@/lib/runs";
 import { useConnection } from "@/lib/useStaple";
-import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, navigateTo, useSession, type ViewName } from "@/lib/session";
+import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useTheme } from "@/lib/theme";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
@@ -242,7 +242,7 @@ export function MoreSheetRows({
 
 /** The scope's projects: tap one to narrow Tasks to it, its gear for its settings, then New project. */
 function MoreSheetProjects({ onClose, onCloseThen }: { onClose: () => void; onCloseThen: (open: () => void) => void }) {
-  const session = useSession();
+  const session = useSessionNav();
   const projects = useScopeProjects();
   return (
     <SheetSection id="projects" label="Projects">
@@ -390,7 +390,7 @@ export function MoreSheetBody({
   onClose: () => void;
   onCloseThen: (open: () => void) => void;
 }) {
-  const session = useSession();
+  const session = useSessionNav();
   const { machine, foot } = moreSheetViews(session.planningEnabled);
   return (
     <>
@@ -402,7 +402,7 @@ export function MoreSheetBody({
 }
 
 export function ViewTabBar() {
-  const session = useSession();
+  const session = useSessionNav();
   const { waiting, unseen } = useInboxBadge();
   const connection = useConnection();
   const { live } = useRuns();

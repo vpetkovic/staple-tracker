@@ -22,7 +22,7 @@ import { RunSettingDialog, runSettingLabel } from "@/views/plan/RunSetting";
 import { horizonActionItems, planActionItems, planPrimary, type PlanItem } from "./plain-actions";
 import { DeliveredMark } from "./ShippedMark";
 import { STATE_WORDS, requestScaffold } from "./plan-record";
-import { openDetailTab } from "./tabs/registry";
+import { openDetailTab } from "./tabs/open-tab";
 
 /** What a plan item does when chosen: its write, or opening the epic the record became. */
 function useChoose(workspace: string, controller: IssueActionsController, epicRef: string | null) {

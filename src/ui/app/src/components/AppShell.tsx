@@ -77,7 +77,7 @@ import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { onCloudStatusChanged, openCommandPalette, openCreateIssue } from "@/lib/shell-events";
-import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSession, viewControls, viewLabel } from "@/lib/session";
+import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSessionNav, viewControls, viewLabel } from "@/lib/session";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useIsDesk } from "@/lib/use-media";
@@ -135,7 +135,7 @@ export function TopBar({
   hubCloud: HubCloudReport | null;
   onSyncNow?: () => Promise<SyncNowResult>;
 }) {
-  const session = useSession();
+  const session = useSessionNav();
   const title = viewLabel(session.view);
   const machine = isMachineView(session.view);
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
@@ -228,7 +228,7 @@ export function TopBar({
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const session = useSession();
+  const session = useSessionNav();
   const wide = useWideViewport();
   const all = isAllWorkspaces(session);
 

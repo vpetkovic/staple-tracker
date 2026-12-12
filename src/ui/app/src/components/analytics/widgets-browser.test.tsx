@@ -12,7 +12,7 @@
  * SKIPPED, SAYING WHY, when there is no built UI bundle or no Chromium for `playwright-core`
  * (the same rule as test/ui-queue-keyboard.test.ts; in CI it must run).
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,7 +62,10 @@ beforeAll(async () => {
   const index = readFileSync(join(DIST, "index.html"), "utf8");
   const sheet = /href="\.?\/?(assets\/[^"]+\.css)"/.exec(index)?.[1];
   if (!sheet) throw new Error("the UI bundle's index.html names no stylesheet");
-  const css = readFileSync(join(DIST, sheet), "utf8");
+  // The page's first stylesheet, then the lazy ones (analytics.css loads with the
+  // Analytics view's chunk), in the order a page that opened Analytics would hold them.
+  const lazySheets = readdirSync(join(DIST, "assets")).filter((file) => /^chunk-.+\.css$/.test(file)).sort();
+  const css = [sheet, ...lazySheets.map((file) => `assets/${file}`)].map((file) => readFileSync(join(DIST, file), "utf8")).join("\n");
   const out = await build({
     entryPoints: [fileURLToPath(new URL("./widgets.fixture.tsx", import.meta.url))],
     bundle: true,

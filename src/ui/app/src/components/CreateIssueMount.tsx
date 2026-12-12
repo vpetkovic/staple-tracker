@@ -22,7 +22,10 @@
 import { useEffect, useState } from "react";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { onOpenCreateIssue } from "@/lib/shell-events";
-import { CreateIssueDialog } from "./CreateIssueDialog";
+import { lazyNamed } from "@/lib/lazy";
+
+/** The create dialog loads the first time it opens. */
+const CreateIssueDialog = lazyNamed(() => import("./CreateIssueDialog"), "CreateIssueDialog").Component;
 import { useBackToClose } from "@/lib/back-to-close";
 
 export function CreateIssueMount() {

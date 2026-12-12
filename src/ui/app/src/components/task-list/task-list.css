@@ -295,6 +295,16 @@
   scroll-margin-block-end: 8px;
 }
 
+/*
+ * A long tree paints only the rows on screen. Every row's height is fixed by
+ * `--row-height`, so skipping the off-screen ones moves nothing; `auto` keeps the size a row
+ * last rendered at. Focus, find-in-page and scrollIntoView make a skipped row relevant again.
+ */
+.staple-tree .staple-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--row-height);
+}
+
 .staple-row-cell {
   /* Keeps the single ARIA gridcell out of the grid's way so the row's own columns apply. */
   display: contents;

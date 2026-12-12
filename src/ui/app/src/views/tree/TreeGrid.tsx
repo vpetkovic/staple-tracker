@@ -141,6 +141,19 @@ function GroupKindGlyph({ kind }: { kind: string | null }) {
 }
 
 /** One entry in the linear keyboard sequence: a group header or a row. */
+/** A row's (or a group header's) handlers: made once per key, see `handlersFor`. */
+interface RowHandlers {
+  onOpen: () => void;
+  onOpenParent: (identifier: string) => void;
+  onToggleExpand: () => void;
+  onToggleSelect: () => void;
+  onToggleGroup: () => void;
+  onFocus: () => void;
+  onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  actionsMenu: (trigger: ReactNode, control: RowMenuControl) => ReactNode;
+  statusMenu: (trigger: ReactNode, control: RowMenuControl) => ReactNode;
+}
+
 type NavItem =
   | { kind: "group"; key: string; group: GroupKey }
   | { kind: "row"; key: string; row: TaskRow };
@@ -409,7 +422,16 @@ export function TreeGrid({
 
   // One clock reading per render rather than one per row, so twenty rows cannot disagree
   // about what "3h" means. The 1.5s poll re-renders and refreshes it.
-  const now = useMemo(() => new Date(), [rows]);
+  /*
+   * Re-read when the rows change, as before, but kept for a minute: a search keystroke
+   * rebuilds the rows, and a fresh clock on every one hands every memoized row a new prop.
+   */
+  const clock = useRef(new Date());
+  const now = useMemo(() => {
+    if (Date.now() - clock.current.getTime() >= 60_000) clock.current = new Date();
+    return clock.current;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows]);
 
   /**
    * Only the EXPLICIT choice is injected. The DEFAULT — which parents open on first sight —
@@ -763,7 +785,67 @@ export function TreeGrid({
    * no shape can be taught about one and not the other. Section beats row — see the
    * `captions` prop.
    */
-  const renderRow = (row: TaskRow, index: number, caption?: string) => {
+  /** Where each key sits in `nav`: what a row's keyboard handler needs to know about itself. */
+  const navIndex = useMemo(() => new Map(nav.map((item, i) => [item.key, i])), [nav]);
+
+  /*
+   * ONE SET OF HANDLERS PER ROW, FOR THE LIFE OF THE LIST. Each one looks the row up when it
+   * runs, through `latest`, so it never goes stale and never changes identity — which is
+   * what lets `TaskRowLine`'s memo skip every row a keystroke, a poll or a focus move did not
+   * touch. Fresh closures per render made every row re-render on every one of those.
+   */
+  const latest = useRef({ nav, navIndex, openIssue, onOpen, onOpenMilestone, expansion, toggleSelect, focus, handleKey, rowActionsMenu, rowStatusMenu });
+  latest.current = { nav, navIndex, openIssue, onOpen, onOpenMilestone, expansion, toggleSelect, focus, handleKey, rowActionsMenu, rowStatusMenu };
+  // The caller's milestone handler is often a fresh closure per render; the rows get one that is not.
+  const openMilestone = useCallback(
+    (identifier: string, workspace: string, horizon: boolean) => latest.current.onOpenMilestone?.(identifier, workspace, horizon),
+    [],
+  );
+  const handlers = useRef(new Map<string, RowHandlers>());
+  const handlersFor = (key: string): RowHandlers => {
+    const known = handlers.current.get(key);
+    if (known) return known;
+    const rowOf = (): TaskRow | null => {
+      const item = latest.current.nav[latest.current.navIndex.get(key) ?? -1];
+      return item?.kind === "row" ? item.row : null;
+    };
+    const withRow = (act: (row: TaskRow) => void) => () => {
+      const row = rowOf();
+      if (row) act(row);
+    };
+    const made: RowHandlers = {
+      onOpen: withRow((row) => latest.current.openIssue(row)),
+      onOpenParent: (identifier) => {
+        const row = rowOf();
+        if (row) latest.current.onOpen(row.workspace, identifier);
+      },
+      onToggleExpand: withRow((row) => latest.current.expansion.toggleRow(row.issue, row.isExpanded)),
+      onToggleSelect: withRow((row) => latest.current.toggleSelect(row.issue.id)),
+      onToggleGroup: () => {
+        const item = latest.current.nav[latest.current.navIndex.get(key) ?? -1];
+        if (item?.kind === "group") latest.current.expansion.toggleGroup(item.group);
+      },
+      onFocus: () => latest.current.focus.set(key),
+      onKeyDown: (event) => {
+        const index = latest.current.navIndex.get(key);
+        if (index !== undefined) latest.current.handleKey(event, index);
+      },
+      actionsMenu: (trigger, control) => {
+        const row = rowOf();
+        return row ? latest.current.rowActionsMenu?.(row, trigger, control) : null;
+      },
+      statusMenu: (trigger, control) => {
+        const row = rowOf();
+        return row ? latest.current.rowStatusMenu?.(row, trigger, control) : null;
+      },
+    };
+    handlers.current.set(key, made);
+    return made;
+  };
+
+  const renderRow = (row: TaskRow, caption?: string) => {
+    const key = navKeyOf(row);
+    const on = handlersFor(key);
     const notice = rowNotice?.(row) ?? null;
     const line = (
     <TaskRowLine
@@ -778,16 +860,16 @@ export function TreeGrid({
       isFocused={activeKey === row.issue.id}
       anySelected={selected.size > 0}
       now={now}
-      onOpen={() => openIssue(row)}
-      onOpenParent={(identifier) => onOpen(row.workspace, identifier)}
-      onOpenMilestone={onOpenMilestone}
-      actionsMenu={rowActionsMenu ? (trigger, control) => rowActionsMenu(row, trigger, control) : undefined}
-      statusMenu={rowStatusMenu ? (trigger, control) => rowStatusMenu(row, trigger, control) : undefined}
-      onToggleExpand={() => expansion.toggleRow(row.issue, row.isExpanded)}
-      onToggleSelect={() => toggleSelect(row.issue.id)}
-      onFocus={() => focus.set(navKeyOf(row))}
-      onKeyDown={(event) => handleKey(event, index)}
-      registerRef={focus.register(navKeyOf(row))}
+      onOpen={on.onOpen}
+      onOpenParent={on.onOpenParent}
+      onOpenMilestone={onOpenMilestone ? openMilestone : undefined}
+      actionsMenu={rowActionsMenu ? on.actionsMenu : undefined}
+      statusMenu={rowStatusMenu ? on.statusMenu : undefined}
+      onToggleExpand={on.onToggleExpand}
+      onToggleSelect={on.onToggleSelect}
+      onFocus={on.onFocus}
+      onKeyDown={on.onKeyDown}
+      registerRef={focus.register(key)}
     />
     );
     if (!notice) return line;
@@ -820,24 +902,26 @@ export function TreeGrid({
    * Both keys are prefixed — the React key and the roving-focus key, through `navKeyOf`.
    * A ghost's `issue.id` is a real row's id and the two are on the page at once.
    */
-  const renderGhost = (row: TaskRow, index: number) => (
-    <TaskRowLine
-      key={`ghost:${row.issue.id}`}
-      row={row}
-      config={config}
-      semantics="grid"
-      isExpanded={row.isExpanded}
-      isFocused={activeKey === navKeyOf(row)}
-      now={now}
-      onOpen={() => openIssue(row)}
-      onToggleExpand={() => expansion.toggleRow(row.issue, row.isExpanded)}
-      onFocus={() => focus.set(navKeyOf(row))}
-      onKeyDown={(event) => handleKey(event, index)}
-      registerRef={focus.register(navKeyOf(row))}
-    />
-  );
-
-  let index = -1;
+  const renderGhost = (row: TaskRow) => {
+    const key = navKeyOf(row);
+    const on = handlersFor(key);
+    return (
+      <TaskRowLine
+        key={key}
+        row={row}
+        config={config}
+        semantics="grid"
+        isExpanded={row.isExpanded}
+        isFocused={activeKey === key}
+        now={now}
+        onOpen={on.onOpen}
+        onToggleExpand={on.onToggleExpand}
+        onFocus={on.onFocus}
+        onKeyDown={on.onKeyDown}
+        registerRef={focus.register(key)}
+      />
+    );
+  };
 
   return (
     <div
@@ -855,7 +939,7 @@ export function TreeGrid({
         // and its children nest exactly as they do inside a group, which is the whole reason
         // this is the better default.
         <div role="rowgroup" className="staple-group staple-group-flat">
-          {shape.rows.map((row) => renderRow(row, (index += 1)))}
+          {shape.rows.map((row) => renderRow(row))}
         </div>
       ) : (
         /**
@@ -873,8 +957,8 @@ export function TreeGrid({
            * cannot drift apart about how many stops this section has.
            */
           const collapsed = !section.headedByRow && expansion.isGroupCollapsed(section.key);
-          if (!section.headedByRow) index += 1;
-          const headerIndex = index;
+          const headerKey = `group:${section.key}`;
+          const header = handlersFor(headerKey);
 
           return (
             <div
@@ -897,20 +981,20 @@ export function TreeGrid({
                   count={section.count}
                   progress={section.progress}
                   collapsed={collapsed}
-                  focused={activeKey === `group:${section.key}`}
-                  onToggle={() => expansion.toggleGroup(section.key)}
-                  onFocus={() => focus.set(`group:${section.key}`)}
-                  onKeyDown={(event) => handleKey(event, headerIndex)}
-                  registerRef={focus.register(`group:${section.key}`)}
+                  focused={activeKey === headerKey}
+                  onToggle={header.onToggleGroup}
+                  onFocus={header.onFocus}
+                  onKeyDown={header.onKeyDown}
+                  registerRef={focus.register(headerKey)}
                 />
               )}
 
               {/*
-                Kept in the DOM while folded so the 160ms height transition has something to
-                animate, but `inert` — which removes it from the tab order AND the
-                accessibility tree in one attribute. A collapsed group that was merely
-                `height: 0` would still be reachable by Tab and still read out, which is the
-                usual way an animated fold quietly breaks a keyboard user's day.
+                The body stays while folded, `inert` — out of the tab order AND the
+                accessibility tree in one attribute — but its ROWS do not: a folded group of
+                two hundred tasks is two hundred rows nobody can see, laid out and re-rendered
+                on every poll. Unfolding mounts them, and the height transition still runs
+                from the body's collapsed track to its open one.
               */}
               <div
                 className="staple-group-body"
@@ -919,17 +1003,13 @@ export function TreeGrid({
                 aria-hidden={collapsed || undefined}
               >
                 <div className="staple-group-rows">
-                  {section.rows.map((row) => {
+                  {collapsed ? null : section.rows.map((row) => {
                     /*
-                      O8c (STA-151). The ghost NOW MOVES THE INDEX, because `nav` now
-                      contains it. `index` is a position in `nav` and the two walks are the
-                      same walk; a row that is in one and not the other shifts every row
-                      beneath it by one and hands each of them another row's keyboard
-                      handler, which is precisely why O3c returned before the increment
-                      while ghosts were excluded.
+                      The ghost is in `nav`, so it has a keyboard position of
+                      its own; each row finds its position by its key (`navIndex`), so the
+                      render and the keyboard sequence cannot drift apart.
                     */
-                    if (!collapsed) index += 1;
-                    if (row.ghost) return renderGhost(row, index);
+                    if (row.ghost) return renderGhost(row);
                     /*
                       WHO THIS ROW IS WAITING ON — V5 (STA-111)'s third section, folded into
                       the row itself by STA-118.
@@ -944,7 +1024,7 @@ export function TreeGrid({
                       border, and no extra ARIA node — and, because it was never in `nav`, no
                       keyboard index moves. See TaskRowLine's `caption` prop.
                     */
-                    return renderRow(row, index, section.waitingOn?.get(row.issue.id));
+                    return renderRow(row, section.waitingOn?.get(row.issue.id));
                   })}
                 </div>
               </div>

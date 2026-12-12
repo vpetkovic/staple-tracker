@@ -44,7 +44,14 @@ import {
 } from "@/lib/back-to-close";
 import { onOpenSettings } from "@/lib/shell-events";
 import { rememberWorkspace } from "@/lib/session-workspace";
-import { SettingsDialog, type RepointRequest } from "./SettingsDialog";
+import { lazyNamed } from "@/lib/lazy";
+import type { RepointRequest } from "./SettingsDialog";
+
+/** The dialog, its editors and drag-and-drop load the first time Settings opens. */
+const SettingsDialogChunk = lazyNamed(() => import("./SettingsDialog"), "SettingsDialog");
+const SettingsDialog = SettingsDialogChunk.Component;
+// A page that arrives with Settings open fetches the dialog alongside its first data.
+if (typeof window !== "undefined" && readSettingsRoute(window.location.search) !== null) void SettingsDialogChunk.preload().catch(() => {});
 import { closeAction, readSettingsRoute, withSettingsRoute, type SettingsRoute } from "./settings-shell";
 
 export function SettingsMount() {

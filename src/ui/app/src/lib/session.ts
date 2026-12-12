@@ -5,7 +5,7 @@
  * tree row, a graph node, the navigation rail) can drive navigation without any one of
  * them owning it.
  */
-import { createContext, useContext } from "react";
+import { createContext, use, useContext } from "react";
 import type { FilterContext } from "./filter-dimensions";
 import type { FilterState } from "./filters";
 import type { IssueRow, ProjectRow, UiMode, WorkspaceRef } from "./types";
@@ -445,4 +445,36 @@ export function useSession(): StapleSession {
   const session = useContext(SessionContext);
   if (!session) throw new Error("useSession() outside <App/>");
   return session;
+}
+
+/**
+ * THE SESSION WITHOUT ITS FAST-MOVING HALF: everything but the filters on screen, what they
+ * resolve against, the selection and the visible order. Those change on every keystroke of
+ * a search and every open or close of the drawer; the rest changes when the page goes
+ * somewhere or the data moves. The shell, the rail and the tab bar read only this half, so
+ * typing into the list re-renders the list and not the chrome around it.
+ */
+export type SessionNav = Omit<
+  StapleSession,
+  "filters" | "filterContext" | "assignee" | "setAssignee" | "selection" | "visibleOrder"
+>;
+
+const NO_NAV_PROVIDER = Symbol("no session nav provider");
+
+/** Provided by `<App/>` beside `SessionContext`. */
+export const SessionNavContext = createContext<SessionNav | null | typeof NO_NAV_PROVIDER>(NO_NAV_PROVIDER);
+
+/**
+ * `useSession()` for a component that needs only `SessionNav`. Under a bare `SessionContext`
+ * (a test, a component rendered on its own) it answers from the full session.
+ */
+export function useSessionNav(): SessionNav {
+  const nav = useContext(SessionNavContext);
+  if (nav === NO_NAV_PROVIDER) {
+    const session = use(SessionContext);
+    if (!session) throw new Error("useSessionNav() outside <App/>");
+    return session;
+  }
+  if (!nav) throw new Error("useSessionNav() outside <App/>");
+  return nav;
 }

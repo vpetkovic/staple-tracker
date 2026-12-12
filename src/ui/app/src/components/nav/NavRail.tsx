@@ -59,7 +59,7 @@ import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { bannerLine, liveStateText } from "@/lib/run-text";
 import { useRuns } from "@/lib/runs";
 import { useConnection, type Connection } from "@/lib/useStaple";
-import { isAllWorkspaces, navigateTo, useSession, type ViewName } from "@/lib/session";
+import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useTheme } from "@/lib/theme";
 import { runHref } from "@/lib/session-url";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
@@ -287,7 +287,7 @@ export function NavRail({ mode }: { mode: RailMode }) {
 // ---------------------------------------------------------------- the full rail
 
 function FullRail({ reads }: { reads: RailReads }) {
-  const session = useSession();
+  const session = useSessionNav();
   return (
     <>
       {/* The head is level with the top bar: the content card starts one gutter down, so this row does too. */}
@@ -349,7 +349,7 @@ function FullRail({ reads }: { reads: RailReads }) {
  * the list is empty: the `+` on Tasks is the affordance.
  */
 function ProjectSubItems({ projects }: { projects: ScopeProjects }) {
-  const session = useSession();
+  const session = useSessionNav();
   if (projects.rows.length === 0) return null;
   return (
     <ul role="list" data-nav-projects className={SPINE_CLASS}>
@@ -406,7 +406,7 @@ function ProjectSubItems({ projects }: { projects: ScopeProjects }) {
 }
 
 function NavItemRow({ entry, projects }: { entry: NavItem; projects: ScopeProjects }) {
-  const session = useSession();
+  const session = useSessionNav();
   const Icon = entry.icon;
   const active = entry.view === session.view;
   const hostsProjects = entry.subItems === "projects";
@@ -577,7 +577,7 @@ export function RailTopRows({
 
 /** The top rows from the page's reads: the Inbox badge, the live runs, and where the page is. */
 function TopRows({ badge, live }: { badge: InboxBadge; live: readonly RunEntry[] }) {
-  const session = useSession();
+  const session = useSessionNav();
   return (
     <RailTopRows
       view={session.view}
@@ -702,7 +702,7 @@ function IconRow({
 }
 
 function NarrowRail({ reads }: { reads: RailReads }) {
-  const session = useSession();
+  const session = useSessionNav();
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
   const badgeText = tabBadgeText(reads.badge.waiting);
   const liveText = autopilotLiveText(reads.live.length);

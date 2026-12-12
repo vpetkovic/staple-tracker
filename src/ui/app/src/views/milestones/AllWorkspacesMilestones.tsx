@@ -19,7 +19,8 @@ import { Milestone, Settings2 } from "lucide-react";
 import { useCallback, useId, useMemo, useState, type KeyboardEvent } from "react";
 import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
 import { AuthError, getMilestones, getQueue, getQueues } from "@/lib/api";
-import { useSession, type StapleSession } from "@/lib/session";
+import { useSession } from "@/lib/session";
+import { openMilestoneIn } from "./open-milestone";
 import { openSettings } from "@/lib/shell-events";
 import type { EffectiveQueueRow, MilestoneListRow, QueueView, WorkspaceRef } from "@/lib/types";
 import { useIsDesk } from "@/lib/use-media";
@@ -287,22 +288,8 @@ function FinishedLink({ row, workspace, now, onOpen }: { row: MilestoneListRow; 
   );
 }
 
-/**
- * Opening a milestone that lives in `workspace` (the All-workspaces list, a row's milestone
- * marker, the detail drawer): switch to its workspace when the page is on another (All
- * workspaces included), then point the page at it. In this order, in one handler, so React
- * applies both together — the switch clears any milestone focus (it belonged to the workspace
- * being left), and the focus then names this one. A page already on that workspace, or a
- * single-workspace page (which has nowhere to switch to), only moves the focus.
- */
-export function openMilestoneIn(
-  session: Pick<StapleSession, "mode" | "ws" | "setWs" | "focusMilestone">,
-  workspace: string,
-  ref: string,
-): void {
-  if (session.mode === "hub" && workspace !== "" && workspace !== session.ws) session.setWs(workspace);
-  session.focusMilestone(ref);
-}
+// In ./open-milestone.ts, so a row's milestone marker can open one without loading this page.
+export { openMilestoneIn };
 
 /** The one fix for a workspace without milestones: its kinds, in Settings. */
 export function turnOnMilestones(workspace: string): void {

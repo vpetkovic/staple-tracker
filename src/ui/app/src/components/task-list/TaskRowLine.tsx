@@ -43,8 +43,9 @@ import { ExternalLinkBadges } from "@/integrations/ExternalLinkBadges";
  * For the same reason the row transitions `background-color` and `opacity` only, never a
  * transform and never a layout property.
  */
-import { useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { useVocabulary } from "@/lib/settings";
 import { DependencyBadges } from "./DependencyBadges";
 import { KindGlyph } from "./KindGlyph";
 import { LabelPills } from "./LabelPills";
@@ -280,7 +281,71 @@ export interface TaskRowLineProps {
   registerRef?: (element: HTMLDivElement | null) => void;
 }
 
-export function TaskRowLine({
+/**
+ * Two values the same for a row's purposes: identical, or plain arrays/objects whose members
+ * are (a few levels down). A list rebuilds its rows on every keystroke of a search, and a
+ * rebuilt row is a new object holding the same issue, the same guides and the same rollup;
+ * comparing by identity alone would re-render every row the search kept.
+ */
+function sameValue(a: unknown, b: unknown, depth: number): boolean {
+  if (a === b) return true;
+  if (depth === 0 || typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, i) => sameValue(item, b[i], depth - 1));
+  }
+  if (Array.isArray(b) || Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => key in right && sameValue(left[key], right[key], depth - 1));
+}
+
+/** `React.memo`'s test: every prop identical, except the row, which is compared by value. */
+export function sameRowLineProps(prev: TaskRowLineProps, next: TaskRowLineProps): boolean {
+  const keys = Object.keys(next) as (keyof TaskRowLineProps)[];
+  if (keys.length !== Object.keys(prev).length) return false;
+  return keys.every((key) => (key === "row" ? sameValue(prev.row, next.row, 3) : prev[key] === next[key]));
+}
+
+/**
+ * A row's menu before it has ever opened is its trigger alone: the same button, wearing the
+ * attributes the menu's trigger would, whose click opens it. A menu root per row of a long
+ * list costs more than the row, so the menu mounts on first use and then stays mounted,
+ * which keeps focus returning to its trigger on close.
+ */
+function useDeferredMenu(open: boolean, setOpen: (open: boolean) => void) {
+  const [used, setUsed] = useState(open);
+  if (open && !used) setUsed(true);
+  const live = used || open;
+  return {
+    live,
+    /** Spread onto the trigger. */
+    trigger: live
+      ? { onClick: (event: MouseEvent) => event.stopPropagation() }
+      : {
+          "aria-haspopup": "menu" as const,
+          "aria-expanded": false,
+          "data-state": "closed",
+          onClick: (event: MouseEvent) => {
+            // The row's own onClick is one element up and would open the drawer on the way past.
+            event.stopPropagation();
+            setOpen(true);
+          },
+        },
+    /** The menu once it is live; until then the trigger alone. */
+    render: (
+      menu: ((trigger: ReactNode, control: RowMenuControl) => ReactNode) | undefined,
+      trigger: ReactNode,
+      control: RowMenuControl,
+    ): ReactNode => (menu ? (live ? menu(trigger, control) : trigger) : null),
+  };
+}
+
+export const TaskRowLine = memo(TaskRowLineBody, sameRowLineProps);
+
+function TaskRowLineBody({
   row,
   config,
   now,
@@ -302,6 +367,8 @@ export function TaskRowLine({
   onKeyDown,
   registerRef,
 }: TaskRowLineProps) {
+  // Memoized, so a vocabulary change has to reach the row's status and kind marks directly.
+  useVocabulary();
   const { issue, claim, depth, hasChildren, childCount, guides, breadcrumb, rollup } = row;
   /**
    * R4c (STA-188). Absent on every surface that has not joined the pickup queue — the
@@ -337,6 +404,8 @@ export function TaskRowLine({
   const menuControl: RowMenuControl = { open: menuOpen, onOpenChange: setMenuOpen };
   const [statusOpen, setStatusOpen] = useState(false);
   const statusControl: RowMenuControl = { open: statusOpen, onOpenChange: setStatusOpen };
+  const actionsDeferred = useDeferredMenu(menuOpen, setMenuOpen);
+  const statusDeferred = useDeferredMenu(statusOpen, setStatusOpen);
   // Long-press opens the row's menu on touch. Only where there IS a menu: a row whose `⋯`
   // would only open the drawer already does that on a plain tap.
   // `bare` rows get it too: the Queue's plan rows are bare (the reorder list owns their
@@ -678,25 +747,24 @@ export function TaskRowLine({
             ) : null}
             {columns.actions && !ghost ? (
               <span className="staple-row-quick" data-testid="row-quick-actions">
-                {statusMenu
-                  ? statusMenu(
-                      <button
-                        type="button"
-                        className="staple-row-quick-btn"
-                        data-quick="status"
-                        aria-label={`Change status of ${issue.identifier}`}
-                        aria-keyshortcuts="S"
-                        title="Change status (S)"
-                        // Pointer shortcuts: the keyboard opens the task with Enter and changes
-                        // it there, so these do not add a tab stop to every row.
-                        tabIndex={-1}
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        <StatusIcon status={issue.status} />
-                      </button>,
-                      statusControl,
-                    )
-                  : null}
+                {statusDeferred.render(
+                  statusMenu,
+                  <button
+                    type="button"
+                    className="staple-row-quick-btn"
+                    data-quick="status"
+                    aria-label={`Change status of ${issue.identifier}`}
+                    aria-keyshortcuts="S"
+                    title="Change status (S)"
+                    // Pointer shortcuts: the keyboard opens the task with Enter and changes
+                    // it there, so these do not add a tab stop to every row.
+                    tabIndex={-1}
+                    {...statusDeferred.trigger}
+                  >
+                    <StatusIcon status={issue.status} />
+                  </button>,
+                  statusControl,
+                )}
                 <button
                   type="button"
                   className="staple-row-quick-btn"
@@ -711,21 +779,20 @@ export function TaskRowLine({
                 >
                   <OpenArrow />
                 </button>
-                {actionsMenu
-                  ? actionsMenu(
-                      <button
-                        type="button"
-                        className="staple-row-actions staple-row-quick-btn"
-                        data-quick="menu"
-                        aria-label={`Actions for ${issue.identifier}`}
-                        title="More actions"
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        <ActionsDots />
-                      </button>,
-                      menuControl,
-                    )
-                  : null}
+                {actionsDeferred.render(
+                  actionsMenu,
+                  <button
+                    type="button"
+                    className="staple-row-actions staple-row-quick-btn"
+                    data-quick="menu"
+                    aria-label={`Actions for ${issue.identifier}`}
+                    title="More actions"
+                    {...actionsDeferred.trigger}
+                  >
+                    <ActionsDots />
+                  </button>,
+                  menuControl,
+                )}
               </span>
             ) : null}
           </span>
@@ -800,14 +867,15 @@ export function TaskRowLine({
         ) : null}
         {columns.actions && !ghost ? (
           actionsMenu ? (
-            actionsMenu(
+            actionsDeferred.render(
+              actionsMenu,
               <button
                 type="button"
                 className="staple-row-actions"
                 aria-label={`Actions for ${issue.identifier}`}
-                // Without this, opening the menu ALSO opens the drawer behind it — the row's
-                // own onClick is one element up and would fire on the way past.
-                onClick={(event) => event.stopPropagation()}
+                // Without the stopPropagation it carries, opening the menu ALSO opens the
+                // drawer behind it — the row's own onClick is one element up.
+                {...actionsDeferred.trigger}
               >
                 <ActionsDots />
               </button>,

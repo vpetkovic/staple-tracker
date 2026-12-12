@@ -20,7 +20,7 @@
  * localStorage THROWS in Safari private mode rather than returning null, so every access is
  * wrapped. A browser that refuses storage gets defaults and a working tree, not a blank page.
  */
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { Issue } from "@/lib/types";
 import type { GroupKey } from "./tree-model";
 
@@ -148,5 +148,8 @@ export function useTreeExpansion(storage: Storage | undefined = globalThis.local
   const isGroupCollapsed = useCallback((key: GroupKey) => collapsedGroups.has(key), [collapsedGroups]);
   const explicit = useCallback((issue: Issue) => explicitExpansion(expandedRows, issue), [expandedRows]);
 
-  return { isGroupCollapsed, toggleGroup, explicit, toggleRow };
+  return useMemo(
+    () => ({ isGroupCollapsed, toggleGroup, explicit, toggleRow }),
+    [isGroupCollapsed, toggleGroup, explicit, toggleRow],
+  );
 }
