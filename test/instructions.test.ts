@@ -7,10 +7,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
+import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
+import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { localInventory } from "../src/core/cloud/seed.js";
 import { renderInstructions, runInstructionKey } from "../src/core/instructions.js";
 import { MILESTONE_KIND } from "../src/core/milestones.js";
 import { buildBrief } from "../src/core/run-brief.js";
+import { takeReason } from "../src/core/run-hook.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError, nowIso, setClock } from "../src/core/types.js";
@@ -223,6 +226,141 @@ describe("a run's own instructions", () => {
 });
 
 describe("a live run hears that its instructions changed", () => {
+  it("reports the ticket and lost keys when clearing its parent and moving away from its last rule", () => {
+    store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, "vp");
+    const a = issue("A", { kind: MILESTONE_KIND });
+    const b = issue("B", { kind: MILESTONE_KIND });
+    const epic = issue("Epic", { kind: "epic" });
+    const child = issue("Child", { parent: epic });
+    store.milestones().addMember(a, child, {}, "vp");
+    store.putDocument(epic, "review", "Get a review", { instructions: true });
+    store.putDocument(a, "checks", "Run checks", { instructions: true });
+    const runs = store.runs();
+    const run = runs.start({ actor: BOT, scope: "queue", maxTickets: 1 });
+    const pending = () => runs.status(run.id).instructionsChanged;
+    expect(pending()).toEqual([]);
+
+    store.updateIssue(child, { parent: null }, "vp");
+    expect(shape(child)).toEqual([["milestone", a, "checks", true]]);
+    const lost = { ref: child, issueId: store.getIssue(child).id, revision: null, instructions: false, actor: "vp" };
+    expect(pending()).toMatchObject([{ ...lost, key: "review" }]);
+
+    store.milestones().moveMember(child, { to: b }, "vp");
+    expect(store.instructions(child)).toEqual([]);
+    expect(pending()).toMatchObject([{ ...lost, key: "review" }, { ...lost, key: "checks" }]);
+    store.putDocument(b, "checks", "Other checks", { instructions: true });
+    expect(pending()).toMatchObject([{ ...lost, key: "review" }, { ...lost, key: "checks" }, { ref: b, key: "checks", revision: 1, instructions: true }]);
+  });
+
+  it("reports only effective changes in a moved subtree, once on the next scoped take", () => {
+    const root = issue("Root", { kind: "epic" });
+    const a = issue("A", { parent: root });
+    const b = issue("B", { parent: root });
+    const mid = issue("Mid", { parent: a });
+    const leaf = issue("Leaf", { parent: mid });
+    const other = issue("Other", { parent: mid });
+    const elsewhere = issue("Elsewhere");
+    const outside = issue("Outside", { parent: elsewhere });
+    store.putDocument(elsewhere, "outside", "Unrelated", { instructions: true });
+    for (const parent of [a, b]) {
+      store.putDocument(parent, "review", parent, { instructions: true });
+      store.putDocument(parent, "same", "Same rule", { instructions: true });
+    }
+    store.putDocument(other, "review", "Local review", { instructions: true });
+    const runs = store.runs();
+    const run = runs.start({ actor: BOT, scope: root });
+    store.updateIssue(outside, { parent: null }, "vp");
+    store.updateIssue(mid, { parent: b }, "vp");
+    const pending = runs.status(run.id).instructionsChanged;
+    expect(pending).toMatchObject([mid, leaf].map((ref) => ({ ref, key: "review", instructions: true, revision: 1 })));
+    expect(runs.continue({ actor: BOT })).toMatchObject({ action: "take", instructionsChanged: pending });
+    expect(runs.status(run.id).instructionsChanged).toEqual([]);
+  });
+
+  it("follows milestone joins and leaves but ignores reordering and unchanged inheritance", () => {
+    store.addKind({ id: MILESTONE_KIND, label: "Milestone" }, "vp");
+    const a = issue("A", { kind: MILESTONE_KIND });
+    const b = issue("B", { kind: MILESTONE_KIND });
+    const epic = issue("Epic", { kind: "epic" });
+    const child = issue("Child", { parent: epic });
+    const pinned = issue("Pinned", { parent: epic });
+    store.milestones().addMember(b, pinned, {}, "vp");
+    store.putDocument(a, "checks", "Run checks", { instructions: true });
+    const runs = store.runs();
+    const run = runs.start({ actor: BOT, scope: "queue" });
+    store.milestones().addMember(a, epic, {}, "vp");
+    store.milestones().addMember(a, child, {}, "vp");
+    store.milestones().moveMember(child, { before: epic }, "vp");
+    store.milestones().removeMember(a, child, {}, "vp");
+    store.milestones().removeMember(a, epic, {}, "vp");
+    expect(runs.status(run.id).instructionsChanged.map((c) => [c.ref, c.key, c.instructions])).toEqual([
+      [epic, "checks", true], [child, "checks", true],
+      [epic, "checks", false], [child, "checks", false],
+    ]);
+  });
+
+  it("keeps the loss of the last rule visible in a resumed ticket's brief and stop hook", () => {
+    const epic = issue("Epic", { kind: "epic" });
+    const parent = issue("Parent", { parent: epic });
+    const child = issue("Child", { parent });
+    store.putDocument(parent, "checks", "Run checks", { instructions: true });
+    const run = store.runs().start({ actor: BOT, scope: epic });
+    expect(store.runs().continue({ actor: BOT })).toMatchObject({ action: "take", ref: child });
+    store.updateIssue(child, { parent: epic }, "vp");
+    const answer = store.runs().continue({ actor: BOT });
+    if (answer.action !== "take") throw new Error("expected a resumed take");
+    expect(answer.instructions).toEqual([]);
+    expect(takeReason({ answer, db: "/w/db" })).toContain(`${child} checks`);
+    const brief = buildBrief({
+      ref: child, title: "Child", workspace: "/w", db: "/w/db", runId: run.id, actor: BOT, finish: "done",
+      instructions: null, ticketInstructions: answer.instructions, instructionsChanged: answer.instructionsChanged,
+    });
+    expect(brief).toContain(`${child} checks`);
+  });
+
+  it("compares against each run's own fallback when a key appears or disappears", () => {
+    const epic = issue("Epic", { kind: "epic" });
+    const child = issue("Child", { parent: epic });
+    store.putDocument(epic, "rules", "same", { instructions: true });
+    const runs = store.runs();
+    const same = runs.start({ actor: BOT, scope: "queue", instructions: [{ key: "rules", body: "same" }] });
+    const different = runs.start({ actor: "other", scope: "queue", instructions: [{ key: "rules", body: "fallback" }] });
+    store.updateIssue(child, { parent: null }, "vp");
+    store.updateIssue(child, { parent: epic }, "vp");
+    expect(runs.status(same.id).instructionsChanged).toEqual([]);
+    expect(runs.status(different.id).instructionsChanged).toMatchObject([
+      { ref: child, key: "rules", instructions: true, revision: null },
+      { ref: child, key: "rules", instructions: true, revision: 1 },
+    ]);
+  });
+
+  it("does not turn an ancestor's own move notification into a change on a scope with an override", () => {
+    const parent = issue("Parent");
+    const mid = issue("Mid", { parent });
+    const epic = issue("Epic", { kind: "epic", parent: mid });
+    issue("Child", { parent: epic });
+    store.putDocument(parent, "rules", "old", { instructions: true });
+    store.putDocument(epic, "rules", "override", { instructions: true });
+    const run = store.runs().start({ actor: BOT, scope: epic });
+    store.updateIssue(mid, { parent: null }, "vp");
+    expect(store.runs().status(run.id).instructionsChanged).toEqual([]);
+  });
+
+  it("keeps a held ticket's pending loss on the next take when it moves out of scope", () => {
+    const epic = issue("Epic", { kind: "epic" });
+    const a = issue("A", { parent: epic });
+    const b = issue("B", { parent: epic });
+    store.putDocument(epic, "rules", "Review", { instructions: true });
+    const runs = store.runs();
+    const run = runs.start({ actor: BOT, scope: epic });
+    expect(runs.continue({ actor: BOT })).toMatchObject({ ref: a });
+    store.updateIssue(a, { parent: null }, "vp");
+    const pending = runs.status(run.id).instructionsChanged;
+    expect(pending).toMatchObject([{ ref: a, key: "rules", instructions: false }]);
+    expect(runs.continue({ actor: BOT })).toMatchObject({ ref: b, instructionsChanged: pending });
+    expect(runs.status(run.id).instructionsChanged).toEqual([]);
+  });
+
   it("reports an edit made since its last take on the next take, once, and in run status before that", () => {
     const epic = issue("Epic", { kind: "epic" });
     const a = issue("A", { parent: epic });
@@ -302,6 +440,26 @@ describe("the brief a driven session reads", () => {
     expect(brief).toContain("$STAPLE_RUN_INSTRUCTIONS (/w/.staple/runs/run-1/001.instructions.json)");
   });
 
+  it("keeps large moves complete in JSON and puts the current ticket first in short summaries", () => {
+    const group = issue("Group", { kind: "epic" });
+    const parent = issue("Parent");
+    store.putDocument(parent, "rules", "Review", { instructions: true });
+    const children = Array.from({ length: 30 }, (_, i) => issue(`Task ${i}`, { parent: group }));
+    const run = store.runs().start({ actor: BOT, scope: group });
+    store.updateIssue(group, { parent }, "vp");
+    const answer = store.runs().continue({ actor: BOT });
+    if (answer.action !== "take") throw new Error("expected a take");
+    expect(answer.instructionsChanged).toHaveLength(children.length + 1);
+    const brief = buildBrief({
+      ref: answer.ref, title: answer.title, workspace: "/w", db: "/w/db", runId: run.id, actor: BOT, finish: "done",
+      instructions: null, ticketInstructions: answer.instructions, instructionsChanged: answer.instructionsChanged,
+    });
+    for (const text of [brief, takeReason({ answer, db: "/w/db" })]) {
+      expect(text).toContain(`ticket: ${answer.ref} rules r1`);
+      expect(text).toContain("21 more changes");
+    }
+  });
+
   it("has no instructions section when none apply", () => {
     const brief = buildBrief({ ref: "TST-1", title: "t", workspace: "/w", db: "/w/db", runId: "r", actor: BOT, finish: "done", instructions: null, ticketInstructions: [] });
     expect(brief).not.toContain("## Instructions for this ticket");
@@ -320,6 +478,103 @@ afterEach(() => {
 function flags(db: DatabaseSync, issueId: string): unknown {
   return db.prepare("SELECT revision, instructions FROM document_revisions WHERE issue_id = ? AND key = 'rules' ORDER BY revision").all(issueId);
 }
+
+it.each([1, 500])("reports a synced move once, with no alert for identical rules (pull limit %i)", async (pullLimit) => {
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  a.use();
+  const parent = a.store.createIssue({ title: "Parent" });
+  const child = a.store.createIssue({ title: "Child", parent: parent.id });
+  const from = a.store.createIssue({ title: "From", kind: MILESTONE_KIND });
+  const to = a.store.createIssue({ title: "To", kind: MILESTONE_KIND });
+  a.store.milestones().addMember(from.id, child.id, {}, "vp");
+  a.store.putDocument(parent.id, "review", "Review", { instructions: true });
+  a.store.putDocument(from.id, "checks", "First", { instructions: true });
+  a.store.putDocument(to.id, "checks", "Second", { instructions: true });
+  a.store.putDocument(child.id, "local", "One", { instructions: true });
+  for (const milestone of [from, to]) a.store.putDocument(milestone.id, "same", "Same", { instructions: true });
+  await a.sync();
+  b.use();
+  await b.sync();
+  const run = b.store.runs().start({ actor: BOT, scope: "queue" });
+  a.use();
+  a.store.updateIssue(child.id, { parent: null }, "vp");
+  a.store.milestones().moveMember(child.id, { to: to.id }, "vp");
+  a.store.putDocument(child.id, "local", "Two");
+  await a.sync();
+  b.use();
+  await b.sync({ pullLimit });
+  await b.sync();
+  expect(b.store.instructions(child.id).map((rule) => rule.body)).toEqual(["Two", "Second", "Same"]);
+  const changes = b.store.runs().status(run.id).instructionsChanged;
+  expect(changes.map((change) => [change.issueId, change.key, change.instructions]).sort()).toEqual([
+    [child.id, "checks", true],
+    [child.id, "local", true],
+    [child.id, "review", false],
+  ]);
+  expect(changes.find((change) => change.key === "checks")?.actor).toBe("vp");
+});
+
+it("reports the chosen parent on the resolving and receiving devices", async () => {
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  a.use();
+  const child = a.store.createIssue({ title: "Child" });
+  const first = a.store.createIssue({ title: "First" });
+  const second = a.store.createIssue({ title: "Second" });
+  const chosen = a.store.createIssue({ title: "Chosen" });
+  a.store.putDocument(chosen.id, "review", "Review", { instructions: true });
+  await a.sync();
+  await b.sync();
+  a.use();
+  a.store.updateIssue(child.id, { parent: first.id }, "alice");
+  b.use();
+  b.store.updateIssue(child.id, { parent: second.id }, "bob");
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  const conflict = listConflicts(a.db).find((entry) => entry.field === "parent_id")!;
+  const runs = [a, b].map((device) => device.store.runs().start({ actor: BOT, scope: "queue" }));
+  a.use();
+  resolveConflict(a.db, { id: conflict.id, choice: "custom", value: chosen.id, actor: "alice" });
+  await a.sync();
+  await b.sync({ pullLimit: 1 });
+  for (const [index, device] of [a, b].entries()) {
+    expect(device.store.instructions(child.id)).toMatchObject([{ key: "review" }]);
+    expect(device.store.runs().status(runs[index]!.id).instructionsChanged, device.label).toMatchObject([
+      { issueId: child.id, key: "review", actor: "alice", instructions: true },
+    ]);
+  }
+});
+
+it("reports a parent restored from a snapshot to a run on another device", async () => {
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  const request = { fetchImpl: fleet.server.fetch };
+  a.use();
+  const parent = a.store.createIssue({ title: "Parent" });
+  const child = a.store.createIssue({ title: "Child", parent: parent.id });
+  a.store.putDocument(parent.id, "review", "Review", { instructions: true });
+  await a.sync();
+  await setBackupConsent(a.home, REPO, true, request);
+  const { backupId } = await createBackup(a.home, REPO, null, request);
+  a.store.updateIssue(child.id, { parent: null }, "vp");
+  await a.sync();
+  b.use();
+  await b.sync();
+  expect(b.store.instructions(child.id)).toEqual([]);
+  const run = b.store.runs().start({ actor: BOT, scope: "queue" });
+  a.use();
+  await restoreFromBackup(a.db, a.home, REPO, backupId, request);
+  await a.sync();
+  b.use();
+  await b.sync();
+  expect(b.store.instructions(child.id)).toMatchObject([{ key: "review" }]);
+  expect(b.store.runs().status(run.id).instructionsChanged).toMatchObject([{ issueId: child.id, key: "review", instructions: true }]);
+});
 
 describe("the flag travels with the revision", () => {
   for (const fold of ["service", "tail"] as const) {

@@ -150,9 +150,15 @@ staple run start --scope APP-7 --instructions gates.md    # keyed "gates", for t
 
 They apply nearest first: the ticket's own, its parents', its milestone's, then the run's.
 When two set the same key, the nearest wins, and the other is shown as overridden. `run drive`
-puts them in every session's brief. If you edit one mid-run, the next take says so
-(`instructionsChanged`). The ticket's Details tab in the web UI lists them with their
-sources.
+puts them in every session's brief. The ticket's Details tab in the web UI lists them
+with their sources.
+
+During a run, `run status` and the next take report instruction edits and changes in
+inheritance in `instructionsChanged`. An edit names the document's owner. A parent or
+milestone move names each affected ticket and the keys whose effective text changed.
+If a ticket loses a key entirely, the entry has `instructions: false` and `revision: null`.
+Moving between sources with identical rules raises no alert. The next take acknowledges
+the pending changes.
 
 ## A run never merges
 

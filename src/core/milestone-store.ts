@@ -25,6 +25,7 @@
  * ways and does not loop — `queueSeam()` is the one thing the resolver reads
  * here, and it builds no view.
  */
+import { trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
 import type { Journal } from "./journal.js";
@@ -1390,6 +1391,7 @@ export class MilestoneStore {
     }
     const now = nowIso();
     const rank = this.rankFor(milestone, options);
+    const reportInstructions = trackInstructionMoves(this.store, [member.id], actor);
     this.insertMember(milestone.id, member.id, rank, { addedBy: actor ?? "user", addedAt: now, note: options.note ?? null });
     const revision = this.bumpRevision(milestone.id, now);
     const position = this.positionOf(milestone.id, member.id);
@@ -1400,6 +1402,7 @@ export class MilestoneStore {
       revision,
     });
     this.emit("milestone_joined", member.id, actor, { milestone: milestone.identifier, revision });
+    reportInstructions();
     // Declared only on the write path: the idempotent replay above returns
     // before reaching here, so a repeated add mints no second operation.
     this.recordMembership(milestone.id, actor ?? null);
@@ -1456,10 +1459,12 @@ export class MilestoneStore {
       }
       this.assertBase(milestone, options.baseRevision);
       const position = this.positionOf(milestone.id, member.id);
+      const reportInstructions = trackInstructionMoves(this.store, [member.id], actor);
       this.deleteMember(member.id);
       const revision = this.bumpRevision(milestone.id, nowIso());
       this.emit("milestone_member_removed", milestone.id, actor, { identifier: member.identifier, position, revision });
       this.emit("milestone_left", member.id, actor, { milestone: milestone.identifier, revision });
+      reportInstructions();
       this.recordMembership(milestone.id, actor ?? null);
       this.store.rederiveMilestones([milestone.id], member.identifier, actor ?? null);
       return this.view(milestone.id);
@@ -1501,6 +1506,7 @@ export class MilestoneStore {
       this.assertBase(target, options.baseRevision);
       const now = nowIso();
       const fromPosition = this.positionOf(from.id, member.id);
+      const reportInstructions = trackInstructionMoves(this.store, [member.id], actor);
       this.deleteMember(member.id);
       const fromRevision = this.bumpRevision(from.id, now);
       this.emit("milestone_member_removed", from.id, actor, {
@@ -1524,6 +1530,7 @@ export class MilestoneStore {
       });
       this.emit("milestone_left", member.id, actor, { milestone: from.identifier, revision: fromRevision });
       this.emit("milestone_joined", member.id, actor, { milestone: target.identifier, revision });
+      reportInstructions();
       // Two milestones changed, so two operations: the source lost a member and
       // the destination gained one, and a receiver that saw only the second
       // would show the member in both places.

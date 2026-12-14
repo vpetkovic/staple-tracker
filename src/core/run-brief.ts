@@ -9,7 +9,7 @@
  * at all (`run-driver.ts`; a test holds both halves).
  */
 
-import { type InstructionChange, type ResolvedInstruction, renderInstructions } from "./instructions.js";
+import { type InstructionChange, type ResolvedInstruction, renderInstructions, summarizeInstructionChanges } from "./instructions.js";
 import type { PlanStep } from "./plan-steps.js";
 import type { RunGoalReport } from "./run-store.js";
 
@@ -117,19 +117,19 @@ Mark only what your work shows. The run checks the goal itself once every ticket
  */
 function instructionSection(input: BriefInput): string {
   const list = input.ticketInstructions ?? [];
-  if (list.length === 0) return "";
   const changed = input.instructionsChanged ?? [];
+  if (list.length === 0 && changed.length === 0) return "";
   const changedText =
     changed.length === 0
       ? ""
-      : `\nChanged since the run's last ticket: ${changed.map((change) => `${change.ref ?? change.issueId} ${change.key}${change.instructions ? ` r${change.revision ?? "?"}` : " (no longer instructions)"}`).join(", ")}. The text below is the current one.\n`;
+      : `\nChanged since the run's last ticket: ${summarizeInstructionChanges(changed, input.ref)}. The text below is the current one.\n`;
   const file = input.instructionsFile ? ` The same list, as JSON, is in $STAPLE_RUN_INSTRUCTIONS (${input.instructionsFile}).` : "";
   return `
 ## Instructions for this ticket
 
 These come from the tracker, nearest first: the ticket's own instruction documents, its parents', its milestone's, then this run's. They bind you for the whole ticket, alongside the steps above; where one contradicts a step, the instruction wins. On a key two sources share, the nearer one is the one in effect. \`staple instructions ${input.ref}\` prints them again.${file}
 ${changedText}
-${renderInstructions(list)}
+${renderInstructions(list) || "No instructions currently apply to this ticket."}
 `;
 }
 

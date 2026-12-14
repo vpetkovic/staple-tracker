@@ -104,6 +104,8 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
+import { trackInstructionMoves } from "../instructions.js";
+import { WorkspaceStore } from "../store.js";
 import { writeEventRow } from "../event-row.js";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -1301,6 +1303,16 @@ function resolutionVerb(entity: string, field: string): SyncVerb {
   return "update";
 }
 
+/** A resolution and the ordinary write it accompanies can each be the one that lands. */
+export function instructionMoveRoots(db: DatabaseSync, entity: string, id: string, payload: Record<string, unknown>): string[] {
+  if (entity === "issue" && ("parentId" in payload || "parent_id" in payload)) return [id];
+  if (entity !== "milestone" || !Array.isArray(payload.members)) return [];
+  const changed = new Set(payload.members.filter((member): member is string => typeof member === "string"));
+  const prior = db.prepare("SELECT issue_id FROM milestone_members WHERE milestone_id = ?").all(id) as Array<{ issue_id: string }>;
+  for (const { issue_id } of prior) if (!changed.delete(issue_id)) changed.add(issue_id);
+  return [...changed];
+}
+
 /**
  * Settle a conflict by choosing a value, on the record.
  *
@@ -1404,6 +1416,8 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     }
     for (const write of writes) {
       const payload: Record<string, unknown> = { ...resolutionPayload(conflict.entity, conflict.field, write.value), ...companions };
+      const roots = instructionMoveRoots(db, conflict.entity, write.entityId, payload);
+      const reportMoves = roots.length ? trackInstructionMoves(new WorkspaceStore(db, "", ""), roots, actor) : null;
       applyToDatabase(db, {
         entity: conflict.entity,
         entityId: write.entityId,
@@ -1414,6 +1428,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
         at,
         opId: null,
       });
+      reportMoves?.();
       journal.record({
         entity: conflict.entity as SyncEntity,
         entityId: write.entityId,

@@ -45,7 +45,7 @@
  * session stop. Any error inside the hook lets the session stop too: the adapter maps every
  * failure to "allow", never to its provider's blocking exit code.
  */
-import { describeSource } from "./instructions.js";
+import { describeSource, summarizeInstructionChanges } from "./instructions.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -563,10 +563,13 @@ export function takeReason(input: { answer: Extract<ContinueAnswer, { action: "t
      * can be long. The session reads them in full with the command, which also adds the
      * run's own instructions.
      */
-    const changed = answer.instructionsChanged.length > 0 ? ` Changed since the last ticket: ${answer.instructionsChanged.map((change) => `${change.ref ?? change.issueId} ${change.key}`).join(", ")}.` : "";
     lines.push(
-      `Instructions bind this ticket: ${effective.map((entry) => `${entry.key} (${describeSource(entry.source)})`).join(", ")}.${changed} Read them before you start and follow them while you work: ${as} staple instructions ${ref} --run ${run.id}`,
+      `Instructions bind this ticket: ${effective.map((entry) => `${entry.key} (${describeSource(entry.source)})`).join(", ")}. Read them before you start and follow them while you work: ${as} staple instructions ${ref} --run ${run.id}`,
     );
+  }
+  if (answer.instructionsChanged.length > 0) {
+    lines.push(`Changed since the last ticket: ${summarizeInstructionChanges(answer.instructionsChanged, ref)}.`);
+    if (effective.length === 0) lines.push("No instructions currently apply to this ticket.");
   }
   lines.push(
     `If you cannot finish, comment why, then staple run continue --run ${short(run.id)} --outcome failed --reason "<why>" --json and do what it answers.`,

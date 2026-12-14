@@ -20,11 +20,14 @@
  * was set and where, not only the result.
  */
 
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, nearestMilestone } from "./milestones.js";
 import { RUN_MODES, isRunMode } from "./plan-lifecycle-table.js";
 import { MAX_TREE_DEPTH, StapleError } from "./types.js";
 import { stmt } from "./db.js";
+import { insertEvent } from "./event-log.js";
+import type { WorkspaceStore } from "./store.js";
 
 export const INSTRUCTION_SOURCE_KINDS = ["self", "parent", "milestone", "run"] as const;
 export type InstructionSourceKind = (typeof INSTRUCTION_SOURCE_KINDS)[number];
@@ -228,6 +231,14 @@ function runInstructionsOf(db: DatabaseSync, runId: string): { instructions: Run
  * whether it is the one in effect for its key. With `runId`, the run's own come last.
  */
 export function resolveInstructions(db: DatabaseSync, issueId: string, options: { runId?: string | null; planning?: boolean } = {}): ResolvedInstruction[] {
+  return resolveFromSources(db, instructionSources(db, issueId), options);
+}
+
+function resolveFromSources(
+  db: DatabaseSync,
+  sources: ReturnType<typeof instructionSources>,
+  options: { runId?: string | null; planning?: boolean },
+): ResolvedInstruction[] {
   const out: ResolvedInstruction[] = [];
   const winners = new Map<string, InstructionSource>();
   const add = (entry: Omit<ResolvedInstruction, "effective" | "shadowedBy">): void => {
@@ -235,7 +246,7 @@ export function resolveInstructions(db: DatabaseSync, issueId: string, options: 
     if (winner === undefined) winners.set(entry.key, entry.source);
     out.push({ ...entry, effective: winner === undefined, shadowedBy: winner ?? null });
   };
-  for (const { kind, row } of instructionSources(db, issueId)) {
+  for (const { kind, row } of sources) {
     const source: InstructionSource = { kind, ref: row.identifier, issueId: row.id, title: row.title, runId: null };
     for (const doc of instructionDocumentsOf(db, row.id)) {
       add({ key: doc.key, revision: doc.revision, title: doc.title, body: doc.body, author: doc.author, updatedAt: doc.createdAt, source });
@@ -275,6 +286,78 @@ export function withRunInstructions(
   return out;
 }
 
+// A run can supply the same text as a gained or lost rule. Keep only a digest in
+// the event so each run can compare its fallback without copying document bodies.
+function ruleDigest(body: string): string {
+  return createHash("sha256").update(body).digest("hex");
+}
+
+/** Snapshot before the write, then report once after the whole move in the same transaction. */
+export function trackInstructionMoves(store: WorkspaceStore, roots: readonly string[], actor: string | null): () => void {
+  const moves = instructionMoves(store);
+  moves.capture(roots, actor);
+  return moves.report;
+}
+
+/** A pull can carry one move over several pages. Remember the first rules each ticket had. */
+export function instructionMoves(store: WorkspaceStore) {
+  const db = store.db;
+  const snapshot = (id: string, planning: boolean) => {
+    const sources = instructionSources(db, id);
+    const winners = new Map<string, { source: string; digest: string; revision: number | null }>();
+    for (const rule of resolveFromSources(db, sources, { planning })) {
+      if (!rule.effective || !rule.source.issueId) continue;
+      winners.set(rule.key, { source: rule.source.issueId, digest: ruleDigest(rule.body), revision: rule.revision });
+    }
+    return { id, sources: new Set(sources.map(({ row }) => row.id)), winners };
+  };
+  const snapshots = new Map<string, { before: ReturnType<typeof snapshot>; actor: string | null }>();
+  const capture = (roots: readonly string[], actor: string | null) => {
+    if (roots.length === 0) return;
+    // UNION visits overlapping trees once. Descendants can have their own overrides
+    // or a different nearest milestone.
+    const affected = stmt(db, `WITH RECURSIVE affected(id) AS (
+        SELECT id FROM issues WHERE id IN (SELECT value FROM json_each(?))
+        UNION SELECT i.id FROM issues i JOIN affected a ON i.parent_id = a.id
+      ) SELECT id FROM affected`).all(JSON.stringify(roots)) as Array<{ id: string }>;
+    const planning = store.planningOn();
+    for (const { id } of affected) {
+      const held = snapshots.get(id);
+      if (!held) snapshots.set(id, { before: snapshot(id, planning), actor });
+      else if (held.actor !== actor) held.actor = null;
+    }
+  };
+  const report = () => {
+    if (!snapshots.size) return;
+    const planning = store.planningOn();
+    for (const { before, actor } of snapshots.values()) {
+      const after = snapshot(before.id, planning);
+      if (!after.sources.size) continue; // A restore can remove the whole ticket.
+      for (const key of new Set([...before.winners.keys(), ...after.winners.keys()])) {
+        const previous = before.winners.get(key);
+        const current = after.winners.get(key);
+        if (previous?.digest === current?.digest) continue;
+        // A sync page can also edit documents. An edit on a source that stayed
+        // in place already has its own event, including flag changes.
+        if (previous && current && previous.source === current.source) continue;
+        if (current && !previous && before.sources.has(current.source)) continue;
+        if (previous && !current && after.sources.has(previous.source)) continue;
+        insertEvent(db, {
+          kind: "instructions_changed",
+          issueId: before.id,
+          actor,
+          payload: {
+            key, revision: current?.revision ?? null, instructions: !!current, was: !!previous, inheritance: true,
+            ...(!previous || !current ? { digest: current?.digest ?? previous?.digest } : {}),
+          },
+        });
+      }
+    }
+    snapshots.clear();
+  };
+  return { capture, report };
+}
+
 /** One `instructions_changed` event as a run reports it. */
 export interface InstructionChange {
   seq: number;
@@ -282,10 +365,26 @@ export interface InstructionChange {
   issueId: string;
   key: string;
   revision: number | null;
-  /** Whether the document is instructions after the change: false means it stopped being one. */
+  /** Whether the document is still instructions, or the affected ticket still has this key after a move. */
   instructions: boolean;
   actor: string | null;
   at: string;
+}
+
+/** Keep prompts short after a bulk move. The structured take retains every change in order. */
+export function summarizeInstructionChanges(changes: readonly InstructionChange[], ref: string): string {
+  const limit = 10;
+  const ordered = changes.length <= limit ? changes : [
+    ...changes.filter((change) => change.ref === ref),
+    ...changes.filter((change) => change.ref !== ref),
+  ];
+  const labels = ordered.slice(0, limit).map((change) => {
+    const suffix = !change.instructions ? " (no longer instructions)" : change.revision === null ? "" : ` r${change.revision}`;
+    return `${change.ref ?? change.issueId} ${change.key}${suffix}`;
+  });
+  const rest = changes.length - labels.length;
+  if (rest > 0) labels.push(`${rest} more change${rest === 1 ? "" : "s"}`);
+  return labels.join(", ");
 }
 
 /** The newest event seq, the watermark a run starts from. */
@@ -294,11 +393,13 @@ export function latestEventSeq(db: DatabaseSync): number {
   return row.seq ?? 0;
 }
 
-/**
- * The `instructions_changed` events after `afterSeq`, oldest first, limited to `issueIds`
- * when given (the sources a ticket reads, or a run's scope).
- */
-export function instructionChangesSince(db: DatabaseSync, afterSeq: number, issueIds?: ReadonlySet<string> | null): InstructionChange[] {
+/** The changes after the watermark, oldest first. A move names a ticket, a document edit names a source. */
+export function instructionChangesSince(
+  db: DatabaseSync,
+  afterSeq: number,
+  runInstructions: readonly RunInstruction[] = [],
+  includes?: (id: string, inheritance: boolean) => boolean,
+): InstructionChange[] {
   const rows = stmt(db, `SELECT e.seq, e.issue_id, e.actor, e.payload, e.created_at, i.identifier
          FROM events e LEFT JOIN issues i ON i.id = e.issue_id
         WHERE e.kind = 'instructions_changed' AND e.seq > ?
@@ -307,20 +408,24 @@ export function instructionChangesSince(db: DatabaseSync, afterSeq: number, issu
   const out: InstructionChange[] = [];
   for (const row of rows) {
     if (row.issue_id === null) continue;
-    if (issueIds && !issueIds.has(row.issue_id)) continue;
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(row.payload) as Record<string, unknown>;
     } catch {
       payload = {};
     }
+    const inheritance = payload.inheritance === true;
+    if (includes && !includes(row.issue_id, inheritance)) continue;
+    const key = typeof payload.key === "string" ? payload.key : "";
+    const fallback = inheritance ? runInstructions.find((rule) => rule.key === key) : undefined;
+    if (fallback && payload.digest === ruleDigest(fallback.body)) continue;
     out.push({
       seq: row.seq,
       ref: row.identifier,
       issueId: row.issue_id,
-      key: typeof payload.key === "string" ? payload.key : "",
+      key,
       revision: typeof payload.revision === "number" ? payload.revision : null,
-      instructions: payload.instructions === true,
+      instructions: payload.instructions === true || fallback !== undefined,
       actor: row.actor,
       at: row.created_at,
     });
