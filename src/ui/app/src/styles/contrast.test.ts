@@ -198,22 +198,53 @@ describe("dark-mode overlay surfaces", () => {
 
 /**
  * The scope matches the overlay fill by its utility class, so an overlay painted any other way
- * (an arbitrary `bg-[var(--popover)]`, an opacity modifier, an inline style) would escape it and
- * collide again. Every overlay in the app paints with one of the two classes.
+ * (an arbitrary `bg-[var(--popover)]` or `bg-(--popover)`, an opacity modifier, a raw `#262626`,
+ * an inline style) would escape it and collide again. Every overlay in the app paints with one of
+ * the two classes. Comments are stripped first, so a class named in a comment proves nothing.
  */
 describe("overlay fills stay inside the scope", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((f) => /\.(tsx?|css)$/.test(f) && !/\.test\.tsx?$/.test(f));
+  // Block comments, and lines that are only a line comment or a JSDoc continuation.
+  const code = (f: string) =>
+    readFileSync(join(root, f), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*(?:\/\/|\*).*$/gm, "");
+  const SCOPED = /(?<![\w:-])bg-(?:popover|surface-overlay)(?![\w/-])/;
+  const OVERLAY = "(?:popover|surface-overlay|ds-gray-300)";
+  const escaping = new RegExp(
+    [
+      `bg-\\[var\\(--(?:color-)?${OVERLAY}\\)\\]`, // bg-[var(--popover)]
+      `bg-\\((?:color:)?--(?:color-)?${OVERLAY}\\)`, // bg-(--popover)
+      `bg-(?:popover|surface-overlay)\\/[\\d[(]`, // bg-popover/95
+      `bg-\\[#262626\\]`, // the raw value
+      `background(?:-color)?:\\s*var\\(--${OVERLAY}\\)`, // CSS
+      `background(?:Color)?:\\s*["'\`]var\\(--${OVERLAY}\\)`, // a JSX style object
+    ].join("|"),
+  );
+
+  it("the escape pattern catches every escaping form and spares the scoped classes", () => {
+    for (const form of ["bg-[var(--popover)]", "bg-(--popover)", "bg-(--surface-overlay)", "bg-(color:--popover)", "bg-popover/95", "bg-[#262626]", "background-color: var(--popover)", 'backgroundColor: "var(--surface-overlay)"', "bg-[var(--ds-gray-300)]"]) {
+      expect(form, form).toMatch(escaping);
+    }
+    for (const form of ["bg-popover", "bg-surface-overlay", "hover:bg-popover text-popover-foreground"]) {
+      expect(form, form).not.toMatch(escaping);
+    }
+  });
 
   it("no source paints an overlay with an escaping form of the overlay fill", () => {
-    const escaping = /bg-\[var\(--(?:popover|surface-overlay)\)\]|bg-(?:popover|surface-overlay)\/\d|background(?:-color)?:\s*var\(--(?:popover|surface-overlay)\)/;
-    const offenders = files.filter((f) => !f.startsWith("styles/") && escaping.test(readFileSync(join(root, f), "utf8")));
+    const offenders = files.filter((f) => !f.startsWith("styles/") && escaping.test(code(f)));
     expect(offenders).toEqual([]);
   });
 
-  it("the overlay primitives paint with a scoped class", () => {
-    for (const file of ["components/ui/command.tsx", "components/ui/popover.tsx", "components/ui/dropdown-menu.tsx", "components/ui/select.tsx", "components/ui/dialog.tsx", "components/nav/BottomSheet.tsx", "settings/SettingsDialog.tsx", "components/command-palette/CommandPalette.tsx"]) {
-      expect(readFileSync(join(root, file), "utf8"), file).toMatch(/\bbg-(?:popover|surface-overlay)\b(?!\/)/);
-    }
+  it("every overlay paints with a scoped class, outside its comments", () => {
+    const overlays = ["components/ui/command.tsx", "components/ui/popover.tsx", "components/ui/dropdown-menu.tsx", "components/ui/select.tsx", "components/ui/dialog.tsx", "components/nav/BottomSheet.tsx", "settings/SettingsDialog.tsx", "settings/form/ConfirmDialog.tsx", "components/command-palette/CommandPalette.tsx", "components/join/JoinRequestToast.tsx", "components/join/LinkJoinMount.tsx", "components/analytics/chart-parts.tsx"];
+    for (const file of overlays) expect(code(file), file).toMatch(SCOPED);
+    // Anything that renders a Radix overlay primitive directly is one of them, or the detail panel:
+    // a #1f1f1f card-coloured side panel, not an overlay surface.
+    const NOT_OVERLAY = ["detail/IssueDetailMount.tsx"];
+    const primitive = /\b(?:DialogPrimitive|PopoverPrimitive|SelectPrimitive|DropdownMenuPrimitive)\.(?:Sub)?Content\b/;
+    const direct = files.filter((f) => /\.tsx$/.test(f) && primitive.test(code(f)) && !NOT_OVERLAY.includes(f));
+    expect(direct.filter((f) => !overlays.includes(f))).toEqual([]);
   });
 });
