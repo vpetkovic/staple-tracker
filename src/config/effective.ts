@@ -34,6 +34,12 @@ export interface EffectiveConfig {
     startupWorkspace: SettingView<StapleConfig["startupWorkspace"]>;
   };
   connectors: Record<string, ConnectorReceipt>;
+  /**
+   * This computer's experiments as `config.json` stores them: the values chosen for this build's
+   * computer flags (a flag not listed has its default), and the ids kept unread, written by a
+   * newer staple or no longer read by this one. Whether each is ON is the Labs evaluator's answer.
+   */
+  labs: { values: Record<string, boolean>; unknownIds: string[] };
   /** Keys written by a newer staple that this binary preserves but cannot interpret. */
   unknownKeys: string[];
 }
@@ -61,6 +67,7 @@ export function effectiveConfig(): EffectiveConfig {
       startupWorkspace: { value: loaded.config.startupWorkspace, source: sourceOf("startupWorkspace") },
     },
     connectors: loaded.config.connectors,
+    labs: { values: loaded.config.labs, unknownIds: loaded.unknownLabIds },
     unknownKeys: loaded.unknownKeys,
   };
 }

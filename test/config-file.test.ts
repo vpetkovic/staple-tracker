@@ -72,6 +72,8 @@ describe("reading", () => {
       connectors: {},
       // Budget capture is opt-in: off, and nothing bound, until the operator says so.
       telemetry: { budgetCapture: false, bindings: [] },
+      // No experiment is chosen on a fresh computer.
+      labs: {},
     });
   });
 

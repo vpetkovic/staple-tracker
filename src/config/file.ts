@@ -15,7 +15,7 @@
  *    next write would overwrite the file we could not understand, taking the
  *    connector receipts with it.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { StapleError } from "../core/types.js";
 import {
@@ -27,6 +27,7 @@ import {
   type SettingDefinition,
   type StartupWorkspacePreference,
 } from "../core/settings-registry.js";
+import { isActiveLabFlag, labFlag, labFlagKey, LAB_ID_PATTERN } from "../core/labs-registry.js";
 import { writeFileAtomic } from "./atomic.js";
 import { DEFAULT_TELEMETRY, validateTelemetryConfig, type TelemetryConfig } from "../core/telemetry/config.js";
 
@@ -66,6 +67,13 @@ export interface StapleConfig {
    * bindings is not a shape the settings registry has. Off, with no bindings, by default.
    */
   telemetry: TelemetryConfig;
+  /**
+   * This computer's experiments (`labs-registry.ts`, scope `computer`): flag id to the value a
+   * person chose. Only this build's active computer flags appear here, and only once chosen; every other
+   * id in the file's `labs` map is kept unread (`LoadedConfig.unknownLabIds`) and written back as
+   * it was. A structured field like `telemetry`, so adding a flag adds no top-level key.
+   */
+  labs: Record<string, boolean>;
 }
 
 /**
@@ -93,7 +101,7 @@ export const SETTING_KEYS = GLOBAL_SETTINGS.map((definition) => definition.confi
 ];
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
-const KNOWN_KEYS = new Set(["schemaVersion", "connectors", "telemetry", ...SETTING_KEYS]);
+const KNOWN_KEYS = new Set(["schemaVersion", "connectors", "telemetry", "labs", ...SETTING_KEYS]);
 
 /** The plan's Quick setup defaults table — each default read off its registry definition. */
 export const DEFAULT_CONFIG: StapleConfig = Object.freeze({
@@ -101,6 +109,7 @@ export const DEFAULT_CONFIG: StapleConfig = Object.freeze({
   ...Object.fromEntries(GLOBAL_SETTINGS.map((definition) => [definition.configKey, definition.default])),
   connectors: {},
   telemetry: DEFAULT_TELEMETRY,
+  labs: {},
 } as StapleConfig);
 
 export interface LoadedConfig {
@@ -113,6 +122,16 @@ export interface LoadedConfig {
   /** Keys this binary does not understand, preserved verbatim on the next write. */
   unknownKeys: string[];
   unknown: Record<string, unknown>;
+  /**
+   * The file's whole `labs` map as it was read, in file order, ids this build does not read
+   * included; empty when the file has none. A write rebuilds the map from this, so an id from
+   * a newer staple keeps its value and its place. Preserved as a JSON value: a stored `true` or
+   * `false`, all a flag ever holds, is written back byte for byte; a hand-written number or escape
+   * comes back in JSON's own spelling, as any unknown top-level key does.
+   */
+  labsRaw: Record<string, unknown>;
+  /** Ids in `labs` this build does not read (not one of its computer experiments, or one that graduated or retired): kept unread, written back as they were. */
+  unknownLabIds: string[];
 }
 
 export function configPath(home: string): string {
@@ -120,7 +139,80 @@ export function configPath(home: string): string {
 }
 
 function freshDefaults(): StapleConfig {
-  return { ...DEFAULT_CONFIG, connectors: {}, telemetry: DEFAULT_TELEMETRY };
+  return { ...DEFAULT_CONFIG, connectors: {}, telemetry: DEFAULT_TELEMETRY, labs: {} };
+}
+
+/**
+ * When `config.json` last changed, for caches and the page's live refresh: device, inode, size,
+ * and nanosecond mtime and ctime. mtime alone misses two same-length writes in one clock tick, and
+ * the inode alone misses a filesystem that hands a freed inode number to the next file renamed into
+ * place (ext4 does). ctime moves on every rename and on a `chmod`, which nothing can set back, so a
+ * fixed permission is seen too. "" when there is no file.
+ */
+export function configFileFingerprint(path: string): string {
+  const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "";
+}
+
+/**
+ * A flag id this build reads from `config.json`: a computer experiment of its registry that is
+ * still an experiment. A graduated or retired flag's stored value is never read (it is on, or off,
+ * whatever is stored), so it is kept unread like an id from a newer staple, and a bad value there
+ * cannot refuse the file.
+ */
+function isComputerFlag(id: string): boolean {
+  const flag = labFlag(id);
+  return flag !== undefined && flag.scope === "computer" && isActiveLabFlag(flag);
+}
+
+/**
+ * The READ boundary for `labs`: a JSON object, each of this build's computer flags true or
+ * false. Anything else in it is not this build's to judge and is kept as it is.
+ */
+function readLabs(value: unknown, where: string): { known: Record<string, boolean>; raw: Record<string, unknown>; unknownIds: string[] } {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new StapleError("validation", `${where}: "labs" must be a JSON object of experiment ids to true or false`);
+  }
+  const raw = value as Record<string, unknown>;
+  const known: Record<string, boolean> = {};
+  const unknownIds: string[] = [];
+  for (const [id, stored] of Object.entries(raw)) {
+    if (!isComputerFlag(id)) {
+      unknownIds.push(id);
+      continue;
+    }
+    if (typeof stored !== "boolean") {
+      throw new StapleError("validation", `${where}: "${labFlagKey(id)}" must be true or false, got ${JSON.stringify(stored)}`);
+    }
+    known[id] = stored;
+  }
+  return { known, raw, unknownIds };
+}
+
+/**
+ * The WRITE boundary for `labs`: each id one of this build's computer experiments that is still
+ * an experiment, each value true, false, or null to clear it. Refused whole, before anything is
+ * written. A workspace experiment is stored in its workspace, never here.
+ */
+function assertLabsPatch(value: unknown, where: string): Record<string, boolean | null> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new StapleError("validation", `${where}: "labs" must be an object of experiment ids to true, false or null`);
+  }
+  const patch = value as Record<string, unknown>;
+  for (const [id, next] of Object.entries(patch)) {
+    const flag = LAB_ID_PATTERN.test(id) ? labFlag(id) : undefined;
+    if (!flag) throw new StapleError("validation", `${where}: unknown experiment "${id}"`);
+    if (flag.scope !== "computer") {
+      throw new StapleError("validation", `${where}: "${id}" is a workspace experiment; it is stored in its workspace, not in config.json`);
+    }
+    if (!isActiveLabFlag(flag)) {
+      throw new StapleError("validation", `${where}: "${id}" is ${flag.stage} and is no longer switched here`);
+    }
+    if (next !== null && typeof next !== "boolean") {
+      throw new StapleError("validation", `${where}: "${labFlagKey(id)}" must be true, false or null, got ${JSON.stringify(next)}`);
+    }
+  }
+  return patch as Record<string, boolean | null>;
 }
 
 function assertConnectors(value: unknown, where: string): Record<string, ConnectorReceipt> {
@@ -146,6 +238,8 @@ export function readConfig(home: string): LoadedConfig {
         explicitKeys: [],
         unknownKeys: [],
         unknown: {},
+        labsRaw: {},
+        unknownLabIds: [],
       };
     }
     throw error;
@@ -202,6 +296,15 @@ export function readConfig(home: string): LoadedConfig {
     config.telemetry = validateTelemetryConfig(record.telemetry, path);
     explicitKeys.push("telemetry");
   }
+  let labsRaw: Record<string, unknown> = {};
+  let unknownLabIds: string[] = [];
+  if (record.labs !== undefined) {
+    const labs = readLabs(record.labs, path);
+    config.labs = labs.known;
+    labsRaw = labs.raw;
+    unknownLabIds = labs.unknownIds;
+    explicitKeys.push("labs");
+  }
 
   const unknown: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
@@ -215,6 +318,8 @@ export function readConfig(home: string): LoadedConfig {
     explicitKeys,
     unknownKeys: Object.keys(unknown),
     unknown,
+    labsRaw,
+    unknownLabIds,
   };
 }
 
@@ -229,6 +334,11 @@ export interface ConfigPatch {
   connectors?: Record<string, ConnectorReceipt>;
   /** Replaces the whole `telemetry` value; callers read, change and write it back. */
   telemetry?: TelemetryConfig;
+  /**
+   * Merged id by id into this computer's experiments: true or false sets one, null clears it
+   * back to its default. Ids this build does not read are left exactly as they were.
+   */
+  labs?: Record<string, boolean | null>;
 }
 
 /**
@@ -245,7 +355,7 @@ export interface ConfigPatch {
 export function updateConfig(home: string, patch: ConfigPatch): StapleConfig {
   const loaded = readConfig(home);
   const where = loaded.path;
-  const next: StapleConfig = { ...loaded.config, connectors: { ...loaded.config.connectors } };
+  const next: StapleConfig = { ...loaded.config, connectors: { ...loaded.config.connectors }, labs: { ...loaded.config.labs } };
   const chosen = new Set(loaded.explicitKeys);
 
   // The WRITE boundary, through the same registry check the read used.
@@ -268,6 +378,21 @@ export function updateConfig(home: string, patch: ConfigPatch): StapleConfig {
     next.telemetry = validateTelemetryConfig(patch.telemetry, where);
     chosen.add("telemetry");
   }
+  // Rebuilt from the map as read, in its order: an id this build does not read keeps its
+  // value and its place, and only the ids patched change.
+  let labsBody: Record<string, unknown> = loaded.labsRaw;
+  if (patch.labs !== undefined) {
+    labsBody = { ...loaded.labsRaw };
+    for (const [id, value] of Object.entries(assertLabsPatch(patch.labs, where))) {
+      if (value === null) {
+        delete labsBody[id];
+        delete next.labs[id];
+      } else {
+        labsBody[id] = value;
+        next.labs[id] = value;
+      }
+    }
+  }
   next.schemaVersion = CONFIG_SCHEMA_VERSION;
 
   // Unknown keys first so a future field cannot shadow one this binary owns.
@@ -275,6 +400,8 @@ export function updateConfig(home: string, patch: ConfigPatch): StapleConfig {
   for (const key of [...SETTING_KEYS, "connectors", "telemetry"] as const) {
     if (chosen.has(key)) body[key] = next[key];
   }
+  // Sparse: a map with nothing left in it is not written.
+  if (Object.keys(labsBody).length > 0) body.labs = labsBody;
   writeFileAtomic(where, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
   return next;
 }
