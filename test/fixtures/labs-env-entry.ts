@@ -5,6 +5,7 @@
  *   tsx labs-env-entry.ts probe <db>   print this process's STAPLE_LABS and every flag's state in
  *                                      <db> and this computer, after changing STAPLE_LABS in-process
  *   tsx labs-env-entry.ts cli <args…>  run the CLI
+ *   tsx labs-env-entry.ts mcp          run the MCP server
  */
 import { ENV_COMPUTER_FLAG, ENV_WORKSPACE_FLAG, registerLabsEnvFixture } from "./labs-env-fixture.js";
 
@@ -13,6 +14,9 @@ registerLabsEnvFixture();
 if (target === "cli") {
   process.argv.splice(2, 1);
   await import("../../src/cli.js");
+} else if (target === "mcp") {
+  process.argv.splice(2, 1);
+  await import("../../src/mcp.js");
 } else if (target === "probe") {
   const { labsEnvironment } = await import("../../src/core/labs-registry.js");
   const { computerFlagReader } = await import("../../src/config/labs.js");

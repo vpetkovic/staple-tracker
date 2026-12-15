@@ -574,9 +574,9 @@ export function parseLabsEnv(raw: string | null | undefined): LabsEnvironment {
     const id = (eq < 0 ? entry : entry.slice(0, eq)).trim();
     const value = eq < 0 ? "on" : entry.slice(eq + 1).trim().toLowerCase();
     if (!LAB_ID_PATTERN.test(id)) {
-      ignored.push({ at, item: { entry, id: null, reason: "malformed", message: `"${entry}" does not name an experiment; write id, id=on or id=off` } });
+      ignored.push({ at, item: { entry, id: null, reason: "malformed", message: `${JSON.stringify(entry)} does not name an experiment; write id, id=on or id=off` } });
     } else if (value !== "on" && value !== "off") {
-      ignored.push({ at, item: { entry, id, reason: "malformed", message: `"${entry}" sets ${id} to "${value}"; write ${id}=on or ${id}=off` } });
+      ignored.push({ at, item: { entry, id, reason: "malformed", message: `${JSON.stringify(entry)} sets ${id} to ${JSON.stringify(value)}; write ${id}=on or ${id}=off` } });
     } else {
       entries.push({ at, entry, id, on: value === "on" });
     }
@@ -589,13 +589,13 @@ export function parseLabsEnv(raw: string | null | undefined): LabsEnvironment {
     const skip = (reason: LabsEnvIgnoredReason, message: string): void => {
       ignored.push({ at: item.at, item: { entry: item.entry, id: item.id, reason, message } });
     };
-    if (last.get(item.id) !== index) return skip("repeated", `"${item.entry}" is replaced by a later entry for ${item.id}`);
+    if (last.get(item.id) !== index) return skip("repeated", `${JSON.stringify(item.entry)} is replaced by a later entry for ${item.id}`);
     const flag = byId.get(item.id);
     if (!flag) {
       const gone = retiredById.get(item.id);
       return gone
         ? skip("left", `${item.id} left Labs in ${gone.in} (${gone.outcome}); nothing reads it`)
-        : skip("unknown", `${item.id} is not an experiment this staple knows`);
+        : skip("unknown", `${item.id} is not an experiment this staple knows${caseTwin(item.id)}`);
     }
     if (flag.stage === "graduated") return skip("graduated", `${item.id} graduated in ${flag.graduatedIn} and is on for everybody`);
     if (flag.stage === "retired") return skip("retired", `${item.id} was retired in ${flag.removedIn} and is off for everybody`);
@@ -607,6 +607,12 @@ export function parseLabsEnv(raw: string | null | undefined): LabsEnvironment {
     overrides,
     ignored: ignored.sort((a, b) => a.at - b.at).map(({ item }) => item),
   };
+}
+
+/** "; did you mean <id>?" for an id that differs from a known one only in case (ids never do). */
+function caseTwin(id: string): string {
+  const twin = flags.find((flag) => flag.id.toLowerCase() === id.toLowerCase());
+  return twin ? `; did you mean ${twin.id}?` : "";
 }
 
 /** Read once, as this module loads: a process's `STAPLE_LABS` is the one it started with. */

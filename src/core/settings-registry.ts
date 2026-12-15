@@ -49,13 +49,16 @@ import { mappingProblem } from "./integrations/mapping-format.js";
 import { DEFAULT_DISCOVERY_PATHS, discoveryPathsProblem } from "./plan-discovery-paths.js";
 import { COST_MODEL_KEYS, DEFAULT_COST_MODEL, costModelPartProblem, type CostModelPart } from "./analytics/cost-model.js";
 import { savedFiltersProblem } from "./saved-filters.js";
-import { LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labFlagIdFromKey, labFlagKey, labFlagsFor, onLabFlagRegistered, type LabFlagDefinition } from "./labs-registry.js";
+import { LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labFlagIdFromKey, labFlagKey, labFlagsFor, labsEnvironment, onLabFlagRegistered, type LabFlagDefinition } from "./labs-registry.js";
 
 
 export type SettingScope = "workspace" | "global";
 
-/** Where a setting's effective value came from. `default` means nothing is stored. */
-export type SettingValueSource = "default" | "workspace" | "config";
+/**
+ * Where a setting's effective value came from. `default` means nothing is stored. `env`: a
+ * `labs.<id>` experiment this process's `STAPLE_LABS` forces, never stored.
+ */
+export type SettingValueSource = "default" | "workspace" | "config" | "env";
 
 /**
  * `sensitive` values never leave the process on a read surface: the wire view
@@ -858,6 +861,10 @@ export interface SettingValueView {
   source: SettingValueSource;
   version: number;
   redacted?: true;
+  /** `source: "env"` only: the switch cannot be moved here; the environment set it. */
+  lockedBy?: "env";
+  /** `source: "env"` only: what is stored, null when nothing is. It applies again without the variable. */
+  stored?: unknown;
 }
 
 export function settingValueView(
@@ -867,6 +874,18 @@ export function settingValueView(
 ): SettingValueView {
   const base = { key: definition.key, scope: definition.scope, source, version: definition.version };
   return definition.sensitivity === "sensitive" ? { ...base, redacted: true } : { ...base, value };
+}
+
+/**
+ * A workspace setting as read here: its stored value, else its default. A `labs.<id>` key this
+ * process's `STAPLE_LABS` forces reads as the forced value, `source: "env"`, locked, with what
+ * is stored beside it: the environment is never written, so the stored value is untouched.
+ */
+export function workspaceSettingView(definition: SettingDefinition, stored: { readonly value: unknown } | undefined): SettingValueView {
+  const view = stored ? settingValueView(definition, stored.value, "workspace") : settingValueView(definition, definition.default, "default");
+  const id = labFlagIdFromKey(definition.key);
+  const forced = id === null ? undefined : labsEnvironment().overrides.get(id);
+  return forced === undefined ? view : { ...view, value: forced, source: "env", lockedBy: "env", stored: stored ? stored.value : null };
 }
 
 /**

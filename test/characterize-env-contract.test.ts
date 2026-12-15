@@ -411,6 +411,36 @@ describe("STAPLE_LABS", () => {
     expect(state(seen.states, ENV_GRADUATED_FLAG)).toEqual({ stored: null, effective: true, source: "graduated" });
   }, 30_000);
 
+  it("is shown locked, beside the stored value, by settings get and MCP get_setting", async () => {
+    const labs = `${WS}=on`;
+    const forced = { key: `labs.${WS}`, scope: "workspace", value: true, source: "env", version: 1, lockedBy: "env", stored: null };
+    expect(JSON.parse(child(["cli", "settings", "get", `labs.${WS}`, "--json", "--db", labsDb], labs))).toEqual(forced);
+    expect(child(["cli", "settings", "get", `labs.${WS}`, "--db", labsDb], labs)).toBe(`labs.${WS} = true  (env)  locked by STAPLE_LABS; stored nothing\n`);
+    // Without it, the same key reads as stored.
+    expect(JSON.parse(child(["cli", "settings", "get", `labs.${WS}`, "--json", "--db", labsDb]))).toEqual({ key: `labs.${WS}`, scope: "workspace", value: false, source: "default", version: 1 });
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [TSX_CLI, ENTRY, "mcp"],
+      cwd: repo,
+      env: bareEnv({ STAPLE_HOME: labsHome, STAPLE_AGENT: "char-env", STAPLE_DB: labsDb, NODE_ENV: "test", STAPLE_LABS: labs }),
+      stderr: "ignore",
+    });
+    const client = new Client({ name: "characterize-env-labs", version: "0.0.0" });
+    await client.connect(transport);
+    try {
+      const result = (await client.callTool({ name: "get_setting", arguments: { key: `labs.${WS}` } })) as {
+        isError?: boolean;
+        content: Array<{ text?: string }>;
+        structuredContent?: unknown;
+      };
+      expect(result.isError, result.content[0]?.text).toBeFalsy();
+      expect(JSON.parse(result.content[0]!.text!)).toEqual(forced);
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+
   it("is never written: config.json and the workspace keep what a person stored after writes under it", () => {
     const before = readFileSync(join(labsHome, "config.json"), "utf8");
     const labs = `${WS}=on,${PC}=off`;

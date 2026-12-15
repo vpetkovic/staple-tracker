@@ -412,6 +412,8 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
         STAPLE_RUN_INSTRUCTIONS: `${stem}.instructions.json`,
       };
       for (const name of command.unsetEnv) delete env[name];
+      // A person's Labs override is for the process they started, never an agent session's.
+      delete env.STAPLE_LABS;
 
       const sessionStartedAt = nowIso();
       const mainLineBefore = mainLineSnapshot(options.cwd);

@@ -70,6 +70,7 @@ describe("parseLabsEnv", () => {
     expect(parseLabsEnv(" , ,").ignored).toEqual([]);
     expect(overrides("envws=on")).toEqual({});
     expect(ignored("envws=on")).toEqual([{ entry: "envws=on", id: "envws", reason: "unknown" }]);
+    expect(parseLabsEnv("envws=on").ignored[0]!.message).toBe("envws is not an experiment this staple knows; did you mean envWs?");
   });
 
   it("reads nothing from an unset or empty variable, and keeps what it was given", () => {
@@ -89,6 +90,8 @@ describe("parseLabsEnv", () => {
     ]);
     expect(env.ignored[0]!.message).toBe("nope is not an experiment this staple knows");
     expect(env.ignored[2]!.message).toBe('"envComputer=yes" sets envComputer to "yes"; write envComputer=on or envComputer=off');
+    // Echoed escaped, so a control character in the variable cannot reach a terminal raw.
+    expect(parseLabsEnv("envWs=\u001b[31m").ignored[0]!.message).toBe('"envWs=\\u001b[31m" sets envWs to "\\u001b[31m"; write envWs=on or envWs=off');
   });
 
   it("takes an id's last entry and lists the ones it replaced", () => {
@@ -162,6 +165,40 @@ describe("the evaluator applies this process's STAPLE_LABS", () => {
     overrideLabsEnvForTests(null);
     expect(store.labFlagState("envWs")).toMatchObject({ stored: false, effective: false, source: "workspace" });
     expect(store.labFlagState("envWs").lockedBy).toBeUndefined();
+  });
+});
+
+describe("a forced labs.<id> setting, as get_setting and settings get read it", () => {
+  const fresh = () => {
+    const db = openDb(":memory:");
+    migrateWorkspace(db);
+    return { db, store: new WorkspaceStore(db, "test", "TST") };
+  };
+
+  it("reads as the forced value from env, locked, with what is stored beside it", () => {
+    overrideLabsEnvForTests("envWs=on");
+    const { store } = fresh();
+    expect(store.settingValue("labs.envWs")).toEqual({ key: "labs.envWs", scope: "workspace", value: true, source: "env", version: 1, lockedBy: "env", stored: null });
+    store.setSetting("labs.envWs", false, "mira");
+    expect(store.settingValue("labs.envWs")).toEqual({ key: "labs.envWs", scope: "workspace", value: true, source: "env", version: 1, lockedBy: "env", stored: false });
+    expect(store.settingValues().find((view) => view.key === "labs.envWs")).toEqual(store.settingValue("labs.envWs"));
+  });
+
+  it("answers a write and a reset the same way, and writes only what was asked", () => {
+    overrideLabsEnvForTests("envWs=off");
+    const { db, store } = fresh();
+    expect(store.setSetting("labs.envWs", true, "mira")).toMatchObject({ value: false, source: "env", lockedBy: "env", stored: true });
+    expect(JSON.parse((db.prepare("SELECT value FROM meta WHERE key = 'setting:labs.envWs'").get() as { value: string }).value)).toMatchObject({ value: true });
+    expect(store.resetSetting("labs.envWs", "mira")).toMatchObject({ value: false, source: "env", lockedBy: "env", stored: null });
+    expect(db.prepare("SELECT value FROM meta WHERE key = 'setting:labs.envWs'").get()).toBeUndefined();
+  });
+
+  it("leaves every other key, and an unforced experiment, as stored", () => {
+    overrideLabsEnvForTests("envComputer=on");
+    const { store } = fresh();
+    expect(store.settingValue("labs.envWs")).toEqual({ key: "labs.envWs", scope: "workspace", value: false, source: "default", version: 1 });
+    expect(store.settingValue("queue.policy")).toMatchObject({ source: "default" });
+    expect(store.settingValues().filter((view) => view.source === "env")).toEqual([]);
   });
 });
 
