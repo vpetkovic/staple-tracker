@@ -84,9 +84,9 @@ describe("the feature_off refusal", () => {
   });
 
   it("passes once a person turns it on, and refuses again once it is off", () => {
-    store.setSetting("labs.gateWs", true, "person");
+    store.setSetting("labs.gateWs", true, "person", { via: "cli" });
     expect(store.assertLabFlag("gateWs").effective).toBe(true);
-    store.setSetting("labs.gateWs", false, "person");
+    store.setSetting("labs.gateWs", false, "person", { via: "cli" });
     expect(refusal(() => store.assertLabFlag("gateWs")).code).toBe("feature_off");
   });
 
@@ -116,12 +116,15 @@ describe("the feature_off refusal", () => {
   });
 
   it("for a paused flag, asks only for what pauses it", () => {
-    store.setSetting("labs.gateTop", true, "person");
-    store.setSetting("labs.gateMiddle", true, "person");
+    // On in order (the store refuses a dependent before its requirement), then the base off.
+    store.setSetting("labs.gateBase", true, "person", { via: "cli" });
+    store.setSetting("labs.gateMiddle", true, "person", { via: "cli" });
+    store.setSetting("labs.gateTop", true, "person", { via: "cli" });
+    store.setSetting("labs.gateBase", false, "person", { via: "cli" });
     const error = refusal(() => store.assertLabFlag("gateTop"));
     expect(error.message).toContain('is on but paused: it needs "gateBase", which is off');
     expect(error.detail).toMatchObject({ flag: "gateTop", enable: "staple labs on gateBase --ws acme --person" });
-    store.setSetting("labs.gateBase", true, "person");
+    store.setSetting("labs.gateBase", true, "person", { via: "cli" });
     expect(store.assertLabFlag("gateTop").effective).toBe(true);
   });
 
@@ -134,7 +137,7 @@ describe("the feature_off refusal", () => {
   });
 
   it("for a flag the environment forces off, names the override rather than a command", () => {
-    store.setSetting("labs.gateWs", true, "person");
+    store.setSetting("labs.gateWs", true, "person", { via: "cli" });
     const error = refusal(() => store.assertLabFlag("gateWs", { env: new Map([["gateWs", false]]) }));
     expect(error.message).toBe(
       'Labs experiment "Workspace gate" (gateWs) is forced off for this process by STAPLE_LABS in workspace "acme". This process\'s environment sets it: `start this process without gateWs=off in STAPLE_LABS`.',
@@ -143,9 +146,9 @@ describe("the feature_off refusal", () => {
   });
 
   it("for a flag paused by a requirement the environment forces off, names the override, not a command", () => {
-    store.setSetting("labs.gateTop", true, "person");
-    store.setSetting("labs.gateMiddle", true, "person");
-    store.setSetting("labs.gateBase", true, "person");
+    store.setSetting("labs.gateBase", true, "person", { via: "cli" });
+    store.setSetting("labs.gateMiddle", true, "person", { via: "cli" });
+    store.setSetting("labs.gateTop", true, "person", { via: "cli" });
     const error = refusal(() => store.assertLabFlag("gateTop", { env: new Map([["gateBase", false]]) }));
     expect(error.detail).toMatchObject({ enable: "start this process without gateBase=off in STAPLE_LABS" });
     expect(error.message).toContain("This process's environment sets it");
@@ -153,8 +156,9 @@ describe("the feature_off refusal", () => {
   });
 
   it("for a flag paused by a requirement it cannot read, says why that requirement reads as off", () => {
-    store.setSetting("labs.gateMiddle", true, "person");
-    store.db.prepare("INSERT INTO meta (key, value) VALUES ('setting:labs.gateBase', '{\"v\":1,\"value\":7}')").run();
+    store.setSetting("labs.gateBase", true, "person", { via: "cli" });
+    store.setSetting("labs.gateMiddle", true, "person", { via: "cli" });
+    store.db.prepare("INSERT INTO meta (key, value) VALUES ('setting:labs.gateBase', '{\"v\":1,\"value\":7}') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
     store.db.prepare("INSERT INTO meta (key, value) VALUES ('settings_revision', '9') ON CONFLICT(key) DO UPDATE SET value = '9'").run();
     const error = refusal(() => store.assertLabFlag("gateMiddle"));
     expect(error.message).toMatch(/is on but paused: it needs "gateBase" \(reads as off: .+\), which is off/);
@@ -247,7 +251,7 @@ describe("assertFeatureGate", () => {
   it("describes a gated tool with fixed text that carries no state", () => {
     const notice = labsNotice(labFlag("gateWs")!);
     expect(notice).toBe('Labs experiment "Workspace gate" (experimental): refused with feature_off while it is off; only a person turns it on. ');
-    store.setSetting("labs.gateWs", true, "person");
+    store.setSetting("labs.gateWs", true, "person", { via: "cli" });
     expect(labsNotice(labFlag("gateWs")!)).toBe(notice);
   });
 });

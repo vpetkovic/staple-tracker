@@ -157,7 +157,7 @@ describe("the MCP tool list", () => {
 
 describe("once a person turns the workspace flag on", () => {
   beforeAll(() => {
-    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, true, "A Person");
+    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, true, "A Person", { via: "cli" });
   });
 
   it("the tool, the command and the route answer, and the other surfaces are untouched", async () => {
@@ -218,7 +218,7 @@ describe("once a person turns the computer flag on in this computer's config.jso
 
 describe("once the workspace flag is off again", () => {
   beforeAll(() => {
-    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, false, "A Person");
+    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, false, "A Person", { via: "cli" });
   });
 
   it("a gated POST is refused before its route reads anything", async () => {
@@ -279,8 +279,8 @@ describe("on a hub, the route gate asks every workspace a request can act on", (
   beforeAll(async () => {
     const init = await cli("init", "--global", OTHER);
     expect(init.status, init.stderr).toBe(0);
-    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, true, "A Person");
-    resolveWorkspace({ ws: OTHER }).store.setSetting(`labs.${WORKSPACE_GATE}`, false, "A Person");
+    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, true, "A Person", { via: "cli" });
+    resolveWorkspace({ ws: OTHER }).store.setSetting(`labs.${WORKSPACE_GATE}`, false, "A Person", { via: "cli" });
     hub = startUiServer({ port: 0, hub: true });
     await once(hub.server, "listening");
     hubOrigin = `http://127.0.0.1:${(hub.server.address() as AddressInfo).port}`;
