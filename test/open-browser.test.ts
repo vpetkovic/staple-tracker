@@ -13,7 +13,7 @@
  * a future edit that reorders the rules has to state which cell it changed.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   decideOpenScope,
@@ -173,8 +173,8 @@ describe("the open scope", () => {
       [{ single: true, ws: "acme" }, false, "single-flag"],
       [{ db: "/x/staple.db" }, false, "db-flag"],
       [{ envDb: "/x/staple.db" }, false, "env-db"],
-      // An explicit --ws skips STAPLE_DB, as resolution itself does.
-      [{ envDb: "/x/staple.db", ws: "acme" }, true, "default"],
+      // An explicit --ws picks which workspace, but STAPLE_DB still keeps the page to one.
+      [{ envDb: "/x/staple.db", ws: "acme" }, false, "env-db"],
       [{ envDb: "" }, true, "default"],
       [{ openScope: "workspace" }, false, "config"],
       [{ openScope: "workspace", ws: "acme" }, false, "config"],
@@ -241,9 +241,48 @@ describe("the page the browser opens", () => {
     copyFileSync(join(repo, ".staple", "staple.db"), join(copy, ".staple", "staple.db"));
     const landing = hubLanding(undefined, copy);
     expect(landing).toMatchObject({ path: "/", slug: null });
-    expect(landing.notice).toContain('the workspace here ("acme-app") is not the one your list holds under that name');
+    expect(landing.notice).toContain('the workspace here ("acme-app") is not the one your list holds under that name, so the page does not open on it');
     // The original still lands on itself.
     expect(hubLanding(undefined, repo)).toMatchObject({ path: "/?ws=acme-app" });
+  });
+
+  it("a damaged database in this folder only loses the landing; it never stops the page", () => {
+    const damaged = join(scratch, "damaged");
+    mkdirSync(join(damaged, ".staple"), { recursive: true });
+    writeFileSync(join(damaged, ".staple", "staple.db"), "this is not a database\n");
+    const landing = hubLanding(undefined, damaged);
+    expect(landing).toMatchObject({ path: "/", slug: null });
+    expect(landing.notice).toContain("the workspace in this folder could not be opened (");
+    expect(landing.notice).toContain("so the page does not open on it");
+  });
+
+  it("a workspace rooted at the home folder lands from there, never from the folders beneath it", () => {
+    const fakeHome = join(scratch, "fake-home");
+    const seed = join(scratch, "home-seed");
+    mkdirSync(seed, { recursive: true });
+    mkdirSync(join(fakeHome, "code", "plain"), { recursive: true });
+    expect(runCliAt(seed, ["init", "--slug", "homews"], { STAPLE_HOME: home }).status).toBe(0);
+    renameSync(join(seed, ".staple"), join(fakeHome, ".staple"));
+    const realHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+    try {
+      // From the home folder itself (and its .staple) it is that workspace, recorded at its new place.
+      expect(hubLanding(undefined, fakeHome)).toEqual({ path: "/?ws=homews", slug: "homews", notice: null });
+      expect(hubLanding(undefined, join(fakeHome, ".staple"))).toMatchObject({ path: "/?ws=homews" });
+      // Beneath it, it is nobody's: All workspaces, and no notice.
+      expect(hubLanding(undefined, join(fakeHome, "code", "plain"))).toEqual({ path: "/", slug: null, notice: null });
+    } finally {
+      process.env.HOME = realHome;
+    }
+  });
+
+  it("--ws reads the list without opening the workspace, and names what is missing", () => {
+    expect(hubLanding("acme-app", barren)).toEqual({ path: "/?ws=acme-app", slug: "acme-app", notice: null });
+    const gone = join(scratch, "gone");
+    mkdirSync(gone, { recursive: true });
+    expect(runCliAt(gone, ["init", "--slug", "gone-ws"], { STAPLE_HOME: home }).status).toBe(0);
+    rmSync(join(gone, ".staple"), { recursive: true, force: true });
+    expect(() => hubLanding("gone-ws", barren)).toThrow(/Workspace "gone-ws" is on this computer's list, but its database is not here/);
   });
 
   it.skipIf(!uiBundleExists())("opens the browser on /?ws=<slug>, after listen, through the injected opener", async () => {

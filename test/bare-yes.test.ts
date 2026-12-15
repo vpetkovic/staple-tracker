@@ -24,7 +24,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -208,6 +208,42 @@ describe("bare `staple --yes` outside a Git checkout, with no terminal", () => {
   }, 40_000);
 });
 
+describe("a workspace rooted at the home folder", () => {
+  /**
+   * A computer can already list a workspace whose database is `~/.staple/staple.db` (an older
+   * `staple init` run in the home folder). It keeps opening from there, but it must not claim
+   * every folder beneath the home folder: a new repository there is its own workspace.
+   */
+  it("opens from the home folder, and does not capture a new repository or a plain folder beneath it", () => {
+    const fakeHome = folder("fake-home");
+    const seed = repo("fake-home-seed");
+    expect(cli(seed, ["init", "--slug", "homews"]).status).toBe(0);
+    renameSync(join(seed, ".staple"), join(fakeHome, ".staple"));
+    const asHome = (dir: string, args: string[]) => runCliAt(dir, args, { STAPLE_HOME: home, HOME: fakeHome }, 30_000);
+    // Any command from the home folder records the workspace at its new place, as it always has.
+    expect(asHome(fakeHome, ["ls"]).status).toBe(0);
+
+    const opened = asHome(fakeHome, ["--yes"]);
+    expect(opened.status).toBe(0);
+    expect(opened.stdout).toContain('Opened workspace "homews"');
+
+    const newRepo = join(fakeHome, "code", "brand-new");
+    mkdirSync(newRepo, { recursive: true });
+    expect(spawnSync("git", ["init", "-q"], { cwd: newRepo }).status).toBe(0);
+    const created = asHome(newRepo, ["--yes"]);
+    expect(created.status).toBe(0);
+    expect(created.stdout).toContain('Created workspace "brand-new"');
+    expect(existsSync(join(newRepo, ".staple", "staple.db"))).toBe(true);
+
+    const plain = join(fakeHome, "notes");
+    mkdirSync(plain, { recursive: true });
+    const refused = asHome(plain, ["--yes"]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain(BARE_YES_NO_GIT_MESSAGE.split("\n")[0]!);
+    expect(refused.stdout).not.toContain("homews");
+  }, 60_000);
+});
+
 // ------------------------------------------------- non-TTY refusal, unchanged
 
 describe("bare `staple` without --yes and without a terminal (pinned unchanged)", () => {
@@ -294,6 +330,7 @@ describe("bare `staple` at a terminal, outside a Git checkout", () => {
       expect(await pty.waitForOutput("staple ui — all workspaces at http://localhost:")).toBe(true);
       expect(await pty.waitForOutput("(browser on this machine")).toBe(true);
       expect(pty.output()).toContain("is not in a Git checkout, so staple made no workspace here.");
+      expect(pty.output()).toContain("with this folder as the one to add");
       expect(pty.output()).toMatch(
         new RegExp(`staple ui — all workspaces at http://localhost:\\d+/\\?add=${encodeURIComponent(dir).replace(/[.]/g, "\\.")}\\r?\\n`),
       );

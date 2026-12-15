@@ -33,9 +33,9 @@
  */
 import { parseArgs } from "node:util";
 import { effectiveConfig, type OpenScope } from "../config/index.js";
-import { Hub } from "../core/hub.js";
+import { Hub, describeAbsentRow, isAbsentRow } from "../core/hub.js";
 import { normalizePath } from "../core/path-migration.js";
-import { resolveWorkspace, resolveWorkspaceAbove, type OpenedWorkspace } from "../core/workspace.js";
+import { findLaunchWorkspace, openFoundWorkspace, resolveWorkspace, type OpenedWorkspace } from "../core/workspace.js";
 import { StapleError } from "../core/types.js";
 import { startUiServer, uiBundleExists, UI_BUILD_HINT, type UiHandle } from "../ui/server.js";
 import {
@@ -159,7 +159,8 @@ export const HUB_WITH_DB_WARNING =
  * an alias of the default, and a script that has always run `--hub --db <file>` keeps the page
  * it had. Without `--hub`, `--single`, `--db`, `STAPLE_DB` and `openScope=workspace` each keep
  * the one-workspace page, so a scratch or pinned database is never served beside the list.
- * `STAPLE_DB` yields to an explicit `--ws`, exactly as resolution itself does.
+ * With `STAPLE_DB` set an explicit `--ws` still picks which workspace that one is (resolution
+ * skips STAPLE_DB for it), but the page stays a one-workspace page.
  */
 export function decideOpenScope(input: OpenScopeInput): OpenScopeDecision {
   if (input.hub && input.single) {
@@ -170,9 +171,7 @@ export function decideOpenScope(input: OpenScopeInput): OpenScopeDecision {
   }
   if (input.single) return { hub: false, reason: "single-flag", warning: null };
   if (input.db !== undefined) return { hub: false, reason: "db-flag", warning: null };
-  if (input.ws === undefined && input.envDb !== undefined && input.envDb !== "") {
-    return { hub: false, reason: "env-db", warning: null };
-  }
+  if (input.envDb !== undefined && input.envDb !== "") return { hub: false, reason: "env-db", warning: null };
   if (input.openScope === "workspace") return { hub: false, reason: "config", warning: null };
   return { hub: true, reason: "default", warning: null };
 }
@@ -188,20 +187,19 @@ export interface Landing {
 
 const ALL_WORKSPACES: Landing = { path: "/", slug: null, notice: null };
 
-/** `/?ws=<slug>` for a workspace this computer lists, else `/` with the reason. */
-function landingOn(opened: OpenedWorkspace): Landing {
-  const slug = opened.store.slug;
-  const dbPath = opened.dbPath;
-  // Opened only to name it; the server opens its own handle.
-  opened.store.db.close();
-  let listed: boolean | null = null;
+/** `/?ws=<slug>`. */
+function landingAt(slug: string): Landing {
+  return { path: `/?ws=${encodeURIComponent(slug)}`, slug, notice: null };
+}
+
+/** Runs `read` against this computer's list, opened read-only; null when there is no list to read. */
+function readList<T>(read: (hub: Hub) => T): { value: T } | null {
   let hub: Hub | null = null;
   try {
     hub = Hub.openReadOnly();
-    const entry = hub.findBySlug(slug);
-    listed = entry !== undefined && entry.path !== "" && normalizePath(entry.path) === normalizePath(dbPath);
+    return { value: read(hub) };
   } catch {
-    listed = null; // no list to read: send the slug and let the page decide
+    return null;
   } finally {
     try {
       hub?.close();
@@ -209,43 +207,93 @@ function landingOn(opened: OpenedWorkspace): Landing {
       /* unwinding */
     }
   }
+}
+
+/** The slug this computer's list holds `dbPath` under, or null when it holds it under none. */
+function listedSlugFor(dbPath: string): string | null {
+  const here = normalizePath(dbPath);
+  const listed = readList((hub) =>
+    hub.list().find((entry) => !isAbsentRow(entry) && normalizePath(entry.path) === here)?.slug ?? null,
+  );
+  return listed?.value ?? null;
+}
+
+/**
+ * A workspace that was not on the list yet, opened (which records it there, the walk-up repair
+ * every command makes) to land on it. Landing on its slug is refused when the list holds that
+ * slug for another database (a copy, a registration conflict `doctor` reports): it would show
+ * a different workspace under this one's name.
+ */
+function landingOn(opened: OpenedWorkspace): Landing {
+  const slug = opened.store.slug;
+  const dbPath = opened.dbPath;
+  // Opened only to name it; the server opens its own handle.
+  opened.store.db.close();
+  const entry = readList((hub) => hub.findBySlug(slug));
+  const listed =
+    entry === null
+      ? null
+      : entry.value !== undefined && !isAbsentRow(entry.value) && normalizePath(entry.value.path) === normalizePath(dbPath);
   if (listed === false) {
-    // The slug on the list names another database (a registration conflict `doctor` reports):
-    // landing on it would show a different workspace under this one's name.
     return {
       path: "/",
       slug: null,
       notice:
-        `staple ui — the workspace here ("${slug}") is not the one your list holds under that name; ` +
-        "opening All workspaces instead. Run `staple doctor`.",
+        `staple ui — the workspace here ("${slug}") is not the one your list holds under that name, ` +
+        "so the page does not open on it. Run `staple doctor`.",
     };
   }
-  return { path: `/?ws=${encodeURIComponent(slug)}`, slug, notice: null };
+  return landingAt(slug);
+}
+
+/** The landing `--ws` names, read off the list without opening any workspace. */
+function landingNamed(ws: string): Landing {
+  const unknown = () => new StapleError("not_found", `No workspace "${ws}" in the hub. Run staple hub ls.`);
+  const entry = readList((hub) => hub.get(ws));
+  if (entry === null || entry.value === undefined) throw unknown();
+  const named = entry.value;
+  if (isAbsentRow(named)) throw new StapleError("not_found", describeAbsentRow(named.slug), { absentRow: named.slug });
+  if (!named.available) {
+    throw new StapleError(
+      "not_found",
+      `Workspace "${named.slug}" is on this computer's list, but its database is not here: ${named.path}. Run \`staple doctor\`.`,
+    );
+  }
+  return landingAt(named.slug);
 }
 
 /**
  * The workspace the all-workspaces page opens on.
  *
- * `--ws` names it, and a `--ws` that names nothing is an error (exit 3) like everywhere else.
- * Otherwise it is the workspace at or above `cwd`, registered on the way if it was not
- * (resolution's walk-up repair), and none is All workspaces. A folder whose workspace cannot
- * be opened (two databases in one folder, say) does not stop the page: every other workspace
- * is still served, and the reason goes to stderr.
+ * `--ws` names it, and a `--ws` that names nothing here is an error (exit 3) like everywhere
+ * else. Otherwise it is the workspace this folder belongs to ({@link findLaunchWorkspace}):
+ * looked up on the list without opening it, or, when the list does not hold it yet, opened so
+ * the walk-up repair records it. No workspace is `/`.
+ *
+ * Nothing about the folder stops the page: every workspace on the list is still served. A
+ * folder whose workspace cannot be read (two databases in one folder, a damaged or unreadable
+ * file) only loses its landing, and the reason goes to stderr.
  */
 export function hubLanding(ws: string | undefined, cwd: string = process.cwd()): Landing {
-  if (ws !== undefined) return landingOn(resolveWorkspace({ ws }));
-  let opened: OpenedWorkspace | null;
+  if (ws !== undefined) return landingNamed(ws);
   try {
-    opened = resolveWorkspaceAbove(cwd);
+    const found = findLaunchWorkspace(cwd);
+    if (found === null) return ALL_WORKSPACES;
+    const listed = listedSlugFor(found.dbPath);
+    if (listed !== null) return landingAt(listed);
+    return landingOn(openFoundWorkspace(found));
   } catch (error) {
-    if (!(error instanceof StapleError)) throw error;
-    const first = error.message.split("\n")[0];
+    const reason =
+      error instanceof StapleError
+        ? `${error.code}: ${error.message.split("\n")[0]}`
+        : error instanceof Error
+          ? error.message.split("\n")[0]
+          : String(error);
     return {
       ...ALL_WORKSPACES,
-      notice: `staple ui — the workspace in this folder could not be opened (${error.code}: ${first}); opening All workspaces instead.`,
+      notice: `staple ui — the workspace in this folder could not be opened (${reason}), so the page does not open on it.`,
     };
   }
-  return opened === null ? ALL_WORKSPACES : landingOn(opened);
 }
 
 export interface OpenOptions {

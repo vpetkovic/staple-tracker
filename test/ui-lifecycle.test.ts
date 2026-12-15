@@ -20,7 +20,7 @@
  * child has no TTY.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { freePort, removeDir, runCliAt, tempDir, REPO_ROOT } from "./fixtures/characterize-support.js";
@@ -393,6 +393,19 @@ describe("the default serves every workspace and lands on the current one", () =
       expect(runCliAt(repo, ["config", "set", "openScope", "all"], { STAPLE_HOME: home }).status).toBe(0);
     }
   }, 80_000);
+
+  /** The shape a long-running service is started with, from a folder holding a damaged database. */
+  it("--hub --db starts from a folder whose database is damaged, and says why it does not land there", async () => {
+    const damaged = join(root, "damagedrepo");
+    mkdirSync(join(damaged, ".staple"), { recursive: true });
+    writeFileSync(join(damaged, ".staple", "staple.db"), "this is not a database\n");
+    const proc = open(["--port", "0", "--hub", "--db", join(repo, ".staple", "staple.db")], damaged);
+    expect(await proc.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+    expect(proc.stdout().split("\n")[0]).toMatch(/^staple ui — all workspaces at http:\/\/localhost:\d+\/$/);
+    expect(proc.stderr()).toContain("--db does not narrow --hub");
+    expect(proc.stderr()).toContain("the workspace in this folder could not be opened (");
+    proc.killHard();
+  }, 40_000);
 
   it("refuses --hub with --single", () => {
     const result = runCliAt(repo, ["open", "--hub", "--single", "--no-browser"], { STAPLE_HOME: home }, 25_000);

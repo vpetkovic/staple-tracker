@@ -49,16 +49,17 @@
  * ## Only a Git checkout gets a workspace without asking
  *
  * Bare `staple` makes a new workspace only inside a Git checkout (the `npx` first run in a
- * repository). In any other folder it writes nothing: at a terminal it opens All workspaces
- * with this folder passed to Add workspace (`/?add=<folder>`); with no terminal it refuses
+ * repository). In any other folder it writes nothing: at a terminal it opens every workspace
+ * with this folder passed on as the one to add (`/?add=<folder>`); with no terminal it refuses
  * (exit 2) and names `staple init --yes`. `/`, the home folder and the staple home are never
- * made workspaces here either; at a terminal those open All workspaces with nothing passed.
- * A workspace that already exists at or above the folder is opened, never nested.
+ * made workspaces here either; at a terminal those open the page with nothing passed.
+ * A workspace that already exists at or above the folder is opened, never nested; one rooted
+ * at the home folder counts only from there (`findLaunchWorkspace`).
  */
 import { parseArgs } from "node:util";
 import { effectiveConfig } from "../config/index.js";
 import { StapleError } from "../core/types.js";
-import { findWorkspace } from "../core/workspace.js";
+import { findLaunchWorkspace } from "../core/workspace.js";
 import { insideGitCheckout, unsafeWorkspaceTarget } from "../core/workspace-target.js";
 import { isInteractive } from "../onboarding/prompts.js";
 import { planSetup } from "../onboarding/setup.js";
@@ -110,9 +111,10 @@ export function runBareCommand(argv: string[], deps: BareDeps = {}): void {
   }
 
   // The workspace this folder is in, at or above it, so a subfolder opens it rather than
-  // nesting a second one. The walk-up refuses a folder holding two databases (exit 4).
+  // nesting a second one; a workspace rooted at the home folder does not claim the folders
+  // beneath it. The walk-up refuses a folder holding two databases (exit 4).
   const cwd = process.cwd();
-  const found = findWorkspace(cwd);
+  const found = findLaunchWorkspace(cwd);
   const dir = found?.root ?? cwd;
 
   if (found === null) {
@@ -205,7 +207,7 @@ function openWithoutCreating(input: {
     throw new StapleError("validation", BARE_SINGLE_NO_WORKSPACE_MESSAGE);
   }
   if (input.unsafe) {
-    console.log(`${input.reason}\nOpening All workspaces.`);
+    console.log(`${input.reason}\nOpening the page for every workspace on this computer's list.`);
     console.log("");
     open("/", input.deps);
     return;
@@ -213,7 +215,7 @@ function openWithoutCreating(input: {
   console.log(
     `${input.dir} is not in a Git checkout, so staple made no workspace here.\n` +
       "  staple init           make this folder a workspace anyway\n" +
-      "Opening All workspaces, with this folder as the one to add.",
+      "Opening the page for every workspace on this computer's list, with this folder as the one to add.",
   );
   console.log("");
   open(`/?add=${encodeURIComponent(input.dir)}`, input.deps);
