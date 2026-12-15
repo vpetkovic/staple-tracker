@@ -214,7 +214,12 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const allVisibleCommands = useMemo(() => filterCommands(commands, query), [commands, query]);
   // The Workspaces group has its own heading; every other command is under Actions.
   const visibleCommands = useMemo(() => allVisibleCommands.filter((command) => command.group !== "workspace"), [allVisibleCommands]);
-  const workspaceCommands = useMemo(() => allVisibleCommands.filter((command) => command.group === "workspace"), [allVisibleCommands]);
+  // The Workspaces group keeps its own order (the verbs, Manage, Locate each, then the switches) among what matches,
+  // so "works" lists Add workspace… first rather than whichever switch its keywords happen to score higher.
+  const workspaceCommands = useMemo(() => {
+    const matched = new Set(allVisibleCommands.filter((command) => command.group === "workspace").map((command) => command.id));
+    return commands.filter((command) => matched.has(command.id));
+  }, [commands, allVisibleCommands]);
 
   /**
    * The ranked ROWS, not their labels. `issueCommand` still produces the id, the keywords and

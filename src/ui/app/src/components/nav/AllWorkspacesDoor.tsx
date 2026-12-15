@@ -156,9 +156,9 @@ export function AllWorkspacesDoor() {
 /** The All workspaces mark, drawn: a ring with its left half filled. The same glyph on every platform. */
 export function AllWorkspacesGlyph({ className }: { className?: string }) {
   return (
-    <svg aria-hidden data-all-workspaces-glyph viewBox="0 0 12 12" className={cn("size-3", className)}>
-      <circle cx="6" cy="6" r="4.75" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M6 1.25a4.75 4.75 0 0 0 0 9.5z" fill="currentColor" />
+    <svg aria-hidden data-all-workspaces-glyph viewBox="0 0 12 12" className={cn("size-[13px]", className)}>
+      <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M6 1.4a4.6 4.6 0 0 0 0 9.2z" fill="currentColor" />
     </svg>
   );
 }

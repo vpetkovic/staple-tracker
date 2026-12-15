@@ -211,8 +211,9 @@ function SwitcherFooter({ phone, onChosen }: { phone: boolean; onChosen: () => v
         className={row}
       >
         <LayoutGrid aria-hidden className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">Manage workspaces</span>
-        <WorkspaceAttentionMark attention={attention} words />
+        {/* The name keeps its room; the mark beside it gives way first. */}
+        <span className="shrink-0">Manage workspaces</span>
+        <WorkspaceAttentionMark attention={attention} words className="min-w-0 truncate" />
       </CommandItem>
     </>
   );
