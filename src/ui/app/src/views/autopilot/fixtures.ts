@@ -45,6 +45,7 @@ export function run(over: Partial<Run> = {}): Run {
 export function entry(over: Partial<RunEntry> = {}): RunEntry {
   return {
     workspace: "exercises-api",
+    scopeProgress: null,
     title: "Queue: Rewrite every existing exercise",
     issues: [],
     run: run(),

@@ -62,6 +62,31 @@ When the process exits, the heartbeats stop and the claim goes quiet on its own.
 Claude Code or Codex setup allows, no more. `--dry-run` prints the next ticket, the
 command and the brief, and starts nothing.
 
+### Scale workers within one initiative
+
+For independent tickets under one epic or parent, prepare a separate checkout
+or Git worktree for each worker. Pass its directory once per extra worker.
+
+```bash
+staple run drive --scope APP-7 --agent claude --cwd /work/a --worker-cwd /work/b --dry-run
+```
+
+Check the directories and actors, then remove `--dry-run` to start. The second
+worker uses your actor name with `-2` appended. Both share the workspace tracker
+and claim different ready tickets. If APP-9 depends on APP-8, only APP-8 starts.
+An idle worker waits without a provider session and can take a ticket when the
+dependency clears. It stays within APP-7. Each directory adds capacity for one
+session and must already exist, outside the other directories. The driver
+refuses a worker name that already holds a ticket in the initiative. Each
+session checks its branch base for prerequisite commits before making changes.
+If it cannot verify them, it leaves a comment and exits.
+
+This option starts a new team. Existing runs, the workspace queue, milestone
+goals and runs with `--max-tickets` use the single-worker command. A failure
+streak, a change to the main branch or a driver error stops the team started by
+this command. After an interruption, resume each worker with its own run ID and
+original `--cwd`.
+
 ## 3. Watch it
 
 ```bash
@@ -77,8 +102,12 @@ run 888bc3df-1f29-4ac7-bf25-4b7cc74ccf41  active  claude over issue APP-7
 
 In the web UI, the **Autopilot** page lists every run and shows one in full: what
 it is working on, its limits, each ticket it took and what is next, with **Pause**,
-**Resume** and **Stop**. The sidebar has a line per live run, and the ticket a run
-holds wears an *Autopilot* badge. When a run stops, open pages say why and link to
+**Resume** and **Stop**. The sidebar groups workers under their initiative.
+The **Autopilot** page counts each current leaf ticket once, excludes cancelled
+tickets and shows review separately from done. **History** brings together
+attempts, failures and retries across workers. Use **Pause all**, **Resume all**
+or **Stop all** to control every live worker on that initiative, including those
+started separately. The ticket a run holds wears an *Autopilot* badge. When a run stops, open pages say why and link to
 what needs you and to the run.
 
 ## 4. Pause, resume or stop

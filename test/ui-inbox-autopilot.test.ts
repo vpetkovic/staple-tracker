@@ -210,6 +210,55 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
     }
   });
 
+  it("controls the whole initiative and opens an earlier worker from a retry on a phone", async () => {
+    const { store } = openWorkspace(dbPath);
+    const tracker = store.runs();
+    const epic = store.createIssue({ title: "Shared history", kind: "epic" });
+    const ticket = store.createIssue({ title: "Retry this", parent: epic.identifier });
+    const start = (actor: string) => tracker.start({ actor, scope: epic.identifier });
+    const original = start("former");
+    tracker.continue({ actor: original.actor });
+    tracker.stop(original.id, "tester");
+    const replacement = start("replacement");
+    tracker.continue({ actor: replacement.actor });
+    const peer = start("waiting");
+    const { page, context, errors } = await open(PHONE, "view=autopilot");
+    try {
+      const group = page.locator("[data-run-list] li").filter({ has: page.getByRole("heading", { name: epic.title }) });
+      const button = (name: string) => group.getByRole("button", { name, exact: true });
+      await button("Pause all").click();
+      await button("Resume all").waitFor();
+      expect([replacement, peer].map(({ id }) => tracker.get(id).state)).toEqual(["paused", "paused"]);
+      await button("Resume all").click();
+      await button("Pause all").waitFor();
+      expect([replacement, peer].map(({ id }) => tracker.get(id).state)).toEqual(["active", "active"]);
+      await button("Stop all").click();
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      expect(tracker.get(peer.id).state).toBe("active");
+      await button("Stop all").click();
+      // Limit the next list read to the two recent runs. History must still find the original.
+      await page.route("**/api/runs*", async (route) => {
+        const url = new URL(route.request().url());
+        if (!url.searchParams.has("scopeId")) url.searchParams.set("limit", "2");
+        await route.continue({ url: url.toString() });
+      });
+      await page.getByRole("button", { name: "Stop all workers" }).click();
+      await button("Stop all").waitFor({ state: "detached" });
+      expect([replacement, peer].map(({ id }) => tracker.get(id).state)).toEqual(["stopped", "stopped"]);
+      expect(tracker.get(runs.peer).state).toBe("active");
+      await group.locator("summary").click();
+      await group.getByText(`${ticket.identifier} · Failed · Retry`, { exact: true }).waitFor();
+      await group.getByText(`${ticket.identifier} · Failed`, { exact: true }).click();
+      await page.locator(`[data-run-detail="${original.id}"]`).waitFor();
+      await page.locator("[data-run-back]").click();
+      await expect.poll(() => group.locator("summary").evaluate((node) => document.activeElement === node)).toBe(true);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+      store.db.close();
+    }
+  }, 60_000);
+
   it("keeps focus on a worker in the list and rail when a peer joins and leaves", async () => {
     const { store } = openWorkspace(dbPath);
     const scope = store.createIssue({ title: "Changing team", kind: "epic" }).identifier;

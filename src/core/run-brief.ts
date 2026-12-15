@@ -170,7 +170,7 @@ Run:       ${input.runId} (actor ${input.actor})
 
 ## Steps
 
-1. Branch. Put the work on its own branch, off the current HEAD: \`git switch -c ${branch}\` (or \`git switch ${branch}\` if it exists). Record it: \`staple comment ${input.ref} "working on branch ${branch}"\`.
+1. Branch. Other workers may have used different checkouts. Verify the intended base and that it contains the prerequisite commits using the dependency tickets and their recorded work. If you cannot verify the base or a prerequisite is missing, comment why on ${input.ref} and end the session without making changes. From the verified base, put the work on its own branch: \`git switch -c ${branch}\` (or \`git switch ${branch}\` if it exists). Record it: \`staple comment ${input.ref} "working on branch ${branch}"\`.
 2. Plan. Write a short plan to a file and store it: \`staple doc ${input.ref} plan --put <file>\`.
 3. Work. Keep a worklog (Done / Next / Files touched) and store it after each step and before handoff: \`staple checkpoint ${input.ref} --done "..." --next "..." --files "..."\` (or \`staple doc ${input.ref} worklog --put <file>\`). Comment milestones on the ticket as you go.
 4. Gates. Run this repository's own checks (build, typecheck, tests, whatever its README or CONTRIBUTING names). Read the counts, not only the exit code. Green gates are not evidence on their own.

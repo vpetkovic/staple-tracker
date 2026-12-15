@@ -540,6 +540,8 @@ interface TicketRow {
 
 export interface StartRunInput {
   actor: string;
+  /** A new worker team must never adopt a ticket already held under a worker name. */
+  parallel?: boolean;
   /** `queue`, or the reference of an epic, a parent or a milestone. */
   scope: string;
   maxTickets?: number;
@@ -1157,6 +1159,22 @@ export class RunStore {
     });
   }
 
+  /** Never apply a confirmed action to an unseen worker or a subset of the displayed team. */
+  controlScope(scopeId: string, ids: string[], action: "pause" | "resume" | "stop", by: string): void {
+    this.store.journaled(() => {
+      const live = this.store.stmt("SELECT id FROM runs WHERE scope_issue_id = ? AND state IN ('active', 'paused')")
+        .all(scopeId) as Array<{ id: string }>;
+      const expected = new Set(ids);
+      if (!live.length || live.length !== ids.length || live.some(({ id }) => !expected.has(id))) {
+        throw new StapleError("conflict", "The workers on this initiative changed. Check the current list and try again.");
+      }
+      for (const { id } of live) {
+        if (action === "stop") this.stop(id, by, "Stopped all workers on the initiative");
+        else this.setState(id, action === "pause" ? "paused" : "active", by);
+      }
+    });
+  }
+
   /** Pause a live run, or resume a paused one. Same state is a no-op without an event. */
   setState(ref: string, state: "active" | "paused", by: string): Run {
     return this.store.journaled(() => {
@@ -1575,6 +1593,18 @@ export class RunStore {
       throw new StapleError("validation", "An override needs a reason. Pass a non-empty reason (CLI `run start --override -m \"<why>\"`, MCP `override_reason`).");
     }
     const scope = this.resolveScope(input.scope);
+    if (input.parallel) {
+      if (scope.kind !== "issue" || budget.maxTickets !== null) {
+        throw new StapleError("validation", "Parallel workers need a new epic or parent scope without --max-tickets.");
+      }
+      const held = this.store.stmt("SELECT id, identifier, status FROM issues WHERE checkout_agent = ?")
+        .all(actor) as Array<{ id: string; identifier: string; status: string }>;
+      if (held.length > 0) {
+        const membership = this.store.queue().scopeMembership(scope.issueId);
+        const claim = held.find((row) => this.store.isActiveStatus(row.status) && membership.contains(row.id));
+        if (claim) throw new StapleError("conflict", `${actor} already holds ${claim.identifier}. Choose a different --actor for the worker team.`);
+      }
+    }
     const key = scope.kind === "queue" ? "queue" : scope.issueId;
     const live = this.db
       .prepare(`SELECT * FROM runs WHERE actor = ? AND scope_key = ? AND state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")})`)

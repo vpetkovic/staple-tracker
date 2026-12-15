@@ -4,15 +4,17 @@
  *   run drive [--run <id> | --scope <queue|ref> [start options]] --agent <claude|codex|custom>
  *             [--command "<template>"] [--model M] [--full-access] [--finish in_review|done]
  *             [--ticket-timeout D] [--retry-after S] [--poll S] [--instructions <file>]
- *             [--cwd <dir>] [--forget-stale-session] [--dry-run]
+ *             [--cwd <dir>] [--worker-cwd <dir> ...] [--forget-stale-session] [--dry-run]
  *
  * The one async verb of `staple run`: it lives for as long as the run, so its failures are
  * reported by `settle()` rather than the synchronous top-level catch. It has no MCP twin:
  * an MCP call answers and returns, and a driver is a process that owns child sessions for
  * hours. `run_status` shows an attached driver, and `stop_run` stops it.
  */
-import { basename, dirname, resolve } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { basename, dirname, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { worktreeDirectory } from "../core/main-line-guard.js";
 import { readInputFile } from "../core/input-file.js";
 import { DRIVE_PROVIDERS, PLACEHOLDERS, type DriveEvent, assertNoLiveDriver, drive, sessionCommand } from "../core/run-driver.js";
 import { runInstructionKey, withRunInstructions } from "../core/instructions.js";
@@ -64,6 +66,9 @@ prints the reason and exits 0. Non-zero only for a driver error.
                       document (keyed by the file name). With --run: appended to
                       every brief this driver writes, and nowhere else
   --cwd DIR           where sessions run (default: the workspace's directory)
+  --worker-cwd DIR    add a separate checkout for another worker on this epic
+                      (repeat for more). Only ready tickets launch sessions.
+                      Requires --scope, excludes queue, goals and --max-tickets.
   --dry-run           start nothing, claim nothing: print the command and the
                       brief the next ticket would get
   --forget-stale-session
@@ -136,6 +141,7 @@ export function runDriveCommand(rest: string[]): void {
       poll: { type: "string" },
       instructions: { type: "string" },
       cwd: { type: "string" },
+      "worker-cwd": { type: "string", multiple: true },
       "dry-run": { type: "boolean" },
       "forget-stale-session": { type: "boolean" },
     },
@@ -174,6 +180,12 @@ export function runDriveCommand(rest: string[]): void {
   const runs = store.runs();
   const cwd = resolve(values.cwd ?? workspaceDirectory(dbFile));
 
+  const workers = [cwd, ...(values["worker-cwd"] ?? [])].map((dir, index) => ({
+    actor: index === 0 ? actor : `${actor.trim()}-${index + 1}`,
+    cwd: dir,
+  }));
+  const parallel = workers.length > 1;
+
   // What --scope starts, read once: the dry run previews exactly this and refuses what start refuses.
   const startInput =
     values.scope === undefined
@@ -181,6 +193,7 @@ export function runDriveCommand(rest: string[]): void {
       : {
           actor,
           scope: values.scope,
+          parallel,
           maxTickets: positiveInteger(values["max-tickets"], "--max-tickets"),
           until: values.until,
           ceilingPercent: percentOption(values.ceiling, "--ceiling"),
@@ -190,18 +203,49 @@ export function runDriveCommand(rest: string[]): void {
           instructions: runInstructions,
         };
 
+  if (parallel) {
+    if (!startInput || startInput.maxTickets != null) {
+      throw new StapleError("validation", "--worker-cwd needs a new epic scope without --max-tickets. Queue and milestone goal runs use one driver.");
+    }
+    if (process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_INDEX_FILE || process.env.GIT_COMMON_DIR) {
+      throw new StapleError("validation", "Unset Git directory and index overrides before starting parallel workers.");
+    }
+    const paths: string[] = [];
+    const checkouts = new Set<string>();
+    for (const worker of workers) {
+      runs.previewStart({ ...startInput, actor: worker.actor });
+      if (!worker.cwd.trim() || !statSync(worker.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new StapleError("validation", `Worker directory does not exist: ${worker.cwd}`);
+      }
+      worker.cwd = realpathSync(worker.cwd);
+      const path = worker.cwd.endsWith(sep) ? worker.cwd : worker.cwd + sep;
+      if (paths.some((other) => path.startsWith(other) || other.startsWith(path))) {
+        throw new StapleError("validation", "Each worker needs a separate checkout. Worker directories cannot overlap.");
+      }
+      const metadata = worktreeDirectory(worker.cwd);
+      if (!metadata || !statSync(metadata, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new StapleError("validation", `Worker directory needs a Git checkout: ${worker.cwd}`);
+      }
+      const checkout = realpathSync(metadata);
+      if (checkouts.has(checkout)) throw new StapleError("validation", "Each worker needs its own Git checkout or linked worktree.");
+      checkouts.add(checkout);
+      paths.push(path);
+    }
+  }
+
   if (values["dry-run"] === true) return dryRun();
 
-  let run: Run;
+  let team: Run[];
   if (startInput !== null) {
-    run = runs.start(startInput);
+    team = store.journaled(() => workers.map((worker) => runs.start({ ...startInput, actor: worker.actor })));
   } else {
-    run = values.run !== undefined ? runs.get(values.run) : runs.liveRunOf(actor);
+    const run = values.run !== undefined ? runs.get(values.run) : runs.liveRunOf(actor);
     if (values.actor !== undefined && values.actor !== run.actor) {
       throw new StapleError("validation", `Run ${run.id} is ${run.actor}'s, not ${values.actor}'s; only its actor drives it.`, { runId: run.id, actor: run.actor });
     }
+    team = [run];
   }
-  assertNoLiveDriver(dbFile, run.id);
+  for (const run of team) assertNoLiveDriver(dbFile, run.id);
 
   /**
    * The handler stays installed for the driver's whole life: the first SIGINT or SIGTERM
@@ -218,30 +262,55 @@ export function runDriveCommand(rest: string[]): void {
   settle(
     (async () => {
       try {
-        const result = await drive({
-          store,
-          runs,
-          dbFile,
-          runId: run.id,
-          agent: values.agent!,
-          command,
-          model: values.model ?? null,
-          fullAccess,
-          finish,
-          cwd,
-          instructions,
-          ticketTimeoutMs: timeout === null ? null : timeout * 1000,
-          retryAfterSeconds: retryAfter,
-          pollMs: poll * 1000,
-          killGraceMs: 5000,
-          env: process.env,
-          signal: controller.signal,
-          force: force.signal,
-          forgetStaleSession: values["forget-stale-session"] === true,
-          report: (event) => (json ? console.log(JSON.stringify(event)) : printEvent(event)),
-        });
-        if (result.interrupted) {
-          if (!json) {
+        // Each slot asks the tracker atomically. A waiting slot holds no provider process.
+        const results = await Promise.allSettled(team.map(async (run, index) => {
+          try {
+            const result = await drive({
+              store,
+              runs,
+              dbFile,
+              runId: run.id,
+              agent: values.agent!,
+              command,
+              model: values.model ?? null,
+              fullAccess,
+              finish,
+              cwd: workers[index]!.cwd,
+              instructions,
+              ticketTimeoutMs: timeout === null ? null : timeout * 1000,
+              retryAfterSeconds: retryAfter ?? (parallel ? poll : null),
+              pollMs: poll * 1000,
+              killGraceMs: 5000,
+              env: process.env,
+              signal: controller.signal,
+              force: force.signal,
+              forgetStaleSession: values["forget-stale-session"] === true,
+              report: (event) => {
+                if (json) console.log(JSON.stringify(parallel ? { ...event, worker: run.actor, runId: run.id } : event));
+                else {
+                  if (parallel) process.stdout.write(`[${run.actor}] `);
+                  printEvent(event);
+                }
+              },
+            });
+            if (parallel && result.answer.action === "stop" &&
+                (result.answer.reason === "touched_main_line" || result.answer.reason === "failure_streak")) {
+              stopPeers(run, result.answer.reason);
+            }
+            return result;
+          } catch (error) {
+            if (parallel) stopPeers(run, "driver error", true);
+            throw error;
+          }
+        }));
+        for (const result of results) {
+          if (result.status === "rejected") throw result.reason;
+        }
+        if (results.some((result) => result.status === "fulfilled" && result.value.interrupted)) {
+          const run = team[0]!;
+          if (!json && parallel) {
+            console.log(`Interrupted. Check each worker before resuming it: ${team.map((worker) => worker.id).join(", ")}`);
+          } else if (!json) {
             console.log(
               `interrupted: the session was ended and its ticket left held; run ${run.id} is still ${runs.get(run.id).state}. ` +
                 `staple run drive --run ${run.id} resumes it, staple run stop ${run.id} ends it`,
@@ -256,6 +325,14 @@ export function runDriveCommand(rest: string[]): void {
     })(),
     json,
   );
+
+  function stopPeers(source: Run, reason: string, includeSource = false) {
+    store.journaled(() => {
+      for (const worker of team) {
+        if (worker.id !== source.id || includeSource) runs.stop(worker.id, "staple run drive", `${source.actor}: ${reason}`);
+      }
+    });
+  }
 
   function dryRun(): void {
     // First, as start would: a bad option, or a live run of the actor's over the scope, is refused.
@@ -295,12 +372,13 @@ export function runDriveCommand(rest: string[]): void {
     }, { fullAccess });
     const env = { STAPLE_AGENT: existing?.actor ?? actor, STAPLE_DB: dbFile, STAPLE_RUN: runId, STAPLE_RUN_TICKET: ref, STAPLE_RUN_INSTRUCTIONS: `${logDir}/001-${ref}.instructions.json` };
     if (json) {
-      console.log(JSON.stringify({ dryRun: true, run: runId, next, cwd, env, unsetEnv: shown.unsetEnv, file: shown.file, args: shown.args, command: shown.display, briefFile, brief }));
+      console.log(JSON.stringify({ dryRun: true, ...(parallel ? { workers } : {}), run: runId, next, cwd, env, unsetEnv: shown.unsetEnv, file: shown.file, args: shown.args, command: shown.display, briefFile, brief }));
       return;
     }
     console.log(`dry run: nothing started, nothing claimed`);
     console.log(`run      ${runId}${next ? `; next ticket ${next.ref} ${next.title}` : "; no ticket is takeable now"}`);
     console.log(`cwd      ${cwd}`);
+    if (parallel) for (const worker of workers) console.log(`worker   ${worker.actor} · ${worker.cwd}`);
     console.log(`env      ${Object.entries(env).map(([key, value]) => `${key}=${value}`).join(" ")}${shown.unsetEnv.length ? ` (unset ${shown.unsetEnv.join(" ")})` : ""}`);
     console.log(`command  ${shown.display}`);
     console.log(`brief    ${briefFile}\n\n${brief}`);

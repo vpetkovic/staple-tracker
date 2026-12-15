@@ -927,10 +927,11 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       /**
        * Autopilot runs (design/runs.md): the page watches and stops, nothing more. Two reads
        * (`/api/runs` the list, `/api/run` one run by id for a link to it, both GET-only) and
-       * three verbs under the singular prefix, the milestone family's shape; no start and no
+       * four verbs under the singular prefix, the milestone family's shape; no start and no
        * continue, which only an agent does. `test/ui-runs.test.ts` pins them.
        */
       "/api/run",
+      "/api/run/group",
       "/api/run/pause",
       "/api/run/resume",
       "/api/run/stop",

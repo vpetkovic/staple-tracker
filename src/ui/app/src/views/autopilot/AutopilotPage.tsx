@@ -15,6 +15,8 @@ import { Bot } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { CommandLine, EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { AuthError } from "@/lib/api";
+import { claimKey } from "@/lib/runs";
 import type { RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
@@ -24,6 +26,7 @@ import { RunDetail } from "./RunDetail";
 import { RunList } from "./RunList";
 
 export interface AutopilotPageProps {
+  onAuthError?: (error: AuthError) => void;
   /** Every run in scope, newest first (as `useRuns().entries`). */
   entries: readonly RunEntry[];
   selectedRunId: string | null;
@@ -137,6 +140,7 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @min-[900px]/auto:flex-row @min-[900px]/auto:overflow-hidden" data-autopilot-panes={hasRun ? "run" : "list"}>
       {showList ? (
         <RunList
+          onAuthError={props.onAuthError}
           entries={entries}
           currentRunId={current?.run.id ?? null}
           showWorkspace={showWorkspace}
@@ -172,15 +176,25 @@ export function AutopilotPage(props: AutopilotPageProps) {
   // The run's title takes it going in; the item the reader came from takes it coming back.
   const { selectedRunId } = props;
   const previous = useRef(selectedRunId);
+  const previousScope = useRef<string | null>(null);
   useEffect(() => {
     const from = previous.current;
+    const fromScope = previousScope.current;
     previous.current = selectedRunId;
+    const selected = props.entries.find((entry) => entry.run.id === selectedRunId);
+    previousScope.current = selected && selected.run.scope.kind !== "queue" ? claimKey(selected.workspace, selected.run.scope.issueId) : null;
     if (from === selectedRunId || wide !== false) return;
     const root = ref.current;
     if (!root || (document.activeElement !== null && document.activeElement !== document.body)) return;
-    const target = selectedRunId === null ? (from === null ? null : root.querySelector<HTMLElement>(`[data-run-item="${CSS.escape(from)}"]`)) : root.querySelector<HTMLElement>("[data-run-title]");
-    target?.focus();
-  }, [selectedRunId, wide, ref]);
+    if (selectedRunId !== null) {
+      root.querySelector<HTMLElement>("[data-run-title]")?.focus();
+    } else if (from !== null) {
+      // An older run opened through History may no longer have a row in the recent list.
+      const item = root.querySelector<HTMLElement>(`[data-run-item="${CSS.escape(from)}"]`);
+      const history = fromScope ? root.querySelector<HTMLElement>(`[data-history-scope="${CSS.escape(fromScope)}"]`) : null;
+      (item ?? history)?.focus();
+    }
+  }, [selectedRunId, wide, ref, props.entries]);
 
   return (
     <div ref={ref} data-autopilot-view="" className="@container/auto flex h-full min-h-0 flex-col">
