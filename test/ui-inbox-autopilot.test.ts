@@ -21,17 +21,18 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { initWorkspace } from "../src/core/workspace.js";
+import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
 const reason = browserSkipReason("ui-inbox-autopilot");
 
 let home: string;
+let dbPath: string;
 let ui: UiHandle;
 let browser: Browser;
-/** Two runs that stopped after two failures (each a dismissible Inbox row), and one still live. */
-const runs: { stopped: string[]; live: string } = { stopped: [], live: "" };
+/** Two runs that stopped after two failures (each a dismissible Inbox row), and two workers on one live epic. */
+const runs: { stopped: string[]; live: string; peer: string } = { stopped: [], live: "", peer: "" };
 /** The ticket each stopped run failed on: what its page offers to open. */
 const failedOn: string[] = [];
 let reviews: string[];
@@ -65,7 +66,11 @@ beforeAll(async () => {
   const live = tree("An epic still being worked");
   runs.live = store_runs.start({ actor: "opus-live", scope: live.parent, maxTickets: 5 }).id;
   store_runs.continue({ actor: "opus-live" });
-  const dbPath = ws.dbPath;
+  store.createIssue({ title: "Independent second ticket", parent: live.parent, status: "todo" });
+  runs.peer = store_runs.start({ actor: "opus-peer", scope: live.parent }).id;
+  const peer = store_runs.continue({ actor: "opus-peer" });
+  if (peer.action !== "take" || peer.ref === live.child) throw new Error("expected a separate worker ticket");
+  dbPath = ws.dbPath;
   store.db.close();
   ui = startUiServer({ port: 0, hub: false, db: dbPath });
   await once(ui.server, "listening");
@@ -182,6 +187,54 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
       expect(errors).toEqual([]);
     } finally {
       await context.close();
+    }
+  });
+
+  it("keeps both workers under one title and pauses only the worker opened from the rail", async () => {
+    const { page, context, errors } = await open(DESK, "view=autopilot");
+    try {
+      const list = page.locator("[data-run-list]");
+      await list.getByText("2 workers", { exact: false }).waitFor();
+      expect(await list.getByText("An epic still being worked", { exact: true }).count()).toBe(1);
+      await page.locator(`[data-nav-run="${runs.live}"]`).click();
+      const detail = page.locator(`[data-run-detail="${runs.live}"]`);
+      await detail.locator('[data-run-pause="pause"]').click();
+      await detail.locator('[data-run-pause="resume"]').waitFor();
+      expect(await list.locator(`[data-run-item="${runs.peer}"]`).innerText()).toContain("Working on");
+      await list.locator(`[data-run-item="${runs.peer}"]`).click();
+      await page.locator(`[data-run-detail="${runs.peer}"] [data-run-pause="pause"]`).waitFor();
+      expect(new URL(page.url()).searchParams.get("run")).toBe(runs.peer);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps focus on a worker in the list and rail when a peer joins and leaves", async () => {
+    const { store } = openWorkspace(dbPath);
+    const scope = store.createIssue({ title: "Changing team", kind: "epic" }).identifier;
+    store.createIssue({ title: "Shared work", parent: scope, status: "todo" });
+    const active = store.runs().start({ actor: "first", scope });
+    const { page, context, errors } = await open(DESK, "view=autopilot");
+    try {
+      const item = page.locator(`[data-run-item="${active.id}"]`);
+      const link = page.locator(`[data-nav-run="${active.id}"]`);
+      // The first poll establishes the page's baseline before the other worker starts.
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+      await item.focus();
+      const peer = store.runs().start({ actor: "second", scope });
+      const peerLink = page.locator(`[data-nav-run="${peer.id}"]`);
+      await peerLink.waitFor();
+      expect(await focused(page)).toBe(`run-item:${active.id}`);
+      await link.focus();
+      store.runs().stop(peer.id, "tester");
+      await peerLink.waitFor({ state: "detached" });
+      expect(await link.evaluate((node) => document.activeElement === node)).toBe(true);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+      store.runs().stop(active.id, "tester");
+      store.db.close();
     }
   });
 

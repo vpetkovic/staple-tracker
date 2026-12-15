@@ -18,10 +18,12 @@ import { useSession } from "./session";
 import type { RunEntry } from "./types";
 import { useResource } from "./useStaple";
 
+type RunGroup = [RunEntry, ...RunEntry[]];
+
 /** How a row is on autopilot: its own ticket, the scope a run works, or a folded parent of a ticket. */
 export type AutopilotMark =
   | { kind: "ticket"; entry: RunEntry }
-  | { kind: "scope"; entry: RunEntry }
+  | { kind: "scope"; entry: RunEntry; workers: readonly RunEntry[] }
   | { kind: "inside"; entry: RunEntry; refs: readonly string[] };
 
 export interface RunsState {
@@ -31,8 +33,8 @@ export interface RunsState {
   live: readonly RunEntry[];
   /** `claimKey(workspace, issueId)` → the live run working that issue. */
   claimed: ReadonlyMap<string, RunEntry>;
-  /** `claimKey(workspace, scopeIssueId)` → the live run working that epic or milestone. */
-  scopes: ReadonlyMap<string, RunEntry>;
+  /** `claimKey(workspace, scopeIssueId)` → all live workers on that epic or milestone. */
+  scopes: ReadonlyMap<string, Readonly<RunGroup>>;
   /** Refetch everything now: after a Stop, so the banner does not wait for the poll. */
   refresh: () => void;
   /** The server's clock at the last read (`/api/runs` `now`); null before the first. */
@@ -45,6 +47,25 @@ export interface RunsState {
 
 export function claimKey(workspace: string, issueId: string): string {
   return `${workspace}/${issueId}`;
+}
+
+/** Keep the newest-first order. A queue has no shared initiative and each ended run has its own history. */
+export function groupRuns(entries: readonly RunEntry[]) {
+  const groups: { key: string; workers: RunGroup }[] = [];
+  const scopes = new Map<string, RunGroup>();
+  for (const entry of entries) {
+    const { scope } = entry.run;
+    const key = scope.kind !== "queue" && isLiveRun(entry.run) ? claimKey(entry.workspace, scope.issueId) : null;
+    const workers = key === null ? undefined : scopes.get(key);
+    if (workers) {
+      workers.push(entry);
+    } else {
+      const group: RunGroup = [entry];
+      groups.push({ key: key ?? `run/${entry.workspace}/${entry.run.id}`, workers: group });
+      if (key !== null) scopes.set(key, group);
+    }
+  }
+  return { groups, scopes };
 }
 
 export function buildRunsState(
@@ -60,10 +81,7 @@ export function buildRunsState(
       if (ticket.outcome === null) claimed.set(claimKey(entry.workspace, ticket.issueId), entry);
     }
   }
-  const scopes = new Map<string, RunEntry>();
-  for (const entry of live) {
-    if (entry.run.scope.kind !== "queue") scopes.set(claimKey(entry.workspace, entry.run.scope.issueId), entry);
-  }
+  const { scopes } = groupRuns(live);
   return { entries, live, claimed, scopes, refresh, now, loading: read.loading, error: read.error };
 }
 
@@ -119,7 +137,7 @@ export function useAutopilotMark(workspace: string, issueId: string, folded = fa
   const own = runs.claimed.get(key);
   if (own) return { kind: "ticket", entry: own };
   const scope = runs.scopes.get(key);
-  if (scope) return { kind: "scope", entry: scope };
+  if (scope) return { kind: "scope", entry: scope[0], workers: scope };
   const inside = folded ? tree.get(key) : undefined;
   return inside ? { kind: "inside", entry: inside.entry, refs: inside.refs } : null;
 }

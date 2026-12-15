@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { RunEntry } from "@/lib/types";
 import { AutopilotLayout, type AutopilotPageProps } from "./AutopilotPage";
+import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
+import { buildRunsState, RunsContext } from "@/lib/runs";
 import { entry, failedEntry, issue, NOW, run, workingEntry } from "./fixtures";
 
 const never = (name: string) => () => {
@@ -49,6 +51,50 @@ function part(html: string, attribute: string): string {
 const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
 
 describe("the run list", () => {
+  const scope = { kind: "issue", issueId: "epic", identifier: "APP-2" } as const;
+  const first = workingEntry({ title: "Publish reports", run: { ...workingEntry().run, scope, actor: "builder" } });
+  const second = entry({ title: first.title, run: run({ id: "second", scope, actor: "writer", state: "paused" }) });
+
+  it("shows one live epic with both worker states and targets the selected worker on desktop and phone", () => {
+    const entries = [first, second];
+    for (const wide of [true, false]) {
+      const list = part(render({ entries, wide }), "data-run-list");
+      expect(text(list).match(/Publish reports/g)).toHaveLength(1);
+      expect(text(list)).toContain("2 workers");
+      expect(text(part(list, `data-run-item="${first.run.id}"`))).toMatch(/builder.*Working on EXE-366/);
+      expect(text(part(list, 'data-run-item="second"'))).toMatch(/writer.*Paused/);
+      const selected = render({ entries, wide, selectedRunId: "second" });
+      expect(selected).toContain('data-run-stop="second"');
+      expect(selected).not.toContain(`data-run-stop="${first.run.id}"`);
+      if (wide) expect(part(selected, 'data-run-item="second"')).toContain('aria-current="true"');
+    }
+  });
+
+  it("keeps equal titles in other scopes, workspaces, queue runs and earlier history separate", () => {
+    const separate = [
+      entry({ title: first.title, run: run({ id: "other", scope: { ...scope, issueId: "other" } }) }),
+      { ...second, workspace: "elsewhere", run: { ...second.run, id: "elsewhere" } },
+      ...["q1", "q2"].map((id) => entry({ title: first.title, run: run({ id }) })),
+      ...["h1", "h2"].map((id) => entry({ title: first.title, run: run({ id, scope, state: "completed" }) })),
+    ];
+    const list = text(part(render({ entries: [first, second, ...separate], wide: false }), "data-run-list"));
+    expect(list.match(/Publish reports/g)).toHaveLength(7);
+    expect(list).toContain("Running now5");
+    expect(list).toContain("Earlier2");
+  });
+
+  it("links both workers from the epic notice and drops the ended worker on refresh", () => {
+    const notice = (entries: RunEntry[]) => renderToStaticMarkup(
+      <RunsContext value={buildRunsState(entries)}>
+        <AutopilotNotice workspace={first.workspace} issueId={scope.issueId} />
+      </RunsContext>,
+    );
+    const both = notice([first, second]);
+    expect(both.match(/<button/g)).toHaveLength(2);
+    expect(text(both)).toMatch(/builder.*writer/);
+    expect(notice([first, { ...second, run: { ...second.run, state: "stopped" } }])).not.toContain("writer");
+  });
+
   it("names each run by its title, with its scope and who ran it", () => {
     const epic = workingEntry({
       title: "The person stays in the loop",

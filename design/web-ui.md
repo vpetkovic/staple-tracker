@@ -71,9 +71,8 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
   opens that workspace's Tasks.
 - **Now**, with no heading (`TOP_VIEWS`): *Inbox*, with every workspace's count
   and a dot when something is new to this browser; *Autopilot*, with "n live"
-  and one line per live run (its state dot, its name, and the ticket it is on or
-  its state; at most four, then "n more"); and *Queue*. A run line is a link to
-  that run.
+  and up to four live groups, then "n more". Each worker links to its run and
+  shows its state dot, name and current ticket or state. *Queue* follows.
 - **The workspace's records**, 12px below: *Tasks* with its projects under it,
   *Graph*, *Milestones* and *Plan* (only with planning on).
 - **The foot**, above a hairline at the bottom: *Usage*, *Integrations*,
@@ -1663,7 +1662,10 @@ continues one. Everything reads one `GET /api/runs` per change fingerprint
   writing it to the address.
 - **A list item**: a state dot, the run's name, how long it has run or how long
   ago it ended; its scope and who ran it; its state as a pill (a working run
-  names its ticket) and its tally of done and failed takes.
+  names its ticket) and its tally of done and failed takes. The rail and *Running
+  now* count live runs on the same workspace and epic or milestone as one group.
+  Its heading names the scope once with each worker underneath. Queue runs and
+  ended runs each stand alone.
 - **One run**: its name, state, scope and who ran it, with **Pause** / **Resume**
   and **Stop** while it is live; what it is working on now, for how long, and
   whether a driver is attached (a run with none says in words that it takes
@@ -1680,7 +1682,7 @@ continues one. Everything reads one `GET /api/runs` per change fingerprint
   *Autopilot* tab while a run is live.
 - **The badge.** A task a live run holds, the run's scope row and a folded
   parent hiding held work wear an *Autopilot* badge; the task's detail says
-  which run is working on it and links to the run.
+  which run is working on it and links to the run. A shared scope links to each worker.
 - **Stop notices.** When a run ends, every open page shows a notice within one
   refresh: the run by name, why, the tickets it names as chips, a link to what
   needs a person (*Review*, *Unblock*, *Open*) and *View run*. It sits in the

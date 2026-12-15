@@ -29,7 +29,7 @@ export function autopilotLiveText(live: number): string | null {
   return live > 0 ? `${live} live` : null;
 }
 
-/** How many live runs the rail lists under Autopilot before the rest fold into "n more". */
+/** How many live groups the rail lists under Autopilot before the rest fold into "n more". */
 export const RUN_SUBROW_LIMIT = 4;
 
 export function runSubRows<T>(live: readonly T[], limit: number = RUN_SUBROW_LIMIT): { shown: T[]; more: number } {

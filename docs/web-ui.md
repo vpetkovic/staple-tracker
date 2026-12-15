@@ -40,7 +40,7 @@ workspaces*; the list shows how much waits on you in each one. Everything under
 the name is in that workspace:
 
 - *Inbox* (what waits on you, with a count and a dot when something is new),
-  *Autopilot* (agent runs, with a line per live run) and *Queue* (what agents
+  *Autopilot* (live workers grouped by epic or milestone) and *Queue* (what agents
   take next);
 - *Tasks* with your projects under it, *Graph*, *Milestones* and *Plan* (when
   planning is on).
@@ -262,7 +262,11 @@ ended and the one thing to do about it. **Pause**, **Resume** and **Stop** are o
 the run. Every run has its own address (`?view=autopilot&run=<run id>`), and every
 ticket it names opens from there.
 
-The rail shows a line per live run. While one is live, a dot marks *Autopilot*
+When several workers run on the same epic or milestone in a workspace, the rail
+and *Running now* show its title once. Select a worker underneath to see its
+ticket and control just that run. Queue runs and earlier runs stay separate.
+
+While a run is live, a dot marks *Autopilot*
 on the icon rail and on a phone's tab. When a run stops, open pages say why and link to what needs you and to
 the run. Agents start runs; the web UI watches, pauses and stops them.
 
