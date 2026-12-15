@@ -213,6 +213,22 @@ export function openWorkspace(dbPath: string): OpenedWorkspace {
   }
 
   const db = openDb(dbPath);
+  // A database that fails past this point (a migration, missing metadata, a damaged page) is
+  // closed before the error leaves: a long-running server retries it, and must not leak a handle each time.
+  try {
+    return finishOpen(db, dbPath, upgrade);
+  } catch (error) {
+    try {
+      db.close();
+    } catch {
+      /* already closed */
+    }
+    throw error;
+  }
+}
+
+/** The rest of {@link openWorkspace} once the handle is open: migrate, read the identity, upgrade records. */
+function finishOpen(db: ReturnType<typeof openDb>, dbPath: string, upgrade: OpenedWorkspace["upgrade"]): OpenedWorkspace {
   migrateWorkspace(db);
   const metaRows = db
     .prepare("SELECT key, value FROM meta WHERE key IN ('slug', 'prefix')")

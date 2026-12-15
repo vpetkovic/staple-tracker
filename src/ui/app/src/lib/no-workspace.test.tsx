@@ -39,11 +39,11 @@ describe("withComputerHalves", () => {
 });
 
 describe("WorkspaceChooser", () => {
-  it("says there is no workspace yet and offers to add one, instead of an empty choice", () => {
+  it("says there is no workspace to set them for and points at Workspaces, instead of an empty choice", () => {
     const html = renderToStaticMarkup(<WorkspaceChooser workspaces={[]} onChoose={() => {}} />);
     expect(html).toContain("data-settings-no-workspace");
-    expect(html).toContain("No workspace on your list yet");
-    expect(html).toContain("Add a workspace");
+    expect(html).toContain("No workspace to set these for");
+    expect(html).toContain("Go to Workspaces");
     expect(html).not.toContain("Which workspace?");
   });
 

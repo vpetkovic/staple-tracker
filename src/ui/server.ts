@@ -941,10 +941,10 @@ export function startUiServer(options: UiOptions): UiHandle {
       .join("\n");
     if (signature === reconciledSignature) return;
     reconciledSignature = signature;
-    registryVersion = createHash("sha256").update(signature).digest("base64url").slice(0, 16);
 
     const available = new Map(entries.filter((e) => e.available).map((e) => [e.slug, e]));
     for (const [slug, record] of unreadable) if (available.get(slug)?.path !== record.path) unreadable.delete(slug);
+    stampRegistryVersion();
     if (options.hub) {
       for (const [slug, handle] of stores) {
         const entry = available.get(slug);
@@ -960,6 +960,16 @@ export function startUiServer(options: UiOptions): UiHandle {
       integrationStores.delete(path);
       closeQuietly(store);
     }
+  }
+
+  /**
+   * `registryVersion`: the list as last reconciled, and which of its databases would not open,
+   * so a database that breaks or is mended moves it as an added or removed row does, and every
+   * open tab re-reads the list (and bootstrap) on its next poll.
+   */
+  function stampRegistryVersion(): void {
+    const broken = [...unreadable.keys()].sort().join("\n");
+    registryVersion = createHash("sha256").update(`${reconciledSignature ?? ""}\u0001${broken}`).digest("base64url").slice(0, 16);
   }
 
   function openStoreMap(): Map<string, WorkspaceStore> {
@@ -1021,11 +1031,13 @@ export function startUiServer(options: UiOptions): UiHandle {
       const handle = opened({ slug: entry.slug, prefix: entry.prefix, store: ws.store, dbPath: ws.dbPath });
       stores.set(entry.slug, handle);
       openedFrom.set(entry.slug, entry.path);
-      unreadable.delete(entry.slug);
+      if (unreadable.delete(entry.slug)) stampRegistryVersion();
       return handle;
     } catch (error) {
       const problem = error instanceof Error ? error.message : String(error);
+      const known = unreadable.has(entry.slug);
       unreadable.set(entry.slug, { path: entry.path, problem, at: Date.now() });
+      if (!known) stampRegistryVersion();
       return { problem };
     }
   }
@@ -1088,11 +1100,16 @@ export function startUiServer(options: UiOptions): UiHandle {
         if (real(entry.path) === served) return [{ slug: entry.slug, store: current.store }];
         let store = integrationStores.get(entry.path);
         if (!store) {
+          const failed = unreadable.get(entry.slug);
+          if (failed && failed.path === entry.path && Date.now() - failed.at < UNREADABLE_RETRY_MS) return [];
           try {
             store = openWorkspace(entry.path).store;
-          } catch {
-            return []; // its database will not open: the others still answer
+          } catch (error) {
+            // Its database will not open: the others still answer, and it is not retried at once.
+            unreadable.set(entry.slug, { path: entry.path, problem: error instanceof Error ? error.message : String(error), at: Date.now() });
+            return [];
           }
+          unreadable.delete(entry.slug);
           integrationStores.set(entry.path, store);
         }
         return [{ slug: entry.slug, store }];

@@ -300,11 +300,53 @@ describe("an all-workspaces server with a database that will not open", () => {
     expect(row.problem).toMatch(/not a database/);
     expect(inventory.body.counts).toMatchObject({ total: 2, available: 1, unreadable: 1 });
 
-    // Mended: the list's next fresh read (the Workspaces page opening) opens it again.
+    // Mended: within the retry window the poll and bootstrap leave it alone; the list's next
+    // fresh read (the Workspaces page opening) opens it again, and the list's version moves so
+    // every open tab re-reads it.
     copyFileSync(good, broken);
+    await settle();
+    expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app"]);
+    const stale = (await get("/api/poll")).body.registryVersion;
     expect((await get("/api/hub/workspaces")).body.counts).toMatchObject({ available: 2, unreadable: 0 });
+    expect((await get("/api/poll")).body.registryVersion).not.toBe(stale);
     expect((await get("/api/issues?ws=bolt-api")).body.map((r: { issue: { title: string } }) => r.issue.title)).toEqual(["Bolt item"]);
     expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app", "bolt-api"]);
+  });
+
+  it("tries a broken database again once the retry window has passed, not on every poll", async () => {
+    workspace("acme-app", "Alpha item");
+    const broken = workspace("bolt-api", "Bolt item");
+    const good = join(home, "bolt-copy.db");
+    copyFileSync(broken, good);
+    corrupt(broken);
+    await start({ hub: true });
+    expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app"]);
+    copyFileSync(good, broken);
+    await settle();
+    expect((await get("/api/poll")).status).toBe(200);
+    expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app"]);
+    const now = Date.now();
+    const later = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+    try {
+      expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app", "bolt-api"]);
+    } finally {
+      later.mockRestore();
+    }
+  });
+
+  it.skipIf(!canSeeFds)("leaves no handle open on a database that fails after it opens", async () => {
+    workspace("acme-app", "Alpha item");
+    const broken = workspace("bolt-api", "Bolt item");
+    // Opens as a database, then fails: its identity is gone.
+    const raw = new DatabaseSync(broken);
+    raw.exec("DELETE FROM meta WHERE key = 'slug'");
+    raw.close();
+    await start({ hub: true });
+    for (let i = 0; i < 4; i += 1) {
+      const inventory = await get("/api/hub/workspaces");
+      expect(inventory.body.workspaces.find((w: { slug: string }) => w.slug === "bolt-api")).toMatchObject({ state: "unreadable" });
+    }
+    expect(openCount(broken)).toBe(0);
   });
 
   it("keeps serving when a broken database joins the list while it runs", async () => {

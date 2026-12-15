@@ -106,7 +106,7 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
         const dialog = page.locator("[data-settings-dialog]");
         await dialog.getByText("Your name").first().waitFor();
         await page.locator('[data-settings-category="statuses"]').click();
-        await dialog.locator("[data-settings-no-workspace]").getByText("No workspace on your list yet").waitFor();
+        await dialog.locator("[data-settings-no-workspace]").getByText("No workspace to set these for").waitFor();
         await page.locator('[data-settings-category="cloud"]').click();
         await dialog.getByText("No workspaces on this computer yet").waitFor();
         await page.locator('[data-settings-category="labs"]').click();

@@ -633,7 +633,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
             // done, or narrowed to nothing by the filters or by Mine.
             const state = tasksState({ loaded: loaded.length, filtered: filtered.length, shown: rows.length, filters });
             if (state.kind === "empty") {
-              // No workspace to put a task in yet (the first run): the way in is adding one.
+              // No workspace to put a task in (the first run, or none that opens): the way in is adding one.
               const creatable = canCreateTask(session);
               return (
                 <EmptyState
@@ -654,7 +654,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
                     )
                   }
                 >
-                  {creatable ? "Tasks you and your agents create show up here." : "Tasks live in a workspace. Add one and its tasks show up here."}
+                  {creatable ? "Tasks you and your agents create show up here." : "Tasks live in a workspace, and there is none open here. Add one and its tasks show up here."}
                 </EmptyState>
               );
             }

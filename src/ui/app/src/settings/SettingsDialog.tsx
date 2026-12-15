@@ -201,15 +201,20 @@ export function SettingsDialog({
       // keys in config.json whichever workspace carries them); a per-workspace one, the target's.
       const ws = forWorkspace ?? (kind === "global" ? computerRequestWorkspace(session) : session.ws || undefined);
       try {
-        const next =
-          kind === "settings" || kind === "global"
-            ? await putSettings(kind, ops as SettingOp[], { ws })
-            : await putSettings(kind, ops as VocabularyOp[], { ws });
-        if (forWorkspace !== undefined) targetSettings.replace(forWorkspace, next as WorkspaceSettingsEnvelope);
+        const answer =
+          kind === "global"
+            ? await putSettings("global", ops as SettingOp[], { ws })
+            : kind === "settings"
+              ? await putSettings("settings", ops as SettingOp[], { ws })
+              : await putSettings(kind, ops as VocabularyOp[], { ws });
+        // A global write with no workspace on the list answers this computer's halves alone:
+        // there is no workspace envelope to hold or publish, and the refresh below re-reads them.
+        const next = "statuses" in answer ? answer : null;
+        if (forWorkspace !== undefined && next) targetSettings.replace(forWorkspace, next);
         // The page's snapshot takes the answer only when it is the page's own workspace. On
         // All workspaces the snapshot is the union of every workspace's vocabulary, which
         // one workspace's answer must not replace: the refresh below re-reads the union.
-        if (!isAllWorkspaces(session) && ws === (session.ws || undefined)) publishWorkspaceSettings(next);
+        if (next && !isAllWorkspaces(session) && ws === (session.ws || undefined)) publishWorkspaceSettings(next);
         // A migrate-to removal rewrote issue rows. Everything on screen refetches.
         session.refresh();
         return null;

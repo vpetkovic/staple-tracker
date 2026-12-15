@@ -2,7 +2,7 @@
  * "Which workspace?" — what a per-workspace section shows when Settings was opened from All
  * workspaces and no workspace has been chosen yet. It asks, with one row per workspace, rather
  * than quietly editing the first one. The picker in the nav's Workspace heading does the same.
- * With nothing on the list it says so and points at the Workspaces page instead.
+ * With no workspace it can open it says so and points at the Workspaces page instead.
  */
 import { ChevronRight, FolderPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -17,22 +17,22 @@ export function WorkspaceChooser({
   workspaces: readonly WorkspaceRef[];
   onChoose: (slug: string) => void;
 }) {
-  // Nothing on the list: there is no workspace to set these for yet, and asking which would
-  // offer an empty choice. This computer's sections still work.
+  // No workspace this page can open (nothing on the list, or none that opens): asking which
+  // would offer an empty choice. This computer's sections still work.
   if (workspaces.length === 0) {
     return (
       <EmptyState
         data-settings-no-workspace=""
         icon={FolderPlus}
-        title="No workspace on your list yet"
+        title="No workspace to set these for"
         className="max-w-xl"
         action={
           <Button type="button" variant="outline" size="sm" onClick={openWorkspacesPage}>
-            Add a workspace
+            Go to Workspaces
           </Button>
         }
       >
-        These settings are set for one workspace at a time. Add one on the Workspaces page and they appear here.
+        These settings are set for one workspace at a time. Add a workspace, or fix one that cannot be opened, on the Workspaces page.
       </EmptyState>
     );
   }

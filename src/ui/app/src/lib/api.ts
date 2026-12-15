@@ -1018,14 +1018,15 @@ export const getSettings = (params: { ws?: string } = {}, signal?: AbortSignal) 
   request<WorkspaceSettingsEnvelope>(`/api/settings${qs(params)}`, signal ? { signal } : undefined);
 
 /**
- * Every workspace's envelope, and this computer's halves of one (the registry and config.json)
- * beside them, which is all there is on a computer with nothing on its list.
+ * What `/api/settings` answers about this computer with no workspace to answer through: every
+ * workspace's envelope (none, on a computer with nothing on its list) and this computer's halves
+ * of one, the registry and config.json, beside them.
  */
+export type ComputerSettingsAnswer = { workspaces: WorkspaceSettingsEnvelope[] } & Pick<WorkspaceSettingsEnvelope, "registry" | "global">;
+
+/** Every workspace's envelope, and this computer's halves beside them (`ComputerSettingsAnswer`). */
 export const getAllSettings = (signal?: AbortSignal) =>
-  request<{ workspaces: WorkspaceSettingsEnvelope[] } & Pick<WorkspaceSettingsEnvelope, "registry" | "global">>(
-    "/api/settings?all=1",
-    signal ? { signal } : undefined,
-  );
+  request<ComputerSettingsAnswer>("/api/settings?all=1", signal ? { signal } : undefined);
 
 /**
  * Apply an ordered batch of vocabulary edits. Same-origin POST for the same reason
@@ -1043,22 +1044,30 @@ export function putSettings(
   ops: readonly VocabularyOp[],
   params?: { ws?: string; actor?: string },
 ): Promise<WorkspaceSettingsEnvelope>;
-/**
- * R6a (STA-176): registered workspace values, same batch contract, same envelope back. `global`:
- * this machine's config.json, for the settings the registry marks `browserWritable` (the Inbox
- * notification); every other global key is refused, its write path being `staple config set`.
- */
+/** R6a (STA-176): registered workspace values, same batch contract, same envelope back. */
 export function putSettings(
-  target: "settings" | "global",
+  target: "settings",
   ops: readonly (SettingOp | SettingExpectOp)[],
   params?: { ws?: string; actor?: string },
 ): Promise<WorkspaceSettingsEnvelope>;
+/**
+ * `global`: this machine's config.json, for the settings the registry marks `browserWritable`
+ * (the Inbox notification); every other global key is refused, its write path being
+ * `staple config set`. Answered with the envelope of the workspace named (or the page's), or,
+ * on a page for every workspace with none on the list and none named, with this computer's
+ * halves alone (`ComputerSettingsAnswer`).
+ */
+export function putSettings(
+  target: "global",
+  ops: readonly (SettingOp | SettingExpectOp)[],
+  params?: { ws?: string; actor?: string },
+): Promise<WorkspaceSettingsEnvelope | ComputerSettingsAnswer>;
 export function putSettings(
   target: "statuses" | "kinds" | "settings" | "global",
   ops: readonly (VocabularyOp | SettingOp | SettingExpectOp)[],
   params: { ws?: string; actor?: string } = {},
-): Promise<WorkspaceSettingsEnvelope> {
-  return request<WorkspaceSettingsEnvelope>("/api/settings", {
+): Promise<WorkspaceSettingsEnvelope | ComputerSettingsAnswer> {
+  return request<WorkspaceSettingsEnvelope | ComputerSettingsAnswer>("/api/settings", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ actor: "ui", ...params, target, ops }),
