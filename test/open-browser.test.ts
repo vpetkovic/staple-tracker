@@ -13,7 +13,7 @@
  * a future edit that reorders the rules has to state which cell it changed.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { copyFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   decideOpenScope,
@@ -254,6 +254,17 @@ describe("the page the browser opens", () => {
     expect(landing).toMatchObject({ path: "/", slug: null });
     expect(landing.notice).toContain("the workspace in this folder could not be opened (");
     expect(landing.notice).toContain("so the page does not open on it");
+  });
+
+  // Root reads a file whatever its mode, so the unreadable file below would open for it.
+  it.skipIf(process.getuid?.() === 0)("a listed workspace lands by its list entry without being opened", () => {
+    const db = join(repo, ".staple", "staple.db");
+    chmodSync(db, 0o000);
+    try {
+      expect(hubLanding(undefined, repo)).toEqual({ path: "/?ws=acme-app", slug: "acme-app", notice: null });
+    } finally {
+      chmodSync(db, 0o644);
+    }
   });
 
   it("a workspace rooted at the home folder lands from there, never from the folders beneath it", () => {
