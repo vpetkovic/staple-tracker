@@ -48,6 +48,12 @@ Scanned 5 directories under ~/work (max depth 6).
 Nothing is written until you add `--yes`. `staple add <path> --yes` registers a
 single repository.
 
+The web UI does the same from its *Workspaces* page, at the foot of the rail:
+**Add workspace** picks a folder and shows what adding it would do before anything
+is written, and *Find in a folder* is `discover`
+([Workspaces and adding one](web-ui.md#9-workspaces-and-adding-one)). Neither one,
+nor `init`, makes a workspace in `/`, your home folder or staple's own folder.
+
 ## 2. List them
 
 ```bash
@@ -63,7 +69,7 @@ WEB    web                  repo    available  ~/work/web/.staple/staple.db
 
 ```bash
 staple inbox --hub
-staple open --hub
+staple open
 ```
 
 ```text
@@ -76,10 +82,14 @@ web          ◌  WEB-1     backlog     Reset password page
 
 `inbox --hub` lists the open tickets of every workspace, each with its workspace's
 name. Run `staple inbox` inside one repository for its ready and blocked split.
-`staple open --hub` serves the [web UI](web-ui.md) over every workspace: the name
-at the top of the rail switches between them, and *All workspaces* shows Tasks,
-Queue, Graph and Milestones across all of them. [Analytics](analytics.md) reads
-every workspace too, with its own workspace filter.
+`staple open` serves the [web UI](web-ui.md) over every workspace, and opens on
+the one you ran it in: the name at the top of the rail switches between them, and
+*All workspaces* shows Tasks, Queue, Graph and Milestones across all of them.
+[Analytics](analytics.md) reads every workspace too, with its own workspace filter.
+A workspace added from the CLI or another tab appears on an open page within a few
+seconds, and one removed from the list goes, without restarting the server.
+`staple open --single` (or `--db <file>`, or `STAPLE_DB`) serves one workspace
+alone instead.
 
 ## 4. Work in another repository without moving
 
@@ -167,7 +177,10 @@ staple hub unregister web       # drop a workspace from the list (MCP hub_unregi
 staple hub prune                # list workspaces whose folder is gone
 ```
 
-`staple hub prune --yes` removes what `prune` lists. Unregistering never touches
+`staple hub prune --yes` removes what `prune` lists. The web UI's *Workspaces* page removes
+a workspace with *Remove from list…* in its row and lists the ones whose folder is
+gone under *Needs attention*, where *Locate…* points staple at where the folder is
+now. Unregistering never touches
 the workspace's tickets: the next staple command run
 in that repository registers it again. It refuses while a link names the
 workspace; remove the link first, or pass `--with-links`.
@@ -183,6 +196,6 @@ machine can adopt it. That is a separate consent, off until you grant it with
 ## Next
 
 - [Cloud sync](cloud-sync.md): share a workspace between machines.
-- [Web UI tour](web-ui.md): the views `open --hub` serves.
+- [Web UI tour](web-ui.md): the views `staple open` serves.
 - [CLI reference](cli.md#several-repositories): tidying the hub; `staple help`
   lists every hub command.

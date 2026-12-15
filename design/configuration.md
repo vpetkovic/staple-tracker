@@ -59,6 +59,7 @@ These are every registered setting today (`SETTING_DEFINITIONS`):
 | `machine.humanName` | global | one line of at most 80 characters, no padding, not starting `goal-run:` | empty | `staple config set humanName <value>`, or Settings → General |
 | `machine.attentionNotifications` | global | `true`, `false` | `false` | `staple config set attentionNotifications <value>`, or Settings → General |
 | `machine.startupWorkspace` | global | `last`, `all`, `workspace:<slug>` | `last` | `staple config set startupWorkspace <value>`, or Settings → General |
+| `machine.openScope` | global | `all`, `workspace` | `all` | `staple config set openScope <value>`, or Settings → General |
 | `integrations.mapping` | workspace | a JSON list of mapped repositories, teams, projects, spaces, lists or boards | empty | `staple integrations map`, or Settings → Integrations |
 | `integrations.repositories` | workspace | the older comma-separated mapping, read when `integrations.mapping` is empty | empty | nothing new writes it |
 | `kinds.default` | workspace | a configured kind id | `task` | `staple settings set kinds.default <kind>` |
@@ -260,6 +261,7 @@ global definitions plus `schemaVersion`, `connectors`, `telemetry` and `labs`
   "humanName": "Mira Lane", // who you are on this computer; empty means the gate's owner
   "attentionNotifications": false,
   "startupWorkspace": "last", // last | all | workspace:<slug>
+  "openScope": "all",       // all | workspace: what staple open serves when no flag says
   "labs": {                 // this computer's experiments: id -> on; see "Labs" below
     "exampleFlag": true
   },
@@ -390,7 +392,7 @@ of it in `config.json` and none of it replicated:
 ```bash
 staple config                       # effective settings and where each came from
 staple config --json                # the same, machine-readable
-staple config set port 4500         # browser | port | setupComplete | humanName | attentionNotifications | startupWorkspace
+staple config set port 4500         # browser | port | setupComplete | humanName | attentionNotifications | startupWorkspace | openScope
 staple config home /vol/staple --move --yes
 ```
 

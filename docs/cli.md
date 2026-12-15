@@ -60,14 +60,14 @@ Guide: [Install and first workspace](getting-started.md).
 
 | Command | What it does |
 |---|---|
-| `staple` | Set this repository up if it needs it, then open the web UI. `--yes` takes the defaults. |
-| `staple init [--yes] [--slug s]` | Create and register a workspace, write `.staple/AGENTS.md` for agents, and exit. `--global <slug>` makes one outside any repository. A workspace is set up for [planning](plan.md), its horizons Now and Next taking the first two ticket numbers in a new one. A slug another workspace already holds is refused (exit 4) before anything is written; retry with `--slug <other>`. |
+| `staple` | Set this repository up if it needs it, then open the web UI on it, as `staple open` does. A new workspace is made only inside a Git repository; in any other folder nothing is written and the web UI opens on *All workspaces*. `--yes` takes the defaults. |
+| `staple init [--yes] [--slug s]` | Create and register a workspace, write `.staple/AGENTS.md` for agents, and exit. `--global <slug>` makes one outside any repository. A workspace is set up for [planning](plan.md), its horizons Now and Next taking the first two ticket numbers in a new one. A slug another workspace already holds is refused (exit 4) before anything is written; retry with `--slug <other>`. `/`, your home folder, the staple home and anything inside a `.staple` or `.tasks` folder are refused (exit 2); a workspace already listed at such a place keeps opening. |
 | `staple install [--yes] [--update-path]` | Install a runtime so `staple` is on your PATH. `install status` shows it; `--rollback` returns to the previous one. |
 | `staple doctor [--json] [--db <path> \| --ws <slug>]` | Check the home, config, workspace, UI port and runtime, read-only. Without `--db` or `--ws` it checks the workspace found from the current directory (`--dir` names another directory). Exits 1 when a check fails and prints the repair. |
 | `staple doctor --fix --only <check> --yes` | Apply one named repair. |
 | `staple mcp` | Start the MCP server on stdio. Your agent's client runs it ([Connect your agent](connect-your-agent.md)). |
 | `staple config` | This machine's settings and where each came from. |
-| `staple config set <key> <value>` | Set `browser`, `port`, `setupComplete`, `humanName`, `attentionNotifications` (an open web page notifies when the Inbox gains a row; off by default) or `startupWorkspace` (`last`, `all` or `workspace:<slug>`; which workspace a fresh hub page opens on; `last` by default). |
+| `staple config set <key> <value>` | Set `browser`, `port`, `setupComplete`, `humanName`, `attentionNotifications` (an open web page notifies when the Inbox gains a row; off by default), `startupWorkspace` (`last`, `all` or `workspace:<slug>`; which workspace a fresh all-workspaces page opens on; `last` by default) or `openScope` (`all` or `workspace`; what `staple open` serves when no flag says; `all` by default). |
 | `staple config home <path> --move --yes` | Move the staple home, verify it, then switch to it. |
 | `staple settings` | This workspace's settings. `settings get <key>` and `settings set <key> <value>` read and write one. `--person` records the write as yours (it needs `humanName`); a [Labs experiment](configuration.md#labs-experiments) (`labs.<id>`) is refused without it. |
 | `staple labs [--ws <slug>] [--json]` | Every [Labs experiment](configuration.md#labs-experiments) on this computer and in this workspace: on, off or paused, where that came from (`default`, `workspace`, `config`, or `env` for `STAPLE_LABS`), who changed it last, and the `STAPLE_LABS` entries this staple ignores. Agents read it; it changes nothing. |
@@ -291,7 +291,7 @@ Guide: [Several repositories](hub.md).
 |---|---|
 | `staple hub` | Every workspace registered on this machine. `hub links` and `hub events` cover the ones between them. |
 | `staple discover <root>` | Find workspaces under a folder; `--all-found --yes` or `--select a,b --yes` registers them. |
-| `staple add <path> --yes` | Register one repository. A new workspace is set up for planning. |
+| `staple add <path> --yes` | Register one repository. A new workspace is set up for planning. The web UI's *Workspaces* page adds, finds and locates workspaces too. |
 | `staple hub unregister <slug>` | Drop one entry. The workspace itself is untouched. |
 | `staple hub prune [--yes]` | Drop entries whose folder is gone. Without `--yes` it only shows them. |
 | `staple hub unlink <blocker> <blocked>` | Remove a cross-repository link. |
@@ -303,7 +303,9 @@ Guide: [Tour](web-ui.md).
 
 | Command | What it does |
 |---|---|
-| `staple open` | Serve the web UI and open it. `--port 4400`, `--no-browser`; `--hub` shows every workspace. Ctrl-C stops it. |
+| `staple open` | Serve the web UI for every workspace on this computer's list and open it: on the workspace you are in (`/?ws=<slug>`), the one `--ws` names, or *All workspaces* elsewhere. When that page is already running from this computer it opens it there and exits 0; `--new` starts another server anyway. `--port 4400`, `--no-browser` (always starts a server). Ctrl-C stops it. |
+| `staple open --single` | Serve only the current workspace. `--db <file>`, `STAPLE_DB` and `config set openScope workspace` do the same; `--hub` always serves every workspace, and warns when `--db` is beside it. |
+| `staple ui` | The same as `staple open`. |
 
 ## Budget and estimates
 

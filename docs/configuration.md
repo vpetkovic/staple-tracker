@@ -28,7 +28,8 @@ These stay on this computer and never sync.
 | `setupComplete` | `true`, `false` | `false` | Whether first-run setup has been done |
 | `humanName` | a name, up to 80 characters on one line | empty | Who you are on this computer: Approve and Request changes clicked in a [view in the thread](mcp-apps.md) are recorded under it. Empty means the gate's owner |
 | `attentionNotifications` | `true`, `false` | `false` | Whether an open web page raises a desktop notification when the [Inbox](web-ui.md#inbox-what-waits-on-you) gains a row. Editable in the web UI's Settings, where turning it on asks the browser for permission |
-| `startupWorkspace` | `last`, `all`, `workspace:<slug>` | `last` | Which workspace a fresh hub page opens on when the address names neither a workspace nor a view: `last` (the last workspace or *All workspaces* this browser opened), `all` (*All workspaces*), or `workspace:<slug>` (that workspace, falling back to *All workspaces* if unregistered). Editable in the web UI under **Settings → General → Workspace on open** |
+| `startupWorkspace` | `last`, `all`, `workspace:<slug>` | `last` | Which workspace a fresh all-workspaces page opens on when the address names neither a workspace nor a view: `last` (the last workspace or *All workspaces* this browser opened), `all` (*All workspaces*), or `workspace:<slug>` (that workspace, falling back to *All workspaces* if unregistered). Editable in the web UI under **Settings → General → Workspace on open** |
+| `openScope` | `all`, `workspace` | `all` | What `staple open`, `staple ui` and bare `staple` serve when no flag says: `all` (every workspace on this computer's list, opening on the one you are in) or `workspace` (only the current one, as `--single` does). `--hub` overrides it. Editable in the web UI under **Settings → General** |
 
 ```bash
 staple config set port 4500

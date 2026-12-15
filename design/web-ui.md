@@ -13,7 +13,13 @@ It prints `staple ui — <mode> at http://localhost:<port>/` and a second line
 saying that a browser on this machine needs no token and where API callers find
 it (see [Auth](#auth)). The port is `config port` (4400 by default); an implicit
 port that is busy falls back to a free one, an explicit `--port` that is taken
-fails. `--hub` serves every registered workspace at once. Whether a browser
+fails. By default it serves every workspace on this computer's list (`mode:
+"hub"`) and opens the browser on the one it was run in (`/?ws=<slug>`), or on `/`
+outside any workspace; `--single`, `--db`, `STAPLE_DB` and `openScope=workspace`
+serve one workspace (`mode: "workspace"`), and `--hub` always serves every one.
+A launch that finds the all-workspaces page already running from the same home
+opens it and exits instead of binding a second port. The whole rule, and the
+reuse probe, are in [cli.md](cli.md#opening-the-web-ui). Whether a browser
 opens follows `--browser` / `--no-browser`, then `config
 browser=auto|always|never`. `staple ui` is an alias.
 
@@ -32,6 +38,7 @@ surfaces that open on top of any of them.
 | [Milestones](#milestones) | Open milestones as an outline in plan order, each section with its progress, goal and work in order; finished ones on a shelf | *Milestones* in the rail and in More; "Go to Milestones"; a row's milestone marker; a milestone's **Show in Milestones**; `?view=milestones&focus=<identifier>` |
 | [Analytics](#analytics) | What agent work delivered and cost across this computer, in three lenses: Overview, Return and Estimates | *Analytics* at the rail's foot, under *Integrations*, and under *This computer* in More; "Go to Analytics"; `?view=analytics` (with `lens`, `period`, `from`, `to`, `workspace`, `role`) |
 | [Estimates](#estimates) | A lens of Analytics: how long work took against its estimate | The *Estimates* tab of Analytics; "Go to Estimates"; `?view=analytics&lens=estimates` (`?view=estimate-accuracy` lands there) |
+| [Workspaces](#workspaces) | This computer's list of workspaces: what needs attention (missing, absent, unreadable) and what is here, with Add workspace, Find in a folder, Locate and Remove from list; the first-run page when the list is empty | *Workspaces*, first at the rail's foot and under *This computer* in More; the switcher's *Manage workspaces*; "Manage workspaces" in the palette; `?view=workspaces`. All-workspaces page only: a one-workspace page sends it to Tasks |
 | [Usage](#usage) | This computer's provider limits and the pace against each one | *Usage* at the rail's foot and under *This computer* in More; "Go to Usage"; `?view=budget` |
 | [Task detail](#task-detail) | One issue: details, connections, documents, activity, the agent payload and time | Click or Enter on any row, node or reference |
 | [Settings](#settings) | Statuses, kinds, workflow settings, cloud, usage capture | *Settings* at the rail's foot and in More; the palette; `?settings` |
@@ -64,9 +71,10 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
 - **The head**, as tall as the top bar, is the scope: a 20px tile and the
   scope's name ("All workspaces" or the workspace's name). The tile is the app's
   mark for *All workspaces* and the workspace's letter (the first of its prefix)
-  for one. In `--hub` mode the head is the workspace switcher and opens the
-  workspace list (below). With one workspace it is the name
-  alone, with nothing to open. On *Usage* the name steps back to the secondary
+  for one. On the all-workspaces page the head is the workspace switcher and
+  opens the workspace list (below). On a one-workspace page it is the name
+  alone, with the **All workspaces door** at its right end (see
+  [Workspaces](#workspaces)). On *Usage* the name steps back to the secondary
   tone, because the page is about this computer; choosing a workspace from there
   opens that workspace's Tasks.
 - **Now**, with no heading (`TOP_VIEWS`): *Inbox*, with every workspace's count
@@ -75,8 +83,9 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
   shows its state dot, name and current ticket or state. *Queue* follows.
 - **The workspace's records**, 12px below: *Tasks* with its projects under it,
   *Graph*, *Milestones* and *Plan* (only with planning on).
-- **The foot**, above a hairline at the bottom: *Usage*, *Integrations*,
-  *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
+- **The foot**, above a hairline at the bottom: *Workspaces* (all-workspaces
+  page only, with an amber dot and a count when a workspace needs attention),
+  *Usage*, *Integrations*, *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
   sits under Integrations) and *Settings*, with the dark-mode switch beside
   Settings (`role="switch"`). They read the same whichever workspace is chosen. The page follows the system's
   light or dark setting until someone uses the switch, and only that pick is
@@ -179,15 +188,21 @@ in the marks' register, from the Inbox's own read (every workspace's, so no
 second fetch); nothing shows at 0, and *All workspaces* shows the total. Rows
 are 36px on a desk and 48px on a phone. A workspace's task-number prefix is in
 its row's title and still finds it in the search box, which leads the list past
-six workspaces. The list is a listbox: arrows, Home, End and Enter work as in
-the palette, and Escape closes it and returns the focus to what opened it.
+six workspaces. Two footer items close it, inside the same listbox: *Add
+workspace…*, which opens the Add workspace dialog, and *Manage workspaces*, which
+opens the Workspaces view and carries its "n need attention" mark. The list is a
+listbox: arrows, Home, End and Enter work as in the palette, and Escape closes it
+and returns the focus to what opened it.
 
 **The top bar** (52px) starts with the rail's toggle (*Collapse navigation* or
 *Expand navigation*, `aria-expanded` while the rail is full). Then the page's
 name. While the rail is full the bar says only the page ("Tasks"): the rail's
 head names the scope beside it. While the rail is narrow it says "All workspaces
 › Tasks" or "staple › Tasks", where the scope opens the workspace list in hub
-mode. A view about this computer says "This computer › Usage" at either width.
+mode. A view about this computer says "This computer › Usage" at either width,
+and names the host instead ("devbox › Workspaces") when the page is open from
+another device (`host.remote` in `/api/bootstrap`). On Workspaces the top bar
+trades **New task** for *Find in folder* and a filled **Add workspace**.
 Beside it sits the sync pill (below), then, on the right, the palette field
 (*Find a task or command*, `⌘K`) and the **New task** button (`c`). The browser
 tab is titled `View · Scope · staple`.
@@ -229,8 +244,9 @@ live (green working, amber paused or waiting), *Queue*, *Tasks*, and *More*.
   gear, captioned with its workspace when the rows span several, then *New
   project*. Tapping one narrows Tasks to it, and it is marked while Tasks shows
   exactly it;
-- **This computer**: *Usage*, *Integrations*, *Analytics*, *Settings* and *Dark
-  mode* (a switch).
+- **This computer** (the host's name when remote): *Workspaces* (all-workspaces
+  page only), *Usage*, *Integrations*, *Analytics*, *Settings* and *Dark mode* (a
+  switch).
 
 The sheet closes before it opens a dialog, and the dialog opens with the focus
 on the *More* tab, so that is where the focus lands when the dialog closes (on a
@@ -1698,6 +1714,124 @@ continues one. The page shares one `GET /api/runs` per change fingerprint
 badge, a stop notice and a stop from the page against a real server and real
 runs; `views/autopilot/*.test.*` cover the page.
 
+## Workspaces
+
+This computer's list of workspaces, and every way to change it from the page
+(`components/workspaces/`). It exists on the all-workspaces page only
+(`ALL_WORKSPACES_VIEWS` in `lib/session.ts`); a one-workspace page that is sent
+`?view=workspaces` shows Tasks, and offers the All workspaces door instead. The UI
+never says "hub", "fleet" or "registry": it says *All workspaces*, *Workspaces*,
+*your list*, *this computer*, and the host's name when the page is open from
+another device.
+
+**The view** (`WorkspacesView.tsx`, `workspaces-model.ts`) reads one
+`GET /api/hub/workspaces`: each row's slug, prefix, path and display path, its
+state (`available`, `missing`, `absent` or `unreadable`), its sync summary, Inbox
+and open-task counts, last activity, and which device listed it. Two groups:
+
+- **Needs attention**, first, with an amber dot: *Folder not found* (missing:
+  "nothing was removed", since an unplugged drive looks the same), *Not on
+  <host>* (absent: another device's list has it), and *Cannot be opened*. Missing
+  and absent rows carry **Locate…**; an unreadable row copies its details.
+- **On this computer** (*On <host>* when remote): the tile, name and prefix; the
+  path shortened in the middle so its last segment stays whole; the sync chip,
+  which opens that workspace's sync settings; Inbox; Open tasks; Last activity
+  (Inbox and Last activity drop below 1280px). A workspace without a folder reads
+  *No folder · kept by Staple*.
+
+A row's `⋯` menu: *Open*, *Open in new tab*, *Copy path*, *Sync settings…* and
+*Remove from list…*. Removing confirms inside the row after reading the server's
+preview ("Its folder and its N tasks stay where they are, and you can add it
+again", with the cross-workspace links that go with it), and is refused, with
+*Sync settings…* offered, while the workspace still syncs from this computer. The
+filter (from seven workspaces), arrows, Enter, `L` (locate), Delete (remove), `N`
+(add) and `/` (filter) work on the list. A foot line links to Settings → Sync &
+sharing → All workspaces, which keeps sync only and links back.
+
+**An empty list** is the first-run page (`WorkspacesOnboarding.tsx`) inside the
+real shell: *Add your first workspace*, naming the computer that runs staple,
+with **Add a folder** and *Create one without a folder*, *Find workspaces in a
+folder* and *Join from a link*. `/api/bootstrap` answers 200 with `workspaces:
+[]`, so there is always a shell to show it in.
+
+**Live changes.** `/api/bootstrap` and `/api/poll` carry `registryVersion`, a
+digest of the list as the server last reconciled it, in the poll's change
+fingerprint, so every open tab converges within one poll when a workspace is
+added, removed, repointed or goes missing, from this page, another tab or the
+CLI. When the workspace on screen leaves the list, the page falls back to *All
+workspaces* and a corner notice (`WorkspaceNotice.tsx`; a strip above the tab bar
+on a phone) says "<slug> was removed from your list. Its folder and tasks were
+not touched." with **Add it back**.
+
+**The Add workspace dialog** (`WorkspaceDialog.tsx`; lazily loaded, like the
+other dialogs) opens from the top bar on Workspaces, the switcher's footer, the
+palette's *Workspaces* group and `N`. On a desk it is 920×640 with two panes:
+the folder browser on the left, the live preview on the right, the consent line
+and the main button in the footer (⌘/Ctrl-Enter). On a phone it is a
+full-height sheet in two steps, *Use this folder* then the preview, with 16px
+inputs so focus never zooms. Its tabs:
+
+- **From a folder.** The path field (`PathField.tsx`) expands `~` on the host and
+  ghost-completes the next folder name on Tab; the browser (`FolderBrowser.tsx`)
+  lists directories only, with breadcrumbs, a hidden count and the badges *Git*,
+  *Workspace*, *Older workspace*, *On your list* and *No access*. Remote, its
+  label becomes the banner *Folders on <host>*: "You are browsing the computer
+  that runs Staple, not this device." Clicking a folder previews it;
+  double-click, Enter or its chevron opens it.
+- **Without a folder.** A name, previewed as a workspace kept in the staple home
+  (`staple init --global <slug>`).
+- **Find in a folder.** A bounded scan job, six levels deep, then a grouped
+  checklist (*Ready to add*, *Moved*, *Already on your list*, *Cannot be added*)
+  and *Add N workspaces*. **Stop** cancels it, and so does closing the dialog.
+- **From a link.** A share link, handed to the join dialog
+  ([cloud sync](../docs/cloud-sync.md)).
+
+The preview (`InspectPreview.tsx`, copy in `lib/workspace-text.ts`) is one of
+the inspect verdicts: `create` (*New workspace*: the exact files, the
+`.staple/.gitignore` switch on by default, the name and the allocated prefix),
+`register`, `registered`, `legacy` (*Older workspace*: added where it is;
+*Move it to .staple/staple.db* is an unticked opt-in that turns the button into
+*Move and add*), `resume`, `absent_match`, `absent_mismatch`, `moved`,
+`worktree` and `inside_workspace` (sent to the owning workspace, with *Make this
+folder its own workspace* for a nested one), `git_subdir` (*Use the repository
+root instead*), `name_taken`, `conflict`, `blocked` (with its `staple doctor`
+command), `unsafe` (*Not a project folder*, button disabled), and `not_found` /
+`denied`, shown under the path field. Done, it says *Created*, *Added to your
+list* or *Located*, with *Open <slug>*.
+
+**Locate** is the same dialog with no tabs, titled *Locate <slug>*: it attaches
+an absent row to the folder chosen (after checking it is the same workspace) or
+repoints a missing one.
+
+**The All workspaces door** (`nav/AllWorkspacesDoor.tsx`) is how a one-workspace
+page reaches the rest: a grid icon at the right end of the rail head (a short
+list on the narrow rail and a phone). `/api/bootstrap` `allWorkspaces` decides
+it: when a recorded all-workspaces server from the same home answers
+`/api/health`, the icon is a plain link to it; when it answers but the page is
+remote, it says that page is open on <host> at an address this device cannot
+reach; when none answers, it opens a 304px popover with `staple open`, *Copy* and
+*Check again*. The palette offers *Open All workspaces*.
+
+**Routes.** Every one is token-gated, and every one that reads folders or
+writes is a `POST` behind the Origin check (see [Auth](#auth)), so a phone on the
+tailnet can use the whole flow and a foreign page cannot. None journals or makes
+a network call.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/health` | `{ app, version, mode, pid, host, startedAt }`; opens no database. The reuse probe and the door ask it. |
+| `GET /api/hub/workspaces` | The inventory the view reads. |
+| `POST /api/fs/list` | One folder of the host: directories only (never a file's name or contents), `realpath`-checked, at most 500 listed from at most 10,000 entries read, with the hidden count and each folder's badges; `denied` for one it cannot read. |
+| `POST /api/hub/workspaces/inspect` | The read-only verdict above, and for an actionable one a single-use consent ticket (five minutes, in memory) bound to a digest of the verdict. |
+| `POST /api/hub/workspaces/add` | Acts on a ticket only: inspects again and refuses (409, `detail.reason: "changed"`) when the verdict no longer reads the same, such as a folder that changed or a prefix taken in between; then adds, creates or migrates, and reconciles. |
+| `POST /api/hub/workspaces/locate` | The same for Locate. |
+| `POST /api/hub/discover` (`/status`, `/cancel`, `/register`) | Find in a folder as a job: at most 20,000 folders, read in 10ms slices so the server keeps answering, cancellable, at most two running. |
+
+Unsafe targets (`/`, the home folder, the staple home and its subtree, anything
+inside `.staple/` or `.tasks/`) are refused in core, the same refusal `staple
+init` gives ([cli.md](cli.md#opening-the-web-ui)); one already on the list keeps
+opening.
+
 ## Choose a workspace
 
 No routed view shows this card any more. It was what Estimates showed on *All
@@ -1727,11 +1861,13 @@ the page you were on; moving between sections or workspaces replaces that entry
 rather than adding to it. A deep-link arrival pushed nothing, so closing strips
 the parameters in place.
 
-**Two panes.** Left, the sections in two groups. *Across all workspaces*: *Cloud
-account*, *Workspaces on this computer* (the hub registry), *Usage*, and *This
-computer* (the machine's `config.json` preferences: `browser`, `port`,
-`setupComplete`). *Per workspace*: *Statuses*, *Task types*, *Picking up work*
-and *Cloud sync*. The registry sections come from `src/core/settings-registry.ts`
+**Two panes.** Left, the sections in groups (`SETTINGS_GROUPS` in
+`settings/settings-shell.ts`). *Workspace*, with its workspace picker: *Statuses*,
+*Task types* and *Queue*. *Sync & sharing*: *This workspace*, *Members*, *All
+workspaces* (how each workspace on this computer syncs; it lists no removal, and
+links to the [Workspaces](#workspaces) view, which links back) and *Workspace list
+backup*. *This computer*: *General* (the machine's `config.json` preferences,
+`openScope` among them), *Integrations* and *Usage*. *Experimental*: *Labs*. The registry sections come from `src/core/settings-registry.ts`
 (the page shows *Task types*, *Picking up work* and *This computer* for the
 registry's *Kinds*, *Workflow* and *This machine*); the cloud and usage
 sections are the page's own. Right, the selected section, with a line saying
@@ -1904,7 +2040,7 @@ leaves the machine without a press. See [Cloud sync](../docs/cloud-sync.md).
   connect that carries only the consent id the preview minted.
 - **Cloud sync** (per workspace): whether this workspace syncs, and the devices
   it syncs with, listed only when asked (`/api/cloud/workspace/*`).
-- **Workspaces on this computer**: the hub registry panel below.
+- **Workspace list backup**: the hub registry panel below.
 
 The **hub registry** panel is the page's half of `staple hub registry`: four
 tiles for its state (*Registry id*, *Service*, *Publishing*, *Hub backups*),
