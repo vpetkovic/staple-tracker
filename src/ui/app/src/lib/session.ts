@@ -194,6 +194,18 @@ export function currentWorkspace(scope: WorkspaceScope): WorkspaceRef | null {
   return scope.workspaces.find((workspace) => workspace.slug === scope.ws) ?? null;
 }
 
+/**
+ * The workspace a request about THIS COMPUTER is sent through, where the server answers it
+ * through a workspace (a config.json write from Settings, the cloud account's status, saved
+ * copies of external work while searching): the page's workspace, else the first on the list.
+ * The server refuses a request that names no workspace while it shows several, so this names
+ * one. Never for a workspace's own data: that asks the person (`lib/session-workspace.ts`).
+ */
+export function computerRequestWorkspace(scope: WorkspaceScope): string | undefined {
+  if (scope.mode !== "hub") return scope.ws || undefined;
+  return scope.ws || scope.workspaces[0]?.slug || undefined;
+}
+
 /** What a header says the page is scoped to: the workspace's name, or "All workspaces". */
 export function scopeName(scope: WorkspaceScope): string {
   if (isAllWorkspaces(scope)) return ALL_WORKSPACES_LABEL;

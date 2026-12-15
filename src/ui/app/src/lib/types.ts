@@ -867,11 +867,19 @@ export interface Bootstrap {
   startupWorkspace?: string;
   /** The page origins the server accepts writes from (its Origin check). */
   writeOrigins?: string[];
+  /** The computer the server runs on, and whether this page is open from another device. */
+  host?: { name: string; remote: boolean };
+  /** A digest of this computer's list of workspaces (all-workspaces server; null otherwise). */
+  registryVersion?: string | null;
+  /** Where this computer's All workspaces page is, from a single-workspace page; null when unknown or here. */
+  allWorkspaces?: { url: string; reachable: boolean } | null;
 }
 
 /** GET /api/poll — the whole auto-refresh contract, one string. */
 export interface Poll {
   fingerprint: string;
+  /** The list's digest on an all-workspaces server; the fingerprint already carries it. */
+  registryVersion?: string | null;
 }
 
 /**

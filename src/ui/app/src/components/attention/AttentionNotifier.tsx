@@ -20,7 +20,7 @@ import {
   syncAttentionNotifications,
   underNotifyLock,
 } from "@/lib/attention-notify";
-import { navigateTo, useSessionNav } from "@/lib/session";
+import { computerRequestWorkspace, navigateTo, useSessionNav } from "@/lib/session";
 import { settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
 import type { AttentionRow } from "@/lib/types";
 
@@ -45,7 +45,7 @@ export function AttentionNotifier() {
       else navigateTo(now, "attention");
     };
     const stillOn = async () =>
-      (await getSettings({ ws: latest.current.ws || undefined })).global.values[ATTENTION_NOTIFICATIONS_SETTING]?.value === true;
+      (await getSettings({ ws: computerRequestWorkspace(latest.current) })).global.values[ATTENTION_NOTIFICATIONS_SETTING]?.value === true;
     underNotifyLock(() => syncAttentionNotifications({ setting, list: data, store, api, stillOn, open }));
   }, [data, setting]);
 

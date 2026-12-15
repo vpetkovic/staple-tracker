@@ -170,7 +170,8 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
       setPress(key, { pending: value, error: null, changed: null, tint: false });
       own.current.set(key, value);
       try {
-        const answer = await postLabs({ op: "set", id: flag.id, value, ...(ws ? { ws } : {}), ...(all ? { all: true } : {}) });
+        // A computer experiment names no workspace of its own; the answer is about the one shown.
+        const answer = await postLabs({ op: "set", id: flag.id, value, ...(ws ?? query.ws ? { ws: ws ?? query.ws } : {}), ...(all ? { all: true } : {}) });
         putLabs(query, mergeReport(labsSnapshot(query).report, answer));
         setPress(key, { pending: null });
         // Gates elsewhere on the page (the rail, the bootstrap's labs map) read again.

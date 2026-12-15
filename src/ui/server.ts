@@ -20,6 +20,7 @@ import { EVENT_ORDER, EVENT_ORDER_DESC } from "../core/event-row.js";
 import { withEventMembers } from "../core/cloud/member-lens.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { hostname } from "node:os";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -802,6 +803,8 @@ const ETAG_MIN_BYTES = 512;
 
 export function startUiServer(options: UiOptions): UiHandle {
   const stores = new Map<string, StoreHandle>();
+  /** The list path each hub-mode store was opened from, by slug: what `reconcile` compares. */
+  const openedFrom = new Map<string, string>();
   /**
    * The values this server runs with for experiments that apply at the next start: this
    * computer's now, each workspace's when this server opens it (`labs-report.ts`). A change
@@ -871,7 +874,53 @@ export function startUiServer(options: UiOptions): UiHandle {
     cachedHubDv = dv;
     cachedHubChanges = changes;
     cachedHubCheckedAt = now;
+    reconcile(cachedHubEntries);
     return cachedHubEntries;
+  }
+
+  /**
+   * The list of workspaces as {@link reconcile} last applied it, and a short digest of it: the
+   * `registryVersion` that `/api/bootstrap` and `/api/poll` carry, so every open tab sees the
+   * list change (a workspace added, removed, moved, or gone missing) on its next poll.
+   */
+  let reconciledSignature: string | null = null;
+  let registryVersion: string | null = null;
+
+  /**
+   * Bring what this server holds open in line with the list of workspaces, without a restart.
+   *
+   * Runs each time {@link hubEntries} reads the list afresh, which its `data_version` /
+   * `total_changes` gate (and the 250 ms availability window) already keeps rare; when the list
+   * reads the same as last time it compares one string and returns. Otherwise every workspace
+   * that was removed from the list, now points at another database, or whose database is gone
+   * from this computer is closed and forgotten: its store (hub mode), its integration store,
+   * its poll fingerprint and its pull request discovery state. Newly listed workspaces need
+   * nothing here: {@link handleFor} opens them on first use.
+   */
+  function reconcile(entries: readonly WorkspaceEntry[]): void {
+    const signature = entries
+      .map((e) => `${e.slug}\u0000${e.prefix}\u0000${e.path}\u0000${e.available ? 1 : 0}`)
+      .join("\n");
+    if (signature === reconciledSignature) return;
+    reconciledSignature = signature;
+    registryVersion = createHash("sha256").update(signature).digest("base64url").slice(0, 16);
+
+    const available = new Map(entries.filter((e) => e.available).map((e) => [e.slug, e]));
+    if (options.hub) {
+      for (const [slug, handle] of stores) {
+        const entry = available.get(slug);
+        if (entry && entry.prefix === handle.prefix && openedFrom.get(slug) === entry.path) continue;
+        stores.delete(slug);
+        openedFrom.delete(slug);
+        forgetHandle(handle);
+      }
+    }
+    const paths = new Set([...available.values()].map((e) => e.path));
+    for (const [path, store] of integrationStores) {
+      if (paths.has(path)) continue;
+      integrationStores.delete(path);
+      closeQuietly(store);
+    }
   }
 
   function openStoreMap(): Map<string, WorkspaceStore> {
@@ -886,23 +935,66 @@ export function startUiServer(options: UiOptions): UiHandle {
   const token = options.token ?? randomBytes(32).toString("base64url");
   const tokenBytes = Buffer.from(token);
 
+  function closeQuietly(store: WorkspaceStore): void {
+    try {
+      store.db.close();
+    } catch {
+      /* already closed */
+    }
+  }
+
+  /** Close a store this server no longer serves, and drop everything kept about it. */
+  function forgetHandle(handle: StoreHandle): void {
+    closeQuietly(handle.store);
+    fpCache.delete(handle.dbPath);
+    lastDiscovery.delete(handle.dbPath);
+    discoveryRuns.delete(handle.dbPath);
+  }
+
+  /** Whether `handle` is still one this server serves (not evicted by {@link reconcile}). */
+  function stillServed(handle: StoreHandle): boolean {
+    for (const held of stores.values()) if (held === handle) return true;
+    return false;
+  }
+
+  /**
+   * Hub mode: open every available workspace on the list that is not open yet, and answer the
+   * available entries. Never throws for an empty list: zero workspaces is a state the page
+   * boots into, not an error.
+   */
+  function openListed(freshAvailability = false): WorkspaceEntry[] {
+    const entries = hubEntries(freshAvailability).filter((e) => e.available);
+    for (const entry of entries) {
+      if (stores.has(entry.slug)) continue;
+      const ws = openWorkspace(entry.path);
+      stores.set(entry.slug, opened({ slug: entry.slug, prefix: entry.prefix, store: ws.store, dbPath: ws.dbPath }));
+      openedFrom.set(entry.slug, entry.path);
+    }
+    return entries;
+  }
+
+  /**
+   * The workspace a request acts on.
+   *
+   * In hub mode a request names it (`ws`). One that names none resolves only when this
+   * computer lists exactly one available workspace; with none or several it is refused as
+   * `validation` naming `ws`, rather than acting on whichever workspace sorts first.
+   */
   function handleFor(slug?: string): StoreHandle {
     if (options.hub) {
-      const entries = hubEntries().filter((e) => e.available);
-      for (const entry of entries) {
-        if (!stores.has(entry.slug)) {
-          const ws = openWorkspace(entry.path);
-          stores.set(entry.slug, opened({
-            slug: entry.slug,
-            prefix: entry.prefix,
-            store: ws.store,
-            dbPath: ws.dbPath,
-          }));
-        }
+      const entries = openListed();
+      if (slug === undefined || slug === "") {
+        if (entries.length === 1) return stores.get(entries[0]!.slug)!;
+        throw new StapleError(
+          "validation",
+          entries.length === 0
+            ? "No workspace is on this computer's list yet; add one first."
+            : `This server shows ${entries.length} workspaces: name one with ws (${entries.map((e) => e.slug).join(", ")}).`,
+          { field: "ws", workspaces: entries.map((e) => e.slug) },
+        );
       }
-      const wanted = slug ?? entries[0]?.slug;
-      const handle = wanted ? stores.get(wanted) : undefined;
-      if (!handle) throw new StapleError("not_found", `No available workspace${slug ? ` "${slug}"` : ""}`);
+      const handle = stores.get(slug);
+      if (!handle) throw new StapleError("not_found", `No available workspace "${slug}"`);
       return handle;
     }
     let handle = stores.get("__single__");
@@ -944,10 +1036,21 @@ export function startUiServer(options: UiOptions): UiHandle {
     }
   }
 
+  /**
+   * The store an integration request acts on: the workspace it names, else this server's one.
+   * On an all-workspaces server showing none or several, no store: connections, their health
+   * and containers belong to this computer (`IntegrationOperations` answers those without a
+   * workspace, and refuses the rest as `validation`).
+   */
+  function integrationStoreFor(slug: string | undefined): WorkspaceStore | null {
+    if (!options.hub || (slug !== undefined && slug !== "")) return handleFor(slug).store;
+    const entries = openListed();
+    return entries.length === 1 ? stores.get(entries[0]!.slug)!.store : null;
+  }
+
   function allHandles(): StoreHandle[] {
     if (!options.hub) return [handleFor()];
-    handleFor(); // populate cache
-    return [...stores.values()];
+    return openListed().map((entry) => stores.get(entry.slug)!);
   }
 
   /**
@@ -964,18 +1067,8 @@ export function startUiServer(options: UiOptions): UiHandle {
     });
     if (!options.hub) return one(handleFor());
     if (wanted !== null && wanted !== "" && wanted !== "hub") return one(handleFor(wanted));
-    const entries = hubEntries(true);
-    for (const entry of entries) {
-      if (entry.available && !stores.has(entry.slug)) {
-        const ws = openWorkspace(entry.path);
-        stores.set(entry.slug, {
-          slug: entry.slug,
-          prefix: entry.prefix,
-          store: ws.store,
-          dbPath: ws.dbPath,
-        });
-      }
-    }
+    openListed(true);
+    const entries = hubEntries();
     const opened = entries.map((entry) => ({ entry, handle: entry.available ? stores.get(entry.slug) : undefined }));
     return {
       kind: "hub",
@@ -1153,6 +1246,23 @@ export function startUiServer(options: UiOptions): UiHandle {
    * preflight, so it must never stand in for the header on a write. The compare is the
    * same constant-time one the read gate uses.
    */
+  /**
+   * Whether the page that sent `req` is open from somewhere other than this server's own
+   * loopback origin: its Origin (sent on every write, and on a cross-origin read), else the
+   * origin of its Referer. A request with neither (curl, the CLI) is local.
+   */
+  function viewedRemotely(req: IncomingMessage): boolean {
+    let origin = req.headers.origin;
+    if (!origin && typeof req.headers.referer === "string") {
+      try {
+        origin = new URL(req.headers.referer).origin;
+      } catch {
+        origin = undefined;
+      }
+    }
+    return typeof origin === "string" && origin !== "" && !writeOrigins().includes(origin);
+  }
+
   function writeAllowed(req: IncomingMessage): boolean {
     const origin = req.headers.origin;
     if (!origin || writeOrigins().includes(origin)) return true;
@@ -1202,11 +1312,12 @@ export function startUiServer(options: UiOptions): UiHandle {
       .check(h.dbPath, async () => {
         try {
           const report = await new IntegrationOperations(h.store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }).discover({ actor: DISCOVERY_ACTOR });
-          rememberDiscovery(h.dbPath, report);
+          // Removed from the list while it ran: what it found is about a workspace no longer served.
+          if (stillServed(h)) rememberDiscovery(h.dbPath, report);
         } catch {
           // A closed store or an unexpected read: the next interval tries again, and the last
           // run's reason is no longer known to hold.
-          forgetDiscovery(h.dbPath);
+          if (stillServed(h)) forgetDiscovery(h.dbPath);
         }
         return Date.now();
       })
@@ -1314,7 +1425,10 @@ export function startUiServer(options: UiOptions): UiHandle {
           }
           return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
-        .join("|") + configFingerprint()
+        .join("|") +
+      configFingerprint() +
+      // The list itself: a workspace gone missing or moved changes no served database.
+      (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
   }
 
@@ -2463,6 +2577,24 @@ export function startUiServer(options: UiOptions): UiHandle {
         json(res, 200, {
           mode: options.hub ? "hub" : "workspace",
           workspaces: handles.map((h) => ({ slug: h.slug, prefix: h.prefix })),
+          /**
+           * The computer this server runs on, and whether this page is open from another one
+           * (through the tailnet, or a port-forward): its Origin, or failing that its Referer,
+           * is not one of this server's own loopback origins. A page names the host when remote.
+           */
+          host: { name: hostname(), remote: viewedRemotely(req) },
+          /**
+           * A digest of this computer's list of workspaces as this server last read it (hub
+           * mode; null on a single-workspace server, which serves one database whatever the
+           * list says). It moves with the list, and the poll's fingerprint carries it.
+           */
+          registryVersion: options.hub ? registryVersion : null,
+          /**
+           * Where this computer's All workspaces page is, from a single-workspace page: null on
+           * an all-workspaces server (this is it), and null on a single-workspace one until it
+           * knows of a running all-workspaces server to link to.
+           */
+          allWorkspaces: null,
           /**
            * Whether planning is set up in each workspace. Planning is not an experiment and
            * this map takes no new keys: experiments are in `labs` below.
@@ -4426,8 +4558,7 @@ export function startUiServer(options: UiOptions): UiHandle {
       }
 
       if (url.pathname === "/api/integrations") {
-        const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res,200,await new IntegrationOperations(handle.store).execute({action:"connections"}));
+        json(res,200,await new IntegrationOperations(integrationStoreFor(url.searchParams.get("ws") ?? undefined)).execute({action:"connections"}));
         return;
       }
       if (["/api/integrations/read","/api/integrations/write","/api/integrations/configure"].includes(url.pathname)) {
@@ -4436,18 +4567,21 @@ export function startUiServer(options: UiOptions): UiHandle {
         const allowed:readonly string[]=url.pathname==="/api/integrations/read" ? INTEGRATION_READ_ACTIONS
           : url.pathname==="/api/integrations/configure" ? INTEGRATION_CONFIG_ACTIONS : INTEGRATION_WRITE_ACTIONS;
         if(typeof command.action!=="string" || !allowed.includes(command.action)) throw new StapleError("validation","This operation belongs on a different integration route");
-        const handle=handleFor(typeof ws==="string" ? ws:url.searchParams.get("ws") ?? undefined);
-        json(res,200,await new IntegrationOperations(handle.store,{workspaces:integrationWorkspaces,factories:options.discoveryFactories}).execute({...command,actor:command.actor ?? "user"}));
+        const store=integrationStoreFor(typeof ws==="string" ? ws:url.searchParams.get("ws") ?? undefined);
+        json(res,200,await new IntegrationOperations(store,{workspaces:integrationWorkspaces,factories:options.discoveryFactories}).execute({...command,actor:command.actor ?? "user"}));
         // A connection or mapping just changed, or was checked again on request: what the last
-        // discovery said about it may no longer hold, so the next poll looks again.
-        if (["configure","remove","map","unmap"].includes(command.action) || (command.action==="health" && command.force===true)) discoveryRuns.expire(handle.dbPath);
+        // discovery said about it may no longer hold, so the next poll looks again. A connection
+        // is this computer's, so with no workspace named every served one looks again.
+        if (["configure","remove","map","unmap"].includes(command.action) || (command.action==="health" && command.force===true)) {
+          for (const held of store ? [...stores.values()].filter((h) => h.store === store) : [...stores.values()]) discoveryRuns.expire(held.dbPath);
+        }
         return;
       }
 
       if (url.pathname === "/api/poll") {
         const handles = allHandles();
         if (options.discoverPullRequests !== false) for (const h of handles) schedulePullRequestDiscovery(h);
-        json(res, 200, { fingerprint: fingerprint(handles) });
+        json(res, 200, { fingerprint: fingerprint(handles), ...(options.hub ? { registryVersion } : {}) });
         return;
       }
 
@@ -5305,8 +5439,9 @@ export function startUiServer(options: UiOptions): UiHandle {
         const id = body.id;
         if (typeof id !== "string" || id === "") throw new StapleError("validation", "labs requires id, the experiment's id");
         const flag = labFlag(id);
-        // The workspace named is resolved before anything is written: a write is never answered with a refusal.
-        if (ws !== undefined) handleFor(ws);
+        // The workspace the answer is about is resolved before anything is written: a write is
+        // never answered with a refusal. On a hub that is every workspace (`all`), or one named.
+        if (!(options.hub && body.all === true && ws === undefined)) handleFor(ws);
         /**
          * The page is this computer's person: recorded under their configured name, as the CLI's
          * `--person` is, unless the page names somebody. Members read it as who changed the flag.
