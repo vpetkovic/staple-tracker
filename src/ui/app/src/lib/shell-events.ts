@@ -122,3 +122,56 @@ export function onCloudStatusChanged(handler: () => void): () => void {
   window.addEventListener(CLOUD_STATUS_CHANGED, handler);
   return () => window.removeEventListener(CLOUD_STATUS_CHANGED, handler);
 }
+
+/**
+ * Add, find or locate a workspace: the switcher's "Add workspace…", the palette's Workspaces
+ * group and the Workspaces page ask for it, and the mount above the shell owns the dialog
+ * (`components/workspaces/WorkspaceDialogMount.tsx`). `mode` is the way in: a folder (the
+ * default), a workspace without a folder, a search of a folder, or locating a listed workspace
+ * (`slug`) that is not where the list says.
+ */
+const WORKSPACE_DIALOG = "staple:open-workspace-dialog";
+
+export type WorkspaceDialogRequest =
+  | { mode: "folder" }
+  | { mode: "global" }
+  | { mode: "find" }
+  | { mode: "locate"; slug: string };
+
+export function openWorkspaceDialog(request: WorkspaceDialogRequest = { mode: "folder" }): void {
+  window.dispatchEvent(new CustomEvent<WorkspaceDialogRequest>(WORKSPACE_DIALOG, { detail: request }));
+}
+
+export function onOpenWorkspaceDialog(handler: (request: WorkspaceDialogRequest) => void): () => void {
+  const listener = (event: Event) => handler((event as CustomEvent<WorkspaceDialogRequest | null>).detail ?? { mode: "folder" });
+  window.addEventListener(WORKSPACE_DIALOG, listener);
+  return () => window.removeEventListener(WORKSPACE_DIALOG, listener);
+}
+
+/**
+ * The workspace on screen left this page's list, and the page moved to All workspaces
+ * (App.tsx). The removal notice hears it to say "Showing All workspaces."
+ */
+const WORKSPACE_LEFT_SCREEN = "staple:workspace-left-screen";
+
+export function announceWorkspaceLeftScreen(slug: string): void {
+  window.dispatchEvent(new CustomEvent<string>(WORKSPACE_LEFT_SCREEN, { detail: slug }));
+}
+
+export function onWorkspaceLeftScreen(handler: (slug: string) => void): () => void {
+  const listener = (event: Event) => handler((event as CustomEvent<string>).detail);
+  window.addEventListener(WORKSPACE_LEFT_SCREEN, listener);
+  return () => window.removeEventListener(WORKSPACE_LEFT_SCREEN, listener);
+}
+
+/** The palette's "Open All workspaces" on a page for one workspace: the door opens its popover. */
+const ALL_WORKSPACES_DOOR = "staple:open-all-workspaces-door";
+
+export function openAllWorkspacesDoor(): void {
+  window.dispatchEvent(new CustomEvent(ALL_WORKSPACES_DOOR));
+}
+
+export function onOpenAllWorkspacesDoor(handler: () => void): () => void {
+  window.addEventListener(ALL_WORKSPACES_DOOR, handler);
+  return () => window.removeEventListener(ALL_WORKSPACES_DOOR, handler);
+}

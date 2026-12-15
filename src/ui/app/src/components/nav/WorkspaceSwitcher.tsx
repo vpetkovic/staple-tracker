@@ -23,17 +23,19 @@
  * Choosing a workspace keeps the page you are on (see `afterWorkspaceSwitch` in
  * lib/session-url.ts) and is remembered as the default answer to "which workspace?".
  */
-import { Check, ChevronsUpDown } from "lucide-react";
+import { Check, ChevronsUpDown, LayoutGrid, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCompactHeader } from "@/components/filters/useCompactHeader";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAttentionRead } from "@/lib/attention";
-import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSessionNav } from "@/lib/session";
+import { currentWorkspace, isAllWorkspaces, isMachineView, navigateTo, scopeName, useSessionNav } from "@/lib/session";
+import { onOpenAllWorkspacesDoor, openWorkspaceDialog } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
 import { BottomSheet } from "./BottomSheet";
-import { MARK_CLASS, useFocusOnClose } from "./nav-shared";
+import { MARK_CLASS, useFocusOnClose, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
+import { AllWorkspacesDoor, AllWorkspacesGlyph, DoorRows } from "./AllWorkspacesDoor";
 import {
   filterSwitcherRows,
   waitingByWorkspace,
@@ -41,13 +43,13 @@ import {
   switcherSearches,
   switcherTriggerLabel,
 } from "./switcher-model";
-import { useBackToClose } from "@/lib/back-to-close";
+import { useBackToClose, whenHistoryIsFree } from "@/lib/back-to-close";
 import { sharedRow, useSharedWorkspaces } from "@/lib/shared-workspaces";
 
 /**
  * A workspace's tile, 20px: its letter (the first of its prefix, else of its name), or the
- * app's mark (a half-filled circle) for All workspaces. The rail's head and every row of the
- * list wear the same one.
+ * app's mark (a half-filled circle, drawn: no font carries the same glyph on every platform)
+ * for All workspaces. The rail's head and every row of the list wear the same one.
  */
 function WorkspaceTile({ workspace }: { workspace: { slug: string; prefix: string } | null }) {
   const letter = workspace ? (workspace.prefix || workspace.slug).slice(0, 1).toUpperCase() : null;
@@ -60,7 +62,7 @@ function WorkspaceTile({ workspace }: { workspace: { slug: string; prefix: strin
         letter ? "text-[11px] font-semibold" : "text-[12px]",
       )}
     >
-      {letter ?? <>&#9680;</>}
+      {letter ?? <AllWorkspacesGlyph />}
     </span>
   );
 }
@@ -126,7 +128,12 @@ export function SwitcherList({ onChosen, phone }: { onChosen: () => void; phone:
         />
       ) : null}
       <CommandList className={cn("p-1", phone ? "max-h-none" : "max-h-[min(24rem,60dvh)]")}>
-        <CommandEmpty>No workspace matches “{query}”.</CommandEmpty>
+        {/* The footer rows stay under any query, so "no match" is said here rather than by cmdk's empty state. */}
+        {shown.length === 0 ? (
+          <p data-workspace-empty className="m-0 px-2 py-4 text-center text-body text-text-tertiary">
+            No workspace matches “{query}”.
+          </p>
+        ) : null}
         {shown.map((row) => {
           const count = waitingIn(row.value);
           return (
@@ -164,8 +171,52 @@ export function SwitcherList({ onChosen, phone }: { onChosen: () => void; phone:
             </CommandItem>
           );
         })}
+        {session.mode === "hub" ? <SwitcherFooter phone={phone} onChosen={onChosen} /> : null}
       </CommandList>
     </Command>
+  );
+}
+
+/**
+ * Under a hairline, the two verbs that belong to choosing: add a workspace, and manage them (the
+ * Workspaces page, with the rail row's mark). Items of the same listbox, so the arrows reach
+ * them; they stay under a query.
+ */
+function SwitcherFooter({ phone, onChosen }: { phone: boolean; onChosen: () => void }) {
+  const session = useSessionNav();
+  const attention = useWorkspaceAttention();
+  const row = cn("gap-2.5 rounded-lg px-2 text-text-secondary [&_svg]:text-text-tertiary", phone ? "h-12 text-[16px]" : "h-8 text-body");
+  return (
+    <>
+      <CommandSeparator className="my-1" />
+      <CommandItem
+        value="__add_workspace__"
+        data-switcher-footer="add"
+        onSelect={() => {
+          onChosen();
+          // Once the list has closed and handed the focus back to its trigger, so the dialog returns it there.
+          whenHistoryIsFree(() => openWorkspaceDialog({ mode: "folder" }));
+        }}
+        className={row}
+      >
+        <Plus aria-hidden className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">Add workspace…</span>
+      </CommandItem>
+      <CommandItem
+        value="__manage_workspaces__"
+        data-switcher-footer="manage"
+        onSelect={() => {
+          onChosen();
+          navigateTo(session, "workspaces");
+        }}
+        className={row}
+      >
+        <LayoutGrid aria-hidden className="size-4 shrink-0" />
+        {/* The name keeps its room; the mark beside it gives way first. */}
+        <span className="shrink-0">Manage workspaces</span>
+        <WorkspaceAttentionMark attention={attention} words className="min-w-0 truncate" />
+      </CommandItem>
+    </>
   );
 }
 
@@ -187,6 +238,8 @@ export function WorkspaceSwitcher({ variant, compact = false }: { variant: "head
   useFocusOnClose(open, () => pill.current, phone);
   const label = switcherTriggerLabel(session);
   const hub = session.mode === "hub";
+  // A page for one workspace: the palette's "Open All workspaces" opens the phone's sheet, the door.
+  useEffect(() => (variant === "bar" && phone && !hub ? onOpenAllWorkspacesDoor(() => setOpen(true)) : undefined), [variant, phone, hub]);
 
   if (variant === "head" && !hub) return <ScopeHead compact={compact} />;
 
@@ -263,7 +316,7 @@ export function WorkspaceSwitcher({ variant, compact = false }: { variant: "head
           description="Pick what the lists and pages show. Settings for every workspace stay in Settings."
           name="workspaces"
         >
-          <SwitcherList phone onChosen={() => setOpen(false)} />
+          {hub ? <SwitcherList phone onChosen={() => setOpen(false)} /> : <DoorRows phone tile={<ScopeTile />} />}
         </BottomSheet>
       </>
     );
@@ -315,26 +368,48 @@ function ScopeName() {
   );
 }
 
-/** The head of a single-workspace page: the workspace, named, with nothing to open. */
+/**
+ * The head of a single-workspace page: the workspace, named, and the door to the rest. On the
+ * full rail the name stays words and the door is an icon at the right end
+ * (`AllWorkspacesDoor`); on the narrow rail the tile is a 36px button whose popover opens beside
+ * the rail, where the switcher's opens on a page that can switch.
+ */
 function ScopeHead({ compact }: { compact: boolean }) {
   const session = useSessionNav();
+  const [open, setOpen] = useState(false);
+  useEffect(() => (compact ? onOpenAllWorkspacesDoor(() => setOpen(true)) : undefined), [compact]);
   if (!compact) {
     return (
-      <div data-workspace-switcher="head" title={scopeName(session)} className="flex h-9 w-full min-w-0 items-center gap-2 px-1.5">
+      <div data-workspace-switcher="head" title={scopeName(session)} className="flex h-9 w-full min-w-0 items-center gap-2 pr-0.5 pl-1.5">
         <ScopeTile />
         <ScopeName />
+        <AllWorkspacesDoor />
       </div>
     );
   }
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <div data-workspace-switcher="head" className="flex size-9 shrink-0 items-center justify-center">
-          <ScopeTile />
-          <span className="sr-only">{scopeName(session)}</span>
-        </div>
-      </TooltipTrigger>
-      <TooltipContent side="right">{scopeName(session)}</TooltipContent>
-    </Tooltip>
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-workspace-switcher="head"
+              aria-label={`Workspace: ${scopeName(session)}. All workspaces`}
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              className="relative flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-surface-hover focus-ring-inset data-[state=open]:bg-surface-hover pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-1 pointer-coarse:before:content-['']"
+            >
+              <ScopeTile />
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="right">{scopeName(session)}</TooltipContent>
+      </Tooltip>
+      <PopoverContent align="start" side="right" sideOffset={8} className="w-[288px] p-1" data-workspace-popover data-door-popover>
+        <div className="px-2.5 pt-1.5 pb-1 text-label font-medium text-text-tertiary">Workspace</div>
+        <DoorRows phone={false} tile={<ScopeTile />} />
+      </PopoverContent>
+    </Popover>
   );
 }

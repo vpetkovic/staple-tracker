@@ -50,6 +50,7 @@ import { EmptyState } from "@/components/plain/States";
 import { personActor } from "@/detail/parts/person";
 import { ApiError, action, getPlan, getSettings, planWrite, putSettings } from "@/lib/api";
 import { withDimension } from "@/lib/filters";
+import { whenHistoryIsFree } from "@/lib/back-to-close";
 import {
   SAVED_FILTERS_KEY,
   deleteFilter,
@@ -65,7 +66,8 @@ import {
 import { currentWorkspace, navigateTo, useSession, viewLabel, type Selection } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
 import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
-import { openLinkExternal, openSettings } from "@/lib/shell-events";
+import { openAllWorkspacesDoor, openLinkExternal, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
+import { useWorkspaceAttention } from "@/components/nav/nav-shared";
 import type { IssueStatus } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
@@ -73,7 +75,7 @@ import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { namesIdeaNumber } from "@/lib/plan-types";
 import {
   buildCommands,
-  filterCommands,
+  paletteGroups,
   issueCommand,
   orderCommands,
   pickSavedFilters,
@@ -157,6 +159,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     return rows.find((row) => row.issue.identifier === selected.ref)?.issue.status ?? null;
   }, [rows, selected]);
 
+  // The listed workspaces that need attention: "Locate …" each (one read per list version).
+  const workspaceAttention = useWorkspaceAttention();
   const commands = useMemo(
     () =>
       orderCommands(
@@ -185,6 +189,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           // The same rows the jump list already ranks — no second fetch.
           rows,
           savedFilters,
+          needsAttention: workspaceAttention.rows,
         }),
         recents,
         selected !== null,
@@ -203,10 +208,14 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       session.mode,
       session.version,
       savedFilters,
+      workspaceAttention.rows,
     ],
   );
 
-  const visibleCommands = useMemo(() => filterCommands(commands, query), [commands, query]);
+  // The Workspaces group has its own heading; every other command is under Actions (`paletteGroups`).
+  const groups = useMemo(() => paletteGroups(commands, query), [commands, query]);
+  const visibleCommands = groups.others;
+  const workspaceCommands = groups.workspaces;
 
   /**
    * The ranked ROWS, not their labels. `issueCommand` still produces the id, the keywords and
@@ -364,6 +373,20 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           session.setWs(next.ws);
           close();
           return;
+        case "workspaceDialog":
+          // Closed first, as for Settings: the dialog that opens owns the focus.
+          close();
+          openWorkspaceDialog(next.request);
+          return;
+        case "allWorkspaces": {
+          close();
+          // A page for every workspace this page can open is one link away; otherwise the door explains.
+          const door = session.allWorkspaces;
+          // After the palette's own history entry is stepped back: navigating first would be cancelled by that traversal.
+          if (door?.reachable) whenHistoryIsFree(() => window.location.assign(door.url));
+          else openAllWorkspacesDoor();
+          return;
+        }
         case "assignee":
           session.setAssignee(next.assignee);
           close();
@@ -450,6 +473,19 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       if (await writeSavedFilters(renameFilter(savedFilters ?? [], renaming, value))) close();
     }
   }, [close, page, query, renaming, savedFilters, selected, session, write, writeSavedFilters]);
+
+  /** The Workspaces group, drawn before or after Actions (`paletteGroups`). */
+  const workspaceGroup =
+    workspaceCommands.length > 0 ? (
+      <CommandGroup heading="Workspaces" data-palette-group="workspaces">
+        {workspaceCommands.map((command) => (
+          <CommandItem key={command.id} value={command.id} disabled={busy} onSelect={() => void run(command)} className="max-md:min-h-11">
+            <span className="truncate">{command.label}</span>
+            {command.hint ? <CommandShortcut className="text-caption tracking-normal text-text-tertiary normal-case">{command.hint}</CommandShortcut> : null}
+          </CommandItem>
+        ))}
+      </CommandGroup>
+    ) : null;
 
   return (
     // Dialog + Command composed here rather than via ui/command.tsx's CommandDialog,
@@ -591,6 +627,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                   </EmptyState>
                 </CommandEmpty>
 
+                {groups.workspacesFirst ? workspaceGroup : null}
+
                 {visibleCommands.length > 0 ? (
                   <CommandGroup heading={selected ? `Actions for ${selected.ref}` : "Actions"}>
                     {visibleCommands.map((command) => (
@@ -609,6 +647,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                     ))}
                   </CommandGroup>
                 ) : null}
+
+                {groups.workspacesFirst ? null : workspaceGroup}
 
                 {visibleIssues.length > 0 ? (
                   // `data-preset` so the stylesheet can reach these rows: they are `bare`,

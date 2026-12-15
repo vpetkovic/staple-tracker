@@ -148,8 +148,9 @@ export function RunStopNoticeCard({
 }
 
 const REGION: Record<NoticePlacement, string | undefined> = {
-  // Over the page; `pointer-events-auto` keeps it clickable under another layer's inert page.
-  corner: "pointer-events-auto fixed right-4 bottom-4 z-[60] w-[26rem] max-w-[calc(100vw-2rem)]",
+  // Over the page, in the shell's corner column (AppShell) with the workspace notices;
+  // `pointer-events-auto` keeps it clickable under another layer's inert page.
+  corner: "pointer-events-auto w-[26rem] max-w-[calc(100vw-2rem)]",
   strip: undefined,
   drawer: "shrink-0",
 };

@@ -29,14 +29,14 @@ import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { useRuns } from "@/lib/runs";
 import { useConnection } from "@/lib/useStaple";
-import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
+import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
 import { useTheme } from "@/lib/theme";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
 import { BottomSheet } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
-import { AttentionMark, countBadgeClass, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects } from "./nav-shared";
+import { AttentionMark, countBadgeClass, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
 import { autopilotTabLabel, inboxTabLabel, liveDotTone, moreIsCurrent, moreSheetViews, tabBadgeText } from "./top-nav-model";
 
 const TAB_CLASS = cn(
@@ -216,9 +216,15 @@ function ViewRow({ entry, view, onChoose }: { entry: ViewName; view: ViewName; o
       >
         <Icon aria-hidden />
         <span className="truncate">{VIEW_LABELS[entry]}</span>
+        {entry === "workspaces" ? <WorkspacesSheetMark /> : null}
       </button>
     </li>
   );
+}
+
+/** Workspaces' mark in the sheet, as on the rail: the amber dot and how many need attention. */
+function WorkspacesSheetMark() {
+  return <WorkspaceAttentionMark attention={useWorkspaceAttention()} />;
 }
 
 /** The sheet's first group, with no label: the scope's views that are not on the bar. */
@@ -319,11 +325,13 @@ function MoreSheetMachine({
   onCloseThen: (open: () => void) => void;
 }) {
   const attention = useIntegrationsAttention();
+  const host = useSessionNav().host;
   const pending = usePendingJoinRequests();
   // A pure control over the page's theme (lib/theme.ts): it reads the one state and records a pick.
   const [dark, choose] = useTheme();
   return (
-    <SheetSection id="machine" label="This computer">
+    // "This computer" on the computer itself; its name on any other device.
+    <SheetSection id="machine" label={machineName(host)}>
       {machine.map((entry) => (
         <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} />
       ))}

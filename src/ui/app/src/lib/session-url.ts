@@ -42,6 +42,7 @@ export const VIEW_SLUGS: Record<ViewName, string> = {
   analytics: "analytics",
   calibration: "estimate-accuracy",
   budget: "budget",
+  workspaces: "workspaces",
 };
 
 const SLUG_TO_VIEW = new Map<string, ViewName>([

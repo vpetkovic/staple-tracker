@@ -17,6 +17,7 @@ import { readPageAddress, type SavedFilter } from "../../lib/saved-filters";
 import { UNLISTED_VIEWS, selectionTarget, viewLabel, viewUsesIssueFilters, type Selection, type ViewName } from "../../lib/session";
 import { SEED_SETTINGS } from "../../lib/settings";
 import { NAV_GROUPS } from "../nav/nav-model";
+import type { WorkspaceDialogRequest } from "../../lib/shell-events";
 import {
   type IssueRow,
   type IssueStatus,
@@ -77,7 +78,11 @@ export type CommandAction =
   /** A plan write (`/api/plan/<verb>`), one of the actions a plan record's lifecycle state offers. */
   | { type: "plan"; verb: string; body: Record<string, unknown> }
   /** Open a saved filter: go to the view its address names, with its filters and search. */
-  | { type: "savedFilter"; name: string; address: string };
+  | { type: "savedFilter"; name: string; address: string }
+  /** Add, find or locate a workspace: the dialog the switcher's "Add workspace…" opens. */
+  | { type: "workspaceDialog"; request: WorkspaceDialogRequest }
+  /** On a page for one workspace: go through the All workspaces door (a link, or its popover). */
+  | { type: "allWorkspaces" };
 
 /**
  * The palette's sub-pages. `checkout`, `assignee`, `save-filter` and `rename-filter-to` are
@@ -89,7 +94,7 @@ export type PalettePage = "checkout" | "assignee" | "save-filter" | "rename-filt
 /** The pages whose typed text is their argument: Enter submits it. */
 export const TEXT_PAGES: ReadonlySet<PalettePage> = new Set(["checkout", "assignee", "save-filter", "rename-filter-to"]);
 
-export type CommandGroup = "issue" | "actions" | "view" | "filter";
+export type CommandGroup = "issue" | "actions" | "view" | "filter" | "workspace";
 
 export interface PaletteCommand {
   /** Stable across renders and across sessions — recency is keyed on it. */
@@ -250,6 +255,11 @@ export interface PaletteContext {
    * null: the commands exist only where a list was handed over.
    */
   savedFilters?: readonly SavedFilter[] | null;
+  /**
+   * The listed workspaces that need attention (not where the list says on this computer): one
+   * "Locate …" each, and the count on "Manage workspaces". Absent is none.
+   */
+  needsAttention?: readonly { slug: string }[];
 }
 
 /**
@@ -409,6 +419,8 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
   // the reader already finds them.
   for (const view of NAV_ORDER) {
     if (view === context.view || (view === "plan" && context.planningEnabled !== true) || context.hiddenViews?.has(view)) continue;
+    // Workspaces is "Manage workspaces", in the Workspaces group below.
+    if (view === "workspaces") continue;
     // The label is the rail's word for the view ("Tasks"); the internal value stays in
     // the keywords so a reader who still types "tree" finds it.
     commands.push({
@@ -461,30 +473,90 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
     });
   }
 
-  if (context.hub) {
-    if (context.ws !== "") {
-      commands.push({
-        id: "ws:all",
-        group: "filter",
-        label: "Switch to All workspaces",
-        keywords: "workspace all every hub",
-        action: { type: "workspace", ws: "" },
-      });
-    }
-    for (const workspace of context.workspaces) {
-      if (workspace.slug === context.ws) continue;
-      commands.push({
-        id: `ws:${workspace.slug}`,
-        group: "filter",
-        label: `Switch to ${workspace.slug}`,
-        hint: workspace.prefix,
-        keywords: `workspace ${workspace.slug} ${workspace.prefix}`,
-        action: { type: "workspace", ws: workspace.slug },
-      });
-    }
-  }
+  pushWorkspaceCommands(commands, context);
 
   return commands;
+}
+
+/**
+ * The Workspaces group: the verbs the switcher's footer and the Workspaces page offer, one
+ * "Locate …" per listed workspace that is not where the list says, and the switch to each
+ * workspace. A page opened for one workspace has none of them, only the door to the rest.
+ */
+function pushWorkspaceCommands(commands: PaletteCommand[], context: PaletteContext): void {
+  if (!context.hub) {
+    commands.push({
+      id: "workspaces:door",
+      group: "workspace",
+      label: "Open All workspaces",
+      keywords: "workspace all every switch other workspaces",
+      action: { type: "allWorkspaces" },
+    });
+    return;
+  }
+  const attention = context.needsAttention ?? [];
+  commands.push(
+    {
+      id: "workspaces:add",
+      group: "workspace",
+      label: "Add workspace…",
+      keywords: "workspace add new create init folder project register",
+      action: { type: "workspaceDialog", request: { mode: "folder" } },
+    },
+    {
+      id: "workspaces:find",
+      group: "workspace",
+      label: "Find workspaces in a folder…",
+      keywords: "workspace find discover search scan folder",
+      action: { type: "workspaceDialog", request: { mode: "find" } },
+    },
+    {
+      id: "workspaces:global",
+      group: "workspace",
+      label: "Create a workspace without a folder…",
+      keywords: "workspace create new global no folder personal list",
+      action: { type: "workspaceDialog", request: { mode: "global" } },
+    },
+  );
+  if (context.view !== "workspaces") {
+    commands.push({
+      id: "view:workspaces",
+      group: "workspace",
+      label: "Manage workspaces",
+      ...(attention.length > 0 ? { hint: `${attention.length} ${attention.length === 1 ? "needs" : "need"} attention` } : {}),
+      keywords: "workspace manage list remove locate missing go to workspaces view this computer",
+      action: { type: "view", view: "workspaces" },
+    });
+  }
+  for (const row of attention) {
+    commands.push({
+      id: `workspaces:locate:${row.slug}`,
+      group: "workspace",
+      label: `Locate ${row.slug}…`,
+      keywords: `workspace locate find moved missing folder ${row.slug}`,
+      action: { type: "workspaceDialog", request: { mode: "locate", slug: row.slug } },
+    });
+  }
+  if (context.ws !== "") {
+    commands.push({
+      id: "ws:all",
+      group: "workspace",
+      label: "Switch to All workspaces",
+      keywords: "workspace all every hub",
+      action: { type: "workspace", ws: "" },
+    });
+  }
+  for (const workspace of context.workspaces) {
+    if (workspace.slug === context.ws) continue;
+    commands.push({
+      id: `ws:${workspace.slug}`,
+      group: "workspace",
+      label: `Switch to ${workspace.slug}`,
+      hint: workspace.prefix,
+      keywords: `workspace ${workspace.slug} ${workspace.prefix}`,
+      action: { type: "workspace", ws: workspace.slug },
+    });
+  }
 }
 
 // ---------- ordering ----------
@@ -541,6 +613,31 @@ export function filterCommands(commands: readonly PaletteCommand[], query: strin
   });
   scored.sort((a, b) => b.score - a.score || a.index - b.index);
   return scored.map(({ command }) => command);
+}
+
+/**
+ * The palette's two lists of commands for a query: the Workspaces group and the rest, and
+ * which leads. The group leads when its best match is the palette's best match ("docs" puts
+ * "Switch to docs-site" first, so Enter switches); with no query the rest lead, as before.
+ * Within the group, commands that match about as well keep the group's own order (the verbs,
+ * Manage, Locate, then the switches): "works" lists Add workspace… first rather than whichever
+ * switch's keywords score a hair higher.
+ */
+export function paletteGroups(
+  commands: readonly PaletteCommand[],
+  query: string,
+): { others: PaletteCommand[]; workspaces: PaletteCommand[]; workspacesFirst: boolean } {
+  const ranked = filterCommands(commands, query);
+  const others = ranked.filter((command) => command.group !== "workspace");
+  let workspaces = ranked.filter((command) => command.group === "workspace");
+  const trimmed = query.trim();
+  if (trimmed !== "") {
+    const index = new Map(commands.map((command, at) => [command.id, at]));
+    const band = (command: PaletteCommand) =>
+      Math.floor(Math.max(fuzzyScore(trimmed, command.label) ?? 0, fuzzyScore(trimmed, command.keywords) ?? 0) / 100);
+    workspaces = [...workspaces].sort((a, b) => band(b) - band(a) || index.get(a.id)! - index.get(b.id)!);
+  }
+  return { others, workspaces, workspacesFirst: trimmed !== "" && ranked[0]?.group === "workspace" };
 }
 
 /** The assignee and handoff-risk filter commands. */

@@ -25,11 +25,13 @@ describe("the rail's groups", () => {
     expect([...TAB_VIEWS]).toEqual(["attention", "autopilot", "queue", "tree"]);
   });
 
-  it("lists the machine's Usage in its own This computer group — Settings' name for it — after the workspace's views", () => {
+  it("lists Workspaces then the machine's Usage in its own This computer group — Settings' name for it — after the workspace's views", () => {
     expect(NAV_GROUPS.map((group) => group.label)).toEqual(["", "Views", "This computer", ""]);
     const machine = NAV_GROUPS[2]!;
-    expect(machine.items.map((entry) => entry.label)).toEqual(["Usage"]);
-    expect(machine.items.map((entry) => entry.view)).toEqual(["budget"]);
+    // Workspaces is first in the foot: the list of what is on this computer, four tiles.
+    expect(machine.items.map((entry) => entry.label)).toEqual(["Workspaces", "Usage"]);
+    expect(machine.items.map((entry) => entry.view)).toEqual(["workspaces", "budget"]);
+    expect(navItemForView("workspaces")?.icon.displayName).toBe("LayoutGrid");
     // Analytics reads every workspace on this computer: its row is the rail's last, under Integrations, unlabelled.
     const foot = NAV_GROUPS[3]!;
     expect(foot.items.map((entry) => entry.label)).toEqual(["Analytics"]);

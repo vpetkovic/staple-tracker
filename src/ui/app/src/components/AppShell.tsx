@@ -64,6 +64,7 @@ import { LabsScopeLine, ViewStageTag } from "@/components/labs/ViewLabsChrome";
 import { useViewControls } from "@/lib/labs";
 import { refreshSharedWorkspaces } from "@/lib/shared-workspaces";
 import { RunStopNotices } from "@/components/autopilot/RunStopNotices";
+import { WorkspaceNotices } from "@/components/workspaces/WorkspaceNotice";
 import { getCloudStatus, getCloudWorkspaces } from "@/lib/api";
 import { syncThisWorkspace, type SyncNowResult } from "@/lib/sync-now";
 import { watchCloudStatus } from "@/lib/cloud-status-watch";
@@ -79,7 +80,7 @@ import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { onCloudStatusChanged, openCommandPalette, openCreateIssue } from "@/lib/shell-events";
-import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSessionNav, viewLabel } from "@/lib/session";
+import { currentWorkspace, isAllWorkspaces, isMachineView, machineName, scopeName, useSessionNav, viewLabel } from "@/lib/session";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useIsDesk } from "@/lib/use-media";
@@ -119,7 +120,7 @@ function paletteKeys(): string {
  * scope and the page, "All workspaces › Tasks", and the scope is itself the switcher (a click
  * opens the workspace list). A view about this computer (Usage) says "This computer › Usage"
  * at either width, because the page is in no workspace and the rail's head does not say
- * that. Then the sync state, as one pill.
+ * that; on a page open from another device it names the computer instead ("vpnode01 › Usage"). Then the sync state, as one pill.
  *
  * Right: find anything (the command palette, as a field-shaped button that shows its
  * shortcut) and the page's PRIMARY action, New task — the one filled button in the chrome.
@@ -170,7 +171,8 @@ export function TopBar({
         {machine ? (
           <span data-scope-name className="flex shrink-0 items-center gap-1.5 text-body text-text-secondary">
             <Monitor aria-hidden className="size-3.5 text-text-tertiary" />
-            This computer
+            {/* "This computer" on it; the host's name on a page open from another device. */}
+            {machineName(session.host)}
           </span>
         ) : !crumb ? null : session.mode === "hub" ? (
           <WorkspaceSwitcher variant="crumb" />
@@ -386,8 +388,22 @@ export function AppShell({ children }: { children: ReactNode }) {
         */}
         <main className="relative min-h-0 flex-1 overflow-hidden">{children}</main>
 
-        {/* A run that ended: a notice naming why and what needs a person, on every view. */}
-        <RunStopNotices placement={wide ? "corner" : "strip"} />
+        {/*
+          A run that ended: a notice naming why and what needs a person, on every view. A
+          workspace that left the list: one calm notice with "Add it back". On a desk both sit
+          in one column in the bottom-right corner, so they stack rather than cover each other.
+        */}
+        {wide ? (
+          <div data-shell-corner className="pointer-events-none fixed right-4 bottom-4 z-[60] flex flex-col items-end gap-2">
+            <WorkspaceNotices placement="corner" />
+            <RunStopNotices placement="corner" />
+          </div>
+        ) : (
+          <>
+            <WorkspaceNotices placement="strip" />
+            <RunStopNotices placement="strip" />
+          </>
+        )}
         {/* a join request toast, polled only with automatic sync on (JoinRequestToast). */}
         {all ? null : <JoinRequestWatcher report={cloud} slug={currentWorkspace(session)?.slug ?? ""} />}
         {wide ? null : <ViewTabBar />}

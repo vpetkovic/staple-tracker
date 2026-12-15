@@ -35,6 +35,8 @@ import { IssueDetailMount } from "@/detail/IssueDetailMount";
 import { SettingsMount } from "@/settings/SettingsMount";
 import { LinkJoinMount, joinLinkFromSearch } from "@/components/join/LinkJoinMount";
 import { ProjectDialogMount } from "@/components/projects/ProjectDialogMount";
+import { WorkspaceDialogMount } from "@/components/workspaces/WorkspaceDialogMount";
+import { announceWorkspaceLeftScreen } from "@/lib/shell-events";
 import {
   AuthError,
   getBootstrap,
@@ -67,6 +69,7 @@ import {
   SessionNavContext,
   pinSelection,
   viewLanding,
+  viewOffered,
   type AnalyticsLanding,
   type Selection,
   type SessionNav,
@@ -140,6 +143,7 @@ const AttentionViewChunk = lazyNamed(() => import("@/views/attention/AttentionVi
 const AutopilotViewChunk = lazyNamed(() => import("@/views/autopilot/AutopilotView"), "AutopilotView", opening);
 const AnalyticsViewChunk = lazyNamed(() => import("@/views/analytics/AnalyticsView"), "AnalyticsView", opening);
 const BudgetViewChunk = lazyNamed(() => import("@/views/budget/BudgetView"), "BudgetView", opening);
+const WorkspacesViewChunk = lazyNamed(() => import("@/components/workspaces/WorkspacesView"), "WorkspacesView", opening);
 
 const GraphView = GraphViewChunk.Component;
 const MilestonesView = MilestonesViewChunk.Component;
@@ -149,6 +153,7 @@ const AttentionView = AttentionViewChunk.Component;
 const AutopilotView = AutopilotViewChunk.Component;
 const AnalyticsView = AnalyticsViewChunk.Component;
 const BudgetView = BudgetViewChunk.Component;
+const WorkspacesView = WorkspacesViewChunk.Component;
 
 /** Each lazy view's download, so a page that opens on one fetches it alongside its first data. */
 const VIEW_CHUNKS: Partial<Record<ViewName, () => Promise<unknown>>> = {
@@ -161,6 +166,7 @@ const VIEW_CHUNKS: Partial<Record<ViewName, () => Promise<unknown>>> = {
   analytics: AnalyticsViewChunk.preload,
   calibration: AnalyticsViewChunk.preload,
   budget: BudgetViewChunk.preload,
+  workspaces: WorkspacesViewChunk.preload,
 };
 
 const VIEW_COMPONENTS: Record<ViewName, ViewComponent> = {
@@ -175,6 +181,7 @@ const VIEW_COMPONENTS: Record<ViewName, ViewComponent> = {
   // Never on screen: Estimates is a lens of Analytics, and `viewLanding` sends this id there.
   calibration: AnalyticsView,
   budget: BudgetView,
+  workspaces: WorkspacesView,
 };
 
 /** The answers to a read with nothing to ask: constants, so a poll re-answering them is no change. */
@@ -842,9 +849,22 @@ export function App() {
     if (!known) {
       setMilestoneFocus(null);
       setRun(null);
+      // The removal notice says so when the workspace left the list (components/workspaces/WorkspaceNotice.tsx).
+      if (hubMode) announceWorkspaceLeftScreen(ws);
     }
     setWsState("");
   }, [knownWorkspaces, hubMode, ws, view]);
+
+  /**
+   * A view this page does not offer (Workspaces, on a page opened for one workspace) lands on
+   * Tasks, and the address says Tasks too: corrected, not navigated, so no Back step is left.
+   */
+  const pageMode = bootstrap.data?.mode;
+  useEffect(() => {
+    if (!pageMode || viewOffered(view, pageMode)) return;
+    correcting.current = true;
+    setView(DEFAULT_VIEW);
+  }, [pageMode, view]);
 
   const open = useCallback((workspace: string, ref: string) => setSelection({ workspace, ref }), []);
   const pin = useCallback(
@@ -868,7 +888,11 @@ export function App() {
       labs: bootstrap.data.labs,
       mode: bootstrap.data.mode,
       workspaces: bootstrap.data.workspaces,
-      view: view === "plan" && !planningEnabled ? "tree" : view,
+      host: bootstrap.data.host,
+      allWorkspaces: bootstrap.data.allWorkspaces ?? null,
+      registryVersion: bootstrap.data.registryVersion ?? null,
+      // Plan without planning, or a view only a page for every workspace has (Workspaces) on a page for one: Tasks.
+      view: (view === "plan" && !planningEnabled) || !viewOffered(view, bootstrap.data.mode) ? "tree" : view,
       setView: goToView,
       analyticsLanding,
       milestoneFocus,
@@ -972,6 +996,8 @@ export function App() {
         <MountBoundary label="Settings" placement="overlay"><SettingsMount /></MountBoundary>
         {/* The project dialog (migration 009): opened from the rail's `+` and each project's gear. */}
         <MountBoundary label="Project settings" placement="overlay"><ProjectDialogMount /></MountBoundary>
+        {/* Add, find or locate a workspace: opened from the switcher's footer, the palette and the Workspaces page. */}
+        <MountBoundary label="Add workspace" placement="overlay"><WorkspaceDialogMount /></MountBoundary>
         {/* `?join=<link>`: join a shared workspace from a link, on any page, even with no workspace. */}
         <LinkJoinMount hubMode={hubMode} />
         {/* The Inbox notification: raises a desktop notification for a new row while its setting is on. */}
