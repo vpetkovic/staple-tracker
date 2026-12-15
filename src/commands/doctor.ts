@@ -67,7 +67,7 @@ import { QUARANTINE_DIVERGENCE_MS, divergedQuarantine, readQuarantine } from "..
 import { recordedRepositoryPrefix } from "../core/cloud/repository-prefix.js";
 import { readMeta, snapshotPathFor } from "../core/open.js";
 import { WorkspaceStore } from "../core/store.js";
-import { LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labsEnvironment, retiredFlag, type LabScope } from "../core/labs-registry.js";
+import { LAB_ID_PATTERN, LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labsEnvironment, retiredFlag, type LabScope } from "../core/labs-registry.js";
 import { settingKeyFromMetaKey, settingMetaKey } from "../core/settings-registry.js";
 import { StapleError } from "../core/types.js";
 import {
@@ -1207,6 +1207,8 @@ interface LabEntry {
 
 /** Why a stored entry for `id` in a `scope` store is not one this build reads, or null when it is. */
 function classifyLabEntry(id: string, scope: LabScope): { kind: LabEntryKind; note: string } | null {
+  // The id grammar is fixed forever, so no staple, newer or older, writes or reads such an id.
+  if (!LAB_ID_PATTERN.test(id)) return { kind: "unknown", note: "not a valid experiment id, so no staple reads it: kept unread" };
   const flag = labFlag(id);
   if (flag) {
     if (flag.scope !== scope) {
@@ -1262,11 +1264,14 @@ function checkLabs(dir: string, find: FindWorkspace): CheckResult {
   } else {
     const db = readOnlyDb(found.dbPath);
     try {
-      const rows = db
+      const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== undefined;
+      // A database with no settings table holds no experiment; the schema check reports what it is.
+      const rows = !hasMeta ? [] : db
         .prepare("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key")
         .all(settingMetaKey(LAB_KEY_PREFIX), settingMetaKey(`${LAB_KEY_PREFIX.slice(0, -1)}/`)) as Array<{ key: string; value: string }>;
       // The store's own decoder judges an experiment's row, so doctor and a gate never disagree.
       const probe = new WorkspaceStore(db, "", "");
+      const named = new WorkspaceStore(db, (hasMeta ? readMeta(probe, "slug") : null) ?? basename(found.root), "");
       const entries: LabEntry[] = [];
       for (const row of rows) {
         const key = settingKeyFromMetaKey(row.key) ?? row.key;
@@ -1276,8 +1281,12 @@ function checkLabs(dir: string, find: FindWorkspace): CheckResult {
           entries.push({ key, id: flagId, ...why, stored: row.value });
           continue;
         }
-        const unreadable = probe.labFlagState(flagId).unreadable;
-        if (unreadable) entries.push({ key, id: flagId, kind: "unreadable", stored: row.value, note: `${unreadable}; the experiment reads as off` });
+        const unreadable = named.labFlagState(flagId).unreadable;
+        if (unreadable) {
+          const forced = env.overrides.get(flagId);
+          const reads = forced === undefined ? "the experiment reads as off" : `the experiment reads as off in every process STAPLE_LABS does not force (this one forces it ${forced ? "on" : "off"})`;
+          entries.push({ key, id: flagId, kind: "unreadable", stored: row.value, note: `${unreadable.replace(/\.$/, "")}; ${reads}` });
+        }
       }
       workspace = { dbPath: found.dbPath, note: null, entries };
     } finally {
@@ -1311,7 +1320,8 @@ function checkLabs(dir: string, find: FindWorkspace): CheckResult {
       : "";
 
   if (warnings.length > 0) {
-    return result(id, title, "warn", `${warnings.join(". ")}.${keptLine ? ` ${keptLine}` : ""} Reported only: doctor never rewrites or deletes an experiment's value.`, data);
+    const sentences = warnings.map((warning) => warning.replace(/\.+$/, "")).join(". ");
+    return result(id, title, "warn", `${sentences}.${keptLine ? ` ${keptLine}` : ""} Reported only: doctor never rewrites or deletes an experiment's value.`, data);
   }
   const scopes = workspace.dbPath === null ? `${workspace.note} ` : "";
   return result(

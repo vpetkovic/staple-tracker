@@ -147,6 +147,11 @@ describe("the labs check", () => {
       "labs.docWsRetired": '{"v":1,"value":true}',
       "labs.docGone": '{"v":1,"value":true}',
       "labs.Not-An-Id": '"kept"',
+      // Settings either side of the labs.* range, which are not experiments.
+      "features.planning": '{"v":1,"value":true}',
+      labs: '{"v":1,"value":true}',
+      "labs/next": '{"v":1,"value":true}',
+      labsx: '{"v":1,"value":true}',
     });
     const before = metaRows();
     const check = labsCheck();
@@ -162,9 +167,31 @@ describe("the labs check", () => {
       { key: "labs.fromNewer", id: "fromNewer", kind: "unknown", stored: '{"v":1,"value":true}' },
     ]);
     expect(check.detail).toContain("written by a newer staple");
+    expect(check.detail).toContain("labs.Not-An-Id = \"kept\" (not a valid experiment id");
+    expect(check.detail).toContain("labs.fromNewer = {\"v\":1,\"value\":true} (not an experiment this staple knows, likely from a newer staple");
+    expect(check.detail).not.toMatch(/\.\./);
     expect(check.detail).toContain("Kept, never read and never deleted");
     expect(check.detail).toContain("labs.docWsGraduated = {\"v\":1,\"value\":false} (graduated in 0.6.0");
     expect(metaRows()).toEqual(before);
+  });
+
+  it("says an unreadable row reads as off everywhere but a process that forces the flag", () => {
+    writeRows({ "labs.docWs": '{"v":1,"value":"yes"}' });
+    expect(labsCheck().detail).toContain("must be true or false, got \"yes\"; the experiment reads as off");
+    overrideLabsEnvForTests("docWs=on");
+    const check = labsCheck();
+    expect(entries(check, "workspace")).toEqual([{ key: "labs.docWs", id: "docWs", kind: "unreadable", stored: '{"v":1,"value":"yes"}' }]);
+    expect(check.detail).toContain("reads as off in every process STAPLE_LABS does not force (this one forces it on)");
+    expect(check.detail).not.toContain("workspace :");
+  });
+
+  it("reports nothing for a database with no settings table, and does not fail on it", () => {
+    const db = openDb(dbPath);
+    db.exec("DROP TABLE meta");
+    db.close();
+    const check = labsCheck();
+    expect(check.status).toBe("pass");
+    expect(entries(check, "workspace")).toEqual([]);
   });
 
   it("passes when the only stored entries are graduated and retired rows, still naming them as kept", () => {
@@ -194,6 +221,7 @@ describe("the labs check", () => {
     expect(check.status).toBe("warn");
     expect((check.data.computer as { refusal: string }).refusal).toMatch(/labs\.docPc.*must be true or false/);
     expect(check.detail).toContain("every computer experiment reads as off");
+    expect(check.detail).not.toMatch(/\.\./);
   });
 
   it("still reports this process and this computer with no workspace", () => {
