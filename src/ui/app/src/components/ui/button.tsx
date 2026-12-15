@@ -17,7 +17,9 @@ const buttonVariants = cva(
         // here: half-opacity white on a #111 panel is a bright grey slab, so the
         // loudest object in the detail panel was the one control you cannot press.
         // Disabled drops to the muted surface with tertiary text — visibly inert,
-        // and quieter than everything around it, which is the point.
+        // and quieter than everything around it, which is the point. On a dark
+        // overlay (#262626, the same value as `--muted`) the overlay scope in
+        // geist-tokens.css lifts `--muted` one step so the fill stays visible.
         default:
           "bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/85 disabled:opacity-100 disabled:bg-muted disabled:text-text-tertiary disabled:shadow-none",
         cta: "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/85 disabled:opacity-100 disabled:bg-muted disabled:text-text-tertiary disabled:shadow-none",

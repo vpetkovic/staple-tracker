@@ -153,6 +153,8 @@ function CommandItem({
   className,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Item>) {
+  // The keyboard highlight is `--accent`, which in dark equals the overlay the list is
+  // drawn on; the overlay scope in geist-tokens.css lifts it one step there.
   return (
     <CommandPrimitive.Item
       data-slot="command-item"
