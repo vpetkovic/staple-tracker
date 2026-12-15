@@ -25,8 +25,8 @@ export const MAIN_LINE_BRANCHES = ["master", "main"] as const;
 /** Each main-line branch's commit, or null when it does not exist. */
 export type MainLineSnapshot = Record<(typeof MAIN_LINE_BRANCHES)[number], string | null>;
 
-/** The repository's common directory for `cwd`, or null outside a repository. */
-export function commonDirectory(cwd: string): string | null {
+/** The checkout's private metadata directory, distinct even for worktrees sharing refs. */
+export function worktreeDirectory(cwd: string): string | null {
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     const dotGit = join(dir, ".git");
     if (existsSync(dotGit)) {
@@ -37,13 +37,20 @@ export function commonDirectory(cwd: string): string | null {
         if (!pointer) return null;
         gitDir = isAbsolute(pointer) ? pointer : resolve(dir, pointer);
       }
-      const common = join(gitDir, "commondir");
-      if (!existsSync(common)) return gitDir;
-      const target = readFileSync(common, "utf8").trim();
-      return isAbsolute(target) ? target : resolve(gitDir, target);
+      return gitDir;
     }
     if (dirname(dir) === dir) return null;
   }
+}
+
+/** The repository's common directory for `cwd`, or null outside a repository. */
+export function commonDirectory(cwd: string): string | null {
+  const gitDir = worktreeDirectory(cwd);
+  if (!gitDir) return null;
+  const common = join(gitDir, "commondir");
+  if (!existsSync(common)) return gitDir;
+  const target = readFileSync(common, "utf8").trim();
+  return isAbsolute(target) ? target : resolve(gitDir, target);
 }
 
 /** Why the main line of `cwd`'s repository cannot be guarded, or null when it can (or there is no repository). */

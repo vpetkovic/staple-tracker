@@ -1650,7 +1650,7 @@ with no change to the page.
 ## Autopilot runs
 
 The page watches and stops [autopilot runs](runs.md); it never starts or
-continues one. Everything reads one `GET /api/runs` per change fingerprint
+continues one. The page shares one `GET /api/runs` per change fingerprint
 (`lib/runs.ts`); a run the list does not hold is read on its own
 (`GET /api/run`). [runs.md](runs.md#in-the-web-ui) has the full description.
 
@@ -1664,8 +1664,12 @@ continues one. Everything reads one `GET /api/runs` per change fingerprint
   ago it ended; its scope and who ran it; its state as a pill (a working run
   names its ticket) and its tally of done and failed takes. The rail and *Running
   now* count live runs on the same workspace and epic or milestone as one group.
-  Its heading names the scope once with each worker underneath. Queue runs and
-  ended runs each stand alone.
+  Its heading names the scope once with each worker underneath. Previous runs
+  stay with the same initiative. Queue runs stand alone. Shared progress counts
+  current leaves once. Expanding **History** reads `GET /api/runs?ws=…&scopeId=…`
+  for all the scope’s runs, including those outside the recent list. **Pause all**,
+  **Resume all** and **Stop all** post the displayed live run IDs and scope to
+  `/api/run/group`. A changed set of workers refuses the entire action.
 - **One run**: its name, state, scope and who ran it, with **Pause** / **Resume**
   and **Stop** while it is live; what it is working on now, for how long, and
   whether a driver is attached (a run with none says in words that it takes

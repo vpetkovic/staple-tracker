@@ -264,7 +264,15 @@ ticket it names opens from there.
 
 When several workers run on the same epic or milestone in a workspace, the rail
 and *Running now* show its title once. Select a worker underneath to see its
-ticket and control just that run. Queue runs and earlier runs stay separate.
+ticket and control just that run. **Pause all**, **Resume all** and **Stop all**
+apply to the live workers under that title. If the workers change before you
+confirm a stop, check the new list and try again.
+
+Shared progress counts each current leaf ticket once, including work finished
+before a worker joined. Cancelled tickets are left out. **History** shows when
+workers started and stopped, their tickets, failures and retries. Pick an entry
+to open that run. Earlier workers stay with the same initiative. Queue runs
+stay separate.
 
 While a run is live, a dot marks *Autopilot*
 on the icon rail and on a phone's tab. When a run stops, open pages say why and link to what needs you and to

@@ -49,13 +49,13 @@ export function claimKey(workspace: string, issueId: string): string {
   return `${workspace}/${issueId}`;
 }
 
-/** Keep the newest-first order. A queue has no shared initiative and each ended run has its own history. */
+/** Keep the newest-first order. A queue has no shared initiative. Earlier workers belong to the same scope. */
 export function groupRuns(entries: readonly RunEntry[]) {
   const groups: { key: string; workers: RunGroup }[] = [];
   const scopes = new Map<string, RunGroup>();
   for (const entry of entries) {
     const { scope } = entry.run;
-    const key = scope.kind !== "queue" && isLiveRun(entry.run) ? claimKey(entry.workspace, scope.issueId) : null;
+    const key = scope.kind !== "queue" ? claimKey(entry.workspace, scope.issueId) : null;
     const workers = key === null ? undefined : scopes.get(key);
     if (workers) {
       workers.push(entry);

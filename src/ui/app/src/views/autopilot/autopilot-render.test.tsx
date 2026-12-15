@@ -8,7 +8,8 @@ import type { RunEntry } from "@/lib/types";
 import { AutopilotLayout, type AutopilotPageProps } from "./AutopilotPage";
 import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
 import { buildRunsState, RunsContext } from "@/lib/runs";
-import { entry, failedEntry, issue, NOW, run, workingEntry } from "./fixtures";
+import { initiativeHistory } from "./Initiative";
+import { entry, failedEntry, issue, NOW, run, take, workingEntry } from "./fixtures";
 
 const never = (name: string) => () => {
   throw new Error(`${name} was called during render`);
@@ -70,7 +71,26 @@ describe("the run list", () => {
     }
   });
 
-  it("keeps equal titles in other scopes, workspaces, queue runs and earlier history separate", () => {
+  it("orders outcomes by when they happened and marks a retry under a replacement actor", () => {
+    const attempt = (at: string, end: string, issueId: string) =>
+      take(1, { issueId, identifier: issueId, takenAt: at, recordedAt: end, outcome: "failed" });
+    const previous = entry({ run: run({ id: "previous", actor: "a", scope, tickets: [attempt("09:00", "11:00", "A")] }) });
+    const other = entry({ run: run({ id: "other", actor: "b", scope, tickets: [attempt("10:00", "10:10", "B")] }) });
+    const retry = entry({ run: run({ id: "retry", actor: "c", scope, tickets: [attempt("11:01", "11:02", "A")] }) });
+    const events = initiativeHistory([retry, other, previous]).filter((event) => event.ticket);
+    expect(events.map(({ at, label }) => [at, label])).toEqual([
+      ["11:02", "A · Failed · Retry"], ["11:00", "A · Failed"], ["10:10", "B · Failed"],
+    ]);
+  });
+
+  it("reports shared progress once and offers both actions when only one worker is paused", () => {
+    const scopeProgress = { total: 8, done: 4, active: 2, review: 1 };
+    const list = text(part(render({ entries: [first, second].map((e) => ({ ...e, scopeProgress })) }), "data-run-list"));
+    expect(list.match(/4 of 8 done · 2 active · 1 in review/g)).toHaveLength(1);
+    for (const label of ["Pause all", "Resume all", "Stop all", "History"]) expect(list).toContain(label);
+  });
+
+  it("groups previous workers with their initiative but keeps other scopes, workspaces and queues separate", () => {
     const separate = [
       entry({ title: first.title, run: run({ id: "other", scope: { ...scope, issueId: "other" } }) }),
       { ...second, workspace: "elsewhere", run: { ...second.run, id: "elsewhere" } },
@@ -78,9 +98,10 @@ describe("the run list", () => {
       ...["h1", "h2"].map((id) => entry({ title: first.title, run: run({ id, scope, state: "completed" }) })),
     ];
     const list = text(part(render({ entries: [first, second, ...separate], wide: false }), "data-run-list"));
-    expect(list.match(/Publish reports/g)).toHaveLength(7);
+    expect(list.match(/Publish reports/g)).toHaveLength(5);
     expect(list).toContain("Running now5");
-    expect(list).toContain("Earlier2");
+    expect(list).not.toContain("Earlier");
+    expect(list).toContain("2 workers");
   });
 
   it("links both workers from the epic notice and drops the ended worker on refresh", () => {

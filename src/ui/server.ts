@@ -1519,7 +1519,9 @@ export function startUiServer(options: UiOptions): UiHandle {
    * page shows a run by its name and each ticket with its status and title.
    */
   function runEntry(h: StoreHandle, status: RunStatus): Record<string, unknown> {
-    return { workspace: h.slug, ...status, ...runReferences(h.store, status) };
+    const { scope } = status.run;
+    const scopeProgress = scope.kind === "queue" ? null : h.store.queue().scopeProgress(scope.issueId);
+    return { workspace: h.slug, ...status, ...runReferences(h.store, status), scopeProgress };
   }
 
   /**
@@ -6124,13 +6126,17 @@ export function startUiServer(options: UiOptions): UiHandle {
         if (!Number.isInteger(limit) || limit < 0) {
           throw new StapleError("validation", `limit is a whole number of at least 0; got "${limitRaw}".`);
         }
+        // Explicit history expansion reads every attempt for this initiative, including older runs.
+        const scopeId = url.searchParams.get("scopeId");
         const out = targets.flatMap((h) => {
           let ended = 0;
-          return h.store
+          return h.store.readScope(() => h.store
             .runs()
             .statuses({ all: true })
-            .filter((status) => LIVE_RUN_STATES.includes(status.run.state) || ended++ < limit)
-            .map((status) => runEntry(h, status));
+            .filter(({ run }) => scopeId === null
+              ? LIVE_RUN_STATES.includes(run.state) || ended++ < limit
+              : run.scope.kind !== "queue" && run.scope.issueId === scopeId)
+            .map((status) => runEntry(h, status)));
         });
         out.sort((a, b) => String((b.run as { startedAt: string }).startedAt).localeCompare(String((a.run as { startedAt: string }).startedAt)));
         // `now`: the server's clock, so a page counts "stopped since I first looked" against
@@ -6199,6 +6205,16 @@ export function startUiServer(options: UiOptions): UiHandle {
         const body = await readBody(req);
         const handle = handleFor((body.ws as string) || undefined);
         const runs = handle.store.runs();
+        if (url.pathname === "/api/run/group") {
+          const { scopeId, ids, action } = body;
+          if (typeof scopeId !== "string" || !scopeId || !Array.isArray(ids) || !ids.every((id) => typeof id === "string") ||
+              (action !== "pause" && action !== "resume" && action !== "stop")) {
+            throw new StapleError("validation", "Provide the scope ID, live worker IDs and a pause, resume or stop action.");
+          }
+          runs.controlScope(scopeId, ids, action, typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "ui");
+          json(res, 200, { ids, action });
+          return;
+        }
         const id = typeof body.id === "string" ? body.id.trim() : "";
         if (id === "") throw new StapleError("validation", "Name the run: id is required.");
         const by = (typeof body.actor === "string" && body.actor.trim()) || "ui";

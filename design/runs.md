@@ -248,12 +248,19 @@ staple run drive [--run <id> | --scope <queue|ref> [--max-tickets N] [--until T]
                  [--gate-owner W] [--goal-cap N]]
                  --agent <claude|codex|custom> [--command "<template>"] [--model M] [--full-access]
                  [--finish in_review|done] [--ticket-timeout D] [--retry-after S]
-                 [--poll S] [--instructions <file>] [--cwd <dir>] [--forget-stale-session]
+                 [--poll S] [--instructions <file>] [--cwd <dir>] [--worker-cwd <dir> ...] [--forget-stale-session]
                  [--dry-run] [--json]
 ```
 
 - **Which run.** `--run`, else `--scope` starts one (with `run start`'s budget
   options, refused as `run start` refuses them), else the actor's one live run.
+- **Parallel workers.** For a new epic or parent, each extra `--worker-cwd` adds a
+  distinct actor and an existing, non-overlapping checkout directory. The driver starts
+  the runs together in one transaction. Each independently asks for work in that scope.
+  Only a successful take starts a provider session. Waiting workers retry on the poll
+  interval unless `--retry-after` is set. JSON events include `worker` and `runId`.
+  A driver error, main line change or failure streak stops this invocation's peers.
+  Queue, milestone goals, attaching to an existing run and `--max-tickets` stay single-worker.
 - **The loop.** `take`: write the brief, run the session, record. `wait`: sleep
   `retryAfterSeconds` (or `--retry-after`) and ask again; an ended run cuts the
   sleep short (`--retry-after` must be above 0, and every wait sleeps at least
@@ -806,8 +813,11 @@ The page watches and stops runs; it never starts or continues one.
   detail's), each limit it has, every take with how it went, what it takes next, and for an
   ended run how it ended, in plain words (`src/ui/app/src/lib/run-text.ts` words every stop
   and wait reason). **Pause**, **Resume** and **Stop** are on the run.
+  Workers sharing a workspace and scope have one progress count over current
+  leaves, a shared history across runs and group controls. The server checks the
+  exact live run IDs and applies the action in one transaction.
 - **Rail and tab bar.** The rail's **Autopilot** row is always there, with one line per live
-  run (its state, its name, the ticket it is on). On a phone (below 768px) the **Autopilot**
+  worker under the shared scope (its state, its name, the ticket it is on). On a phone (below 768px) the **Autopilot**
   tab carries a dot while a run is live.
 - **Badge.** A task a live run holds as its open ticket wears an **Autopilot** badge in the
   list and a line in its detail naming the run.

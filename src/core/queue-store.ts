@@ -34,7 +34,7 @@ import type { Journal } from "./journal.js";
 import type { MemberLens } from "./cloud/member-lens.js";
 import { describeCrossBlocker, holdingCrossBlockers } from "./hub-cross-blockers.js";
 import { parseIdentifier } from "./ids.js";
-import { milestoneDateBounds, MILESTONE_KIND, nearestMilestone, rankBetween, renumberedRanks } from "./milestones.js";
+import { milestoneProgress, milestoneDateBounds, MILESTONE_KIND, nearestMilestone, rankBetween, renumberedRanks } from "./milestones.js";
 import { isPlanKind, planKindRefusal } from "./plan.js";
 import type { WorkspaceStore } from "./store.js";
 import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, StapleError, nowIso } from "./types.js";
@@ -163,6 +163,8 @@ function insideScope(
   }
   return (id) => id !== scopeId && reached.has(id);
 }
+
+export type ScopeProgress = { total: number; done: number; active: number; review: number };
 
 export class QueueStore {
   constructor(private readonly store: WorkspaceStore) {}
@@ -1118,6 +1120,21 @@ export class QueueStore {
       scope: { issueId: node.id, identifier: node.identifier, title: node.title, kind: node.kind, status: node.status },
       contains: insideScope(node.id, nodes, this.store.milestones().queueSeam().membersOf),
     };
+  }
+
+  /** Current ticket progress, independent of who took each ticket or how often it was retried. */
+  scopeProgress(scopeId: string): ScopeProgress | null {
+    return this.store.inScope(`queue.scopeProgress.${scopeId}`, () => {
+      const nodes = this.nodes();
+      if (!nodes.has(scopeId)) return null;
+      const inside = insideScope(scopeId, nodes, this.store.milestones().queueSeam().membersOf);
+      const members = [...nodes.values()].filter((node) => inside(node.id));
+      const { countable, counts } = milestoneProgress(
+        members.map((node) => ({ id: node.id, parentId: node.parent_id, category: this.store.categoryOf(node.status) ?? "unstarted" })),
+        new Map(),
+      );
+      return { total: countable, done: counts.done, active: counts.active, review: counts.review };
+    });
   }
 
   /**
