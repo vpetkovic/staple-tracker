@@ -101,8 +101,8 @@ export function MiddlePath({ path, className }: { path: string; className?: stri
   // segment too long for the cell on its own truncates too. Both spans read as the one path.
   return (
     <span title={path} className={cn("flex min-w-0 font-mono text-label", className)}>
-      <span className={cn("shrink-[1000] truncate", head.length > 3 ? "min-w-[3ch]" : "min-w-0")}>{head}</span>
-      <span className="min-w-0 truncate whitespace-pre">{tail}</span>
+      <span className={cn("truncate", head.length > 3 ? "min-w-[3ch]" : "min-w-0")}>{head}</span>
+      <span className={cn("shrink-0 truncate whitespace-pre", head.length > 3 ? "max-w-[calc(100%-3ch)]" : "max-w-full")}>{tail}</span>
     </span>
   );
 }
