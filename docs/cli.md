@@ -14,7 +14,7 @@ To look something up from the terminal:
 1. `staple help` lists every command and flag.
 2. `staple <command> --help` prints one command's part of it, and does nothing else.
    `run`, `queue`, `cloud`, `budget`, `attempt`, `attempts`, `compare`, `timing`,
-   `calibrate` and `forecast` have a page of their own, and so do `staple run drive --help` and
+   `calibrate`, `forecast`, `labs`, `integrations`, `branch` and `checkpoint` have a page of their own, and so do `staple run drive --help` and
    `staple run hook --help`.
 3. Every command that has an [MCP tool](mcp-tools.md) behaves the same through it.
 
@@ -69,7 +69,9 @@ Guide: [Install and first workspace](getting-started.md).
 | `staple config` | This machine's settings and where each came from. |
 | `staple config set <key> <value>` | Set `browser`, `port`, `setupComplete`, `humanName`, `attentionNotifications` (an open web page notifies when the Inbox gains a row; off by default) or `startupWorkspace` (`last`, `all` or `workspace:<slug>`; which workspace a fresh hub page opens on; `last` by default). |
 | `staple config home <path> --move --yes` | Move the staple home, verify it, then switch to it. |
-| `staple settings` | This workspace's settings. `settings get <key>` and `settings set <key> <value>` read and write one. |
+| `staple settings` | This workspace's settings. `settings get <key>` and `settings set <key> <value>` read and write one. `--person` records the write as yours (it needs `humanName`); a [Labs experiment](configuration.md#labs-experiments) (`labs.<id>`) is refused without it. |
+| `staple labs [--ws <slug>] [--json]` | Every [Labs experiment](configuration.md#labs-experiments) on this computer and in this workspace: on, off or paused, where that came from (`default`, `workspace`, `config`, or `env` for `STAPLE_LABS`), who changed it last, and the `STAPLE_LABS` entries this staple ignores. Agents read it; it changes nothing. |
+| `staple labs on\|off\|reset <id> [--ws <slug>] --person` | Turn an experiment on or off, or back to its default, as a person. A workspace experiment syncs to every device and member and is recorded under your `humanName`; a computer experiment stays in this computer's `config.json` and takes no `--ws`. Refused without `--person` (a computer experiment also accepts a person at an interactive terminal). |
 | `staple statuses ls` | This workspace's statuses, in order. `add`, `rename`, `recategorize`, `reorder` and `rm` change them. |
 | `staple kinds ls` | This workspace's kinds (`epic`, `task`, `bug`, `chore`, `spike`). Same verbs as `statuses`, except `recategorize`. |
 
@@ -80,7 +82,9 @@ staple statuses add needs_qa --category review --after in_review
 staple kinds add milestone --label Milestone      # turns milestones on
 ```
 
-What each setting does is in [Configuration](configuration.md).
+What each setting does is in [Configuration](configuration.md). A command that belongs to
+a Labs experiment that is off is refused with `feature_off` (exit 22), naming the
+`staple labs on` command a person runs ([Errors and exit codes](errors.md)).
 
 ## Tickets
 

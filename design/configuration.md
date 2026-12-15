@@ -42,19 +42,36 @@ Scope is physical, not a label:
 
 | Scope | Lives in | Written by | Examples |
 |---|---|---|---|
-| `global` | `<home>/config.json`, under the field the definition names | `staple config set` | `machine.browser`, `machine.port`, `machine.setupComplete` |
+| `global` | `<home>/config.json`, under the field the definition names | `staple config set`, and the web Settings for the keys it may write | `machine.browser`, `machine.port`, `machine.humanName` |
 | `workspace` | the workspace database (`meta` rows keyed `setting:<key>`) | `staple settings set`, `set_setting`, `POST /api/settings` with `target: "settings"` | `kinds.default`, `kinds.appearance`, `queue.policy` |
 
-Those six are every registered setting today:
+[Labs](#labs) experiments use both stores without adding a scope: a workspace
+experiment is the generated workspace setting `labs.<id>`, and a computer experiment
+is an entry in `config.json`'s `labs` map, which is not a registered setting.
+
+These are every registered setting today (`SETTING_DEFINITIONS`):
 
 | Key | Scope | Values | Default | Set with |
 |---|---|---|---|---|
-| `machine.browser` | global | `auto`, `always`, `never` | `auto` | `staple config set browser <value>` |
+| `machine.browser` | global | `auto`, `always`, `never` | `auto` | `staple config set browser <value>`, or Settings → General |
 | `machine.port` | global | integer 1–65535 | `4400` | `staple config set port <value>` |
 | `machine.setupComplete` | global | `true`, `false` | `false` | `staple config set setupComplete <value>` |
+| `machine.humanName` | global | one line of at most 80 characters, no padding, not starting `goal-run:` | empty | `staple config set humanName <value>`, or Settings → General |
+| `machine.attentionNotifications` | global | `true`, `false` | `false` | `staple config set attentionNotifications <value>`, or Settings → General |
+| `machine.startupWorkspace` | global | `last`, `all`, `workspace:<slug>` | `last` | `staple config set startupWorkspace <value>`, or Settings → General |
+| `integrations.mapping` | workspace | a JSON list of mapped repositories, teams, projects, spaces, lists or boards | empty | `staple integrations map`, or Settings → Integrations |
+| `integrations.repositories` | workspace | the older comma-separated mapping, read when `integrations.mapping` is empty | empty | nothing new writes it |
 | `kinds.default` | workspace | a configured kind id | `task` | `staple settings set kinds.default <kind>` |
 | `kinds.appearance` | workspace | a map of kind id to glyph (below) | `{}` | the web Settings → Task types; a map cannot be typed at `settings set` or sent through `set_setting` |
 | `queue.policy` | workspace | `advisory`, `strict` | `advisory` | `staple settings set queue.policy <value>` |
+| `queue.silentClaimMinutes` | workspace | integer 1–10080 | `30` | `staple settings set queue.silentClaimMinutes <value>` |
+| `queue.requireEstimate` | workspace | `true`, `false` | `false` | `staple settings set queue.requireEstimate <value>` |
+| `analytics.roles`, `analytics.roleMapping`, `analytics.scenario`, `analytics.solo`, `analytics.company` | workspace | the parts of the Analytics cost model, as JSON | the built-in cost model | the Analytics ROI page |
+| `plan.discoveryPaths` | workspace | a JSON list of repo-relative paths or globs | `["*.md","plans/**"]` | the Plan view's Plan files |
+| `filters.saved` | workspace | a JSON list of `{"name", "address"}` | `[]` | the web command palette |
+| `labs.<id>` | workspace | `true`, `false` | the experiment's `default` (`false`) | Settings → Labs, `staple labs on\|off\|reset <id> --person`, or `staple settings set labs.<id> <value> --person`; person-only, one per workspace experiment, generated from the [Labs registry](#labs) |
+
+This build ships no Labs experiment, so it registers no `labs.<id>` key yet.
 
 A workspace key is refused on the config surface and a global key is refused
 on the workspace surface, each refusal naming the surface that does own it.
@@ -110,12 +127,16 @@ entry resolves to staple's built-in mark (`epic` → `layers` ◆, `task` →
 built-in marks are code, not rows, which is why an existing database needs no
 migration to wear them and custom kinds keep their order.
 
-The registry also lists the **categories** — Statuses, Kinds, Workflow, This
-machine — with the editor each one needs, so the settings UI enumerates those
-sections from the registry rather than hard-coding tabs. The web Settings sheet
-adds its own sections beside them for things that are not registry settings
-(Cloud account, Workspaces on this computer, Usage, Cloud sync; see
-`src/ui/app/src/settings/settings-shell.ts`). Adding a setting or a registry
+The registry also lists the **categories** — Integrations, Statuses, Kinds,
+Workflow, Analytics cost model, Plan files, Saved filters, Labs, This machine —
+with the editor each one needs, so the settings UI enumerates those sections
+from the registry rather than hard-coding tabs. A `page` category (the cost
+model, plan files, saved filters) is edited on its own page, and the `labs`
+category holds only the generated `labs.<id>` keys, which the shell draws in its
+own Labs section rather than as fields. The web Settings sheet adds its own
+sections beside them for things that are not registry settings (Cloud account,
+Workspaces on this computer, Usage, Cloud sync, and Labs, which shows both
+scopes on one page; see `src/ui/app/src/settings/settings-shell.ts`). Adding a setting or a registry
 category is a registry entry (plus a field on `StapleConfig` for a global one);
 no shell component changes.
 
@@ -129,11 +150,15 @@ staple settings get queue.policy --json
 # {"key":"queue.policy","scope":"workspace","source":"workspace","version":1,"value":"strict"}
 ```
 
-`source` is `default` (nothing stored) or `workspace` (someone set it). The
-value is coerced and validated through the registry — `queue.policy` takes
-only `advisory` or `strict`, exit 2 otherwise — and the write is attributed to
-`STAPLE_AGENT` (or `$USER`). A global key such as `machine.port` is refused
-here with the sentence naming `staple config set`.
+`source` is `default` (nothing stored) or `workspace` (someone set it), or
+`env` for a `labs.<id>` experiment this process's `STAPLE_LABS` forces, which
+also carries `lockedBy: "env"` and the `stored` value that applies again
+without it. The value is coerced and validated through the registry —
+`queue.policy` takes only `advisory` or `strict`, exit 2 otherwise — and the
+write is attributed to `STAPLE_AGENT` (or `$USER`). `--person` records the
+write as the person's decision under `humanName` instead; a `personOnly`
+setting (every `labs.<id>`) is refused without it. A global key such as
+`machine.port` is refused here with the sentence naming `staple config set`.
 
 ## Adding a setting
 
@@ -161,6 +186,7 @@ reads or writes the key. Work down this list.
 | `sensitivity` | `normal`, or `sensitive` for a value that must never leave the process on a read surface (the wire view then carries `redacted: true` and no value). |
 | `ui` | `label`, `description`, `control` (`toggle`/`number`/`text`/`select`) and `order` within the category. The description is the only place a **side effect** can be stated before Save — say what changes, as `queue.policy` does. |
 | `configKey` | Global scope **only**: the top-level `config.json` field the value is stored under. Required for a global setting, forbidden for a workspace one. |
+| `personOnly` | Optional, workspace scope only, `true`: the store refuses a set or reset that carries no person's decision (`personOnlyRefusal`). The web UI's settings routes and the CLI's `--person` supply one; MCP never does. Every `labs.<id>` is person-only; any other setting needs a reason a person must own it. |
 
 **2. Choose the scope by where the value belongs, not by who edits it.**
 A `workspace` setting is a fact about *this project's work* and travels with the
@@ -192,8 +218,8 @@ global setting also needs its field added to `StapleConfig` in
 whole registered set, so a new entry shows up as a failing test rather than as a
 surprise months later. Update them in the same commit:
 
-- `test/settings-registry.test.ts` — "registers the three machine preferences as
-  global and three workspace field settings", and, for a new category, "lists
+- `test/settings-registry.test.ts` — "registers the six machine preferences as
+  global and workspace field settings", and, for a new category, "lists
   statuses, kinds and the Workflow category…".
 - `test/store-settings.test.ts` — the workspace list read (`settingValues()`).
 - `test/characterize-cli-surface.test.ts` — the `staple settings` output.
@@ -220,7 +246,7 @@ already exist.
 
 `<home>/config.json` holds durable preferences only — never per-project state,
 which belongs in the workspace database. Its known fields are the registry's
-global definitions plus `schemaVersion`, `connectors` and `telemetry`
+global definitions plus `schemaVersion`, `connectors`, `telemetry` and `labs`
 (`KNOWN_KEYS` in `src/config/file.ts`).
 
 ```jsonc
@@ -229,6 +255,12 @@ global definitions plus `schemaVersion`, `connectors` and `telemetry`
   "browser": "auto",        // auto | always | never
   "port": 4400,             // preferred UI port
   "setupComplete": false,
+  "humanName": "Mira Lane", // who you are on this computer; empty means the gate's owner
+  "attentionNotifications": false,
+  "startupWorkspace": "last", // last | all | workspace:<slug>
+  "labs": {                 // this computer's experiments: id -> on; see "Labs" below
+    "exampleFlag": true
+  },
   "connectors": {},         // connector receipts; no connector is implemented, doctor lists them unverified
   "telemetry": {            // provider budget capture: opt-in, off by default
     "budgetCapture": false,
@@ -356,7 +388,7 @@ of it in `config.json` and none of it replicated:
 ```bash
 staple config                       # effective settings and where each came from
 staple config --json                # the same, machine-readable
-staple config set port 4500         # browser | port | setupComplete — the three global settings
+staple config set port 4500         # browser | port | setupComplete | humanName | attentionNotifications | startupWorkspace
 staple config home /vol/staple --move --yes
 ```
 
@@ -410,7 +442,7 @@ staple doctor --fix --only <check> --yes
 The checks, by id: `node-runtime`, `home`, `home-space`, `config`, `locator`,
 `hub-database`, `hub-registrations`, `workspace`, `schema`,
 `workspace-hub-link`, `migration-journal`, `orphan-workspaces`, `queue`,
-`repository-prefix`, `sync-quarantine`, `ui-port`, `runtime`, `ui-assets` and
+`repository-prefix`, `sync-quarantine`, `labs`, `ui-port`, `runtime`, `ui-assets` and
 `harnesses` (`src/commands/doctor.ts`). `harnesses` always reports `skip`: no
 harness connector is implemented, so it only lists any receipts already in
 `config.json`.
@@ -431,3 +463,290 @@ The UI is the person, and the UI token is the person's. An authenticated HTTP
 declares the configured `humanName`. These declarations use the existing person
 model, not a separate authentication boundary: agents are trusted not to impersonate
 the person by using that token or `--person`.
+
+## Labs
+
+Labs is how staple ships a feature a person can try before it is part of staple for
+everybody. Each experiment (a feature flag, in code; the UI and the CLI say
+"experiment") has one typed definition in `src/core/labs-registry.ts`, the single
+source of truth. The registry, its evaluator and the gate tables
+(`src/core/labs-gates.ts`) are all the machinery there is. Labs adds no table, no
+migration and no sync entity, so a device on an older build syncs a workspace whose
+members use experiments without knowing what they are.
+
+This build ships no experiment. Settings → Labs shows an empty state and
+`staple labs` says so. The rest of this section describes what happens once one
+is registered.
+
+### One scope per experiment
+
+An experiment has exactly one scope. It is never a computer default with a workspace
+override, so two members of a shared workspace never disagree about whether its
+experiment is on.
+
+| Scope | Stored in | Synced | Changed by |
+|---|---|---|---|
+| `workspace` | the workspace setting `labs.<id>`, a `meta` row `setting:labs.<id>` holding `{ "v": 1, "value": true \| false }` | yes, to every device and member, as a setting | Settings → Labs, `staple labs on\|off\|reset <id> [--ws W] --person`, `staple settings set labs.<id> <value> --person`, `POST /api/labs`, `POST /api/settings` |
+| `computer` | `<home>/config.json`, `"labs": { "<id>": true \| false }` | never | Settings → Labs, `staple labs on\|off\|reset <id> --person` (or at an interactive terminal), `POST /api/labs` |
+
+Ask the same question as for a setting ([Adding a setting](#adding-a-setting), step
+2): is this a fact about the project's work that a teammate opening the workspace
+should share, or a preference of this computer? A workspace experiment's value never
+depends on one computer's `config.json`.
+
+A workspace experiment gets its setting definition generated from the registry
+(`labSettingDefinition` in `settings-registry.ts`): category `labs`, a boolean,
+version 1, `personOnly: true`, default the experiment's `default`. Because it is an
+ordinary setting, everything a setting has comes with it: the sync journal,
+`setting_changed` events with who and when, preserved sync conflicts, unknown-key
+preservation on older builds, and `/api/poll` live refresh in every open page. Only
+experiments still in Labs (`experimental` or `beta`) have a definition. A graduated or
+retired one's row is left as an unknown key: kept, never read and never deleted.
+
+A computer experiment is an entry in the structured `labs` field of `config.json`,
+validated like `telemetry`. Ids this build does not read (from a newer staple, a
+workspace experiment written there by hand, a graduated or retired one) are kept
+unread and written back byte for byte on every rewrite, and an older build keeps the
+whole `labs` field as an unknown top-level key. A value that is not `true` or `false`
+for one of this build's computer experiments refuses the file, as any malformed field
+does: every computer experiment then reads as off, `staple config` and every write
+refuse with the path, and `staple doctor` says why. A gate reads the map through
+`computerFlagReader` (`src/config/labs.ts`), one `stat` while the file is unchanged.
+
+### What the registry refuses at import
+
+`assertLabRegistryConsistent` runs when the module loads, so a bad entry fails the
+tests and the process at start rather than the first person who flips it:
+
+- `id` matches `^[a-z][a-zA-Z0-9]*$`, is unique ignoring case, and is the key
+  `labs.<id>` forever. It never takes a legacy `features.<name>` name
+  (`LEGACY_FEATURE_NAMES`: `planning`), whose rows still sit in workspaces, nor an id
+  in `RETIRED_FLAGS`. Either would read a stale stored `true` as the new feature on.
+- `scope` is `computer` or `workspace`; `stage` is `experimental`, `beta`,
+  `graduated` or `retired`.
+- `title`, `summary`, `whenOn` and `whenOff` are present, one sentence each with no
+  padding. `whenOff` is mandatory: it says what happens to what the experiment made
+  when it is turned off.
+- `surfaces` lists at least one of `ui`, `cli`, `mcp`, `http`, `sync`, each once.
+- `takesEffect` is `immediately` or `next-start`; `schemaImpact` is `none` or
+  `additive-migration`; `since` is the release that first shipped it, `x.y.z`.
+- An `experimental` experiment's `default` is `false`. A `beta` one may default on.
+- `requires` names experiments of the same scope (a workspace experiment never
+  requires a computer one), never itself, never twice, never a retired one, and the
+  graph is acyclic. A graduated experiment requires only graduated ones.
+- `graduatedIn` is present exactly when it is graduated, `removedIn` exactly when it
+  is retired, each `x.y.z`.
+- `ideaRef` (`I-APP-12`) is optional and drawn only on a computer where that
+  workspace's prefix is registered. `docsUrl` is optional and `https`.
+
+The stored value is a boolean at setting version 1, permanently. Sync re-encodes a
+setting at the receiving build's version (`applySetting` in `src/core/cloud/apply.ts`),
+so a value whose meaning changed at version 2 would be reinterpreted on an older
+device. A flag never changes meaning; a new meaning is a new id.
+
+### The effective value
+
+`flagState(id, sources)` is the one evaluator. Every surface hands it the stores it
+read (`FlagSources`: the workspace's settings, this computer's `config.json` flags,
+and optionally running values, provenance and conflicts) and gets back
+`{ stored, effective, source, lockedBy?, paused?, running?, unreadable?, changedBy?, changedAt?, conflict? }`.
+In order:
+
+1. `graduated` is on and `retired` is off, whatever is stored. Nothing is read.
+2. `STAPLE_LABS`, when it names the experiment: `source: "env"`, `lockedBy: "env"`.
+3. The stored value in its scope's store: `source: "workspace"` or `"config"`.
+4. The default: `source: "default"`.
+5. Then requirements: while any experiment in `requires` is not effective, this one
+   is not either.
+
+It fails closed. A store that was not supplied, cannot be read, or holds something
+that is not `true` or `false` reads as off and says why in `unreadable`; a caller that
+forgot to pass this computer's flags never sees a default as the answer.
+
+**Requirements pause, they never cascade.** Turning a requirement off writes that one
+key. A dependent's stored value is left alone; it reads `paused: true`,
+`lockedBy: "requires"`, effective off, and is on again when the requirement is.
+Turning a dependent on while a requirement is off is refused by the store
+(`validation`, naming what to turn on first, judged from the workspace's own values,
+never this process's `STAPLE_LABS`) and by the UI.
+
+**`next-start` experiments** are read once per process. A long-lived server keeps the
+value it started with (`running`), the bootstrap's `labs` map answers that value, and
+Settings → Labs shows "Applies at next start" until a restart. There is no restart
+button.
+
+**Read cost.** A workspace experiment is read through the store's settings snapshot
+(`labFlagReader`, inside `readScope`), so a gate costs what any setting read costs and
+a list path never reads settings per row. A write bumps the settings revision like
+every setting, which invalidates every connection's snapshot.
+
+### `STAPLE_LABS`
+
+`STAPLE_LABS` forces experiments on or off for one process:
+`STAPLE_LABS=exampleFlag,otherFlag=off` (`id` or `id=on` forces on, `id=off` forces
+off; comma separated; spaces and the case of `on`/`off` ignored; the last entry for an
+id wins). It is read once, when the registry loads, and wins over every store. It is
+never written anywhere: the stored value is untouched and applies again in a process
+started without it. Entries this build cannot apply (malformed, an unknown id, one that
+graduated, retired or left Labs, one repeated later) are ignored and listed by
+`staple labs` and `staple doctor`. Settings → Labs shows a forced experiment locked,
+"Set by server environment", with the stored value beside it.
+
+It is a developer's and a test's switch, not a way to turn an experiment on for a
+workspace: a workspace experiment forced on in one process is still off for every
+other member and device. Agents never set it.
+
+### Only a person turns an experiment on or off
+
+Every `labs.<id>` setting is `personOnly`, and every write of a computer experiment
+needs a person too. The store refuses a set or reset with no `PersonDecision`
+(`personOnlyRefusal`, `validation`), naming Settings → Labs and the `staple labs`
+command that would do it.
+
+| Surface | Writes an experiment? |
+|---|---|
+| Settings → Labs (`POST /api/labs`) and `POST /api/settings` | yes, as the person (`via: "settings"`), recorded under `humanName` |
+| `staple labs on\|off\|reset <id> --person`, `staple settings set labs.<id> <value> --person` | yes, as the person (`via: "cli"`); a workspace experiment needs `humanName` set. A computer experiment also takes a person at an interactive terminal without `--person` |
+| `staple labs on <id>` from a script or an agent, without `--person` | refused |
+| MCP `set_setting` on any `labs.*` key | always refused |
+| MCP `conflict_resolve` on a `labs.<id>` conflict | refused; a person settles it in Settings → Labs or with `staple cloud resolve <id> … --person` |
+
+Agents read experiments with `show_about` (its `labs` list), `get_setting labs.<id>`,
+`staple labs --json` and `staple settings get labs.<id>`. As with `humanName` and the
+UI token, the person declarations are the person model, not an authentication
+boundary: agents are trusted not to pass `--person` for an experiment.
+
+### Gates and the `feature_off` refusal
+
+A command, an MCP tool or an HTTP route that belongs to an experiment is gated by
+naming it in `gatedBy` in `src/core/labs-gates.ts` (`mcp` by tool name, `cli` by the
+command word, `http` by path, every method), never by a check written into its
+handler. The MCP `registerTool` wrapper, the CLI dispatcher and the HTTP route guard
+look each call up and refuse through `assertFlag`. So the three refuse identically:
+
+```json
+{"code":"feature_off","message":"Labs experiment \"Example\" (exampleFlag) is off in workspace \"app\". Only a person turns it on: Settings → Labs, or `staple labs on exampleFlag --ws app --person`.","detail":{"flag":"exampleFlag","scope":"workspace","ws":"app","stage":"experimental","enable":"staple labs on exampleFlag --ws app --person"},"retryable":false}
+```
+
+`feature_off` is exit 22 and never retryable. `detail.enable` is what a person runs:
+the off requirements first, joined with `&&`, then the experiment itself; for a paused
+one only the requirements; for one forced off by `STAPLE_LABS`, starting the process
+without that entry; `none: it was removed` for a retired one.
+
+- **The MCP tool list never changes with a flag.** A gated tool stays registered; a
+  call while it is off answers the refusal, and its description starts with a fixed
+  Labs notice. Flag state is never baked into the server's startup `instructions`,
+  which a host reads once.
+- **Every gate entry is checked at import**: it names an experiment this build has,
+  not a retired one, that lists the surface in its `surfaces`.
+  `test/contract-labs-gates.test.ts` checks each name against the real tools,
+  commands and routes.
+- **A behaviour inside a shared path**, rather than a whole command, reads the flag
+  where it decides: `store.labFlagState(id, surfaceFlagSources())` or, at a write
+  boundary, `store.assertLabFlag(id, surfaceFlagSources())`, which refuses with the
+  same `feature_off`. A computer experiment is read with `flagState` and
+  `surfaceFlagSources()` and opens no workspace.
+- **The web UI** reads `/api/bootstrap`'s `labs` map, `{ computer: { id: on },
+  workspaces: { slug: { id: on } } }`, refetched with the session, to decide what it
+  draws. Settings → Labs reads the full report from `GET /api/labs`.
+
+**Off hides a surface; it never guards data.** Integrity checks, protection guards,
+schema migrations and sync stay active whatever an experiment says. Turning one off
+keeps every record it made, as its `whenOff` says.
+
+### Sync and conflicts
+
+A workspace experiment converges like any setting. Two devices that change it while
+offline produce a preserved setting conflict, not a silent winner. Until it is
+resolved each device reads its own value, and Settings → Labs shows the row amber,
+"Differs on two devices", with *Keep* this device's value or *Turn* to the other's
+(`POST /api/labs` with `op: "resolve"`, `take: "local"` or `"remote"`), which emits
+one operation every device converges on. A device that
+hydrates from a snapshot reads the same effective value as the one that wrote it.
+A computer experiment never leaves the machine and has no conflicts.
+
+### Diagnosis
+
+The read-only `labs` check of `staple doctor` reports `STAPLE_LABS` overrides and the
+entries it ignores, a `config.json` whose `labs` cannot be read, and stored entries
+this build does not read, in either store: unknown ids, an experiment stored in the
+other scope's store, unreadable values, and graduated, retired or departed
+experiments' rows. It warns and never fails, and it has no `--fix`, deliberately (see
+the playbook below).
+
+### Flag lifecycle playbook
+
+An experiment is `experimental` or `beta` while it is one, then `graduated` (on for
+everybody) or `retired` (off for everybody). Two rules hold at every step:
+
+- **Flags gate behaviour and surfaces, never data protection, schema or sync.**
+  Turning one off keeps everything it made. A guard that protects data runs whatever
+  the flag says. A migration an experiment needs runs for every workspace whatever the
+  flag says.
+- **A stored row is never deleted, by any step, by `doctor --fix`, or by cleanup.** A
+  synced delete would switch the feature off on an older device that still gates on
+  it. Graduated and retired rows stay as unknown keys, kept and never read.
+
+#### Add an experiment
+
+1. **Choose the id and the scope.** A new camelCase id that has never been used, not
+   a `features.*` name and not in `RETIRED_FLAGS`. One scope, chosen as above.
+2. **Declare it** in the `flags` list of `src/core/labs-registry.ts`:
+   `stage: "experimental"`, no `default` (or `false`), `since` the release it first
+   ships in, `whenOn` and `whenOff` written for the person reading Settings → Labs,
+   `surfaces` where it shows, `takesEffect`, `requires` (often `[]`), and
+   `schemaImpact`.
+3. **Decide `schemaImpact`.** Prefer `none`. An experiment that needs a new table or
+   column is `additive-migration`: the migration ships in the release that ships the
+   experiment and runs for every workspace whether the flag is on or off, so every
+   syncing device has to upgrade with it (an older one meets `schema_ahead`). Keep the
+   migration additive, so turning the experiment off or retiring it leaves the schema
+   valid for everybody. Never gate a migration, the sync of a record, or a sync entity
+   on a flag; never add a sync entity per experiment.
+4. **Gate its surfaces** in `gatedBy` (`src/core/labs-gates.ts`): each MCP tool, CLI
+   command and HTTP route that exists only for it, each listed in its `surfaces`.
+   Behaviour inside shared paths reads `labFlagState` or `assertLabFlag` through the
+   store's settings snapshot, never a fresh settings read per row or per call. Views
+   read the bootstrap's `labs` map.
+5. **Write the help with the behaviour.** CLI `--help`, the MCP tool descriptions and
+   the docs say what the command does while the experiment is on and that it refuses
+   with `feature_off` while it is off.
+6. **Test it with fixtures, not a shipped canary.** Tests register flags at runtime
+   with `registerFeatureFlag`, `registerFeatureGate` and `overrideLabsEnvForTests`
+   (each refused outside a test process); `test/labs-*.test.ts` show the patterns.
+   Cover it on and off, the refusal on every gated surface, turning it off keeping
+   what it made, and, for a workspace experiment, two devices converging. Update the
+   pinned inventories a workspace experiment adds a `labs.<id>` key to
+   (`staple settings`, the settings registry and surface tests, the contract
+   goldens).
+
+#### Graduate an experiment
+
+1. Set `stage: "graduated"` and `graduatedIn` to the release. It is on for everybody,
+   a stored `false` included, and its stored rows are no longer read: the generated
+   `labs.<id>` setting goes away, and the rows stay as unknown keys. Say so in the
+   release notes; Settings → Labs lists it under "No longer experiments" for two minor
+   releases.
+2. Remove its `gatedBy` entries and the checks that read it in the same release: they
+   always pass now. Every experiment that requires it must graduate with it, or drop
+   the requirement.
+3. Do not add a public opt-out, such as a `--no-<feature>` flag or a setting with the
+   old key. If the feature needs a switch once it is part of staple, add an ordinary
+   setting with a new key.
+4. After those two minor releases, remove the entry from `flags` and append
+   `{ id, scope, outcome: "graduated", in }` to `RETIRED_FLAGS`. The id is reserved
+   forever.
+
+#### Retire an experiment
+
+1. Set `stage: "retired"` and `removedIn` to the release. It is off for everybody and
+   its stored rows are no longer read. What it made stays, as its `whenOff` promised;
+   remove its code, its gates (a gate on a retired flag is refused at import) and its
+   surfaces. Any experiment that requires it is retired too, or drops the requirement.
+2. A migration it shipped stays: migrations are never undone, and its tables stay
+   valid and unused.
+3. After two minor releases, remove the entry from `flags` and append
+   `{ id, scope, outcome: "removed", in }` to `RETIRED_FLAGS`. Never reuse the id.
+
+`staple doctor`'s `labs` check lists the rows of graduated, retired and departed
+experiments as kept. That is the expected state, not something to clean up.

@@ -45,6 +45,7 @@ and on the CLI each code has its own exit status.
 | 8 | `timeout` | `staple wait` ran out of time; nothing failed | Wait again with a longer `--timeout` |
 | 9 | `gated` | The ticket is held by an [approval gate](approval-gates.md) above it | Pick a different ticket. The gate's owner runs `staple approve` |
 | 10 | `out_of_order` | `queue.policy` is `strict` and the [pickup queue](queue.md) puts another ticket first | Take the ticket in `detail.expected`, or a person uses `checkout --override -m <why>` |
+| 22 | `feature_off` | The command, tool or route belongs to a [Labs experiment](configuration.md#labs-experiments) that is off here. `detail` names the experiment (`flag`, `scope`, `ws`, `stage`) and `enable`, what a person runs to turn it on | A person turns it on in Settings → Labs or runs `detail.enable`. An agent tells the person and does not retry, turn it on or set `STAPLE_LABS` |
 
 These come only from [cloud sync](cloud-sync.md) (`staple cloud …` and
 `staple hub registry …`):
@@ -65,8 +66,8 @@ These come only from [cloud sync](cloud-sync.md) (`staple cloud …` and
 
 ## Retrying in a script
 
-Retry only on 19, 20 and 21. Do not use a range such as `-ge 19`: statuses above 21
-are not staple's. The installed launcher exits 70 when no runtime is installed (run
+Retry only on 19, 20 and 21. Do not use a range such as `-ge 19`: 22 (`feature_off`)
+waits on a person, and statuses above 22 are not staple's. The installed launcher exits 70 when no runtime is installed (run
 `staple install --yes`), and a signal gives 128 plus its number (130 for Ctrl-C). A
 loop that retried on those would never stop.
 

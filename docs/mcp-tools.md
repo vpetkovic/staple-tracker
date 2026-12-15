@@ -157,14 +157,30 @@ Turning budget capture on is a person's decision and has no tool
 | Tool | What it does | CLI | Writes |
 |---|---|---|---|
 | `init` | Create a workspace when a tool reports there is none. A new one is set up for planning, with the horizons Now and Next | `staple init` | yes |
-| `get_setting` | Read a workspace setting, such as `queue.policy` | `staple settings get` | no |
-| `set_setting` | Change a workspace setting | `staple settings set` | yes |
+| `get_setting` | Read a workspace setting, such as `queue.policy`, or a workspace Labs experiment, `labs.<id>`. `source` is `default`, `workspace`, or `env` when this server's `STAPLE_LABS` forces it (with `lockedBy` and the `stored` value) | `staple settings get` | no |
+| `set_setting` | Change a workspace setting. A `labs.<id>` experiment, or any other person-only setting, is always refused here | `staple settings set` | yes |
 | `list_statuses` | This workspace's statuses | `staple statuses ls` | no |
 | `update_statuses` | Add, rename, reorder or remove statuses | `staple statuses add` (and the rest) | yes |
 | `list_kinds` | This workspace's kinds | `staple kinds ls` | no |
 | `update_kinds` | Add, rename, reorder or remove kinds | `staple kinds add` (and the rest) | yes |
 
 Change settings, statuses, kinds or the queue order only because a person asked.
+
+### Labs experiments
+
+An agent reads [Labs experiments](configuration.md#labs-experiments) and never turns
+them on or off: that is the person's, in Settings → Labs or with
+`staple labs on|off <id> --person`. There is no tool that writes one.
+
+- `show_about` lists them under `labs`: this computer's first, then the workspace's,
+  each with `id`, `scope`, `stage`, `title`, `effective` (on here and now), `source`,
+  `stored`, and `lockedBy` (`env` or `requires`), `paused` and `ws` where they apply.
+- `get_setting` with `key: "labs.<id>"` reads one workspace experiment.
+- A tool that belongs to an experiment stays in the tool list while it is off, and its
+  description starts with a Labs notice. A call answers `feature_off` until a person
+  turns the experiment on (see [When a tool refuses](#when-a-tool-refuses)).
+- Never set `STAPLE_LABS` for the server. It forces experiments for that one process
+  only, and the person's setting stays what it was for everyone else.
 
 ## Views in the thread
 
@@ -177,7 +193,7 @@ an agent calls them.
 
 | Tool | What it does | View | Writes |
 |---|---|---|---|
-| `show_about` | Which staple this is: version, workspace, tickets by status, the views it has | `ui://staple/about` | no |
+| `show_about` | Which staple this is: version, workspace, tickets by status, the Labs experiments in effect, the views it has | `ui://staple/about` | no |
 | `show_ticket` | One ticket as a card: status, criteria, gate, attempt, branch, time, its own pull requests, a parent's subtree pull requests, and a link to it | `ui://staple/ticket` | no |
 | `show_progress` | One ticket's current attempt: its milestones, time against the estimate, last activity | `ui://staple/progress` | no |
 | `show_queue` | The pickup queue in lanes: Ready in pickup order, Gated with the owner, In progress with who holds what | `ui://staple/queue` | no |
@@ -225,12 +241,16 @@ person's name ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you
 ## When a tool refuses
 
 A refusal is a tool result with `isError` and an object with `code`, `message`,
-`detail` and `retryable`. The four an agent meets most:
+`detail` and `retryable`. The ones an agent meets most:
 
 - `conflict`: someone else has it. Pick a different ticket; do not retry.
 - `gated`: a person must approve first. Pick a different ticket.
 - `out_of_order`: the plan puts another ticket first. Take `detail.expected[0]`.
 - `revision_conflict`: someone changed it since you read it. Read again, then retry.
+- `feature_off`: the tool belongs to a Labs experiment that is off. Do not retry, do not
+  try to turn it on, and do not set `STAPLE_LABS`. Tell the person what `detail.enable`
+  says to run (for example `staple labs on exampleFlag --ws app --person`), or that they
+  can turn it on in Settings → Labs.
 
 [Errors and exit codes](errors.md) lists every code.
 

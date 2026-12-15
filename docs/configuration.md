@@ -14,6 +14,9 @@ There are three places, and each answers a different question:
 | Workspace settings | Rules for one repository's work, shared by everyone on it | `staple settings`, `staple settings set`, or **Settings** in the web UI |
 | Environment variables | Who is acting and which workspace, per shell or per agent | your shell or your agent's MCP configuration |
 
+Labs experiments are features you can try early. Each one is stored in either the machine
+settings or the workspace settings ([Labs: experiments](#labs-experiments)).
+
 ## Machine settings
 
 These stay on this computer and never sync.
@@ -97,10 +100,56 @@ queue.policy = strict  (workspace)
 
 A value outside the list is refused with exit 2 and names the key. Every change is
 recorded with who made it. Agents read these with the `get_setting` tool and should
-change them only when a person asks.
+change them only when a person asks. Workspace [Labs experiments](#labs-experiments)
+are workspace settings too (`labs.<id>`), and only a person changes them.
 
 Statuses and kinds are workspace settings too, with their own commands:
 `staple statuses` and `staple kinds` ([CLI reference](cli.md#set-up-and-diagnose)).
+
+## Labs: experiments
+
+Labs holds features you can try before they are part of staple for everybody. Each
+experiment is off until a person turns it on, and turning one off hides it again and
+keeps everything it made. This version of staple has none yet, so Labs shows an empty
+page; experiments arrive with later releases.
+
+An experiment belongs to one of two places, and Labs shows both:
+
+| Where | Stored in | Who it reaches |
+|---|---|---|
+| **This computer** | this computer's `config.json`, under `labs` | only this computer; never synced |
+| **Workspace** | the workspace's settings, as `labs.<id>` | every device and member of the workspace, through sync, with who changed it recorded |
+
+Turn one on or off under **Settings → Labs** in the web UI, or at the terminal:
+
+```bash
+staple labs                                  # every experiment here: on or off, and why
+staple labs on <id> --person                 # turn one on; --ws <slug> for another workspace
+staple labs off <id> --person
+staple labs reset <id> --person              # back to its default
+```
+
+Only a person turns an experiment on or off. `--person` says you are one, and a
+workspace experiment is recorded under your `humanName`, so set that first
+(`staple config set humanName "Mira Lane"`). Agents can read which experiments are on
+(`show_about`, `get_setting`, `staple labs --json`) but are refused when they try to
+change one. When an agent meets a command or tool that belongs to an experiment that
+is off, it gets a `feature_off` refusal (exit 22) naming the command that turns it on,
+and tells you.
+
+In a workspace shared with other members, Settings → Labs asks before changing a
+workspace experiment and says who it reaches. If two devices change the same
+experiment while offline, the row shows that they differ and lets you keep one value.
+An experiment that needs another one is paused while that one is off, and comes back
+when it is turned on again.
+
+`STAPLE_LABS` turns experiments on or off for one process only, for developing and
+testing staple ([Environment variables](#environment-variables)). Nothing it does is
+saved, and Settings → Labs shows the experiment locked while it applies.
+`staple doctor` reports it.
+
+Going deeper: [Labs in detail](../design/configuration.md#labs) covers how experiments
+are stored, gated and synced, and the playbook for adding, graduating and retiring one.
 
 ## Environment variables
 
@@ -111,6 +160,7 @@ Statuses and kinds are workspace settings too, with their own commands:
 | `STAPLE_WS` | For the MCP server: a workspace slug or prefix to use by default. The CLI takes `--ws` instead. |
 | `STAPLE_HOME` | Where staple keeps this machine's files, instead of `~/.staple`. |
 | `STAPLE_UI_URL` | For the MCP server: the web UI address the ticket card's Open in Staple button links to, such as `http://127.0.0.1:4400/`. Without it the card uses `127.0.0.1` and the port from `staple config`. `off` leaves the button out. A `token` parameter in it is dropped. |
+| `STAPLE_LABS` | Force [Labs experiments](#labs-experiments) on or off for this one process: `exampleFlag`, `exampleFlag=on` or `exampleFlag=off`, comma separated. Read once when the process starts and never saved; every other process reads the stored values. For developing and testing staple. Agents never set it. |
 | `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Where Claude Code and Codex keep their files. Budget capture looks there, and falls back to `~/.claude` and `~/.codex`. |
 
 Staple also sets variables for the commands it starts: `STAPLE_EVENT` for

@@ -288,9 +288,29 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
   recorded under).
 - **Per workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here), *Picking up work* (the queue's advisory or strict policy) and
-  *Cloud sync* for that workspace, and *Features*, where a person turns
-  [planning](plan.md) on or off.
+  milestones here), *Queue* (the queue's advisory or strict policy) and
+  *Cloud sync* for that workspace. [Planning](plan.md) has no switch: every workspace
+  has it.
+- **Experimental → Labs:** features you can try before they are part of staple for
+  everybody ([Labs experiments](configuration.md#labs-experiments)). The page has two
+  groups. *This computer* holds experiments stored on this computer only. *Workspace*
+  holds experiments synced to everyone in the workspace you pick beside it, or in
+  each workspace with *All workspaces*, where every experiment is listed once with a
+  switch per workspace. Each row has a stage tag (*Experimental* or *Beta*) and its
+  switch, with who changed it last under the switch. Its *Details* say what changes
+  when it is on, what happens to what it made when it is off, when a change takes
+  effect, where it is stored, and the `staple labs` command for it. The nav item
+  shows how many are on. Turning one off keeps everything it made.
+  - In a workspace shared with other members, a change asks first, naming the
+    members and devices it reaches.
+  - A row may also show one of these: *Paused* while an experiment it needs is off;
+    locked with *Set by server environment* while `STAPLE_LABS` forces it; *Applies
+    at next start* for one that is read when staple starts; or amber *Differs on two
+    devices* after two devices changed it offline, with one button that keeps this
+    device's value and one that takes the other's (such as *Keep on* and *Turn off*).
+  - A change from the CLI, another tab or another device appears within one refresh.
+  - With no experiments the page says so. Experiments that recently became part of
+    staple or were removed are listed under *No longer experiments*.
 
 ## Next
 
