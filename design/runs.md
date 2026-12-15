@@ -608,9 +608,14 @@ A stop hook names them in its hand-off with the command that prints them.
 
 **Changes mid-run.** Writing a revision that is, or was, instructions raises
 `instructions_changed` (`{key, revision, instructions, was}`) on the issue. So does applying
-one pulled from another device, since events do not replicate. A run keeps a watermark.
+one pulled from another device. Parent and milestone moves compare the effective text
+by key across the affected subtree. They raise the same event on each affected ticket
+with `inheritance: true` and the new winning revision, or null without a revision.
+For a key gained or lost, a digest lets each run compare its own fallback without
+copying instruction text into the event. A run keeps a watermark.
 `run status` lists the changes in the run's scope since its last take (the scope issue,
-what it inherits from, and everything inside it; the whole workspace for a queue run). The
+its instruction sources for edits, and everything inside it, or the whole workspace
+for a queue run). A move that takes the last ticket out of scope still reaches its run. The
 next take reports exactly that list in `instructionsChanged`, then moves the watermark past
 it.
 
@@ -780,7 +785,7 @@ preserved field conflict, settled by a decision like any other.
 
 ## Events
 
-`instructions_changed` (on the issue whose instruction document changed; see
+`instructions_changed` (on the edited source or the ticket whose inherited rules changed, see
 [Instruction documents](#instruction-documents)). `run_started`, `run_stopped` (with `reason`, `detail`, `by`), `run_state_changed`
 (pause and resume), `run_ticket_taken` and `run_ticket_recorded`, all in
 `staple events --follow`. A goal run adds `run_goal_gated` (the run opened a gate

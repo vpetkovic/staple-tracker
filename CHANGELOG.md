@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1
+
+- **Active runs** now report which tickets gained, changed or lost inherited instructions after a parent or milestone move, including the loss of the last rule. Moving between sources with identical effective text stays quiet ([#336](https://github.com/vpetkovic/staple-tracker/issues/336)).
+- **Run briefs and stop hooks** summarize large moves and prioritize the current ticket. The JSON response retains every change.
+
+Check the version with `npx -y staple-cli@0.4.1 --version`. For managed installations, run `npx -y staple-cli@0.4.1 install --yes`. Restart running MCP servers to load the update.
+
+This patch keeps workspace schema 31 and hub schema 8. Upgrading from 0.4.0 requires no migration.
+
 ## 0.4.0
 
 - **End-to-end performance optimization** across the CLI, core SQLite/hub layer, local UI HTTP server, and web frontend:

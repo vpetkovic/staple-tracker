@@ -330,7 +330,7 @@ export interface RunStatus {
   /** A goal run's goal check now; null on any other run. */
   goal: RunGoalReport | null;
   /**
-   * Instruction documents in the run's scope that changed since its last take, which the next
+   * Instruction edits and inheritance changes in the run's scope since its last take, which the next
    * take reports; [] once the run has ended.
    */
   instructionsChanged: InstructionChange[];
@@ -599,7 +599,7 @@ export type ContinueAnswer =
        */
       instructions: ResolvedInstruction[];
       /**
-       * Instruction documents in the run's scope that changed since the run last took a ticket
+       * Instruction edits and inheritance changes in the run's scope since the run last took a ticket
        * (`instructions_changed` events): the rules moved under the run, exactly what `run status`
        * listed as pending. `instructions` is already the current text for this ticket.
        */
@@ -737,7 +737,7 @@ export class RunStore {
   private pendingInstructionChanges(run: Run): InstructionChange[] {
     const row = this.requireRow(run.id);
     if (row.instructions_seq === null) return [];
-    if (run.scope.kind === "queue" || row.scope_issue_id === null) return instructionChangesSince(this.db, row.instructions_seq);
+    if (run.scope.kind === "queue" || row.scope_issue_id === null) return instructionChangesSince(this.db, row.instructions_seq, run.instructions);
     const scopeId = row.scope_issue_id;
     const sources = instructionSourceIds(this.db, scopeId);
     let membership: ReturnType<ReturnType<WorkspaceStore["queue"]>["scopeMembership"]> | null = null;
@@ -746,8 +746,13 @@ export class RunStore {
     } catch {
       membership = null;
     }
-    return instructionChangesSince(this.db, row.instructions_seq).filter(
-      (change) => sources.has(change.issueId) || (membership !== null && membership.contains(change.issueId)),
+    // A move already emitted one change per affected ticket. Treating that ticket as
+    // a source too would notify descendants that override the changed rule.
+    // The last take can have left the scope. Keep its pending changes even after
+    // continue settles that ticket, until the next take advances the watermark.
+    const lastTaken = run.tickets.at(-1)?.issueId;
+    return instructionChangesSince(this.db, row.instructions_seq, run.instructions, (id, inheritance) =>
+      (inheritance ? id === scopeId || id === lastTaken : sources.has(id)) || (membership !== null && membership.contains(id)),
     );
   }
 

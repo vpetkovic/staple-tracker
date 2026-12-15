@@ -1,4 +1,4 @@
-import { type ResolvedInstruction, resolveInstructions } from "./instructions.js";
+import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
 import { existsSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { StatementCache } from "./db.js";
@@ -5559,6 +5559,7 @@ export class WorkspaceStore {
         next.unblock_action = descriptor.action;
       }
 
+      const reportInstructions = move?.changed ? trackInstructionMoves(this, [row.id], actor ?? null) : null;
       const columns = Object.keys(next);
       let updated = this.db
         .prepare(
@@ -5617,6 +5618,7 @@ export class WorkspaceStore {
           payload: { identifier: row.identifier, from: move.from?.identifier ?? null, to: move.to?.identifier ?? null },
         });
         this.moveParentEdge(updated, move.from, move.to, actor ?? null);
+        reportInstructions?.();
       }
       if (patch.estimatedSeconds !== undefined && (next.estimated_seconds ?? null) !== (row.estimated_seconds ?? null)) {
         this.emitEvent({

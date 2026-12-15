@@ -177,6 +177,20 @@ describe("a run's own instructions", () => {
   });
 });
 
+it("reports a lost inherited key consistently through CLI status and MCP status and take", async () => {
+  const parent = String((await cli("new", "Review group")).json.identifier);
+  const child = String((await cli("new", "Review task", "--parent", parent)).json.identifier);
+  await tool("put_document", { ref: parent, key: "review", body: "Review first.", instructions: true });
+  const run = await tool("start_run", { scope: "queue", actor: "move-agent" });
+  await tool("update_task", { ref: child, parent: null });
+  const pending = (await cli("run", "status", String(run.id))).json.instructionsChanged;
+  expect(pending).toMatchObject([{ ref: child, key: "review", instructions: false, revision: null }]);
+  expect(await tool("run_status", { run_id: run.id })).toMatchObject({ runs: [{ instructionsChanged: pending }] });
+  expect(await tool("continue_run", { run_id: run.id })).toMatchObject({ action: "take", instructionsChanged: pending });
+  expect((await cli("run", "status", String(run.id))).json.instructionsChanged).toEqual([]);
+  await tool("stop_run", { run_id: run.id });
+});
+
 describe("the hand-off a stop hook gives", () => {
   it("names the instructions in effect and the command that prints them", async () => {
     // Exercised through the core with a real answer: the hook's reason is text, so the test reads text.

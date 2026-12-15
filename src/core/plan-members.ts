@@ -85,7 +85,7 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
  * changed, so a caller that wrote the facts can re-derive their status; a device applying a pull
  * receives that re-derivation from the device that made the change.
  */
-export function rebuildPlanMembers(db: DatabaseSync): string[] {
+export function rebuildPlanMembers(db: DatabaseSync, trackMoves?: (ids: string[]) => () => void): string[] {
   const exists = stmt(db, "SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'plan_members'").get() !== undefined;
   if (!exists) return [];
   const next = derivePlanMembers(db);
@@ -96,6 +96,10 @@ export function rebuildPlanMembers(db: DatabaseSync): string[] {
   );
   const changed = new Set<string>();
   const wanted = new Map(next.map((entry, position) => [entry.issueId, { milestoneId: entry.milestoneId, position }]));
+  const moves = [...new Set([...before.keys(), ...wanted.keys()])].filter(
+    (id) => before.get(id)?.milestone_id !== wanted.get(id)?.milestoneId,
+  );
+  const reportInstructions = moves.length > 0 ? trackMoves?.(moves) : undefined;
   for (const [issueId, row] of before) {
     const want = wanted.get(issueId);
     if (want === undefined || want.milestoneId !== row.milestone_id || want.position !== row.position) {
@@ -111,5 +115,6 @@ export function rebuildPlanMembers(db: DatabaseSync): string[] {
     insert.run(issueId, want.milestoneId, want.position);
     changed.add(want.milestoneId);
   }
+  reportInstructions?.();
   return [...changed].sort();
 }

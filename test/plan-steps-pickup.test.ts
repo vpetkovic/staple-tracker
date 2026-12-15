@@ -209,6 +209,18 @@ describe("the stop rules", () => {
 });
 
 describe("the horizon-plan instruction", () => {
+  it("notifies an active run when a scheduled idea takes its linked work to another horizon", () => {
+    const idea = plan.capture({ title: "Checkout", maturity: "exploring", horizon: now }, "vp", PERSON);
+    const task = store.createIssue({ title: "Ledger" });
+    plan.adopt(idea.id, task.id, "agent");
+    const run = store.runs().start({ actor: BOT, scope: "queue" });
+    plan.update(idea.id, { horizon: next }, "vp", PERSON);
+    expect(store.instructions(task.id).find((rule) => rule.key === HORIZON_PLAN_KEY)?.source.issueId).toBe(next);
+    expect(store.runs().status(run.id).instructionsChanged).toMatchObject([
+      { issueId: task.id, key: HORIZON_PLAN_KEY, instructions: true, revision: null },
+    ]);
+  });
+
   it("reaches every ticket wherever horizon-run does, and the horizon itself", () => {
     plan.setHorizonRun(now, { mode: "work" }, "vp", PERSON);
     plan.setHorizonRun(next, { mode: "epic" }, "vp", PERSON);

@@ -113,8 +113,9 @@ ticket beneath <ref>: its descendants, and for a milestone its members and
 their descendants. Nearest first: the ticket's own, its parents' (nearest
 first), its milestone's, then the run's own; on a key two of them share, the
 nearest wins. "staple instructions <ref>" prints what applies to a ticket.
-Editing one raises instructions_changed, and a live run reports the change on
-its next take (instructionsChanged) and in run status.
+Editing a rule or moving a ticket so its effective rules change raises
+instructions_changed. A live run reports the change in run status and on its
+next take (instructionsChanged).
 
 Runs are local to this machine and never synchronized; their events
 (run_started, run_stopped, run_state_changed, run_ticket_taken,
@@ -130,7 +131,7 @@ export function readRunInstructionFiles(files: readonly string[]): RunInstructio
 }
 
 function instructionChangeLine(change: InstructionChange): string {
-  const what = change.instructions ? `r${change.revision ?? "?"}` : "no longer instructions";
+  const what = !change.instructions ? "no longer instructions" : change.revision === null ? "in effect" : `r${change.revision}`;
   return `instructions changed: ${change.ref ?? change.issueId} ${change.key} ${what}${change.actor ? ` by ${change.actor}` : ""} at ${change.at}`;
 }
 

@@ -22,6 +22,7 @@
  *  - Derived facts are never stored: stage beyond maturity, progress, actual dates, forecast,
  *    lateness and a horizon's members are read or rebuilt from the work every time.
  */
+import { trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -998,7 +999,7 @@ export class PlanStore {
    * Then every horizon whose plan hold the write changed re-derives (`rederivePlanHolds`).
    */
   private settleMembership(actor: string | null): void {
-    const changed = rebuildPlanMembers(this.db);
+    const changed = rebuildPlanMembers(this.db, (ids) => trackInstructionMoves(this.store, ids, actor));
     if (changed.length > 0) this.store.rederiveMilestones(changed, "plan", actor);
     this.store.rederivePlanHolds("plan", actor);
   }
