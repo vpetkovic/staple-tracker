@@ -332,6 +332,23 @@ export function registerFeatureFlag(flag: LabFlagDefinition): LabFlagDefinition 
   return frozen;
 }
 
+/**
+ * TEST ONLY: reserve a fixture id as one that left Labs, as an entry in `RETIRED_FLAGS` would.
+ * Judged by the same invariants against the whole registry first. Refused outside a test process.
+ */
+export function registerRetiredFlag(entry: RetiredFlag): RetiredFlag {
+  if (!inTestProcess()) {
+    throw new Error("labs registry: registerRetiredFlag is for tests; a retired id is an entry in RETIRED_FLAGS in src/core/labs-registry.ts");
+  }
+  const frozen: RetiredFlag = Object.freeze({ ...entry });
+  assertLabRegistryConsistent(flags, [...retired, frozen]);
+  retired.push(frozen);
+  retiredById.set(frozen.id, frozen);
+  // STAPLE_LABS is judged against the registry: an entry naming this id no longer applies.
+  labsEnvParsed = null;
+  return frozen;
+}
+
 // ---------------------------------------------------------------- the effective state
 
 /** What one store holds for a flag. */

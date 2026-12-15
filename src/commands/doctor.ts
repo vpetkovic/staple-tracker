@@ -67,6 +67,8 @@ import { QUARANTINE_DIVERGENCE_MS, divergedQuarantine, readQuarantine } from "..
 import { recordedRepositoryPrefix } from "../core/cloud/repository-prefix.js";
 import { readMeta, snapshotPathFor } from "../core/open.js";
 import { WorkspaceStore } from "../core/store.js";
+import { LAB_ID_PATTERN, LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labsEnvironment, retiredFlag, type LabScope } from "../core/labs-registry.js";
+import { settingKeyFromMetaKey, settingMetaKey } from "../core/settings-registry.js";
 import { StapleError } from "../core/types.js";
 import {
   defaultBinDir,
@@ -1181,6 +1183,157 @@ function checkSyncQuarantine(dir: string, find: FindWorkspace): CheckResult {
 }
 
 /**
+ * What this process, this computer and this workspace hold for experiments (`labs-registry.ts`)
+ * that the running build does not apply: `STAPLE_LABS` overrides and the entries it ignores,
+ * `labs` ids in `config.json` and `labs.<id>` rows in the workspace that are from a newer staple,
+ * belong to the other scope, cannot be read, or name a flag that graduated, retired or left Labs.
+ *
+ * A report and never a repair, and on purpose: a graduated or retired row is never read, and it is
+ * never deleted either, because a synced delete would switch the feature off on an older device
+ * that still gates on it. There is no `--fix` for this check, and none may be added.
+ */
+type LabEntryKind = "unknown" | "other-scope" | "unreadable" | "graduated" | "retired" | "left";
+
+interface LabEntry {
+  /** As stored: `labs.<id>` in a workspace, the id inside `config.json`'s `labs`. */
+  key: string;
+  id: string;
+  kind: LabEntryKind;
+  /** The stored value as JSON text, exactly as kept. */
+  stored: string;
+  /** One sentence for the human report. */
+  note: string;
+}
+
+/** Why a stored entry for `id` in a `scope` store is not one this build reads, or null when it is. */
+function classifyLabEntry(id: string, scope: LabScope): { kind: LabEntryKind; note: string } | null {
+  // The id grammar is fixed forever, so no staple, newer or older, writes or reads such an id.
+  if (!LAB_ID_PATTERN.test(id)) return { kind: "unknown", note: "not a valid experiment id, so no staple reads it: kept unread" };
+  const flag = labFlag(id);
+  if (flag) {
+    if (flag.scope !== scope) {
+      return { kind: "other-scope", note: `${flag.scope === "workspace" ? "a workspace" : "a computer"} experiment, which is never read from here` };
+    }
+    if (flag.stage === "graduated") return { kind: "graduated", note: `graduated in ${flag.graduatedIn}: on for everybody, the row kept unread` };
+    if (flag.stage === "retired") return { kind: "retired", note: `retired in ${flag.removedIn}: off for everybody, the row kept unread` };
+    return isActiveLabFlag(flag) ? null : { kind: "unknown", note: "not an experiment this staple reads" };
+  }
+  const gone = retiredFlag(id);
+  if (gone) return { kind: "left", note: `left Labs in ${gone.in} (${gone.outcome}): nothing reads it, the row kept unread` };
+  return { kind: "unknown", note: "not an experiment this staple knows, likely from a newer staple: kept unread" };
+}
+
+function describeLabEntries(where: string, entries: readonly LabEntry[]): string {
+  return `${where}: ${entries.map((entry) => `${entry.key} = ${entry.stored} (${entry.note})`).join("; ")}`;
+}
+
+function checkLabs(dir: string, find: FindWorkspace): CheckResult {
+  const id = "labs";
+  const title = "Experiments";
+
+  const env = labsEnvironment();
+  const overrides = [...env.overrides].map(([flag, on]) => ({ id: flag, on }));
+  const ignored = env.ignored.map((item) => ({ entry: item.entry, id: item.id, reason: item.reason, message: item.message }));
+
+  // This computer: the ids in config.json's labs this build does not read.
+  const home = resolveHome().path;
+  let computer: { path: string; refusal: string | null; entries: LabEntry[] };
+  try {
+    const loaded = readConfig(home);
+    const entries: LabEntry[] = [];
+    for (const flagId of loaded.unknownLabIds) {
+      const why = classifyLabEntry(flagId, "computer") ?? { kind: "unknown" as const, note: "not read by this staple" };
+      entries.push({ key: flagId, id: flagId, ...why, stored: JSON.stringify(loaded.labsRaw[flagId]) ?? "null" });
+    }
+    computer = { path: loaded.path, refusal: null, entries };
+  } catch (error) {
+    computer = { path: join(home, "config.json"), refusal: message(error), entries: [] };
+  }
+
+  // This workspace: every labs.* row, through a read-only handle.
+  let workspace: { dbPath: string | null; note: string | null; entries: LabEntry[] };
+  let found: FoundWorkspace | null = null;
+  let unresolved: string | null = null;
+  try {
+    found = find(dir);
+  } catch (error) {
+    unresolved = `The current workspace does not resolve: ${message(error)}`;
+  }
+  if (!found) {
+    workspace = { dbPath: null, note: unresolved ?? `No staple workspace at or above ${dir}.`, entries: [] };
+  } else {
+    const db = readOnlyDb(found.dbPath);
+    try {
+      const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== undefined;
+      // A database with no settings table holds no experiment; the schema check reports what it is.
+      const rows = !hasMeta ? [] : db
+        .prepare("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key")
+        .all(settingMetaKey(LAB_KEY_PREFIX), settingMetaKey(`${LAB_KEY_PREFIX.slice(0, -1)}/`)) as Array<{ key: string; value: string }>;
+      // The store's own decoder judges an experiment's row, so doctor and a gate never disagree.
+      const probe = new WorkspaceStore(db, "", "");
+      const named = new WorkspaceStore(db, (hasMeta ? readMeta(probe, "slug") : null) ?? basename(found.root), "");
+      const entries: LabEntry[] = [];
+      for (const row of rows) {
+        const key = settingKeyFromMetaKey(row.key) ?? row.key;
+        const flagId = key.slice(LAB_KEY_PREFIX.length);
+        const why = classifyLabEntry(flagId, "workspace");
+        if (why) {
+          entries.push({ key, id: flagId, ...why, stored: row.value });
+          continue;
+        }
+        const unreadable = named.labFlagState(flagId).unreadable;
+        if (unreadable) {
+          const forced = env.overrides.get(flagId);
+          const reads = forced === undefined ? "the experiment reads as off" : `the experiment reads as off in every process STAPLE_LABS does not force (this one forces it ${forced ? "on" : "off"})`;
+          entries.push({ key, id: flagId, kind: "unreadable", stored: row.value, note: `${unreadable.replace(/\.$/, "")}; ${reads}` });
+        }
+      }
+      workspace = { dbPath: found.dbPath, note: null, entries };
+    } finally {
+      db.close();
+    }
+  }
+
+  const data = { env: { raw: env.raw, overrides, ignored }, computer, workspace };
+  const attention = (entry: LabEntry) => entry.kind === "unknown" || entry.kind === "other-scope" || entry.kind === "unreadable";
+  const kept = (entry: LabEntry) => !attention(entry);
+
+  const warnings: string[] = [];
+  if (overrides.length > 0) {
+    warnings.push(
+      `STAPLE_LABS forces ${overrides.map((item) => `${item.id} ${item.on ? "on" : "off"}`).join(", ")} in this process only; ` +
+        "nothing stored changes, and every other process reads the stored values",
+    );
+  }
+  if (ignored.length > 0) warnings.push(`STAPLE_LABS entries not applied: ${ignored.map((item) => item.message).join("; ")}`);
+  if (computer.refusal !== null) warnings.push(`${computer.path} cannot be read, so every computer experiment reads as off: ${computer.refusal}`);
+  const computerAttention = computer.entries.filter(attention);
+  if (computerAttention.length > 0) warnings.push(describeLabEntries(`${computer.path} labs`, computerAttention));
+  const workspaceAttention = workspace.entries.filter(attention);
+  if (workspaceAttention.length > 0) warnings.push(describeLabEntries(`workspace ${workspace.dbPath}`, workspaceAttention));
+
+  const keptEntries = [...computer.entries.filter(kept), ...workspace.entries.filter(kept)];
+  const keptLine =
+    keptEntries.length > 0
+      ? `Kept, never read and never deleted (a delete would sync and switch the feature off on an older device): ` +
+        keptEntries.map((entry) => `${entry.key} = ${entry.stored} (${entry.note})`).join("; ") + "."
+      : "";
+
+  if (warnings.length > 0) {
+    const sentences = warnings.map((warning) => warning.replace(/\.+$/, "")).join(". ");
+    return result(id, title, "warn", `${sentences}.${keptLine ? ` ${keptLine}` : ""} Reported only: doctor never rewrites or deletes an experiment's value.`, data);
+  }
+  const scopes = workspace.dbPath === null ? `${workspace.note} ` : "";
+  return result(
+    id,
+    title,
+    "pass",
+    `${scopes}No STAPLE_LABS override, and every stored experiment value is one this staple reads.${keptLine ? ` ${keptLine}` : ""}`,
+    data,
+  );
+}
+
+/**
  * Can the UI bind its configured port?
  *
  * A child process, because there is no synchronous bind API and this CLI's
@@ -1388,6 +1541,7 @@ function diagnose(options: { dir?: string; db?: string; ws?: string }): { report
     guard("queue", "Pickup queue", () => checkQueue(dir, find)),
     guard("repository-prefix", "Repository prefix", () => checkRepositoryPrefix(dir, find)),
     guard("sync-quarantine", "Synchronized entities waiting", () => checkSyncQuarantine(dir, find)),
+    guard("labs", "Experiments", () => checkLabs(dir, find)),
     guard("ui-port", "UI port", checkUiPort),
     guard("runtime", "Installed runtime", checkRuntime),
     guard("ui-assets", "UI bundle", checkUiAssets),

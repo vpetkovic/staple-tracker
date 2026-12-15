@@ -118,6 +118,7 @@ describe("the JSON contract", () => {
       "queue",
       "repository-prefix",
       "sync-quarantine",
+      "labs",
       "ui-port",
       "runtime",
       "ui-assets",
@@ -242,7 +243,7 @@ describe("read-only by default", () => {
     expect(workspace.detail).toContain("Ambiguous workspace");
     expect(workspace.data.ambiguous).toBe(true);
     // Every other check still ran — a guard per check, not one try around the run.
-    expect(parsed.checks).toHaveLength(19);
+    expect(parsed.checks).toHaveLength(20);
     expect(parsed.checks.find((c) => c.id === "node-runtime")!.status).toBe("pass");
   }, 60_000);
 });
@@ -576,6 +577,94 @@ describe("the queue check", () => {
 });
 
 // ------------------------------------------------------------ human output
+
+// -------------------------------------------------------------- experiments
+
+/**
+ * The read-only `labs` check, through the CLI and the shipped registry, which declares no
+ * experiment: every `labs.*` row and every `config.json` labs id is one this build does not know,
+ * as a row synced from a newer staple is. Reported, and never repaired: a graduated or retired
+ * row deleted here would sync, and switch the feature off on an older device.
+ * `doctor-labs.test.ts` covers every kind of entry with fixture experiments.
+ */
+describe("the labs check", () => {
+  let labsHome: string;
+  let labsRoot: string;
+  let labsRepo: string;
+  const rows = {
+    "setting:labs.fromNewer": '{"v":1,"value":true}',
+    "setting:labs.alsoNewer": '{"v":1,"value":false}',
+  };
+  const config = `${JSON.stringify({ schemaVersion: 1, labs: { newerOnThisComputer: true } }, null, 2)}\n`;
+
+  beforeAll(() => {
+    labsHome = tempDir("a7-doctor-labs-home");
+    labsRoot = tempDir("a7-doctor-labs-root");
+    labsRepo = join(labsRoot, "labsrepo");
+    mkdirSync(labsRepo, { recursive: true });
+    expect(runCliAt(labsRepo, ["init"], { STAPLE_HOME: labsHome }).status).toBe(0);
+    const db = new DatabaseSync(join(labsRepo, ".staple", "staple.db"));
+    for (const [key, value] of Object.entries(rows)) db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(key, value);
+    db.close();
+    writeFileSync(join(labsHome, "config.json"), config);
+  }, 60_000);
+
+  afterAll(() => {
+    removeDir(labsHome);
+    removeDir(labsRoot);
+  });
+
+  const storedRows = () => {
+    const db = new DatabaseSync(join(labsRepo, ".staple", "staple.db"), { readOnly: true });
+    try {
+      return db.prepare("SELECT key, value FROM meta WHERE key LIKE 'setting:labs.%' ORDER BY key").all();
+    } finally {
+      db.close();
+    }
+  };
+
+  it("passes on a workspace and a computer with no experiment stored", () => {
+    expect(check("labs")).toMatchObject({ status: "pass", fix: null, data: { env: { raw: null, overrides: [], ignored: [] } } });
+  }, 40_000);
+
+  it("warns about rows and config ids from a newer staple and an unknown STAPLE_LABS entry, changing nothing", () => {
+    const homeBefore = stateTree(labsHome);
+    const repoBefore = stateTree(labsRepo);
+    const result = runCliAt(labsRepo, ["doctor", "--json"], { STAPLE_HOME: labsHome, STAPLE_LABS: "fromNewer" }, 30_000);
+    expect(result.status).toBe(0);
+    const found = (JSON.parse(result.stdout.trim()) as DoctorReport).checks.find((c) => c.id === "labs")!;
+    expect(found.status).toBe("warn");
+    expect(found.fix).toBeNull();
+    expect(found.data.env).toMatchObject({ raw: "fromNewer", overrides: [], ignored: [{ id: "fromNewer", reason: "unknown" }] });
+    expect((found.data.workspace as { entries: unknown[] }).entries).toEqual([
+      expect.objectContaining({ key: "labs.alsoNewer", kind: "unknown", stored: '{"v":1,"value":false}' }),
+      expect.objectContaining({ key: "labs.fromNewer", kind: "unknown", stored: '{"v":1,"value":true}' }),
+    ]);
+    expect((found.data.computer as { entries: unknown[] }).entries).toEqual([
+      expect.objectContaining({ key: "newerOnThisComputer", kind: "unknown", stored: "true" }),
+    ]);
+    expect(found.detail).toContain("labs.fromNewer");
+    expect(found.detail).toContain("newerOnThisComputer");
+    expect(stateTree(labsHome)).toEqual(homeBefore);
+    expect(stateTree(labsRepo)).toEqual(repoBefore);
+  }, 40_000);
+
+  it("has no repair: --fix --only labs --yes is refused, and every row is still there", () => {
+    const before = storedRows();
+    const result = runCliAt(labsRepo, ["doctor", "--fix", "--only", "labs", "--yes"], { STAPLE_HOME: labsHome }, 30_000);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("is not a repairable check");
+    expect(FIXABLE_CHECKS).not.toContain("labs");
+    expect(storedRows()).toEqual(before);
+    expect(storedRows()).toHaveLength(2);
+    expect(readFileSync(join(labsHome, "config.json"), "utf8")).toBe(config);
+  }, 40_000);
+
+  it("names experiments in the human report", () => {
+    const result = runCliAt(labsRepo, ["doctor"], { STAPLE_HOME: labsHome }, 30_000);
+    expect(result.stdout).toMatch(/! labs\s+.*labs\.fromNewer = \{"v":1,"value":true\}/);
+  }, 40_000);
+});
 
 describe("human output", () => {
   it("groups results and ends with the exact repair commands", () => {
