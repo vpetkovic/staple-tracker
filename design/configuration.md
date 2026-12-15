@@ -654,7 +654,18 @@ without that entry; `none: it was removed` for a retired one.
   `surfaceFlagSources()` and opens no workspace.
 - **The web UI** reads `/api/bootstrap`'s `labs` map, `{ computer: { id: on },
   workspaces: { slug: { id: on } } }`, refetched with the session, to decide what it
-  draws. Settings → Labs reads the full report from `GET /api/labs`.
+  draws; a map, workspace or id it does not carry reads as off. A view that exists
+  because of an experiment is named in `VIEW_GATES` in `src/ui/app/src/lib/labs.ts`
+  (`view -> { flag, scope }`; `test/labs-view-gates.test.ts` checks each entry against
+  the registry, which must give the flag the `ui` surface and the same scope). Such a
+  view is listed on the rail, the More sheet and the palette while its experiment is on
+  in at least one workspace in scope, and never in the rail's fixed top zone or the
+  phone's tab bar. The top bar draws a dashed stage tag beside its name that opens its
+  Labs row. A link to it while it is off renders a locked state in place, never a
+  redirect or a 404. On All workspaces, with the experiment on in some workspaces
+  only, the view shows just those (`useGatedWorkspaces()`), and a slim line under the
+  top bar names the ones left out. Settings → Labs reads the full report from
+  `GET /api/labs`.
 
 **Off hides a surface; it never guards data.** Integrity checks, protection guards,
 schema migrations and sync stay active whatever an experiment says. Turning one off
@@ -714,8 +725,10 @@ everybody) or `retired` (off for everybody). Two rules hold at every step:
 4. **Gate its surfaces** in `gatedBy` (`src/core/labs-gates.ts`): each MCP tool, CLI
    command and HTTP route that exists only for it, each listed in its `surfaces`.
    Behaviour inside shared paths reads `labFlagState` or `assertLabFlag` through the
-   store's settings snapshot, never a fresh settings read per row or per call. Views
-   read the bootstrap's `labs` map.
+   store's settings snapshot, never a fresh settings read per row or per call. A view
+   that exists for it is one `VIEW_GATES` entry in `src/ui/app/src/lib/labs.ts`, and
+   on All workspaces it shows only the workspaces `useGatedWorkspaces()` answers; any
+   other part of the page reads the bootstrap's `labs` map.
 5. **Write the help with the behaviour.** CLI `--help`, the MCP tool descriptions and
    the docs say what the command does while the experiment is on and that it refuses
    with `feature_off` while it is off.
@@ -735,8 +748,8 @@ everybody) or `retired` (off for everybody). Two rules hold at every step:
    `labs.<id>` setting goes away, and the rows stay as unknown keys. Say so in the
    release notes; Settings → Labs lists it under "No longer experiments" for two minor
    releases.
-2. Remove its `gatedBy` entries and the checks that read it in the same release: they
-   always pass now. An experiment graduates only once everything in its own `requires`
+2. Remove its `gatedBy` and `VIEW_GATES` entries and the checks that read it in the
+   same release: they always pass now. An experiment graduates only once everything in its own `requires`
    has graduated, or after it drops those requirements. Experiments that require it may
    stay experiments for now: it reads as on for them.
 3. Do not add a public opt-out, such as a `--no-<feature>` flag or a setting with the
@@ -753,8 +766,8 @@ everybody) or `retired` (off for everybody). Two rules hold at every step:
 
 1. Set `stage: "retired"` and `removedIn` to the release. It is off for everybody and
    its stored rows are no longer read. What it made stays, as its `whenOff` promised;
-   remove its code, its gates (a gate on a retired flag is refused at import) and its
-   surfaces. Every experiment that requires it drops the requirement in the same
+   remove its code, its gates (a gate on a retired flag is refused at import, and
+   `test/labs-view-gates.test.ts` admits only experiments in `VIEW_GATES`) and its surfaces. Every experiment that requires it drops the requirement in the same
    release, whether it stays an experiment or is retired too: no flag may require a
    retired one.
 2. A migration it shipped stays: migrations are never undone, and its tables stay

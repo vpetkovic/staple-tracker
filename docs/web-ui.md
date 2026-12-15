@@ -312,6 +312,14 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   - A change from the CLI, another tab or another device appears within one refresh.
   - With no experiments the page says so. Experiments that recently became part of
     staple or were removed are listed under *No longer experiments*.
+- **A view that belongs to an experiment** appears in the rail, the More sheet and the
+  palette only while the experiment is on, and wears its stage tag (*Experimental* or
+  *Beta*) beside its name in the top bar; the tag opens its row in Labs. A link to it
+  while it is off opens a calm locked page that says what is kept, with *Open Labs
+  settings* and, when it is on in another workspace, *Go to* that workspace. It never
+  redirects. On *All workspaces* it shows
+  only the workspaces where the experiment is on, with one line naming the ones it
+  leaves out. This version has no such view yet.
 
 ## Next
 
