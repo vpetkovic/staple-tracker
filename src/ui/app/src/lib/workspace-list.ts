@@ -76,7 +76,9 @@ export function readWorkspaceList(version: string | null): Promise<void> {
   reading = version;
   return getCloudWorkspaces().then(
     (report) => {
-      if (reading === version) reading = undefined;
+      // A newer version was asked for while this one was in flight: its answer is the one that counts.
+      if (reading !== version) return;
+      reading = undefined;
       const rows = report.workspaces.map(project);
       const before = state.rows;
       publish({ version, rows });

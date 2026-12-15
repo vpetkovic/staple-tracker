@@ -855,6 +855,17 @@ export function App() {
     setWsState("");
   }, [knownWorkspaces, hubMode, ws, view]);
 
+  /**
+   * A view this page does not offer (Workspaces, on a page opened for one workspace) lands on
+   * Tasks, and the address says Tasks too: corrected, not navigated, so no Back step is left.
+   */
+  const pageMode = bootstrap.data?.mode;
+  useEffect(() => {
+    if (!pageMode || viewOffered(view, pageMode)) return;
+    correcting.current = true;
+    setView(DEFAULT_VIEW);
+  }, [pageMode, view]);
+
   const open = useCallback((workspace: string, ref: string) => setSelection({ workspace, ref }), []);
   const pin = useCallback(
     (workspace: string, ref: string, id: string) => setSelection((current) => pinSelection(current, { workspace, ref, id })),

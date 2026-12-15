@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { TopBar } from "@/components/AppShell";
 import { MoreSheetBody } from "@/components/nav/ViewTabBar";
-import { WorkspaceNoticeCard, noticesFor, removedNoticeCopy, type RemovedNotice } from "@/components/workspaces/WorkspaceNotice";
+import { WorkspaceNoticeCard, noticesFor, removedNoticeCopy, wasOnScreen, type RemovedNotice } from "@/components/workspaces/WorkspaceNotice";
 import { workspaceDialogCopy } from "@/components/workspaces/WorkspaceDialog";
 import { buildFilterContext } from "@/lib/filter-dimensions";
 import { emptyFilters } from "@/lib/filters";
@@ -267,6 +267,24 @@ describe("the removal notice", () => {
     expect(removedNoticeCopy(notice({ onScreen: true })).line).toBe("Its folder and tasks were not touched. Showing All workspaces.");
     expect(removedNoticeCopy(notice({ state: { kind: "added" } })).heading).toBe("docs-site is back on your list.");
     expect(removedNoticeCopy(notice({ state: { kind: "refused", message: "No folder at this path. Nothing was changed." } })).line).toBe("No folder at this path. Nothing was changed.");
+  });
+
+  it("says Showing All workspaces only while the page is still on All workspaces", () => {
+    const left = new Set(["infra-ops"]);
+    expect(wasOnScreen("infra-ops", "", left)).toBe(true);
+    // The person went to acme-app since: the page is not showing All workspaces.
+    expect(wasOnScreen("infra-ops", "acme-app", left)).toBe(false);
+    expect(wasOnScreen("docs-site", "docs-site", new Set())).toBe(true);
+    expect(wasOnScreen("docs-site", "", new Set())).toBe(false);
+  });
+
+  it("words a workspace without a folder, and one whose folder went missing while on screen", () => {
+    expect(removedNoticeCopy(notice({ folder: null })).line).toBe("Its tasks were not touched.");
+    const missing = removedNoticeCopy(notice({ kind: "missing", slug: "infra-ops", folder: null, onScreen: true }));
+    expect(missing).toEqual({ heading: "infra-ops is not where it was.", line: "Its folder is not where your list says, so nothing was removed. Showing All workspaces." });
+    const card = at(1440, <WorkspaceNoticeCard notice={notice({ kind: "missing", slug: "infra-ops", onScreen: true })} onAddBack={noop} onOpen={noop} onManage={noop} onDismiss={noop} />);
+    expect(card).toContain(">Manage workspaces</button>");
+    expect(card).not.toContain("Add it back");
   });
 
   it("offers Add it back for a workspace with a folder, and none for one without", () => {

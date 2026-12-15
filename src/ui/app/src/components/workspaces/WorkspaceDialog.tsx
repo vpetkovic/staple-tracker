@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSessionNav } from "@/lib/session";
 import type { WorkspaceDialogRequest } from "@/lib/shell-events";
+import { useReturnFocus } from "@/lib/return-focus";
 
 interface DialogCopy {
   title: string;
@@ -56,12 +57,30 @@ export function workspaceDialogCopy(request: WorkspaceDialogRequest, host: { nam
   }
 }
 
+/**
+ * Where the focus goes when the dialog closes: where it was when it opened, else the workspace
+ * switcher's trigger. The switcher's "Add workspace…" row is gone by the time the dialog closes
+ * (its list closed to open this), and the focus must not fall to the page's body.
+ */
+function useFocusBack(): (event: Event) => void {
+  const back = useReturnFocus(true);
+  return (event) => {
+    back(event);
+    if (event.defaultPrevented) return;
+    const trigger = document.querySelector<HTMLElement>("button[data-workspace-switcher]");
+    if (!trigger) return;
+    event.preventDefault();
+    trigger.focus();
+  };
+}
+
 export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceDialogRequest; onOpenChange: (open: boolean) => void }) {
   const session = useSessionNav();
   const copy = workspaceDialogCopy(request, session.host);
+  const focusBack = useFocusBack();
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent data-workspace-dialog={request.mode} className={`sm:max-w-lg ${PHONE_SHEET_CLASS}`}>
+      <DialogContent data-workspace-dialog={request.mode} className={`sm:max-w-lg ${PHONE_SHEET_CLASS}`} onCloseAutoFocus={focusBack}>
         <DialogHeader>
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription>{copy.description}</DialogDescription>
@@ -73,7 +92,9 @@ export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceD
               <CommandLine text={step.command} className="w-full" />
             </div>
           ))}
-          <p className="m-0 text-label text-text-tertiary">The new workspace appears here by itself, in every open tab.</p>
+          <p className="m-0 text-label text-text-tertiary">
+            {request.mode === "locate" ? "Your list updates here by itself, in every open tab." : "The new workspace appears here by itself, in every open tab."}
+          </p>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>

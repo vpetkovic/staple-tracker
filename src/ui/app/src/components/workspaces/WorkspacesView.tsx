@@ -15,14 +15,20 @@ import { EmptyState, LoadingState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { useWorkspaceAttention } from "@/components/nav/nav-shared";
 import type { AuthError } from "@/lib/api";
-import { useSessionNav } from "@/lib/session";
+import { machineName, useSessionNav } from "@/lib/session";
 import { openWorkspaceDialog } from "@/lib/shell-events";
 import { useWorkspaceList, workspaceFolderOf, type ListedWorkspace } from "@/lib/workspace-list";
 import { cn } from "@/lib/utils";
 
 /** What a row that needs attention says about itself. */
-export function attentionChip(row: Pick<ListedWorkspace, "path">): string {
-  return row.path ? "Folder not found" : "Not on this computer";
+export function attentionChip(row: Pick<ListedWorkspace, "path">, host: { name: string; remote: boolean } | null | undefined = null): string {
+  return row.path ? "Folder not found" : `Not on ${machineWords(host)}`;
+}
+
+/** "this computer" on it, its name from another device: whose folders these are. */
+function machineWords(host: { name: string; remote: boolean } | null | undefined): string {
+  const name = machineName(host);
+  return name === "This computer" ? "this computer" : name;
 }
 
 /** Where a workspace lives, as the row shows it: its folder, or that Staple keeps it. */
@@ -98,7 +104,7 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
                 </span>
                 <span className="flex min-w-0 items-center gap-1.5 text-label text-text-secondary">
                   <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--status-task-todo)] forced-color-adjust-none" />
-                  {attentionChip(row)}
+                  {attentionChip(row, session.host)}
                   {row.path ? (
                     <span className="truncate font-mono text-caption text-text-tertiary" title={row.path}>
                       · was at {locationText(row)}
@@ -114,7 +120,7 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
           ))}
         </Group>
       ) : null}
-      <Group label="On this computer" count={here.length}>
+      <Group label={`On ${machineWords(session.host)}`} count={here.length}>
         {here.map((row) => {
           const folder = workspaceFolderOf(row.path);
           return (

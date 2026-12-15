@@ -74,6 +74,23 @@ describe("the list of workspaces", () => {
     stop();
   });
 
+  it("drops an answer that arrives after a newer version was asked for, so no false removal is heard", async () => {
+    const heard: string[][] = [];
+    const stop = onWorkspacesRemoved((removed) => heard.push(removed.map((entry) => entry.slug)));
+    getCloudWorkspaces.mockResolvedValueOnce(report(row("acme-app")));
+    await readWorkspaceList("v1");
+    let answerV2!: (value: unknown) => void;
+    getCloudWorkspaces.mockReturnValueOnce(new Promise((resolve) => (answerV2 = resolve)));
+    const v2 = readWorkspaceList("v2");
+    // v3 (docs-site added) answers first; v2's late answer, without docs-site, must not undo it.
+    getCloudWorkspaces.mockResolvedValueOnce(report(row("acme-app"), row("docs-site")));
+    await readWorkspaceList("v3");
+    answerV2(report(row("acme-app")));
+    await v2;
+    expect(heard).toEqual([]);
+    stop();
+  });
+
   it("keeps what it had when a read fails, and asks again at the next version", async () => {
     getCloudWorkspaces.mockResolvedValueOnce(report(row("acme-app")));
     await readWorkspaceList("v1");

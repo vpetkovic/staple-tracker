@@ -20,7 +20,7 @@
  * reach All workspaces on a page that can switch.
  */
 import { Check, ExternalLink, LayoutGrid } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CommandLine } from "@/components/plain/States";
@@ -119,13 +119,22 @@ export function AllWorkspacesDoor() {
   useEffect(() => {
     if (open) check();
   }, [open, check]);
+  // "Check again" that finds a page turns the button into the link: the focus moves onto it rather than to the page's body.
+  const link = useRef<HTMLAnchorElement>(null);
+  const wasOpen = useRef(false);
+  if (open) wasOpen.current = true;
+  useEffect(() => {
+    if (state.kind !== "link" || !wasOpen.current) return;
+    wasOpen.current = false;
+    link.current?.focus();
+  }, [state.kind]);
   const iconClass =
     "relative flex size-7 shrink-0 items-center justify-center rounded-[6.4px] text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground focus-ring-inset data-[state=open]:bg-surface-hover pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-2 pointer-coarse:before:content-['']";
   if (state.kind === "link") {
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <a href={state.url} aria-label={label.name} data-all-workspaces-door="link" className={iconClass}>
+          <a ref={link} href={state.url} aria-label={label.name} data-all-workspaces-door="link" className={iconClass}>
             <LayoutGrid aria-hidden className="size-4" />
           </a>
         </TooltipTrigger>

@@ -615,6 +615,31 @@ export function filterCommands(commands: readonly PaletteCommand[], query: strin
   return scored.map(({ command }) => command);
 }
 
+/**
+ * The palette's two lists of commands for a query: the Workspaces group and the rest, and
+ * which leads. The group leads when its best match is the palette's best match ("docs" puts
+ * "Switch to docs-site" first, so Enter switches); with no query the rest lead, as before.
+ * Within the group, commands that match about as well keep the group's own order (the verbs,
+ * Manage, Locate, then the switches): "works" lists Add workspace… first rather than whichever
+ * switch's keywords score a hair higher.
+ */
+export function paletteGroups(
+  commands: readonly PaletteCommand[],
+  query: string,
+): { others: PaletteCommand[]; workspaces: PaletteCommand[]; workspacesFirst: boolean } {
+  const ranked = filterCommands(commands, query);
+  const others = ranked.filter((command) => command.group !== "workspace");
+  let workspaces = ranked.filter((command) => command.group === "workspace");
+  const trimmed = query.trim();
+  if (trimmed !== "") {
+    const index = new Map(commands.map((command, at) => [command.id, at]));
+    const band = (command: PaletteCommand) =>
+      Math.floor(Math.max(fuzzyScore(trimmed, command.label) ?? 0, fuzzyScore(trimmed, command.keywords) ?? 0) / 100);
+    workspaces = [...workspaces].sort((a, b) => band(b) - band(a) || index.get(a.id)! - index.get(b.id)!);
+  }
+  return { others, workspaces, workspacesFirst: trimmed !== "" && ranked[0]?.group === "workspace" };
+}
+
 /** The assignee and handoff-risk filter commands. */
 function pushIssueFilters(commands: PaletteCommand[], context: PaletteContext): void {
   commands.push({

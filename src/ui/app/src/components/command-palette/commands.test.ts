@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import type { Issue, IssueRow, IssueStatus } from "../../lib/types";
 import {
   buildCommands,
+  paletteGroups,
   filterCommands,
   fuzzyScore,
   issueCommand,
@@ -304,6 +305,30 @@ describe("buildCommands", () => {
     expect(new Set(ids).size).toBe(ids.length);
     // Manage workspaces is the one way to the view: no second "Go to Workspaces".
     expect(buildCommands(context({ hub: true })).some((c) => c.label === "Go to Workspaces")).toBe(false);
+  });
+
+  it("leads with the Workspaces group when its best match is the palette's best, keeping its own order among close matches", () => {
+    const all = buildCommands(
+      context({ hub: true, ws: "acme-app", workspaces: [{ slug: "acme-app", prefix: "ACM" }, { slug: "docs-site", prefix: "DOC" }, { slug: "vitness", prefix: "VIT" }], needsAttention: [{ slug: "infra-ops" }] }),
+    );
+    // "docs": Enter switches to docs-site, as before the group existed.
+    const docs = paletteGroups(all, "docs");
+    expect(docs.workspacesFirst).toBe(true);
+    expect(docs.workspaces[0]!.label).toBe("Switch to docs-site");
+    // "works": the verbs first, in the group's order, then Manage and Locate, then the switches.
+    const works = paletteGroups(all, "works");
+    expect(works.workspacesFirst).toBe(true);
+    expect(works.workspaces.slice(0, 5).map((c) => c.label)).toEqual([
+      "Add workspace…",
+      "Find workspaces in a folder…",
+      "Create a workspace without a folder…",
+      "Manage workspaces",
+      "Locate infra-ops…",
+    ]);
+    // No query: Actions lead, as the palette always opened.
+    expect(paletteGroups(all, "").workspacesFirst).toBe(false);
+    expect(paletteGroups(buildCommands(context({ hub: false })), "open all").workspaces[0]!.label).toBe("Open All workspaces");
+    expect(paletteGroups(buildCommands(context({ hub: false })), "open all").workspacesFirst).toBe(true);
   });
 
   it("offers a page for one workspace only the door to the rest", () => {

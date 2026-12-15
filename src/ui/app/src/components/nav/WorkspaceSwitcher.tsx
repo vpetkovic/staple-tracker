@@ -43,7 +43,7 @@ import {
   switcherSearches,
   switcherTriggerLabel,
 } from "./switcher-model";
-import { useBackToClose } from "@/lib/back-to-close";
+import { useBackToClose, whenHistoryIsFree } from "@/lib/back-to-close";
 import { sharedRow, useSharedWorkspaces } from "@/lib/shared-workspaces";
 
 /**
@@ -194,7 +194,8 @@ function SwitcherFooter({ phone, onChosen }: { phone: boolean; onChosen: () => v
         data-switcher-footer="add"
         onSelect={() => {
           onChosen();
-          openWorkspaceDialog({ mode: "folder" });
+          // Once the list has closed and handed the focus back to its trigger, so the dialog returns it there.
+          whenHistoryIsFree(() => openWorkspaceDialog({ mode: "folder" }));
         }}
         className={row}
       >
