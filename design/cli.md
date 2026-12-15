@@ -154,10 +154,12 @@ when a recorded all-workspaces server answers, and null when none does.
 
 **Bare `staple`** makes a new workspace only inside a Git checkout, through the
 same `performSetup` as `staple init`. In any other folder it writes nothing: at
-a terminal it prints why and serves every workspace, opening `/?add=<folder>`
-(the page does not read `add` yet, so it lands as `/` does and the folder is
-added from Workspaces); with no terminal it exits 2 and names `staple init --yes`
-and `staple open`. When the launch would serve one workspace (`openScope=workspace`,
+a terminal it prints why and serves every workspace, opening `/?add=<folder>`:
+the page opens on Workspaces with Add workspace on *From a folder*, that folder
+in the path field and its read-only preview on screen, and takes `add` out of the
+address so a reload does not open the dialog again (a page for one workspace
+ignores it). Nothing is written until the person confirms in the dialog. With no
+terminal it exits 2 and names `staple init --yes` and `staple open`. When the launch would serve one workspace (`openScope=workspace`,
 `STAPLE_DB`) there is no page to open, and it exits 2 the same way. `/`, the home
 folder and the staple home open the page with nothing passed. A workspace at or
 above the folder is opened, never nested.

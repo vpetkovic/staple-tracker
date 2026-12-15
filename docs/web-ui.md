@@ -325,7 +325,10 @@ folder**, or create one without a folder, find the ones already in a folder, or
 join from a teammate's link.
 
 **Add workspace** (the top bar's button on this page, the switcher's *Add
-workspace…*, `N` on the page, or `⌘K`) opens a dialog with four tabs:
+workspace…*, `N` on the page, or `⌘K`) opens a dialog with four tabs. Bare
+`staple` run in a folder that is not a Git repository opens the page here with
+the dialog on *From a folder* and that folder already chosen, its preview on
+screen; nothing is written until you confirm.
 
 - **From a folder.** Browse the folders of the computer that runs staple, or type
   a path: `~` is that computer's home folder and Tab completes the folder name.

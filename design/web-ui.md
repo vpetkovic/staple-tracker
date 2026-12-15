@@ -1766,7 +1766,12 @@ not touched." with **Add it back**.
 
 **The Add workspace dialog** (`WorkspaceDialog.tsx`; lazily loaded, like the
 other dialogs) opens from the top bar on Workspaces, the switcher's footer, the
-palette's *Workspaces* group and `N`. On a desk it is 920×640 with two panes:
+palette's *Workspaces* group and `N`, and from the address: `?add=<folder>` (bare
+`staple` outside a Git checkout) opens the page on Workspaces with the dialog on
+*From a folder* and that folder chosen as if its row were clicked, so the
+preview runs and nothing is written. The address loses `add` with
+`replaceState`, so a reload does not reopen it; a page for one workspace ignores
+it. On a desk it is 920×640 with two panes:
 the folder browser on the left, the live preview on the right, the consent line
 and the main button in the footer (⌘/Ctrl-Enter). On a phone it is a
 full-height sheet in two steps, *Use this folder* then the preview, with 16px
