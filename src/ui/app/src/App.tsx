@@ -463,6 +463,7 @@ export function App() {
   );
 
   const selectedMilestones = (filters.dims.milestone ?? []).join(",");
+  const hubPage = bootstrap.data?.mode === "hub";
   /** Which workspace each listed milestone lives in, so a selected one is read from there. */
   const milestoneHomes = useMemo(
     () => (milestoneList.data ?? []).map((entry) => `${entry.row.milestone.identifier}=${entry.ws}`).join(","),
@@ -473,10 +474,16 @@ export function App() {
       (milestoneHomes ? milestoneHomes.split(",") : []).map((pair) => pair.split("=") as [string, string]),
     );
     if (!selectedMilestones) return Promise.resolve(NO_MILESTONE_MEMBERS);
+    // On All workspaces a milestone not on the list (still loading, or done and hidden) has no
+    // known home, and the server will not guess one: it is read once the list names it.
+    const unhomed = hubPage && ws === "";
     return Promise.all(
-      selectedMilestones.split(",").map((ref) => getMilestone({ ws: homes.get(ref) ?? ws, ref }, signal)),
+      selectedMilestones
+        .split(",")
+        .filter((ref) => homes.has(ref) || !unhomed)
+        .map((ref) => getMilestone({ ws: homes.get(ref) ?? ws, ref }, signal)),
     );
-  }, [ws, selectedMilestones, milestoneHomes]);
+  }, [ws, selectedMilestones, milestoneHomes, hubPage]);
   const milestoneMembers = useResource<MilestoneView[]>(
     loadMilestoneMembers,
     [ws, selectedMilestones, milestoneHomes, version],

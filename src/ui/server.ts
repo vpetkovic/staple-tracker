@@ -1227,6 +1227,20 @@ export function startUiServer(options: UiOptions): UiHandle {
   }
 
   /**
+   * Whether the page that sent `req` is open from somewhere other than this server's own
+   * loopback origin. A page's own reads are same-origin GETs, which carry no Origin, and the
+   * page sends no Referer (`no-referrer`), and the tailnet forwarder rewrites Host to loopback;
+   * so the page says where it is open (`X-Staple-Page-Origin`, its `location.origin`), and a
+   * request's Origin answers when it has one. A display hint only: it opens nothing, so a
+   * spoofed value costs nothing. A request with neither (curl, the CLI) is local.
+   */
+  function viewedRemotely(req: IncomingMessage): boolean {
+    const said = req.headers["x-staple-page-origin"];
+    const origin = typeof said === "string" && said !== "" ? said : req.headers.origin;
+    return typeof origin === "string" && origin !== "" && origin !== "null" && !writeOrigins().includes(origin);
+  }
+
+  /**
    * THE WRITE RULE. A write is accepted when EITHER holds:
    *
    *   1. its Origin is absent (curl, the CLI) or this server's own loopback page; or
@@ -1246,23 +1260,6 @@ export function startUiServer(options: UiOptions): UiHandle {
    * preflight, so it must never stand in for the header on a write. The compare is the
    * same constant-time one the read gate uses.
    */
-  /**
-   * Whether the page that sent `req` is open from somewhere other than this server's own
-   * loopback origin: its Origin (sent on every write, and on a cross-origin read), else the
-   * origin of its Referer. A request with neither (curl, the CLI) is local.
-   */
-  function viewedRemotely(req: IncomingMessage): boolean {
-    let origin = req.headers.origin;
-    if (!origin && typeof req.headers.referer === "string") {
-      try {
-        origin = new URL(req.headers.referer).origin;
-      } catch {
-        origin = undefined;
-      }
-    }
-    return typeof origin === "string" && origin !== "" && !writeOrigins().includes(origin);
-  }
-
   function writeAllowed(req: IncomingMessage): boolean {
     const origin = req.headers.origin;
     if (!origin || writeOrigins().includes(origin)) return true;
@@ -1612,6 +1609,18 @@ export function startUiServer(options: UiOptions): UiHandle {
       bodies.set(req, body);
     }
     return body;
+  }
+
+  /** The `ws` a request's JSON body named, once the route has read it; undefined otherwise. */
+  async function bodyWorkspace(req: IncomingMessage): Promise<string | undefined> {
+    const raw = bodies.get(req);
+    if (!raw) return undefined;
+    try {
+      const named = (JSON.parse(await raw) as Record<string, unknown>).ws;
+      return typeof named === "string" && named !== "" ? named : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -2375,13 +2384,10 @@ export function startUiServer(options: UiOptions): UiHandle {
          * knew where it wrote (the Analytics cost model, written to its home), else
          * the `ws` query parameter.
          *
-         * KNOWN LIMIT, stated rather than hidden: a route that records nothing has
-         * its workspace read from the query string, because the body has not been
-         * parsed yet when this is registered. In single-workspace mode, every
-         * connected repository today, that is exact. In hub mode a write that named
-         * its workspace only in the body triggers the default workspace instead; the
-         * named one still syncs on its session tick. Such a route fixes it for itself
-         * by calling `syncTargets`.
+         * A route that records nothing has its workspace read from the query string,
+         * else (on an all-workspaces server, where a request naming none is refused
+         * when there are several) from the body's `ws`, which the route has read by
+         * the time the response finishes. In single-workspace mode the default is exact.
          */
         if (
           req.method === "POST" &&
@@ -2399,7 +2405,11 @@ export function startUiServer(options: UiOptions): UiHandle {
           res.once("finish", () => {
             if (res.statusCode < 200 || res.statusCode >= 300) return;
             const recorded = SYNC_TARGETS.get(res);
-            for (const target of recorded ?? [ws]) autoSync.postWrite(target);
+            if (recorded || ws !== undefined || !options.hub) {
+              for (const target of recorded ?? [ws]) autoSync.postWrite(target);
+              return;
+            }
+            void bodyWorkspace(req).then((named) => autoSync.postWrite(named));
           });
         }
         // Behind a Labs experiment that is off: refused here, after who and how may call it.

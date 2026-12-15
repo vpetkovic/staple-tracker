@@ -76,7 +76,9 @@ function refuseUnsafeTarget(plan: SetupPlan): SetupPlan {
   if (plan.action === "blocked" || plan.action === "resume") return plan;
   const unsafe = unsafeWorkspaceTarget(plan.dir);
   if (unsafe === null) return plan;
+  // Opening what this computer already lists, in place: the current database, or an adopted legacy one.
   if (plan.action === "open" && isListedHere(plan.layout.currentPath)) return plan;
+  if (plan.action === "adopt" && isListedHere(plan.layout.legacyPath)) return plan;
   const blocker = unsafeTargetError(unsafe);
   return { ...plan, action: "blocked", mutates: false, needsMigrationConsent: false, reason: blocker.message, blocker };
 }

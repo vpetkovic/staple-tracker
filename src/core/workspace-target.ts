@@ -31,7 +31,7 @@ import { statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { stapleHome, userHome } from "../config/home.js";
 import { linkedWorktreeMainCheckout } from "./git-worktree.js";
-import { LEGACY_WORKSPACE_DIRNAME, WORKSPACE_DIRNAME, normalizePath } from "./path-migration.js";
+import { LEGACY_WORKSPACE_DIRNAME, WORKSPACE_DBNAME, WORKSPACE_DIRNAME, normalizePath } from "./path-migration.js";
 import { StapleError } from "./types.js";
 
 export type UnsafeTargetKind = "root" | "home" | "staple_home" | "workspace_data";
@@ -108,7 +108,7 @@ export function assertSafeWorkspaceTarget(dir: string): void {
 
 /** What a folder is, for deciding what adding it would mean. */
 export interface WorkspaceTargetFacts {
-  /** The folder, resolved. */
+  /** The folder, resolved with symlinks followed, like every other path here. */
   dir: string;
   /** Why a workspace must not be created here, or null. */
   unsafe: UnsafeTarget | null;
@@ -125,9 +125,26 @@ export interface WorkspaceTargetFacts {
   parentWorkspace: string | null;
 }
 
-/** A directory, not a database file: an empty `.staple/` still marks a workspace someone started. */
-function holdsWorkspace(dir: string): boolean {
-  return statDir(join(dir, WORKSPACE_DIRNAME)) || statDir(join(dir, LEGACY_WORKSPACE_DIRNAME));
+/**
+ * A directory, not a database file: an empty `.staple/` still marks a workspace someone started.
+ * Except the staple home itself (`~/.staple`, holding the list of workspaces): that marks one
+ * only when a workspace database is in it (an older `init` in the home folder made one).
+ */
+function holdsWorkspace(dir: string, staple: string): boolean {
+  const current = join(dir, WORKSPACE_DIRNAME);
+  if (statDir(current)) {
+    if (real(current) !== staple) return true;
+    if (isFile(join(current, WORKSPACE_DBNAME))) return true;
+  }
+  return statDir(join(dir, LEGACY_WORKSPACE_DIRNAME));
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+  } catch {
+    return false;
+  }
 }
 
 function statDir(path: string): boolean {
@@ -153,13 +170,14 @@ function hasGit(dir: string): boolean {
  */
 export function describeWorkspaceTarget(dir: string): WorkspaceTargetFacts {
   const at = real(dir);
+  const staple = real(stapleHome());
   let worktree: WorkspaceTargetFacts["worktree"] = null;
   let parentWorkspace: string | null = null;
   let checkoutSeen = false;
 
   let current = at;
   for (let hops = 0; hops < 64; hops += 1) {
-    if (current !== at && parentWorkspace === null && holdsWorkspace(current)) parentWorkspace = current;
+    if (current !== at && parentWorkspace === null && holdsWorkspace(current, staple)) parentWorkspace = current;
     if (!checkoutSeen && hasGit(current)) {
       // The nearest checkout root decides: a worktree nested in a main checkout is still a worktree.
       checkoutSeen = true;
@@ -174,7 +192,7 @@ export function describeWorkspaceTarget(dir: string): WorkspaceTargetFacts {
       }
       if (linked) {
         worktree = { root: current, main };
-        if (parentWorkspace === null && main !== null && holdsWorkspace(main)) parentWorkspace = main;
+        if (parentWorkspace === null && main !== null && holdsWorkspace(main, staple)) parentWorkspace = main;
       }
     }
     if (parentWorkspace !== null && checkoutSeen) break;
@@ -183,5 +201,5 @@ export function describeWorkspaceTarget(dir: string): WorkspaceTargetFacts {
     current = parent;
   }
 
-  return { dir: resolve(dir), unsafe: unsafeWorkspaceTarget(dir), worktree, parentWorkspace };
+  return { dir: at, unsafe: unsafeWorkspaceTarget(dir), worktree, parentWorkspace };
 }

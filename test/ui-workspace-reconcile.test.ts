@@ -17,7 +17,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, renameSy
 import type { AddressInfo } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hub } from "../src/core/hub.js";
 import { discoveryRuns } from "../src/core/integrations/pr-discovery.js";
 import { initWorkspace } from "../src/core/workspace.js";
@@ -221,18 +222,24 @@ describe("an all-workspaces server whose list changes under it", () => {
     expect((await get("/api/issues?ws=bolt-api")).body.map((row: { issue: { title: string } }) => row.issue.title)).toEqual(["Moved item"]);
   });
 
-  it.skipIf(!canSeeFds)("keeps its stores open across polls while nothing changes", async () => {
-    const acme = workspace("acme-app", "Alpha item");
+  it("keeps its stores open across polls while nothing changes", async () => {
+    workspace("acme-app", "Alpha item");
     workspace("bolt-api", "Bolt item");
     await start({ hub: true });
     const first = await get("/api/poll");
-    const held = openCount(acme);
-    for (let i = 0; i < 3; i += 1) {
-      await settle();
-      const poll = await get("/api/poll");
-      expect(poll.body.registryVersion).toBe(first.body.registryVersion);
+    // Every list read past the 250 ms window reconciles; none may close (and reopen) a store.
+    const close = vi.spyOn(DatabaseSync.prototype, "close");
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        await settle();
+        const poll = await get("/api/poll");
+        expect(poll.body.registryVersion).toBe(first.body.registryVersion);
+        expect((await get("/api/issues?ws=acme-app")).status).toBe(200);
+      }
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      close.mockRestore();
     }
-    expect(openCount(acme)).toBe(held);
   });
 });
 
@@ -260,7 +267,10 @@ describe("a single-workspace server", () => {
     await start({ hub: false, db: acme });
     expect((await get("/api/bootstrap", { origin })).body.host).toEqual({ name: hostname(), remote: false });
     expect((await get("/api/bootstrap", { origin: "http://phone.example.ts.net:4440" })).body.host.remote).toBe(true);
-    expect((await get("/api/bootstrap", { referer: "http://phone.example.ts.net:4440/?ws=acme-app" })).body.host.remote).toBe(true);
-    expect((await get("/api/bootstrap", { referer: `${origin}/` })).body.host.remote).toBe(false);
+    // What a real page sends: no Origin (same-origin GET), no Referer (no-referrer), and the
+    // forwarder's Host rewritten to loopback; the page names its own origin.
+    expect((await get("/api/bootstrap", { "x-staple-page-origin": "http://phone.example.ts.net:4440" })).body.host.remote).toBe(true);
+    expect((await get("/api/bootstrap", { "x-staple-page-origin": origin })).body.host.remote).toBe(false);
+    expect((await get("/api/bootstrap", { origin: "null" })).body.host.remote).toBe(false);
   });
 });

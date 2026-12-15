@@ -618,6 +618,9 @@ export function useWorkspaceSettings(options: {
 } = {}): SettingsResource {
   const { ws, version, onAuthError, wait = false } = options;
   const allKey = (options.all ?? []).join(",");
+  // All workspaces with none on the list: no workspace has a vocabulary to read, and the server
+  // refuses a read that names none. The built-in vocabulary stands until one is added.
+  const noneListed = options.all !== undefined && options.all.length === 0;
   const [snapshot, setSnapshot] = useState<WorkspaceSettingsEnvelope>(current);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | undefined>(undefined);
@@ -645,7 +648,9 @@ export function useWorkspaceSettings(options: {
             const ordered = slugs.map((slug) => map.get(slug)).filter((e): e is WorkspaceSettingsEnvelope => e !== undefined);
             return mergeWorkspaceVocabularies(ordered.length > 0 ? ordered : workspaces)!;
           })
-        : getSettings({ ws }, controller.signal);
+        : noneListed
+          ? Promise.resolve(current)
+          : getSettings({ ws }, controller.signal);
     read
       .then((next) => {
         if (!alive) return;
@@ -670,7 +675,7 @@ export function useWorkspaceSettings(options: {
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ws, allKey, version, nonce, wait]);
+  }, [ws, allKey, noneListed, version, nonce, wait]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { settings: snapshot, loading, error, reload };

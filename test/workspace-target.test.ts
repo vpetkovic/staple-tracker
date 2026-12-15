@@ -149,6 +149,25 @@ describe("creating a workspace at an unsafe target", () => {
     }
   });
 
+  it("keeps opening a listed legacy workspace at such a place, and still refuses moving it there", () => {
+    process.env.HOME = join(root, "elsewhere");
+    process.env.STAPLE_HOME = join(root, "hub-home");
+    initWorkspace({ dir: project() }).store.db.close();
+    renameSync(join(project(), ".staple"), join(project(), ".tasks"));
+    renameSync(join(project(), ".tasks", "staple.db"), join(project(), ".tasks", "tasks.db"));
+    // Registered where it now is: the hub row follows the legacy path.
+    initWorkspace({ dir: project() }).store.db.close();
+    process.env.HOME = project();
+
+    expect(planSetup(project()).action).toBe("adopt");
+    expect(previewAdd(project()).action).toBe("adopt");
+    const again = initWorkspace({ dir: project() });
+    expect(again.created).toBe(false);
+    again.store.db.close();
+    // Moving it to `.staple/staple.db` makes a new database at an unsafe place.
+    expect(planSetup(project(), { migrate: true }).action).toBe("blocked");
+  });
+
   it("staple init in the home folder exits with the refusal and creates nothing", () => {
     const result = runCliAt(home(), ["init", "--json"], { HOME: home(), STAPLE_HOME: join(home(), ".staple") });
     expect(result.status).not.toBe(0);
@@ -181,6 +200,12 @@ describe("describeWorkspaceTarget", () => {
     const sub = describeWorkspaceTarget(join(main, "packages", "web"));
     expect(sub.worktree).toBeNull();
     expect(sub.parentWorkspace).toBe(main);
+
+    // The staple home (`~/.staple`, the hub only) is not a workspace above every project.
+    const hub = Hub.open();
+    hub.close();
+    expect(existsSync(join(home(), ".staple", "hub.db"))).toBe(true);
+    expect(describeWorkspaceTarget(join(home(), "code")).parentWorkspace).toBeNull();
 
     // The workspace's own folder is not "inside" itself.
     expect(describeWorkspaceTarget(main)).toMatchObject({ worktree: null, parentWorkspace: null });

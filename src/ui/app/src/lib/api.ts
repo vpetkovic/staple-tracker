@@ -203,10 +203,19 @@ function abortError(reason: unknown): Error {
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
+/**
+ * The bootstrap says where this page is open (`location.origin`), because the server cannot
+ * tell: a same-origin GET carries no Origin, the page sends no Referer, and the tailnet
+ * forwarder rewrites Host to loopback. The server answers `host.remote` from it.
+ */
+function pageOriginHeader(path: string): Record<string, string> {
+  return path === "/api/bootstrap" && typeof location !== "undefined" ? { "x-staple-page-origin": location.origin } : {};
+}
+
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
-    headers: { ...(init?.headers ?? {}), "x-staple-token": token },
+    headers: { ...(init?.headers ?? {}), ...pageOriginHeader(path), "x-staple-token": token },
   });
 
   if (res.status === 403) {
