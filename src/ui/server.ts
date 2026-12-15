@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileS
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
-import { Hub, describeAbsentRow, type WorkspaceEntry } from "../core/hub.js";
+import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
 import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
@@ -107,7 +107,7 @@ import { adoptRegistry, exportRegistry } from "../core/cloud/hub-registry.js";
  * `test/ui-cloud-workspace-actions.test.ts` drives them in single-workspace mode
  * for that reason and no other.
  */
-import { listHubWorkspaces, reconcileRepositoryIds, type HubWorkspace } from "../core/cloud/hub-scope.js";
+import { describeWorkspace, listHubWorkspaces, reconcileRepositoryIds, type HubWorkspace } from "../core/cloud/hub-scope.js";
 import { buildHubConnectPreview, type HubConnectEntry } from "../core/cloud/hub-preview.js";
 import { performHubConnect, performHubDisconnect } from "../core/cloud/hub-connect.js";
 import { syncAllWorkspaces } from "../core/cloud/hub-sync.js";
@@ -158,7 +158,9 @@ import { fetchDevices, performConnect, performDisconnect, performRevoke } from "
 import { readConnection, setConsent } from "../core/cloud/connection.js";
 /** Settings → Members, the approval toast and the join card (`cloud-members-routes.ts`). */
 import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.js";
-import { membersCachePath } from "../core/cloud/members-cache.js";
+/** Folder browsing, inspect/add, locate and Find in a folder (`workspace-routes.ts`). */
+import { BodyError, createWorkspaceRoutes, inventoryRow, WORKSPACE_SETUP_POST_ROUTES } from "./workspace-routes.js";
+import { membersCachePath, readMembersCache } from "../core/cloud/members-cache.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { readDriver } from "../core/run-attachment.js";
@@ -821,6 +823,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     noteLabsServed(labsRunning, stapleHome(), handle.store);
     return handle;
   }
+  const openedHandle = opened;
   const staticAssetCache = new Map<
     string,
     { raw: Buffer; compressible: boolean; gzip?: Buffer; br?: Buffer; contentType: string }
@@ -1690,6 +1693,126 @@ export function startUiServer(options: UiOptions): UiHandle {
   const planConsents = new PlanConsentStore();
 
   /**
+   * Setting workspaces up from the page. The list is read afresh for every preview and every
+   * add (one query on the shared hub handle), and after a write the list is reconciled at once,
+   * so the next request serves the new workspace and the poll carries the new `registryVersion`.
+   */
+  const workspaceRoutes = createWorkspaceRoutes({
+    entries: () => hubEntries(true),
+    reconcile: () => {
+      hubEntries(true);
+      return registryVersion;
+    },
+    host: (req) => ({ name: hostname(), remote: viewedRemotely(req) }),
+  });
+
+  /** A setup route's body: an object, or a 400 with nothing changed. */
+  async function setupBody(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | null> {
+    let parsed: unknown;
+    try {
+      const raw = await readRawBody(req);
+      parsed = raw ? JSON.parse(raw) : {};
+    } catch {
+      deny(res, 400, "validation", "The request body must be a JSON object.");
+      return null;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      deny(res, 400, "validation", "The request body must be a JSON object.");
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  }
+
+  /** Run one setup route: its answer as 200, a malformed body as 400; a refusal goes to the catch-all. */
+  async function setupRoute(req: IncomingMessage, res: ServerResponse, run: (body: Record<string, unknown>) => unknown): Promise<void> {
+    const body = await setupBody(req, res);
+    if (body === null) return;
+    try {
+      json(res, 200, run(body));
+    } catch (error) {
+      if (error instanceof BodyError) {
+        deny(res, 400, "validation", error.message);
+        return;
+      }
+      /**
+       * A request these routes cannot act on as asked (a relative path, a file, a consent that
+       * does not match its preview) is 400 here, so that 409 means only that something changed
+       * or is in the way: the folder or the list moved since the preview, or a search is busy.
+       */
+      if (error instanceof StapleError && error.code === "validation") {
+        const envelope = errorEnvelope(error);
+        json(res, 400, { error: envelope.message, message: envelope.message, code: envelope.code, detail: envelope.detail, retryable: envelope.retryable });
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * `GET /api/hub/workspaces`: every row on this computer's list, with its state here. A row
+   * whose database cannot be opened is `unreadable` with the reason, and the rest still answer.
+   */
+  function workspaceInventory(req: IncomingMessage) {
+    const entries = hubEntries(true);
+    const sync = new Map<string, { state: string; auto: boolean; members: number | null }>();
+    try {
+      // From the list already read: the report reads connection records and no hub.
+      const home = stapleHome();
+      const report = hubCloudReport(home, {
+        workspaces: entries.map((entry) => describeWorkspace(entry)),
+        crossLinks: 0,
+        registry: { hubId: null, connected: false, endpoint: null, disclosure: "", consent: false, backup: false },
+      });
+      for (const row of report.workspaces) {
+        const members = row.repositoryId === null ? null : (readMembersCache(home, row.repositoryId)?.members.length ?? null);
+        sync.set(row.slug, { state: row.state, auto: row.auto, members });
+      }
+    } catch {
+      // A list that will not report sync still lists; the rows carry `sync: null`.
+    }
+    const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+    let served: StoreHandle | null = null;
+    if (!options.hub) {
+      try {
+        served = handleFor();
+      } catch {
+        served = null;
+      }
+    }
+    const servedPath = served === null ? null : real(served.dbPath);
+    const rows = entries.map((entry) => {
+      let opened: { store: WorkspaceStore } | { problem: string } | null = null;
+      if (!isAbsentRow(entry) && entry.available) {
+        if (options.hub) {
+          const held = stores.get(entry.slug);
+          if (held) opened = { store: held.store };
+          else {
+            try {
+              const ws = openWorkspace(entry.path);
+              stores.set(entry.slug, openedHandle({ slug: entry.slug, prefix: entry.prefix, store: ws.store, dbPath: ws.dbPath }));
+              openedFrom.set(entry.slug, entry.path);
+              opened = { store: ws.store };
+            } catch (error) {
+              opened = { problem: error instanceof Error ? error.message : String(error) };
+            }
+          }
+        } else if (served !== null && real(entry.path) === servedPath) {
+          opened = { store: served.store };
+        }
+      }
+      return inventoryRow(entry, opened, sync.get(entry.slug) ?? null, (folder) => existsSync(join(folder, ".git")));
+    });
+    const count = (state: string) => rows.filter((row) => row.state === state).length;
+    return {
+      mode: options.hub ? "hub" : "workspace",
+      workspaces: rows,
+      counts: { total: rows.length, available: count("available"), missing: count("missing"), absent: count("absent"), unreadable: count("unreadable") },
+      registryVersion,
+      host: { name: hostname(), remote: viewedRemotely(req) },
+    };
+  }
+
+  /**
    * S10: this server's automatic-sync registration, and all of it.
    *
    * Contract: `design/sync.md`, "Three consents" — *"After automatic — bounded
@@ -2253,8 +2376,8 @@ export function startUiServer(options: UiOptions): UiHandle {
            * the shared prefix, and a `startsWith("/api/cloud/")` family rule
            * would make all three cross-origin-writable in one line.
            *
-           * `/api/hub/unregister` is the only `/api/hub/` route and is still
-           * named rather than prefixed, so that adding a `/api/hub/…` READ later
+           * `/api/hub/unregister` is named rather than prefixed, like every
+           * `/api/hub/` route, so that a `/api/hub/…` READ (`/api/hub/workspaces`)
            * does not inherit a write pin nobody asked for.
            */
           url.pathname === "/api/cloud/workspace/connect/preview" ||
@@ -2271,6 +2394,22 @@ export function startUiServer(options: UiOptions): UiHandle {
           MEMBER_POST_ROUTES.includes(url.pathname) ||
           url.pathname === "/api/hub/unregister" ||
           url.pathname === "/api/hub/backup" ||
+          /**
+           * Setting workspaces up from the page (`workspace-routes.ts`), each named, never by
+           * a `/api/hub/` or `/api/fs/` prefix. `/api/fs/list` READS, and is a POST anyway: it
+           * lists this computer's folders to whoever holds the token, so a browser must send
+           * its Origin with it and the check below must see it. The discover status read is
+           * a POST for the same reason: its answer names folders. `GET /api/hub/workspaces`
+           * is the one read here, and it names only what is already on the list.
+           */
+          url.pathname === "/api/fs/list" ||
+          url.pathname === "/api/hub/workspaces/inspect" ||
+          url.pathname === "/api/hub/workspaces/add" ||
+          url.pathname === "/api/hub/workspaces/locate" ||
+          url.pathname === "/api/hub/discover" ||
+          url.pathname === "/api/hub/discover/status" ||
+          url.pathname === "/api/hub/discover/cancel" ||
+          url.pathname === "/api/hub/discover/register" ||
           /**
            * S18 (STA-279): the four HUB-WIDE verbs. Named individually, like
            * every cloud and hub route above, and the reason is sharper here
@@ -2401,6 +2540,8 @@ export function startUiServer(options: UiOptions): UiHandle {
           !BUDGET_CONFIG_WRITES.has(url.pathname) &&
           url.pathname !== BUDGET_REFRESH_ROUTE &&
           url.pathname !== "/api/budget/forget" &&
+          // Adding, locating and finding workspaces change the list and folders, never a journalled operation.
+          !WORKSPACE_SETUP_POST_ROUTES.includes(url.pathname) &&
           // A run is machine-local and never synchronized (core/run-store.ts): nothing to send.
           !url.pathname.startsWith("/api/run/") &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
@@ -3346,6 +3487,48 @@ export function startUiServer(options: UiOptions): UiHandle {
        * Makes no network call, which is why it is safe to reach from a page that
        * `test/network-silence.test.ts` drives.
        */
+      /**
+       * Setting workspaces up from the page: list folders, preview, add, locate, find. Each one's
+       * work is in `workspace-routes.ts`; the method table above pins each POST behind the
+       * Origin check. Nothing here journals, and nothing leaves the machine.
+       */
+      if (url.pathname === "/api/hub/workspaces") {
+        json(res, 200, workspaceInventory(req));
+        return;
+      }
+      if (url.pathname === "/api/fs/list") {
+        await setupRoute(req, res, (body) => workspaceRoutes.fsList(body, req));
+        return;
+      }
+      if (url.pathname === "/api/hub/workspaces/inspect") {
+        await setupRoute(req, res, (body) => workspaceRoutes.inspect(body, req));
+        return;
+      }
+      if (url.pathname === "/api/hub/workspaces/add") {
+        await setupRoute(req, res, (body) => workspaceRoutes.add(body));
+        return;
+      }
+      if (url.pathname === "/api/hub/workspaces/locate") {
+        await setupRoute(req, res, (body) => workspaceRoutes.locate(body));
+        return;
+      }
+      if (url.pathname === "/api/hub/discover") {
+        await setupRoute(req, res, (body) => workspaceRoutes.discoverStart(body));
+        return;
+      }
+      if (url.pathname === "/api/hub/discover/status") {
+        await setupRoute(req, res, (body) => workspaceRoutes.discoverStatus(body));
+        return;
+      }
+      if (url.pathname === "/api/hub/discover/cancel") {
+        await setupRoute(req, res, (body) => workspaceRoutes.discoverCancel(body));
+        return;
+      }
+      if (url.pathname === "/api/hub/discover/register") {
+        await setupRoute(req, res, (body) => workspaceRoutes.discoverRegister(body));
+        return;
+      }
+
       if (url.pathname === "/api/hub/backup") {
         const hub = Hub.open();
         try {
@@ -3419,6 +3602,9 @@ export function startUiServer(options: UiOptions): UiHandle {
         } finally {
           hub.close();
         }
+        // Evicted now, not on the next request: its store, integration store and discovery
+        // state close with this answer, so nothing keeps the removed database open.
+        hubEntries(true);
         hubActed(
           res,
           outcomeOf(
@@ -6523,6 +6709,7 @@ export function startUiServer(options: UiOptions): UiHandle {
       // not a stored permission; see `core/cloud/consent.ts`.
       consents.clear();
       planConsents.clear();
+      workspaceRoutes.close();
       for (const handle of stores.values()) {
         try {
           handle.store.db.close();
