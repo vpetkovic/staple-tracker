@@ -80,6 +80,7 @@ import { SORT_ORDER_STEP } from "./migrations/workspace/004-workspace-settings.j
 import {
   encodeStoredSetting,
   readStoredSetting,
+  personOnlyRefusal,
   requireSettingDefinition,
   settingDefinitionsFor,
   settingKeyFromMetaKey,
@@ -95,6 +96,7 @@ import {
   LAB_KEY_PREFIX,
   flagState,
   flagStates,
+  labFlag,
   labFlagIdFromKey,
   labFlagKey,
   type FlagConflict,
@@ -2597,6 +2599,25 @@ export class WorkspaceStore {
     return out;
   }
 
+  /**
+   * Refuse turning an experiment on while a flag it requires is not on in this workspace. Read
+   * from the workspace's own values only, never this process's `STAPLE_LABS`: a requirement
+   * forced on here is still off for every other member, who would get a paused flag.
+   */
+  private assertLabRequirementsOn(key: string): void {
+    const id = labFlagIdFromKey(key);
+    const flag = id === null ? undefined : labFlag(id);
+    if (!flag || flag.requires.length === 0) return;
+    const missing = flag.requires.filter((required) => !this.labFlagState(required).effective);
+    if (missing.length === 0) return;
+    const names = missing.map((required) => labFlag(required)?.title ?? required);
+    throw new StapleError(
+      "validation",
+      `${flag.title} needs ${names.join(" and ")}: turn ${missing.length === 1 ? "it" : "them"} on in this workspace first.`,
+      { key, flag: flag.id, ws: this.slug, requires: missing },
+    );
+  }
+
   /** Open sync conflicts on `labs.<id>` settings. Until one is resolved the flag reads as this device's value. */
   private labFlagConflicts(): Map<string, FlagConflict> {
     const decode = (raw: string | null): unknown => {
@@ -2623,18 +2644,21 @@ export class WorkspaceStore {
 
   /**
    * Persist a registered workspace value. The WRITE boundary: the registry
-   * validates the shape, and the store adds the one rule only it can check —
-   * `kinds.default` must name a configured kind. Bumps the settings revision so
-   * every other connection's snapshot is stale, and logs actor, previous and
-   * new value as a `setting_changed` event.
+   * validates the shape, and the store adds the rules only it can check —
+   * `kinds.default` must name a configured kind, a `personOnly` setting needs a
+   * person's decision, and an experiment is not turned on while a flag it requires
+   * is off. Bumps the settings revision so every other connection's snapshot is
+   * stale, and logs actor, previous and new value as a `setting_changed` event.
    */
-  setSetting(key: string, value: unknown, actor?: string | null): SettingValueView {
+  setSetting(key: string, value: unknown, actor?: string | null, person?: PersonDecision | null): SettingValueView {
     const definition = requireSettingDefinition(key, "workspace");
+    if (definition.personOnly && !person) throw personOnlyRefusal(key, this.slug);
     const next = validateSettingValue(definition, value, `workspace ${this.slug}`);
     if (key === "kinds.default") this.assertConfiguredKind(next as string);
     // Same rule for the glyph map: an entry for a kind that does not exist is a dangling pointer.
     if (key === "kinds.appearance") for (const id of Object.keys(next as KindAppearanceMap)) this.assertConfiguredKind(id);
     return this.atomically(() => {
+      if (next === true) this.assertLabRequirementsOn(key);
       const from = this.getSetting(key);
       this.stmt(`INSERT INTO meta (key, value) VALUES (?, ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
@@ -2706,9 +2730,13 @@ export class WorkspaceStore {
     });
   }
 
-  /** Clear a stored value so the definition's default applies again. A no-op when nothing is stored. */
-  resetSetting(key: string, actor?: string | null): SettingValueView {
+  /**
+   * Clear a stored value so the definition's default applies again. A no-op when nothing is
+   * stored. A `personOnly` setting needs a person's decision here too, stored or not.
+   */
+  resetSetting(key: string, actor?: string | null, person?: PersonDecision | null): SettingValueView {
     const definition = requireSettingDefinition(key, "workspace");
+    if (definition.personOnly && !person) throw personOnlyRefusal(key, this.slug);
     return this.atomically(() => {
       const snapshot = this.settings();
       const stored = snapshot.values.get(key);
@@ -2733,16 +2761,19 @@ export class WorkspaceStore {
     });
   }
 
-  /** Apply a batch of setting ops in ONE transaction, in order — the `target: "settings"` twin of `applyStatusOps`. */
-  applySettingOps(ops: readonly SettingOp[], actor?: string | null): SettingValueView[] {
+  /**
+   * Apply a batch of setting ops in ONE transaction, in order — the `target: "settings"` twin of
+   * `applyStatusOps`. `person` is the decision every op in the batch carries.
+   */
+  applySettingOps(ops: readonly SettingOp[], actor?: string | null, person?: PersonDecision | null): SettingValueView[] {
     return this.atomically(() => {
       for (const op of ops) {
         switch (op.op) {
           case "set":
-            this.setSetting(op.key, op.value, actor);
+            this.setSetting(op.key, op.value, actor, person);
             break;
           case "reset":
-            this.resetSetting(op.key, actor);
+            this.resetSetting(op.key, actor, person);
             break;
           case "expect":
             if (canonicalJson(this.getSetting(op.key)) !== canonicalJson(op.value)) {

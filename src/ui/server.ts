@@ -5164,8 +5164,9 @@ export function startUiServer(options: UiOptions): UiHandle {
         // and `update_kinds` make, so the two surfaces cannot disagree about what
         // an op means or about which of them is refused. `settings` (R6a) writes
         // registered WORKSPACE values the same way; a global key is refused by the
-        // store with the sentence that names `staple config set`.
-        if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], actor);
+        // store with the sentence that names `staple config set`. The page is the person, so its
+        // writes carry the person's decision, which a `personOnly` setting (Labs) requires.
+        if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], actor, { via: "settings" });
         else if (target === "statuses") writeHandle.store.applyStatusOps(ops as VocabularyOp[], actor);
         else writeHandle.store.applyKindOps(ops as VocabularyOp[], actor);
         // The workspace is named in the body, which the post-write trigger cannot read.

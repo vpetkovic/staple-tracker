@@ -1054,7 +1054,9 @@ Workspace
   settings [ls]                         this WORKSPACE's registered settings, each with
               its value and where it came from (default | workspace)
   settings get <key>                    one setting, e.g. queue.policy
-  settings set <key> <value>            write one; queue.policy takes advisory | strict
+  settings set <key> <value> [--person] write one; queue.policy takes advisory | strict.
+              --person records it as your decision (needs humanName); a
+              person-only setting (labs.<id>) is refused without it
 
 Cloud (optional, off until you turn it on — see staple cloud --help)
   cloud [status] [--refresh]            this machine's relationship to a sync service.
@@ -3378,7 +3380,8 @@ async function main() {
           const definition = requireSettingDefinition(key, "workspace");
           const name = values.person ? configuredHumanName() : null;
           if (values.person && !name) throw new StapleError("validation", '--person needs your name: run `staple config set humanName "Your Name"` first.');
-          const view = store.setSetting(key, coerceSettingInput(definition, raw, `workspace ${store.slug}`), name ?? agentName());
+          // --person records the write as the person's decision, which a person-only setting needs.
+          const view = store.setSetting(key, coerceSettingInput(definition, raw, `workspace ${store.slug}`), name ?? agentName(), values.person ? { via: "cli" } : null);
           if (values.json) outJson(view);
           else line(view);
           break;
