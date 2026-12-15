@@ -158,7 +158,7 @@ import { readConnection, setConsent } from "../core/cloud/connection.js";
 /** Settings → Members, the approval toast and the join card (`cloud-members-routes.ts`). */
 import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.js";
 import { membersCachePath } from "../core/cloud/members-cache.js";
-import { DEFAULT_CONFIG, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
+import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { readDriver } from "../core/run-attachment.js";
 import { LIVE_RUN_STATES, type RunStatus } from "../core/run-store.js";
@@ -1286,8 +1286,8 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   function configFingerprint(): string {
     try {
-      const stat = statSync(configPath(stapleHome()), { throwIfNoEntry: false });
-      return stat ? `|c${Math.floor(stat.mtimeMs)}` : "";
+      const stamp = configFileFingerprint(configPath(stapleHome()));
+      return stamp ? `|c${stamp}` : "";
     } catch {
       return "";
     }
