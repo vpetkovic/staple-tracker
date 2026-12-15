@@ -205,6 +205,8 @@ export function assertLabRegistryConsistent(
     };
     if (typeof id !== "string" || !LAB_ID_PATTERN.test(id)) fail(`id "${String(id)}" must match ${LAB_ID_PATTERN.source}`);
     if (known.has(id)) fail(`duplicate id "${id}"`);
+    const twin = [...known.keys()].find((other) => other.toLowerCase() === id.toLowerCase());
+    if (twin) fail(`"${id}" differs from "${twin}" only in case; ids are typed by people`);
     if (LEGACY_FEATURE_NAMES.includes(id)) fail(`"${id}" reuses the legacy features.${id} name; choose a new id`);
     if (retiredIds.has(id)) fail(`"${id}" is a retired id and is reserved forever; choose a new id`);
     if (flag.scope !== "computer" && flag.scope !== "workspace") fail(`"${id}" has unknown scope "${String(flag.scope)}"`);
@@ -305,7 +307,8 @@ export function registerFeatureFlag(flag: LabFlagDefinition): LabFlagDefinition 
   if (!inTestProcess()) {
     throw new Error("labs registry: registerFeatureFlag is for tests; a shipped flag is declared in src/core/labs-registry.ts");
   }
-  const frozen: LabFlagDefinition = Object.freeze({ ...flag, requires: Object.freeze([...flag.requires]), surfaces: Object.freeze([...flag.surfaces]) });
+  const list = (value: unknown): readonly string[] => Object.freeze(Array.isArray(value) ? [...(value as string[])] : (value as string[]));
+  const frozen: LabFlagDefinition = Object.freeze({ ...flag, requires: list(flag.requires), surfaces: list(flag.surfaces) as readonly LabSurface[] });
   assertLabRegistryConsistent([...flags, frozen], retired);
   flags.push(frozen);
   byId.set(frozen.id, frozen);
@@ -350,8 +353,9 @@ export interface FlagConflict {
 }
 
 /**
- * What the evaluator is handed. A store that is not supplied (null or absent) reads as nothing
- * stored, and its flags as their default; one that cannot be read reads as off.
+ * What the evaluator is handed. A flag whose scope's store is not supplied (null or absent) was
+ * not read, and reads as off, saying so, as one whose store cannot be read does: a caller that
+ * forgot this computer's flags never sees a default as the answer.
  */
 export interface FlagSources {
   /** The workspace's `labs.<id>` settings. */
@@ -366,7 +370,11 @@ export interface FlagSources {
   readonly conflicts?: ReadonlyMap<string, FlagConflict>;
 }
 
-/** Where a flag's effective value came from. */
+/**
+ * Where a flag's effective value came from: its store (also when that store could not be read,
+ * with `unreadable`), the default, the environment, or the release itself for a flag that has
+ * graduated or retired.
+ */
 export type FlagSource = "default" | "workspace" | "config" | "env" | "graduated" | "retired";
 
 export interface FlagState {
@@ -435,7 +443,9 @@ function evaluate(id: string, sources: FlagSources, memo: Map<string, FlagState>
   }
 
   const reader = flag.scope === "workspace" ? sources.workspace : sources.computer;
-  const read: StoredFlagRead = reader ? safeRead(reader, id) : { state: "unset" };
+  const read: StoredFlagRead = reader
+    ? safeRead(reader, id)
+    : { state: "unreadable", reason: flag.scope === "workspace" ? "no workspace was read for this flag" : "this computer's flags were not read" };
   const stored = read.state === "set" ? read.value : null;
   const forced = sources.env?.get(id);
 
@@ -449,7 +459,7 @@ function evaluate(id: string, sources: FlagSources, memo: Map<string, FlagState>
     source = flag.scope === "workspace" ? "workspace" : "config";
   } else if (read.state === "unreadable") {
     own = false;
-    source = "default";
+    source = flag.scope === "workspace" ? "workspace" : "config";
   } else {
     own = flag.default ?? false;
     source = "default";

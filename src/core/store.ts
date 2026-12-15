@@ -2535,7 +2535,7 @@ export class WorkspaceStore {
    * snapshot, so a gate costs what any setting read costs, and nothing inside a `readScope`.
    * A row this build cannot read answers `unreadable`, and the flag reads as off.
    */
-  labFlagReader(): FlagStoreReader {
+  private labFlagReader(): FlagStoreReader {
     return {
       read: (id) => {
         const snapshot = this.settings();
@@ -2570,16 +2570,29 @@ export class WorkspaceStore {
     };
   }
 
-  /** The last `setting_changed` of each `labs.<id>` key on this device: who, and when. */
+  /**
+   * Who last changed each `labs.<id>` key here, and when: its newest `setting_changed` event, but
+   * only while that event still explains what is stored. A change that arrived by sync, or a
+   * conflict resolution, writes no event on this device, so the newest local one can describe a
+   * value that has since been replaced; then nothing is reported rather than the wrong person.
+   */
   private labFlagProvenance(): Map<string, FlagProvenance> {
+    const values = this.settings().values;
     const out = new Map<string, FlagProvenance>();
-    const rows = this.stmt(`SELECT json_extract(payload, '$.key') AS key, actor, created_at FROM events
+    const decided = new Set<string>();
+    const rows = this.stmt(`SELECT json_extract(payload, '$.key') AS key, json_extract(payload, '$.action') AS action,
+           json_extract(payload, '$.to') AS "to", actor, created_at FROM events
          WHERE kind = 'setting_changed' AND json_extract(payload, '$.key') LIKE '${LAB_KEY_PREFIX}%'
          ORDER BY seq DESC`)
-      .all() as Array<{ key: string; actor: string | null; created_at: string }>;
+      .all() as Array<{ key: string; action: string | null; to: unknown; actor: string | null; created_at: string }>;
     for (const row of rows) {
       const id = labFlagIdFromKey(row.key);
-      if (id !== null && !out.has(id)) out.set(id, { by: row.actor, at: row.created_at });
+      if (id === null || decided.has(id)) continue;
+      decided.add(id);
+      const stored = values.get(row.key);
+      // json_extract answers a JSON boolean as 1 or 0.
+      const explains = row.action === "reset" ? stored === undefined : stored !== undefined && (row.to === 1) === stored.value && (row.to === 0 || row.to === 1);
+      if (explains) out.set(id, { by: row.actor, at: row.created_at });
     }
     return out;
   }

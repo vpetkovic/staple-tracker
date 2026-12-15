@@ -94,6 +94,7 @@ describe("import-time invariants", () => {
       expect(problem([flag({ id })])).toMatch(/must match/);
     }
     expect(problem([flag({ id: "alpha" }), flag({ id: "alpha" })])).toMatch(/duplicate id "alpha"/);
+    expect(problem([flag({ id: "agentFlows" }), flag({ id: "agentflows" })])).toMatch(/"agentflows" differs from "agentFlows" only in case/);
   });
 
   it("refuses the legacy features.* names", () => {
@@ -209,6 +210,8 @@ describe("registerFeatureFlag (test only)", () => {
     expect(() => registerFeatureFlag(flag({ id: "regBase" }))).toThrow(/duplicate id "regBase"/);
     expect(() => registerFeatureFlag(flag({ id: "regCross", scope: "computer", requires: ["regBase"] }))).toThrow(/requirements stay in one scope/);
     expect(() => registerFeatureFlag(flag({ id: "regNoOff", whenOff: "" }))).toThrow(/needs whenOff/);
+    expect(() => registerFeatureFlag(flag({ id: "regNoLists", requires: undefined as never }))).toThrow(/"regNoLists" needs requires/);
+    expect(() => registerFeatureFlag(flag({ id: "regNoLists", surfaces: undefined as never }))).toThrow(/"regNoLists" needs at least one surface/);
     expect(LAB_FLAGS.length).toBe(before);
     expect(labFlag("regCross")).toBeUndefined();
     expect(settingDefinition("labs.regCross")).toBeUndefined();
@@ -285,25 +288,28 @@ describe("flagState", () => {
   });
 
   it("is off with nothing stored, and reads the stored value of its own scope", () => {
-    expect(flagState("evOff")).toEqual({ id: "evOff", scope: "workspace", stage: "experimental", stored: null, effective: false, source: "default" });
+    expect(flagState("evOff", { workspace: store({}) })).toEqual({ id: "evOff", scope: "workspace", stage: "experimental", stored: null, effective: false, source: "default" });
     expect(flagState("evOff", { workspace: store({ evOff: true }) })).toMatchObject({ stored: true, effective: true, source: "workspace" });
     expect(flagState("evOff", { workspace: store({ evOff: false }) })).toMatchObject({ stored: false, effective: false, source: "workspace" });
     expect(flagState("evComputer", { computer: store({ evComputer: true }) })).toMatchObject({ scope: "computer", stored: true, effective: true, source: "config" });
   });
 
   it("never mixes scopes: a workspace flag ignores config.json and a computer flag ignores the workspace", () => {
-    expect(flagState("evOff", { computer: store({ evOff: true }) })).toMatchObject({ stored: null, effective: false, source: "default" });
-    expect(flagState("evComputer", { workspace: store({ evComputer: true }) })).toMatchObject({ stored: null, effective: false, source: "default" });
+    expect(flagState("evOff", { computer: store({ evOff: true }) })).toMatchObject({ stored: null, effective: false, source: "workspace", unreadable: "no workspace was read for this flag" });
+    expect(flagState("evComputer", { workspace: store({ evComputer: true }) })).toMatchObject({ stored: null, effective: false, source: "config", unreadable: "this computer's flags were not read" });
   });
 
   it("uses a beta flag's default when nothing is stored", () => {
-    expect(flagState("evBeta")).toMatchObject({ stage: "beta", stored: null, effective: true, source: "default" });
+    expect(flagState("evBeta", { workspace: store({}) })).toMatchObject({ stage: "beta", stored: null, effective: true, source: "default" });
+    // Its store not supplied, it reads off: a forgotten store never answers with the default.
+    expect(flagState("evBeta")).toMatchObject({ stored: null, effective: false, unreadable: expect.any(String) });
     expect(flagState("evBeta", { workspace: store({ evBeta: false }) })).toMatchObject({ effective: false, source: "workspace" });
   });
 
   it("fails closed: an unreadable, malformed or throwing store reads as off, saying why", () => {
     const unreadable: FlagStoreReader = { read: () => ({ state: "unreadable", reason: 'workspace t: "labs.evBeta" was written by a newer staple' }) };
-    expect(flagState("evBeta", { workspace: unreadable })).toMatchObject({ stored: null, effective: false, unreadable: expect.stringContaining("newer staple") });
+    // The default is on; the unreadable row still reads off, and says its store is why.
+    expect(flagState("evBeta", { workspace: unreadable })).toMatchObject({ stored: null, effective: false, source: "workspace", unreadable: expect.stringContaining("newer staple") });
     expect(flagState("evBeta", { workspace: store({ evBeta: "yes" }) })).toMatchObject({ effective: false, unreadable: expect.stringContaining("not true or false") });
     const throwing: FlagStoreReader = {
       read: () => {

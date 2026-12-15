@@ -224,6 +224,10 @@ describe("a workspace flag across devices", () => {
       expect(machine.store.labFlagState("syncFlag"), machine.label).toMatchObject({ stored: true, effective: true, source: "workspace" });
     }
 
+    // A change that arrived by sync wrote no event here: nobody is credited with it.
+    expect(b.store.labFlagState("syncFlag", { detail: true }).changedBy).toBeUndefined();
+    expect(a.store.labFlagState("syncFlag", { detail: true }).changedBy).toBe("vp");
+
     b.store.resetSetting("labs.syncFlag", "mira");
     await b.sync();
     a.use();
@@ -231,6 +235,9 @@ describe("a workspace flag across devices", () => {
     for (const machine of [a, b]) {
       expect(machine.store.labFlagState("syncFlag"), machine.label).toMatchObject({ stored: null, effective: false, source: "default" });
     }
+    // a's newest local event is vp turning it on, which no longer explains what is stored.
+    expect(a.store.labFlagState("syncFlag", { detail: true }).changedBy).toBeUndefined();
+    expect(b.store.labFlagState("syncFlag", { detail: true }).changedBy).toBe("mira");
   });
 
   it("keeps two offline changes as a preserved conflict, each device reading its own value until resolved", async () => {
