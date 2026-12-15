@@ -217,9 +217,14 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
       await withPage(DESK, "&view=workspaces", async (page) => {
         await page.locator('[data-workspaces-view="desk"]').waitFor();
         await page.locator('[data-workspace-row="recipes"]').focus();
+        await expect.poll(() => focused(page)).toBe("recipes");
         await page.keyboard.press("Delete");
+        // The server previews first; whatever it answered, the row says it.
+        const asked = page.locator('[data-workspace-remove="recipes"]');
+        await asked.waitFor();
+        await expect.poll(() => asked.getAttribute("data-remove-stage"), { timeout: 15_000 }).not.toBe("checking");
+        expect(`${await asked.getAttribute("data-remove-stage")}: ${await asked.textContent()}`).toMatch(/^ready: /);
         const confirm = page.locator('[data-workspace-remove="recipes"][data-remove-stage="ready"]');
-        await confirm.waitFor();
         expect(await confirm.textContent()).toContain("Remove recipes from your list?");
         expect(await confirm.textContent()).toContain("Its folder stays where it is, and you can add it again.");
         await confirm.getByRole("button", { name: "Keep" }).click();
@@ -257,7 +262,7 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
         await page.locator('[data-workspace-sync="acme-app"]').click();
         await expect.poll(() => param(page, "settings")).toBe("workspace-cloud");
         expect(param(page, "settings-ws")).toBe("acme-app");
-        await page.keyboard.press("Escape");
+        await page.getByRole("button", { name: "Close settings" }).click();
         await expect.poll(() => param(page, "settings")).toBeNull();
 
         await page.getByRole("button", { name: "Open sync settings" }).click();
