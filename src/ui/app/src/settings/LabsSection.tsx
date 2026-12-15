@@ -33,7 +33,7 @@ import { readLabsRoute, withLabsScope } from "./settings-shell";
 import { FlagRow, IDLE_PRESS, type PressState } from "./labs/FlagRow";
 import { WorkspaceRows } from "./labs/WorkspaceRows";
 import { SharedChangeConfirm } from "./labs/SharedChangeConfirm";
-import { loadLabs, putLabs, useLabsReport, type LabsQuery } from "./labs/labs-store";
+import { labsSnapshot, loadLabs, putLabs, queryKey, useLabsReport, type LabsQuery } from "./labs/labs-store";
 import {
   acrossCount,
   asksFirst,
@@ -49,6 +49,7 @@ import {
   mergeReport,
   movedPlaces,
   orderWorkspaces,
+  ownPlaces,
   placeKey,
   readerActor,
   recentFormer,
@@ -100,11 +101,13 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
   useEffect(() => {
     if (chosen.current === target) return;
     chosen.current = target;
-    if (target) setAllChosen(false);
+    if (!target) return;
+    setAllChosen(false);
+    if (readLabsRoute(window.location.search).all) replaceUrl(withLabsScope(window.location.href, { workspace: "" }));
   }, [target]);
   const workspace = multi ? target : (session.workspaces[0]?.slug ?? target);
   const query: LabsQuery = useMemo(() => (all ? { all: true } : { ws: workspace || undefined }), [all, workspace]);
-  const { report, error } = useLabsReport(query, session.version);
+  const { report, error } = useLabsReport(query, session.version, true);
   const me = readerActor(String(settingValueIn(settings, "machine.humanName")?.value ?? ""));
   const now = new Date();
 
@@ -124,13 +127,15 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
   const [announcement, setAnnouncement] = useState("");
 
   // A poll moved a value this page did not write: say so in place, and once aloud.
-  const previous = useRef<LabsReport | null>(null);
+  const previous = useRef<{ key: string; report: LabsReport } | null>(null);
+  const scopeKey = queryKey(query);
   useEffect(() => {
     if (!report) return;
-    const before = previous.current;
-    previous.current = report;
+    // Only two reads of the same place compare: another scope is another set of rows.
+    const before = previous.current?.key === scopeKey ? previous.current.report : null;
+    previous.current = { key: scopeKey, report };
     const places = flagsByPlace(report);
-    const moved = movedPlaces(before, report, new Set(own.current.keys()));
+    const moved = movedPlaces(before, report, ownPlaces(own.current.keys(), places));
     for (const [key, value] of own.current) if (places.get(key)?.flag.effective === value) own.current.delete(key);
     if (moved.length === 0) return;
     const said: string[] = [];
@@ -146,7 +151,7 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
       for (const key of moved) setPress(key, { tint: false });
     }, TINT_MS);
     return () => clearTimeout(timer);
-  }, [report, me, setPress]);
+  }, [report, scopeKey, me, setPress]);
 
   // `?labs-flag=<id>`: scroll to that row, its Details open, focus on its switch. Once.
   const linked = useRef(false);
@@ -156,7 +161,7 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
     const row = document.getElementById(labsRowId({ id: route.flag }));
     if (!row) return;
     row.scrollIntoView({ block: "center" });
-    row.querySelector<HTMLElement>('[role="switch"], summary')?.focus({ preventScroll: true });
+    (row.querySelector<HTMLElement>('[role="switch"]') ?? row.querySelector<HTMLElement>("summary"))?.focus({ preventScroll: true });
   }, [report, route.flag]);
 
   const write = useCallback(
@@ -166,7 +171,7 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
       own.current.set(key, value);
       try {
         const answer = await postLabs({ op: "set", id: flag.id, value, ...(ws ? { ws } : {}), ...(all ? { all: true } : {}) });
-        putLabs(query, mergeReport(report, answer));
+        putLabs(query, mergeReport(labsSnapshot(query).report, answer));
         setPress(key, { pending: null });
         // Gates elsewhere on the page (the rail, the bootstrap's labs map) read again.
         session.refresh();
@@ -177,7 +182,7 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
         return false;
       }
     },
-    [all, query, report, session, setPress],
+    [all, query, session, setPress],
   );
 
   const resolve = useCallback(
@@ -187,14 +192,14 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
       own.current.set(key, take === "local" ? flag.conflict?.local === true : flag.conflict?.remote === true);
       try {
         const answer = await postLabs({ op: "resolve", id: flag.id, take, ws, ...(all ? { all: true } : {}) });
-        putLabs(query, mergeReport(report, answer));
+        putLabs(query, mergeReport(labsSnapshot(query).report, answer));
         session.refresh();
       } catch (caught) {
         own.current.delete(key);
         setPress(key, { error: describeRefusal(caught).message });
       }
     },
-    [all, query, report, session, setPress],
+    [all, query, session, setPress],
   );
 
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);

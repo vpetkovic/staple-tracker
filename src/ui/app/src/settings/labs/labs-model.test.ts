@@ -23,8 +23,10 @@ import {
   labsMark,
   labsOnCount,
   mergeReport,
+  flagsByPlace,
   movedPlaces,
   orderWorkspaces,
+  ownPlaces,
   placeKey,
   provenance,
   reachWords,
@@ -312,6 +314,16 @@ describe("the report on screen", () => {
     expect(movedPlaces(before, after, new Set([placeKey(flows, "alpha")]))).toEqual(["alpha:escalate"]);
     expect(movedPlaces(null, after, new Set())).toEqual([]);
     expect(placeKey(flag({ id: "d", scope: "computer" }), "alpha")).toBe("computer:d");
+  });
+
+  it("counts a dependent that paused or resumed with this page's own write as this page's doing", () => {
+    const deeper = flag({ id: "deeper", requires: ["escalate"] });
+    const before = report({ workspaces: [workspace("alpha", [{ ...flows, effective: true }, { ...escalate, effective: true }, { ...deeper, effective: true }]), workspace("beta", [{ ...escalate, effective: true }])] });
+    const after = report({ workspaces: [workspace("alpha", [flows, { ...escalate, paused: true }, { ...deeper, paused: true }]), workspace("beta", [escalate])] });
+    const own = ownPlaces(["alpha:flows"], flagsByPlace(after));
+    expect([...own].sort()).toEqual(["alpha:deeper", "alpha:escalate", "alpha:flows"]);
+    // Another workspace's dependent did not move because of this write.
+    expect(movedPlaces(before, after, own)).toEqual(["beta:escalate"]);
   });
 });
 

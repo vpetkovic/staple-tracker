@@ -12,7 +12,7 @@
  * of 3") and its workspaces' own switches follow Details (`across`).
  */
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { AlertTriangle, Info, Loader2, Lock, RotateCw, SquareTerminal } from "lucide-react";
+import { AlertTriangle, CornerDownRight, Loader2, Lock, RefreshCw, RotateCw, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StageTag } from "@/components/labs/StageTag";
 import type { LabFlagReport, WorkspaceRef } from "@/lib/types";
@@ -85,13 +85,14 @@ export function RowLines({ flag, reason, reasonId, press, quiet = false }: { fla
     <>
       {reason ? (
         <p id={reasonId} data-labs-reason className={quiet ? "sr-only" : "mt-1.5 flex items-start gap-1.5 text-label text-text-secondary"}>
-          {quiet ? null : condition === "env" ? <SquareTerminal aria-hidden className="mt-px size-3.5 shrink-0" /> : <Info aria-hidden className="mt-px size-3.5 shrink-0" />}
+          {quiet ? null : condition === "env" ? <SquareTerminal aria-hidden className="mt-px size-3.5 shrink-0" /> : <CornerDownRight aria-hidden className="mt-px size-3.5 shrink-0" />}
           <span className="min-w-0">{withVariable(reason)}</span>
         </p>
       ) : null}
       {press.changed ? (
-        <p data-labs-changed className="mt-1.5 text-label text-text-secondary">
-          {press.changed}
+        <p data-labs-changed className="mt-1.5 flex items-start gap-1.5 text-label text-text-secondary">
+          <RefreshCw aria-hidden className="mt-px size-3.5 shrink-0" />
+          <span className="min-w-0">{press.changed}</span>
         </p>
       ) : null}
       {press.error ? (
@@ -247,7 +248,8 @@ export function FlagRow({
               <SwitchLead locked={view.locked} saving={saving} />
               <Switch
                 checked={view.checked}
-                disabled={view.locked || press.pending !== null}
+                disabled={view.locked}
+                busy={press.pending !== null}
                 aria-labelledby={titleId}
                 aria-describedby={describedBy}
                 data-labs-switch={flag.id}

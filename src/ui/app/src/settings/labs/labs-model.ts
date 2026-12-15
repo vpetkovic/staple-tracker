@@ -426,6 +426,26 @@ export function flagsByPlace(report: LabsReport | null): Map<string, { flag: Lab
   return out;
 }
 
+/**
+ * The places this page wrote, and the flags in the same place that need one of them: turning a
+ * requirement off pauses its dependents in the same paint, and that is this page's doing too.
+ */
+export function ownPlaces(own: Iterable<string>, places: ReturnType<typeof flagsByPlace>): Set<string> {
+  const out = new Set(own);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [key, { flag, ws }] of places) {
+      if (out.has(key)) continue;
+      if (flag.requires.some((id) => out.has(placeKey({ id, scope: flag.scope }, ws)))) {
+        out.add(key);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
 /** The places whose value moved between two reads, other than the ones this page just wrote. */
 export function movedPlaces(before: LabsReport | null, after: LabsReport, own: ReadonlySet<string>): string[] {
   if (!before) return [];

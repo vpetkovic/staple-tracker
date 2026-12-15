@@ -142,10 +142,17 @@ describe("a flag row in every state", () => {
     expect(html).toContain("data-labs-docs");
   });
 
-  it("saving: the thumb already moved and a second press is held", () => {
-    const tag = switchTag(row(flows, { pending: true }), 'data-labs-switch="flows"');
-    expect(tag).toContain('aria-checked="true"');
-    expect(tag).toContain('aria-disabled="true"');
+  it("saving: the thumb already moved, a second press is held, and the switch keeps its look", () => {
+    for (const value of [true, false]) {
+      const base = value ? flows : { ...flows, effective: true, stored: true };
+      const tag = switchTag(row(base, { pending: value }), 'data-labs-switch="flows"');
+      expect(tag).toContain(`aria-checked="${value}"`);
+      expect(tag).toContain('aria-busy="true"');
+      // Not a lock: no hollow off, no half strength.
+      expect(tag).not.toContain("aria-disabled");
+      expect(tag).toContain(`data-switch-state="${value ? "on" : "off"}"`);
+      expect(tag).not.toContain("opacity-50");
+    }
   });
 
   it("could not save: the thumb back and the store's sentence, announced", () => {
@@ -375,5 +382,14 @@ describe("the Settings nav and the Labs route", () => {
     expect(elsewhere.searchParams.get(LABS_FLAG_PARAM)).toBeNull();
     expect(elsewhere.searchParams.get(LABS_SCOPE_PARAM)).toBeNull();
     expect(new URL(withSettingsRoute(linked, "labs")).searchParams.get(LABS_FLAG_PARAM)).toBe("flows");
+  });
+});
+
+describe("the nav's workspace picker", () => {
+  it("shows its value at the rows' 13px on a desk, not the primitive's 14px", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(new URL("../SettingsDialog.tsx", import.meta.url), "utf8");
+    const trigger = /<SelectTrigger\s+data-settings-target[\s\S]*?className="([^"]+)"/.exec(source)?.[1] ?? "";
+    expect(trigger).toContain("md:text-body");
   });
 });

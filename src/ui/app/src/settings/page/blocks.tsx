@@ -188,11 +188,15 @@ export function FieldRow({
  * at half strength; locked and off is drawn hollow, because the off track at half strength all
  * but disappears in light mode. In dark mode the off thumb is a light grey, so it is lighter
  * than its track (the page's own background would be darker than the track it sits on).
+ *
+ * `busy` (a write under way) is not a lock: the switch keeps its look, says `aria-busy`, and
+ * takes no second press until the write answers.
  */
 export function Switch({
   checked,
   onCheckedChange,
   disabled = false,
+  busy = false,
   id,
   label,
   ...rest
@@ -200,6 +204,8 @@ export function Switch({
   checked: boolean;
   onCheckedChange: (next: boolean) => void;
   disabled?: boolean;
+  /** A write is under way: presses wait for it, and nothing about the look changes. */
+  busy?: boolean;
   id?: string;
   /** The accessible name when no visible label points at `id`. */
   label?: string;
@@ -218,9 +224,10 @@ export function Switch({
       aria-checked={checked}
       aria-label={label}
       aria-disabled={disabled || undefined}
+      aria-busy={busy || undefined}
       data-switch-state={hollow ? "locked-off" : disabled ? "locked-on" : checked ? "on" : "off"}
       onClick={() => {
-        if (!disabled) onCheckedChange(!checked);
+        if (!disabled && !busy) onCheckedChange(!checked);
       }}
       className={cn(
         // A border would shrink the 44px target (`before:` insets are measured from the padding

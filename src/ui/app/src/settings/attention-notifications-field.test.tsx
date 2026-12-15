@@ -50,7 +50,7 @@ describe("the Inbox notification's Settings row", () => {
     // DELIBERATELY CHANGED: the page blocks' Switch (a button) replaces the checkbox with an
     // On/Off caption; its state is aria-checked, and no scope tag sits beside the label any more.
     expect(html).toMatch(/<button type="button" role="switch" id="setting-machine\.attentionNotifications" aria-checked="false"/);
-    expect(html).not.toMatch(/<button[^>]*role="switch"[^>]* disabled=/);
+    expect(html).not.toMatch(/<button[^>]*role="switch"[^>]* (?:aria-)?disabled=/);
     expect(html).toContain('for="setting-machine.attentionNotifications"');
     expect(html).not.toContain("data-scope-tag");
     expect(html).not.toContain("data-notify-permission");
@@ -79,7 +79,7 @@ describe("the Inbox notification's Settings row", () => {
         permissionApi={{ current: () => "default", request: async () => "default" }}
       />,
     );
-    expect(html).not.toMatch(/<button[^>]*role="switch"[^>]* disabled=/);
+    expect(html).not.toMatch(/<button[^>]*role="switch"[^>]* (?:aria-)?disabled=/);
     const described = html.match(/<button[^>]*role="switch"[^>]*aria-describedby="([^"]+)"/)?.[1] ?? "";
     for (const id of described.split(" ")) expect(html, id).toContain(`id="${id}"`);
     expect(described.split(" ").length).toBeGreaterThanOrEqual(1);

@@ -106,7 +106,7 @@ export function AttentionNotificationsField({
           // What it does, and what this browser allows: both belong to the switch.
           aria-describedby={note ? `${id}-description ${id}-browser` : `${id}-description`}
           checked={on}
-          disabled={busy}
+          busy={busy}
           onCheckedChange={(next) => void change(next)}
         />
       }

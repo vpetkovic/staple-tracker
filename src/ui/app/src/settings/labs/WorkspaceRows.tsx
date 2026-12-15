@@ -115,7 +115,8 @@ function WorkspaceRow({
           <SwitchLead locked={view.locked} saving={saving} />
           <Switch
             checked={view.checked}
-            disabled={view.locked || press.pending !== null}
+            disabled={view.locked}
+                busy={press.pending !== null}
             label={`${title} in ${workspace.slug}`}
             aria-describedby={[words.note ? noteId : null, words.reason ? reasonId : null].filter(Boolean).join(" ") || undefined}
             data-labs-switch={`${flag.id}:${workspace.slug}`}
