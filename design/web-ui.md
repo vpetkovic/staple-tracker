@@ -9,7 +9,8 @@ staple open      # serves the app and opens it in your browser
 One command, no daemon: the server runs in the foreground and Ctrl-C closes it
 along with every database handle, then exits 130 (143 for SIGTERM). A second
 Ctrl-C or SIGTERM while it is closing is absorbed, not treated as a harder kill.
-It prints `staple ui — <mode> at http://localhost:<port>/` and a second line
+It prints `staple ui — <mode> at http://localhost:<port><landing>` (`all workspaces at …/?ws=app`,
+or `workspace "app" at …/`) and a second line
 saying that a browser on this machine needs no token and where API callers find
 it (see [Auth](#auth)). The port is `config port` (4400 by default); an implicit
 port that is busy falls back to a free one, an explicit `--port` that is taken
@@ -761,7 +762,7 @@ node with its done count, and its chevron expands it. With more than 24 issues
 drawn, every epic starts collapsed. Opening or closing one epic re-lays out
 that level only and zooms to it. The **Epics** picker lists the epics as a
 tree: search, *Collapse all* / *Expand all*, and ticking epics narrows the
-canvas to them and their child epics. `/api/graph` in `--hub` mode carries no
+canvas to them and their child epics. `/api/graph` on *All workspaces* carries no
 parents, so the hub graph is flat and the picker is hidden.
 
 **The toolbar**, left to right:
@@ -1769,7 +1770,8 @@ palette's *Workspaces* group and `N`. On a desk it is 920×640 with two panes:
 the folder browser on the left, the live preview on the right, the consent line
 and the main button in the footer (⌘/Ctrl-Enter). On a phone it is a
 full-height sheet in two steps, *Use this folder* then the preview, with 16px
-inputs so focus never zooms. Its tabs:
+inputs so focus never zooms, and the tabs read *Folder*, *No folder*, *Find* and
+*Link*. Its tabs:
 
 - **From a folder.** The path field (`PathField.tsx`) expands `~` on the host and
   ghost-completes the next folder name on Tab; the browser (`FolderBrowser.tsx`)
@@ -1867,9 +1869,11 @@ the parameters in place.
 workspaces* (how each workspace on this computer syncs; it lists no removal, and
 links to the [Workspaces](#workspaces) view, which links back) and *Workspace list
 backup*. *This computer*: *General* (the machine's `config.json` preferences,
-`openScope` among them), *Integrations* and *Usage*. *Experimental*: *Labs*. The registry sections come from `src/core/settings-registry.ts`
-(the page shows *Task types*, *Picking up work* and *This computer* for the
-registry's *Kinds*, *Workflow* and *This machine*); the cloud and usage
+`openScope` aside, which it hides because it only decides what the next
+`staple open` serves), *Integrations* and *Usage*. *Experimental*: *Labs*. The
+registry sections come from `src/core/settings-registry.ts` (the page shows *Task
+types*, *Queue* and *General* for the registry's *Kinds*, *Workflow* and *This
+machine*); the cloud and usage
 sections are the page's own. Right, the selected section, with a line saying
 whom it applies to (*Applies to every workspace on this computer*, *Applies to
 staple only*). Under the title a line says whether a workspace is being
@@ -2035,12 +2039,12 @@ computer's files, because a credential written to the workspace database would
 replicate to every device. Opening them makes one network-free request; nothing
 leaves the machine without a press. See [Cloud sync](../docs/cloud-sync.md).
 
-- **Cloud account** (across all workspaces): this computer's connection to the
+- **All workspaces** (the `cloud` section, under Sync & sharing): this computer's connection to the
   sync service. Connecting is two steps: a preview of the service, then a
   connect that carries only the consent id the preview minted.
-- **Cloud sync** (per workspace): whether this workspace syncs, and the devices
+- **This workspace** (`workspace-cloud`, per workspace): whether this workspace syncs, and the devices
   it syncs with, listed only when asked (`/api/cloud/workspace/*`).
-- **Workspace list backup**: the hub registry panel below.
+- **Workspace list backup** (`hub-registry`): the hub registry panel below.
 
 The **hub registry** panel is the page's half of `staple hub registry`: four
 tiles for its state (*Registry id*, *Service*, *Publishing*, *Hub backups*),
@@ -2446,7 +2450,7 @@ target workspace); and the detail panel's property block has a *Project* row
 that is an editor, like Kind, writing through `/api/project/assign`.
 
 **Routes.** `GET /api/projects` answers `{ workspace, project }` rows — for one
-workspace with `?ws=`, and in `--hub` mode with no `ws` for every workspace at
+workspace with `?ws=`, and on the all-workspaces page with no `ws` for every workspace at
 once, so two projects called `docs` in two workspaces are tellable apart. The
 writes are POST-only and Origin-checked, the milestone family's shape:
 `/api/project/create`, `/api/project/update` (absent fields keep their value;

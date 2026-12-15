@@ -11,8 +11,8 @@ estimates run?* Analytics reads what the tracker already holds, so there is
 nothing to set up before the first two lenses show figures.
 
 Analytics is a view of **this computer**: it reads every workspace registered
-here. A page opened for one workspace (`staple open --single`, `--db` or `STAPLE_DB`)
-sees only that one.
+here. A page opened for one workspace (`staple open --single`, `--db`, `STAPLE_DB` or
+`openScope workspace`) sees only that one.
 
 ## 1. Open it
 

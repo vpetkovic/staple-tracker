@@ -133,9 +133,9 @@ staple ui — workspace "app" at http://localhost:4400/
 `<home>/runtime/servers/<pid>.json` (pid, port, mode, version, start time) once
 it listens and removes it when it closes. Before binding, a launch that would
 serve every workspace looks for one already running from the same home: it asks
-`GET /api/health` with the home's `ui-token` on the configured port (an explicit
-`--port` instead) and on the ports the records name, 500ms at most, loopback
-only, opening no database on either side. A server that answers `mode: "hub"`
+`GET /api/health` with the home's `ui-token` on the configured port and on the
+ports the records name (with an explicit `--port`, on that port alone), 500ms at
+most, loopback only, opening no database on either side. A server that answers `mode: "hub"`
 is reused: the browser opens on its landing, or with no display the command
 prints its address, and the command exits 0.
 
@@ -154,15 +154,22 @@ when a recorded all-workspaces server answers, and null when none does.
 
 **Bare `staple`** makes a new workspace only inside a Git checkout, through the
 same `performSetup` as `staple init`. In any other folder it writes nothing: at
-a terminal it prints why and serves every workspace, opening `/?add=<folder>`;
-with no terminal it exits 2 and names `staple init --yes` and `staple open`. A
-workspace at or above the folder is opened, never nested.
+a terminal it prints why and serves every workspace, opening `/?add=<folder>`
+(the page does not read `add` yet, so it lands as `/` does and the folder is
+added from Workspaces); with no terminal it exits 2 and names `staple init --yes`
+and `staple open`. When the launch would serve one workspace (`openScope=workspace`,
+`STAPLE_DB`) there is no page to open, and it exits 2 the same way. `/`, the home
+folder and the staple home open the page with nothing passed. A workspace at or
+above the folder is opened, never nested.
 
 **Where a workspace may be created** (`src/core/workspace-target.ts`). `planSetup`
 and `initWorkspace` refuse a filesystem root, the home folder, the staple home
 and anything in it (and any folder whose `.staple/` would be inside it), and
 anything inside a `.staple/` or `.tasks/` directory, with a validation error
-(exit 2) that names the folder and why. Every way of making a workspace goes
+(exit 2) that names the folder and why. A workspace without a folder
+(`init --global <slug>`, the web UI's *Without a folder*) is not a folder target:
+it is kept in the staple home's `workspaces/` by design. Every way of making a
+workspace goes
 through one of the two (`init`, `add`, bare `staple`, the MCP `init`
 tool, the web UI's Add workspace), so they agree. The refusal is for creating
 only: a database already at such a place (an older `staple init` in `$HOME`
@@ -172,7 +179,11 @@ moves or deletes it.
 ### Running the page as a service
 
 A long-running page (a systemd unit, a forwarder in front of it for other
-devices) needs no flags beyond the port and `--no-browser`:
+devices) needs no flags beyond the port and `--no-browser`, as long as
+`openScope` is `all` (the default) and the service's environment has no
+`STAPLE_DB`: either one narrows it to one workspace, which only `--hub`
+overrides. Check both before dropping `--hub` from a unit (`staple config`
+prints `open all (default)`).
 
 ```ini
 ExecStart=/home/you/.local/bin/staple open --port 4400 --no-browser
@@ -188,7 +199,8 @@ know. A unit that still runs `--hub --db <file>` keeps working and prints the
 ## The machine registry
 
 `staple init` adds a row to `~/.staple/hub.db`; three verbs take one back out. The
-web UI's Workspaces page does the same through `POST /api/hub/workspaces/*`
+web UI's Workspaces page does the same: it adds and locates through
+`POST /api/hub/workspaces/*` and removes through `POST /api/hub/unregister`
 ([web-ui.md](web-ui.md#workspaces)), and a running server reconciles its open
 handles with the list on the next read: a new row is served, and a row
 unregistered, repointed or gone is closed and evicted, gated on the hub's

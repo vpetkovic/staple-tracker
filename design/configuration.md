@@ -59,7 +59,7 @@ These are every registered setting today (`SETTING_DEFINITIONS`):
 | `machine.humanName` | global | one line of at most 80 characters, no padding, not starting `goal-run:` | empty | `staple config set humanName <value>`, or Settings → General |
 | `machine.attentionNotifications` | global | `true`, `false` | `false` | `staple config set attentionNotifications <value>`, or Settings → General |
 | `machine.startupWorkspace` | global | `last`, `all`, `workspace:<slug>` | `last` | `staple config set startupWorkspace <value>`, or Settings → General |
-| `machine.openScope` | global | `all`, `workspace` | `all` | `staple config set openScope <value>`, or Settings → General |
+| `machine.openScope` | global | `all`, `workspace` | `all` | `staple config set openScope <value>` (hidden in Settings: it decides what the next `staple open` serves) |
 | `integrations.mapping` | workspace | a JSON list of mapped repositories, teams, projects, spaces, lists or boards | empty | `staple integrations map`, or Settings → Integrations |
 | `integrations.repositories` | workspace | the older comma-separated mapping, read when `integrations.mapping` is empty | empty | nothing new writes it |
 | `kinds.default` | workspace | a configured kind id | `task` | `staple settings set kinds.default <kind>` |
@@ -135,8 +135,8 @@ from the registry rather than hard-coding tabs. A `page` category (the cost
 model, plan files, saved filters) is edited on its own page, and the `labs`
 category holds only the generated `labs.<id>` keys, which the shell draws in its
 own Labs section rather than as fields. The web Settings sheet adds its own
-sections beside them for things that are not registry settings (Cloud account,
-Workspaces on this computer, Usage, Cloud sync), and draws the `labs` category
+sections beside them for things that are not registry settings (Sync & sharing's
+*This workspace*, *All workspaces* and *Workspace list backup*, and Usage), and draws the `labs` category
 as its own Labs section, which also holds this computer's experiments from
 `config.json`, so both scopes are on one page (see
 `src/ui/app/src/settings/settings-shell.ts`). Adding a setting or a registry

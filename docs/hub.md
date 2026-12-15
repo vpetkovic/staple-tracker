@@ -52,7 +52,8 @@ The web UI does the same from its *Workspaces* page, at the foot of the rail:
 **Add workspace** picks a folder and shows what adding it would do before anything
 is written, and *Find in a folder* is `discover`
 ([Workspaces and adding one](web-ui.md#9-workspaces-and-adding-one)). Neither one,
-nor `init`, makes a workspace in `/`, your home folder or staple's own folder.
+nor `init`, sets up `/`, your home folder or a folder inside staple's own folder as a
+workspace.
 
 ## 2. List them
 

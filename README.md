@@ -19,9 +19,9 @@ npx staple-cli                      # set this repository up, then open the web 
 The first run sets the repository up in a `.staple/` folder, writes
 `.staple/AGENTS.md` (the protocol your agents follow) and opens the web UI on it,
 with every other workspace on this computer a click away. Outside a Git repository
-it makes nothing and opens the web UI's *Workspaces* page instead, where you add a
-folder after seeing exactly what it will write. Then connect your agent harness to
-the MCP server:
+it makes nothing and opens the web UI for the workspaces you already have; its
+*Add workspace* shows exactly what adding a folder will write before it writes it.
+Then connect your agent harness to the MCP server:
 
 ```bash
 claude mcp add staple -e STAPLE_AGENT=claude -- npx -y staple-cli mcp

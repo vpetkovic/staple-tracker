@@ -22,11 +22,12 @@ Where there is no terminal to answer in (CI, a script), run `npx staple-cli init
 instead: the same setup with the defaults, and no UI.
 
 Bare `staple` sets a folder up on its own only inside a Git repository. In any other
-folder it writes nothing and opens the web UI on *All workspaces*, where **Add
-workspace** shows what adding a folder would write before it writes it
-([Workspaces](web-ui.md#9-workspaces-and-adding-one)); `staple init` makes the folder a
-workspace anyway. staple never makes a workspace in `/`, your home folder or its own
-`~/.staple` folder.
+folder it writes nothing and opens the web UI as `staple open` does; there, **Add
+workspace** on the *Workspaces* page shows what adding the folder would write before
+it writes it ([Workspaces](web-ui.md#9-workspaces-and-adding-one)), and `staple init`
+makes the folder a workspace anyway. No command sets up `/`, your home folder, or a
+folder inside staple's own `~/.staple` folder as a workspace; a workspace without a
+folder (`staple init --global <name>`) is the one kind staple keeps there.
 
 ```text
 Created workspace "app" (prefix APP) at /work/app/.staple/staple.db — registered in hub.

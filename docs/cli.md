@@ -60,8 +60,8 @@ Guide: [Install and first workspace](getting-started.md).
 
 | Command | What it does |
 |---|---|
-| `staple` | Set this repository up if it needs it, then open the web UI on it, as `staple open` does. A new workspace is made only inside a Git repository; in any other folder nothing is written and the web UI opens on *All workspaces*. `--yes` takes the defaults. |
-| `staple init [--yes] [--slug s]` | Create and register a workspace, write `.staple/AGENTS.md` for agents, and exit. `--global <slug>` makes one outside any repository. A workspace is set up for [planning](plan.md), its horizons Now and Next taking the first two ticket numbers in a new one. A slug another workspace already holds is refused (exit 4) before anything is written; retry with `--slug <other>`. `/`, your home folder, the staple home and anything inside a `.staple` or `.tasks` folder are refused (exit 2); a workspace already listed at such a place keeps opening. |
+| `staple` | Set this repository up if it needs it, then open the web UI on it, as `staple open` does. A new workspace is made only inside a Git repository; in any other folder nothing is written and the web UI opens as `staple open` does (with `openScope workspace` there is nothing to open, and it exits 2). `--yes` takes the defaults. |
+| `staple init [--yes] [--slug s]` | Create and register a workspace, write `.staple/AGENTS.md` for agents, and exit. `--global <slug>` makes one outside any repository. A workspace is set up for [planning](plan.md), its horizons Now and Next taking the first two ticket numbers in a new one. A slug another workspace already holds is refused (exit 4) before anything is written; retry with `--slug <other>`. A folder at `/`, your home folder, the staple home or anything inside it, or inside a `.staple` or `.tasks` folder is refused (exit 2); `--global` workspaces are the ones kept in the staple home, and a workspace already listed at such a place keeps opening. |
 | `staple install [--yes] [--update-path]` | Install a runtime so `staple` is on your PATH. `install status` shows it; `--rollback` returns to the previous one. |
 | `staple doctor [--json] [--db <path> \| --ws <slug>]` | Check the home, config, workspace, UI port and runtime, read-only. Without `--db` or `--ws` it checks the workspace found from the current directory (`--dir` names another directory). Exits 1 when a check fails and prints the repair. |
 | `staple doctor --fix --only <check> --yes` | Apply one named repair. |
@@ -303,7 +303,7 @@ Guide: [Tour](web-ui.md).
 
 | Command | What it does |
 |---|---|
-| `staple open` | Serve the web UI for every workspace on this computer's list and open it: on the workspace you are in (`/?ws=<slug>`), the one `--ws` names, or *All workspaces* elsewhere. When that page is already running from this computer it opens it there and exits 0; `--new` starts another server anyway. `--port 4400`, `--no-browser` (always starts a server). Ctrl-C stops it. |
+| `staple open` | Serve the web UI for every workspace on this computer's list and open it: on the workspace you are in (`/?ws=<slug>`), the one `--ws` names, or elsewhere where `startupWorkspace` says (the last workspace or *All workspaces* this browser used, by default). When that page is already running from this computer it opens it there and exits 0; `--new` starts another server anyway. `--port 4400`, `--no-browser` (always starts a server). Ctrl-C stops it. |
 | `staple open --single` | Serve only the current workspace. `--db <file>`, `STAPLE_DB` and `config set openScope workspace` do the same; `--hub` always serves every workspace, and warns when `--db` is beside it. |
 | `staple ui` | The same as `staple open`. |
 

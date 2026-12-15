@@ -26,8 +26,9 @@ staple ui — all workspaces at http://localhost:4400/?ws=app
 One page serves every workspace on this computer's list. Run inside a repository,
 your browser opens on that repository's workspace (`/?ws=app`), and every other one
 is a click away in the switcher at the top of the rail. Run anywhere else, it opens
-on *All workspaces*; with no workspace on the list yet, that is the
-[Workspaces](#9-workspaces-and-adding-one) page, ready to add the first one. The
+where *Workspace on open* in Settings → General says: the workspace this browser used
+last (or *All workspaces*) unless you pick one. With no workspace on the list yet, it
+opens the [Workspaces](#9-workspaces-and-adding-one) page, ready to add the first one. The
 server listens on this machine only and stops on Ctrl-C.
 
 - `staple open --ws web` opens on another workspace from anywhere.
@@ -36,7 +37,8 @@ server listens on this machine only and stops on Ctrl-C.
   another anyway; a notice says when the running page is an older or newer staple.
 - `staple open --single` serves only this repository's workspace. So do
   `staple open --db <file>`, the `STAPLE_DB` variable, and
-  `staple config set openScope workspace` for every launch. A page opened that way
+  `staple config set openScope workspace` for every launch (a CLI setting; the
+  page does not show it). A page opened that way
   shows a small grid button at the top of its rail: it opens *All workspaces* when
   that page is running, or shows the `staple open` command to start it.
 - `staple open --port 4410` picks the port. Without `--port`, staple takes 4400,
@@ -336,8 +338,9 @@ workspace…*, `N` on the page, or `⌘K`) opens a dialog with four tabs:
   added where it is, and moves to `.staple/staple.db` only if you tick *Move it
   to .staple/staple.db*. A Git worktree or a folder inside another workspace
   points you to the workspace it belongs to (*Make this folder its own
-  workspace* is still there for a nested one). `/`, your home folder and
-  staple's own folder are refused, the same as `staple init` refuses them. From
+  workspace* is still there for a nested one). `/`, your home folder and the
+  folders inside staple's own folder are refused, the same as `staple init`
+  refuses them. From
   another device the browser says *Folders on devbox*, because the folders are
   the host's, not your phone's.
 - **Without a folder.** A workspace staple keeps in its own folder, for work not
@@ -350,8 +353,8 @@ workspace…*, `N` on the page, or `⌘K`) opens a dialog with four tabs:
 
 If the folder changed between the preview and your confirmation, staple refuses
 and shows the folder again rather than doing something you did not see. On a
-phone the dialog is a full-height sheet in two steps: choose the folder, then
-review and confirm.
+phone the dialog is a full-height sheet in two steps (choose the folder, then
+review and confirm), and its tabs read *Folder*, *No folder*, *Find* and *Link*.
 
 ## 10. Analytics and Usage
 
@@ -367,21 +370,19 @@ reserve. It is covered in [Budget and estimates](budget-and-estimates.md).
 Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` then
 *Settings*.
 
+- **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
+  milestones here) and *Queue* (the queue's advisory or strict policy), for the
+  workspace you pick beside the heading. [Planning](plan.md) has no switch: every
+  workspace has it.
 - **Sync & sharing:** *This workspace* (its [cloud sync](cloud-sync.md)),
   *Members*, *All workspaces* (how each workspace on this computer syncs; adding
   and removing them is on the *Workspaces* page, which it links to) and *Workspace
   list backup*.
-- **This computer:** *Usage* (provider budget capture), *Integrations* and
-  *General* (the default port, whether a browser opens, *Workspace
+- **This computer:** *General* (the default port, whether a browser opens, *Workspace
   on open* — defaulting to the last workspace this browser used, or settable to
-  *All workspaces* or a specific workspace — *What staple open serves* (every
-  workspace, or only the current one) and *Your name*, which Approve and
+  *All workspaces* or a specific workspace — and *Your name*, which Approve and
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
-  recorded under).
-- **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here) and *Queue* (the queue's advisory or strict policy), for the
-  workspace you pick beside the heading. [Planning](plan.md) has no
-  switch: every workspace has it.
+  recorded under), *Integrations* and *Usage* (provider budget capture).
 - **Experimental → Labs:** features you can try before they are part of staple for
   everybody ([Labs experiments](configuration.md#labs-experiments)). The page has two
   groups. *This computer* holds experiments stored on this computer only. *Workspace*
