@@ -26,6 +26,9 @@ export const BASE_FLAG = "personBase";
 export const DEPENDENT_FLAG = "personDependent";
 export const GRADUATED_BASE_FLAG = "personGraduatedBase";
 export const ON_GRADUATED_FLAG = "personOnGraduated";
+export const ROOT_FLAG = "personRoot";
+export const MIDDLE_FLAG = "personMiddle";
+export const TOP_FLAG = "personTop";
 
 const TSX_LOADER = new URL("../../node_modules/tsx/dist/loader.mjs", import.meta.url);
 
@@ -38,4 +41,7 @@ if (!labFlag(PERSON_FLAG)) {
   registerFeatureFlag(flag({ id: DEPENDENT_FLAG, title: "Fixture dependent", requires: [BASE_FLAG] }));
   registerFeatureFlag(flag({ id: GRADUATED_BASE_FLAG, title: "Fixture graduated base", stage: "graduated", graduatedIn: "0.6.0" }));
   registerFeatureFlag(flag({ id: ON_GRADUATED_FLAG, title: "Fixture on graduated", requires: [GRADUATED_BASE_FLAG] }));
+  registerFeatureFlag(flag({ id: ROOT_FLAG, title: "Fixture root" }));
+  registerFeatureFlag(flag({ id: MIDDLE_FLAG, title: "Fixture middle", requires: [ROOT_FLAG] }));
+  registerFeatureFlag(flag({ id: TOP_FLAG, title: "Fixture top", requires: [MIDDLE_FLAG] }));
 }

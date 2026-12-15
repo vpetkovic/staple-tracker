@@ -98,6 +98,7 @@ import {
   setBackupConsent,
 } from "../core/cloud/backup.js";
 import { listConflicts, resolveConflict } from "../core/cloud/conflicts.js";
+import { configuredHumanName } from "../mcp-view-actions.js";
 import { buildConnectPreview, renderConnectPreview } from "../core/cloud/preview.js";
 import { buildHubConnectPreview, renderHubConnectPreview } from "../core/cloud/hub-preview.js";
 import {
@@ -253,12 +254,14 @@ synchronizing automatically, and backing up. None of them implies another.
               who chose what. NOTE: --all here means "settled ones too", for one
               workspace. It is the older sense of the flag and predates the
               hub-wide --all on status, connect, sync and disconnect.
-  cloud resolve <id> --take local|remote
-  cloud resolve <id> --value <text>
+  cloud resolve <id> --take local|remote [--person]
+  cloud resolve <id> --value <text> [--person]
               settle one, explicitly. Emits a NEW operation carrying the choice,
               so the other devices agree; it never rewrites the two operations
               that disagreed and never picks for you. Resolving the same
               conflict the same way twice does nothing the second time.
+              A conflict on an experiment (labs.<id>) is the person's: it
+              needs --person, which records the choice under humanName.
   cloud fork-id [--yes]
               make this workspace an INDEPENDENT one: mint a new sync identity
               and drop every position in the old repository's log — cursors,
@@ -1625,7 +1628,7 @@ function runResolve(argv: string[]): void {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { ...common, take: { type: "string" }, value: { type: "string" } },
+    options: { ...common, take: { type: "string" }, value: { type: "string" }, person: { type: "boolean" } },
   });
   const json = values.json === true;
   const id = positionals[0];
@@ -1651,13 +1654,17 @@ function runResolve(argv: string[]): void {
     );
   }
 
+  // --person records the choice as the person's, which a person-only setting's conflict needs.
+  const name = values.person ? configuredHumanName() : null;
+  if (values.person && !name) throw new StapleError("validation", '--person needs your name: run `staple config set humanName "Your Name"` first.');
   const opened = resolveWorkspace(values);
   try {
     const outcome = resolveConflict(opened.store.db, {
       id,
       choice: values.take === undefined ? "custom" : (values.take as "local" | "remote"),
       value: values.value,
-      actor: process.env.STAPLE_AGENT ?? null,
+      actor: name ?? process.env.STAPLE_AGENT ?? null,
+      person: values.person ? { via: "cli" } : null,
     });
     if (json) {
       console.log(JSON.stringify(outcome, null, 2));

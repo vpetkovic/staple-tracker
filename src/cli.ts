@@ -1097,9 +1097,10 @@ Cloud (optional, off until you turn it on — see staple cloud --help)
   cloud conflicts [--all]               fields two devices set to different things. Both
               values are kept and NEITHER is applied; the rest of the repository keeps
               synchronizing around it. Local read, no request
-  cloud resolve <id> --take local|remote | --value <text>
+  cloud resolve <id> --take local|remote | --value <text> [--person]
               settle one explicitly. Emits a new operation carrying the choice so the
-              other devices agree; never rewrites what disagreed, never picks for you
+              other devices agree; never rewrites what disagreed, never picks for you.
+              An experiment's (labs.<id>) conflict needs --person
   cloud purge --confirm <repositoryId>  DESTROY the remote state. Separately named because
               it is not disconnecting; discloses what is stored before it will accept
               the confirmation, and never touches your local database

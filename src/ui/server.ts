@@ -2534,6 +2534,8 @@ export function startUiServer(options: UiOptions): UiHandle {
             choice: take ?? "custom",
             value: body.value,
             actor: bodyActor(body),
+            // The page is the person: settling an experiment's conflict is theirs to do.
+            person: { via: "settings" },
           }),
         );
         return;

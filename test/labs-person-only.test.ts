@@ -22,6 +22,7 @@ import {
   type SettingDefinition,
 } from "../src/core/settings-registry.js";
 import { labFlag } from "../src/core/labs-registry.js";
+import { resolveConflict } from "../src/core/cloud/conflicts.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError, errorEnvelope } from "../src/core/types.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
@@ -29,8 +30,11 @@ import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload, typ
 import {
   BASE_FLAG,
   DEPENDENT_FLAG,
+  MIDDLE_FLAG,
   ON_GRADUATED_FLAG,
   PERSON_FLAG,
+  ROOT_FLAG,
+  TOP_FLAG,
   REGISTER_LAB_FLAGS_NODE_OPTIONS,
 } from "./fixtures/labs-person-flags.js";
 
@@ -155,6 +159,49 @@ describe("the store", () => {
     store.setSetting(BASE, false, "Pat", PERSON);
     expect(row(DEPENDENT)).toBe('{"v":1,"value":true}');
     expect(store.labFlagState(DEPENDENT_FLAG)).toMatchObject({ effective: false, paused: true });
+    // Writing the paused dependent's stored true again changes nothing a requirement guards.
+    expect(store.setSetting(DEPENDENT, true, "Pat", PERSON).value).toBe(true);
+    expect(store.labFlagState(DEPENDENT_FLAG)).toMatchObject({ effective: false, paused: true });
+  });
+
+  it("names the requirement that is off when the one in between is paused", () => {
+    const top = `labs.${TOP_FLAG}`;
+    expect(refusal(() => store.setSetting(top, true, "Pat", PERSON)).message).toBe("Fixture top needs Fixture middle: turn it on in this workspace first.");
+    store.setSetting(`labs.${ROOT_FLAG}`, true, "Pat", PERSON);
+    store.setSetting(`labs.${MIDDLE_FLAG}`, true, "Pat", PERSON);
+    store.setSetting(`labs.${ROOT_FLAG}`, false, "Pat", PERSON);
+    const refused = refusal(() => store.setSetting(top, true, "Pat", PERSON));
+    expect(refused.message).toBe("Fixture top needs Fixture middle, which is paused while Fixture root is off: turn Fixture root on in this workspace first.");
+    expect(refused.detail).toMatchObject({ requires: [ROOT_FLAG] });
+    store.setSetting(`labs.${ROOT_FLAG}`, true, "Pat", PERSON);
+    expect(store.setSetting(top, true, "Pat", PERSON).value).toBe(true);
+  });
+
+  it("settles a conflict on a labs key only with a person's decision, and only to a value it can hold", () => {
+    store.setSetting(KEY, false, "Pat", PERSON);
+    const conflict = (id: string) =>
+      store.db
+        .prepare(
+          `INSERT INTO sync_conflicts (id, entity, entity_id, field, base_value, local_value, remote_value, detected_at, remote_at)
+           VALUES (?, 'setting', ?, 'value', 'false', 'false', 'true', '2026-12-02T12:00:00.000Z', '2026-12-02T11:00:00.000Z')`,
+        )
+        .run(id, KEY);
+    conflict("c-person");
+    for (const person of [undefined, null]) {
+      expect(() => resolveConflict(store.db, { id: "c-person", choice: "remote", actor: "agent-x", person })).toThrow(/^Turning an experiment on or off is the person's/);
+    }
+    expect(() => resolveConflict(store.db, { id: "c-person", choice: "custom", value: "banana", actor: "Pat", person: PERSON })).toThrow(/must be true or false/);
+    expect(store.labFlagState(PERSON_FLAG).stored).toBe(false);
+    expect(resolveConflict(store.db, { id: "c-person", choice: "remote", actor: "Pat", person: PERSON }).changed).toBe(true);
+    expect(store.labFlagState(PERSON_FLAG).stored).toBe(true);
+    // A conflict on an ordinary setting is still an agent's to settle.
+    store.db
+      .prepare(
+        `INSERT INTO sync_conflicts (id, entity, entity_id, field, base_value, local_value, remote_value, detected_at, remote_at)
+         VALUES ('c-policy', 'setting', 'queue.policy', 'value', '"advisory"', '"advisory"', '"strict"', '2026-12-02T12:00:00.000Z', '2026-12-02T11:00:00.000Z')`,
+      )
+      .run();
+    expect(resolveConflict(store.db, { id: "c-policy", choice: "remote", actor: "agent-x" }).changed).toBe(true);
   });
 
   it("judges a batch op by op: the requirement turned on first lets the dependent on", () => {
@@ -286,6 +333,40 @@ describe("the surfaces", () => {
     expect(toolPayload(await mcp.call("get_setting", { key: KEY, ws: WS }))).toMatchObject({ key: KEY, value: before });
     // An ordinary setting is still an agent's to write.
     expect(toolPayload(await mcp.call("set_setting", { key: "queue.policy", value: "advisory", ws: WS }))).toMatchObject({ value: "advisory" });
+  });
+
+  it("staple cloud resolve refuses an agent on a labs conflict, and settles it with --person", async () => {
+    store.db
+      .prepare(
+        `INSERT INTO sync_conflicts (id, entity, entity_id, field, base_value, local_value, remote_value, detected_at, remote_at)
+         VALUES ('labs-cli', 'setting', ?, 'value', 'true', 'true', 'false', '2026-12-02T12:00:00.000Z', '2026-12-02T11:00:00.000Z')`,
+      )
+      .run(KEY);
+    const before = stored(KEY);
+    const refused = await cli("cloud", "resolve", "labs-cli", "--take", "remote", "--ws", WS, "--json");
+    expect(refused.status).not.toBe(0);
+    expect(cliEnvelope(refused)).toMatchObject({ code: "validation", retryable: false, message: expect.stringMatching(/^Turning an experiment on or off is the person's: in Settings → Labs/) });
+    expect(stored(KEY)).toBe(before);
+    const settled = await cli("cloud", "resolve", "labs-cli", "--take", "remote", "--ws", WS, "--person", "--json");
+    expect(settled.status, settled.stderr).toBe(0);
+    expect(JSON.parse(settled.stdout)).toMatchObject({ changed: true, conflict: { resolvedBy: "Pat Example", resolvedChoice: "remote" } });
+    expect(stored(KEY)).toBe(false);
+  });
+
+  it("the web UI's conflict route settles a labs conflict as the person", async () => {
+    store.db
+      .prepare(
+        `INSERT INTO sync_conflicts (id, entity, entity_id, field, base_value, local_value, remote_value, detected_at, remote_at)
+         VALUES ('labs-ui', 'setting', ?, 'value', 'false', 'false', 'true', '2026-12-02T12:00:00.000Z', '2026-12-02T11:00:00.000Z')`,
+      )
+      .run(KEY);
+    const res = await fetch(`${origin}/api/cloud/conflicts/resolve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-staple-token": token, origin },
+      body: JSON.stringify({ ws: WS, id: "labs-ui", take: "remote", actor: "Pat Example" }),
+    });
+    expect(res.status).toBe(200);
+    expect(stored(KEY)).toBe(true);
   });
 
   it("MCP conflict_resolve refuses a conflict on a labs key, and leaves it open", async () => {

@@ -2608,13 +2608,32 @@ export class WorkspaceStore {
     const id = labFlagIdFromKey(key);
     const flag = id === null ? undefined : labFlag(id);
     if (!flag || flag.requires.length === 0) return;
-    const missing = flag.requires.filter((required) => !this.labFlagState(required).effective);
+    // Already stored on (and paused): writing it again changes nothing a requirement guards.
+    if (this.settings().values.get(key)?.value === true) return;
+    const states = new Map(this.labFlagStates().map((state) => [state.id, state]));
+    const missing = flag.requires.filter((required) => !states.get(required)?.effective);
     if (missing.length === 0) return;
-    const names = missing.map((required) => labFlag(required)?.title ?? required);
+    /**
+     * What to turn on: a requirement that is itself off, or, for one that is on and paused, the
+     * requirements below it that are off. Turning a paused one on again would change nothing.
+     */
+    const rootsOf = (required: string): string[] =>
+      states.get(required)?.paused ? (labFlag(required)?.requires ?? []).filter((next) => !states.get(next)?.effective).flatMap(rootsOf) : [required];
+    const title = (required: string) => labFlag(required)?.title ?? required;
+    const list = (ids: readonly string[]) => ids.map(title).join(" and ");
+    const turnOn = [...new Set(missing.flatMap(rootsOf))];
+    const needs = missing
+      .map((required) => {
+        if (!states.get(required)?.paused) return title(required);
+        const off = [...new Set(rootsOf(required))];
+        return `${title(required)}, which is paused while ${list(off)} ${off.length === 1 ? "is" : "are"} off`;
+      })
+      .join(" and ");
+    const what = turnOn.every((root) => missing.includes(root)) ? (turnOn.length === 1 ? "it" : "them") : list(turnOn);
     throw new StapleError(
       "validation",
-      `${flag.title} needs ${names.join(" and ")}: turn ${missing.length === 1 ? "it" : "them"} on in this workspace first.`,
-      { key, flag: flag.id, ws: this.slug, requires: missing },
+      `${flag.title} needs ${needs}: turn ${what} on in this workspace first.`,
+      { key, flag: flag.id, ws: this.slug, requires: turnOn },
     );
   }
 

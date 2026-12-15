@@ -49,7 +49,7 @@ import {
   recordAttemptEventInput,
   withAttemptResult,
 } from "./mcp-attempts.js";
-import { getConflict, listConflicts, resolveConflict } from "./core/cloud/conflicts.js";
+import { listConflicts, resolveConflict } from "./core/cloud/conflicts.js";
 import { LAB_KEY_PREFIX } from "./core/labs-registry.js";
 import { personOnlyRefusal } from "./core/settings-registry.js";
 import { localCloudStatus } from "./core/cloud/status.js";
@@ -4629,11 +4629,8 @@ server.registerTool(
           'Nothing chosen. Pass take="local", take="remote", or a value to write instead.',
         );
       }
-      const store = storeFor(ws);
-      // Settling an experiment's conflict decides whether it is on, on every device: the person's.
-      const contested = getConflict(store.db, id);
-      if (contested?.entity === "setting" && contested.entityId.startsWith(LAB_KEY_PREFIX)) throw personOnlyRefusal(contested.entityId, store.slug);
-      return resolveConflict(store.db, {
+      // No person's decision: a conflict on an experiment (labs.<id>) is refused by resolveConflict.
+      return resolveConflict(storeFor(ws).db, {
         id,
         choice: take ?? "custom",
         value,
