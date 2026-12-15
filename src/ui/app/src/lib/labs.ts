@@ -21,7 +21,7 @@
  * link to it while it is off renders the locked state in place, never a redirect.
  */
 import { useMemo } from "react";
-import { currentWorkspace, useSessionNav, type ViewName, type WorkspaceScope } from "./session";
+import { currentWorkspace, useSessionNav, viewControls, type ViewControls, type ViewName, type WorkspaceScope } from "./session";
 import type { Bootstrap } from "./types";
 
 /** `Bootstrap.labs`: effective values, `id -> on`, for this computer and each workspace served. */
@@ -137,4 +137,16 @@ export function useLabs(): {
       hiddenViews: hiddenViews(labs, scope),
     };
   }, [labs, mode, ws, workspaces]);
+}
+
+const NO_CONTROLS: ViewControls = { arrange: false, filter: false, done: false };
+
+/**
+ * The header controls the view on screen honours (`viewControls`), or none while it is locked: a
+ * filter over a page that shows no rows is a control that does nothing.
+ */
+export function useViewControls(): ViewControls {
+  const session = useSessionNav();
+  const locked = useLabs().viewGate(session.view).state === "off";
+  return locked ? NO_CONTROLS : viewControls(session.view);
 }

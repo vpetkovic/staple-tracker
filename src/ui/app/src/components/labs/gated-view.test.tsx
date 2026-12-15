@@ -137,6 +137,14 @@ describe("the locked state", () => {
     expect(gated(hub({ ws: "alpha", labs: undefined }))).toContain('data-locked-view="graph"');
   });
 
+  it("carries none of the view's controls: no filters or search over a page with no rows", () => {
+    // Graph honours the filters while it is shown.
+    expect(shell(hub({ ws: "alpha" }))).toContain("data-toolbar");
+    const locked = shell(hub({ ws: "beta" }));
+    expect(locked).not.toContain("data-toolbar");
+    expect(locked).not.toContain("data-filter-chips");
+  });
+
   it("is never a redirect: the view name stays in the top bar", () => {
     const html = shell(hub({ ws: "beta" }));
     expect(between(html, "data-top-bar", "</header>")).toMatch(/<h1[^>]*>Graph<\/h1>/);
@@ -210,7 +218,7 @@ describe("the navigation follows the experiment", () => {
     const sheet = renderToStaticMarkup(<MoreSheetRows view="tree" planningEnabled hidden={hiddenViews(LABS, { ...scope, ws: "beta" })} onChoose={noop} />);
     expect(sheet).not.toContain('data-more-view="graph"');
     const goTo = (ws: string) =>
-      buildCommands({ selection: null, view: "tree", ws, workspaces: WORKSPACES, hub: true, planningEnabled: true, hiddenViews: hiddenViews(LABS, { ...scope, ws }) }).map((c) => c.id);
+      buildCommands({ selection: null, view: "tree", ws, assignee: "", workspaces: WORKSPACES, hub: true, planningEnabled: true, hiddenViews: hiddenViews(LABS, { ...scope, ws }) }).map((c) => c.id);
     expect(goTo("beta")).not.toContain("view:graph");
     expect(goTo("alpha")).toContain("view:graph");
   });

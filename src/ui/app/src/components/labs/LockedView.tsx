@@ -20,8 +20,8 @@ export function LockedView({ view, gate }: { view: ViewName; gate: OffGate }) {
   const flag = useGateFlag(gate);
   const copy = lockedCopy(viewLabel(view), gate, flag);
   const here = currentWorkspace(session)?.slug;
-  // Another workspace is reachable only from a window that serves several.
-  const elsewhere = session.mode === "hub" ? copy.elsewhere : null;
+  // Only a window that serves several workspaces names another (`viewGate`).
+  const elsewhere = copy.elsewhere;
   return (
     <div className="empty-host h-full min-h-0 overflow-y-auto" data-locked-view={view} data-locked-flag={gate.flag}>
       <EmptyState

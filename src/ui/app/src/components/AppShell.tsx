@@ -61,6 +61,7 @@ import { CloudStrip } from "@/components/CloudStrip";
 import { JoinRequestWatcher } from "@/components/join/JoinRequestToast";
 import { SharedBadge } from "@/components/SharedBadge";
 import { LabsScopeLine, ViewStageTag } from "@/components/labs/ViewLabsChrome";
+import { useViewControls } from "@/lib/labs";
 import { refreshSharedWorkspaces } from "@/lib/shared-workspaces";
 import { RunStopNotices } from "@/components/autopilot/RunStopNotices";
 import { getCloudStatus, getCloudWorkspaces } from "@/lib/api";
@@ -78,7 +79,7 @@ import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { onCloudStatusChanged, openCommandPalette, openCreateIssue } from "@/lib/shell-events";
-import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSessionNav, viewControls, viewLabel } from "@/lib/session";
+import { currentWorkspace, isAllWorkspaces, isMachineView, scopeName, useSessionNav, viewLabel } from "@/lib/session";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useIsDesk } from "@/lib/use-media";
@@ -137,6 +138,7 @@ export function TopBar({
   onSyncNow?: () => Promise<SyncNowResult>;
 }) {
   const session = useSessionNav();
+  const controls = useViewControls();
   const title = viewLabel(session.view);
   const machine = isMachineView(session.view);
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
@@ -186,7 +188,7 @@ export function TopBar({
       {machine ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} />}
       {machine ? null : <CloudStrip report={cloud} hub={hubCloud} onSyncNow={onSyncNow} />}
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        {doneLivesInTopBar(viewControls(session.view)) ? <DoneToggle /> : null}
+        {doneLivesInTopBar(controls) ? <DoneToggle /> : null}
         <button
           type="button"
           data-top-search
@@ -302,7 +304,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.title = `${title} · ${scope} · staple`;
   }, [title, scope]);
-  const controls = viewControls(session.view);
+  const controls = useViewControls();
   const filterable = controls.filter;
   const hasHeaderControls = controls.arrange || controls.filter || controls.done;
 
