@@ -23,7 +23,20 @@ const LOOK: Record<ShownStage, string> = {
   beta: "border-solid border-border bg-surface-sunken",
 };
 
-export function StageTag({ stage, onClick, title, className }: { stage: ShownStage; onClick?: () => void; title?: string; className?: string }) {
+export function StageTag({
+  stage,
+  onClick,
+  title,
+  describe = false,
+  className,
+}: {
+  stage: ShownStage;
+  onClick?: () => void;
+  title?: string;
+  /** A button whose title says what it does: its accessible name carries the title too, not only the word. */
+  describe?: boolean;
+  className?: string;
+}) {
   const words = STAGE_WORDS[stage];
   const classes = cn(TAG, LOOK[stage], className);
   if (onClick) {
@@ -32,6 +45,7 @@ export function StageTag({ stage, onClick, title, className }: { stage: ShownSta
         type="button"
         data-stage-tag={stage}
         title={title ?? words.title}
+        aria-label={describe ? `${words.label}. ${title ?? words.title}` : undefined}
         onClick={onClick}
         className={cn(classes, "relative min-h-0 cursor-pointer before:absolute before:-inset-2 hover:border-[var(--ds-gray-800)] hover:text-foreground focus-ring")}
       >

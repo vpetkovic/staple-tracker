@@ -204,6 +204,8 @@ export function issueCommand(row: IssueRow, showWorkspace: boolean): PaletteComm
 
 export interface PaletteContext {
   planningEnabled?: boolean;
+  /** Views behind a Labs experiment that is off everywhere in scope: no "Go to" for them (`lib/labs.ts`). */
+  hiddenViews?: ReadonlySet<ViewName>;
   /** The issue every action command acts on. Null means the actions group is empty. */
   selection: Selection | null;
   /** Status of the selected issue, when known — used to hide a no-op transition. */
@@ -406,7 +408,7 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
   // In the navigation's order (the rail top to bottom), so the palette lists the views where
   // the reader already finds them.
   for (const view of NAV_ORDER) {
-    if (view === context.view || (view === "plan" && context.planningEnabled !== true)) continue;
+    if (view === context.view || (view === "plan" && context.planningEnabled !== true) || context.hiddenViews?.has(view)) continue;
     // The label is the rail's word for the view ("Tasks"); the internal value stays in
     // the keywords so a reader who still types "tree" finds it.
     commands.push({

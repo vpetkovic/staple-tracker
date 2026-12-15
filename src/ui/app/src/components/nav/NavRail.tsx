@@ -60,6 +60,7 @@ import { bannerLine, liveStateText } from "@/lib/run-text";
 import { useRuns } from "@/lib/runs";
 import { useConnection, type Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
+import { useLabs } from "@/lib/labs";
 import { useTheme } from "@/lib/theme";
 import { runHref } from "@/lib/session-url";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
@@ -230,9 +231,12 @@ function useRailReads(): RailReads {
   };
 }
 
-/** The rail's rows of a zone, Plan only while planning is on. */
-function zoneItems(id: "views" | "machine" | "foot", planningEnabled: boolean | undefined): readonly NavItem[] {
-  return navGroup(id).items.filter((entry) => entry.view !== "plan" || planningEnabled === true);
+/**
+ * The rail's rows of a zone: Plan only while planning is on, and a view behind a Labs experiment
+ * only while it is on in at least one workspace in scope (`hidden`, `lib/labs.ts`).
+ */
+function zoneItems(id: "views" | "machine" | "foot", planningEnabled: boolean | undefined, hidden: ReadonlySet<ViewName>): readonly NavItem[] {
+  return navGroup(id).items.filter((entry) => (entry.view !== "plan" || planningEnabled === true) && !hidden.has(entry.view));
 }
 
 export function NavRail({ mode }: { mode: RailMode }) {
@@ -288,6 +292,7 @@ export function NavRail({ mode }: { mode: RailMode }) {
 
 function FullRail({ reads }: { reads: RailReads }) {
   const session = useSessionNav();
+  const hidden = useLabs().hiddenViews;
   return (
     <>
       {/* The head is level with the top bar: the content card starts one gutter down, so this row does too. */}
@@ -298,7 +303,7 @@ function FullRail({ reads }: { reads: RailReads }) {
       <div className="staple-momentum flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-2 pb-3">
         <TopRows badge={reads.badge} live={reads.live} />
         <ul role="list" data-nav-group="views" aria-label="Records" className="mt-3 flex flex-col gap-px">
-          {zoneItems("views", session.planningEnabled).map((entry) => (
+          {zoneItems("views", session.planningEnabled, hidden).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
           ))}
         </ul>
@@ -308,14 +313,14 @@ function FullRail({ reads }: { reads: RailReads }) {
       {/* ── the foot: this computer ── */}
       <div className="shrink-0 border-t border-sidebar-border/70 px-3 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col gap-px">
-          {zoneItems("machine", session.planningEnabled).map((entry) => (
+          {zoneItems("machine", session.planningEnabled, hidden).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
           ))}
           <li>
             <IntegrationsRailRow connections={reads.connections} onClick={() => openSettings({ section: "integrations" })} />
           </li>
           {/* Under Integrations: what reads every workspace on this computer (`FOOT_VIEWS`). */}
-          {zoneItems("foot", session.planningEnabled).map((entry) => (
+          {zoneItems("foot", session.planningEnabled, hidden).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
           ))}
           {/* Under a finger the theme's hit area reaches 6px past its box: 8px apart, it never covers Settings. */}
@@ -703,6 +708,7 @@ function IconRow({
 
 function NarrowRail({ reads }: { reads: RailReads }) {
   const session = useSessionNav();
+  const hidden = useLabs().hiddenViews;
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
   const badgeText = tabBadgeText(reads.badge.waiting);
   const liveText = autopilotLiveText(reads.live.length);
@@ -749,14 +755,14 @@ function NarrowRail({ reads }: { reads: RailReads }) {
           {viewRow(queue)}
         </ul>
         <ul role="list" data-nav-group="views" aria-label="Records" className="mt-3 flex flex-col items-center gap-1 pointer-coarse:gap-2">
-          {zoneItems("views", session.planningEnabled).map(viewRow)}
+          {zoneItems("views", session.planningEnabled, hidden).map(viewRow)}
         </ul>
       </div>
       <ConnectionStatus connection={reads.connection} narrow />
 
       <div className="flex shrink-0 justify-center border-t border-sidebar-border/70 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
-          {zoneItems("machine", session.planningEnabled).map(viewRow)}
+          {zoneItems("machine", session.planningEnabled, hidden).map(viewRow)}
           <IconRow
             icon={Plug}
             label="Integrations"
@@ -765,7 +771,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
             onClick={() => openSettings({ section: "integrations" })}
             data-nav-integrations
           />
-          {zoneItems("foot", session.planningEnabled).map(viewRow)}
+          {zoneItems("foot", session.planningEnabled, hidden).map(viewRow)}
           <IconRow
             icon={Settings}
             label="Settings"

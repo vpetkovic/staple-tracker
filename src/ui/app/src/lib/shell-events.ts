@@ -60,6 +60,8 @@ export interface SettingsRequest {
   workspace?: string;
   /** Labs only: the experiment whose row opens with its Details shown (`labs-flag`). */
   flag?: string;
+  /** Labs only: open its workspace group on All workspaces (`labs-scope=all`), not one workspace. */
+  labsAll?: true;
 }
 
 /** Ask whatever owns the settings dialog to open it. No-op if nothing is listening. */

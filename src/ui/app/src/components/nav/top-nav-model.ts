@@ -120,9 +120,18 @@ export function moreIsCurrent(view: ViewName): boolean {
   return !TAB_VIEWS.includes(view);
 }
 
-/** What the More sheet lists: every view not on the bar, the machine's under "This computer". */
-export function moreSheetViews(planningEnabled: boolean | undefined): { views: ViewName[]; machine: ViewName[]; foot: ViewName[] } {
-  const rest = VIEWS.filter((view) => !TAB_VIEWS.includes(view) && !UNLISTED_VIEWS.includes(view) && (view !== "plan" || planningEnabled === true));
+/**
+ * What the More sheet lists: every view not on the bar, the machine's under "This computer". Plan
+ * only while planning is on; a view behind a Labs experiment only while it is on in at least one
+ * workspace in scope (`hidden`, `lib/labs.ts`).
+ */
+export function moreSheetViews(
+  planningEnabled: boolean | undefined,
+  hidden: ReadonlySet<ViewName> = new Set(),
+): { views: ViewName[]; machine: ViewName[]; foot: ViewName[] } {
+  const rest = VIEWS.filter(
+    (view) => !TAB_VIEWS.includes(view) && !UNLISTED_VIEWS.includes(view) && (view !== "plan" || planningEnabled === true) && !hidden.has(view),
+  );
   const machine = rest.filter(isMachineView);
   // As on the rail: the machine's views, Integrations, then what reads every workspace (`FOOT_VIEWS`).
   return { views: rest.filter((view) => !isMachineView(view)), machine: machine.filter((view) => !FOOT_VIEWS.includes(view)), foot: machine.filter((view) => FOOT_VIEWS.includes(view)) };

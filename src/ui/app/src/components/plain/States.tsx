@@ -12,6 +12,9 @@
  *                   done      there is work, and all of it is finished and hidden.
  *                   filtered  the reader narrowed it to nothing; the action undoes that.
  *                   missing   a link to something that is not here (a ticket, a run).
+ *                   locked    it exists and is turned off: a view behind a Labs experiment
+ *                             that is off where the page is. Its title is an `h2` under the
+ *                             page's `h1`, because it stands in for the whole page.
  *
  *                 WHERE it sits is `size`:
  *                   page      the whole page, or a whole drawer, has nothing. Centred in the
@@ -43,18 +46,18 @@
  * --plain-risk-* family for a problem.
  */
 import type { LucideIcon } from "lucide-react";
-import { Check, CircleCheck, Copy, FilterX, Inbox, SearchX, TriangleAlert } from "lucide-react";
+import { Check, CircleCheck, Copy, FilterX, Inbox, Lock, SearchX, TriangleAlert } from "lucide-react";
 import { forwardRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 /** Why there is nothing here. */
-export type EmptyKind = "empty" | "done" | "filtered" | "missing";
+export type EmptyKind = "empty" | "done" | "filtered" | "missing" | "locked";
 /** Where the empty state sits: the whole page, or one part of it. */
 export type EmptySize = "page" | "pane";
 
-const KIND_ICON: Record<EmptyKind, LucideIcon> = { empty: Inbox, done: CircleCheck, filtered: FilterX, missing: SearchX };
+const KIND_ICON: Record<EmptyKind, LucideIcon> = { empty: Inbox, done: CircleCheck, filtered: FilterX, missing: SearchX, locked: Lock };
 
 /** A control drawn at desk size whose tap reaches 44px on a touch screen. */
 const TAP = "relative min-h-0 before:absolute before:inset-x-0 before:-inset-y-1 pointer-coarse:before:-inset-y-2";
@@ -86,6 +89,8 @@ export function EmptyState({
 } & { [key: `data-${string}`]: string | undefined }) {
   const Icon = icon ?? KIND_ICON[kind];
   const page = size === "page";
+  // A locked page stands in for the whole view: its title is the content's heading.
+  const Title = kind === "locked" ? "h2" : "p";
   return (
     <div
       data-slot="empty-state"
@@ -107,7 +112,7 @@ export function EmptyState({
       >
         <Icon />
       </span>
-      <p className={cn("m-0 max-w-full font-semibold wrap-anywhere text-balance text-foreground", page ? "text-title" : "text-body")}>{title}</p>
+      <Title className={cn("m-0 max-w-full font-semibold wrap-anywhere text-balance text-foreground", page ? "text-title" : "text-body")}>{title}</Title>
       {children ? (
         <div className={cn("w-full max-w-[34rem] min-w-0 wrap-anywhere text-pretty text-muted-foreground", page ? "text-reading" : "text-label")}>{children}</div>
       ) : null}
