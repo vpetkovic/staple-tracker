@@ -288,9 +288,38 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
   recorded under).
 - **Per workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here), *Picking up work* (the queue's advisory or strict policy) and
-  *Cloud sync* for that workspace, and *Features*, where a person turns
-  [planning](plan.md) on or off.
+  milestones here), *Queue* (the queue's advisory or strict policy), and *This
+  workspace* under *Sync & sharing* (its cloud sync). [Planning](plan.md) has no
+  switch: every workspace has it.
+- **Experimental → Labs:** features you can try before they are part of staple for
+  everybody ([Labs experiments](configuration.md#labs-experiments)). The page has two
+  groups. *This computer* holds experiments stored on this computer only. *Workspace*
+  holds experiments synced to everyone in the workspace you pick beside it, or in
+  each workspace with *All workspaces*, where every experiment is listed once with a
+  switch per workspace. Each row has a stage tag (*Experimental* or *Beta*) and its
+  switch, with who changed it last under the switch. Its *Details* say what changes
+  when it is on, what happens to what it made when it is off, when a change takes
+  effect, where it is stored, and the `staple labs` command for it. The nav item
+  shows how many are on. Turning one off keeps everything it made.
+  - In a workspace shared with other members, a change asks first, naming the
+    members and devices it reaches.
+  - A row may also show one of these: *Paused* while an experiment it needs is off;
+    locked with *Set by server environment* while `STAPLE_LABS` forces it; *On at
+    next start* or *Off at next start* for one that is read when staple starts and
+    was changed since; or amber *Differs on two
+    devices* after two devices changed it offline, with one button that keeps this
+    device's value and one that takes the other's (such as *Keep on* and *Turn off*).
+  - A change from the CLI, another tab or another device appears within one refresh.
+  - With no experiments the page says so. Experiments that recently became part of
+    staple or were removed are listed under *No longer experiments*.
+- **A view that belongs to an experiment** appears in the rail, the More sheet and the
+  palette only while the experiment is on, and wears its stage tag (*Experimental* or
+  *Beta*) beside its name in the top bar; the tag opens its row in Labs. A link to it
+  while it is off opens a calm locked page that says what is kept, with *Open Labs
+  settings* and, when it is on in another workspace, *Go to* that workspace. It never
+  redirects. On *All workspaces* it shows
+  only the workspaces where the experiment is on, with one line naming the ones it
+  leaves out. This version has no such view yet.
 
 ## Next
 

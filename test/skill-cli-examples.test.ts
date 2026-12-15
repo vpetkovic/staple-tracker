@@ -24,6 +24,7 @@ const NOT_RUN: Record<string, string> = {
   "branch <ref> --discover": "asks the local gh for the branch's pull requests at GitHub",
   "attempt heartbeat <ref>": "needs the session's open attempt, which only its checkout opens; test/claim-heartbeat.test.ts runs it",
   "idea scaffold <idea>": "needs an idea the person marked shaped, and the scratch idea is only exploring; test/plan-scaffold-surfaces.test.ts scaffolds one",
+  "labs on <id> --person": "is the person's enable path an agent relays, and this build ships no experiment to turn on; test/labs-surfaces.test.ts turns a fixture one on",
 };
 
 /** The CLI examples in the skill, in document order, without the leading `staple `. */

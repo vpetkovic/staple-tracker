@@ -197,7 +197,28 @@ serves and the `get_setting` tool answers. A value the schema refuses
 (`queue.policy` takes `advisory` or `strict`) exits 2 naming the key; a global
 key exits 2 naming `staple config set`. Every write is attributed to
 `STAPLE_AGENT` and logged as a `setting_changed` event with the previous and
-new value.
+new value. `--person` records the write as the person's decision under
+`humanName`, which a person-only setting needs.
+
+## Labs
+
+`staple labs` lists and switches the
+[Labs experiments](configuration.md#labs), both scopes in one command:
+
+```bash
+staple labs                                    # This computer, then Workspace <slug>: id  on|off|paused (source)  Title
+staple labs --json                             # the report GET /api/labs serves
+staple labs on <id> [--ws <slug>] --person     # off | reset take the same arguments
+```
+
+The listing reads; it takes no `--person`. A write goes to the experiment's own
+store: a workspace experiment through `setSetting` / `resetSetting` with the
+person's decision (synced, `setting_changed` under `humanName`), a computer
+experiment to `config.json` (never synced, no author). Without `--person` a write is
+refused, except that a computer experiment accepts a person at an interactive
+terminal. `--ws` and `--db` are refused for a computer experiment. A refusal
+caused by an experiment being off is `feature_off`, exit 22
+([Exit codes](#exit-codes)).
 
 ## Kinds
 
@@ -1517,6 +1538,7 @@ Exit codes let CI branch without parsing stderr:
 | 8 | `timeout` (`wait` only) |
 | 9 | `gated` (a review gate above it is unresolved) |
 | 10 | `out_of_order` (the plan says something else comes first) |
+| 22 | `feature_off` (a Labs experiment the command belongs to is off; `detail.enable` is what a person runs; never retryable) |
 
 Cloud sync failures (`staple cloud …`, `staple hub registry …`) use 2, 3 and 4 for the
 three codes they share with the tracker, and these for the rest:
@@ -1535,9 +1557,10 @@ three codes they share with the tracker, and these for the rest:
 | 20 | `unavailable`: a transient service failure | **yes** |
 | 21 | `offline`: the service could not be reached. Local work continues | **yes** |
 
-Test for exactly those three. Don't use a range check such as `-ge 19`. Codes above 21
-are not staple's: the installed launcher exits 70 when no runtime is installed, and a
-signal gives 128+n (130 for Ctrl-C). A loop that retried on those would spin for ever
+Test for exactly those three. Don't use a range check such as `-ge 19`. 22
+(`feature_off`) waits on a person, and codes above 22 are not staple's: the
+installed launcher exits 70 when no runtime is installed, and a signal gives
+128+n (130 for Ctrl-C). A loop that retried on those would spin for ever
 on a broken install:
 
 ```sh

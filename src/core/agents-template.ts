@@ -638,6 +638,25 @@ The rules:
   one state \`gate\` deliberately does not refuse, because that second read is
   the whole loop.
 
+## Labs experiments — read them, never switch them
+
+Some staple features are **experiments** a person turns on before they are part of
+staple for everybody. Each is on this computer or in this workspace, and **only a
+person turns one on or off**, in Settings → Labs or with
+\`staple labs on|off <id> --person\`.
+
+- **Read them** with \`show_about\` (its \`labs\` list), \`get_setting\` with
+  \`labs.<id>\`, or \`staple labs --json\`.
+- **Never toggle one.** Do not pass \`--person\` to \`staple labs\` or to
+  \`staple settings set labs.<id>\`: that flag says a person decided. MCP
+  \`set_setting\` refuses every \`labs.*\` key.
+- **Never set \`STAPLE_LABS\`.** It forces experiments for one process only; the
+  person's setting stays what it was for every other member and device.
+- **On \`feature_off\` (exit 22), stop and tell the person.** The command or tool
+  belongs to an experiment that is off here. Do not retry it and do not work around it.
+  Name the experiment and the exact enable path from \`detail.enable\`, for example
+  \`staple labs on exampleFlag --ws ${slug} --person\`, or Settings → Labs.
+
 ## Continuity — resuming someone else's interrupted task
 
 Every \`in_progress\` task shows its claim: \`ls\` and \`show\` print

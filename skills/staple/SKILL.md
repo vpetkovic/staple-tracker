@@ -46,6 +46,7 @@ sees only your synced writes.
 | Show a ticket to a person | `show_ticket` | `show <ref> --json` |
 | Show progress | `show_progress` | `show <ref> --json` |
 | Check version and workspace | `show_about` | `--version`, then `hub ls --json` |
+| Check which Labs experiments are on | `show_about` (its `labs`), `get_setting` with `labs.<id>` | `labs --json` |
 | Select authorized work internally | `next_task` | `queue next --json` |
 | Read full context for a named ticket | `get_task` | `show <ref> --json` |
 | Search for existing work | `list_tasks` with `q` | `ls -q <query> --json` |
@@ -195,6 +196,11 @@ provider, and a link never changes the ticket's status.
   `idea` kind for other work it is not set up and plan tools refuse: use tickets there and tell
   the person. Ideas are plans, not claimable tickets; name one by its number (`I-STA-12`). If pickup returns `planSteps`, take only
   steps whose `who` is `agent`; surface person-owned decisions and questions.
+- `feature_off` (exit 22): the command or tool belongs to a Labs experiment that is off
+  here. Only a person turns experiments on or off. Read them (`show_about`'s `labs`,
+  `get_setting` with `labs.<id>`, `staple labs --json`), never toggle them, never pass
+  `--person` for them, and never set `STAPLE_LABS`. Do not retry; tell the person the exact
+  enable path from `detail.enable` (such as `staple labs on <id> --person`) or Settings → Labs.
 - For an authorized autopilot run, call `continue_run` after each ticket and obey
   `take`, `wait` or `stop`. Do not turn ordinary ticket work into an unrequested run.
 - Cloud connection, restore, purge, device revocation and registry adoption are

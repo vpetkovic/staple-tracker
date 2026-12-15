@@ -2614,7 +2614,7 @@ export class WorkspaceStore {
     if (!flag || flag.requires.length === 0) return;
     // Already stored on (and paused): writing it again changes nothing a requirement guards.
     if (this.settings().values.get(key)?.value === true) return;
-    const states = new Map(this.labFlagStates().map((state) => [state.id, state]));
+    const states = new Map(this.labFlagStates({ env: new Map() }).map((state) => [state.id, state]));
     const missing = flag.requires.filter((required) => !states.get(required)?.effective);
     if (missing.length === 0) return;
     /**
