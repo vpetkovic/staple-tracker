@@ -23,6 +23,7 @@ import type { AttemptOptions } from "./core/telemetry/attempts.js";
 import { checksPhrase, subtreePullRequests, subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { ticketBranch } from "./core/ticket-branch.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
+import { assertFeatureGate, featureGate } from "./core/labs-gates.js";
 import { CLI_COMMAND_TRIGGERS, runCommandTrigger } from "./core/cloud/auto-triggers.js";
 import { findMigrationRoot, planMigration, runMigration } from "./core/path-migration.js";
 import {
@@ -1509,7 +1510,8 @@ Exit codes: 0 ok · 1 unknown · 2 validation · 3 not_found · 4 conflict
             10 out_of_order (the pickup plan says something else comes first — take detail.expected[0])
             cloud sync: 11 auth · 12 forbidden · 13 revoked · 14 epoch_changed
             15 cursor_invalid · 16 payload_too_large · 17 schema_ahead · 18 protocol_unsupported
-            19 rate_limited · 20 unavailable · 21 offline (19–21 are retryable; try again later)`;
+            19 rate_limited · 20 unavailable · 21 offline (19–21 are retryable; try again later)
+            22 feature_off (a Labs experiment is off — a person turns it on, detail.enable)`;
 
 /** Commands whose own module answers `--help` / `-h` with a page of its own. */
 const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "forecast", "queue", "run", "timing"]);
@@ -1548,6 +1550,34 @@ function asksForHelp(args: readonly string[]): boolean {
 
 /** argv as the dispatcher read it, once `main` has run (`normalizeArgv`); the sync trigger below keys off it. */
 let invocation: NormalizedArgv | null = null;
+
+/**
+ * The CLI's Labs gate: refuse a command (`settings`) or subcommand (`settings get`) that
+ * `core/labs-gates.ts` names while its experiment is off, before it parses or runs. A
+ * workspace flag is read from the workspace the command would resolve (its `--ws`/`--db`,
+ * else `STAPLE_DB`/`STAPLE_WS`, else the directory); a computer flag opens none.
+ */
+function requireFlag(command: string, args: readonly string[]): void {
+  const sub = args[0] !== undefined && !args[0].startsWith("-") ? args[0] : undefined;
+  const flag = (sub !== undefined ? featureGate("cli", `${command} ${sub}`) : undefined) ?? featureGate("cli", command);
+  if (!flag) return;
+  assertFeatureGate(flag, () => resolveWorkspace(workspaceFlags(args)).store);
+}
+
+/** `--ws` and `--db` as a command's own parser reads them, spaced or with `=`, up to a `--`. */
+function workspaceFlags(args: readonly string[]): { ws?: string; db?: string } {
+  const out: { ws?: string; db?: string } = {};
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--") break;
+    const match = /^--(ws|db)(?:=(.*))?$/s.exec(arg);
+    if (!match) continue;
+    const value = match[2] ?? args[index + 1];
+    if (match[2] === undefined) index += 1;
+    if (value !== undefined) out[match[1] as "ws" | "db"] = value;
+  }
+  return out;
+}
 
 async function main() {
   // The global flags mean the same on either side of the command (src/cli-global-flags.ts).
@@ -1604,6 +1634,9 @@ async function main() {
   }
   // With neither, the actor is $USER (`agentName` and every command's own fallback).
   if (!named && process.env.STAPLE_AGENT === undefined) assertNotReservedActor(process.env.USER);
+
+  // Behind a Labs experiment that is off: refused before the command runs (help answered above).
+  requireFlag(command, rest);
 
   const common = {
     db: { type: "string" as const },

@@ -186,6 +186,7 @@ import { usagePollingStatus } from "../core/telemetry/polling/run.js";
 import { hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
+import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
 
 interface UiOptions {
   port: number;
@@ -1441,17 +1442,49 @@ export function startUiServer(options: UiOptions): UiHandle {
     return { planRecord: plan.detail(issueId), horizonPlan: null };
   }
 
-  async function readRawBody(req: IncomingMessage): Promise<string> {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    return Buffer.concat(chunks).toString("utf8");
+  /**
+   * A request's body is read from the socket once and kept for the request, so the route gate
+   * can read a POST's `ws` and the route still gets the whole body.
+   */
+  const bodies = new WeakMap<IncomingMessage, Promise<string>>();
+
+  function readRawBody(req: IncomingMessage): Promise<string> {
+    let body = bodies.get(req);
+    if (!body) {
+      body = (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        return Buffer.concat(chunks).toString("utf8");
+      })();
+      bodies.set(req, body);
+    }
+    return body;
   }
 
   async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const raw = Buffer.concat(chunks).toString("utf8");
+    const raw = await readRawBody(req);
     return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  }
+
+  /**
+   * The HTTP Labs gate: refuse a route `core/labs-gates.ts` names while its experiment is off,
+   * before the route runs. A workspace flag is read from the workspace the route resolves:
+   * `?ws=`, else a POST body's `ws`, else this server's default (`handleFor`). An unparsable
+   * body is left for the route to refuse.
+   */
+  async function assertRouteGate(req: IncomingMessage, url: URL): Promise<void> {
+    const flag = featureGate("http", url.pathname);
+    if (!flag) return;
+    let ws = url.searchParams.get("ws") ?? undefined;
+    if (ws === undefined && flag.scope === "workspace" && req.method === "POST") {
+      try {
+        const named = (await readBody(req)).ws;
+        if (typeof named === "string" && named !== "") ws = named;
+      } catch {
+        // Not JSON: the route's own read says so.
+      }
+    }
+    assertFeatureGate(flag, () => handleFor(ws).store);
   }
 
   // ------------------------------------------------------------- cloud (S13, STA-258)
@@ -2207,6 +2240,8 @@ export function startUiServer(options: UiOptions): UiHandle {
             for (const target of recorded ?? [ws]) autoSync.postWrite(target);
           });
         }
+        // Behind a Labs experiment that is off: refused here, after who and how may call it.
+        await assertRouteGate(req, url);
       }
 
       /**

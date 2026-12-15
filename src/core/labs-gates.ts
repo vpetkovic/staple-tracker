@@ -1,0 +1,224 @@
+/**
+ * THE LABS GATES: which command, tool and route belongs to which experiment, and the one
+ * refusal every surface gives while that experiment is off.
+ *
+ * A surface is gated by naming it here, never by a check written into its handler: the MCP
+ * `registerTool` wrapper, the CLI dispatcher (`requireFlag`) and the HTTP route guard each
+ * look their surface up in `gatedBy` and refuse through `assertFlag`. So a CLI command, an MCP
+ * tool and an HTTP route behind one flag refuse with the same code, detail and sentence,
+ * and turning the flag on opens all three at once.
+ *
+ * The refusal is `feature_off` (exit 22, not retryable) with
+ * `detail: { flag, scope, ws?, stage, enable }`. `enable` is what a PERSON runs to turn it on;
+ * an agent never does (toggling is person-only), so the sentence says to ask one.
+ *
+ * Each entry names a flag in `labs-registry.ts` that is not retired, and lists only surfaces
+ * that flag declares. Checked at import, as the registry is, so a gate that drifts from its
+ * flag fails the build's tests and the process at load.
+ *
+ * Off hides a surface; it never guards data. Integrity checks stay in the store whatever a
+ * flag says, and nothing here deletes or rewrites what an experiment made.
+ */
+import {
+  flagState,
+  labFlag,
+  retiredFlag,
+  type FlagSources,
+  type FlagState,
+  type LabFlagDefinition,
+  type LabScope,
+  type LabStage,
+} from "./labs-registry.js";
+import { StapleError } from "./types.js";
+
+/** The surfaces a gate can stand in front of. Each is also a `LabSurface` its flag declares. */
+export const GATE_SURFACES = ["mcp", "cli", "http"] as const;
+export type GateSurface = (typeof GATE_SURFACES)[number];
+
+/** `detail` of a `feature_off` refusal. Identical on every surface for the same flag and workspace. */
+export interface FeatureOffDetail {
+  readonly flag: string;
+  readonly scope: LabScope;
+  /** The workspace whose setting is off. Workspace flags only. */
+  readonly ws?: string;
+  readonly stage: LabStage;
+  /** What a person runs to turn it on, as one command line. */
+  readonly enable: string;
+}
+
+// ---------------------------------------------------------------- the gate tables
+
+/**
+ * What each surface is gated by, `name -> flag id`. An MCP tool by its name, a CLI command by
+ * its word or `<command> <subcommand>`, an HTTP route by its path (every method). None in this
+ * build: v1 ships no flags. An adopter adds its flag to the registry and its surfaces here.
+ */
+const gatedBy: Record<GateSurface, Record<string, string>> = {
+  mcp: {},
+  cli: {},
+  http: {},
+};
+
+const NAME_PATTERN: Record<GateSurface, RegExp> = {
+  mcp: /^[a-z][a-z0-9_]*$/,
+  cli: /^[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)?$/,
+  http: /^\/api\/[a-zA-Z0-9/_-]+$/,
+};
+
+/**
+ * The tables' rules: every entry names a flag this build knows, that flag is not retired (it
+ * would refuse for good, and its code should have left with it), and it declares the surface.
+ * Throws a plain Error naming the entry.
+ */
+export function assertGatesConsistent(tables: Readonly<Record<GateSurface, Readonly<Record<string, string>>>> = gatedBy): void {
+  for (const surface of GATE_SURFACES) {
+    for (const [name, id] of Object.entries(tables[surface])) {
+      const where = `${surface} "${name}"`;
+      if (!NAME_PATTERN[surface].test(name)) throw new Error(`labs gates: ${where} is not a ${surface} name`);
+      const flag = labFlag(id);
+      if (!flag) {
+        const gone = retiredFlag(id);
+        throw new Error(`labs gates: ${where} is gated by ${gone ? `"${id}", which left Labs in ${gone.in}` : `unknown flag "${id}"`}`);
+      }
+      if (flag.stage === "retired") throw new Error(`labs gates: ${where} is gated by retired flag "${id}", which is off for good`);
+      if (!flag.surfaces.includes(surface)) throw new Error(`labs gates: ${where} is gated by "${id}", which does not list ${surface} in its surfaces`);
+    }
+  }
+}
+
+assertGatesConsistent();
+
+/** The flag a surface's command, tool or route is gated by, or undefined. */
+export function featureGate(surface: GateSurface, name: string): LabFlagDefinition | undefined {
+  const id = gatedBy[surface][name];
+  return id === undefined ? undefined : labFlag(id);
+}
+
+/** Every gate, by surface, as `name -> flag id`. */
+export function featureGates(): Record<GateSurface, Record<string, string>> {
+  return { mcp: { ...gatedBy.mcp }, cli: { ...gatedBy.cli }, http: { ...gatedBy.http } };
+}
+
+/**
+ * TEST ONLY: gate a surface's command, tool or route by a (fixture) flag in this process.
+ * Judged by the same rules as the tables. Refused outside a test process, like
+ * `registerFeatureFlag`: a shipped gate is an entry in the table above.
+ */
+export function registerFeatureGate(surface: GateSurface, name: string, flag: string): void {
+  if (!(Boolean(process.env.VITEST) || process.env.NODE_ENV === "test")) {
+    throw new Error("labs gates: registerFeatureGate is for tests; a shipped gate is declared in src/core/labs-gates.ts");
+  }
+  if (gatedBy[surface][name] !== undefined) throw new Error(`labs gates: ${surface} "${name}" is already gated by "${gatedBy[surface][name]}"`);
+  assertGatesConsistent({ ...gatedBy, [surface]: { ...gatedBy[surface], [name]: flag } });
+  gatedBy[surface][name] = flag;
+}
+
+/**
+ * The line a gated MCP tool's description starts with. Fixed text, never the flag's state: a
+ * host reads descriptions once, at startup, and a person can turn the flag on or off after.
+ */
+export function labsNotice(flag: LabFlagDefinition): string {
+  return `Labs experiment "${flag.title}" (${flag.stage}): refused with feature_off while it is off; only a person turns it on. `;
+}
+
+// ---------------------------------------------------------------- what a surface reads
+
+/**
+ * What every surface hands the evaluator besides the workspace's own settings, read once per
+ * command, tool call or request. This computer's flags are not among them in this build:
+ * `config.json` does not carry them yet, so a computer flag reads as off and its refusal says
+ * they were not read. The environment and running values join here with their own changes.
+ */
+export function surfaceFlagSources(): Omit<FlagSources, "workspace"> {
+  return {};
+}
+
+/** The workspace a gate asks: `WorkspaceStore.assertLabFlag` reads its settings snapshot. */
+export interface GateWorkspace {
+  assertLabFlag(id: string, sources?: Omit<FlagSources, "workspace">): void;
+}
+
+/**
+ * The one check behind every surface gate. A workspace flag asks the workspace the call
+ * resolves to (opened only then); a computer flag never opens one, so a command gated by one
+ * works where there is no workspace at all.
+ */
+export function assertFeatureGate(flag: LabFlagDefinition, workspace: () => GateWorkspace): void {
+  const sources = surfaceFlagSources();
+  if (flag.scope === "workspace") workspace().assertLabFlag(flag.id, sources);
+  else assertFlag(flag.id, sources);
+}
+
+// ---------------------------------------------------------------- the refusal
+
+/**
+ * Refuse unless the flag is on. `ws` names the workspace a workspace flag was read from; the
+ * caller supplies its settings as `sources.workspace` (`WorkspaceStore.assertLabFlag` does).
+ * Answers the state it found on.
+ */
+export function assertFlag(id: string, sources: FlagSources = {}, options: { ws?: string } = {}): FlagState {
+  const state = flagState(id, sources);
+  if (state.effective) return state;
+  throw featureOffError(state, sources, options.ws);
+}
+
+/** The `feature_off` refusal for a flag that is off, with the sentence and detail every surface gives. */
+export function featureOffError(state: FlagState, sources: FlagSources = {}, ws?: string): StapleError {
+  const flag = labFlag(state.id)!;
+  const where = flag.scope === "workspace" ? `in workspace "${ws ?? "?"}"` : "on this computer";
+  const name = `"${flag.title}" (${flag.id})`;
+  const toTurnOn = (id: string): string => {
+    const scope = labFlag(id)!.scope;
+    return scope === "workspace" && ws !== undefined ? `staple labs on ${id} --ws ${ws} --person` : `staple labs on ${id} --person`;
+  };
+
+  let why: string;
+  let enable: string;
+  if (state.stage === "retired") {
+    why = `was removed from Labs in ${flag.removedIn} and is off for good`;
+    enable = "none: it was removed";
+  } else if (state.source === "env" && !state.paused) {
+    why = "is forced off for this process by STAPLE_LABS";
+    enable = `start this process without ${flag.id}=off in STAPLE_LABS`;
+  } else if (state.paused) {
+    const off = offRequirements(flag, sources);
+    why = `is on but paused: it needs ${off.map((id) => `"${id}"`).join(" and ")}, which ${off.length === 1 ? "is" : "are"} off`;
+    enable = off.map(toTurnOn).join(" && ");
+  } else {
+    const off = offRequirements(flag, sources);
+    why = state.unreadable ? `reads as off: ${state.unreadable}` : "is off";
+    enable = [...off, flag.id].map(toTurnOn).join(" && ");
+  }
+
+  const detail: FeatureOffDetail = {
+    flag: flag.id,
+    scope: flag.scope,
+    ...(flag.scope === "workspace" && ws !== undefined ? { ws } : {}),
+    stage: flag.stage,
+    enable,
+  };
+  const ask = state.stage === "retired" ? "" : ` Only a person turns it on: Settings → Labs, or \`${enable}\`.`;
+  return new StapleError("feature_off", `Labs experiment ${name} ${why} ${where}.${ask}`, { ...detail });
+}
+
+/**
+ * The requirements, at any depth, that are off by their own value, in the order to turn them
+ * on (a requirement before what needs it). A requirement that is only paused is on itself and
+ * is not listed; what pauses it is.
+ */
+function offRequirements(flag: LabFlagDefinition, sources: FlagSources): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const walk = (definition: LabFlagDefinition): void => {
+    for (const id of definition.requires) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const state = flagState(id, sources);
+      if (state.effective) continue;
+      walk(labFlag(id)!);
+      if (!state.paused) out.push(id);
+    }
+  };
+  walk(flag);
+  return out;
+}

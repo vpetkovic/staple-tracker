@@ -1134,6 +1134,13 @@ export type StapleErrorCode =
    */
   | "out_of_order"
   /**
+   * Refused because a Labs experiment this command, tool or route belongs to is off
+   * (`core/labs-gates.ts`). `detail` is `{ flag, scope, ws?, stage, enable }`: which
+   * experiment, whether it is this computer's or the workspace's, and the command a PERSON
+   * runs to turn it on. Non-retryable: only a person moves it, and an agent never does.
+   */
+  | "feature_off"
+  /**
    * The cloud sync taxonomy (STA-251, `design/sync.md`, "Error taxonomy"). A sync failure
    * carries the service's own code, never the nearest store code: `validation`,
    * `not_found` and `conflict` above are shared with it, and these are the rest.

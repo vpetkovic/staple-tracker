@@ -162,6 +162,9 @@ describe("exit code contract", () => {
       rate_limited: 19,
       unavailable: 20,
       offline: 21,
+      // A Labs experiment is off (core/labs-gates.ts). After the retryable block, and
+      // not retryable: a person turns it on. test/contract-labs-gates.test.ts drives it.
+      feature_off: 22,
     });
   });
 
@@ -186,6 +189,9 @@ describe("exit code contract", () => {
     );
     expect(help.stdout).toContain(
       "19 rate_limited · 20 unavailable · 21 offline (19–21 are retryable; try again later)",
+    );
+    expect(help.stdout).toContain(
+      "22 feature_off (a Labs experiment is off — a person turns it on, detail.enable)",
     );
   });
 

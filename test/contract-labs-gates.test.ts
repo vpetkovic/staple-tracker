@@ -1,0 +1,201 @@
+/**
+ * The Labs gate contract: a CLI command, an MCP tool and an HTTP route behind one experiment
+ * refuse with the same `feature_off` code, retry bit, detail and sentence while it is off, and
+ * all answer once a person turns it on.
+ *
+ * The flags and gates are test-only fixtures (`fixtures/labs-gate-fixture.ts`), registered in
+ * this process for the in-process HTTP server and in the CLI and MCP children through
+ * `fixtures/labs-gate-entry.ts`: v1 ships no flags, so nothing real is gated.
+ */
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveWorkspace } from "../src/core/workspace.js";
+import { startUiServer, type UiHandle } from "../src/ui/server.js";
+import { spawnAsync } from "./fixtures/spawn-async.js";
+import {
+  CONTRACT_AGENT,
+  REPO_ROOT,
+  TSX_CLI,
+  cleanEnv,
+  cliEnvelope,
+  mcpEnvelope,
+  mcpErrorProse,
+  toolPayload,
+  type CliResult,
+  type ToolCallResult,
+} from "./fixtures/contract-support.js";
+import { CLI_EXIT_CODES, ERROR_CONTRACT, httpStatusFor, tripleOf } from "./fixtures/error-contract.js";
+import { COMPUTER_GATE, GATED, WORKSPACE_GATE, registerLabsGateFixture } from "./fixtures/labs-gate-fixture.js";
+
+const WS = "contract";
+const ENTRY = join(REPO_ROOT, "test/fixtures/labs-gate-entry.ts");
+
+let home: string;
+let emptyDir: string;
+let mcp: Client;
+let ui: UiHandle;
+let origin: string;
+let token: string;
+
+function childEnv(): Record<string, string> {
+  return cleanEnv({ STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT });
+}
+
+async function cli(...args: string[]): Promise<CliResult> {
+  const result = await spawnAsync(process.execPath, [TSX_CLI, ENTRY, "cli", ...args], { cwd: REPO_ROOT, env: childEnv(), encoding: "utf8" });
+  return { status: result.status ?? 0, stdout: result.stdout, stderr: result.stderr };
+}
+
+async function tool(name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+  return (await mcp.callTool({ name, arguments: args })) as unknown as ToolCallResult;
+}
+
+async function http(path: string, init?: RequestInit): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(`${origin}${path}`, {
+    ...init,
+    headers: { "x-staple-token": token, "content-type": "application/json", ...(init?.headers as Record<string, string> | undefined) },
+  });
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+/** The HTTP error body as an envelope: the same keys an MCP or CLI envelope carries. */
+function httpEnvelope(body: Record<string, unknown>): Record<string, unknown> {
+  return { code: body.code, message: body.message, retryable: body.retryable, ...(body.detail === undefined ? {} : { detail: body.detail }) };
+}
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), "staple-labs-gates-home-"));
+  emptyDir = mkdtempSync(join(tmpdir(), "staple-labs-gates-cwd-"));
+  process.env.STAPLE_HOME = home;
+  process.env.NODE_NO_WARNINGS = "1";
+  registerLabsGateFixture();
+
+  const init = await cli("init", "--global", WS);
+  expect(init.status, init.stderr).toBe(0);
+
+  const transport = new StdioClientTransport({ command: process.execPath, args: [TSX_CLI, ENTRY, "mcp"], cwd: emptyDir, env: childEnv(), stderr: "ignore" });
+  mcp = new Client({ name: "staple-labs-gates", version: "0.0.0" });
+  await mcp.connect(transport);
+  await mcp.listTools();
+
+  ui = startUiServer({ port: 0, hub: false, ws: WS });
+  await once(ui.server, "listening");
+  token = ui.token;
+  origin = `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}`;
+}, 90_000);
+
+afterAll(async () => {
+  await mcp?.close();
+  ui?.close();
+  rmSync(home, { recursive: true, force: true });
+  rmSync(emptyDir, { recursive: true, force: true });
+});
+
+describe.each([
+  {
+    flag: WORKSPACE_GATE,
+    expected: ERROR_CONTRACT.featureOff(WORKSPACE_GATE, "workspace", "experimental", `staple labs on ${WORKSPACE_GATE} --ws ${WS} --person`, WS),
+    mcp: () => tool(GATED[WORKSPACE_GATE].mcp, { key: "queue.policy", ws: WS }),
+    cli: () => cli(...GATED[WORKSPACE_GATE].cli.split(" "), "queue.policy", "--ws", WS, "--json"),
+    http: () => http(`${GATED[WORKSPACE_GATE].http}?ws=${WS}`),
+  },
+  {
+    flag: COMPUTER_GATE,
+    expected: ERROR_CONTRACT.featureOff(COMPUTER_GATE, "computer", "beta", `staple labs on ${COMPUTER_GATE} --person`),
+    mcp: () => tool(GATED[COMPUTER_GATE].mcp, { ws: WS }),
+    cli: () => cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json"),
+    http: () => http(GATED[COMPUTER_GATE].http),
+  },
+])("while $flag is off", (testCase) => {
+  it("CLI, MCP and HTTP refuse with the same triple and the same sentence", async () => {
+    const mcpResult = await testCase.mcp();
+    expect(mcpResult.isError).toBe(true);
+    const mcpError = mcpEnvelope(mcpResult);
+    const cliResult = await testCase.cli();
+    expect(cliResult.status).toBe(CLI_EXIT_CODES.feature_off);
+    expect(cliResult.stdout).toBe("");
+    const cliError = cliEnvelope(cliResult);
+    const httpResult = await testCase.http();
+    expect(httpResult.status).toBe(httpStatusFor("feature_off"));
+    const httpError = httpEnvelope(httpResult.body);
+
+    expect(tripleOf(mcpError)).toEqual(testCase.expected);
+    expect(tripleOf(cliError)).toEqual(testCase.expected);
+    expect(tripleOf(httpError)).toEqual(testCase.expected);
+    expect(cliError.message).toBe(mcpError.message);
+    expect(httpError.message).toBe(mcpError.message);
+    expect(mcpErrorProse(mcpResult)).toBe(`ERROR(feature_off): ${String(mcpError.message)}`);
+    expect(String(mcpError.message)).toContain(`Only a person turns it on: Settings → Labs, or \`${String(testCase.expected.detail!.enable)}\`.`);
+  });
+});
+
+describe("the MCP tool list", () => {
+  it("lists the gated tools whatever the flags say, each described as a Labs experiment", async () => {
+    const { tools } = await mcp.listTools();
+    for (const name of [GATED[WORKSPACE_GATE].mcp, GATED[COMPUTER_GATE].mcp]) {
+      const listed = tools.find((t) => t.name === name);
+      expect(listed, name).toBeDefined();
+      expect(listed!.description).toMatch(/^Labs experiment "Contract (computer )?gate" \((experimental|beta)\): refused with feature_off while it is off; only a person turns it on\. \S/);
+    }
+    // An ungated tool keeps its description.
+    expect(tools.find((t) => t.name === "get_task")!.description).not.toContain("Labs experiment");
+  });
+
+  it("never puts a flag in the startup instructions", () => {
+    const instructions = mcp.getInstructions() ?? "";
+    expect(instructions).not.toMatch(/labs|experiment|contractGate|contractComputerGate/i);
+  });
+});
+
+describe("once a person turns the workspace flag on", () => {
+  beforeAll(() => {
+    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, true, "A Person");
+  });
+
+  it("the tool, the command and the route answer, and the other surfaces are untouched", async () => {
+    const mcpResult = await tool(GATED[WORKSPACE_GATE].mcp, { key: "queue.policy", ws: WS });
+    expect(mcpResult.isError).toBeFalsy();
+    expect(toolPayload(mcpResult)).toMatchObject({ key: "queue.policy" });
+
+    const cliResult = await cli(...GATED[WORKSPACE_GATE].cli.split(" "), "queue.policy", "--ws", WS, "--json");
+    expect(cliResult.status, cliResult.stderr).toBe(0);
+    expect(JSON.parse(cliResult.stdout)).toMatchObject({ key: "queue.policy" });
+
+    const httpResult = await http(`${GATED[WORKSPACE_GATE].http}?ws=${WS}`);
+    expect(httpResult.status).toBe(200);
+    expect(httpResult.body).toMatchObject({ workspace: WS });
+  });
+
+  it("a gated POST still reaches its route with the whole body the gate read", async () => {
+    const answer = await http(GATED[WORKSPACE_GATE].http, { method: "POST", body: JSON.stringify({ ws: WS, target: "settings", ops: [] }) });
+    expect(answer.body).toMatchObject({ code: "validation", message: "settings requires a non-empty ops array" });
+  });
+
+  it("the computer flag still refuses: it is a different store", async () => {
+    expect((await cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json")).status).toBe(CLI_EXIT_CODES.feature_off);
+  });
+});
+
+describe("once the workspace flag is off again", () => {
+  beforeAll(() => {
+    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, false, "A Person");
+  });
+
+  it("a gated POST is refused before its route reads anything", async () => {
+    const answer = await http(GATED[WORKSPACE_GATE].http, { method: "POST", body: JSON.stringify({ ws: WS, target: "settings", ops: [] }) });
+    expect(answer.status).toBe(409);
+    expect(answer.body).toMatchObject({ code: "feature_off", detail: { flag: WORKSPACE_GATE, ws: WS } });
+  });
+
+  it("the CLI's help still answers: help never acts", async () => {
+    const help = await cli("settings", "get", "--help");
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("settings get");
+  });
+});
