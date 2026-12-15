@@ -13,6 +13,7 @@ export {
   DEFAULT_CONFIG,
   SETTING_KEYS,
   STARTUP_WORKSPACE_PATTERN,
+  configFileFingerprint,
   configPath,
   readConfig,
   updateConfig,
@@ -50,4 +51,5 @@ export {
   type SettingSource,
   type SettingView,
 } from "./effective.js";
+export { computerFlagReader, resetComputerFlagCache } from "./labs.js";
 export { homeHasData, moveHome, type HomeMoveResult } from "./move.js";

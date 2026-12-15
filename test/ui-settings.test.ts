@@ -21,12 +21,14 @@
  *     a screenshot three weeks later.
  */
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, utimesSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
+import { updateConfig } from "../src/config/file.js";
+import { registerFeatureFlag } from "../src/core/labs-registry.js";
 import { STATUS_CATEGORIES } from "../src/core/types.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { describeRefusal, type Refusal } from "../src/ui/app/src/lib/refusal.js";
@@ -610,6 +612,26 @@ describe("the browser-writable global setting on /api/settings", () => {
     await write("global", [{ op: "set", key: "machine.attentionNotifications", value: true }]);
     expect(await poll()).not.toBe(before);
     await write("global", [{ op: "set", key: "machine.attentionNotifications", value: false }]);
+  });
+
+  it("moves the poll fingerprint on a labs rewrite of the same length in the same millisecond", async () => {
+    registerFeatureFlag({
+      id: "pollComputerFixture", scope: "computer", stage: "experimental", title: "Fixture experiment",
+      summary: "Exists only while this suite runs.", whenOn: "Nothing visible.", whenOff: "Nothing is deleted.",
+      surfaces: ["ui"], takesEffect: "immediately", requires: [], schemaImpact: "none", since: "0.5.0",
+    });
+    const poll = async () => ((await (await fetch(`${origin}/api/poll`, { headers: { "x-staple-token": token } })).json()) as { fingerprint: string }).fingerprint;
+    // Two writes in one millisecond, the second the same length as the first: pinned by
+    // stamping both with the same mtime, which is what a millisecond clock would see.
+    const stamp = new Date("2026-01-02T03:04:05.006Z");
+    updateConfig(home, { labs: { pollComputerFixture: true } });
+    utimesSync(join(home, "config.json"), stamp, stamp);
+    const on = await poll();
+    updateConfig(home, { labs: { pollComputerFixture: false } });
+    updateConfig(home, { labs: { pollComputerFixture: true } });
+    utimesSync(join(home, "config.json"), stamp, stamp);
+    expect(await poll()).not.toBe(on);
+    updateConfig(home, { labs: { pollComputerFixture: null } });
   });
 
   it("refuses a cross-origin write", async () => {
