@@ -132,8 +132,8 @@ export function labsNotice(flag: LabFlagDefinition): string {
  * What every surface hands the evaluator besides the workspace's own settings, read once per
  * command, tool call or request: this computer's `config.json` flags (one `stat` while the
  * file is unchanged, `config/labs.ts`). A config that cannot be read reads every computer
- * flag as off, with the file's own refusal. The environment and running values join here
- * with their own changes.
+ * flag as off, with the file's own refusal. This process's `STAPLE_LABS` needs no entry here:
+ * the evaluator applies it whenever `env` is absent.
  */
 export function surfaceFlagSources(): Omit<FlagSources, "workspace"> {
   return { computer: computerFlagReader(stapleHome()) };
