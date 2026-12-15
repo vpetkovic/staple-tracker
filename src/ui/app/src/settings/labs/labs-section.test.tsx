@@ -174,9 +174,13 @@ describe("a flag row in every state", () => {
     expect(tag).toMatch(/aria-describedby="[^"]*-note [^"]*-reason"/);
     expect(html).toContain("data-labs-lock");
     expect(html).toContain(">Set by server environment<");
-    expect(html).toContain("Locked on by STAPLE_LABS where Staple was started.");
+    expect(html).toContain('Locked on by <code class="font-mono">STAPLE_LABS</code> where Staple was started.');
     const ws = row(flag({ id: "flows2", effective: true, source: "env", lockedBy: "env" }));
     expect(ws).toContain("Nothing is written to the workspace, so other computers are not affected.");
+    // The notices come after Details; the reason line before it.
+    const restart = row(flag({ id: "hub", scope: "computer", takesEffect: "next-start", stored: true, effective: true, running: false, restartPending: true }), {}, { ws: null });
+    expect(restart.indexOf("<details")).toBeLessThan(restart.indexOf("data-labs-restart"));
+    expect(html.indexOf("data-labs-reason")).toBeLessThan(html.indexOf("<details"));
   });
 
   it("needs another: locked off and hollow, naming the requirement", () => {
@@ -265,6 +269,9 @@ describe("the section", () => {
     expect(html).toContain(">3 members<");
     expect(html).toContain(">your 2 devices<");
     expect(html).toContain(">this computer only<");
+    // The experiment's own line carries no provenance; each workspace's row does.
+    const head = html.slice(html.indexOf('data-labs-flag="flows"'), html.indexOf("data-labs-ws-list"));
+    expect(head).not.toContain("data-labs-note");
     // Details comes before the workspace switches.
     expect(html.indexOf("<details")).toBeLessThan(html.indexOf("data-labs-ws-list"));
   });

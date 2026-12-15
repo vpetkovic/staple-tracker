@@ -11,7 +11,7 @@ import { ArrowLeftRight } from "lucide-react";
 import type { LabFlagReport, LabsWorkspaceReport } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Switch } from "../page/blocks";
-import { IDLE_PRESS, RowLines, SwitchLead, useSlow, type PressState } from "./FlagRow";
+import { IDLE_PRESS, RowLines, RowNotices, SwitchLead, useSlow, type PressState } from "./FlagRow";
 import { reachWords, rowWords, switchView } from "./labs-model";
 
 export interface WorkspacePlace {
@@ -129,7 +129,8 @@ function WorkspaceRow({
           </span>
         ) : null}
       </div>
-      <RowLines flag={flag} reason={words.reason} reasonId={reasonId} press={press} onResolve={onResolve} compact />
+      <RowLines flag={flag} reason={words.reason} reasonId={reasonId} press={press} quiet />
+      <RowNotices flag={flag} onResolve={onResolve} compact />
     </li>
   );
 }

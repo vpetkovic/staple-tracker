@@ -12,7 +12,7 @@
  * of 3") and its workspaces' own switches follow Details (`across`).
  */
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { AlertTriangle, Info, Loader2, Lock, RotateCw } from "lucide-react";
+import { AlertTriangle, Info, Loader2, Lock, RotateCw, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StageTag } from "@/components/labs/StageTag";
 import type { LabFlagReport, WorkspaceRef } from "@/lib/types";
@@ -68,30 +68,25 @@ export function SwitchLead({ locked, saving }: { locked: boolean; saving: boolea
   return null;
 }
 
-/** The lines under a row or a workspace's row: why it is locked, what a poll changed, the refusal, the notices. */
-export function RowLines({
-  flag,
-  reason,
-  reasonId,
-  press,
-  onResolve,
-  compact = false,
-}: {
-  flag: LabFlagReport;
-  reason: string | null;
-  reasonId: string;
-  press: PressState;
-  onResolve: (take: "local" | "remote") => void;
-  compact?: boolean;
-}) {
-  const conflict = conflictWords(flag);
+/** `STAPLE_LABS` in a sentence, drawn as the variable it is. */
+function withVariable(text: string) {
+  const parts = text.split("STAPLE_LABS");
+  return parts.flatMap((part, index) => (index === 0 ? [part] : [<code key={index} className="font-mono">STAPLE_LABS</code>, part]));
+}
+
+/**
+ * The lines under a row or a workspace's row: why it is locked, what a poll changed, the
+ * refusal. `quiet`: a workspace's compact row keeps its reason for assistive tech only, its note
+ * already says it.
+ */
+export function RowLines({ flag, reason, reasonId, press, quiet = false }: { flag: LabFlagReport; reason: string | null; reasonId: string; press: PressState; quiet?: boolean }) {
   const condition = rowCondition(flag);
   return (
     <>
       {reason ? (
-        <p id={reasonId} data-labs-reason className="mt-1.5 flex items-start gap-1.5 text-label text-text-secondary">
-          {condition === "env" ? <Lock aria-hidden className="mt-px size-3.5 shrink-0" /> : <Info aria-hidden className="mt-px size-3.5 shrink-0" />}
-          <span className="min-w-0">{reason}</span>
+        <p id={reasonId} data-labs-reason className={quiet ? "sr-only" : "mt-1.5 flex items-start gap-1.5 text-label text-text-secondary"}>
+          {quiet ? null : condition === "env" ? <SquareTerminal aria-hidden className="mt-px size-3.5 shrink-0" /> : <Info aria-hidden className="mt-px size-3.5 shrink-0" />}
+          <span className="min-w-0">{withVariable(reason)}</span>
         </p>
       ) : null}
       {press.changed ? (
@@ -104,7 +99,16 @@ export function RowLines({
           {press.error}
         </p>
       ) : null}
-      {condition === "restart" ? (
+    </>
+  );
+}
+
+/** The notices under a row: a flag waiting for the next start, and a sync conflict with its two answers. */
+export function RowNotices({ flag, onResolve, compact = false }: { flag: LabFlagReport; onResolve: (take: "local" | "remote") => void; compact?: boolean }) {
+  const conflict = conflictWords(flag);
+  return (
+    <>
+      {rowCondition(flag) === "restart" ? (
         <Notice data-labs-restart="" icon={RotateCw} className={cn("mt-2 animate-in fade-in-0 duration-150 motion-reduce:animate-none", compact && "py-1.5")}>
           {restartNotice(flag)}
         </Notice>
@@ -178,7 +182,8 @@ export function FlagRow({
   const reasonId = `${base}-reason`;
   const saving = useSlow(press.pending !== null);
   const view = switchView(flag, press.pending);
-  const words = rowWords(flag, siblings, me, now, saving && !across);
+  // On All workspaces each workspace's row carries its own note; the experiment's line has none.
+  const words = across ? { note: null, noteTitle: undefined, reason: null } : rowWords(flag, siblings, me, now, saving);
   const items = detailsItems(flag, siblings);
   const ideaWs = ideaWorkspace(flag.ideaRef, workspaces);
   const changed = across ? null : provenance(flag, me, now);
@@ -265,7 +270,7 @@ export function FlagRow({
           </p>
         ) : null}
       </div>
-      {across ? null : <RowLines flag={flag} reason={words.reason} reasonId={reasonId} press={press} onResolve={onResolve} />}
+      {across ? null : <RowLines flag={flag} reason={words.reason} reasonId={reasonId} press={press} />}
       <Details
         className="mt-1.5"
         defaultOpen={defaultOpen}
@@ -284,7 +289,7 @@ export function FlagRow({
       >
         <Facts className="pl-[18px]" items={facts} />
       </Details>
-      {across ? across.rows : null}
+      {across ? across.rows : <RowNotices flag={flag} onResolve={onResolve} />}
     </li>
   );
 }

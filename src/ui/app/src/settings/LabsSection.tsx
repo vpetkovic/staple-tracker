@@ -79,6 +79,13 @@ interface ConfirmRequest {
   id: string;
   ws: string;
   value: boolean;
+  /** The switch that asked: focus goes back to it when the dialog closes. */
+  switchKey: string;
+}
+
+/** Focus a switch by its `data-labs-switch`, after the dialog that covered it has gone. */
+function focusSwitch(key: string): void {
+  setTimeout(() => document.querySelector<HTMLElement>(`[data-labs-switch="${CSS.escape(key)}"]`)?.focus(), 0);
 }
 
 export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionProps) {
@@ -198,7 +205,7 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
     // The press clears the line a change from elsewhere left.
     setPress(placeKey(flag, ws), { changed: null });
     if (ws && asksFirst(flag, members)) {
-      setConfirm({ id: flag.id, ws, value });
+      setConfirm({ id: flag.id, ws, value, switchKey: all ? `${flag.id}:${ws}` : flag.id });
       return;
     }
     void write(flag, ws, value);
@@ -381,14 +388,18 @@ export function LabsSection({ settings, target, chooseWorkspace }: LabsSectionPr
         names={confirmPlace?.members.names ?? []}
         busy={confirmBusy}
         onCancel={() => {
-          if (!confirmBusy) setConfirm(null);
+          if (confirmBusy || !confirm) return;
+          setConfirm(null);
+          focusSwitch(confirm.switchKey);
         }}
         onConfirm={() => {
           if (!confirm || !confirmFlag) return;
           setConfirmBusy(true);
-          void write(confirmFlag, confirm.ws, confirm.value).finally(() => {
+          const asked = confirm;
+          void write(confirmFlag, asked.ws, asked.value).finally(() => {
             setConfirmBusy(false);
             setConfirm(null);
+            focusSwitch(asked.switchKey);
           });
         }}
       />
