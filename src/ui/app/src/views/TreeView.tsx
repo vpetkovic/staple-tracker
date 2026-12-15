@@ -23,7 +23,7 @@
  * Both of them also have to CLEAR the published visible order, or the detail drawer's
  * prev/next arrows would keep paging a list that is no longer on the page.
  */
-import { Plus } from "lucide-react";
+import { FolderPlus, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { action, batchAction, dequeueTask, enqueueTask, getInbox, getQueue, getSettings, isRevisionConflict, type AuthError, type BatchOp } from "@/lib/api";
 import { RowStatusMenu } from "@/components/task-list/RowStatusMenu";
@@ -55,10 +55,10 @@ import { viewIcon } from "@/components/nav/nav-model";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { applyFilterDimensions } from "@/lib/filter-dimensions";
 import { hiddenParents, withShowDone } from "@/lib/filters";
-import { openCreateIssue } from "@/lib/shell-events";
+import { openCreateIssue, openWorkspaceDialog } from "@/lib/shell-events";
 import { placeForAxis } from "./tree/milestone-placement";
 import { AutopilotTreeContext, autopilotAncestors, useRuns } from "@/lib/runs";
-import { currentWorkspace, useSession } from "@/lib/session";
+import { canCreateTask, currentWorkspace, useSession } from "@/lib/session";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
 import type { InboxRow, IssueStatus, QueueView } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
@@ -633,19 +633,28 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
             // done, or narrowed to nothing by the filters or by Mine.
             const state = tasksState({ loaded: loaded.length, filtered: filtered.length, shown: rows.length, filters });
             if (state.kind === "empty") {
+              // No workspace to put a task in (the first run, or none that opens): the way in is adding one.
+              const creatable = canCreateTask(session);
               return (
                 <EmptyState
                   kind="empty"
                   icon={viewIcon("tree")}
                   title="No tasks yet"
                   action={
-                    <EmptyStateAction onClick={() => openCreateIssue()} data-new-task="">
-                      <Plus aria-hidden />
-                      New task
-                    </EmptyStateAction>
+                    creatable ? (
+                      <EmptyStateAction onClick={() => openCreateIssue()} data-new-task="">
+                        <Plus aria-hidden />
+                        New task
+                      </EmptyStateAction>
+                    ) : (
+                      <EmptyStateAction onClick={() => openWorkspaceDialog({ mode: "folder" })} data-add-workspace="">
+                        <FolderPlus aria-hidden />
+                        Add a workspace
+                      </EmptyStateAction>
+                    )
                   }
                 >
-                  Tasks you and your agents create show up here.
+                  {creatable ? "Tasks you and your agents create show up here." : "Tasks live in a workspace, and there is none open here. Add one and its tasks show up here."}
                 </EmptyState>
               );
             }

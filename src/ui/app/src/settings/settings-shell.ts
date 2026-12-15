@@ -272,7 +272,7 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     group: "sync",
     order: 30,
     label: "All workspaces",
-    description: "Every workspace on this computer and whether it syncs.",
+    description: "How each workspace on this computer syncs.",
   },
   "hub-registry": {
     group: "sync",

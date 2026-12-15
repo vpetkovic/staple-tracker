@@ -19,8 +19,9 @@
  * state through `lib/shell-events`, so the open flag stays here rather than being lifted
  * into a component that does not care about it.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
+import { canCreateTask, useOptionalSession } from "@/lib/session";
 import { onOpenCreateIssue } from "@/lib/shell-events";
 import { lazyNamed } from "@/lib/lazy";
 
@@ -34,10 +35,18 @@ export function CreateIssueMount() {
   const [kind, setKind] = useState<string | undefined>(undefined);
   // Phone Back closes the form (lib/back-to-close.ts).
   useBackToClose(open, () => setOpen(false));
+  /**
+   * With no workspace to put a task in (the first run), neither way in opens the form: the page
+   * offers no New task, and C does nothing. Read through a ref so the listeners stay put.
+   */
+  const session = useOptionalSession();
+  const allowed = useRef(true);
+  allowed.current = session === null || canCreateTask(session);
 
   useEffect(
     () =>
       onOpenCreateIssue((request) => {
+        if (!allowed.current) return;
         setKind(request.kind);
         setOpen(true);
       }),
@@ -55,6 +64,7 @@ export function CreateIssueMount() {
       // would stack on top of it. The menu content happens to stop keydown on its own
       // (components/ui/dropdown-menu.tsx); this guard must not lean on that.
       if (isTyping(event.target) || floatingSurfaceIsOpen()) return;
+      if (!allowed.current) return;
       event.preventDefault();
       setKind(undefined);
       setOpen(true);

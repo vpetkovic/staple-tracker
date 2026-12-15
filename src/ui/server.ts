@@ -825,6 +825,8 @@ function syncTargets(res: ServerResponse, targets: readonly (string | undefined)
 
 const COMPRESS_MIN_BYTES = 1024;
 const ETAG_MIN_BYTES = 512;
+/** How long a listed database that would not open is left alone before it is tried again. */
+const UNREADABLE_RETRY_MS = 30_000;
 
 export function startUiServer(options: UiOptions): UiHandle {
   /** When this server started: `/api/health` reports it, so a restart reads as a new server. */
@@ -832,6 +834,15 @@ export function startUiServer(options: UiOptions): UiHandle {
   const stores = new Map<string, StoreHandle>();
   /** The list path each hub-mode store was opened from, by slug: what `reconcile` compares. */
   const openedFrom = new Map<string, string>();
+  /**
+   * Listed workspaces whose database would not open, by slug: the path tried, why, and when.
+   * One such database never takes the page down: it is skipped wherever every workspace is
+   * read (bootstrap, the poll, every all-workspaces route) and `GET /api/hub/workspaces`
+   * reports it `unreadable` with the reason. Tried again on a fresh read of the list (the
+   * Workspaces page opening) or once {@link UNREADABLE_RETRY_MS} has passed, never on every
+   * poll; {@link reconcile} forgets a record whose row left the list or now points elsewhere.
+   */
+  const unreadable = new Map<string, { path: string; problem: string; at: number }>();
   /**
    * The values this server runs with for experiments that apply at the next start: this
    * computer's now, each workspace's when this server opens it (`labs-report.ts`). A change
@@ -843,7 +854,6 @@ export function startUiServer(options: UiOptions): UiHandle {
     noteLabsServed(labsRunning, stapleHome(), handle.store);
     return handle;
   }
-  const openedHandle = opened;
   const staticAssetCache = new Map<
     string,
     { raw: Buffer; compressible: boolean; gzip?: Buffer; br?: Buffer; contentType: string }
@@ -931,9 +941,10 @@ export function startUiServer(options: UiOptions): UiHandle {
       .join("\n");
     if (signature === reconciledSignature) return;
     reconciledSignature = signature;
-    registryVersion = createHash("sha256").update(signature).digest("base64url").slice(0, 16);
 
     const available = new Map(entries.filter((e) => e.available).map((e) => [e.slug, e]));
+    for (const [slug, record] of unreadable) if (available.get(slug)?.path !== record.path) unreadable.delete(slug);
+    stampRegistryVersion();
     if (options.hub) {
       for (const [slug, handle] of stores) {
         const entry = available.get(slug);
@@ -949,6 +960,16 @@ export function startUiServer(options: UiOptions): UiHandle {
       integrationStores.delete(path);
       closeQuietly(store);
     }
+  }
+
+  /**
+   * `registryVersion`: the list as last reconciled, and which of its databases would not open,
+   * so a database that breaks or is mended moves it as an added or removed row does, and every
+   * open tab re-reads the list (and bootstrap) on its next poll.
+   */
+  function stampRegistryVersion(): void {
+    const broken = [...unreadable.keys()].sort().join("\n");
+    registryVersion = createHash("sha256").update(`${reconciledSignature ?? ""}\u0001${broken}`).digest("base64url").slice(0, 16);
   }
 
   function openStoreMap(): Map<string, WorkspaceStore> {
@@ -987,18 +1008,38 @@ export function startUiServer(options: UiOptions): UiHandle {
 
   /**
    * Hub mode: open every available workspace on the list that is not open yet, and answer the
-   * available entries. Never throws for an empty list: zero workspaces is a state the page
-   * boots into, not an error.
+   * available entries that are open. Never throws for an empty list: zero workspaces is a state
+   * the page boots into, not an error. Nor for a database that will not open: that row is left
+   * out here (and reported by `GET /api/hub/workspaces`), so the others are still served.
    */
   function openListed(freshAvailability = false): WorkspaceEntry[] {
     const entries = hubEntries(freshAvailability).filter((e) => e.available);
-    for (const entry of entries) {
-      if (stores.has(entry.slug)) continue;
+    return entries.filter((entry) => !("problem" in openEntry(entry)));
+  }
+
+  /**
+   * Hub mode: the store for one available row, opened on first use, or why its database will
+   * not open (kept in {@link unreadable}, so a broken database is not reopened on every read).
+   */
+  function openEntry(entry: WorkspaceEntry, retry = false): StoreHandle | { problem: string } {
+    const held = stores.get(entry.slug);
+    if (held) return held;
+    const failed = unreadable.get(entry.slug);
+    if (failed && failed.path === entry.path && !retry && Date.now() - failed.at < UNREADABLE_RETRY_MS) return { problem: failed.problem };
+    try {
       const ws = openWorkspace(entry.path);
-      stores.set(entry.slug, opened({ slug: entry.slug, prefix: entry.prefix, store: ws.store, dbPath: ws.dbPath }));
+      const handle = opened({ slug: entry.slug, prefix: entry.prefix, store: ws.store, dbPath: ws.dbPath });
+      stores.set(entry.slug, handle);
       openedFrom.set(entry.slug, entry.path);
+      if (unreadable.delete(entry.slug)) stampRegistryVersion();
+      return handle;
+    } catch (error) {
+      const problem = error instanceof Error ? error.message : String(error);
+      const known = unreadable.has(entry.slug);
+      unreadable.set(entry.slug, { path: entry.path, problem, at: Date.now() });
+      if (!known) stampRegistryVersion();
+      return { problem };
     }
-    return entries;
   }
 
   /**
@@ -1022,7 +1063,10 @@ export function startUiServer(options: UiOptions): UiHandle {
         );
       }
       const handle = stores.get(slug);
-      if (!handle) throw new StapleError("not_found", `No available workspace "${slug}"`);
+      if (!handle) {
+        const problem = unreadable.get(slug)?.problem;
+        throw new StapleError("not_found", problem === undefined ? `No available workspace "${slug}"` : `Workspace "${slug}" cannot be opened: ${problem}`);
+      }
       return handle;
     }
     let handle = stores.get("__single__");
@@ -1052,11 +1096,23 @@ export function startUiServer(options: UiOptions): UiHandle {
     const served = real(current.dbPath);
     try {
       const entries = hubEntries().filter((e) => e.available);
-      const listed = entries.map((entry) => {
-        if (real(entry.path) === served) return { slug: entry.slug, store: current.store };
+      const listed = entries.flatMap((entry) => {
+        if (real(entry.path) === served) return [{ slug: entry.slug, store: current.store }];
         let store = integrationStores.get(entry.path);
-        if (!store) integrationStores.set(entry.path, (store = openWorkspace(entry.path).store));
-        return { slug: entry.slug, store };
+        if (!store) {
+          const failed = unreadable.get(entry.slug);
+          if (failed && failed.path === entry.path && Date.now() - failed.at < UNREADABLE_RETRY_MS) return [];
+          try {
+            store = openWorkspace(entry.path).store;
+          } catch (error) {
+            // Its database will not open: the others still answer, and it is not retried at once.
+            unreadable.set(entry.slug, { path: entry.path, problem: error instanceof Error ? error.message : String(error), at: Date.now() });
+            return [];
+          }
+          unreadable.delete(entry.slug);
+          integrationStores.set(entry.path, store);
+        }
+        return [{ slug: entry.slug, store }];
       });
       return listed.some((w) => w.store === current.store) ? listed : [{ slug: current.slug, store: current.store }, ...listed];
     } catch {
@@ -1845,18 +1901,8 @@ export function startUiServer(options: UiOptions): UiHandle {
       let opened: { store: WorkspaceStore } | { problem: string } | null = null;
       if (!isAbsentRow(entry) && entry.available) {
         if (options.hub) {
-          const held = stores.get(entry.slug);
-          if (held) opened = { store: held.store };
-          else {
-            try {
-              const ws = openWorkspace(entry.path);
-              stores.set(entry.slug, openedHandle({ slug: entry.slug, prefix: entry.prefix, store: ws.store, dbPath: ws.dbPath }));
-              openedFrom.set(entry.slug, entry.path);
-              opened = { store: ws.store };
-            } catch (error) {
-              opened = { problem: error instanceof Error ? error.message : String(error) };
-            }
-          }
+          const handle = openEntry(entry, true);
+          opened = "problem" in handle ? handle : { store: handle.store };
         } else if (served !== null && real(entry.path) === servedPath) {
           opened = { store: served.store };
         }
@@ -2883,7 +2929,13 @@ export function startUiServer(options: UiOptions): UiHandle {
        * table, the read fails closed to "disconnected", which is true.
        */
       if (url.pathname === "/api/cloud/status") {
-        const handle = handleFor(url.searchParams.get("ws") ?? undefined);
+        const wanted = url.searchParams.get("ws") ?? undefined;
+        // Nothing on this computer's list: no workspace has an identity to be connected about.
+        if (options.hub && !wanted && openListed().length === 0) {
+          json(res, 200, noIdentityReport());
+          return;
+        }
+        const handle = handleFor(wanted);
         let repositoryId: string | null = null;
         try {
           repositoryId = readStoredRepositoryId(handle.store.db);
@@ -5636,10 +5688,17 @@ export function startUiServer(options: UiOptions): UiHandle {
           };
         };
 
+        /**
+         * The halves that are this computer's, not any workspace's: the registry and
+         * config.json. `?all=1` carries them beside the workspaces, so Settings opens on a
+         * computer with nothing on its list (no workspace envelope to take them from).
+         */
+        const computerEnvelope = () => ({ registry: settingRegistryView(), global: globalSettings() });
+
         if (req.method === "GET") {
           const wanted = url.searchParams.get("ws") ?? undefined;
           if (options.hub && !wanted && url.searchParams.get("all") === "1") {
-            json(res, 200, { workspaces: allHandles().map((h) => envelope(h)) });
+            json(res, 200, { workspaces: allHandles().map((h) => envelope(h)), ...computerEnvelope() });
             return;
           }
           json(res, 200, envelope(handleFor(wanted)));
@@ -5664,11 +5723,13 @@ export function startUiServer(options: UiOptions): UiHandle {
          * before anything is written.
          */
         if (target === "global") {
-          const answer = handleFor((body.ws as string) ?? undefined);
+          // Nothing on the list: this computer's settings are still this computer's to change.
+          const none = options.hub && !body.ws && openListed().length === 0;
+          const answer = none ? null : handleFor((body.ws as string) ?? undefined);
           updateConfig(stapleHome(), coerceGlobalBrowserOps(ops));
           // config.json is this machine's and journals nothing: there is nothing to sync.
           syncTargets(res, []);
-          json(res, 200, envelope(answer));
+          json(res, 200, answer === null ? { workspaces: [], ...computerEnvelope() } : envelope(answer));
           return;
         }
         const writeHandle = handleFor((body.ws as string) ?? undefined);
@@ -5708,10 +5769,12 @@ export function startUiServer(options: UiOptions): UiHandle {
        * same `ws` and `all`.
        */
       if (url.pathname === "/api/labs") {
+        /** A hub with nothing on its list still has this computer's experiments: none named, none listed is every one of none. */
+        const noneListed = (ws: string | undefined) => options.hub && ws === undefined && openListed().length === 0;
         const report = (ws: string | undefined, all: boolean) =>
           labsReport({
             home: stapleHome(),
-            workspaces: options.hub && all && !ws ? allHandles().map((h) => h.store) : [handleFor(ws).store],
+            workspaces: options.hub && (all || noneListed(ws)) && !ws ? allHandles().map((h) => h.store) : [handleFor(ws).store],
             running: labsRunning,
           });
         if (req.method === "GET") {
@@ -5725,7 +5788,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         const flag = labFlag(id);
         // The workspace the answer is about is resolved before anything is written: a write is
         // never answered with a refusal. On a hub that is every workspace (`all`), or one named.
-        if (!(options.hub && body.all === true && ws === undefined)) handleFor(ws);
+        if (!(options.hub && (body.all === true || noneListed(ws)) && ws === undefined)) handleFor(ws);
         /**
          * The page is this computer's person: recorded under their configured name, as the CLI's
          * `--person` is, unless the page names somebody. Members read it as who changed the flag.

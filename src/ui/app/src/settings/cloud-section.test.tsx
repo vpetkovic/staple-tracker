@@ -60,7 +60,6 @@ import {
   counterFacts,
   describeDevice,
   groupDisabledReasons,
-  groupSharedReasons,
   hubFanOutSummary,
   hubGroups,
   hubListDescription,
@@ -70,7 +69,6 @@ import {
   hubRegistryControl,
   hubRowActed,
   hubRowView,
-  hubUnreachableDescription,
   hubWideControls,
   hubWideActed,
   hubWideDisconnectWarning,
@@ -80,10 +78,8 @@ import {
   type HubWideAction,
   type HubWideControl,
   isCloudCategory,
-  joinLabels,
   orderDevices,
   previewFacts,
-  removeWarning,
   revokeWarning,
   withCloudCategory,
 } from "./cloud-settings";
@@ -169,7 +165,6 @@ const IDLE_HUB: HubPanelState = {
   backingUp: false,
   outcomes: {},
   connecting: null,
-  removing: null,
   disconnecting: null,
   error: null,
   wide: IDLE_WIDE,
@@ -227,8 +222,6 @@ function panel(
       onConsent: NOOP,
       onAskDisconnect: NOOP,
       onDisconnect: NOOP,
-      onAskRemove: NOOP,
-      onRemove: NOOP,
       onRefresh: NOOP,
       onBackup: NOOP,
       onHubOpenConnect: NOOP,
@@ -736,8 +729,8 @@ function hubReport(rows: HubWorkspaceReport[]): HubCloudReport {
 }
 
 /** Every control a row offers, as a map, so a test can name one. */
-function controlsOf(row: HubWorkspaceReport, options: { current?: boolean } = {}) {
-  return new Map(hubRowControls(row, options).map((control) => [control.action, control]));
+function controlsOf(row: HubWorkspaceReport) {
+  return new Map(hubRowControls(row).map((control) => [control.action, control]));
 }
 
 describe("every registered workspace is actionable from the page (S19/STA-280)", () => {
@@ -784,10 +777,13 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
      * DELIBERATELY CHANGED: Sync now and Automatic sync are on the row; the rest is in the
      * row's menu, which offers Connect OR Disconnect, whichever applies to that row.
      */
-    for (const verb of ["sync", "auto", "backup", "remove"]) {
+    for (const verb of ["sync", "auto", "backup"]) {
       expect(offers(html, "alpha", verb), `alpha: ${verb}`).toBe(true);
       expect(offers(html, "bravo", verb), `bravo: ${verb}`).toBe(true);
     }
+    // DELIBERATELY CHANGED: Remove from list is the Workspaces page's, not a sync control.
+    expect(offers(html, "alpha", "remove")).toBe(false);
+    expect(offers(html, "bravo", "remove")).toBe(false);
     expect(offers(html, "alpha", "disconnect")).toBe(true);
     expect(offers(html, "bravo", "connect")).toBe(true);
     expect(html).toContain('data-cloud-workspace-action="alpha:sync"');
@@ -828,7 +824,6 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
       "auto",
       "backup",
       "disconnect",
-      "remove",
     ]);
     expect(disconnected.get("connect")!.disabledReason).toBeNull();
     for (const verb of ["sync", "auto", "backup", "disconnect"] as const) {
@@ -868,9 +863,6 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
     const groups = groupDisabledReasons(hubRowControls(disconnected));
     expect(groups).toHaveLength(1);
     expect(groups[0]!.labels).toEqual(["Sync now", "Automatic sync", "Backup", "Disconnect"]);
-    expect(joinLabels(groups[0]!.labels)).toBe(
-      "Sync now, Automatic sync, Backup and Disconnect",
-    );
 
     const html = panel({
       workspaces: hubReport([disconnected, hubRow({ slug: "bravo", repositoryId: "b" })]),
@@ -888,12 +880,12 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
     expect(syncButton).toContain('data-disabled="true"');
   });
 
-  it("keeps two genuinely different reasons apart", () => {
+  it("keeps Disconnect live on a missing row while what needs the disk is refused", () => {
     /**
-     * A MISSING row that is still connected: Sync cannot open the database, and
-     * Remove would strand its credential. Two facts, two sentences — grouping
-     * must not merge them, which is why the reasons stay per-control in
-     * `hubRowControls` and are grouped only for rendering.
+     * A MISSING row that is still connected: Sync cannot open the database, and that reason
+     * is grouped; Disconnect is live (the credential is on this computer), so it is in no
+     * group. DELIBERATELY CHANGED: Remove's "Disconnect it first" was the second reason here;
+     * removing is the Workspaces page's now.
      */
     const gone = hubRow({
       available: false,
@@ -902,17 +894,13 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
       skipDetail: "not here",
     });
     const groups = groupDisabledReasons(hubRowControls(gone));
-    expect(groups.length).toBeGreaterThanOrEqual(2);
     const reasons = groups.map((group) => group.reason);
     expect(reasons.some((reason) => reason.includes("not on this machine"))).toBe(true);
-    expect(reasons.some((reason) => reason.includes("Disconnect it first"))).toBe(true);
-    // Disconnect is not in any group: it is live on this row, deliberately.
+    expect(reasons.some((reason) => reason.includes("with nothing pointing at it"))).toBe(false);
     expect(groups.flatMap((group) => group.labels)).not.toContain("Disconnect");
   });
 
   it("says 'is unavailable' for one control and 'are' for several", () => {
-    expect(joinLabels(["Connect"])).toBe("Connect");
-    expect(joinLabels([])).toBe("");
     // DELIBERATELY CHANGED: the grouped sentence is drawn only for the rows not on this
     // computer now; a reachable row carries each reason on its own control instead.
     const html = panel({
@@ -950,21 +938,6 @@ describe("every registered workspace is actionable from the page (S19/STA-280)",
     expect(gone.get("disconnect")!.disabledReason).toBeNull();
     expect(gone.get("sync")!.disabledReason).toContain("not on this machine");
     expect(gone.get("connect")!.disabledReason).not.toBeNull();
-  });
-
-  it("refuses removal while a workspace is still connected, and says why", () => {
-    expect(controlsOf(hubRow()).get("remove")!.disabledReason).toContain("Disconnect it first");
-    expect(controlsOf(hubRow()).get("remove")!.disabledReason).toContain(
-      "with nothing pointing at it",
-    );
-  });
-
-  it("refuses to remove the workspace this window is serving", () => {
-    const disconnected = hubRow({ state: "disconnected", mode: "disconnected", endpoint: null });
-    expect(controlsOf(disconnected, { current: true }).get("remove")!.disabledReason).toContain(
-      "register itself again",
-    );
-    expect(controlsOf(disconnected, { current: false }).get("remove")!.disabledReason).toBeNull();
   });
 
   /**
@@ -1212,7 +1185,9 @@ describe("a row says what it is in one line, with the paragraph behind a disclos
   });
 
   it("renders the rationale inside a details element, closed", () => {
-    const html = panel({ workspaces: hubReport([hubRow(), missingRow("qdemo")]) });
+    // A row not on this computer that still syncs from here (the only kind this list keeps).
+    const gone = { ...missingRow("qdemo"), repositoryId: "q", state: "manual" as const, mode: "manual" as const, endpoint: "https://sync.example" };
+    const html = panel({ workspaces: hubReport([hubRow(), gone]) });
     expect(html).toContain("data-cloud-workspace-details");
     expect(html).toContain("<summary");
     // `<details>` with no `open` attribute is closed. The paragraph is present
@@ -1268,64 +1243,21 @@ describe("test debris does not compete with real workspaces (S21/STA-282)", () =
     expect(groups.unreachable.some((view) => view.slug === "s1-schema-probe")).toBe(false);
   });
 
-  it("renders the subordinate group, dimmed, rather than dropping it", () => {
-    const html = panel({ workspaces: withDebris() });
-    expect(html).toContain("data-cloud-workspaces-unreachable");
-    // DELIBERATELY CHANGED: the page's word is "computer".
-    expect(html).toContain("Not on this computer");
-    // Subordinate is not hidden: every debris row is still in the document and
-    // still carries the control that gets rid of it.
-    for (const slug of DEBRIS) {
-      expect(html).toContain(`data-cloud-workspace="${slug}"`);
-      expect(offers(html, slug, "remove")).toBe(true);
-    }
-  });
-
-  it("answers 'does this delete my data' once, in the group heading", () => {
+  it("leaves a row with nothing to sync to the Workspaces page", () => {
     /**
-     * Asked once about the group rather than six times about its members, which
-     * is why it lives in the heading and not in each row. The rows still carry
-     * the full sentence in their removal confirmation — that is the moment it
-     * has to be unambiguous — but a reader scanning the group gets the answer
-     * before they press anything.
+     * DELIBERATELY CHANGED: the "Not on this computer" group and Remove from list left this
+     * section. A missing row that is not connected has nothing to sync, so it is not drawn
+     * here at all; the Workspaces page lists it under "Needs attention" with Locate and
+     * Remove from list.
      */
-    const text = hubUnreachableDescription(4);
-    expect(text).toContain("4 registered workspaces are not on this machine");
-    expect(text).toContain("removing one only unregisters it");
-    expect(text).toContain("Nothing is deleted");
-    expect(hubUnreachableDescription(1)).toContain("1 registered workspace is");
-  });
-
-  it("removes a dead entry from the page, with no CLI", () => {
-    const row = missingRow("qdemo");
-    expect(controlsOf(row).get("remove")!.disabledReason).toBeNull();
-    const html = panel({
-      workspaces: withDebris(),
-      hub: { ...IDLE_HUB, removing: { slug: "qdemo", crossLinks: 0 } },
-    });
-    expect(html).toContain("Remove from list");
-    expect(html).not.toContain("hub unregister");
-    expect(html).not.toContain("hub prune");
-  });
-
-  it("explains that removal unregisters and does not delete", () => {
-    const warning = removeWarning(missingRow("qdemo"), 0);
-    expect(warning).toContain("this unregisters, it does not delete");
-    expect(warning).toContain("left exactly as they are");
-    expect(warning).toContain("QDE"); // its prefix is released for reuse
-  });
-
-  it("says when removal also changes another workspace's blockers", () => {
-    const none = removeWarning(missingRow("qdemo"), 0);
-    const some = removeWarning(missingRow("qdemo"), 2);
-    expect(none).not.toContain("cross-workspace");
-    expect(some).toContain("2 cross-workspace links name it");
-    expect(some).toContain("another workspace's blockers");
-  });
-
-  it("says a reachable workspace will come back and an unreachable one will not", () => {
-    expect(removeWarning(hubRow({ state: "disconnected" }), 0)).toContain("registers it again");
-    expect(removeWarning(missingRow("r6b"), 0)).toContain("nothing will bring it back");
+    const html = panel({ workspaces: withDebris() });
+    expect(html).not.toContain("data-cloud-workspaces-unreachable");
+    expect(html).not.toContain(">Not on this computer<");
+    for (const slug of DEBRIS) expect(html).not.toContain(`data-cloud-workspace="${slug}"`);
+    for (const slug of ["alpha", "staple", "s1-schema-probe"]) {
+      expect(html).toContain(`data-cloud-workspace="${slug}"`);
+      expect(offers(html, slug, "remove")).toBe(false);
+    }
   });
 
   it("leads with the actionable count rather than with every row", () => {
@@ -1644,7 +1576,7 @@ describe("the hub panel performs all three verbs, each naming its count (S18/STA
     const html = panel({ workspaces: hubReport([]) });
     expect(html).toContain('data-actions="connect sync disconnect"');
     for (const control of hubWideControls(hubReport([]))) expect(control.disabledReason).not.toBeNull();
-    expect(html).toContain("No workspaces are registered on this machine yet.");
+    expect(html).toContain("Nothing is on your list yet.");
   });
 
   it("groups a shared reason into one line rather than repeating it three times", () => {
@@ -1657,7 +1589,6 @@ describe("the hub panel performs all three verbs, each naming its count (S18/STA
     const grouped = groupDisabledReasons(hubWideControls(hubReport([])));
     expect(grouped).toHaveLength(1);
     expect(grouped[0]!.labels).toHaveLength(3);
-    expect(joinLabels(grouped[0]!.labels)).toContain(" and ");
   });
 
   it("keeps the hub-wide controls in the hub panel, above the list, and out of the rows", () => {
@@ -2248,19 +2179,7 @@ describe("the page leads with the hub and stays short", () => {
   });
 });
 
-describe("the not-on-this-machine group states what its rows share once", () => {
-  const MISSING = ["autotrigger", "legacyrepo", "qdemo", "r6b"];
-
-  /** The escaping `renderToStaticMarkup` applies, so a sentence can be found in its output. */
-  function escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#x27;");
-  }
-
+describe("a row whose folder is not on this computer", () => {
   /** A workspace whose files are gone but whose credential is still here. */
   function missingButConnected(slug: string): HubWorkspaceReport {
     return {
@@ -2272,182 +2191,24 @@ describe("the not-on-this-machine group states what its rows share once", () => 
     };
   }
 
-  it("lifts a reason only when every row in the group carries it", () => {
-    const rows = [...MISSING.map(missingRow), missingButConnected("still-connected")];
-    const perRow = rows.map((row) => hubRowControls(row));
-    const { shared, covers } = groupSharedReasons(perRow);
-
-    // Every lifted pair really is on every row, with that exact reason.
-    for (const group of shared) {
-      for (const controls of perRow) {
-        expect(controls.some((control) => control.disabledReason === group.reason)).toBe(true);
-      }
-    }
-    // And nothing that differs anywhere is lifted: a control is covered only if
-    // every row disables that same action for that same reason.
-    for (const controls of perRow) {
-      for (const control of controls.filter(covers)) {
-        for (const other of perRow) {
-          expect(
-            other.some((o) => o.action === control.action && o.disabledReason === control.disabledReason),
-          ).toBe(true);
-        }
-      }
-    }
-  });
-
-  it("lifts every reason from a group of one, because the group is that row", () => {
-    const controls = hubRowControls(missingRow("alone"));
-    const { shared, covers } = groupSharedReasons([controls]);
-    // Every disabled control is covered, and every live one is not.
-    for (const control of controls) expect(covers(control)).toBe(control.disabledReason !== null);
-    expect(shared.flatMap((group) => group.labels)).toEqual(
-      controls.filter((control) => control.disabledReason !== null).map((control) => control.label),
-    );
-
-    // Rendered: the lone row keeps its Remove, and with one row there is no
-    // "on each" — the reason follows the colon directly, as it would on a row.
-    const html = panel({ workspaces: hubReport([hubRow(), missingRow("alone")]) });
-    expect(offers(html, "alone", "remove")).toBe(true);
-    expect(offers(html, "alone", "sync")).toBe(false);
-    // Comments stripped: whether React separates adjacent text nodes with
-    // `<!-- -->` is its business, and the assertion is about the words.
-    const header = html
-      .slice(html.indexOf("data-cloud-workspaces-unreachable-unavailable"))
-      .replace(/<!--.*?-->/g, "");
-    expect(header).toContain(" is unavailable: Its database is not on this machine");
-    expect(html).not.toContain(" on each: ");
-  });
-
-  it("lifts what a mixed group shares, and leaves each row what is its own", () => {
-    /**
-     * Two workspaces gone from this machine but still connected, to different
-     * services. Sync ("its database is not on this machine") and Remove
-     * ("disconnect it first") are the SAME on both, so they lift. Connect says
-     * which service each is already connected to, so it differs — and stays on
-     * its own row. This is the case where lifted and row-specific reasons have
-     * to coexist, which a uniform group cannot exercise.
-     */
-    const connected = (slug: string, endpoint: string): HubWorkspaceReport => ({
-      ...missingRow(slug),
-      repositoryId: `${slug}-id`,
-      state: "manual",
-      mode: "manual",
-      endpoint,
-    });
-    const rows = [connected("one", "https://one.example"), connected("two", "https://two.example")];
-    const { shared } = groupSharedReasons(rows.map((row) => hubRowControls(row)));
-    expect(shared.flatMap((group) => group.labels).sort()).toEqual(["Remove from list", "Sync now"]);
-
-    const html = panel({ workspaces: hubReport([hubRow(), ...rows]) });
-    const headerStart = html.indexOf("data-cloud-workspaces-unreachable-unavailable");
-    const header = html
-      .slice(headerStart, html.indexOf("</ul>", headerStart))
-      .replace(/<!--.*?-->/g, "");
-    expect(header).toContain(" on each: ");
-    expect(header).not.toContain("one.example");
-
-    const rowOf = (slug: string, next: string) =>
-      html.slice(html.indexOf(`data-cloud-workspace="${slug}"`), html.indexOf(next));
-    const one = rowOf("one", 'data-cloud-workspace="two"');
-    const two = rowOf("two", "data-cloud-hub-self");
-    // Each row keeps what is its own, and only its own. DELIBERATELY CHANGED: a connected
-    // row's menu offers Disconnect rather than a Connect refused with "already connected
-    // to …"; the row's own service is in its Details facts.
-    expect(one).toContain("https://one.example");
-    expect(one).not.toContain("two.example");
-    expect(two).toContain("https://two.example");
-    // Its live controls are drawn; the lifted ones are not.
-    for (const [slug, row] of [["one", one], ["two", two]] as const) {
-      expect(offers(row, slug, "disconnect")).toBe(true);
-      expect(offers(row, slug, "auto")).toBe(true);
-      expect(offers(row, slug, "sync")).toBe(false);
-      expect(offers(row, slug, "remove")).toBe(false);
-    }
-  });
-
-  it("states the shared reasons once, and draws only the controls that still work", () => {
-    const html = panel({
-      workspaces: hubReport([
-        hubRow(),
-        hubRow({ slug: "bravo", repositoryId: "b", state: "disconnected", mode: "disconnected", endpoint: null }),
-        ...MISSING.map(missingRow),
-      ]),
-    });
-
-    // Once for the group, not once per row.
-    expect(html.match(/data-cloud-workspaces-unreachable-unavailable/g)).toHaveLength(1);
-
-    /**
-     * THE HEADER'S TEXT, not just its presence. Once a dead control is no longer
-     * drawn on its row, this header is the ONLY place its reason is stated — so
-     * a header that rendered empty would leave the reason stated nowhere, and a
-     * presence check would stay green. Every lifted reason and the names of the
-     * controls it covers must be in the header, and the reason must not be on
-     * any row.
-     */
-    const { shared } = groupSharedReasons(MISSING.map((slug) => hubRowControls(missingRow(slug))));
-    expect(shared.length).toBeGreaterThan(0);
-    const headerStart = html.indexOf("data-cloud-workspaces-unreachable-unavailable");
-    const headerEnd = html.indexOf("</ul>", headerStart);
-    const header = html.slice(headerStart, headerEnd);
-    const rows = html.slice(headerEnd, html.indexOf("data-cloud-hub-self"));
-    for (const group of shared) {
-      expect(header).toContain(escapeHtml(group.reason));
-      expect(header).toContain(escapeHtml(joinLabels(group.labels)));
-      expect(rows).not.toContain(escapeHtml(group.reason));
-    }
-
-    for (const slug of MISSING) {
-      // Still rendered, and still carrying the control that gets rid of it.
-      expect(html).toContain(`data-cloud-workspace="${slug}"`);
-      expect(offers(html, slug, "remove")).toBe(true);
-      // The dead controls the group heading now explains are not drawn per row.
-      expect(html).not.toContain(`data-cloud-workspace-action="${slug}:sync"`);
-      expect(html).not.toContain(`data-cloud-workspace-toggle="${slug}:auto"`);
-    }
-  });
-
-  it("keeps every reachable row's six controls — the STA-280 criterion", () => {
-    const html = panel({
-      workspaces: hubReport([
-        hubRow(),
-        hubRow({ slug: "bravo", repositoryId: "b", state: "disconnected", mode: "disconnected", endpoint: null }),
-        ...MISSING.map(missingRow),
-      ]),
-    });
-    /**
-     * DELIBERATELY CHANGED: the six are Sync now and Automatic sync on the row, and Backup,
-     * Remove and Connect-or-Disconnect (whichever the row's state calls for) in its menu.
-     * None is filtered on a reachable row: a disabled one keeps its reason.
-     */
-    for (const slug of ["alpha", "bravo"]) {
-      for (const verb of ["sync", "auto", "backup", "remove"]) {
-        expect(offers(html, slug, verb), `${slug}: ${verb}`).toBe(true);
-      }
-    }
-    expect(offers(html, "alpha", "disconnect")).toBe(true);
-    expect(offers(html, "bravo", "connect")).toBe(true);
-  });
-
-  it("keeps a row's own reason on its own row", () => {
-    // A missing workspace that is still connected: Remove is refused because it
-    // would strand a credential. The other debris rows can be removed, so that
-    // reason is not the group's — it is this row's, and it must stay here.
-    const html = panel({
-      workspaces: hubReport([hubRow(), ...MISSING.map(missingRow), missingButConnected("zulu")]),
-    });
+  it("stays in the sync list while it still syncs from here, so Disconnect is reachable", () => {
+    const html = panel({ workspaces: hubReport([hubRow(), missingRow("qdemo"), missingButConnected("zulu")]) });
     const row = html.slice(html.indexOf('data-cloud-workspace="zulu"'), html.indexOf("data-cloud-hub-self"));
-    expect(offers(row, "zulu", "remove")).toBe(true);
-    // DELIBERATELY CHANGED: its own reason is its Remove item's second line, not a
-    // sentence under the row.
-    const rows = [...MISSING.map(missingRow), missingButConnected("zulu")];
-    const { covers } = groupSharedReasons(rows.map((r) => hubRowControls(r)));
-    const zulu = missingButConnected("zulu");
-    const remove = rowMenuEntries(zulu, hubRowControls(zulu).filter((control) => !covers(control))).find((entry) => entry.action === "remove");
-    expect(remove?.reason).toContain("Disconnect it first");
-    // Its disconnect is live — the credential is on this machine — so it is offered.
+    expect(row).toContain("Not on this computer right now");
     expect(offers(row, "zulu", "disconnect")).toBe(true);
+    expect(offers(row, "zulu", "remove")).toBe(false);
+    expect(html).not.toContain('data-cloud-workspace="qdemo"');
+  });
+
+  it("says there is nothing to sync when no row on the list is here or syncs from here", () => {
+    const html = panel({ workspaces: hubReport([missingRow("qdemo"), missingRow("r6b")]) });
+    expect(html).toContain("Nothing on this computer to sync");
+    expect(html).not.toContain("is the only workspace on this computer");
+  });
+
+  it("points at the Workspaces page from a page for every workspace only", () => {
+    const report = hubReport([hubRow(), missingRow("qdemo")]);
+    expect(panel({ workspaces: report })).not.toContain("data-cloud-workspaces-pointer");
   });
 });
 
@@ -2534,18 +2295,17 @@ describe("the sync pages read as the settings page system", () => {
       "disconnect",
       "backup",
       "open",
-      "remove",
     ]);
     const disconnected = hubRow({ slug: "bravo", state: "disconnected", mode: "disconnected", endpoint: null });
     const entries = rowMenuEntries(disconnected, hubRowControls(disconnected));
-    expect(entries.map((entry) => entry.action)).toEqual(["connect", "backup", "open", "remove"]);
+    expect(entries.map((entry) => entry.action)).toEqual(["connect", "backup", "open"]);
     // A disabled item carries the control's own reason, word for word.
     expect(entries.find((entry) => entry.action === "backup")!.reason).toBe(
       controlsOf(disconnected).get("backup")!.disabledReason,
     );
     const html = panel({ workspaces: hubReport([connected, disconnected]) });
-    expect(menuActions(html, "alpha")).toEqual(["disconnect", "backup", "open", "remove"]);
-    expect(menuActions(html, "bravo")).toEqual(["connect", "backup", "open", "remove"]);
+    expect(menuActions(html, "alpha")).toEqual(["disconnect", "backup", "open"]);
+    expect(menuActions(html, "bravo")).toEqual(["connect", "backup", "open"]);
   });
 
   it("cannot open the sync page of a workspace whose files are not here, and says why", () => {

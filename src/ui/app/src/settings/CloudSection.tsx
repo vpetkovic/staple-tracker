@@ -83,18 +83,16 @@ import {
   listCloudDevices,
   previewCloudConnect,
   previewHubConnect,
-  previewUnregisterWorkspace,
   previewWorkspaceConnect,
   revokeCloudDevice,
   setCloudConsent,
   setWorkspaceConsent,
   syncHub,
   syncWorkspace,
-  unregisterWorkspace,
 } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import { offersSyncNow, syncFailingSentence, syncThisWorkspace, type SyncNowState } from "@/lib/sync-now";
-import { announceCloudStatusChanged, onCloudStatusChanged, openSettings } from "@/lib/shell-events";
+import { announceCloudStatusChanged, onCloudStatusChanged, openSettings, openWorkspacesPage } from "@/lib/shell-events";
 import type {
   CloudSurfaceReport,
   ConnectPreview,
@@ -135,7 +133,6 @@ import {
   consentControls,
   counterFacts,
   describeDevice,
-  groupSharedReasons,
   hubFanOutSummary,
   hubGroups,
   hubSelfSummary,
@@ -144,13 +141,10 @@ import {
   hubWideActed,
   connectFailure,
   hubWideFailure,
-  hubUnreachableDescription,
   hubWideControls,
   hubWideDisconnectWarning,
-  joinLabels,
   orderDevices,
   previewFacts,
-  removeWarning,
   revokeWarning,
   type CloudFact,
   type HubRowAction,
@@ -271,8 +265,6 @@ export interface HubPanelState {
     /** The server's sentence when it would SKIP this row rather than connect it. */
     skipped: string | null;
   } | null;
-  /** The row whose removal is being confirmed, with what the server said it would do. */
-  removing: { slug: string; crossLinks: number } | null;
   /** The row whose disconnect is being confirmed. */
   disconnecting: string | null;
   /** The last refusal from a per-row call. Shown on the row it came from. */
@@ -340,8 +332,6 @@ export interface HubActions {
   onConsent: (slug: string, consent: "auto" | "backup", value: boolean) => void;
   onAskDisconnect: (slug: string | null) => void;
   onDisconnect: (slug: string) => void;
-  onAskRemove: (slug: string | null) => void;
-  onRemove: (slug: string, removeCrossLinks: boolean) => void;
   /** Re-enumerates the registry, so a workspace registered since load appears. */
   onRefresh: () => void;
   /**
@@ -959,15 +949,15 @@ function HubSelfPanel({
   ].filter((part): part is string => part !== null);
 
   return (
-    <PageGroup title="This computer's hub" data-cloud-hub-self="">
+    <PageGroup title="Your list of workspaces" data-cloud-hub-self="">
       <Rows>
         <Row icon={<Server aria-hidden />} title={counts.join(" · ")} data-cloud-hub-counts="" />
         <Row
           icon={<Archive aria-hidden />}
-          title="Back up the hub"
+          title="Back up your list"
           /*
             Not a tooltip and not behind the disclosure. A person will reasonably read "back
-            up the hub" as "back up my work", and it is not: there is no issues table in
+            up your list" as "back up my work", and it is not: there is no issues table in
             hub.db at all. The sentence that corrects that sits under the button, every time.
           */
           secondary={<span data-cloud-hub-backup-note="">{report.self.backupHeadline}</span>}
@@ -993,7 +983,7 @@ function HubSelfPanel({
                   {outcome.detail}
                 </p>
               ) : null}
-              <Details summary="What a hub backup contains">
+              <Details summary="What a backup of your list contains">
                 <div data-cloud-hub-backup-details="" className="space-y-1 text-label text-muted-foreground">
                   <ul className="m-0 list-disc space-y-0.5 pl-4">
                     {report.self.backupContents.map((line) => (
@@ -1259,12 +1249,13 @@ function HubConnectConsent({
  * A "list" of one restates what that workspace's own page says; the group says so and
  * points there instead. The bulk menu stays, because the hub-wide verbs never disappear.
  *
- * ## The rows not on this computer
+ * ## Sync only
  *
- * Grouped under their own heading, below. Subordinate is not hidden: an unreachable row
- * keeps Disconnect (its credential is on THIS computer) and Remove, which is the point of
- * it being on screen. The grouping key is `available`, a fact about the world, never a
- * list of slugs.
+ * Which workspaces are on this computer, where they live, and adding, locating or removing
+ * one is the Workspaces page's (components/workspaces/WorkspacesView.tsx); this list is how
+ * each one syncs, and its header links there once. A row whose folder is not here is listed
+ * only while it still holds a sync connection on this computer, so Disconnect stays
+ * reachable; one with nothing to sync is the Workspaces page's alone ("Needs attention").
  */
 function HubWorkspaceList({
   report,
@@ -1277,24 +1268,18 @@ function HubWorkspaceList({
   hub: HubPanelState;
   actions: HubActions;
 }) {
+  const hubPage = useOptionalSession()?.mode === "hub";
   if (report === null) return null;
   const { counts } = report;
-  const listed = report.workspaces.length >= 2;
   const groups = hubGroups(report, { currentRepositoryId });
   const byslug = new Map(report.workspaces.map((row) => [row.slug, row]));
-  const renderRow = (view: HubRowView, omit?: (control: HubRowControl) => boolean) => {
+  // Here, or not here and still connected from here (its credential is this computer's to remove).
+  const syncing = [...groups.reachable, ...groups.unreachable.filter((view) => byslug.get(view.slug)?.state !== "disconnected")];
+  const listed = report.workspaces.length >= 2 && syncing.length > 0;
+  const renderRow = (view: HubRowView) => {
     const row = byslug.get(view.slug);
-    return row ? <HubRow key={view.slug} row={row} view={view} hub={hub} actions={actions} omit={omit} /> : null;
+    return row ? <HubRow key={view.slug} row={row} view={view} hub={hub} actions={actions} /> : null;
   };
-
-  // What every row not on this computer shares, stated once for that group — see
-  // `groupSharedReasons`. Reachable rows are never passed through this.
-  const debris = groupSharedReasons(
-    groups.unreachable.flatMap((view) => {
-      const row = byslug.get(view.slug);
-      return row ? [hubRowControls(row, { current: view.current })] : [];
-    }),
-  );
 
   const hint =
     counts.total === 0
@@ -1336,13 +1321,26 @@ function HubWorkspaceList({
         }
       >
         <div className="space-y-2">
+          {hubPage ? (
+            <p data-cloud-workspaces-pointer="" className="m-0 text-label text-text-tertiary">
+              <button type="button" className="rounded-sm text-foreground underline underline-offset-2 focus-ring" onClick={openWorkspacesPage}>
+                Add, find or remove workspaces
+              </button>{" "}
+              on the Workspaces page.
+            </p>
+          ) : null}
           {listed ? (
             <Rows className="@container" data-cloud-workspaces="">
-              {groups.reachable.map((view) => renderRow(view))}
+              {syncing.map((view) => renderRow(view))}
             </Rows>
           ) : counts.total === 0 ? (
             <EmptyState icon={Server} title="No workspaces on this computer yet">
               {hubSelfSummary(report)}
+            </EmptyState>
+          ) : syncing.length === 0 ? (
+            // Every row on the list is one whose folder is not here and that does not sync from here.
+            <EmptyState icon={Server} title="Nothing on this computer to sync">
+              None of the workspaces on your list is on this computer. The Workspaces page lists them.
             </EmptyState>
           ) : (
             <Rows>
@@ -1367,35 +1365,6 @@ function HubWorkspaceList({
         </div>
       </PageGroup>
 
-      {listed && groups.unreachable.length > 0 ? (
-        <PageGroup
-          title="Not on this computer"
-          hint={`${groups.unreachable.length} registered`}
-          data-cloud-workspaces-unreachable=""
-        >
-          <div className="space-y-2">
-            <Details summary="Why these are here">
-              <div className="space-y-1 text-label text-muted-foreground">
-                <p className="max-w-readable">{hubUnreachableDescription(groups.unreachable.length)}</p>
-                {debris.shared.length > 0 ? (
-                  <ul data-cloud-workspaces-unreachable-unavailable="" className="m-0 list-none space-y-0.5 p-0">
-                    {debris.shared.map((group) => (
-                      <li key={group.reason}>
-                        <span className="font-medium">{joinLabels(group.labels)}</span>
-                        {group.labels.length > 1 ? " are unavailable" : " is unavailable"}
-                        {/* Per-row sentences ("It is not connected…"), so the lead-in is distributive. */}
-                        {groups.unreachable.length > 1 ? " on each: " : ": "}
-                        {group.reason}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            </Details>
-            <Rows className="@container">{groups.unreachable.map((view) => renderRow(view, debris.covers))}</Rows>
-          </div>
-        </PageGroup>
-      ) : null}
     </>
   );
 }
@@ -1436,8 +1405,9 @@ export interface RowMenuEntry {
 
 /**
  * What a row's `⋯` menu offers, in order: Connect or Disconnect (whichever applies), Backup,
- * open this workspace's own sync page, Remove from list. Sync now and Automatic sync are on
- * the row itself. A control the enclosing group already explains (`omit`) is not offered.
+ * open this workspace's own sync page. Sync now and Automatic sync are on the row itself.
+ * Remove from list is not here: removing is the Workspaces page's, and so is a row whose folder
+ * is not on this computer.
  *
  * Pure, so the suite (which renders to a string, where a closed menu draws nothing) can
  * read the menu a row would open.
@@ -1470,7 +1440,6 @@ export function rowMenuEntries(
       reason: row.available ? null : "Its database is not on this computer right now.",
       destructive: false,
     },
-    ...entry("remove"),
   ];
 }
 
@@ -1485,17 +1454,14 @@ function HubRow({
   view,
   hub,
   actions,
-  omit,
 }: {
   row: HubWorkspaceReport;
   view: HubRowView;
   hub: HubPanelState;
   actions: HubActions;
-  /** Controls whose reason the enclosing GROUP already states ("Not on this computer" only). */
-  omit?: (control: HubRowControl) => boolean;
 }) {
   const sharedRows = useSharedWorkspaces();
-  const controls = hubRowControls(row, { current: view.current }).filter((control) => !omit?.(control));
+  const controls = hubRowControls(row);
   const by = new Map(controls.map((control) => [control.action, control]));
   const outcome = hub.outcomes[row.slug];
   const busyHere = hub.busy?.slug === row.slug ? hub.busy.action : null;
@@ -1503,7 +1469,6 @@ function HubRow({
   // press mid-flight would race a file write.
   const locked = hub.busy !== null;
   const connecting = hub.connecting?.slug === row.slug ? hub.connecting : null;
-  const removing = hub.removing?.slug === row.slug ? hub.removing : null;
   const error = hub.error?.slug === row.slug ? hub.error.message : null;
   const menu = rowMenuEntries(row, controls);
   const rowProblem =
@@ -1520,12 +1485,11 @@ function HubRow({
   const press = (action: RowMenuEntry["action"]) => {
     if (action === "connect") actions.onOpenConnect(row.slug);
     else if (action === "disconnect") actions.onAskDisconnect(row.slug);
-    else if (action === "remove") actions.onAskRemove(row.slug);
     else if (action === "open") openSettings({ section: "workspace-cloud", workspace: row.slug });
   };
 
   const hasBelow =
-    connecting !== null || hub.disconnecting === row.slug || removing !== null || error !== null || outcome !== undefined || view.rationale !== null || row.endpoint !== null;
+    connecting !== null || hub.disconnecting === row.slug || error !== null || outcome !== undefined || view.rationale !== null || row.endpoint !== null;
   const below = !hasBelow ? undefined : (
     <div className="space-y-2">
       {/*
@@ -1596,16 +1560,6 @@ function HubRow({
           disabled={locked}
           onConfirm={() => actions.onDisconnect(row.slug)}
           onCancel={() => actions.onAskDisconnect(null)}
-        />
-      ) : null}
-
-      {removing !== null ? (
-        <Confirm
-          message={removeWarning(row, removing.crossLinks)}
-          confirmLabel={busyHere === "remove" ? "Removing…" : "Remove from list"}
-          disabled={locked}
-          onConfirm={() => actions.onRemove(row.slug, removing.crossLinks > 0)}
-          onCancel={() => actions.onAskRemove(null)}
         />
       ) : null}
 
@@ -1705,9 +1659,9 @@ function HubRow({
               data-actions={menu.map((item) => item.action).join(" ")}
             />
             <DropdownMenuContent align="end" className="max-w-72 min-w-56">
-              {menu.map((item, index) => {
+              {menu.map((item) => {
                 const disabled = item.reason !== null || locked;
-                const separated = item.action === "open" || (item.action === "remove" && index > 0);
+                const separated = item.action === "open";
                 return (
                   <Fragment key={item.action}>
                     {separated ? <DropdownMenuSeparator /> : null}
@@ -1805,7 +1759,6 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
     backingUp: false,
     outcomes: {},
     connecting: null,
-    removing: null,
     disconnecting: null,
     error: null,
     wide: IDLE_WIDE,
@@ -2092,7 +2045,6 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       patchHub({
         connecting:
           slug === null ? null : { slug, draft: EMPTY_DRAFT, pending: null, skipped: null },
-        removing: null,
         disconnecting: null,
         error: null,
       }),
@@ -2177,40 +2129,11 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
         applyRowResult(await setWorkspaceConsent({ slug, consent, value }));
       }),
     onAskDisconnect: (slug) =>
-      patchHub({ disconnecting: slug, connecting: null, removing: null, error: null }),
+      patchHub({ disconnecting: slug, connecting: null, error: null }),
     onDisconnect: (slug) =>
       void runRow(slug, "disconnect", async () => {
         applyRowResult(await disconnectWorkspace({ slug }));
         if (alive.current) patchHub({ disconnecting: null });
-      }),
-    /**
-     * Asking to remove PREVIEWS first, on the server, and writes nothing.
-     *
-     * The confirmation then states a fact rather than a hope: how many
-     * cross-workspace links name this row, and therefore whether saying yes also
-     * changes another workspace's blockers. Guessing at that in the browser
-     * would mean either a warning that is usually wrong or no warning at all.
-     */
-    onAskRemove: (slug) => {
-      if (slug === null) {
-        patchHub({ removing: null });
-        return;
-      }
-      void runRow(slug, "remove", async () => {
-        const answer = await previewUnregisterWorkspace({ slug });
-        if (!alive.current) return;
-        setWorkspaces(answer.report);
-        patchHub({
-          removing: { slug, crossLinks: answer.preview.crossLinks.length },
-          connecting: null,
-          disconnecting: null,
-        });
-      });
-    },
-    onRemove: (slug, removeCrossLinks) =>
-      void runRow(slug, "remove", async () => {
-        applyRowResult(await unregisterWorkspace({ slug, removeCrossLinks }));
-        if (alive.current) patchHub({ removing: null });
       }),
     /**
      * *"A workspace registered after page load appears on refresh."* One local
@@ -2293,7 +2216,6 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       setHub((current) => ({
         ...current,
         connecting: null,
-        removing: null,
         disconnecting: null,
         error: null,
         wide: {
@@ -2384,7 +2306,6 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       setHub((current) => ({
         ...current,
         connecting: null,
-        removing: null,
         disconnecting: null,
         wide: { ...current.wide, disconnecting: asking, connecting: null, error: null },
       })),
