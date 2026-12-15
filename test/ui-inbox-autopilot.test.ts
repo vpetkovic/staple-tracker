@@ -30,8 +30,8 @@ const reason = browserSkipReason("ui-inbox-autopilot");
 let home: string;
 let ui: UiHandle;
 let browser: Browser;
-/** Two runs that stopped after two failures (each a dismissible Inbox row), and one still live. */
-const runs: { stopped: string[]; live: string } = { stopped: [], live: "" };
+/** Two runs that stopped after two failures (each a dismissible Inbox row), and two workers on one live epic. */
+const runs: { stopped: string[]; live: string; peer: string } = { stopped: [], live: "", peer: "" };
 /** The ticket each stopped run failed on: what its page offers to open. */
 const failedOn: string[] = [];
 let reviews: string[];
@@ -65,6 +65,10 @@ beforeAll(async () => {
   const live = tree("An epic still being worked");
   runs.live = store_runs.start({ actor: "opus-live", scope: live.parent, maxTickets: 5 }).id;
   store_runs.continue({ actor: "opus-live" });
+  store.createIssue({ title: "Independent second ticket", parent: live.parent, status: "todo" });
+  runs.peer = store_runs.start({ actor: "opus-peer", scope: live.parent }).id;
+  const peer = store_runs.continue({ actor: "opus-peer" });
+  if (peer.action !== "take" || peer.ref === live.child) throw new Error("expected a separate worker ticket");
   const dbPath = ws.dbPath;
   store.db.close();
   ui = startUiServer({ port: 0, hub: false, db: dbPath });
@@ -179,6 +183,26 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
       await item.waitFor();
       expect(new URL(page.url()).searchParams.get("run")).toBeNull();
       await expect.poll(() => focused(page)).toBe(`run-item:${runs.live}`);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps both workers under one title and pauses only the worker opened from the rail", async () => {
+    const { page, context, errors } = await open(DESK, "view=autopilot");
+    try {
+      const list = page.locator("[data-run-list]");
+      await list.getByText("2 workers", { exact: false }).waitFor();
+      expect(await list.getByText("An epic still being worked", { exact: true }).count()).toBe(1);
+      await page.locator(`[data-nav-run="${runs.live}"]`).click();
+      const detail = page.locator(`[data-run-detail="${runs.live}"]`);
+      await detail.locator('[data-run-pause="pause"]').click();
+      await detail.locator('[data-run-pause="resume"]').waitFor();
+      expect(await list.locator(`[data-run-item="${runs.peer}"]`).innerText()).toContain("Working on");
+      await list.locator(`[data-run-item="${runs.peer}"]`).click();
+      await page.locator(`[data-run-detail="${runs.peer}"] [data-run-pause="pause"]`).waitFor();
+      expect(new URL(page.url()).searchParams.get("run")).toBe(runs.peer);
       expect(errors).toEqual([]);
     } finally {
       await context.close();

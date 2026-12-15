@@ -58,6 +58,22 @@ const rows = (over: Partial<Parameters<typeof RailTopRows>[0]> = {}) =>
 const tag = (markup: string, hook: string) => new RegExp(`<[a-z]+[^>]*${hook}[^>]*>`).exec(markup)?.[0] ?? "";
 
 describe("the rail's top rows", () => {
+  it("keeps both worker links under one milestone, even across the rail cutoff", () => {
+    const a = run("a", { ticket: "APP-8" });
+    const b = run("b", { state: "paused" });
+    a.title = b.title = "Spring release";
+    a.run.actor = "builder";
+    b.run.actor = "writer";
+    a.run.scope = b.run.scope = { kind: "milestone", issueId: "release", identifier: "APP-7" };
+    const html = rows({ live: [a, run("c"), run("d"), run("e"), b], view: "autopilot", run: "b" });
+    expect(html.match(/>Spring release</g)).toHaveLength(1);
+    expect(html).toContain("4 live");
+    expect(html).not.toContain("data-nav-run-more");
+    expect(html).toMatch(/>builder<.*>APP-8<.*>writer<.*>Paused</);
+    expect(tag(html, 'data-nav-run="b"')).toContain('aria-current="true"');
+    expect(tag(html, 'data-nav-run="b"')).toContain("run=b");
+  });
+
   it("are an unlabelled list of Inbox, Autopilot and Queue, Queue directly after Autopilot's runs", () => {
     const markup = rows({ live: [run("a")] });
     expect(tag(markup, 'data-nav-group="top"')).toContain('aria-label="Inbox, Autopilot and Queue"');

@@ -1,9 +1,9 @@
 /**
  * THE RUN LIST: the live runs under "Running now", the ended ones under "Earlier", newest
- * first in each. One button per run, three lines: its state dot, name and time; its scope,
- * who ran it and where; its state in words and what it got done.
+ * first in each. Parallel workers share a scope heading and keep individual run buttons.
  */
 import { RunStatePill } from "@/components/autopilot/RunParts";
+import { groupRuns } from "@/lib/runs";
 import { isLiveRun } from "@/lib/run-text";
 import type { RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -20,19 +20,21 @@ const TALLY_CLASS: Record<TallyTone, string> = {
 function RunItem({
   entry,
   current,
+  grouped,
   showWorkspace,
   onSelect,
   now,
 }: {
   entry: RunEntry;
   current: boolean;
+  grouped: boolean;
   showWorkspace: boolean;
   onSelect: (runId: string) => void;
   now: Date;
 }) {
   const { run } = entry;
   const pill = runPill(entry);
-  const title = runTitle(entry);
+  const title = grouped ? run.actor : runTitle(entry);
   return (
     <li>
       <button
@@ -47,12 +49,14 @@ function RunItem({
           {title}
         </span>
         <span className="text-label whitespace-nowrap text-text-tertiary tabular-nums group-aria-[current=true]/run:text-text-secondary">{listTime(run, now)}</span>
-        <span className="col-[2/-1] flex min-w-0 items-center gap-1.5 text-label text-text-tertiary group-aria-[current=true]/run:text-text-secondary">
-          <span className="truncate">
-            {scopeLine(entry)} · {run.actor}
+        {!grouped ? (
+          <span className="col-[2/-1] flex min-w-0 items-center gap-1.5 text-label text-text-tertiary group-aria-[current=true]/run:text-text-secondary">
+            <span className="truncate">
+              {scopeLine(entry)} · {run.actor}
+            </span>
+            {showWorkspace ? <WorkspacePill workspace={entry.workspace} /> : null}
           </span>
-          {showWorkspace ? <WorkspacePill workspace={entry.workspace} /> : null}
-        </span>
+        ) : null}
         <span className="col-[2/-1] mt-[3px] flex min-w-0 items-center gap-2">
           <RunStatePill text={pill.text} tone={pill.tone} className="shrink" />
           <span className="ml-auto inline-flex shrink-0 gap-2 text-label whitespace-nowrap tabular-nums">
@@ -77,6 +81,7 @@ interface Shared {
 
 function Group({ label, entries, ...rest }: { label: string; entries: readonly RunEntry[] } & Shared) {
   if (entries.length === 0) return null;
+  const { groups } = groupRuns(entries);
   const id = `autopilot-${label.toLowerCase().replace(/\W+/g, "-")}`;
   return (
     <section aria-labelledby={id}>
@@ -84,19 +89,37 @@ function Group({ label, entries, ...rest }: { label: string; entries: readonly R
         <h2 id={id} className="m-0 text-label font-semibold text-text-secondary">
           {label}
         </h2>
-        <span className="text-label text-text-tertiary tabular-nums">{entries.length}</span>
+        <span className="text-label text-text-tertiary tabular-nums">{groups.length}</span>
       </div>
       <ul className="m-0 list-none p-0">
-        {entries.map((entry) => (
-          <RunItem
-            key={`${entry.workspace}/${entry.run.id}`}
-            entry={entry}
-            current={entry.run.id === rest.currentRunId}
-            showWorkspace={rest.showWorkspace}
-            onSelect={rest.onSelectRun}
-            now={rest.now}
-          />
-        ))}
+        {groups.map(({ key, workers }) => {
+          const first = workers[0];
+          const grouped = workers.length > 1;
+          const buttons = workers.map((entry) => (
+            <RunItem
+              key={`${entry.workspace}/${entry.run.id}`}
+              entry={entry}
+              grouped={grouped}
+              current={entry.run.id === rest.currentRunId}
+              showWorkspace={rest.showWorkspace}
+              onSelect={rest.onSelectRun}
+              now={rest.now}
+            />
+          ));
+          if (!grouped) return buttons[0];
+          return (
+            <li key={key}>
+              <div className="px-4 pt-3 pb-1">
+                <h3 className="m-0 text-body font-semibold wrap-anywhere">{runTitle(first)}</h3>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-label text-text-secondary">
+                  {scopeLine(first)} · {workers.length} workers
+                  {rest.showWorkspace ? <WorkspacePill workspace={first.workspace} /> : null}
+                </div>
+              </div>
+              <ul aria-label={runTitle(first)} className="m-0 ml-4 list-none border-l p-0">{buttons}</ul>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

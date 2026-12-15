@@ -12,7 +12,7 @@
  *            it is the name as words. On a view about this computer it steps back to the
  *            secondary tone, because the page is not in the scope.
  *   NOW      Inbox (how much waits on a person, a dot when some is new), Autopilot (how many
- *            runs are live, then a line per live run that leads to it) and Queue (what agents
+ *            groups are live, then one link per worker) and Queue (what agents
  *            take next). The Inbox count is every workspace's; the runs are the ones the
  *            Autopilot page lists, which follows the scope.
  *   RECORDS  12px below: the scope's work by shape. Tasks (with the scope's projects under
@@ -57,7 +57,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { bannerLine, liveStateText } from "@/lib/run-text";
-import { useRuns } from "@/lib/runs";
+import { groupRuns, useRuns } from "@/lib/runs";
 import { useConnection, type Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
@@ -452,9 +452,8 @@ function NavItemRow({ entry, projects }: { entry: NavItem; projects: ScopeProjec
  * Presentational: everything it shows arrives as props, so a test renders it to markup.
  *
  * The Inbox row says how much waits on a person in every workspace, with a dot when some of it
- * is new to this browser. The Autopilot row says how many runs are live, and under it each live
- * run is a sub-row that leads to that run (a real link: a plain click navigates in the page). A
- * fifth live run and later fold into one "n more" that opens the run list.
+ * is new to this browser. The Autopilot row counts live groups. The first four show each worker
+ * as a link to its own run, with parallel workers under one initiative title.
  */
 export function RailTopRows({
   view,
@@ -476,10 +475,11 @@ export function RailTopRows({
   onOpenRun: (runId: string | null) => void;
 }) {
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
-  const { shown, more } = runSubRows(live);
-  const current = currentTopRow(view, run, shown.map((entry) => entry.run.id));
+  const { groups } = groupRuns(live);
+  const { shown, more } = runSubRows(groups);
+  const current = currentTopRow(view, run, shown.flatMap(({ workers }) => workers.map((entry) => entry.run.id)));
   const mark = inboxRowMark(badge);
-  const liveText = autopilotLiveText(live.length);
+  const liveText = autopilotLiveText(groups.length);
   const liveTone = liveDotTone(live);
   const runIsCurrent = current?.startsWith("run:") ?? false;
   const InboxIcon = inbox.icon;
@@ -530,26 +530,37 @@ export function RailTopRows({
         </button>
         {shown.length > 0 ? (
           <ul role="list" aria-label="Live runs" className={SPINE_CLASS}>
-            {shown.map((entry) => {
-              const id = entry.run.id;
-              const state = liveStateText(entry);
+            {shown.map(({ key, workers }) => {
+              const first = workers[0];
+              const grouped = workers.length > 1;
+              const links = workers.map((entry) => {
+                const id = entry.run.id;
+                const state = liveStateText(entry);
+                return (
+                  <li key={`${entry.workspace}/${id}`}>
+                    <a
+                      href={hrefFor(id)}
+                      data-nav-run={id}
+                      aria-current={current === `run:${id}` ? "true" : undefined}
+                      aria-label={grouped ? `${entry.run.actor}, ${runSubRowLabel(entry, showWorkspace)}` : runSubRowLabel(entry, showWorkspace)}
+                      title={bannerLine(entry)}
+                      onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(id))}
+                      className={cn(SUBROW_CLASS, "text-label")}
+                    >
+                      <LeadSlot mark>
+                        <RunDot tone={state.tone} />
+                      </LeadSlot>
+                      <span className="min-w-0 flex-1 truncate">{grouped ? entry.run.actor : entry.title}</span>
+                      <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{runSubRowAside(entry)}</span>
+                    </a>
+                  </li>
+                );
+              });
+              if (!grouped) return links[0];
               return (
-                <li key={`${entry.workspace}/${id}`}>
-                  <a
-                    href={hrefFor(id)}
-                    data-nav-run={id}
-                    aria-current={current === `run:${id}` ? "true" : undefined}
-                    aria-label={runSubRowLabel(entry, showWorkspace)}
-                    title={bannerLine(entry)}
-                    onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(id))}
-                    className={cn(SUBROW_CLASS, "text-label")}
-                  >
-                    <LeadSlot mark>
-                      <RunDot tone={state.tone} />
-                    </LeadSlot>
-                    <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-                    <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{runSubRowAside(entry)}</span>
-                  </a>
+                <li key={key}>
+                  <span className="block truncate px-2 pt-1.5 pb-1 text-label font-medium" title={first.title}>{first.title}</span>
+                  <ul aria-label={first.title} className={SPINE_CLASS}>{links}</ul>
                 </li>
               );
             })}
@@ -711,7 +722,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const hidden = useLabs().hiddenViews;
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
   const badgeText = tabBadgeText(reads.badge.waiting);
-  const liveText = autopilotLiveText(reads.live.length);
+  const liveText = autopilotLiveText(groupRuns(reads.live).groups.length);
   const liveTone = liveDotTone(reads.live);
   const pending = pendingWords(reads.pending);
   const pendingText = tabBadgeText(reads.pending);
