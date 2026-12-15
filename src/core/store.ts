@@ -105,6 +105,7 @@ import {
   type FlagState,
   type FlagStoreReader,
 } from "./labs-registry.js";
+import { assertFlag } from "./labs-gates.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
@@ -2549,6 +2550,15 @@ export class WorkspaceStore {
    */
   labFlagState(id: string, sources: Omit<FlagSources, "workspace"> & { detail?: boolean } = {}): FlagState {
     return this.readScope(() => flagState(id, this.labSources(sources)));
+  }
+
+  /**
+   * Refuse with `feature_off` unless the experiment is on in this workspace (`labs-gates.ts`).
+   * The gate every surface uses, and a write boundary's: read through the settings snapshot,
+   * so it costs what a setting read costs.
+   */
+  assertLabFlag(id: string, sources: Omit<FlagSources, "workspace"> = {}): FlagState {
+    return this.readScope(() => assertFlag(id, this.labSources(sources), { ws: this.slug }));
   }
 
   /** Every experiment's state, in registry order, as `labFlagState` reads each. */

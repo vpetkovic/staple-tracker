@@ -58,6 +58,12 @@ export const EXIT_CODES: Readonly<Record<StapleErrorCode | "timeout", number>> =
   rate_limited: 19,
   unavailable: 20,
   offline: 21,
+  /**
+   * Refused because a Labs experiment is off (`core/labs-gates.ts`). After the sync block so
+   * 19–21 stay the only retryable numbers: this one asks a person to turn something on,
+   * which no retry does.
+   */
+  feature_off: 22,
 };
 
 /** The exit code for an envelope's code. 1 is an error nothing classified. */

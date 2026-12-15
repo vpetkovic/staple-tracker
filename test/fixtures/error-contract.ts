@@ -131,6 +131,18 @@ export const ERROR_CONTRACT = {
     };
   },
   /**
+   * A command, tool or route behind a Labs experiment that is off (`core/labs-gates.ts`).
+   * Its own code: neither a retry nor another task helps, only a person turning it on, and
+   * `enable` is what that person runs. `ws` only for a workspace flag.
+   */
+  featureOff(flag: string, scope: "workspace" | "computer", stage: string, enable: string, ws?: string): ErrorTriple {
+    return {
+      code: "feature_off",
+      retryable: false,
+      detail: { flag, scope, ...(ws === undefined ? {} : { ws }), stage, enable },
+    };
+  },
+  /**
    * A cloud sync failure (STA-251). The code IS the service's code — never a nearby
    * store code — and `retryable` is the protocol's. `detail.cloudCode` and
    * `detail.retryable` repeat both, for `--json` consumers that read them from before the
@@ -177,6 +189,8 @@ export const CLI_EXIT_CODES: Record<string, number> = {
   rate_limited: 19,
   unavailable: 20,
   offline: 21,
+  // A Labs experiment is off: a person turns it on, so it is not with the retryable 19-21.
+  feature_off: 22,
 };
 
 /** src/ui/server.ts maps StapleError -> 404 for not_found, 409 for everything else. */

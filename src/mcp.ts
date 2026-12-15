@@ -73,6 +73,7 @@ import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
 import { INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
+import { assertFeatureGate, featureGate, labsNotice } from "./core/labs-gates.js";
 import {
   COMMENT_AUTHOR_TYPES,
   COMMENT_PAGE_LIMITS,
@@ -222,6 +223,20 @@ const server = new McpServer({ name: "staple", version: STAPLE_VERSION }, {
   instructions: "Every workspace has planning: ideas, horizons and the Plan view. Ideas have their own numbers, I-<PREFIX>-<n>, and are never pickup work. A brainstorm or a new, unplanned capability found while working a ticket is an idea (capture_idea), a defect is a ticket (create_task), and what the ticket you hold needs is fixed in that ticket. In the rare workspace where issues already use the kind idea for other work, planning is not set up and plan tools refuse; show_about says so.",
 });
 const PLANNING_TOOLS = new Set(["list_ideas", "get_idea", "list_horizons", "capture_idea", "import_idea", "update_idea", "scaffold_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline"]);
+
+/**
+ * What a tool is gated by, checked on every call before it runs, in this order: the Labs
+ * experiment it belongs to (`core/labs-gates.ts`, the declarative table), then planning being
+ * set up in its workspace. The tool is registered either way, so the tool list never changes
+ * with a flag; a call while it is off answers the refusal instead.
+ */
+function gatedBy(name: string): Array<(ws: string | undefined) => void> {
+  const gates: Array<(ws: string | undefined) => void> = [];
+  const flag = featureGate("mcp", name);
+  if (flag) gates.push((ws) => assertFeatureGate(flag, () => storeFor(ws)));
+  if (PLANNING_TOOLS.has(name)) gates.push((ws) => storeFor(ws).plan().assertEnabled());
+  return gates;
+}
 
 /**
  * S10: this server's automatic-sync registration.
@@ -412,14 +427,23 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
     rawCb: ToolCallback,
   ) => {
     assertAnnotated(name, rawConfig);
-    if (PLANNING_TOOLS.has(name)) {
-      const planCallback = rawCb;
+    const gates = gatedBy(name);
+    if (gates.length > 0) {
+      const gatedCallback = rawCb;
       rawCb = (...args: unknown[]) => {
         const ws = (args[0] as { ws?: string } | undefined)?.ws;
-        try { storeFor(ws).plan().assertEnabled(); } catch (error) { return fail(error); }
-        return planCallback(...args);
+        try {
+          for (const gate of gates) gate(ws);
+        } catch (error) {
+          return fail(error);
+        }
+        return gatedCallback(...args);
       };
     }
+    // A tool behind an experiment says so in its description: fixed text, never the flag's
+    // state, which a person changes long after a host has read the list.
+    const flag = featureGate("mcp", name);
+    if (flag) rawConfig = { ...rawConfig, description: `${labsNotice(flag)}${rawConfig.description ?? ""}` };
     // A tool that declares an MCP Apps view: checked, both meta spellings, results stamped.
     const [viewConfig, cb] = linkToolView(name, rawConfig, rawCb);
     const config = declaringNotices(viewConfig);
