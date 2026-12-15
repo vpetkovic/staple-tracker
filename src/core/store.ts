@@ -84,12 +84,25 @@ import {
   settingDefinitionsFor,
   settingKeyFromMetaKey,
   settingMetaKey,
+  settingRegistryGeneration,
   settingValueView,
   validateSettingValue,
   WORKSPACE_SETTING_META_PREFIX,
   type QueuePolicy,
   type SettingValueView,
 } from "./settings-registry.js";
+import {
+  LAB_KEY_PREFIX,
+  flagState,
+  flagStates,
+  labFlagIdFromKey,
+  labFlagKey,
+  type FlagConflict,
+  type FlagProvenance,
+  type FlagSources,
+  type FlagState,
+  type FlagStoreReader,
+} from "./labs-registry.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
@@ -576,6 +589,8 @@ interface SettingsSnapshot {
   unreadable: Map<string, StapleError>;
   /** `setting:*` meta rows nobody in this binary has a definition for. Preserved, never read. */
   unknownSettingKeys: string[];
+  /** `settingRegistryGeneration()` when it was built: a definition registered since is read on the next call. */
+  registryGeneration: number;
 }
 
 /** One op in an `update_statuses` / `update_kinds` batch. */
@@ -1533,7 +1548,8 @@ export class WorkspaceStore {
     if (cached && this.scopeSettingsChecked) return cached;
     const revision = this.settingsRevision();
     if (this.readScopeDepth > 0) this.scopeSettingsChecked = true;
-    if (cached && cached.revision === revision) return cached;
+    const registryGeneration = settingRegistryGeneration();
+    if (cached && cached.revision === revision && cached.registryGeneration === registryGeneration) return cached;
 
     const statuses = (
       this.stmt(`SELECT id, label, category, sort_order, is_builtin FROM workspace_statuses
@@ -1619,6 +1635,7 @@ export class WorkspaceStore {
       values,
       unreadable,
       unknownSettingKeys,
+      registryGeneration,
       byId,
       byCategory,
       listOrder: inCategories(LIST_CATEGORY_ORDER),
@@ -2509,6 +2526,86 @@ export class WorkspaceStore {
   unknownSettingKeys(): string[] {
     const snapshot = this.settings();
     return [...snapshot.unknownSettingKeys, ...snapshot.unreadable.keys()].sort();
+  }
+
+  // ---------- Labs: this workspace's experiments ----------
+
+  /**
+   * This workspace's `labs.<id>` values as the Labs evaluator reads them: from the settings
+   * snapshot, so a gate costs what any setting read costs, and nothing inside a `readScope`.
+   * A row this build cannot read answers `unreadable`, and the flag reads as off.
+   */
+  labFlagReader(): FlagStoreReader {
+    return {
+      read: (id) => {
+        const snapshot = this.settings();
+        const key = labFlagKey(id);
+        const refusal = snapshot.unreadable.get(key);
+        if (refusal) return { state: "unreadable", reason: refusal.message };
+        const stored = snapshot.values.get(key);
+        return stored === undefined ? { state: "unset" } : { state: "set", value: stored.value as boolean };
+      },
+    };
+  }
+
+  /**
+   * One experiment's state, its workspace flags read from this workspace. `sources` carries what
+   * this store cannot know: this computer's flags, the environment, the running values. With
+   * `detail`, the last local change and any open sync conflict too (one read each).
+   */
+  labFlagState(id: string, sources: Omit<FlagSources, "workspace"> & { detail?: boolean } = {}): FlagState {
+    return this.readScope(() => flagState(id, this.labSources(sources)));
+  }
+
+  /** Every experiment's state, in registry order, as `labFlagState` reads each. */
+  labFlagStates(sources: Omit<FlagSources, "workspace"> & { detail?: boolean } = {}): FlagState[] {
+    return this.readScope(() => flagStates(this.labSources(sources)));
+  }
+
+  private labSources({ detail, ...sources }: Omit<FlagSources, "workspace"> & { detail?: boolean }): FlagSources {
+    return {
+      ...sources,
+      workspace: this.labFlagReader(),
+      ...(detail ? { provenance: this.labFlagProvenance(), conflicts: this.labFlagConflicts() } : {}),
+    };
+  }
+
+  /** The last `setting_changed` of each `labs.<id>` key on this device: who, and when. */
+  private labFlagProvenance(): Map<string, FlagProvenance> {
+    const out = new Map<string, FlagProvenance>();
+    const rows = this.stmt(`SELECT json_extract(payload, '$.key') AS key, actor, created_at FROM events
+         WHERE kind = 'setting_changed' AND json_extract(payload, '$.key') LIKE '${LAB_KEY_PREFIX}%'
+         ORDER BY seq DESC`)
+      .all() as Array<{ key: string; actor: string | null; created_at: string }>;
+    for (const row of rows) {
+      const id = labFlagIdFromKey(row.key);
+      if (id !== null && !out.has(id)) out.set(id, { by: row.actor, at: row.created_at });
+    }
+    return out;
+  }
+
+  /** Open sync conflicts on `labs.<id>` settings. Until one is resolved the flag reads as this device's value. */
+  private labFlagConflicts(): Map<string, FlagConflict> {
+    const decode = (raw: string | null): unknown => {
+      if (raw === null) return null;
+      try {
+        return JSON.parse(raw) as unknown;
+      } catch {
+        return raw;
+      }
+    };
+    const out = new Map<string, FlagConflict>();
+    const rows = this.stmt(`SELECT id, entity_id, local_value, remote_value, remote_at, detected_at FROM sync_conflicts
+         WHERE resolved_at IS NULL AND entity = 'setting' AND field = 'value' AND entity_id LIKE '${LAB_KEY_PREFIX}%'
+         ORDER BY detected_at, id`)
+      .all() as Array<{ id: string; entity_id: string; local_value: string | null; remote_value: string | null; remote_at: string | null; detected_at: string }>;
+    for (const row of rows) {
+      const id = labFlagIdFromKey(row.entity_id);
+      if (id !== null && !out.has(id)) {
+        out.set(id, { id: row.id, local: decode(row.local_value), remote: decode(row.remote_value), remoteAt: row.remote_at, detectedAt: row.detected_at });
+      }
+    }
+    return out;
   }
 
   /**
