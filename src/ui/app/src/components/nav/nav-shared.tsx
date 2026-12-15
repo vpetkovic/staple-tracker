@@ -11,7 +11,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { integrationRead } from "@/lib/api";
 import { projectsForWorkspace } from "@/lib/projects";
-import { useSession } from "@/lib/session";
+import { useSession, useSessionNav } from "@/lib/session";
+import { attentionWorkspaces, attentionWords, useWorkspaceList, type ListedWorkspace } from "@/lib/workspace-list";
 import { isResolvedStatus } from "@/lib/settings";
 import type { ProjectRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -236,4 +237,48 @@ export function countBadgeClass(fresh: boolean, on: "sidebar" | "card"): string 
 /** "2 join requests waiting", for a spoken name or a tooltip; null when none. */
 export function pendingWords(pending: number): string | null {
   return pending > 0 ? `${pending} join ${pending === 1 ? "request" : "requests"} waiting` : null;
+}
+
+// ---------------------------------------------------------------- the list of workspaces
+
+export interface WorkspaceAttention {
+  /** The listed workspaces that are not where the list says on this computer. */
+  rows: readonly ListedWorkspace[];
+  count: number;
+  /** "2 need attention", or null at none. */
+  words: string | null;
+}
+
+/**
+ * What needs a person on this computer's list of workspaces: the Workspaces row's mark and the
+ * switcher's "Manage workspaces" mark. One read per list version (`lib/workspace-list.ts`), on a
+ * page for every workspace only.
+ */
+export function useWorkspaceAttention(): WorkspaceAttention {
+  const session = useSessionNav();
+  const list = useWorkspaceList({ hub: session.mode === "hub", registryVersion: session.registryVersion });
+  return useMemo(() => {
+    const rows = attentionWorkspaces(list);
+    return { rows, count: rows.length, words: attentionWords(rows.length) };
+  }, [list]);
+}
+
+/** The amber dot that says a workspace needs attention. Colour is never alone: a count or words ride beside it. */
+export function WarnDot({ className }: { className?: string }) {
+  return <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full bg-[var(--status-task-todo)] forced-color-adjust-none", className)} />;
+}
+
+/**
+ * The mark on the Workspaces row and on "Manage workspaces": the amber dot and how many need
+ * attention (`label` "2 need attention" in the switcher, the bare count on the rail). Nothing at none.
+ */
+export function WorkspaceAttentionMark({ attention, words = false, className }: { attention: WorkspaceAttention; words?: boolean; className?: string }) {
+  if (attention.count === 0) return null;
+  return (
+    <span data-workspaces-attention={attention.count} data-nav-mark className={cn(MARK_CLASS, className)}>
+      <WarnDot />
+      <span aria-hidden>{words ? attention.words : attention.count}</span>
+      <span className="sr-only">, {attention.words}</span>
+    </span>
+  );
 }

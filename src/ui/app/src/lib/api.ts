@@ -14,7 +14,7 @@
  * WAVE 2: import from here. Adding an endpoint means adding a function here.
  */
 import { replaceUrl } from "./back-to-close";
-import type { AttentionList, AttentionRow, IssuePriority } from "./types";
+import type { AttentionList, AttentionRow, IssuePriority, WorkspaceVerdictLite } from "./types";
 import type { IdeaDetailData, PlanData, PlanFilesData, PlanFilesWriteResult, PlanWriteResult } from "./plan-types";
 import type {
   ActionPayload,
@@ -1494,3 +1494,20 @@ export function postLabs(write: LabsWrite): Promise<LabsReport> {
     body: JSON.stringify(write),
   });
 }
+
+/**
+ * What adding a folder would mean, read from disk without writing (`POST /api/hub/workspaces/inspect`).
+ * An actionable verdict carries the consent ticket the add needs.
+ */
+export const inspectWorkspaceFolder = (path: string) =>
+  postJson<{ verdict: WorkspaceVerdictLite; ticket: { id: string; digest: string; expiresAt: string } | null }>(
+    "/api/hub/workspaces/inspect",
+    { intent: "add", path },
+  );
+
+/** Do what an inspect's ticket described, and only that (`POST /api/hub/workspaces/add`). */
+export const addInspectedWorkspace = (ticket: { id: string; digest: string }) =>
+  postJson<{ classification: string; workspace: { slug: string; prefix: string }; registryVersion: string | null }>(
+    "/api/hub/workspaces/add",
+    { ticket: ticket.id, digest: ticket.digest },
+  );

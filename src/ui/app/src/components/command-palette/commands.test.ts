@@ -276,6 +276,40 @@ describe("buildCommands", () => {
     );
     expect(hub.map((c) => c.id).filter((id) => id.startsWith("ws:"))).toEqual(["ws:all", "ws:other"]);
   });
+
+  it("gathers the workspace verbs in a Workspaces group: add, find, without a folder, manage, locate each, then switch", () => {
+    const hub = buildCommands(
+      context({
+        hub: true,
+        ws: "staple",
+        workspaces: [{ slug: "staple", prefix: "STA" }, { slug: "other", prefix: "OTH" }],
+        needsAttention: [{ slug: "infra-ops" }, { slug: "field-notes" }],
+      }),
+    ).filter((c) => c.group === "workspace");
+    expect(hub.map((c) => c.label)).toEqual([
+      "Add workspace…",
+      "Find workspaces in a folder…",
+      "Create a workspace without a folder…",
+      "Manage workspaces",
+      "Locate infra-ops…",
+      "Locate field-notes…",
+      "Switch to All workspaces",
+      "Switch to other",
+    ]);
+    expect(hub.find((c) => c.label === "Manage workspaces")).toMatchObject({ hint: "2 need attention", action: { type: "view", view: "workspaces" } });
+    expect(hub.find((c) => c.label === "Locate infra-ops…")!.action).toEqual({ type: "workspaceDialog", request: { mode: "locate", slug: "infra-ops" } });
+    expect(hub.find((c) => c.label === "Add workspace…")!.action).toEqual({ type: "workspaceDialog", request: { mode: "folder" } });
+    // A workspace called "add" keeps its own switch: the verbs' ids never collide with a slug's.
+    const ids = buildCommands(context({ hub: true, ws: "", workspaces: [{ slug: "add", prefix: "ADD" }] })).map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    // Manage workspaces is the one way to the view: no second "Go to Workspaces".
+    expect(buildCommands(context({ hub: true })).some((c) => c.label === "Go to Workspaces")).toBe(false);
+  });
+
+  it("offers a page for one workspace only the door to the rest", () => {
+    const single = buildCommands(context({ hub: false })).filter((c) => c.group === "workspace");
+    expect(single.map((c) => [c.label, c.action])).toEqual([["Open All workspaces", { type: "allWorkspaces" }]]);
+  });
 });
 
 /**

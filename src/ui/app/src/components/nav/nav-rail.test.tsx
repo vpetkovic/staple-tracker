@@ -410,16 +410,24 @@ describe("the head", () => {
     }
   });
 
-  it("is the workspace's name as words with one workspace: nothing to open, no chevrons", () => {
+  it("is the workspace's name as words with one workspace, no chevrons, and the All workspaces door at its right end", () => {
     const markup = head();
     expect(tag(markup, 'data-workspace-switcher="head"')).toMatch(/^<div /);
-    expect(markup).not.toContain("<button");
     expect(markup).not.toContain("lucide-chevrons-up-down");
     expect(markup).toContain(">staple</span>");
+    // The one control is the door: four tiles, opening the popover with the command when no page for every workspace runs.
+    expect([...markup.matchAll(/<button /g)]).toHaveLength(1);
+    const door = tag(markup, "data-all-workspaces-door");
+    expect(door).toContain('data-all-workspaces-door="popover"');
+    expect(door).toContain('aria-haspopup="dialog"');
+    expect(door).toContain('aria-label="All workspaces"');
+    expect(markup).toContain("lucide-layout-grid");
   });
 
   it("wears the app's mark for All workspaces and the workspace's letter, from its prefix, for one", () => {
-    expect(tile(head(HUB))).toBe("◐");
+    // Drawn, not U+25D0: the glyph is not in the app's font and fell back to a different one per platform.
+    expect(tile(head(HUB))).toContain("data-all-workspaces-glyph");
+    expect(tile(head(HUB))).not.toContain("◐");
     expect(tile(head({ ...HUB, ws: "pinecone" }))).toBe("X");
     expect(head({ ...HUB, ws: "pinecone" })).toContain(">pinecone</span>");
   });
@@ -614,7 +622,7 @@ describe("the workspace list", () => {
     expect(pine).toMatch(/lucide-check[^"]*text-foreground opacity-100/);
     expect(option(markup, "aardvark")).toMatch(/lucide-check[^"]*opacity-0/);
     // All workspaces leads, wearing the app's mark.
-    expect(option(markup, "").indexOf("◐")).toBeGreaterThan(-1);
+    expect(option(markup, "").indexOf("data-all-workspaces-glyph")).toBeGreaterThan(-1);
     expect(markup.indexOf('data-workspace-option=""')).toBeLessThan(markup.indexOf('data-workspace-option="aardvark"'));
     // 36px on a desk, 48px on a phone; no second line of caption, no prefix column.
     expect(tag(pine, 'data-workspace-option="pinecone"')).toContain("h-9");

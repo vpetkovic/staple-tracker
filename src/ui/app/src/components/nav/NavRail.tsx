@@ -18,7 +18,9 @@
  *   RECORDS  12px below: the scope's work by shape. Tasks (with the scope's projects under
  *            it, and a `+` for a new one), Graph, Milestones, Plan (planning on), Estimates.
  *   FOOT     above a hairline, at the bottom: what reads the same whichever workspace is
- *            chosen. Usage, Integrations, Settings and the theme.
+ *            chosen. Workspaces (this computer's list, with an amber mark when one needs
+ *            attention; a page for every workspace only), Usage, Integrations, Analytics,
+ *            Settings and the theme.
  *
  * The zones are `NAV_GROUPS` (nav-model.ts) and are set apart by space, with no labels and
  * nothing to fold: with eleven rows there is nothing to put away. The global verbs (find
@@ -82,6 +84,8 @@ import {
   pendingWords,
   useConnections,
   useScopeProjects,
+  useWorkspaceAttention,
+  WorkspaceAttentionMark,
   type ScopeProjects,
 } from "./nav-shared";
 import type { RailMode } from "./rail-mode";
@@ -428,6 +432,7 @@ function NavItemRow({ entry, projects }: { entry: NavItem; projects: ScopeProjec
         >
           <Icon aria-hidden />
           <span className="truncate">{entry.label}</span>
+          {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
         </button>
         {entry.action ? (
           <button
@@ -445,6 +450,11 @@ function NavItemRow({ entry, projects }: { entry: NavItem; projects: ScopeProjec
       {hostsProjects ? <ProjectSubItems projects={projects} /> : null}
     </li>
   );
+}
+
+/** The Workspaces row's mark: the amber dot and how many workspaces need attention. */
+function WorkspacesRowMark() {
+  return <WorkspaceAttentionMark attention={useWorkspaceAttention()} />;
 }
 
 /**
@@ -716,11 +726,15 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const pending = pendingWords(reads.pending);
   const pendingText = tabBadgeText(reads.pending);
   const attention = needsAttention(reads.connections);
+  const workspaces = useWorkspaceAttention();
   const viewRow = (entry: NavItem) => (
     <IconRow
       key={entry.id}
       icon={entry.icon}
       label={entry.label}
+      // Workspaces: "Workspaces · 2 need attention", and the amber dot on the icon's corner.
+      hint={entry.view === "workspaces" ? workspaces.words : undefined}
+      corner={entry.view === "workspaces" && workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined}
       current={session.view === entry.view}
       onClick={() => navigateTo(session, entry.view)}
       data-nav-item={entry.id}

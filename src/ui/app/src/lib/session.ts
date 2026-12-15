@@ -27,7 +27,7 @@ import type { Resource } from "./useStaple";
  * preference. What the user sees is `VIEW_LABELS` — the tree view is called "Tasks"
  * everywhere a human reads it.
  */
-export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "calibration", "budget", "analytics"] as const;
+export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "calibration", "workspaces", "budget", "analytics"] as const;
 export type ViewName = (typeof VIEWS)[number];
 
 /**
@@ -63,6 +63,8 @@ export const VIEW_LABELS: Record<ViewName, string> = {
   // the palette, and the same word Settings uses for the matching section ("Usage").
   calibration: "Estimates",
   budget: "Usage",
+  // This computer's list of workspaces: what is here, where each one lives, what needs fixing.
+  workspaces: "Workspaces",
 };
 
 /**
@@ -71,7 +73,20 @@ export const VIEW_LABELS: Record<ViewName, string> = {
  * lists them at its foot with Integrations and Settings (`components/nav/nav-model.ts`),
  * apart from the workspace's views.
  */
-export const MACHINE_VIEWS: readonly ViewName[] = ["budget", "analytics"];
+export const MACHINE_VIEWS: readonly ViewName[] = ["workspaces", "budget", "analytics"];
+
+/**
+ * Views only a page for every workspace has. Workspaces is the list a page for all of them
+ * manages; a page opened for one workspace reaches it through the All workspaces door instead
+ * (`components/nav/AllWorkspacesDoor.tsx`), so it lists no row for it and an address naming it
+ * lands on Tasks.
+ */
+export const ALL_WORKSPACES_VIEWS: readonly ViewName[] = ["workspaces"];
+
+/** Does a page in this mode offer the view? */
+export function viewOffered(view: ViewName, mode: UiMode): boolean {
+  return mode === "hub" || !ALL_WORKSPACES_VIEWS.includes(view);
+}
 
 /**
  * The machine views that sit at the very foot of the rail, under Integrations. Analytics reads
@@ -140,6 +155,7 @@ const VIEW_CONTROLS: Record<ViewName, ViewControls> = {
   attention: { arrange: false, filter: false, done: false },
   autopilot: { arrange: false, filter: false, done: false },
   calibration: { arrange: false, filter: false, done: false },
+  workspaces: { arrange: false, filter: false, done: false },
   budget: { arrange: false, filter: false, done: false },
 };
 
@@ -206,6 +222,15 @@ export function computerRequestWorkspace(scope: WorkspaceScope): string | undefi
   return scope.ws || scope.workspaces[0]?.slug || undefined;
 }
 
+/**
+ * What the page calls the computer that serves it: "This computer" on that computer, and its
+ * name on any other device (a phone on the tailnet reads "vpnode01 › Usage", not "This
+ * computer", about a machine across the room). The server decides `remote` from the request.
+ */
+export function machineName(host: { name: string; remote: boolean } | null | undefined): string {
+  return host?.remote && host.name ? host.name : "This computer";
+}
+
 /** What a header says the page is scoped to: the workspace's name, or "All workspaces". */
 export function scopeName(scope: WorkspaceScope): string {
   if (isAllWorkspaces(scope)) return ALL_WORKSPACES_LABEL;
@@ -252,6 +277,12 @@ export interface StapleSession {
   labs?: Bootstrap["labs"];
   mode: UiMode;
   workspaces: WorkspaceRef[];
+  /** The computer that serves the page, and whether this page is open on another device (`/api/bootstrap`). */
+  host?: Bootstrap["host"];
+  /** On a one-workspace page: where this computer's page for every workspace is, or null. */
+  allWorkspaces?: Bootstrap["allWorkspaces"];
+  /** On a page for every workspace: the digest of the list, which changes when a workspace joins or leaves it. */
+  registryVersion?: string | null;
 
   view: ViewName;
   setView: (view: ViewName) => void;

@@ -29,7 +29,7 @@
  * top bar promises the rest are not shown.
  */
 import { createContext, use, useMemo } from "react";
-import { TAB_VIEWS, TOP_VIEWS, currentWorkspace, useSessionNav, viewControls, type ViewControls, type ViewName, type WorkspaceScope } from "./session";
+import { ALL_WORKSPACES_VIEWS, TAB_VIEWS, TOP_VIEWS, currentWorkspace, useSessionNav, viewControls, viewOffered, type ViewControls, type ViewName, type WorkspaceScope } from "./session";
 import type { Bootstrap } from "./types";
 
 /** `Bootstrap.labs`: effective values, `id -> on`, for this computer and each workspace served. */
@@ -140,10 +140,15 @@ export function viewGate(labs: LabsMap | undefined, view: ViewName, scope: Works
   return { state: "mixed", flag, on, skipped: served.filter((slug) => !on.includes(slug)) };
 }
 
-/** The gated views whose experiment is off everywhere in scope: the navigation does not list them. */
+/**
+ * The views the navigation does not list: a gated view whose experiment is off everywhere in
+ * scope, and on a page opened for one workspace the views only a page for every workspace has
+ * (`viewOffered`: Workspaces).
+ */
 export function hiddenViews(labs: LabsMap | undefined, scope: WorkspaceScope): ReadonlySet<ViewName> {
   const hidden = new Set<ViewName>();
   for (const view of Object.keys(VIEW_GATES) as ViewName[]) if (viewGate(labs, view, scope).state === "off") hidden.add(view);
+  for (const view of ALL_WORKSPACES_VIEWS) if (!viewOffered(view, scope.mode)) hidden.add(view);
   return hidden;
 }
 

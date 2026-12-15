@@ -109,6 +109,7 @@ describe("the narrow rail", () => {
       "Graph",
       "Milestones",
       "Plan",
+      "Workspaces",
       "Usage",
       "Integrations",
       "Analytics",

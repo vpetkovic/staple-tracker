@@ -16,7 +16,7 @@
  * without a DOM. The width itself is `rail-mode.ts`'s.
  */
 import type { LucideIcon } from "lucide-react";
-import { BatteryMedium, Bot, ChartNoAxesColumn, Gauge, GitFork, Inbox, Layers, Lightbulb, ListOrdered, Milestone } from "lucide-react";
+import { BatteryMedium, Bot, ChartNoAxesColumn, Gauge, GitFork, Inbox, LayoutGrid, Layers, Lightbulb, ListOrdered, Milestone } from "lucide-react";
 import { FOOT_VIEWS, TOP_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, isMachineView, isTopView, type ViewName } from "@/lib/session";
 
 export interface NavItem {
@@ -57,6 +57,8 @@ const ICONS: Record<ViewName, LucideIcon> = {
   analytics: ChartNoAxesColumn,
   calibration: Gauge,
   budget: BatteryMedium,
+  // Four tiles: a workspace is a tile everywhere else.
+  workspaces: LayoutGrid,
 };
 
 /** The icon a view wears everywhere it is listed — the rail row and the phone's tab bar. */

@@ -875,6 +875,18 @@ export interface Bootstrap {
   allWorkspaces?: { url: string; reachable: boolean } | null;
 }
 
+/**
+ * The part of `POST /api/hub/workspaces/inspect`'s verdict the shell reads (the whole verdict is
+ * `WorkspaceVerdict` in src/onboarding/workspace-inspect.ts): which kind of folder it is, whether
+ * an add would act on it, why, and the workspace it holds.
+ */
+export interface WorkspaceVerdictLite {
+  classification: string;
+  actionable: boolean;
+  reason: string;
+  workspace: { slug: string; prefix: string } | null;
+}
+
 /** GET /api/poll — the whole auto-refresh contract, one string. */
 export interface Poll {
   fingerprint: string;
