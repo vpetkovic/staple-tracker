@@ -566,12 +566,14 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
   const filterRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  // Set on every mount, not only at creation: an effect that runs twice (React's development
+  // checks) must not leave the page deaf to the answers it asked for.
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   // The row the focus moves to once a removed row has left the page.
   const focusAfter = useRef<{ removed: string; next: string | null } | null>(null);
