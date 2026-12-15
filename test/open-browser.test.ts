@@ -13,7 +13,7 @@
  * a future edit that reorders the rules has to state which cell it changed.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   decideOpenScope,
@@ -235,6 +235,17 @@ describe("the page the browser opens", () => {
 
   // No bundle, no page, no browser (the build hint goes to stderr instead); the unit lane has
   // none. The startup line names the same address and is pinned in characterize-ui-server.
+  it("never lands on a slug the list holds for another database (a copy of this one)", () => {
+    const copy = join(scratch, "acme-copy");
+    mkdirSync(join(copy, ".staple"), { recursive: true });
+    copyFileSync(join(repo, ".staple", "staple.db"), join(copy, ".staple", "staple.db"));
+    const landing = hubLanding(undefined, copy);
+    expect(landing).toMatchObject({ path: "/", slug: null });
+    expect(landing.notice).toContain('the workspace here ("acme-app") is not the one your list holds under that name');
+    // The original still lands on itself.
+    expect(hubLanding(undefined, repo)).toMatchObject({ path: "/?ws=acme-app" });
+  });
+
   it.skipIf(!uiBundleExists())("opens the browser on /?ws=<slug>, after listen, through the injected opener", async () => {
     process.chdir(repo);
     const opened: string[] = [];
