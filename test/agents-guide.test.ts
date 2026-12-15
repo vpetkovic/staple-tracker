@@ -109,6 +109,21 @@ describe("the guide teaches the whole protocol", () => {
     expect(guide).toMatch(/not derived from priority/i);
   });
 
+  it("teaches that Labs experiments are read, never switched, and that feature_off goes to the person", () => {
+    // Where an agent reads them, on both surfaces.
+    for (const read of ["`show_about`", "`labs.<id>`", "staple labs --json"]) expect(guide, read).toContain(read);
+    // The three ways an agent could switch one, each named as not theirs.
+    expect(guide).toMatch(/only a\s+person turns one on or off/i);
+    expect(guide).toMatch(/never toggle one/i);
+    expect(guide).toMatch(/do not pass\s+.--person/i);
+    expect(guide).toMatch(/never set .STAPLE_LABS/i);
+    // The refusal: its code and exit status, not retried, and the enable path relayed for this workspace.
+    expect(guide).toContain("`feature_off` (exit 22)");
+    expect(guide).toMatch(/do not retry it/i);
+    expect(guide).toContain("detail.enable");
+    expect(guide).toContain("staple labs on exampleFlag --ws demo --person");
+  });
+
   it("teaches that conflict, gated and out_of_order all mean stop, never retry", () => {
     // Each code with its exit status, so an agent reading a shell result knows
     // which of the three it hit without parsing prose.
