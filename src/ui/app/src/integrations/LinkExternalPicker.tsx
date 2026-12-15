@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { getIssues, integrationRead, integrationWrite } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import { newRequestKey } from "@/lib/request-key";
-import { isAllWorkspaces, useSession } from "@/lib/session";
+import { computerRequestWorkspace, isAllWorkspaces, useSession } from "@/lib/session";
 import { openSettings } from "@/lib/shell-events";
 import type { Issue, IssueRow } from "@/lib/types";
 import { useConnections } from "./useConnections";
@@ -144,7 +144,7 @@ export function PickerBody({
   const [targetRef, setTargetRef] = useState(initialRef ?? "");
   // On All workspaces the scope is every workspace; the target's workspace (when known) only
   // decides which store answers for saved copies.
-  const searchWs = (all ? targetWs : initialWorkspace || session.ws) || undefined;
+  const searchWs = (all ? targetWs || computerRequestWorkspace(session) : initialWorkspace || session.ws) || undefined;
   const scopeArgs = all ? { allWorkspaces: true } : {};
 
   const [text, setText] = useState("");

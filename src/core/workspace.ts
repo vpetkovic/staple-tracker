@@ -19,10 +19,12 @@ import {
   assertResolvable,
   currentDbPathFor,
   describeLayout,
+  normalizePath,
   type LayoutReport,
   type WorkspaceLayout,
 } from "./path-migration.js";
 import { linkedWorktreeMainCheckout } from "./git-worktree.js";
+import { unsafeTargetError, unsafeWorkspaceTarget } from "./workspace-target.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError } from "./types.js";
 
@@ -325,6 +327,17 @@ export function initWorkspace(options: {
       assertResolvable(report);
       layout = report.legacyPresent && !report.currentPresent ? "legacy" : "current";
       dbPath = layout === "legacy" ? report.legacyPath : currentDbPathFor(dir);
+      /**
+       * Never a new workspace in `/`, the home folder, the staple home or a `.staple`/`.tasks`
+       * folder (`./workspace-target.ts`). A database already there that this computer lists
+       * keeps opening: the refusal is about creating, never about opening.
+       */
+      const unsafe = unsafeWorkspaceTarget(dir);
+      if (unsafe !== null) {
+        const here = normalizePath(dbPath);
+        const listed = existsSync(dbPath) && hub.list().some((entry) => normalizePath(entry.path) === here);
+        if (!listed) throw unsafeTargetError(unsafe);
+      }
     }
 
     const created = !existsSync(dbPath);

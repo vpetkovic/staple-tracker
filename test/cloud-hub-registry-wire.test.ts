@@ -1095,13 +1095,15 @@ describe("a workspace initialised the ordinary way is publishable", () => {
    * calls `recordRepositoryId` nowhere. If the column stops being written, it fails.
    */
   it("publishes a workspace created by openWorkspace, with no hub-internal writes", async () => {
-    const home = mkdtempSync(join(tmpdir(), "staple-hubreal-"));
-    dirs.push(home);
+    const root = mkdtempSync(join(tmpdir(), "staple-hubreal-"));
+    dirs.push(root);
+    // The staple home in a folder of its own: workspaces are never created inside it.
+    const home = join(root, "staple-home");
     const previous = process.env.STAPLE_HOME;
     process.env.STAPLE_HOME = home;
     try {
       // A workspace brought up exactly as `staple init` brings one up.
-      const repoDir = join(home, "projects", "alpha");
+      const repoDir = join(root, "projects", "alpha");
       mkdirSync(repoDir, { recursive: true });
       // `initWorkspace` is what `staple init` calls, and it is the function that now
       // records the identity on the hub row after reconciling it from the manifest.

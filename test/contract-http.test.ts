@@ -18,7 +18,7 @@
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
@@ -344,11 +344,16 @@ describe("read shapes", () => {
       startupWorkspace: "last",
       workspaces: [{ slug: WS, prefix: "CON" }],
       writeOrigins: [origin, origin.replace("127.0.0.1", "localhost")],
+      host: { name: hostname(), remote: false },
+      // A single-workspace server serves one database whatever the list says.
+      registryVersion: null,
+      allWorkspaces: null,
     });
   });
 
   it("/api/poll returns an opaque change fingerprint", async () => {
     const body = (await (await get("/api/poll")).json()) as { fingerprint: string };
+    // Single-workspace: no registryVersion (an all-workspaces server adds it).
     expect(Object.keys(body)).toEqual(["fingerprint"]);
     expect(typeof body.fingerprint).toBe("string");
   });

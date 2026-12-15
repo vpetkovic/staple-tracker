@@ -61,7 +61,7 @@ import {
   type SettingOp,
   type WorkspaceSettingsEnvelope,
 } from "@/lib/settings";
-import { isAllWorkspaces, useSession } from "@/lib/session";
+import { computerRequestWorkspace, isAllWorkspaces, useSession } from "@/lib/session";
 import { asksForWorkspace, loadRememberedWorkspace } from "@/lib/session-workspace";
 import type { VocabularyOp } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -199,7 +199,7 @@ export function SettingsDialog({
     ): Promise<Refusal | null> => {
       // A global section writes through the page's workspace route (the server keeps global
       // keys in config.json whichever workspace carries them); a per-workspace one, the target's.
-      const ws = forWorkspace ?? (session.ws || undefined);
+      const ws = forWorkspace ?? (kind === "global" ? computerRequestWorkspace(session) : session.ws || undefined);
       try {
         const next =
           kind === "settings" || kind === "global"

@@ -24,7 +24,10 @@ import {
   type MigrationPlan,
   type MigrationResult,
 } from "../core/path-migration.js";
+import { Hub } from "../core/hub.js";
+import { normalizePath } from "../core/path-migration.js";
 import { initWorkspace } from "../core/workspace.js";
+import { unsafeTargetError, unsafeWorkspaceTarget } from "../core/workspace-target.js";
 import { StapleError } from "../core/types.js";
 
 /** What setup would do to a directory, decided before anything is written. */
@@ -60,6 +63,45 @@ export interface SetupPlan {
  * as "nothing here".
  */
 export function planSetup(dir: string, options: { migrate?: boolean } = {}): SetupPlan {
+  return refuseUnsafeTarget(inspectDirectory(dir, options));
+}
+
+/**
+ * The unsafe-target refusal (`core/workspace-target.ts`), applied to a plan: making a NEW
+ * workspace in `/`, the home folder, the staple home or a `.staple`/`.tasks` folder is
+ * blocked. Opening one this computer already lists is not, and neither is finishing a
+ * migration already under way (refusing that would strand its data half-moved).
+ */
+function refuseUnsafeTarget(plan: SetupPlan): SetupPlan {
+  if (plan.action === "blocked" || plan.action === "resume") return plan;
+  const unsafe = unsafeWorkspaceTarget(plan.dir);
+  if (unsafe === null) return plan;
+  // Opening what this computer already lists, in place: the current database, or an adopted legacy one.
+  if (plan.action === "open" && isListedHere(plan.layout.currentPath)) return plan;
+  if (plan.action === "adopt" && isListedHere(plan.layout.legacyPath)) return plan;
+  const blocker = unsafeTargetError(unsafe);
+  return { ...plan, action: "blocked", mutates: false, needsMigrationConsent: false, reason: blocker.message, blocker };
+}
+
+/** Whether this computer's list of workspaces already holds `dbPath`. Read-only; no hub means no. */
+function isListedHere(dbPath: string): boolean {
+  let hub: Hub | null = null;
+  try {
+    hub = Hub.openReadOnly();
+    const here = normalizePath(dbPath);
+    return hub.list().some((entry) => normalizePath(entry.path) === here);
+  } catch {
+    return false;
+  } finally {
+    try {
+      hub?.close();
+    } catch {
+      /* unwinding */
+    }
+  }
+}
+
+function inspectDirectory(dir: string, options: { migrate?: boolean }): SetupPlan {
   const root = resolve(dir);
   const layout = describeLayout(root);
   const hasJournal = layout.journal !== null || findMigrationRoot(root) === root;

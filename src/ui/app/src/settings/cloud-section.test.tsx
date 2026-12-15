@@ -349,9 +349,9 @@ describe("a disconnected workspace renders quietly and asks nobody anything", ()
     expect(effects.length).toBeGreaterThan(0);
 
     const joined = effects.join("\n");
-    // `{ ws }` since Settings went global: a per-workspace Cloud sync section reads ITS
-    // workspace's status. Still the same single loopback read, still no egress.
-    expect(joined).toContain("getCloudStatus({ ws })");
+    // A per-workspace Cloud sync section reads ITS workspace's status; a computer part on All
+    // workspaces names the first. Still the same single loopback read, still no egress.
+    expect(joined).toContain("getCloudStatus({ ws: statusWs })");
     for (const egress of ["listCloudDevices", "revokeCloudDevice", "cloudConnect", "previewCloudConnect"]) {
       expect(joined, `${egress} is called from an effect — that is a ping on open`).not.toContain(egress);
     }

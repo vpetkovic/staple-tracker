@@ -69,7 +69,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { sharedRow, useSharedWorkspaces } from "@/lib/shared-workspaces";
-import { isAllWorkspaces, useOptionalSession } from "@/lib/session";
+import { computerRequestWorkspace, isAllWorkspaces, useOptionalSession } from "@/lib/session";
 import {
   cloudConnect,
   cloudDisconnect,
@@ -1828,6 +1828,10 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
     };
   }, []);
 
+  // A computer part (the account, the list) on All workspaces reads through the first workspace:
+  // the server answers a status read through a workspace, and refuses one naming none of several.
+  const statusWs = ws ?? (part !== "workspace" && pageSession ? computerRequestWorkspace(pageSession) : undefined);
+
   /**
    * THE ONE REQUEST ON MOUNT. Loopback, and network-free on the far side.
    *
@@ -1840,7 +1844,7 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
     let live = true;
     // `ws` so a per-workspace section reads ITS workspace, not whichever the server defaults to.
     const read = () =>
-      getCloudStatus({ ws })
+      getCloudStatus({ ws: statusWs })
         .then((next) => {
           if (live) {
             setReport(next);
@@ -1860,7 +1864,7 @@ export function CloudSection({ ws, part = "all" }: { ws?: string; part?: CloudPa
       live = false;
       off();
     };
-  }, [ws, statusNonce]);
+  }, [statusWs, statusNonce]);
 
   /**
    * The hub-wide list — S16 (STA-275). One request, once, on mount.

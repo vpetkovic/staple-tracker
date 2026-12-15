@@ -987,7 +987,9 @@ Workspace
               .staple/.gitignore, which ignores the database but NOT AGENTS.md;
               a new workspace is set up for planning (horizons Now and Next take
               its first two numbers);
-              a legacy .tasks repo is opened where it is unless --yes migrates it
+              a legacy .tasks repo is opened where it is unless --yes migrates it;
+              refuses to create one in /, your home folder, the staple home
+              or inside a .staple/.tasks folder (one already listed there opens)
   migrate [--dir p] [--yes]             move a legacy .tasks/tasks.db workspace to
               .staple/staple.db, or resume one a crash interrupted; previews and
               exits 2 without --yes; the legacy database is retained, never deleted
