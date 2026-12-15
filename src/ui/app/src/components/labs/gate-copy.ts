@@ -7,6 +7,7 @@
  * sentence then says "an experiment" rather than wait for a name.
  */
 import { listWords, type OffGate } from "@/lib/labs";
+import type { SettingsRequest } from "@/lib/shell-events";
 import type { LabFlagReport } from "@/lib/types";
 
 export interface LockedCopy {
@@ -47,6 +48,15 @@ export function lockedCopy(view: string, gate: OffGate, flag: Pick<LabFlagReport
 /** The line under the top bar on All workspaces while the experiment is on in some workspaces only. */
 export function scopeLineText(view: string, on: readonly string[], skipped: readonly string[]): string {
   return `${view} is on in ${listWords(on)} only. ${listWords(skipped)} ${skipped.length === 1 ? "is" : "are"} not shown.`;
+}
+
+/**
+ * Where "Open Labs" lands from a gated view: that experiment's row with its Details open, in the
+ * workspace the page is on, or on Labs' All workspaces list when the page is on All workspaces
+ * (never the workspace this browser happened to remember).
+ */
+export function labsRequest(flag: string, here: string | undefined): SettingsRequest {
+  return here ? { section: "labs", flag, workspace: here } : { section: "labs", flag, labsAll: true };
 }
 
 /** The stage tag's title beside the page's name. */

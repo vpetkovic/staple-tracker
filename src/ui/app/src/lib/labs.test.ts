@@ -62,7 +62,7 @@ describe("listWords", () => {
 describe("a view behind an experiment", () => {
   let undo: Array<() => void> = [];
   beforeEach(() => {
-    undo = [registerViewGate("graph", "flows"), registerViewGate("milestones", "diffs")];
+    undo = [registerViewGate("graph", "flows"), registerViewGate("milestones", "diffs", "computer")];
   });
   afterEach(() => {
     for (const take of undo) take();
@@ -78,6 +78,15 @@ describe("a view behind an experiment", () => {
 
   it("refuses a second gate on one view", () => {
     expect(() => registerViewGate("graph", "retract")).toThrow(/already gated/);
+  });
+
+  it("refuses a gate on the rail's fixed top zone or the phone's tab bar", () => {
+    for (const view of ["attention", "autopilot", "queue", "tree"] as const) expect(() => registerViewGate(view, "retract")).toThrow(/top zone or the tab bar/);
+    expect(viewGateFlag("queue")).toBeUndefined();
+  });
+
+  it("says a computer experiment is this computer's even with no map", () => {
+    expect(viewGate(undefined, "milestones", hub("alpha"))).toEqual({ state: "off", flag: "diffs", scope: "computer" });
   });
 
   it("is on where its workspace flag is on", () => {

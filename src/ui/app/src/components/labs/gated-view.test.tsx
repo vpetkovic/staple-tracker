@@ -16,13 +16,14 @@ import { SwitcherList } from "@/components/nav/WorkspaceSwitcher";
 import { moreSheetViews } from "@/components/nav/top-nav-model";
 import { EmptyState } from "@/components/plain/States";
 import { AttentionContext } from "@/lib/attention";
-import { hiddenViews, registerViewGate, type LabsMap } from "@/lib/labs";
+import { hiddenViews, registerViewGate, useGatedWorkspaces, type LabsMap } from "@/lib/labs";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import { flag, report, workspace } from "@/settings/labs/labs-fixture";
 import { setLabsReport } from "@/settings/labs/labs-store";
+import { withLabsRequest } from "@/settings/settings-shell";
 import { fakeSession } from "@/views/fake-session";
 import { GatedView } from "./GatedView";
-import { lockedCopy, scopeLineText, stageTagTitle } from "./gate-copy";
+import { labsRequest, lockedCopy, scopeLineText, stageTagTitle } from "./gate-copy";
 
 const noop = () => {};
 const NO_ATTENTION = { data: { rows: [], workspaces: [], failed: [], now: "2026-12-10T12:00:00.000Z" }, error: undefined, loading: false, reload: noop };
@@ -64,7 +65,7 @@ const between = (markup: string, start: string, end: string) => {
 
 let undo: Array<() => void> = [];
 beforeAll(() => {
-  undo = [registerViewGate("graph", "flows"), registerViewGate("milestones", "diffs")];
+  undo = [registerViewGate("graph", "flows"), registerViewGate("milestones", "diffs", "computer")];
 });
 afterAll(() => {
   for (const take of undo) take();
@@ -152,7 +153,45 @@ describe("the locked state", () => {
   });
 });
 
+describe("Open Labs from a gated view", () => {
+  it("opens that experiment in the workspace the page is on, and on Labs' All workspaces list from All workspaces", () => {
+    expect(labsRequest("flows", "beta")).toEqual({ section: "labs", flag: "flows", workspace: "beta" });
+    // Never the workspace this browser last remembered.
+    expect(labsRequest("flows", undefined)).toEqual({ section: "labs", flag: "flows", labsAll: true });
+  });
+
+  it("lands Settings on that experiment, and on All workspaces when asked", () => {
+    const all = new URL(withLabsRequest("http://x/?view=graph&settings=labs", { flag: "flows", labsAll: true })).searchParams;
+    expect([all.get("labs-flag"), all.get("labs-scope")]).toEqual(["flows", "all"]);
+    const one = new URL(withLabsRequest("http://x/?view=graph&settings=labs&settings-ws=beta", { flag: "flows" })).searchParams;
+    expect([one.get("labs-flag"), one.get("labs-scope"), one.get("settings-ws")]).toEqual(["flows", null, "beta"]);
+  });
+});
+
+describe("the view on All workspaces with its experiment on in some", () => {
+  function Shows() {
+    const on = useGatedWorkspaces();
+    return <div data-shows={on === null ? "all" : on.join(",")} />;
+  }
+  const shows = (over: Partial<StapleSession>) => /data-shows="([^"]*)"/.exec(render(<GatedView view="graph"><Shows /></GatedView>, over))?.[1];
+
+  it("is told which workspaces to show: the ones where it is on", () => {
+    expect(shows(hub())).toBe("alpha");
+    expect(shows(hub({ labs: { ...LABS, workspaces: { ...LABS.workspaces, gamma: { flows: true } } } }))).toBe("alpha,gamma");
+  });
+
+  it("is not narrowed on one workspace or with it on everywhere", () => {
+    expect(shows(hub({ ws: "alpha" }))).toBe("all");
+    expect(shows(hub({ labs: ALL_ON }))).toBe("all");
+  });
+});
+
 describe("the stage tag beside the page's name", () => {
+  it("is named by its word and what it does, not the word alone", () => {
+    const top = between(shell(hub({ ws: "alpha" })), "data-top-bar", "</header>");
+    expect(top).toContain('aria-label="Experimental. Graph is an experiment. Open Labs"');
+  });
+
   it("is a button after the h1 while the view is shown, with the experiment's stage and title", () => {
     const top = between(shell(hub({ ws: "alpha" })), "data-top-bar", "</header>");
     const tag = /<button[^>]*data-stage-tag="experimental"[^>]*>Experimental<\/button>/.exec(top)?.[0];

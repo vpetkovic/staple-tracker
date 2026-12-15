@@ -12,7 +12,7 @@ import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import type { OffGate } from "@/lib/labs";
 import { currentWorkspace, useSessionNav, viewLabel, type ViewName } from "@/lib/session";
 import { openSettings } from "@/lib/shell-events";
-import { lockedCopy } from "./gate-copy";
+import { labsRequest, lockedCopy } from "./gate-copy";
 import { useGateFlag } from "./gate-report";
 
 export function LockedView({ view, gate }: { view: ViewName; gate: OffGate }) {
@@ -28,7 +28,7 @@ export function LockedView({ view, gate }: { view: ViewName; gate: OffGate }) {
         kind="locked"
         title={copy.title}
         action={
-          <EmptyStateAction data-locked-open-labs onClick={() => openSettings({ section: "labs", flag: gate.flag, workspace: here })}>
+          <EmptyStateAction data-locked-open-labs onClick={() => openSettings(labsRequest(gate.flag, here))}>
             <FlaskConical aria-hidden className="size-4" />
             Open Labs settings
           </EmptyStateAction>

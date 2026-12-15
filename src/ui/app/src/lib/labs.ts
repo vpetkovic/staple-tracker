@@ -12,38 +12,70 @@
  *
  * ── A view behind an experiment ─────────────────────────────────────────────────────────
  *
- * `VIEW_GATES` names the views that exist because of an experiment, `view -> flag id`. None in
- * this build: v1 ships no flags. An adopter adds its view to `lib/session.ts`, its flag to
- * `src/core/labs-registry.ts`, and one entry here. From then on the view follows its flag
- * everywhere (`viewGate`): the rail, the More sheet and the palette list it while it is on in
- * at least one workspace in scope; the top bar draws its stage tag beside the page's name; on
- * All workspaces with the flag on in some workspaces a slim line names the ones left out; and a
- * link to it while it is off renders the locked state in place, never a redirect.
+ * `VIEW_GATES` names the views that exist because of an experiment, `view -> { flag, scope }`.
+ * None in this build: v1 ships no flags. An adopter adds its view to `lib/session.ts`, its flag
+ * to `src/core/labs-registry.ts` (with the `ui` surface), and one entry here, naming the flag's
+ * scope as the registry does (`lib/labs.test.ts` checks every entry against the registry). From
+ * then on the view follows its flag (`viewGate`): the rail, the More sheet and the palette list
+ * it while it is on in at least one workspace in scope; the top bar draws its stage tag beside
+ * the page's name; on All workspaces with the flag on in some workspaces a slim line names the
+ * ones left out; and a link to it while it is off renders the locked state in place, never a
+ * redirect. A gated view is never one of the rail's top zone or the phone's tab bar
+ * (`TOP_VIEWS`, `TAB_VIEWS`): those rows are fixed, and a tab that comes and goes moves the
+ * others under a thumb.
+ *
+ * The view's own duty: on All workspaces it shows only the workspaces where its experiment is
+ * on. `useGatedWorkspaces()` answers them (null when nothing is narrowed); the line under the
+ * top bar promises the rest are not shown.
  */
-import { useMemo } from "react";
-import { currentWorkspace, useSessionNav, viewControls, type ViewControls, type ViewName, type WorkspaceScope } from "./session";
+import { createContext, use, useMemo } from "react";
+import { TAB_VIEWS, TOP_VIEWS, currentWorkspace, useSessionNav, viewControls, type ViewControls, type ViewName, type WorkspaceScope } from "./session";
 import type { Bootstrap } from "./types";
 
 /** `Bootstrap.labs`: effective values, `id -> on`, for this computer and each workspace served. */
 export type LabsMap = NonNullable<Bootstrap["labs"]>;
 
-/** The views an experiment owns, `view -> flag id`. None ship yet. */
-const VIEW_GATES: Partial<Record<ViewName, string>> = {};
+/** A view an experiment owns: the flag, and its scope as the registry declares it. */
+export interface ViewGateEntry {
+  readonly flag: string;
+  readonly scope: "computer" | "workspace";
+}
+
+/** The views an experiment owns. None ship yet. */
+const VIEW_GATES: Partial<Record<ViewName, ViewGateEntry>> = {};
+
+/** The gate on a view, or undefined for a view that is part of Staple. */
+export function viewGateFor(view: ViewName): ViewGateEntry | undefined {
+  return VIEW_GATES[view];
+}
 
 /** The flag a view is gated by, or undefined for a view that is part of Staple. */
 export function viewGateFlag(view: ViewName): string | undefined {
-  return VIEW_GATES[view];
+  return VIEW_GATES[view]?.flag;
+}
+
+/** Every view gate, `view -> { flag, scope }`. */
+export function viewGates(): Partial<Record<ViewName, ViewGateEntry>> {
+  return { ...VIEW_GATES };
+}
+
+/** The table's rules: a gated view is not on the rail's fixed top zone or the phone's tab bar. Throws naming the entry. */
+export function assertViewGatesConsistent(gates: Partial<Record<ViewName, ViewGateEntry>> = VIEW_GATES): void {
+  for (const view of Object.keys(gates) as ViewName[]) {
+    if (TOP_VIEWS.includes(view) || TAB_VIEWS.includes(view)) throw new Error(`labs: view "${view}" is on the rail's top zone or the tab bar and cannot be gated`);
+  }
 }
 
 /**
  * TEST ONLY: gate a view by a (fixture) flag in this page. Refused outside a test run, as
  * `registerFeatureGate` is on the server: a shipped gate is an entry in `VIEW_GATES` above.
- * Answers a function that takes the gate back out.
+ * Judged by the table's rules. Answers a function that takes the gate back out.
  */
-export function registerViewGate(view: ViewName, flag: string): () => void {
+export function registerViewGate(view: ViewName, flag: string, scope: ViewGateEntry["scope"] = "workspace"): () => void {
   if (import.meta.env.MODE !== "test") throw new Error("labs: registerViewGate is for tests; a shipped gate is declared in lib/labs.ts");
-  if (VIEW_GATES[view] !== undefined) throw new Error(`labs: view "${view}" is already gated by "${VIEW_GATES[view]}"`);
-  VIEW_GATES[view] = flag;
+  if (VIEW_GATES[view] !== undefined) throw new Error(`labs: view "${view}" is already gated by "${VIEW_GATES[view].flag}"`);
+  assertViewGatesConsistent({ ...VIEW_GATES, [view]: { flag, scope } });
+  VIEW_GATES[view] = { flag, scope };
   return () => {
     delete VIEW_GATES[view];
   };
@@ -91,9 +123,11 @@ const OPEN: ViewGate = { state: "open" };
  * window serves), or every workspace in the page's own order (All workspaces).
  */
 export function viewGate(labs: LabsMap | undefined, view: ViewName, scope: WorkspaceScope): ViewGate {
-  const flag = viewGateFlag(view);
-  if (flag === undefined) return OPEN;
-  if (labScope(labs, flag) === "computer") return labEnabled(labs, flag) ? { state: "on", flag } : { state: "off", flag, scope: "computer" };
+  const gate = VIEW_GATES[view];
+  if (gate === undefined) return OPEN;
+  const { flag } = gate;
+  // The scope is the table's, so a page with no map still says where the experiment lives.
+  if (gate.scope === "computer") return labs?.computer[flag] === true ? { state: "on", flag } : { state: "off", flag, scope: "computer" };
   const here = currentWorkspace(scope)?.slug ?? null;
   const served = scope.workspaces.map((workspace) => workspace.slug);
   const on = served.filter((slug) => labEnabled(labs, flag, slug));
@@ -149,4 +183,15 @@ export function useViewControls(): ViewControls {
   const session = useSessionNav();
   const locked = useLabs().viewGate(session.view).state === "off";
   return locked ? NO_CONTROLS : viewControls(session.view);
+}
+
+/**
+ * The workspaces a gated view shows on All workspaces while its experiment is on in some only,
+ * or null when nothing is narrowed (one workspace, a view part of Staple, or on everywhere).
+ * Provided by `GatedView`; a gated view filters what it reads by it.
+ */
+export const GatedWorkspacesContext = createContext<readonly string[] | null>(null);
+
+export function useGatedWorkspaces(): readonly string[] | null {
+  return use(GatedWorkspacesContext);
 }

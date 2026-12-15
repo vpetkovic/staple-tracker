@@ -17,7 +17,7 @@ import { currentWorkspace, useSessionNav, viewLabel } from "@/lib/session";
 import { openSettings } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
 import { StageTag } from "./StageTag";
-import { scopeLineText, stageTagTitle } from "./gate-copy";
+import { labsRequest, scopeLineText, stageTagTitle } from "./gate-copy";
 import { useGateFlag } from "./gate-report";
 
 export function ViewStageTag({ className }: { className?: string }) {
@@ -31,7 +31,8 @@ export function ViewStageTag({ className }: { className?: string }) {
     <StageTag
       stage={flag.stage}
       title={stageTagTitle(viewLabel(session.view))}
-      onClick={() => openSettings({ section: "labs", flag: gate.flag, workspace: here })}
+      describe
+      onClick={() => openSettings(labsRequest(gate.flag, here))}
       className={className}
     />
   );
@@ -53,7 +54,7 @@ export function LabsScopeLine({ className }: { className?: string }) {
         <button
           type="button"
           data-labs-scope-open
-          onClick={() => openSettings({ section: "labs", flag: gate.flag })}
+          onClick={() => openSettings(labsRequest(gate.flag, undefined))}
           className="relative min-h-0 cursor-pointer text-foreground underline underline-offset-2 focus-ring before:absolute before:-inset-x-1 before:-inset-y-2"
         >
           Open Labs
