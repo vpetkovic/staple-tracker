@@ -96,7 +96,7 @@ export function unsafeWorkspaceTarget(dir: string): UnsafeTarget | null {
 export function unsafeTargetError(target: UnsafeTarget): StapleError {
   return new StapleError(
     "validation",
-    `Refusing to create a workspace at ${target.path}: ${target.reason} Run it from a project folder, or pass --dir <project folder>.`,
+    `Refusing to create a workspace at ${target.path}: ${target.reason} Choose a project folder instead.`,
     { unsafeTarget: { kind: target.kind, path: target.path } },
   );
 }
