@@ -84,6 +84,8 @@ export interface ScanOptions {
   followSymlinks?: boolean;
   /** Plan: "does not cross filesystem boundaries unless requested". */
   crossFilesystems?: boolean;
+  /** The most directories read before the walk stops and says so (`limitReached`). Unbounded when absent. */
+  maxDirs?: number;
 }
 
 /** One directory that holds staple state. */
@@ -118,6 +120,16 @@ export interface ScanReport {
   /** True when the depth limit stopped the walk somewhere. */
   truncated: boolean;
   maxDepth: number;
+  /** True when the `maxDirs` bound stopped the walk before every directory was read. */
+  limitReached: boolean;
+}
+
+/**
+ * A workspace database's own slug and prefix, read without migrating it or converting it to
+ * WAL. Never throws: a database that cannot be read answers `readError`.
+ */
+export function readWorkspaceIdentity(dbPath: string): { slug: string | null; prefix: string | null; readError: string | null } {
+  return identityOf(dbPath);
 }
 
 function identityOf(dbPath: string): { slug: string | null; prefix: string | null; readError: string | null } {
@@ -156,144 +168,192 @@ function withinRoot(root: string, path: string): boolean {
  * system denies a protected directory, report the path and continue."
  */
 export function scanForWorkspaces(options: ScanOptions): ScanReport {
-  const requested = resolve(options.root);
-  if (!existsSync(requested)) {
-    throw new StapleError("not_found", `No such directory: ${requested}`);
+  const scan = new WorkspaceScan(options);
+  while (!scan.step(Number.POSITIVE_INFINITY)) {
+    /* to the end */
   }
-  let root: string;
-  try {
-    root = realpathSync.native(requested);
-    if (!statSync(root).isDirectory()) {
-      throw new StapleError("validation", `${requested} is not a directory.`);
-    }
-  } catch (error) {
-    if (error instanceof StapleError) throw error;
-    throw new StapleError("validation", `${requested} cannot be scanned: ${(error as Error).message}`);
-  }
+  return scan.report;
+}
 
-  const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
-  const rootDevice = statSync(root).dev;
-
-  const report: ScanReport = {
-    root,
-    candidates: [],
-    denied: [],
-    skipped: [],
-    scannedDirs: 0,
-    truncated: false,
-    maxDepth,
-  };
-
+/**
+ * The same walk as {@link scanForWorkspaces}, a few directories at a time: what a caller that
+ * must not hold the event loop for a whole scan (the web UI's Find in a folder) runs in slices
+ * and can stop between any two. The report fills in as it goes; candidates are sorted when
+ * the walk ends.
+ */
+export class WorkspaceScan {
+  readonly report: ScanReport;
+  private readonly options: ScanOptions;
+  private readonly rootDevice: number;
   // Realpaths already entered. This is the symlink-loop guard AND the guard
   // against visiting one directory twice through two hard-linked routes.
-  const visited = new Set<string>([root]);
-  const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+  private readonly visited: Set<string>;
+  private readonly queue: Array<{ dir: string; depth: number }>;
+  private head = 0;
+  private finished = false;
 
-  while (queue.length > 0) {
-    const { dir, depth } = queue.shift()!;
-    report.scannedDirs += 1;
-
-    /**
-     * Detection happens for EVERY directory, including the root and including
-     * directories that also contain other workspaces.
-     *
-     * A5's handoff: "a walked-up resolution is per-directory: a migrated repo
-     * nested inside an unmigrated one is its own workspace, so a scan must not
-     * collapse them." So finding a workspace here is not a reason to stop
-     * descending.
-     */
-    const layout = describeLayout(dir);
-    const journalPresent = existsSync(journalPathFor(dir));
-    if (layout.currentPresent || layout.legacyPresent || journalPresent) {
-      const dbPath = layout.ambiguous
-        ? null
-        : layout.layout === "current"
-          ? layout.currentPath
-          : layout.layout === "legacy"
-            ? layout.legacyPath
-            : null;
-      const identity = dbPath
-        ? identityOf(dbPath)
-        : { slug: null, prefix: null, readError: null };
-      report.candidates.push({
-        dir,
-        dbPath,
-        layout: layout.layout,
-        ambiguous: layout.ambiguous,
-        aliased: layout.aliased,
-        journalState: layout.journal?.state ?? null,
-        ...identity,
-      });
+  constructor(options: ScanOptions) {
+    const requested = resolve(options.root);
+    if (!existsSync(requested)) {
+      throw new StapleError("not_found", `No such directory: ${requested}`);
     }
-
-    if (depth >= maxDepth) {
-      report.truncated = true;
-      continue;
-    }
-
-    let entries;
+    let root: string;
     try {
-      entries = readdirSync(dir, { withFileTypes: true });
+      root = realpathSync.native(requested);
+      if (!statSync(root).isDirectory()) {
+        throw new StapleError("validation", `${requested} is not a directory.`);
+      }
     } catch (error) {
-      report.denied.push({ path: dir, reason: (error as NodeJS.ErrnoException).code ?? String(error) });
-      continue;
+      if (error instanceof StapleError) throw error;
+      throw new StapleError("validation", `${requested} cannot be scanned: ${(error as Error).message}`);
     }
-
-    for (const entry of entries) {
-      const child = join(dir, entry.name);
-
-      // Rule 1: dot-directories, including staple's own. See the header on
-      // SKIPPED_DIRECTORY_NAMES for why nothing is lost.
-      if (entry.name.startsWith(".")) continue;
-      if (SKIPPED_DIRECTORY_NAMES.has(entry.name)) {
-        if (entry.isDirectory()) report.skipped.push({ path: child, reason: "generated" });
-        continue;
-      }
-
-      if (entry.isSymbolicLink()) {
-        if (!options.followSymlinks) {
-          report.skipped.push({ path: child, reason: "symlink" });
-          continue;
-        }
-      } else if (!entry.isDirectory()) {
-        continue;
-      }
-
-      // Everything below needs to know what the entry REALLY is. A broken
-      // symlink, a socket, or a device node all land in the catch and are
-      // simply not descended into.
-      let real: string;
-      let stats;
-      try {
-        real = realpathSync.native(child);
-        stats = statSync(real);
-      } catch (error) {
-        report.denied.push({ path: child, reason: (error as NodeJS.ErrnoException).code ?? String(error) });
-        continue;
-      }
-      if (!stats.isDirectory()) continue;
-
-      // The root boundary, enforced on the REALPATH. A symlink pointing out of
-      // the root is the whole reason this is not a string-prefix check.
-      if (!withinRoot(root, real)) {
-        report.skipped.push({ path: child, reason: "outside-root" });
-        continue;
-      }
-      if (!options.crossFilesystems && stats.dev !== rootDevice) {
-        report.skipped.push({ path: child, reason: "other-filesystem" });
-        continue;
-      }
-      if (visited.has(real)) {
-        report.skipped.push({ path: child, reason: "visited" });
-        continue;
-      }
-      visited.add(real);
-      queue.push({ dir: real, depth: depth + 1 });
-    }
+    this.options = options;
+    this.rootDevice = statSync(root).dev;
+    this.report = {
+      root,
+      candidates: [],
+      denied: [],
+      skipped: [],
+      scannedDirs: 0,
+      truncated: false,
+      maxDepth: options.maxDepth ?? DEFAULT_MAX_DEPTH,
+      limitReached: false,
+    };
+    this.visited = new Set<string>([root]);
+    this.queue = [{ dir: root, depth: 0 }];
   }
 
-  report.candidates.sort((a, b) => a.dir.localeCompare(b.dir));
-  return report;
+  /** Whether the walk has ended (every directory read, or the `maxDirs` bound reached). */
+  get done(): boolean {
+    return this.finished;
+  }
+
+  /**
+   * Read up to `budget` more directories. Returns true once the walk has ended, after which
+   * the report is final and further calls do nothing.
+   */
+  step(budget: number): boolean {
+    if (this.finished) return true;
+    const report = this.report;
+    const maxDepth = report.maxDepth;
+    let read = 0;
+    while (this.head < this.queue.length && read < budget) {
+      if (this.options.maxDirs !== undefined && report.scannedDirs >= this.options.maxDirs) {
+        report.limitReached = true;
+        break;
+      }
+      const { dir, depth } = this.queue[this.head]!;
+      this.head += 1;
+      read += 1;
+      report.scannedDirs += 1;
+
+      /**
+       * Detection happens for EVERY directory, including the root and including
+       * directories that also contain other workspaces.
+       *
+       * A5's handoff: "a walked-up resolution is per-directory: a migrated repo
+       * nested inside an unmigrated one is its own workspace, so a scan must not
+       * collapse them." So finding a workspace here is not a reason to stop
+       * descending.
+       */
+      const layout = describeLayout(dir);
+      const journalPresent = existsSync(journalPathFor(dir));
+      if (layout.currentPresent || layout.legacyPresent || journalPresent) {
+        const dbPath = layout.ambiguous
+          ? null
+          : layout.layout === "current"
+            ? layout.currentPath
+            : layout.layout === "legacy"
+              ? layout.legacyPath
+              : null;
+        const identity = dbPath
+          ? identityOf(dbPath)
+          : { slug: null, prefix: null, readError: null };
+        report.candidates.push({
+          dir,
+          dbPath,
+          layout: layout.layout,
+          ambiguous: layout.ambiguous,
+          aliased: layout.aliased,
+          journalState: layout.journal?.state ?? null,
+          ...identity,
+        });
+      }
+
+      if (depth >= maxDepth) {
+        report.truncated = true;
+        continue;
+      }
+
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch (error) {
+        report.denied.push({ path: dir, reason: (error as NodeJS.ErrnoException).code ?? String(error) });
+        continue;
+      }
+
+      for (const entry of entries) {
+        const child = join(dir, entry.name);
+
+        // Rule 1: dot-directories, including staple's own. See the header on
+        // SKIPPED_DIRECTORY_NAMES for why nothing is lost.
+        if (entry.name.startsWith(".")) continue;
+        if (SKIPPED_DIRECTORY_NAMES.has(entry.name)) {
+          if (entry.isDirectory()) report.skipped.push({ path: child, reason: "generated" });
+          continue;
+        }
+
+        if (entry.isSymbolicLink()) {
+          if (!this.options.followSymlinks) {
+            report.skipped.push({ path: child, reason: "symlink" });
+            continue;
+          }
+        } else if (!entry.isDirectory()) {
+          continue;
+        }
+
+        // Everything below needs to know what the entry REALLY is. A broken
+        // symlink, a socket, or a device node all land in the catch and are
+        // simply not descended into.
+        let real: string;
+        let stats;
+        try {
+          real = realpathSync.native(child);
+          stats = statSync(real);
+        } catch (error) {
+          report.denied.push({ path: child, reason: (error as NodeJS.ErrnoException).code ?? String(error) });
+          continue;
+        }
+        if (!stats.isDirectory()) continue;
+
+        // The root boundary, enforced on the REALPATH. A symlink pointing out of
+        // the root is the whole reason this is not a string-prefix check.
+        if (!withinRoot(report.root, real)) {
+          report.skipped.push({ path: child, reason: "outside-root" });
+          continue;
+        }
+        if (!this.options.crossFilesystems && stats.dev !== this.rootDevice) {
+          report.skipped.push({ path: child, reason: "other-filesystem" });
+          continue;
+        }
+        if (this.visited.has(real)) {
+          report.skipped.push({ path: child, reason: "visited" });
+          continue;
+        }
+        this.visited.add(real);
+        this.queue.push({ dir: real, depth: depth + 1 });
+      }
+    }
+    if (this.head >= this.queue.length || report.limitReached) {
+      this.finished = true;
+      // Nothing more will be read: let the queue's memory go with the walk.
+      this.queue.length = 0;
+      this.head = 0;
+      report.candidates.sort((a, b) => a.dir.localeCompare(b.dir));
+    }
+    return this.finished;
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -369,6 +369,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
    * unattributed, must change THIS list, which is the review moment.
    */
   it("pins the exact API surface, read out of the server source", () => {
+    // GOLDEN, moved by setting workspaces up from the page: nine additions, the folder
+    // browser, the inventory, inspect/add/locate and Find in a folder's four routes.
     // GOLDEN, moved by S18 (STA-279): 52 -> 53. One addition, `/api/hub/backup`
     // — the first route whose subject is the hub itself rather than a workspace.
     // GOLDEN, moved by STA-289: 58 -> 69. Eleven additions, the hub registry leg
@@ -641,6 +643,14 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/file",
       // `staple forecast` / MCP `forecast`: GET-only, a read.
       "/api/forecast",
+      /**
+       * Setting workspaces up from the page (`src/ui/workspace-routes.ts`). `/api/fs/list`
+       * READS, and is a POST behind the Origin check because it lists this computer's
+       * folders (directories only, through `realpath`, at most 500) to whoever holds the
+       * token. `test/ui-workspace-setup-routes.test.ts` pins every route here, its refusals
+       * and its consent tickets; `test/network-silence.test.ts` drives them.
+       */
+      "/api/fs/list",
       "/api/gate/approve",
       "/api/gate/request",
       "/api/gate/request-changes",
@@ -791,6 +801,15 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/hub/consent",
       "/api/hub/disconnect",
       /**
+       * Find in a folder: a bounded (20,000 folders), sliced, cancellable search as a job,
+       * read by `status`, stopped by `cancel`, and its chosen finds put on the list by
+       * `register` (hub rows only). POSTs, since their answers name folders.
+       */
+      "/api/hub/discover",
+      "/api/hub/discover/cancel",
+      "/api/hub/discover/register",
+      "/api/hub/discover/status",
+      /**
        * STA-289 — the rest of the hub registry leg, eleven routes under
        * `/api/hub/registry/`, each a POST named in the method gate and in
        * `CLOUD_LIFECYCLE_WRITES`, none matched by prefix.
@@ -818,6 +837,16 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/hub/registry/restore",
       "/api/hub/sync",
       "/api/hub/unregister",
+      /**
+       * The Workspaces view's list (GET), the read-only preview of adding or locating a
+       * folder (every verdict, with a consent ticket bound to its digest), and the two
+       * writes that redeem such a ticket and refuse (409) when the folder or the list
+       * changed since the preview.
+       */
+      "/api/hub/workspaces",
+      "/api/hub/workspaces/add",
+      "/api/hub/workspaces/inspect",
+      "/api/hub/workspaces/locate",
       "/api/inbox",
       "/api/integrations",
       "/api/issue",
