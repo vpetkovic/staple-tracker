@@ -27,13 +27,15 @@ export type DiscoverStage =
 const POLL_MS = 300;
 
 /** The search's life: start, read while running, stop, choose, add. */
-export function useDiscover(onAdded: () => void) {
+export function useDiscover(onAdded: () => void, available: ReadonlySet<string>) {
   const [stage, setStage] = useState<DiscoverStage>({ stage: "choose", error: null });
   const jobId = useRef<string | null>(null);
   const timer = useRef<number | null>(null);
   const alive = useRef(true);
   const current = useRef(stage);
   current.current = stage;
+  const availableRef = useRef(available);
+  availableRef.current = available;
 
   const clearTimer = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -53,7 +55,7 @@ export function useDiscover(onAdded: () => void) {
       setStage({ stage: "choose", error: job.error ?? "The search stopped." });
       return;
     }
-    setStage({ stage: "results", job, chosen: defaultChoice(job.candidates), adding: false, error: null });
+    setStage({ stage: "results", job, chosen: defaultChoice(job.candidates, availableRef.current), adding: false, error: null });
   }, []);
 
   useEffect(() => {
@@ -132,10 +134,9 @@ function shownPath(path: string, home: string | null): string {
   return writeLabel(folder, null, home ?? undefined);
 }
 
-function FoundRow({ candidate, home, chosen, choosable, onToggle }: { candidate: DiscoverCandidate; home: string | null; chosen?: boolean; choosable?: boolean; onToggle?: (on: boolean) => void }) {
+function FoundRow({ candidate, home, available, refused = false, chosen, choosable, onToggle }: { candidate: DiscoverCandidate; home: string | null; available: ReadonlySet<string>; refused?: boolean; chosen?: boolean; choosable?: boolean; onToggle?: (on: boolean) => void }) {
   const name = candidate.slug ?? candidate.dir.slice(candidate.dir.lastIndexOf("/") + 1);
   const listed = candidate.state === "registered";
-  const refused = !choosable && !listed && candidate.registrable === false;
   const body = (
     <>
       {choosable ? (
@@ -160,12 +161,12 @@ function FoundRow({ candidate, home, chosen, choosable, onToggle }: { candidate:
         <span title={candidate.dir} className="truncate font-mono text-caption text-text-tertiary">
           {shownPath(candidate.dir, home)}
         </span>
-        {candidate.state === "moved" && candidate.registeredPath ? (
+        {candidate.state === "moved" && candidate.registeredPath && !refused ? (
           <span className="text-label text-text-secondary">
             On your list at <span className="font-mono">{shownPath(candidate.registeredPath, home)}</span>. Adding updates its location.
           </span>
         ) : null}
-        {refused ? <span className="text-label text-text-secondary">{refusalWords(candidate)}</span> : null}
+        {refused ? <span className="text-label text-text-secondary">{refusalWords(candidate, available)}</span> : null}
       </span>
       {listed ? <StateChip tone="ok">On your list</StateChip> : candidate.layout === "legacy" && !refused ? <StateChip tone="warn">Older workspace</StateChip> : null}
     </>
@@ -177,7 +178,7 @@ function FoundRow({ candidate, home, chosen, choosable, onToggle }: { candidate:
   );
 }
 
-function GroupBlock({ group, chosen, home, onToggle }: { group: DiscoverGroup; chosen: Set<string>; home: string | null; onToggle: (dirs: readonly string[], on: boolean) => void }) {
+function GroupBlock({ group, chosen, home, available, onToggle }: { group: DiscoverGroup; chosen: Set<string>; home: string | null; available: ReadonlySet<string>; onToggle: (dirs: readonly string[], on: boolean) => void }) {
   const dirs = group.rows.map((row) => row.dir);
   const all = dirs.every((dir) => chosen.has(dir));
   const some = !all && dirs.some((dir) => chosen.has(dir));
@@ -190,7 +191,7 @@ function GroupBlock({ group, chosen, home, onToggle }: { group: DiscoverGroup; c
         <Details summary={group.rows.map((row) => row.slug ?? row.dir).join(", ")} className="rounded-lg border px-3 py-2">
           <ul className="m-0 list-none divide-y p-0">
             {group.rows.map((row) => (
-              <FoundRow key={row.dir} candidate={row} home={home} />
+              <FoundRow key={row.dir} candidate={row} home={home} available={available} />
             ))}
           </ul>
         </Details>
@@ -220,7 +221,7 @@ function GroupBlock({ group, chosen, home, onToggle }: { group: DiscoverGroup; c
       )}
       <ul className="m-0 list-none divide-y rounded-lg border p-0">
         {group.rows.map((row) => (
-          <FoundRow key={row.dir} candidate={row} home={home} choosable={group.choosable} chosen={chosen.has(row.dir)} onToggle={(on) => onToggle([row.dir], on)} />
+          <FoundRow key={row.dir} candidate={row} home={home} available={available} refused={group.key === "refused"} choosable={group.choosable} chosen={chosen.has(row.dir)} onToggle={(on) => onToggle([row.dir], on)} />
         ))}
       </ul>
     </div>
@@ -235,13 +236,15 @@ export function discoverFooter(stage: DiscoverStage): { verb: string; footer: st
     case "searching":
       return { verb: "Stop", footer: "Nothing is added until you choose what to add.", enabled: stage.job !== null, kind: "stop" };
     case "results":
+      // Nothing it found can be added: there is nothing to choose, only to finish.
+      if (!stage.job.candidates.some((c) => c.registrable && c.state !== "registered")) return { verb: "Done", footer: "Nothing was added. No folder was changed.", enabled: true, kind: "done" };
       return { verb: addChosenVerb(stage.chosen.size), footer: "Adding changes your list only. No folder is changed.", enabled: stage.chosen.size > 0 && !stage.adding, kind: "add" };
     case "done":
       return { verb: "Done", footer: "Adding changed your list only. No folder was changed.", enabled: true, kind: "done" };
   }
 }
 
-export function DiscoverPane({ stage, root, home, onToggle, onChange, onAddFolder }: { stage: DiscoverStage; root: string | null; home: string | null; onToggle: (dirs: readonly string[], on: boolean) => void; onChange: () => void; onAddFolder: () => void }) {
+export function DiscoverPane({ stage, root, home, available, onToggle, onChange, onAddFolder }: { stage: DiscoverStage; root: string | null; home: string | null; available: ReadonlySet<string>; onToggle: (dirs: readonly string[], on: boolean) => void; onChange: () => void; onAddFolder: () => void }) {
   if (stage.stage === "choose") {
     return (
       <div data-discover="choose" className="flex flex-col gap-3">
@@ -277,7 +280,7 @@ export function DiscoverPane({ stage, root, home, onToggle, onChange, onAddFolde
             <p className="m-0 text-body font-medium text-foreground">Found so far</p>
             <ul className="m-0 list-none divide-y rounded-lg border p-0">
               {job.candidates.map((candidate) => (
-                <FoundRow key={candidate.dir} candidate={candidate} home={home} />
+                <FoundRow key={candidate.dir} candidate={candidate} home={home} available={available} />
               ))}
             </ul>
           </div>
@@ -287,7 +290,7 @@ export function DiscoverPane({ stage, root, home, onToggle, onChange, onAddFolde
   }
   if (stage.stage === "results") {
     const job = stage.job;
-    const groups = discoverGroups(job.candidates);
+    const groups = discoverGroups(job.candidates, available);
     return (
       <div data-discover="results" className="flex min-h-0 flex-1 flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
@@ -308,7 +311,7 @@ export function DiscoverPane({ stage, root, home, onToggle, onChange, onAddFolde
         ) : (
           <div className="-mr-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-2">
             {groups.map((group) => (
-              <GroupBlock key={group.key} group={group} chosen={stage.chosen} home={home} onToggle={onToggle} />
+              <GroupBlock key={group.key} group={group} chosen={stage.chosen} home={home} available={available} onToggle={onToggle} />
             ))}
           </div>
         )}
@@ -355,7 +358,7 @@ export function DiscoverPane({ stage, root, home, onToggle, onChange, onAddFolde
             {result.failed.map((row) => (
               <li key={row.dir} data-not-added={row.dir} className={cn("flex flex-col gap-0.5 px-3 py-2")}>
                 <span className="text-body text-foreground">{row.slug ?? row.dir}</span>
-                <span className="text-label text-text-secondary">{row.reason}</span>
+                <span className="text-label text-text-secondary">{refusalWords({ state: row.state, reason: row.reason, slug: row.slug }, available)}</span>
               </li>
             ))}
           </ul>

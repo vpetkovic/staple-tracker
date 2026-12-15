@@ -2006,7 +2006,7 @@ export interface WorkspaceVerdict {
   actionable: boolean;
   workspace: { slug: string; prefix: string; layout: "current" | "legacy" | "global"; dbPath: string } | null;
   prefix: { allocated: string; natural: string; heldBy: string | null } | null;
-  writes: Array<{ path: string; role: "database" | "guide" | "gitignore"; optional: boolean }>;
+  writes: Array<{ path: string; role: "database" | "guide" | "gitignore" | "manifest"; optional: boolean }>;
   listed: { slug: string; prefix: string; path: string | null; state: "available" | "missing" | "absent" } | null;
   redirect: { kind: "worktree" | "inside_workspace" | "repository_root"; path: string | null; workspace: { slug: string; prefix: string } | null } | null;
   migration: { from: string; to: string } | null;

@@ -105,6 +105,12 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
       unregister(name);
     }
     dir(".cache-dir");
+    // A workspace off the list that lost its guide: adding it writes exactly that file back.
+    make("bare-notes", 1);
+    unregister("bare-notes");
+    rmSync(join(code, "bare-notes", ".staple", "AGENTS.md"));
+    // A second copy of a listed workspace whose folder is still there.
+    execFileSync("cp", ["-r", join(code, "acme-app"), join(code, "clients", "acme-copy")]);
 
     ui = startUiServer({ port: 0, hub: true });
     await once(ui.server, "listening");
@@ -199,7 +205,7 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
       const pane = dialog(page).locator("[data-preview-pane]");
       expect(await pane.locator("[data-preview-eyebrow]").first().textContent()).toContain("New workspace");
       expect(await pane.locator("[data-preview-identity]").textContent()).toContain("Tasks are numbered NEW-1, NEW-2, and so on");
-      expect(await pane.locator("[data-plan-line]").evaluateAll((els) => els.map((el) => el.getAttribute("data-plan-line")))).toEqual(["database", "guide", "gitignore"]);
+      expect(await pane.locator("[data-plan-line]").evaluateAll((els) => els.map((el) => el.getAttribute("data-plan-line")))).toEqual(["database", "guide", "gitignore", "manifest"]);
       expect(await dialog(page).locator("[data-workspace-footer]").textContent()).toContain("Nothing is written until you choose Create workspace.");
       // Nothing was written by looking.
       expect(existsSync(join(code, "new-app", ".staple"))).toBe(false);
@@ -214,8 +220,9 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
       await verb(page).click();
       await expectVerdict(page, "created");
       expect(await pane.locator("[data-preview-eyebrow]").first().textContent()).toContain("Created");
-      expect(await pane.locator("[data-plan-line]").evaluateAll((els) => els.map((el) => el.getAttribute("data-plan-line")))).toEqual(["database", "guide"]);
+      expect(await pane.locator("[data-plan-line]").evaluateAll((els) => els.map((el) => el.getAttribute("data-plan-line")))).toEqual(["database", "guide", "manifest"]);
       expect(existsSync(join(code, "new-app", ".staple", "staple.db"))).toBe(true);
+      expect(existsSync(join(code, "new-app", ".staple", "repository.json"))).toBe(true);
       expect(existsSync(join(code, "new-app", ".staple", ".gitignore"))).toBe(false);
       expect(listed()).toContain("new-app");
       // Focus lands on Open new-app, and the list behind wears the proof.
@@ -239,17 +246,21 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
       const pane = dialog(page).locator("[data-preview-pane]");
       await pane.getByText("This workspace keeps its tasks in .tasks/tasks.db").waitFor();
       expect(await verb(page).textContent()).toBe("Add to list");
+      // What the add writes is listed: the companions an older workspace never had, beside its database.
+      expect(await pane.locator("[data-plan-line]").evaluateAll((els) => els.map((el) => el.getAttribute("data-plan-line")))).toEqual(["add", "guide", "gitignore", "manifest", "kept"]);
       await pane.locator("[data-migrate-checkbox]").check();
       expect(await verb(page).textContent()).toBe("Move and add");
-      expect(await dialog(page).locator("[data-workspace-footer]").textContent()).toContain("The database is copied to .staple and .tasks is kept.");
+      expect(await dialog(page).locator("[data-workspace-footer]").textContent()).toContain("The database moves to .staple, and a backup copy of the old one is kept.");
       await pane.locator("[data-migrate-checkbox]").uncheck();
       expect(await verb(page).textContent()).toBe("Add to list");
       await verb(page).click();
       await expectVerdict(page, "created");
       expect(await pane.locator("[data-preview-eyebrow]").first().textContent()).toContain("Added to your list");
-      // Added in place: no .staple was made, the .tasks database is where it was.
+      // Added in place: no .staple was made, the .tasks database is where it was, and the files written are the ones listed.
       expect(existsSync(join(code, "billing-api", ".staple", "staple.db"))).toBe(false);
       expect(existsSync(join(code, "billing-api", ".tasks", "tasks.db"))).toBe(true);
+      expect(existsSync(join(code, "billing-api", ".tasks", "AGENTS.md"))).toBe(true);
+      expect(await pane.locator("[data-plan-line]").evaluateAll((els) => els.map((el) => el.getAttribute("data-plan-line")))).toEqual(["guide", "gitignore", "manifest"]);
       expect(listed()).toContain("billing-api");
     });
   });
@@ -311,7 +322,7 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
       await name.fill("reading-list");
       await expectVerdict(page, "create");
       const pane = dialog(page).locator("[data-preview-pane]");
-      await pane.getByText("New workspace, no folder").waitFor();
+      await pane.locator("[data-preview-eyebrow]").getByText("New workspace, no folder").waitFor();
       await pane.getByText("staple --ws reading-list next").waitFor();
       await pane.getByText("Not written. There is no project folder to put them in.").waitFor();
       await verb(page).click();
@@ -334,6 +345,10 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
       await dialog(page).locator('[data-discover="results"]').waitFor();
       const ready = dialog(page).locator('[data-found-group="ready"] [data-found-check]');
       expect(await ready.count()).toBe(2);
+      // The copy of acme-app is not offered as a move: its listed folder is still here.
+      expect(await dialog(page).locator('[data-found-group="moved"]').count()).toBe(0);
+      const copy = dialog(page).locator('[data-found-group="refused"] [data-found$="/acme-copy"]');
+      expect(await copy.textContent()).toContain("acme-app is on your list and its folder is still there.");
       expect(await verb(page).textContent()).toBe("Add 2 workspaces");
       // Unchecking one changes the verb; the group's box chooses them all again.
       await ready.first().uncheck();
@@ -395,6 +410,72 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
       } finally {
         hub.close();
       }
+    });
+  });
+
+  it("adds a workspace that lost its guide by writing exactly the file the preview listed", async () => {
+    await withPage(DESK, "&view=workspaces", async (page) => {
+      await openAdd(page);
+      await typePath(page, "~/code/bare-notes");
+      await expectVerdict(page, "register");
+      const pane = dialog(page).locator("[data-preview-pane]");
+      expect(await pane.locator("[data-plan-line]").evaluateAll((els) => els.map((el) => el.getAttribute("data-plan-line")))).toEqual(["add", "guide"]);
+      expect(await dialog(page).locator("[data-workspace-footer]").textContent()).toContain("Only the files listed are added.");
+      // Enter in the field and the verb together send one add.
+      let adds = 0;
+      page.on("request", (request) => {
+        if (request.url().endsWith("/api/hub/workspaces/add")) adds += 1;
+      });
+      // A clicked row, then Enter twice in the field: the field's Enter presses the verb, once.
+      await typePath(page, "~/code/");
+      await dialog(page).locator('[data-folder="bare-notes"]').click();
+      await expectVerdict(page, "register");
+      await expect.poll(() => verb(page).getAttribute("aria-disabled")).toBeNull();
+      await dialog(page).locator("[data-path-field]").focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await expectVerdict(page, "created");
+      expect(adds).toBe(1);
+      expect(await pane.locator("[data-plan-line]").evaluateAll((els) => els.map((el) => el.getAttribute("data-plan-line")))).toEqual(["guide"]);
+      expect(existsSync(join(code, "bare-notes", ".staple", "AGENTS.md"))).toBe(true);
+      // Focus lands on Open once; moving it elsewhere sticks.
+      await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-workspace-open"))).toBe("bare-notes");
+      await dialog(page).locator("[data-workspace-another]").focus();
+      await page.waitForTimeout(1200);
+      expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-workspace-another"))).toBe(true);
+    });
+  });
+
+  it("keeps the Name field while it is typed in, and Escape asks before losing it", async () => {
+    await withPage(DESK, "&view=workspaces", async (page) => {
+      await openAdd(page);
+      await typePath(page, "~/code/tools");
+      await expectVerdict(page, "create");
+      const pane = dialog(page).locator("[data-preview-pane]");
+      await pane.locator("summary").getByText("Details").click();
+      const name = pane.locator("[data-preview-name]");
+      await name.click();
+      await name.selectText();
+      await page.keyboard.type("toolbox", { delay: 40 });
+      expect(await name.inputValue()).toBe("toolbox");
+      expect(await name.evaluate((el) => el === document.activeElement)).toBe(true);
+      await expect.poll(() => pane.locator("[data-preview-identity]").textContent()).toContain("toolbox");
+      // A name taken on the list is said where it is typed, and renaming clears it.
+      await name.fill("acme-app");
+      await pane.getByText("acme-app is already on your list. Choose another name.").waitFor();
+      expect(await verb(page).getAttribute("aria-disabled")).toBe("true");
+      await name.fill("toolbox");
+      await expectVerdict(page, "create");
+      expect(await verb(page).getAttribute("aria-disabled")).toBeNull();
+      // Escape asks first, Keep editing stays, a second Escape closes.
+      await page.keyboard.press("Escape");
+      await dialog(page).locator("[data-close-ask]").waitFor();
+      await dialog(page).getByRole("button", { name: "Keep editing" }).click();
+      await dialog(page).locator("[data-close-ask]").waitFor({ state: "detached" });
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await dialog(page).waitFor({ state: "detached" });
+      expect(existsSync(join(code, "tools", ".staple"))).toBe(false);
     });
   });
 

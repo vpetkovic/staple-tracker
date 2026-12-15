@@ -7,7 +7,7 @@
  * falls back to the reason only where the copy deck has no sentence of its own (a conflict, a
  * folder that needs repair).
  */
-import type { WorkspaceClassification, WorkspaceVerdict } from "./types";
+import type { WorkspaceVerdict } from "./types";
 
 /** The eyebrow's icon, by name; the component maps it to a glyph. */
 export type VerdictIcon =
@@ -71,6 +71,8 @@ export function verdictWords(verdict: WorkspaceVerdict, options: { migrate?: boo
   const none: VerdictAction = { kind: "none" };
   const base = { lead: null, sub: null, fieldError: null } satisfies Partial<VerdictWords>;
   const created = "Nothing is written until you choose Create workspace.";
+  /** An existing workspace's consent: nothing changes, or only the files the preview lists are written. */
+  const keeps = (verb: string) => (verdict.writes.length > 0 ? `Nothing is written until you choose ${verb}. Only the files listed are added.` : "Nothing in the folder changes.");
   switch (verdict.classification) {
     case "create":
       return verdict.workspace?.layout === "global"
@@ -97,7 +99,7 @@ export function verdictWords(verdict: WorkspaceVerdict, options: { migrate?: boo
         footer: "Choose another name to continue.",
       };
     case "register":
-      return { ...base, eyebrow: "Existing workspace", icon: "folder-check", verb: "Add to list", action: confirm, footer: "Nothing in the folder changes." };
+      return { ...base, eyebrow: "Existing workspace", icon: "folder-check", verb: "Add to list", action: confirm, footer: keeps("Add to list") };
     case "registered":
       return {
         ...base,
@@ -114,7 +116,7 @@ export function verdictWords(verdict: WorkspaceVerdict, options: { migrate?: boo
         icon: "history",
         verb: options.migrate ? "Move and add" : "Add to list",
         action: confirm,
-        footer: options.migrate ? "The database is copied to .staple and .tasks is kept." : "Nothing in the folder changes.",
+        footer: options.migrate ? "The database moves to .staple, and a backup copy of the old one is kept." : keeps("Add to list"),
       };
     case "resume":
       return {
@@ -124,7 +126,7 @@ export function verdictWords(verdict: WorkspaceVerdict, options: { migrate?: boo
         lead: "A move to .staple was interrupted here.",
         verb: "Finish the move",
         action: confirm,
-        footer: "Picks up where it stopped. .tasks is kept.",
+        footer: "Picks up where it stopped.",
       };
     case "absent_match":
       return {
@@ -134,7 +136,7 @@ export function verdictWords(verdict: WorkspaceVerdict, options: { migrate?: boo
         lead: locate ? `This is ${slug}.` : null,
         verb: "Attach here",
         action: confirm,
-        footer: verdict.writes.length > 0 ? "Nothing is written until you choose Attach here." : "Nothing in the folder changes.",
+        footer: keeps("Attach here"),
       };
     case "absent_mismatch":
       return {
@@ -152,10 +154,10 @@ export function verdictWords(verdict: WorkspaceVerdict, options: { migrate?: boo
         ...base,
         eyebrow: "Moved workspace",
         icon: "map-pin",
-        lead: verdict.listed?.path ? `Was at ${verdict.listed.path}` : null,
+        lead: verdict.listed?.path ? `Was at ${folderOfDatabase(verdict.listed.path)}` : null,
         verb: "Use this location",
         action: confirm,
-        footer: "Nothing in the folder changes.",
+        footer: keeps("Use this location"),
       };
     case "worktree": {
       const owner = verdict.redirect?.workspace ?? null;
@@ -186,15 +188,17 @@ export function verdictWords(verdict: WorkspaceVerdict, options: { migrate?: boo
       };
     }
     case "conflict":
-      return {
-        ...base,
-        eyebrow: "Cannot be added",
-        icon: "ban",
-        lead: verdict.reason,
-        verb: locate ? "Use this location" : "Add to list",
-        action: none,
-        footer: "Two workspaces cannot share a name or a prefix.",
-      };
+      return locate
+        ? { ...base, eyebrow: "A different workspace", icon: "ban", lead: verdict.reason, verb: "Use this location", action: none, footer: "Locate needs a folder that already holds this workspace." }
+        : {
+            ...base,
+            eyebrow: "Cannot be added",
+            icon: "ban",
+            lead: verdict.reason,
+            verb: "Add to list",
+            action: none,
+            footer: /prefix/i.test(verdict.reason) ? "Two workspaces cannot share a prefix." : "Two workspaces cannot share a name.",
+          };
     case "blocked":
       return {
         ...base,
@@ -261,11 +265,17 @@ export function statsLine(stats: WorkspaceVerdict["stats"], now: Date = new Date
 }
 
 /** What each file the add writes is for. */
-export const WRITE_CAPTIONS: Record<"database" | "guide" | "gitignore", string> = {
+export const WRITE_CAPTIONS: Record<"database" | "guide" | "gitignore" | "manifest", string> = {
   database: "Your tasks, in one file",
   guide: "How coding agents use this workspace",
   gitignore: "Keeps the database out of Git",
+  manifest: "Its identity, so a clone finds it again",
 };
+
+/** The project folder a registered database path belongs to. */
+export function folderOfDatabase(path: string): string {
+  return path.replace(/\/(\.staple\/staple|\.tasks\/tasks)\.db$/, "");
+}
 
 /** The `.gitignore` line, switched off. */
 export const GITIGNORE_OFF = "The database would be committed with your code";
@@ -277,5 +287,3 @@ export function writeLabel(path: string, folder: string | null, home?: string): 
   return path;
 }
 
-/** The classifications whose verb is the add (or locate) itself. */
-export const CONFIRMING: ReadonlySet<WorkspaceClassification> = new Set(["create", "register", "legacy", "resume", "absent_match", "moved", "git_subdir"]);

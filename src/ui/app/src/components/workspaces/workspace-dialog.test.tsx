@@ -190,9 +190,20 @@ describe("Find in a folder's checklist", () => {
     expect([...defaultChoice(candidates)]).toEqual(["/c/snippets", "/c/infra"]);
   });
 
+  it("refuses a second copy of a workspace still on this computer instead of offering it as moved", () => {
+    const available = new Set(["infra"]);
+    expect(discoverGroups(candidates, available).find((g) => g.key === "moved")).toBeUndefined();
+    expect(discoverGroups(candidates, available).find((g) => g.key === "refused")!.rows.map((r) => r.slug)).toContain("infra");
+    expect([...defaultChoice(candidates, available)]).toEqual(["/c/snippets"]);
+    expect(refusalWords(candidates[1]!, available)).toBe("infra is on your list and its folder is still there. Staple will not choose between two copies.");
+  });
+
   it("says why one cannot be added, and counts the search", () => {
     expect(refusalWords(candidates[3]!)).toBe("Two task databases, .staple and .tasks. Staple will not choose one.");
-    expect(refusalWords(candidates[5]!)).toBe("Its slug is registered with a different prefix.");
+    expect(refusalWords(candidates[5]!)).toBe("A workspace with this name is on your list with another task prefix.");
+    expect(refusalWords(candidates[4]!)).toBe("It is in a place that cannot be a workspace.");
+    // A register failure is worded by its state, never by the server's sentence.
+    expect(refusalWords({ state: "failed", reason: "the hub registers docs-site elsewhere", slug: "docs-site" })).not.toMatch(/hub|registry|fleet/);
     expect(refusalWords(found("/x", "in-migration", false))).toBe("A move to .staple is unfinished here.");
     expect(discoverProgress({ scannedDirs: 1284, candidates: candidates.slice(0, 5) })).toBe("1,284 folders read · 5 found");
     expect(discoverReport({ scannedDirs: 3912, elapsedMs: 4100, deniedCount: 2, truncated: true, limitReached: false, maxDepth: 6 })).toBe(
@@ -241,8 +252,25 @@ describe("the words for every verdict", () => {
   });
 
   it("changes the legacy verb and consent when the move is opted into", () => {
-    expect(verdictWords(SAMPLES.legacy, { migrate: true })).toMatchObject({ verb: "Move and add", footer: "The database is copied to .staple and .tasks is kept." });
+    expect(verdictWords(SAMPLES.legacy, { migrate: true })).toMatchObject({ verb: "Move and add", footer: "The database moves to .staple, and a backup copy of the old one is kept." });
     expect(verdictWords(SAMPLES.legacy, { migrate: false })).toMatchObject({ verb: "Add to list", footer: "Nothing in the folder changes." });
+  });
+
+  it("says when adding an existing workspace writes the files it lacks", () => {
+    const lacking = verdict("register", { writes: [{ path: "/home/me/code/acme-app/.staple/AGENTS.md", role: "guide", optional: false }] });
+    expect(verdictWords(SAMPLES.register).footer).toBe("Nothing in the folder changes.");
+    expect(verdictWords(lacking).footer).toBe("Nothing is written until you choose Add to list. Only the files listed are added.");
+    const html = renderToStaticMarkup(<VerdictPane verdict={lacking} choices={{ gitignore: true, migrate: false, name: "" }} actions={{ onChoices: () => {}, onBrowse: () => {}, onNested: () => {}, onWithoutFolder: () => {}, onCheckAgain: () => {} }} git={false} home={null} />);
+    expect(html).toContain(".staple/AGENTS.md");
+    expect(html).not.toContain("Untouched");
+  });
+
+  it("words a locate that points at another workspace as a mismatch, not as adding", () => {
+    expect(verdictWords(verdict("conflict", { intent: "locate", reason: "This folder holds docs-site (DOC), not infra-ops (INF)." }))).toMatchObject({
+      eyebrow: "A different workspace",
+      footer: "Locate needs a folder that already holds this workspace.",
+    });
+    expect(verdictWords(SAMPLES.conflict).footer).toBe("Two workspaces cannot share a prefix.");
   });
 
   it("sends a worktree with no listed workspace to its main checkout", () => {
@@ -279,9 +307,16 @@ describe("the words for every verdict", () => {
   });
 
   it("lists exactly the files the add wrote", () => {
-    expect(writtenFiles(SAMPLES.create, { created: true, guideWritten: true, gitignoreWritten: false, migrated: false }).map((f) => f.role)).toEqual(["database", "guide"]);
-    expect(writtenFiles(SAMPLES.legacy, { created: false, guideWritten: false, gitignoreWritten: false, migrated: true })).toEqual([{ path: "/home/me/code/acme-app/.staple/staple.db", role: "database" }]);
-    expect(writtenFiles(SAMPLES.register, { created: false, guideWritten: false, gitignoreWritten: false, migrated: false })).toEqual([]);
+    const at = { workspace: { dbPath: "/home/me/code/acme-app/.staple/staple.db" } };
+    expect(writtenFiles(SAMPLES.create, { ...at, created: true, guideWritten: true, gitignoreWritten: false, migrated: false }).map((f) => f.role)).toEqual(["database", "guide"]);
+    expect(writtenFiles(SAMPLES.legacy, { ...at, created: false, guideWritten: true, gitignoreWritten: false, migrated: true })).toEqual([
+      { path: "/home/me/code/acme-app/.staple/staple.db", role: "database" },
+      { path: "/home/me/code/acme-app/.staple/AGENTS.md", role: "guide" },
+    ]);
+    expect(writtenFiles(SAMPLES.register, { ...at, created: false, guideWritten: false, gitignoreWritten: false, migrated: false })).toEqual([]);
+    // A companion the preview said was missing is listed with the guide the add reports.
+    const lacking = verdict("register", { writes: [{ path: "/home/me/code/acme-app/.staple/repository.json", role: "manifest", optional: false }] });
+    expect(writtenFiles(lacking, { ...at, created: false, guideWritten: true, gitignoreWritten: true, migrated: false }).map((f) => f.role)).toEqual(["guide", "gitignore", "manifest"]);
   });
 });
 

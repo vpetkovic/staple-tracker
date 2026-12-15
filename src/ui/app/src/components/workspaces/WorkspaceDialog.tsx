@@ -185,20 +185,22 @@ function CancelButton({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The files an add wrote, from what the preview listed and what the add said it did. */
-export function writtenFiles(verdict: WorkspaceVerdict, result: Pick<WorkspaceAddResult, "created" | "guideWritten" | "gitignoreWritten" | "migrated">): CreatedView["files"] {
+/**
+ * The files an add wrote, from what the add says it did: the database when it was made or
+ * moved, the guide and the ignore file when written, all beside the database the add opened.
+ * The manifest is listed when the preview said it was missing (the add writes a missing one).
+ */
+export function writtenFiles(
+  verdict: WorkspaceVerdict,
+  result: Pick<WorkspaceAddResult, "created" | "guideWritten" | "gitignoreWritten" | "migrated"> & { workspace: { dbPath: string } },
+): CreatedView["files"] {
+  const dbPath = result.workspace.dbPath;
+  const dir = dbPath.slice(0, dbPath.lastIndexOf("/"));
   const files: CreatedView["files"] = [];
-  const of = (role: "database" | "guide" | "gitignore") => verdict.writes.find((w) => w.role === role)?.path;
-  if (result.created) {
-    const db = of("database") ?? verdict.workspace?.dbPath;
-    if (db) files.push({ path: db, role: "database" });
-  } else if (result.migrated && verdict.migration) {
-    files.push({ path: verdict.migration.to, role: "database" });
-  }
-  const guide = of("guide");
-  if (result.guideWritten && guide) files.push({ path: guide, role: "guide" });
-  const ignore = of("gitignore");
-  if (result.gitignoreWritten && ignore) files.push({ path: ignore, role: "gitignore" });
+  if (result.created || result.migrated) files.push({ path: dbPath, role: "database" });
+  if (result.guideWritten) files.push({ path: `${dir}/AGENTS.md`, role: "guide" });
+  if (result.gitignoreWritten) files.push({ path: `${dir}/.gitignore`, role: "gitignore" });
+  if (!result.migrated && verdict.writes.some((w) => w.role === "manifest")) files.push({ path: `${dir}/repository.json`, role: "manifest" });
   return files;
 }
 
@@ -216,18 +218,29 @@ function refusalOf(error: unknown): { message: string; stale: boolean } {
   return { message: describeRefusal(error).message, stale };
 }
 
+/** Focus lands on "Open <slug>" once, when the add finishes; later moves are the person's. */
+function useFocusOnDone(done: unknown): React.RefObject<HTMLButtonElement | null> {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (done) ref.current?.focus();
+  }, [done]);
+  return ref;
+}
+
 /** "From a folder", and Locate (`locate` names the listed workspace to find). */
-function FolderFlow({ locate, onClose, onWithoutFolder, verbRef }: { locate: string | null; onClose: () => void; onWithoutFolder: () => void; verbRef: React.Ref<HTMLButtonElement> }) {
+function FolderFlow({ locate, onClose, onWithoutFolder, onDirty, verbRef }: { locate: string | null; onClose: () => void; onWithoutFolder: () => void; onDirty: (dirty: boolean) => void; verbRef: React.Ref<HTMLButtonElement> }) {
   const session = useSessionNav();
   const desk = useIsDesk();
   const sentenceId = useId();
   const browser = useFolderBrowser("~");
   const [done, setDone] = useState<CreatedView | null>(null);
+  const openRef = useFocusOnDone(done);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [step, setStep] = useState<"choose" | "preview">("choose");
-  const target = done ? null : browser.target;
+  // Nothing is asked about until the person points somewhere: the home folder they open on is no project.
+  const target = done || !browser.state.touched ? null : browser.target;
   // The choices belong to one target: pointing elsewhere starts again from the defaults.
   const [held, setHeld] = useState<{ target: string | null; choices: PreviewChoices; nested: boolean }>({ target: null, choices: { gitignore: true, migrate: false, name: "" }, nested: false });
   const fresh = held.target === target;
@@ -236,6 +249,7 @@ function FolderFlow({ locate, onClose, onWithoutFolder, verbRef }: { locate: str
   const setChoices = (next: Partial<PreviewChoices>) => setHeld({ target, choices: { ...choices, ...next }, nested });
 
   useEffect(() => setFailure(null), [target]);
+  useEffect(() => onDirty(choices.name.trim() !== "" && !done), [choices.name, done, onDirty]);
 
   const ask: WorkspaceInspectAsk | null = useMemo(() => {
     if (!target || parseTyped(target).kind !== "path") return null;
@@ -244,9 +258,18 @@ function FolderFlow({ locate, onClose, onWithoutFolder, verbRef }: { locate: str
     return { intent: "add", path: target, ...(name ? { slug: name } : {}), ...(nested ? { nested: true } : {}) };
   }, [target, locate, choices.name, nested]);
   const inspect = useInspect(ask, nonce);
-  const verdict = inspect.kind === "ready" ? inspect.verdict : null;
+  const ready = inspect.kind === "ready" ? inspect.verdict : null;
+  // A re-check of the same folder (a name typed in Details, "Make this folder its own workspace")
+  // keeps the last verdict on screen, so the field being typed in stays; the verb waits for the answer.
+  const [kept, setKept] = useState<{ target: string; verdict: WorkspaceVerdict } | null>(null);
+  useEffect(() => {
+    if (ready && target) setKept({ target, verdict: ready });
+    // Pointing elsewhere forgets it, so coming back never shows an old answer while the new one is asked.
+    else setKept((held) => (held && held.target !== target ? null : held));
+  }, [ready, target]);
+  const verdict = ready ?? (inspect.kind === "checking" && kept && kept.target === target ? kept.verdict : null);
   const words = verdict ? verdictWords(verdict, { migrate: choices.migrate }) : null;
-  const fieldError = words?.fieldError ?? (inspect.kind === "error" ? inspect.message : null);
+  const fieldError = browser.state.listError ?? words?.fieldError ?? (inspect.kind === "error" ? inspect.message : null);
 
   const browseTo = useCallback((path: string) => {
     const parent = parentPath(path);
@@ -265,28 +288,30 @@ function FolderFlow({ locate, onClose, onWithoutFolder, verbRef }: { locate: str
       browseTo(action.path);
       return;
     }
-    if (action.kind !== "confirm" || !verdict || inspect.kind !== "ready" || !inspect.ticket) return;
+    if (action.kind !== "confirm" || busy || !ready || inspect.kind !== "ready" || !inspect.ticket) return;
     const ticket = inspect.ticket;
+    const previewed = ready;
     setBusy(true);
     setFailure(null);
-    const shown = verdict.displayPath ?? verdict.path;
+    const shown = previewed.displayPath ?? previewed.path;
     const run = locate
       ? locateInspectedWorkspace(ticket).then((result) => ({ slug: result.workspace.slug, prefix: result.workspace.prefix, created: false, located: true, files: [], warnings: [] as string[] }))
       : addInspectedWorkspace(ticket, {
-          ...(verdict.writes.some((w) => w.role === "gitignore") ? { gitignore: choices.gitignore } : {}),
-          ...(verdict.classification === "legacy" ? { migrate: choices.migrate } : {}),
+          // Always said: an ignore file the preview did not list is never written.
+          gitignore: previewed.writes.some((w) => w.role === "gitignore") ? choices.gitignore : false,
+          ...(previewed.classification === "legacy" ? { migrate: choices.migrate } : {}),
         }).then((result) => ({
           slug: result.workspace.slug,
           prefix: result.workspace.prefix,
           created: result.created,
           located: false,
-          files: writtenFiles(verdict, result),
+          files: writtenFiles(previewed, result),
           warnings: [...result.warnings, ...(result.hubError ? [result.hubError] : [])],
         }));
     run.then(
       (outcome) => {
         setBusy(false);
-        setDone({ ...outcome, path: shown, folder: verdict.path, global: false });
+        setDone({ ...outcome, path: shown, folder: previewed.path, global: false });
         setStep("preview");
         browser.reload();
         // The list moved: the switcher, the rail and the Workspaces page behind the dialog follow.
@@ -303,11 +328,11 @@ function FolderFlow({ locate, onClose, onWithoutFolder, verbRef }: { locate: str
 
   const git = browser.targetEntry?.git ?? false;
   const right = done ? (
-    <PreviewRegion announce={`${done.located ? "Located" : done.created ? "Created" : "Added"} ${done.slug}`}>
+    <PreviewRegion fadeKey="done" announce={`${done.located ? "Located" : done.created ? "Created" : "Added"} ${done.slug}`}>
       <CreatedPane view={done} git={git} home={browser.home} />
     </PreviewRegion>
   ) : (
-    <PreviewRegion announce={verdict && !fieldError ? `${words!.eyebrow}. ${words!.lead ?? ""}` : ""}>
+    <PreviewRegion fadeKey={target ?? ""} announce={verdict && !fieldError ? `${words!.eyebrow}. ${words!.lead ?? ""}` : ""}>
       {verdict && !fieldError ? (
         <VerdictPane
           verdict={verdict}
@@ -324,6 +349,13 @@ function FolderFlow({ locate, onClose, onWithoutFolder, verbRef }: { locate: str
         />
       ) : inspect.kind === "checking" ? (
         <CheckingPane slow={inspect.slow} />
+      ) : target === null ? (
+        <div data-verdict="none" className="flex flex-col gap-2">
+          <Eyebrow icon={locate ? "map-pin" : "folder-plus"}>{locate ? "Locate" : "Add workspace"}</Eyebrow>
+          <p className="m-0 text-body text-text-secondary">
+            {locate ? `Choose the folder that holds ${locate} now. Staple shows what it finds there before anything changes.` : "Choose a folder, or type its path, to see what Staple will do with it. Nothing is written until you confirm."}
+          </p>
+        </div>
       ) : null}
       {failure ? (
         <Notice tone="danger" className="mt-4" data-workspace-failure="">
@@ -381,8 +413,7 @@ function FolderFlow({ locate, onClose, onWithoutFolder, verbRef }: { locate: str
               type="button"
               className="h-9"
               data-workspace-open={done.slug}
-              autoFocus
-              ref={(el) => el?.focus()}
+              ref={openRef}
               onClick={() => {
                 session.setWs(done.slug);
                 onClose();
@@ -430,7 +461,7 @@ function FolderFlow({ locate, onClose, onWithoutFolder, verbRef }: { locate: str
 }
 
 /** "Without a folder": a name, and the workspace Staple keeps in its own folder. */
-function GlobalFlow({ onClose, verbRef }: { onClose: () => void; verbRef: React.Ref<HTMLButtonElement> }) {
+function GlobalFlow({ onClose, onDirty, verbRef }: { onClose: () => void; onDirty: (dirty: boolean) => void; verbRef: React.Ref<HTMLButtonElement> }) {
   const session = useSessionNav();
   const desk = useIsDesk();
   const id = useId();
@@ -438,6 +469,7 @@ function GlobalFlow({ onClose, verbRef }: { onClose: () => void; verbRef: React.
   const [name, setName] = useState("");
   const [home, setHome] = useState<string | null>(null);
   const [done, setDone] = useState<CreatedView | null>(null);
+  const openRef = useFocusOnDone(done);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -453,6 +485,7 @@ function GlobalFlow({ onClose, verbRef }: { onClose: () => void; verbRef: React.
   }, []);
 
   const trimmed = name.trim();
+  useEffect(() => onDirty(trimmed !== "" && !done), [trimmed, done, onDirty]);
   const ask: WorkspaceInspectAsk | null = useMemo(() => (trimmed && !done ? { intent: "add", global: true, slug: trimmed } : null), [trimmed, done]);
   const inspect = useInspect(ask, nonce);
   const verdict = inspect.kind === "ready" ? inspect.verdict : null;
@@ -460,7 +493,7 @@ function GlobalFlow({ onClose, verbRef }: { onClose: () => void; verbRef: React.
   const nameError = taken ? (verdict!.listed ? `${verdict!.listed.slug} is already on your list.` : verdict!.reason) : inspect.kind === "error" ? inspect.message : null;
 
   const create = () => {
-    if (inspect.kind !== "ready" || !inspect.ticket || !verdict?.workspace) return;
+    if (busy || inspect.kind !== "ready" || !inspect.ticket || verdict?.classification !== "create" || !verdict.workspace) return;
     setBusy(true);
     setFailure(null);
     addInspectedWorkspace(inspect.ticket).then(
@@ -525,7 +558,7 @@ function GlobalFlow({ onClose, verbRef }: { onClose: () => void; verbRef: React.
       <CreatedPane view={done} git={false} home={home} />
     </PreviewRegion>
   ) : (
-    <PreviewRegion announce={verdict ? verdict.classification : ""}>
+    <PreviewRegion fadeKey="global" announce={verdict ? [verdictWords(verdict).eyebrow, nameError ?? ""].filter(Boolean).join(". ") : ""}>
       {verdict && verdict.workspace ? (
         <VerdictPane
           verdict={verdict}
@@ -585,7 +618,7 @@ function GlobalFlow({ onClose, verbRef }: { onClose: () => void; verbRef: React.
               type="button"
               className="h-9"
               data-workspace-open={done.slug}
-              ref={(el) => el?.focus()}
+              ref={openRef}
               onClick={() => {
                 session.setWs(done.slug);
                 onClose();
@@ -628,7 +661,9 @@ function FindFlow({ onClose, onAddFolder, verbRef }: { onClose: () => void; onAd
     // `browser` changes identity per render; its reload does not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browser.reload, session]);
-  const discover = useDiscover(onAdded);
+  // The slugs that open here: a "moved" row for one of them is a second copy, not a move.
+  const available = useMemo(() => new Set(session.workspaces.map((w) => w.slug)), [session.workspaces]);
+  const discover = useDiscover(onAdded, available);
   const [step, setStep] = useState<"choose" | "preview">("choose");
   const stage = discover.stage;
   const foot = discoverFooter(stage);
@@ -655,7 +690,7 @@ function FindFlow({ onClose, onAddFolder, verbRef }: { onClose: () => void; onAd
     }
   };
 
-  const right = <DiscoverPane stage={stage} root={root} home={browser.home} onToggle={discover.toggle} onChange={() => { discover.reset(); setStep("choose"); }} onAddFolder={onAddFolder} />;
+  const right = <DiscoverPane stage={stage} root={root} home={browser.home} available={available} onToggle={discover.toggle} onChange={() => { discover.reset(); setStep("choose"); }} onAddFolder={onAddFolder} />;
   const verb = <Verb label={foot.verb} enabled={foot.enabled && (foot.kind !== "search" || rootOk)} busy={stage.stage === "results" && stage.adding} onPress={press} describedBy={sentenceId} verbRef={verbRef} wide={!desk} />;
   return (
     <Frame
@@ -740,8 +775,18 @@ export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceD
   const locate = request.mode === "locate" ? request.slug : null;
   const [tab, setTab] = useState<Tab>(request.mode === "locate" ? "folder" : request.mode);
   const verbRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
   const { title, description } = workspaceDialogTitle(request);
   const close = () => onOpenChange(false);
+  // Escape asks first only when a name was typed: that is the one thing closing would lose.
+  const dirty = useRef(false);
+  const onDirty = useCallback((next: boolean) => {
+    dirty.current = next;
+  }, []);
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (asking) keepRef.current?.focus();
+  }, [asking]);
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
@@ -749,6 +794,12 @@ export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceD
         data-workspace-dialog={locate ? "locate" : tab}
         className={cn("flex flex-col gap-0 overflow-hidden p-0 md:h-[min(40rem,calc(100dvh-2rem))] sm:max-w-[57.5rem]", PHONE_SHEET_CLASS, "max-md:overflow-hidden max-md:pb-[env(safe-area-inset-bottom)]")}
         onCloseAutoFocus={focusBack}
+        onEscapeKeyDown={(event) => {
+          if (dirty.current && !asking) {
+            event.preventDefault();
+            setAsking(true);
+          }
+        }}
         onKeyDown={(event) => {
           // Ctrl or Cmd+Enter presses the verb.
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -763,7 +814,14 @@ export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceD
             {locate ? <DialogDescription className="truncate text-label text-text-tertiary max-md:hidden">{description}</DialogDescription> : <DialogDescription className="sr-only">{description}</DialogDescription>}
           </div>
           {locate ? null : (
-            <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)}>
+            <Tabs
+              value={tab}
+              onValueChange={(value) => {
+                dirty.current = false;
+                setAsking(false);
+                setTab(value as Tab);
+              }}
+            >
               <TabsList aria-label="Ways to add a workspace" className="max-md:w-full pointer-coarse:h-10">
                 {WORKSPACE_TABS.map((item) => (
                   <TabsTrigger key={item.key} value={item.key} data-workspace-tab={item.key} className="pointer-coarse:h-[34px] pointer-coarse:min-h-0">
@@ -774,16 +832,27 @@ export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceD
             </Tabs>
           )}
         </header>
+        {asking ? (
+          <div data-close-ask role="alertdialog" aria-label="Close Add workspace?" className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-surface-sunken px-6 py-2 text-label text-text-secondary max-md:px-4">
+            <span className="min-w-0 flex-1">Close and lose the name you typed?</span>
+            <Button ref={keepRef} type="button" variant="outline" size="sm" onClick={() => setAsking(false)}>
+              Keep editing
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={close}>
+              Close
+            </Button>
+          </div>
+        ) : null}
         {tab === "link" && !locate ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5 max-md:px-4">
             <ShareLinkForm onDone={close} />
           </div>
         ) : tab === "global" && !locate ? (
-          <GlobalFlow key="global" onClose={close} verbRef={verbRef} />
+          <GlobalFlow key="global" onClose={close} onDirty={onDirty} verbRef={verbRef} />
         ) : tab === "find" && !locate ? (
           <FindFlow key="find" onClose={close} onAddFolder={() => setTab("folder")} verbRef={verbRef} />
         ) : (
-          <FolderFlow key={locate ?? "folder"} locate={locate} onClose={close} onWithoutFolder={() => setTab("global")} verbRef={verbRef} />
+          <FolderFlow key={locate ?? "folder"} locate={locate} onClose={close} onWithoutFolder={() => setTab("global")} onDirty={onDirty} verbRef={verbRef} />
         )}
       </DialogContent>
     </Dialog>

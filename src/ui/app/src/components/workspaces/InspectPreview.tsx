@@ -34,7 +34,7 @@ import { Input } from "@/components/ui/input";
 import { ApiError, inspectWorkspace, type WorkspaceInspectAsk } from "@/lib/api";
 import type { WorkspaceConsentTicket, WorkspaceVerdict } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { GITIGNORE_OFF, numberingLine, prefixLine, statsLine, verdictWords, writeLabel, WRITE_CAPTIONS, type VerdictIcon } from "@/lib/workspace-text";
+import { folderOfDatabase, GITIGNORE_OFF, numberingLine, prefixLine, statsLine, verdictWords, writeLabel, WRITE_CAPTIONS, type VerdictIcon } from "@/lib/workspace-text";
 
 const ICONS: Record<VerdictIcon, ComponentType<{ className?: string; "aria-hidden"?: boolean }>> = {
   "folder-plus": FolderPlus,
@@ -232,7 +232,7 @@ export function VerdictPane({
   const folder = verdict.path;
   const shown = verdict.displayPath ?? verdict.path;
   const global = ws?.layout === "global" || (verdict.path === null && verdict.intent === "add");
-  const creating = c === "create" || c === "git_subdir" || c === "name_taken" || (c === "absent_match" && verdict.writes.length > 0);
+  const creating = c === "create" || c === "git_subdir" || c === "name_taken" || (c === "absent_match" && verdict.writes.some((w) => w.role === "database"));
   const locate = verdict.intent === "locate";
 
   const writesList = verdict.writes.map((write) => {
@@ -244,12 +244,14 @@ export function VerdictPane({
       caption: off ? GITIGNORE_OFF : WRITE_CAPTIONS[write.role],
       warn: off,
       end: write.optional ? (
-        <Switch checked={choices.gitignore} onCheckedChange={(gitignore) => actions.onChoices({ gitignore })} label="Write .staple/.gitignore" data-gitignore-switch="" />
+        <Switch checked={choices.gitignore} onCheckedChange={(gitignore) => actions.onChoices({ gitignore })} label={`Write ${writeLabel(write.path, folder)}`} data-gitignore-switch="" />
       ) : undefined,
     };
   });
 
   const untouched = (what: string) => ({ key: "untouched", mark: "minus" as Mark, main: <Words>{what}</Words>, caption: "Untouched" });
+  /** What adding an existing workspace writes beside its database: the companions it lacks, or nothing. */
+  const companions = writesList.length > 0 ? writesList : [untouched("Files in this folder")];
 
   let body: ReactNode = null;
   if (global && (c === "create" || c === "name_taken") && ws) {
@@ -277,10 +279,14 @@ export function VerdictPane({
       </>
     );
   } else if (c === "register" && ws) {
-    body = <PlanList title="Staple will" lines={[{ key: "add", mark: "plus", main: <Words>Add {ws.slug} to your list</Words>, caption: "It opens where it is" }, untouched("Files in this folder")]} />;
+    body = <PlanList title="Staple will" lines={[{ key: "add", mark: "plus", main: <Words>Add {ws.slug} to your list</Words>, caption: "It opens where it is" }, ...companions]} />;
   } else if (c === "legacy" && ws) {
     const from = writeLabel(verdict.migration?.from ?? ws.dbPath, folder);
     const to = writeLabel(verdict.migration?.to ?? "", folder);
+    // Moved, the companions land beside the new database instead.
+    const fromDir = (verdict.migration?.from ?? "").replace(/\/[^/]*$/, "");
+    const toDir = (verdict.migration?.to ?? "").replace(/\/[^/]*$/, "");
+    const movedCompanions = writesList.map((line, index) => ({ ...line, main: writeLabel(verdict.writes[index]!.path.replace(fromDir, toDir), folder) }));
     body = (
       <>
         <PlanList
@@ -289,10 +295,10 @@ export function VerdictPane({
             choices.migrate
               ? [
                   { key: "add", mark: "plus", main: <Words>Add {ws.slug} to your list</Words> },
-                  { key: "move", mark: "plus", main: to, caption: `Copied from ${from}` },
-                  { key: "kept", mark: "minus", main: from, caption: "Kept as a backup" },
+                  { key: "move", mark: "plus", main: to, caption: `Moved from ${from}, with a backup copy of the old one kept` },
+                  ...movedCompanions,
                 ]
-              : [{ key: "add", mark: "plus", main: <Words>Add {ws.slug} to your list</Words>, caption: "It opens where it is" }, { key: "kept", mark: "minus", main: from, caption: "Untouched" }]
+              : [{ key: "add", mark: "plus", main: <Words>Add {ws.slug} to your list</Words>, caption: "It opens where it is" }, ...writesList, { key: "kept", mark: "minus", main: from, caption: "Untouched" }]
           }
         />
         <label className="flex cursor-pointer items-start gap-2.5">
@@ -309,7 +315,7 @@ export function VerdictPane({
               Move it to <code className="font-mono">{to || ".staple/staple.db"}</code>
             </span>
             <span id={`${id}-migrate-help`} className="text-label text-text-tertiary">
-              Copies the database to the new place and keeps .tasks as a backup. You can also do this later.
+              Moves the database to the new place and keeps a backup copy of the old one. You can also do this later.
             </span>
           </span>
         </label>
@@ -321,14 +327,15 @@ export function VerdictPane({
         title="Staple will"
         lines={[
           { key: "finish", mark: "plus", main: <Words>Finish the move to {writeLabel(verdict.migration?.to ?? "", folder) || ".staple/staple.db"}</Words> },
-          { key: "kept", mark: "minus", main: writeLabel(verdict.migration?.from ?? "", folder) || ".tasks/tasks.db", caption: "Kept" },
+          { key: "kept", mark: "minus", main: writeLabel(verdict.migration?.from ?? "", folder) || ".tasks/tasks.db", caption: "Its backup is kept" },
         ]}
       />
     );
   } else if (c === "moved" && ws) {
-    body = <PlanList title="Staple will" lines={[{ key: "move", mark: "plus", main: <Words>Update {ws.slug}'s location on your list</Words>, caption: verdict.listed?.path ? `Was at ${verdict.listed.path}` : undefined }, untouched("Files in this folder")]} />;
+    const was = verdict.listed?.path ? writeLabel(folderOfDatabase(verdict.listed.path), null, home ?? undefined) : null;
+    body = <PlanList title="Staple will" lines={[{ key: "move", mark: "plus", main: <Words>Update {ws.slug}'s location on your list</Words>, caption: was ? `Was at ${was}` : undefined }, ...(locate ? [untouched("Files in this folder")] : companions)]} />;
   } else if (c === "absent_match" && ws) {
-    body = <PlanList title="Staple will" lines={[{ key: "attach", mark: "plus", main: <Words>Attach this folder to {ws.slug}</Words>, caption: "Same name, prefix and sync identity" }, untouched("Files in this folder")]} />;
+    body = <PlanList title="Staple will" lines={[{ key: "attach", mark: "plus", main: <Words>Attach this folder to {ws.slug}</Words>, caption: "Same name, prefix and sync identity" }, ...(locate ? [untouched("Files in this folder")] : companions)]} />;
   } else if (c === "blocked") {
     const two = /\.staple\/staple\.db/.test(verdict.reason) && /\.tasks\/tasks\.db/.test(verdict.reason);
     const command = verdict.repair ? (verdict.repair.command.startsWith("staple doctor --dir ") && shown ? `staple doctor --dir ${shown}` : verdict.repair.command) : null;
@@ -491,7 +498,7 @@ export interface CreatedView {
   /** Whether a new database was made (Created) or an existing one put on the list (Added). */
   created: boolean;
   located: boolean;
-  files: Array<{ path: string; role: "database" | "guide" | "gitignore" }>;
+  files: Array<{ path: string; role: "database" | "guide" | "gitignore" | "manifest" }>;
   warnings: string[];
 }
 
@@ -530,13 +537,13 @@ export function CreatedPane({ view, git, home }: { view: CreatedView; git: boole
 }
 
 /** The preview pane's frame: a labelled live region whose content crossfades per target. */
-export function PreviewRegion({ children, announce }: { children: ReactNode; announce: string }) {
+export function PreviewRegion({ children, announce, fadeKey }: { children: ReactNode; announce: string; fadeKey?: string }) {
   return (
     <section aria-label="What Staple will do" data-preview-pane className="flex min-h-0 flex-1 flex-col">
       <p aria-live="polite" className="sr-only">
         {announce}
       </p>
-      <div key={announce} className="min-h-0 flex-1 animate-in fade-in-0 duration-(--motion-duration-fast) motion-reduce:animate-none">
+      <div key={fadeKey ?? announce} className="min-h-0 flex-1 animate-in fade-in-0 duration-(--motion-duration-fast) motion-reduce:animate-none">
         {children}
       </div>
     </section>

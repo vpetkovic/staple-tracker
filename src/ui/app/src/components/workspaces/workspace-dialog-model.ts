@@ -138,7 +138,7 @@ export function statusLine(listing: Pick<FolderListing, "total" | "hidden" | "tr
   hidden: "show" | "hide" | null;
 } {
   if (filter.partial !== "") {
-    return { text: `${filter.shown.toLocaleString("en-US")} of ${plural(listing.total, "folder")} start with "${filter.partial}"`, hidden: null };
+    return { text: `${filter.shown.toLocaleString("en-US")} of ${plural(listing.total, "folder")} ${filter.shown === 1 && listing.total === 1 ? "starts" : "start"} with "${filter.partial}"`, hidden: null };
   }
   if (listing.truncated) return { text: `Showing the first ${listing.limit.toLocaleString("en-US")} folders. Type to narrow.`, hidden: null };
   const parts = [plural(listing.total, "folder")];
@@ -165,30 +165,46 @@ const GROUP_LABELS: Record<DiscoverGroupKey, string> = {
   refused: "Cannot be added",
 };
 
+/**
+ * A "moved" row whose listed workspace is still on this computer (`available`, the slugs that
+ * open here) is a second copy, not a move: adding it would be refused, so it is never offered.
+ */
+function isCopy(candidate: DiscoverCandidate, available: ReadonlySet<string>): boolean {
+  return candidate.state === "moved" && candidate.slug !== null && available.has(candidate.slug);
+}
+
 /** Which group a found workspace goes in. One the list refuses whatever its state reads is "Cannot be added". */
-export function groupOf(candidate: DiscoverCandidate): DiscoverGroupKey {
+export function groupOf(candidate: DiscoverCandidate, available: ReadonlySet<string> = new Set()): DiscoverGroupKey {
   if (candidate.state === "registered") return "listed";
-  if (!candidate.registrable) return "refused";
+  if (!candidate.registrable || isCopy(candidate, available)) return "refused";
   if (candidate.state === "moved") return "moved";
   if (candidate.state === "unregistered") return "ready";
   return "refused";
 }
 
 /** The found workspaces, grouped; empty groups are left out. */
-export function discoverGroups(candidates: readonly DiscoverCandidate[]): DiscoverGroup[] {
+export function discoverGroups(candidates: readonly DiscoverCandidate[], available: ReadonlySet<string> = new Set()): DiscoverGroup[] {
   const order: DiscoverGroupKey[] = ["ready", "moved", "listed", "refused"];
   return order
-    .map((key) => ({ key, label: GROUP_LABELS[key], rows: candidates.filter((c) => groupOf(c) === key), choosable: key === "ready" || key === "moved" }))
+    .map((key) => ({ key, label: GROUP_LABELS[key], rows: candidates.filter((c) => groupOf(c, available) === key), choosable: key === "ready" || key === "moved" }))
     .filter((group) => group.rows.length > 0);
 }
 
 /** What a search chooses by itself: every row that can be added. */
-export function defaultChoice(candidates: readonly DiscoverCandidate[]): Set<string> {
-  return new Set(candidates.filter((c) => ["ready", "moved"].includes(groupOf(c))).map((c) => c.dir));
+export function defaultChoice(candidates: readonly DiscoverCandidate[], available: ReadonlySet<string> = new Set()): Set<string> {
+  return new Set(candidates.filter((c) => ["ready", "moved"].includes(groupOf(c, available))).map((c) => c.dir));
 }
 
-/** "Cannot be added", in words: why one found workspace cannot be put on the list. */
-export function refusalWords(candidate: DiscoverCandidate): string {
+/**
+ * "Cannot be added", in words: why one found workspace (or one a register refused, by its
+ * `state`) cannot be put on the list. Worded here from the state, never the server's sentence,
+ * which is written for a terminal and names things the page does not.
+ */
+export function refusalWords(candidate: { state: string; reason: string; slug: string | null }, available: ReadonlySet<string> = new Set()): string {
+  if (candidate.state === "moved" && candidate.slug !== null && available.has(candidate.slug)) {
+    return `${candidate.slug} is on your list and its folder is still there. Staple will not choose between two copies.`;
+  }
+  if (/unsafe place/.test(candidate.reason)) return "It is in a place that cannot be a workspace.";
   switch (candidate.state) {
     case "ambiguous":
       return "Two task databases, .staple and .tasks. Staple will not choose one.";
@@ -196,16 +212,20 @@ export function refusalWords(candidate: DiscoverCandidate): string {
       return "A move to .staple is unfinished here.";
     case "unreadable":
       return "Its database could not be read.";
+    case "prefix-conflict":
+      return "Its task prefix already belongs to another workspace on your list.";
+    case "slug-conflict":
+      return "A workspace with this name is on your list with another task prefix.";
+    case "changed":
+      return "The workspace in this folder changed since the search. Search again.";
+    case "missing":
+      return "This search did not find a workspace in that folder.";
+    case "moved":
+    case "registered":
+      return "It is already on your list.";
     default:
-      return sentence(candidate.reason);
+      return "Staple could not put it on your list. In a terminal, staple add with this folder says why.";
   }
-}
-
-function sentence(text: string): string {
-  const trimmed = text.trim();
-  if (trimmed === "") return "";
-  const first = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
-  return /[.!?]$/.test(first) ? first : `${first}.`;
 }
 
 /** The search's own report, for its Details line. */

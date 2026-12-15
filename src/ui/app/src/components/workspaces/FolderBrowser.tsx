@@ -37,6 +37,8 @@ interface BrowserState {
   /** The selected row's name in the listed folder. */
   selected: string | null;
   showHidden: boolean;
+  /** The person has pointed somewhere (typed, clicked, opened, gone up) since the browser opened. */
+  touched: boolean;
 }
 
 function listErrorOf(error: unknown): string {
@@ -78,7 +80,7 @@ export interface FolderBrowserApi {
 /** The browser's state and moves, starting at `start` (`~` unless told otherwise). */
 export function useFolderBrowser(start = "~", options: { enabled?: boolean } = {}): FolderBrowserApi {
   const enabled = options.enabled ?? true;
-  const [state, setState] = useState<BrowserState>({ asked: start, listing: null, listedFor: null, loading: true, listError: null, text: start === "~" ? "~/" : start, typed: false, selected: null, showHidden: false });
+  const [state, setState] = useState<BrowserState>({ asked: start, listing: null, listedFor: null, loading: true, listError: null, text: start === "~" ? "~/" : start, typed: false, selected: null, showHidden: false, touched: false });
   const [host, setHost] = useState<Host | null>(null);
   const [home, setHome] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -120,7 +122,9 @@ export function useFolderBrowser(start = "~", options: { enabled?: boolean } = {
 
   const displayDir = current ? state.listing!.displayPath : null;
   let target: string | null = null;
-  if (state.typed && typed.kind === "path") {
+  if (state.typed && typed.kind !== "path") {
+    target = null;
+  } else if (state.typed && typed.kind === "path") {
     target = partial !== "" && rows[0] && displayDir ? joinPath(displayDir, rows[0].name) : typed.whole;
   } else if (state.selected && displayDir) {
     target = joinPath(displayDir, state.selected);
@@ -131,23 +135,23 @@ export function useFolderBrowser(start = "~", options: { enabled?: boolean } = {
   const targetEntry = targetName ? (entries.find((e) => e.name === targetName) ?? null) : null;
 
   const browse = useCallback((path: string, select: string | null = null) => {
-    setState((s) => ({ ...s, asked: path, text: select ? joinPath(path, select) : path === "~" ? "~/" : path === "/" ? "/" : `${path}/`, typed: false, selected: select, listError: null }));
+    setState((s) => ({ ...s, asked: path, text: select ? joinPath(path, select) : path === "~" ? "~/" : path === "/" ? "/" : `${path}/`, typed: false, selected: select, listError: null, touched: true }));
   }, []);
 
   const select = useCallback((name: string | null) => {
     setState((s) => {
       const dir = s.listing?.displayPath ?? s.asked;
-      return { ...s, selected: name, typed: false, text: name ? joinPath(dir, name) : dir === "~" ? "~/" : dir === "/" ? "/" : `${dir}/` };
+      return { ...s, selected: name, typed: false, touched: true, text: name ? joinPath(dir, name) : dir === "~" ? "~/" : dir === "/" ? "/" : `${dir}/` };
     });
   }, []);
 
   const type = useCallback((text: string) => {
     setState((s) => {
       const parsed = parseTyped(text);
-      if (parsed.kind !== "path") return { ...s, text, typed: true, selected: null, listError: parsed.kind === "relative" ? "Start the path with ~ or /." : null };
+      if (parsed.kind !== "path") return { ...s, text, typed: true, touched: true, selected: null, listError: parsed.kind === "relative" ? "Start the path with ~ or /." : null };
       const listedDir = s.listing?.displayPath;
       const asked = parsed.dir === listedDir || parsed.dir === s.asked ? s.asked : parsed.dir;
-      return { ...s, text, typed: true, selected: null, asked, listError: asked === s.asked ? (s.listError === "Start the path with ~ or /." ? null : s.listError) : null };
+      return { ...s, text, typed: true, touched: true, selected: null, asked, listError: asked === s.asked ? (s.listError === "Start the path with ~ or /." ? null : s.listError) : null };
     });
   }, []);
 
