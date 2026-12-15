@@ -29,6 +29,7 @@ export function AutopilotView({ onAuthError }: { onAuthError: (error: AuthError)
   );
   return (
     <AutopilotPage
+      onAuthError={onAuthError}
       entries={entries}
       selectedRunId={session.run}
       selectedLoading={read.loading}

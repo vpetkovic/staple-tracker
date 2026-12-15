@@ -3,6 +3,8 @@
  * first in each. Parallel workers share a scope heading and keep individual run buttons.
  */
 import { RunStatePill } from "@/components/autopilot/RunParts";
+import type { AuthError } from "@/lib/api";
+import { InitiativeControls, InitiativeHistory, InitiativeProgress } from "./Initiative";
 import { groupRuns } from "@/lib/runs";
 import { isLiveRun } from "@/lib/run-text";
 import type { RunEntry } from "@/lib/types";
@@ -73,15 +75,15 @@ function RunItem({
 }
 
 interface Shared {
+  onAuthError?: (error: AuthError) => void;
   currentRunId: string | null;
   showWorkspace: boolean;
   onSelectRun: (runId: string) => void;
   now: Date;
 }
 
-function Group({ label, entries, ...rest }: { label: string; entries: readonly RunEntry[] } & Shared) {
-  if (entries.length === 0) return null;
-  const { groups } = groupRuns(entries);
+function Group({ label, groups, ...rest }: { label: string; groups: ReturnType<typeof groupRuns>["groups"] } & Shared) {
+  if (groups.length === 0) return null;
   const id = `autopilot-${label.toLowerCase().replace(/\W+/g, "-")}`;
   return (
     <section aria-labelledby={id}>
@@ -95,6 +97,9 @@ function Group({ label, entries, ...rest }: { label: string; entries: readonly R
         {groups.map(({ key, workers }) => {
           const first = workers[0];
           const grouped = workers.length > 1;
+          const live = workers.filter((entry) => isLiveRun(entry.run));
+          const scope = first.run.scope;
+          const progress = first.scopeProgress;
           const buttons = workers.map((entry) => (
             <RunItem
               key={`${entry.workspace}/${entry.run.id}`}
@@ -113,14 +118,20 @@ function Group({ label, entries, ...rest }: { label: string; entries: readonly R
                 <div className="px-4 pt-3 pb-1">
                   <h3 className="m-0 text-body font-semibold wrap-anywhere">{runTitle(first)}</h3>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-label text-text-secondary">
-                    {scopeLine(first)} · {workers.length} workers
+                    {scopeLine(first)} · {live.length ? `${live.length} worker${live.length === 1 ? "" : "s"}` : `${workers.length} runs`}
                     {rest.showWorkspace ? <WorkspacePill workspace={first.workspace} /> : null}
                   </div>
+                  {progress ? <InitiativeProgress progress={progress} /> : null}
+                  {live.length > 1 && scope.kind !== "queue" ? <InitiativeControls live={live} scopeId={scope.issueId} /> : null}
                 </div>
               ) : null}
               <ul role={grouped ? "list" : "none"} aria-label={grouped ? runTitle(first) : undefined} className={cn("m-0 list-none p-0", grouped && "ml-4 border-l")}>
                 {buttons}
               </ul>
+              {!grouped && progress ? <div className="px-4"><InitiativeProgress progress={progress} /></div> : null}
+              {scope.kind !== "queue" ? (
+                <InitiativeHistory ws={first.workspace} scopeId={scope.issueId} now={rest.now} onSelectRun={rest.onSelectRun} onAuthError={rest.onAuthError} />
+              ) : null}
             </li>
           );
         })}
@@ -132,6 +143,7 @@ function Group({ label, entries, ...rest }: { label: string; entries: readonly R
 /** `currentRunId` is the run the detail shows, marked `aria-current`. */
 export function RunList({
   entries,
+  onAuthError,
   currentRunId,
   showWorkspace,
   onSelectRun,
@@ -143,11 +155,12 @@ export function RunList({
 } & Shared) {
   const live = entries.filter((entry) => isLiveRun(entry.run));
   const ended = entries.filter((entry) => !isLiveRun(entry.run));
-  const shared = { currentRunId, showWorkspace, onSelectRun, now };
+  const { groups } = groupRuns([...live, ...ended]);
+  const shared = { currentRunId, showWorkspace, onSelectRun, now, onAuthError };
   return (
     <div data-run-list="" aria-label="Runs" role="region" className={cn("min-w-0", className)}>
-      <Group label="Running now" entries={live} {...shared} />
-      <Group label="Earlier" entries={ended} {...shared} />
+      <Group label="Running now" groups={groups.filter(({ workers }) => isLiveRun(workers[0].run))} {...shared} />
+      <Group label="Earlier" groups={groups.filter(({ workers }) => !isLiveRun(workers[0].run))} {...shared} />
     </div>
   );
 }

@@ -1303,7 +1303,7 @@ export const resolveCloudConflict = (body: { ws: string; id: string; take: "loca
  * Every live run and the recent ended ones, each the object `staple run status --json`
  * prints plus its workspace. With no `ws` in hub mode, every workspace's.
  */
-export const getRuns = (params: { ws?: string; limit?: number } = {}, signal?: AbortSignal) =>
+export const getRuns = (params: { ws?: string; limit?: number; scopeId?: string } = {}, signal?: AbortSignal) =>
   request<{ runs: RunEntry[]; now: string }>(`/api/runs${qs(params)}`, signal ? { signal } : undefined);
 
 /**
@@ -1319,6 +1319,13 @@ export const getRun = (params: { id: string; ws?: string }) => request<RunEntry>
  */
 const runWrite = (route: "stop" | "pause" | "resume", body: { ws?: string; id: string; actor?: string; note?: string }) =>
   request<RunEntry>(`/api/run/${route}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+export const controlRunGroup = (body: { ws: string; scopeId: string; ids: string[]; action: "pause" | "resume" | "stop"; actor?: string }) =>
+  request<{ ids: string[]; action: string }>("/api/run/group", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),

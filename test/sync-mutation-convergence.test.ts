@@ -106,7 +106,7 @@ const READS: Record<StoreName, readonly string[]> = {
   // `leafProgress`: the ticket leaves a horizon's accounting starts from.
   MilestoneStore: ["queueSeam", "get", "list", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress"],
   // `scopeMembership`: which issues a scope holds, the same resolution a scoped `effectiveQueue` reads.
-  QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership"],
+  QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership", "scopeProgress"],
   ProjectStore: ["list", "get", "issueCounts"],
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
   PlanStore: ["assertEnabled", "today", "enabled", "view", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles"],

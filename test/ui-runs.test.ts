@@ -121,7 +121,7 @@ describe("GET /api/runs", () => {
     const { runId, epic, taken } = liveRun("reader");
     const entry = (await runs()).find((candidate) => candidate.run.id === runId)!;
     expect(entry).toBeDefined();
-    expect(Object.keys(entry).sort()).toEqual(["decision", "driver", "facts", "goal", "instructionsChanged", "issues", "run", "title", "workspace"]);
+    expect(Object.keys(entry).sort()).toEqual(["decision", "driver", "facts", "goal", "instructionsChanged", "issues", "run", "scopeProgress", "title", "workspace"]);
     // Named after its scope, and every issue it names with its status and title (core/run-references.ts).
     expect(entry.title).toBe("reader epic");
     expect(entry.issues.find((issue) => issue.identifier === taken)).toMatchObject({ title: expect.stringMatching(/^reader child /), category: "active" });
@@ -352,5 +352,71 @@ describe("the change fingerprint", () => {
     expect(await fingerprint()).toBe(attached);
     clearDriver(dbPath, runId);
     expect(await fingerprint()).toBe(before);
+  });
+});
+
+describe("initiative progress and controls", () => {
+  it("counts current leaves once across retries, reviews and workers, excluding cancelled tickets", async () => {
+    const { epic, runId, taken } = liveRun("shared");
+    const { store } = openWorkspace(dbPath);
+    try {
+      const tracker = store.runs();
+      tracker.continue({ actor: "shared", outcome: "failed", reason: "retry" });
+      const peer = tracker.start({ actor: "second", scope: epic });
+      tracker.continue({ actor: peer.actor });
+      const nested = store.createIssue({ title: "Nested", parent: epic });
+      store.createIssue({ title: "Shipped", parent: nested.identifier, status: "done" });
+      store.createIssue({ title: "Skipped", parent: nested.identifier, status: "cancelled" });
+      store.updateIssue(taken, { status: "in_review" }, "shared");
+      const both = (await runs()).filter((e) => [runId, peer.id].includes(e.run.id));
+      expect(both).toHaveLength(2);
+      for (const row of both) expect(row).toMatchObject({ scopeProgress: { total: 3, done: 1, review: 1, active: 1 } });
+    } finally {
+      store.db.close();
+    }
+  });
+
+  it("loads a full initiative history outside the recent list, without unrelated runs", async () => {
+    const { epic, runId } = liveRun("former");
+    const { store } = openWorkspace(dbPath);
+    try {
+      store.runs().stop(runId, "sam");
+      const ended = await get(`/api/run?id=${runId}`);
+      expect(ended.body.scopeProgress).toEqual({ total: 2, done: 0, active: 0, review: 0 });
+      const replacement = store.runs().start({ actor: "replacement", scope: epic });
+      liveRun("unrelated");
+      const history = await get(`/api/runs?scopeId=${store.getIssue(epic).id}&limit=0`);
+      expect((history.body.runs as Entry[]).map((entry) => entry.run.id).sort()).toEqual([runId, replacement.id].sort());
+    } finally {
+      store.db.close();
+    }
+  });
+
+  it("refuses a stale or mixed worker set, then pauses, resumes and stops only this initiative", async () => {
+    const { epic, runId } = liveRun("group-main");
+    const other = liveRun("outside");
+    const { store } = openWorkspace(dbPath);
+    try {
+      const tracker = store.runs();
+      const peer = tracker.start({ actor: "group-peer", scope: epic });
+      tracker.continue({ actor: peer.actor });
+      const ids = [runId, peer.id];
+      const change = (action: string, workers = ids) => post("/api/run/group", { scopeId: store.getIssue(epic).id, ids: workers, action, actor: "sam" });
+      for (const invalid of [[runId], [runId, runId], [runId, other.runId], []]) {
+        expect((await change("stop", invalid)).status).toBe(409);
+        expect(tracker.get(runId).state).toBe("active");
+      }
+      for (const [action, state] of [["pause", "paused"], ["resume", "active"], ["stop", "stopped"]] as const) {
+        expect((await change(action)).status).toBe(200);
+        expect(ids.map((id) => tracker.get(id).state)).toEqual([state, state]);
+        expect(tracker.get(other.runId).state).toBe("active");
+      }
+      for (const id of ids) {
+        expect(tracker.get(id).stop?.by).toBe("sam");
+        expect(tracker.get(id).counts.open).toBe(0);
+      }
+    } finally {
+      store.db.close();
+    }
   });
 });

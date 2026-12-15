@@ -3421,6 +3421,7 @@ export interface RunIssue {
 }
 
 export interface RunEntry {
+  scopeProgress: { total: number; done: number; active: number; review: number } | null;
   workspace: string;
   /** The run's name: its epic or milestone's title, or for a queue run the work it took ("Queue: …"). */
   title: string;

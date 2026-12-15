@@ -938,3 +938,125 @@ describe("no merge path", () => {
     );
   });
 });
+
+describe("elastic initiative capacity", () => {
+  async function team() {
+    const { dir } = await workspace([]);
+    const second = tempDir("drive-peer");
+    cleanup.push(second);
+    // Two linked worktrees share refs but have their own indexes and HEADs.
+    const linked = join(dir, ".git", "worktrees", "peer");
+    mkdirSync(linked, { recursive: true });
+    writeFileSync(join(second, ".git"), `gitdir: ${linked}\n`);
+    writeFileSync(join(linked, "commondir"), "../..");
+    const ws = openWorkspace(join(dir, ".staple", "staple.db"));
+    const scope = ws.store.createIssue({ title: "Team scope", kind: "epic" }).identifier;
+    const first = ws.store.createIssue({ title: "First", parent: scope }).identifier;
+    ws.store.createIssue({ title: "Next", parent: scope, blockedBy: [first] });
+    ws.store.createIssue({ title: "Also next", parent: scope, blockedBy: [first] });
+    ws.store.db.close();
+    return { dir, second, scope, first };
+  }
+
+  it("adds sessions only as the dependency graph widens, in separate directories", async () => {
+    const { dir, second, scope, first } = await team();
+    const args = ["run", "drive", "--scope", scope, "--worker-cwd", second, "--retry-after", "0.1", "--poll", "0.1", "--json", ...fake("done")];
+    const preview = await cli(dir, [...args, "--dry-run"]);
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).workers).toHaveLength(2);
+    expect(JSON.parse(preview.stdout).brief).toContain("prerequisite commits");
+    const result = await cli(dir, args);
+    expect(result.status, result.stderr).toBe(0);
+    const events = lines(result.stdout);
+    const takes = events.filter((e) => e.event === "take");
+    expect(takes).toHaveLength(3);
+    expect(takes[0]?.ref).toBe(first);
+    // Closing the prerequisite releases its dependants before the provider process exits.
+    expect(events.slice(0, events.indexOf(takes[1]!)).some((event) => event.event === "wait")).toBe(true);
+    for (const session of events.filter((e) => e.event === "session_started")) {
+      expect(readFileSync(String(session.brief), "utf8")).toContain("prerequisite commits");
+    }
+    const firstSuccessorExit = events.findIndex((event) => event.event === "session_ended" && event.ref !== first);
+    expect(events.indexOf(takes[2]!)).toBeLessThan(firstSuccessorExit);
+    const ws = openWorkspace(join(dir, ".staple", "staple.db"));
+    try {
+      for (const take of takes) expect(ws.store.getIssue(String(take.ref)).status).toBe("done");
+    } finally {
+      ws.store.db.close();
+    }
+    expect(new Set(takes.map((e) => e.worker))).toHaveLength(2);
+    expect(new Set(takes.map((e) => e.ref))).toHaveLength(3);
+    expect(readdirSync(second).filter((file) => file.endsWith(".txt"))).toHaveLength(1);
+    expect(events.filter((e) => e.event === "stop")).toHaveLength(2);
+  }, 60_000);
+
+  it("stops waiting peers after a failure streak without touching other runs", async () => {
+    const { dir, second, scope } = await team();
+    const ws = openWorkspace(join(dir, ".staple", "staple.db"));
+    try {
+      const tracker = ws.store.runs();
+      const outside = tracker.start({ actor: "outside", scope: "queue" });
+      const result = await cli(dir, ["run", "drive", "--scope", scope, "--worker-cwd", second, "--poll", "0.1", "--json", ...fake("fail")]);
+      expect(result.status, result.stderr).toBe(0);
+      const stops = lines(result.stdout).filter((e) => e.event === "stop");
+      expect(stops.map((e) => e.reason).sort()).toEqual(["failure_streak", "stopped_by_human"]);
+      expect(tracker.get(outside.id).state).toBe("active");
+      for (const stop of stops) expect(tracker.get(String(stop.runId)).counts.open).toBe(0);
+    } finally {
+      ws.store.db.close();
+    }
+  }, 30_000);
+
+  it("refuses a conflicting worker before starting any new run and never multiplies a ticket budget", async () => {
+    const { dir, second, scope } = await team();
+    const ws = openWorkspace(join(dir, ".staple", "staple.db"));
+    try {
+      const tracker = ws.store.runs();
+      const args = ["run", "drive", "--scope", scope, "--worker-cwd", second, "--json", ...fake("idle")];
+      expect((await cli(dir, [...args, "--max-tickets", "1"])).status).toBe(2);
+      expect(tracker.statuses({ all: true })).toHaveLength(0);
+      const existing = tracker.start({ actor: ACTOR + "-2", scope });
+      const refused = await cli(dir, args);
+      expect(refused.status).not.toBe(0);
+      expect(tracker.statuses({ all: true }).map(({ run }) => run.id)).toEqual([existing.id]);
+    } finally {
+      ws.store.db.close();
+    }
+  });
+
+  it("refuses sibling directories from one checkout, even when named via a gitdir pointer", async () => {
+    const { dir, second, scope } = await team();
+    const one = join(dir, "one");
+    const two = join(dir, "two");
+    mkdirSync(one);
+    mkdirSync(two);
+    writeFileSync(join(second, ".git"), `gitdir: ${join(dir, ".git")}\n`);
+    for (const peer of [two, second]) {
+      const result = await cli(dir, ["run", "drive", "--scope", scope, "--cwd", one, "--worker-cwd", peer, "--dry-run", "--json", ...fake("idle")]);
+      expect(result.status).toBe(2);
+    }
+  });
+
+  it("does not adopt a manual claim under an automatically assigned worker name", async () => {
+    const { dir, second, scope, first } = await team();
+    const ws = openWorkspace(join(dir, ".staple", "staple.db"));
+    try {
+      ws.store.checkoutIssue(first, ACTOR + "-2");
+      const result = await cli(dir, ["run", "drive", "--scope", scope, "--worker-cwd", second, "--json", ...fake("idle")]);
+      expect(result.status).not.toBe(0);
+      expect(ws.store.getIssue(first).checkoutAgent).toBe(ACTOR + "-2");
+      expect(ws.store.runs().statuses({ all: true })).toHaveLength(0);
+    } finally {
+      ws.store.db.close();
+    }
+  });
+
+  it("rejects overlapping directories and a queue before starting or claiming work", async () => {
+    const { dir, second, scope } = await team();
+    for (const [target, folder] of [[scope, dir], [scope, join(dir, ".staple")], ["queue", second], [" QUEUE ", second], [scope, join(second, "missing")]] as const) {
+      const result = await cli(dir, ["run", "drive", "--scope", target, "--worker-cwd", folder, "--json", ...fake("idle")]);
+      expect(result.status).toBe(2);
+    }
+    expect(JSON.parse((await cli(dir, ["run", "status", "--all", "--json"])).stdout).runs).toHaveLength(0);
+  });
+});

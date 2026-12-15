@@ -42,6 +42,7 @@ import type { ClaimActivity, ClaimLease, ClaimScope, TimingQuality } from "../sr
 import type { TimingQualityReport } from "../src/core/telemetry/cohort.js";
 import type { CalibrationReport } from "../src/core/telemetry/calibration.js";
 import type { ForecastReport } from "../src/core/telemetry/forecast-report.js";
+import type { ScopeProgress } from "../src/core/queue-store.js";
 import type { RunReferences } from "../src/core/run-references.js";
 import { RUN_STOP_REASONS, RUN_WAIT_REASONS, type RunStatus } from "../src/core/run-store.js";
 import {
@@ -237,7 +238,8 @@ type _ForecastReportMatches = Expect<Equals<Omit<ForecastReport, "method">, Omit
  * those codes are a public contract that is never renamed; a mirror that drifted would put
  * a reason on screen the server can never send, or miss one it does.
  */
-type _RunEntryMatches = Expect<Equals<RunStatus, Omit<UiRunEntry, "workspace" | "title" | "issues">>>;
+type _RunEntryMatches = Expect<Equals<RunStatus, Omit<UiRunEntry, "workspace" | "title" | "issues" | "scopeProgress">>>;
+type _ScopeProgressMatches = Expect<Equals<ScopeProgress | null, UiRunEntry["scopeProgress"]>>;
 /** The run's name and the issues it names (core/run-references.ts), which the page draws as ticket chips. */
 type _RunReferencesMatch = Expect<Equals<RunReferences, Pick<UiRunEntry, "title" | "issues">>>;
 
@@ -295,6 +297,7 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _CalibrationReportMatches,
       true satisfies _ForecastReportMatches,
       true satisfies _RunEntryMatches,
+      true satisfies _ScopeProgressMatches,
       true satisfies _RunReferencesMatch,
       true satisfies _MilestoneGoalMatches,
       true satisfies _LabsReportMatches,
@@ -324,7 +327,8 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by run names and references: 17 -> 18. A run's title and the issues it names; see the comment above it.
     // GOLDEN, moved by Settings → Labs: 18 -> 19. The Labs report; see the comment above it.
     // GOLDEN, moved by the Workspaces page: 19 -> 20. The inventory row; see the comment above it.
-    expect(proofs).toHaveLength(20);
+    // GOLDEN, moved by Autopilot initiative progress: 20 -> 21. The current ticket counts for a scope.
+    expect(proofs).toHaveLength(21);
   });
 
   it("words the same stop and wait reasons as core, in the same order", () => {
