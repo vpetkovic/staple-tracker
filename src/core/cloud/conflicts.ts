@@ -113,8 +113,9 @@ import { stapleHome } from "../../config/home.js";
 import { carryIdentifierMovesToHub } from "../hub-follow.js";
 import { moveIdentifier } from "../identifier-moves.js";
 import { journalFor, recordFieldWrites, type SyncEntity, type SyncVerb } from "../journal.js";
-import { settingMetaKey } from "../settings-registry.js";
-import { StapleError, nowIso } from "../types.js";
+import { LAB_KEY_PREFIX } from "../labs-registry.js";
+import { personOnlyRefusal, settingDefinition, settingMetaKey, validateSettingValue } from "../settings-registry.js";
+import { StapleError, nowIso, type PersonDecision } from "../types.js";
 import { criterionMarkPosition } from "../milestone-goal.js";
 import { MILESTONE_KIND } from "../milestones.js";
 import { criterionMarkFields } from "../milestone-marks.js";
@@ -179,6 +180,11 @@ export interface ResolveRequest {
   /** Required for `custom`, ignored otherwise. */
   readonly value?: unknown;
   readonly actor?: string | null;
+  /**
+   * The person's decision, which a conflict on a person-only setting (an experiment) needs: the
+   * web UI and `staple cloud resolve --person` supply it, MCP never does.
+   */
+  readonly person?: PersonDecision | null;
 }
 
 /** An identifier an incumbent issue gave up so the chosen value could be used. */
@@ -414,6 +420,18 @@ function resolutionPayload(entity: string, field: string, value: unknown): Recor
     return attemptEndValue(value as Record<string, unknown>);
   }
   return { [wireKey(field)]: value };
+}
+
+/**
+ * Settling a person-only setting's conflict decides its value on every device, so it is the
+ * person's, as `setSetting` would ask; a `labs.*` key this build does not know is treated the same.
+ * The value chosen must be one the setting can hold.
+ */
+function assertPersonOnlyChoice(key: string, chosen: unknown, person: PersonDecision | null | undefined): void {
+  const definition = settingDefinition(key);
+  if (!definition?.personOnly && !key.startsWith(LAB_KEY_PREFIX)) return;
+  if (!person) throw personOnlyRefusal(key);
+  if (definition) validateSettingValue(definition, chosen, `conflict on ${key}`);
 }
 
 /** A stored setting envelope's value; anything that is not one, as it is. */
@@ -1351,6 +1369,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
 
     // A setting record from before the value was unwrapped holds the envelope; write the value.
     const chosen = conflict.entity === "setting" ? settingValueOf(chooseValue(conflict, request)) : chooseValue(conflict, request);
+    if (conflict.entity === "setting") assertPersonOnlyChoice(conflict.entityId, chosen, request.person);
 
     if (conflict.resolvedAt !== null) {
       if (sameValue(conflict.resolvedValue, chosen)) {
