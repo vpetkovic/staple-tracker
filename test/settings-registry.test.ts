@@ -101,6 +101,8 @@ describe("the registered set", () => {
       "analytics:workspace:page",
       "plan:workspace:page",
       "filters:workspace:page",
+      // Generated from the Labs registry; Settings → Labs draws it, not the generic list.
+      "labs:workspace:labs",
       "machine:global:fields",
     ]);
     expect(settingCategoriesFor("global").map((c) => c.id)).toEqual(["machine"]);

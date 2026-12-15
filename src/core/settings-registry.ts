@@ -49,6 +49,7 @@ import { mappingProblem } from "./integrations/mapping-format.js";
 import { DEFAULT_DISCOVERY_PATHS, discoveryPathsProblem } from "./plan-discovery-paths.js";
 import { COST_MODEL_KEYS, DEFAULT_COST_MODEL, costModelPartProblem, type CostModelPart } from "./analytics/cost-model.js";
 import { savedFiltersProblem } from "./saved-filters.js";
+import { LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labFlagIdFromKey, labFlagKey, labFlagsFor, onLabFlagRegistered, type LabFlagDefinition } from "./labs-registry.js";
 
 
 export type SettingScope = "workspace" | "global";
@@ -111,13 +112,17 @@ export interface SettingUiMetadata {
  * registry, and the registry lists them so the shell can enumerate every
  * category from one place rather than hard-coding the tabs.
  */
-export type SettingCategoryEditor = "fields" | "statuses" | "kinds" | "page";
+export type SettingCategoryEditor = "fields" | "statuses" | "kinds" | "page" | "labs";
 
 /**
  * `page`: the category's settings are edited on their own page (the Analytics cost model, on
  * the ROI page), not in the Settings screen. They are ordinary workspace settings in every
  * other respect: stored, journaled and synced the same way, and listed by `staple settings`.
  * `settingRegistryView`, which is what the Settings screen draws from, leaves them out.
+ *
+ * `labs`: the one category of that editor holds the workspace experiments, generated from
+ * `labs-registry.ts`. Settings → Labs draws them with this computer's experiments, so the
+ * generic Settings list leaves them out as it does a `page` category.
  */
 export interface SettingCategory {
   id: string;
@@ -207,6 +212,16 @@ const categories: SettingCategory[] = [
     scope: "workspace",
     editor: "page",
     order: 70,
+  },
+  {
+    // Generated, never hand-written: every `labs.<id>` here is a workspace flag of
+    // `labs-registry.ts`. Workspace scope only; this computer's experiments live in config.json.
+    id: "labs",
+    label: "Labs",
+    description: "Experiments a person turns on for this workspace. Shared with every member and device.",
+    scope: "workspace",
+    editor: "labs",
+    order: 80,
   },
   {
     id: "machine",
@@ -494,9 +509,29 @@ const definitions: SettingDefinition[] = [
     },
     configKey: "startupWorkspace",
   },
+  ...labFlagsFor("workspace").filter(isActiveLabFlag).map(labSettingDefinition),
 ];
 
 export const SETTING_DEFINITIONS: readonly SettingDefinition[] = definitions;
+
+/**
+ * The workspace setting a workspace experiment is stored as: `labs.<id>`, a boolean at version 1
+ * forever, no migration (sync re-encodes at the receiving build's version, so the meaning can
+ * never change). Only experiments still in Labs have one: a graduated or retired flag's row is
+ * left unread as an unknown key, preserved and never deleted.
+ */
+export function labSettingDefinition(flag: LabFlagDefinition): SettingDefinition<boolean> {
+  return {
+    key: labFlagKey(flag.id),
+    category: "labs",
+    scope: "workspace",
+    schema: { type: "boolean" },
+    default: flag.default ?? false,
+    version: 1,
+    sensitivity: "normal",
+    ui: { label: flag.title, description: flag.summary, control: "toggle", order: 10 },
+  };
+}
 
 /** Meta-row key prefix for workspace values. Stable: it is on disk. */
 export const WORKSPACE_SETTING_META_PREFIX = "setting:";
@@ -593,8 +628,27 @@ export function registerSettingDefinition(definition: SettingDefinition): Settin
   assertSettingRegistryConsistent(categories, [definition]);
   definitions.push(definition);
   byKey.set(definition.key, definition);
+  generation += 1;
   return definition;
 }
+
+/** Bumped by every definition registered after load. */
+let generation = 0;
+
+/**
+ * How many definitions were registered after load. A store's settings snapshot records it, so a
+ * definition registered after the snapshot was built is read on the next call rather than left
+ * among the unknown keys until the next settings write.
+ */
+export function settingRegistryGeneration(): number {
+  return generation;
+}
+
+// A workspace experiment registered at run time (tests only, `registerFeatureFlag`) gets its
+// setting in the same step; a refusal here leaves the Labs registry without it too.
+onLabFlagRegistered((flag) => {
+  if (flag.scope === "workspace" && isActiveLabFlag(flag)) registerSettingDefinition(labSettingDefinition(flag));
+});
 
 // ---------------------------------------------------------------- validation
 
@@ -817,10 +871,11 @@ export function settingValueView(
 
 /**
  * The registry as the Settings screen draws it: categories and definitions, in shell order.
- * A `page` category, and its definitions, are left out: they are edited on their own page.
+ * A `page` category, and its definitions, are left out: they are edited on their own page. So is
+ * `labs`: Settings → Labs draws the experiments of both scopes together.
  */
 export function settingRegistryView(): { categories: SettingCategory[]; definitions: SettingDefinitionView[] } {
-  const onPages = new Set(SETTING_CATEGORIES.filter((category) => category.editor === "page").map((category) => category.id));
+  const onPages = new Set(SETTING_CATEGORIES.filter((category) => category.editor === "page" || category.editor === "labs").map((category) => category.id));
   return {
     categories: [...SETTING_CATEGORIES].filter((category) => !onPages.has(category.id)).sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
     definitions: [...SETTING_DEFINITIONS]
@@ -890,7 +945,30 @@ export function assertSettingRegistryConsistent(
     if (!Number.isInteger(definition.version) || definition.version < 1) {
       throw new Error(`settings registry: "${key}" needs a positive integer version`);
     }
+    if (category.editor === "labs" || key.startsWith(LAB_KEY_PREFIX)) assertLabSetting(definition, category);
     validateSettingValue(definition, definition.default, "settings registry");
+  }
+}
+
+/**
+ * A `labs.<id>` setting is generated from a workspace experiment still in Labs, and is a boolean
+ * at version 1 with no migration, forever. Anything else in the category was written by hand.
+ */
+function assertLabSetting(definition: SettingDefinition, category: SettingCategory): void {
+  const { key } = definition;
+  const id = labFlagIdFromKey(key);
+  const flag = id === null ? undefined : labFlag(id);
+  if (category.id !== "labs" || !flag) {
+    throw new Error(`settings registry: "${key}" is not generated from a Labs experiment; declare the flag in labs-registry.ts`);
+  }
+  if (flag.scope !== "workspace" || !isActiveLabFlag(flag)) {
+    throw new Error(`settings registry: "${key}" is a ${flag.scope} ${flag.stage} flag and has no workspace setting`);
+  }
+  if (definition.schema.type !== "boolean" || definition.version !== 1 || definition.migrate !== undefined) {
+    throw new Error(`settings registry: "${key}" must stay a boolean at version 1 with no migration`);
+  }
+  if (definition.default !== (flag.default ?? false)) {
+    throw new Error(`settings registry: "${key}" default must match the flag's default`);
   }
 }
 
