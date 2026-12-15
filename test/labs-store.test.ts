@@ -38,6 +38,9 @@ beforeAll(() => {
   registerFeatureFlag(flag({ id: "syncFlag" }));
 });
 
+/** The person's decision a labs write needs, as the web UI's Settings → Labs supplies it. */
+const PERSON = { via: "settings" } as const;
+
 let store: WorkspaceStore;
 beforeEach(() => {
   const db = openDb(":memory:");
@@ -59,7 +62,7 @@ const writeRow = (key: string, value: string): void => {
 describe("a workspace flag in the store", () => {
   it("is off by default and on once stored, written as an ordinary setting with its provenance", () => {
     expect(store.labFlagState("wsFlag")).toMatchObject({ stored: null, effective: false, source: "default" });
-    store.setSetting("labs.wsFlag", true, "vp");
+    store.setSetting("labs.wsFlag", true, "vp", PERSON);
     expect(metaRow("labs.wsFlag")).toBe('{"v":1,"value":true}');
     const state = store.labFlagState("wsFlag", { detail: true });
     expect(state).toMatchObject({ stored: true, effective: true, source: "workspace", changedBy: "vp" });
@@ -67,29 +70,29 @@ describe("a workspace flag in the store", () => {
     // Without detail, nothing beyond the snapshot is read.
     expect(store.labFlagState("wsFlag").changedBy).toBeUndefined();
 
-    store.resetSetting("labs.wsFlag", "mira");
+    store.resetSetting("labs.wsFlag", "mira", PERSON);
     expect(store.labFlagState("wsFlag", { detail: true })).toMatchObject({ stored: null, effective: false, source: "default", changedBy: "mira" });
   });
 
   it("refuses a value that is not a boolean at the write boundary", () => {
-    expect(() => store.setSetting("labs.wsFlag", "on", "vp")).toThrow(/must be true or false/);
+    expect(() => store.setSetting("labs.wsFlag", "on", "vp", PERSON)).toThrow(/must be true or false/);
     expect(metaRow("labs.wsFlag")).toBeUndefined();
   });
 
   it("pauses a dependent when its requirement goes off, writing only the requirement's key", () => {
-    store.setSetting("labs.wsBase", true, "vp");
-    store.setSetting("labs.wsDependent", true, "vp");
+    store.setSetting("labs.wsBase", true, "vp", PERSON);
+    store.setSetting("labs.wsDependent", true, "vp", PERSON);
     expect(store.labFlagState("wsDependent").effective).toBe(true);
 
     const before = (store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'setting_changed'").get() as { n: number }).n;
-    store.setSetting("labs.wsBase", false, "vp");
+    store.setSetting("labs.wsBase", false, "vp", PERSON);
     const after = store.db.prepare("SELECT json_extract(payload, '$.key') AS key FROM events WHERE kind = 'setting_changed' ORDER BY seq").all() as Array<{ key: string }>;
     expect(after.length).toBe(before + 1);
     expect(after.at(-1)!.key).toBe("labs.wsBase");
     expect(metaRow("labs.wsDependent")).toBe('{"v":1,"value":true}');
     expect(store.labFlagState("wsDependent")).toMatchObject({ stored: true, effective: false, lockedBy: "requires", paused: true });
 
-    store.setSetting("labs.wsBase", true, "vp");
+    store.setSetting("labs.wsBase", true, "vp", PERSON);
     const resumed = store.labFlagState("wsDependent");
     expect(resumed).toMatchObject({ stored: true, effective: true });
     expect(resumed.paused).toBeUndefined();
@@ -114,7 +117,7 @@ describe("a workspace flag in the store", () => {
     writeRow("labs.wsGraduated", '{"v":1,"value":false}');
     expect(store.labFlagState("wsGraduated")).toMatchObject({ stage: "graduated", stored: null, effective: true, source: "graduated" });
     expect(store.unknownSettingKeys()).toContain("labs.wsGraduated");
-    expect(() => store.resetSetting("labs.wsGraduated", "vp")).toThrow(/Unknown workspace setting/);
+    expect(() => store.resetSetting("labs.wsGraduated", "vp", PERSON)).toThrow(/Unknown workspace setting/);
     expect(metaRow("labs.wsGraduated")).toBe('{"v":1,"value":false}');
   });
 
@@ -122,7 +125,7 @@ describe("a workspace flag in the store", () => {
     writeRow("labs.wsRetired", '{"v":1,"value":true}');
     expect(store.labFlagState("wsRetired")).toMatchObject({ stage: "retired", stored: null, effective: false, source: "retired" });
     expect(store.unknownSettingKeys()).toContain("labs.wsRetired");
-    expect(() => store.setSetting("labs.wsRetired", false, "vp")).toThrow(/Unknown workspace setting/);
+    expect(() => store.setSetting("labs.wsRetired", false, "vp", PERSON)).toThrow(/Unknown workspace setting/);
     expect(metaRow("labs.wsRetired")).toBe('{"v":1,"value":true}');
   });
 
@@ -130,7 +133,7 @@ describe("a workspace flag in the store", () => {
     writeRow("labs.fromTheFuture", '{"v":1,"value":true}');
     expect(store.unknownSettingKeys()).toContain("labs.fromTheFuture");
     expect(store.labFlagStates().map((s) => s.id)).not.toContain("fromTheFuture");
-    store.setSetting("labs.wsFlag", true, "vp");
+    store.setSetting("labs.wsFlag", true, "vp", PERSON);
     expect(metaRow("labs.fromTheFuture")).toBe('{"v":1,"value":true}');
   });
 
@@ -143,7 +146,7 @@ describe("a workspace flag in the store", () => {
   });
 
   it("reports an open conflict on the flag, and reads this device's value until it is resolved", () => {
-    store.setSetting("labs.wsFlag", true, "vp");
+    store.setSetting("labs.wsFlag", true, "vp", PERSON);
     store.db
       .prepare(
         `INSERT INTO sync_conflicts (id, entity, entity_id, field, base_value, local_value, remote_value, detected_at, remote_at)
@@ -179,7 +182,7 @@ describe("the read cost of a gate", () => {
   }
 
   it("reads the settings snapshot once per scope: every flag costs what one does", () => {
-    store.setSetting("labs.wsBase", true, "vp");
+    store.setSetting("labs.wsBase", true, "vp", PERSON);
     store.labFlagStates();
     const one = executions(() => store.readScope(() => store.labFlagState("wsDependent")));
     const many = executions(() => store.readScope(() => {
@@ -191,7 +194,7 @@ describe("the read cost of a gate", () => {
   });
 
   it("lists every flag for the cost of one read outside any scope", () => {
-    store.setSetting("labs.wsBase", true, "vp");
+    store.setSetting("labs.wsBase", true, "vp", PERSON);
     store.labFlagStates();
     expect(executions(() => store.labFlagStates())).toBe(executions(() => store.labFlagState("wsFlag")));
     expect(executions(() => store.labFlagStates())).toBe(1);
@@ -214,7 +217,7 @@ describe("a workspace flag across devices", () => {
     await b.sync();
 
     a.use();
-    a.store.setSetting("labs.syncFlag", true, "vp");
+    a.store.setSetting("labs.syncFlag", true, "vp", PERSON);
     await a.sync();
     b.use();
     await b.sync();
@@ -228,7 +231,7 @@ describe("a workspace flag across devices", () => {
     expect(b.store.labFlagState("syncFlag", { detail: true }).changedBy).toBeUndefined();
     expect(a.store.labFlagState("syncFlag", { detail: true }).changedBy).toBe("vp");
 
-    b.store.resetSetting("labs.syncFlag", "mira");
+    b.store.resetSetting("labs.syncFlag", "mira", PERSON);
     await b.sync();
     a.use();
     await a.sync();
@@ -244,15 +247,15 @@ describe("a workspace flag across devices", () => {
     fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
     const a = fleet.machine("a");
     a.use();
-    a.store.setSetting("labs.syncFlag", false, "vp");
+    a.store.setSetting("labs.syncFlag", false, "vp", PERSON);
     await a.sync();
     const b = fleet.machine("b");
     await b.sync();
 
-    a.store.setSetting("labs.syncFlag", true, "vp");
-    b.store.setSetting("labs.syncFlag", false, "mira");
-    b.store.setSetting("labs.syncFlag", true, "mira");
-    b.store.setSetting("labs.syncFlag", false, "mira");
+    a.store.setSetting("labs.syncFlag", true, "vp", PERSON);
+    b.store.setSetting("labs.syncFlag", false, "mira", PERSON);
+    b.store.setSetting("labs.syncFlag", true, "mira", PERSON);
+    b.store.setSetting("labs.syncFlag", false, "mira", PERSON);
     a.use();
     await a.sync();
     b.use();

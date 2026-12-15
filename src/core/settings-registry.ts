@@ -155,6 +155,13 @@ export interface SettingDefinition<T = unknown> {
   ui: SettingUiMetadata;
   /** Global scope only: the top-level `config.json` field this setting is stored under. */
   configKey?: string;
+  /**
+   * Only a person may write it. The store refuses a set or reset that carries no
+   * `PersonDecision` (`personOnlyRefusal`): the web UI's settings routes and the CLI's
+   * `--person` supply one, MCP never does. Every `labs.<id>` setting is person-only. Workspace
+   * scope only: the store is what enforces it.
+   */
+  personOnly?: true;
 }
 
 // ---------------------------------------------------------------- the registry
@@ -533,7 +540,27 @@ export function labSettingDefinition(flag: LabFlagDefinition): SettingDefinition
     version: 1,
     sensitivity: "normal",
     ui: { label: flag.title, description: flag.summary, control: "toggle", order: 10 },
+    personOnly: true,
   };
+}
+
+/**
+ * The refusal of a write to a `personOnly` setting that carries no person's decision. For an
+ * experiment it names where a person turns it on or off: Settings → Labs, or `staple labs`.
+ */
+export function personOnlyRefusal(key: string, ws?: string): StapleError {
+  const id = labFlagIdFromKey(key);
+  const where = ws === undefined ? "" : ` --ws ${ws}`;
+  if (id !== null) {
+    const enable = `staple labs on|off ${id}${where} --person`;
+    return new StapleError(
+      "validation",
+      `Turning an experiment on or off is the person's: in Settings → Labs, or \`${enable}\`. An agent can read which experiments are on.`,
+      { key, flag: id, ...(ws === undefined ? {} : { ws }), enable },
+    );
+  }
+  const enable = `staple settings set ${key} <value>${where} --person`;
+  return new StapleError("validation", `Only a person can change ${key}: in Settings, or with \`${enable}\`.`, { key, ...(ws === undefined ? {} : { ws }), enable });
 }
 
 /** Meta-row key prefix for workspace values. Stable: it is on disk. */
@@ -964,6 +991,9 @@ export function assertSettingRegistryConsistent(
     if (!Number.isInteger(definition.version) || definition.version < 1) {
       throw new Error(`settings registry: "${key}" needs a positive integer version`);
     }
+    if (definition.personOnly !== undefined && (definition.personOnly !== true || definition.scope !== "workspace")) {
+      throw new Error(`settings registry: "${key}" personOnly is for workspace settings, as true; the store is what enforces it`);
+    }
     if (category.editor === "labs" || key.startsWith(LAB_KEY_PREFIX)) assertLabSetting(definition, category);
     validateSettingValue(definition, definition.default, "settings registry");
   }
@@ -988,6 +1018,9 @@ function assertLabSetting(definition: SettingDefinition, category: SettingCatego
   }
   if (definition.default !== (flag.default ?? false)) {
     throw new Error(`settings registry: "${key}" default must match the flag's default`);
+  }
+  if (definition.personOnly !== true) {
+    throw new Error(`settings registry: "${key}" must be personOnly: only a person turns an experiment on or off`);
   }
 }
 
