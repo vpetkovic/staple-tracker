@@ -99,7 +99,7 @@ function ShareLinkForm({ onDone }: { onDone: () => void }) {
       onSubmit={(event) => {
         event.preventDefault();
         if (shareLinkOf(text) === null) {
-          setProblem("This is not a share link. A share link has /join/ in it.");
+          setProblem("This is not a share link. A share link ends in /join/ and a code.");
           return;
         }
         const link = text.trim();

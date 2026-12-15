@@ -104,8 +104,8 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
 
   describe("with workspaces on the list", () => {
     beforeAll(() => {
-      const make = (slug: string, tasks: number) => {
-        const dir = join(code, slug);
+      const make = (slug: string, tasks: number, under = "") => {
+        const dir = join(code, under, slug);
         mkdirSync(join(dir, ".git"), { recursive: true });
         const ws = initWorkspace({ dir, slug });
         for (let i = 0; i < tasks; i++) ws.store.createIssue({ title: `${slug} task ${i + 1}` });
@@ -116,7 +116,7 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
       make("docs-site", 2);
       make("pinecone", 1);
       make("recipes", 0);
-      make("a-project-folder-with-a-rather-long-name-that-will-not-fit", 1);
+      make("inventory-sync", 1, "clients/northwind/projects/2026/fourth-quarter/internal/tooling/services");
       const gone = make("archive-tools", 1);
       rmSync(gone, { recursive: true, force: true });
       const global = initWorkspace({ global: true, slug: "reading-list" });
@@ -143,12 +143,13 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
         expect(await page.getByRole("columnheader").allTextContents()).toEqual(["Workspace", "Location", "Sync", "Inbox", "Open tasks", "Last activity", "Actions"]);
 
         // A long path: the head truncates, the last segment is whole, the full path is the title.
-        const long = page.locator('[data-workspace-row="a-project-folder-with-a-rather-long-name-that-will-not-fit"] [title]').first();
-        expect(await long.getAttribute("title")).toContain("/code/a-project-folder-with-a-rather-long-name-that-will-not-fit");
+        const long = page.locator('[data-workspace-row="inventory-sync"] [title]').first();
+        expect(await long.getAttribute("title")).toContain("/clients/northwind/projects/2026/fourth-quarter/internal/tooling/services/inventory-sync");
         const [head, tail] = await long.locator("> span").evaluateAll((spans) => spans.map((span) => ({ text: span.textContent, clipped: span.scrollWidth > span.clientWidth })));
-        expect(tail!.text).toBe("a-project-folder-with-a-rather-long-name-that-will-not-fit");
+        expect(tail!.text).toBe("inventory-sync");
         expect(tail!.clipped).toBe(false);
         expect(head!.text!.endsWith("/")).toBe(true);
+        expect(head!.clipped).toBe(true);
 
         // Eight workspaces: the toolbar is drawn, and says how many need attention.
         expect(await page.locator("[data-workspaces-toolbar] [role=status]").textContent()).toBe("8 workspaces · 2 need attention");
@@ -192,6 +193,19 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
         await page.keyboard.press("Escape");
         await page.locator("[data-workspace-dialog]").waitFor({ state: "detached" });
 
+        // A folded group's rows leave the walk, and a row on screen keeps the one tab stop.
+        await page.locator('[data-workspaces-group="Needs attention"] > [role=row] button[aria-expanded]').click();
+        await page.locator('[data-workspace-row="archive-tools"]').waitFor({ state: "detached" });
+        expect(await page.locator('[data-workspace-row][tabindex="0"]').count()).toBe(1);
+        await page.locator('[data-workspace-row][tabindex="0"]').focus();
+        await page.keyboard.press("End");
+        await page.keyboard.press("ArrowDown");
+        expect(await focused(page)).toBe(order.find((slug) => slug !== "archive-tools" && slug !== "travel-plans"));
+        // The row's menu opens from the keyboard.
+        await page.keyboard.press("Shift+F10");
+        await page.getByRole("menuitem", { name: "Sync settings…" }).waitFor();
+        await page.keyboard.press("Escape");
+
         await page.locator('[data-workspace-row="pinecone"]').focus();
         await page.keyboard.press("Enter");
         await expect.poll(() => param(page, "ws")).toBe("pinecone");
@@ -207,7 +221,7 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
         const confirm = page.locator('[data-workspace-remove="recipes"][data-remove-stage="ready"]');
         await confirm.waitFor();
         expect(await confirm.textContent()).toContain("Remove recipes from your list?");
-        expect(await confirm.textContent()).toContain("Its folder and its 0 tasks stay where they are, and you can add it again.");
+        expect(await confirm.textContent()).toContain("Its folder stays where it is, and you can add it again.");
         await confirm.getByRole("button", { name: "Keep" }).click();
         await confirm.waitFor({ state: "detached" });
         const before = Hub.open();

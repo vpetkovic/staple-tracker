@@ -1910,25 +1910,6 @@ export interface CloudSurfaceReport {
 }
 
 /**
- * `GET /api/cloud/workspaces` — every registered workspace with its OWN
- * connection state. S16 (STA-275). Mirrors `HubCloudReport` in
- * src/core/cloud/hub-surface.ts, and pinned equal to it by
- * `test/contract-ui-types.test.ts`.
- *
- * ## Why the rows are not `CloudSurfaceReport`s
- *
- * `CloudSurfaceReport` carries `pending`, `cursor`, `epoch`, conflicts and
- * leases, all of which come out of a workspace's DATABASE. An array of them
- * would mean this page opened — and migrated — every workspace on the machine,
- * on every poll. So a row is a connection state and nothing more; the
- * single-workspace `/api/cloud/status` is still where counters come from, for
- * the one workspace being looked at.
- *
- * A list is for choosing. Choosing needs to know which workspaces are connected,
- * to what, and whether background sync is on. It does not need each one's
- * outbox depth.
- */
-/**
  * One row of `GET /api/hub/workspaces` (`WorkspaceInventoryRow` in src/ui/workspace-routes.ts,
  * pinned equal by test/contract-ui-types.test.ts): a workspace on this computer's list and its
  * state here. The Workspaces page draws it.
@@ -1966,6 +1947,25 @@ export interface WorkspaceInventory {
   host: { name: string; remote: boolean };
 }
 
+/**
+ * `GET /api/cloud/workspaces` — every registered workspace with its OWN
+ * connection state. S16 (STA-275). Mirrors `HubCloudReport` in
+ * src/core/cloud/hub-surface.ts, and pinned equal to it by
+ * `test/contract-ui-types.test.ts`.
+ *
+ * ## Why the rows are not `CloudSurfaceReport`s
+ *
+ * `CloudSurfaceReport` carries `pending`, `cursor`, `epoch`, conflicts and
+ * leases, all of which come out of a workspace's DATABASE. An array of them
+ * would mean this page opened — and migrated — every workspace on the machine,
+ * on every poll. So a row is a connection state and nothing more; the
+ * single-workspace `/api/cloud/status` is still where counters come from, for
+ * the one workspace being looked at.
+ *
+ * A list is for choosing. Choosing needs to know which workspaces are connected,
+ * to what, and whether background sync is on. It does not need each one's
+ * outbox depth.
+ */
 export interface HubWorkspaceReport {
   slug: string;
   prefix: string;

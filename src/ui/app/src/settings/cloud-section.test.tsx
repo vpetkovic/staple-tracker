@@ -2200,6 +2200,12 @@ describe("a row whose folder is not on this computer", () => {
     expect(html).not.toContain('data-cloud-workspace="qdemo"');
   });
 
+  it("says there is nothing to sync when no row on the list is here or syncs from here", () => {
+    const html = panel({ workspaces: hubReport([missingRow("qdemo"), missingRow("r6b")]) });
+    expect(html).toContain("Nothing on this computer to sync");
+    expect(html).not.toContain("is the only workspace on this computer");
+  });
+
   it("points at the Workspaces page from a page for every workspace only", () => {
     const report = hubReport([hubRow(), missingRow("qdemo")]);
     expect(panel({ workspaces: report })).not.toContain("data-cloud-workspaces-pointer");

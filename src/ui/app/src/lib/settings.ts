@@ -646,7 +646,9 @@ export function useWorkspaceSettings(options: {
               }
             }
             const ordered = slugs.map((slug) => map.get(slug)).filter((e): e is WorkspaceSettingsEnvelope => e !== undefined);
-            return mergeWorkspaceVocabularies(ordered.length > 0 ? ordered : workspaces)!;
+            // The list can empty between the page's read and this one (its last workspace was
+            // just removed): no workspace has a vocabulary, so the one on screen stands.
+            return mergeWorkspaceVocabularies(ordered.length > 0 ? ordered : workspaces) ?? current;
           })
         : noneListed
           ? Promise.resolve(current)

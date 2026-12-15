@@ -73,8 +73,8 @@ export function splitPath(path: string): { head: string; tail: string } {
 }
 
 /** What the Location cell says, and whether it is a path (drawn mono, split for truncation). */
-export function locationOf(row: WorkspaceInventoryRow): { kind: "path" | "global" | "none"; text: string } {
-  if (row.state === "absent") return { kind: "none", text: "No folder on this computer yet" };
+export function locationOf(row: WorkspaceInventoryRow, machine = "this computer"): { kind: "path" | "global" | "none"; text: string } {
+  if (row.state === "absent") return { kind: "none", text: `No folder on ${machine} yet` };
   if (row.layout === "global") return { kind: "global", text: "No folder · kept by Staple" };
   return { kind: "path", text: row.displayPath ?? row.folder ?? row.path ?? "" };
 }
@@ -147,7 +147,8 @@ export function agoWords(iso: string, now: Date = new Date()): string | null {
  */
 export function lastActivityWords(row: Pick<WorkspaceInventoryRow, "lastActivity" | "addedAt" | "state">, now: Date = new Date()): string | null {
   if (row.lastActivity) return agoWords(row.lastActivity, now);
-  if (row.state === "absent" || row.state === "unreadable") return null;
+  // Nothing to say for a row this computer cannot read, or whose folder is gone.
+  if (row.state !== "available") return null;
   const added = new Date(row.addedAt);
   if (Number.isNaN(added.getTime())) return null;
   return dayStart(added) === dayStart(now) ? "Added today" : `Added ${dateWords(added, now)}`;
@@ -190,7 +191,7 @@ export function rowMenu(row: WorkspaceInventoryRow): RowMenuItem[] {
 
 /** What the inline removal confirmation says, once the server's preview has answered. */
 export function removalWords(
-  row: Pick<WorkspaceInventoryRow, "slug" | "state" | "tasks">,
+  row: Pick<WorkspaceInventoryRow, "slug" | "state" | "tasks" | "layout">,
   preview: { connected: boolean; crossLinks: number },
 ): { question: string; detail: string; blocked: boolean } {
   const question = `Remove ${row.slug} from your list?`;
@@ -201,10 +202,13 @@ export function removalWords(
       blocked: true,
     };
   }
+  const tasks = row.tasks === null || row.tasks === 0 ? null : `${row.tasks} ${row.tasks === 1 ? "task" : "tasks"}`;
   const kept =
-    row.state === "available" && row.tasks !== null
-      ? `Its folder and its ${row.tasks} ${row.tasks === 1 ? "task" : "tasks"} stay where they are, and you can add it again.`
-      : "Nothing is deleted, and you can add it again.";
+    row.state !== "available"
+      ? "Nothing is deleted, and you can add it again."
+      : row.layout === "global"
+        ? `${tasks ? `Its ${tasks} stay` : "It stays"} where Staple keeps ${tasks ? "them" : "it"}, and you can add it again.`
+        : `${tasks ? `Its folder and its ${tasks} stay where they are` : "Its folder stays where it is"}, and you can add it again.`;
   const links =
     preview.crossLinks > 0
       ? ` ${preview.crossLinks} ${preview.crossLinks === 1 ? "link to another workspace names" : "links to other workspaces name"} it, and ${preview.crossLinks === 1 ? "goes" : "go"} with it.`

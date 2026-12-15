@@ -419,7 +419,7 @@ export function revokeWarning(device: RemoteDevice): string {
  *    good writing; it was in the wrong place.
  *
  * 2. **Every control is present, and a control that will not work says why.**
- *    {@link hubRowControls} returns all six for every row, always, with
+ *    {@link hubRowControls} returns all five for every row, always, with
  *    `disabledReason` set instead of being dropped from the list. A control that
  *    vanishes teaches a reader nothing; one that is greyed out with a sentence
  *    teaches them the model.
@@ -462,7 +462,7 @@ export interface HubRowView {
   actionable: boolean;
 }
 
-/** One verb a row offers. Six of them, on every row, always. */
+/** One verb a row offers. Five of them, on every row, always. */
 export type HubRowAction = "connect" | "sync" | "auto" | "backup" | "disconnect";
 
 export interface HubRowControl {
@@ -480,8 +480,6 @@ export interface HubRowControl {
    * **Never used to filter a reachable row.** *"Actions are disabled with a
    * stated reason rather than hidden"* — a control that disappears leaves a
    * reader unable to tell an unavailable capability from one that does not exist.
-   * The one place it filters is the "not on this machine" group, and only for a
-   * reason the group header then states by name — see `groupSharedReasons`.
    */
   disabledReason: string | null;
   /** The current value, for the two consents. Undefined for the four buttons. */
@@ -762,13 +760,13 @@ export function groupDisabledReasons(
  *
  * `existsSync(path)` is a property of the world, and it happens to be false for
  * four of the five. The fifth is still on disk, so it stays in the main list and
- * is removable from there — which is exactly what *"a reachable workspace is
+ * stays listed there — which is exactly what *"a reachable workspace is
  * never hidden by this grouping"* requires, and what a denylist would have
  * broken.
  *
- * Both groups are rendered. Subordinate is not the same as hidden: an unreachable
- * row keeps every control it can honestly offer, and Remove is the point of it
- * being on screen at all.
+ * The sync list draws an unreachable row only while it still syncs from this
+ * computer (Disconnect stays reachable); every unreachable row is on the
+ * Workspaces page, under "Needs attention", with Locate and Remove from list.
  */
 export function hubGroups(
   report: HubCloudReport,

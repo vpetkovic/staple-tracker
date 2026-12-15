@@ -64,6 +64,9 @@ import {
 const COLUMNS = "grid grid-cols-[minmax(0,13rem)_minmax(0,1fr)_7.5rem_5.25rem_6rem] xl:grid-cols-[15rem_minmax(0,1fr)_8.125rem_3.5rem_5.25rem_6.5rem_6rem]";
 const WIDE_ONLY = "max-xl:hidden";
 
+/** The second group's key (its label names the computer, which can change with the page's host). */
+const HERE = "here";
+
 /** Where the removal stands for the one row asking. */
 type Removal =
   | { slug: string; stage: "checking" }
@@ -94,16 +97,18 @@ function Tile({ row, dashed = false }: { row: WorkspaceInventoryRow; dashed?: bo
 /** A path as two spans: the head truncates, the last segment never does. The whole path is the title and the accessible name. */
 export function MiddlePath({ path, className }: { path: string; className?: string }) {
   const { head, tail } = splitPath(path);
+  // The head gives way first (and keeps room for "~/…" when it has more to hide); only a last
+  // segment too long for the cell on its own truncates too. Both spans read as the one path.
   return (
-    <span title={path} aria-label={path} className={cn("flex min-w-0 font-mono text-label", className)}>
-      <span aria-hidden className="min-w-0 truncate">{head}</span>
-      <span aria-hidden className="shrink-0 whitespace-pre">{tail}</span>
+    <span title={path} className={cn("flex min-w-0 font-mono text-label", className)}>
+      <span className={cn("shrink-[1000] truncate", head.length > 3 ? "min-w-[3ch]" : "min-w-0")}>{head}</span>
+      <span className="min-w-0 truncate whitespace-pre">{tail}</span>
     </span>
   );
 }
 
-function Location({ row }: { row: WorkspaceInventoryRow }) {
-  const location = locationOf(row);
+function Location({ row, machine }: { row: WorkspaceInventoryRow; machine: string }) {
+  const location = locationOf(row, machine);
   if (location.kind === "path") {
     return (
       <span className="flex min-w-0 items-center gap-1.5 text-text-secondary">
@@ -127,6 +132,7 @@ function SyncCell({ row }: { row: WorkspaceInventoryRow }) {
     <button
       type="button"
       data-workspace-sync={row.slug}
+      tabIndex={-1}
       title={`Sync settings for ${row.slug}`}
       aria-label={`${chip.label}. Sync settings for ${row.slug}`}
       className="relative rounded-full focus-ring pointer-coarse:before:absolute pointer-coarse:before:-inset-3 pointer-coarse:before:content-['']"
@@ -150,10 +156,22 @@ function Waiting({ waiting }: { waiting: { count: number; fresh: boolean } | und
   );
 }
 
-function RowMenu({ row, onAction, className }: { row: WorkspaceInventoryRow; onAction: (action: RowAction) => void; className?: string }) {
+function RowMenu({
+  row,
+  open,
+  onOpenChange,
+  onAction,
+  className,
+}: {
+  row: WorkspaceInventoryRow;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onAction: (action: RowAction) => void;
+  className?: string;
+}) {
   const items = rowMenu(row);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -224,7 +242,7 @@ function RemoveConfirm({ row, removal, onConfirm, onKeep }: { row: WorkspaceInve
       <div className="min-w-0 flex-1 basis-80">{body}</div>
       <div className="flex shrink-0 items-center gap-2">
         {blocked ? (
-          <Button size="sm" variant="outline" className="h-7" onClick={() => openSettings({ section: "workspace-cloud", workspace: row.slug })}>
+          <Button size="sm" variant="outline" className="h-7 min-h-0" onClick={() => openSettings({ section: "workspace-cloud", workspace: row.slug })}>
             Sync settings…
           </Button>
         ) : removal.stage === "ready" || removal.stage === "working" ? (
@@ -233,13 +251,13 @@ function RemoveConfirm({ row, removal, onConfirm, onKeep }: { row: WorkspaceInve
             variant="outline"
             data-workspace-remove-confirm={row.slug}
             disabled={removal.stage === "working"}
-            className="h-7 border-[var(--plain-risk-border)] text-[var(--plain-risk-fg)] hover:border-[var(--plain-risk-fg)]"
+            className="h-7 min-h-0 border-[var(--plain-risk-border)] text-[var(--plain-risk-fg)] hover:border-[var(--plain-risk-fg)]"
             onClick={onConfirm}
           >
             {removal.stage === "working" ? "Removing…" : "Remove from list"}
           </Button>
         ) : null}
-        <Button ref={keepRef} size="sm" variant="ghost" className="h-7" data-workspace-remove-keep={row.slug} onClick={onKeep}>
+        <Button ref={keepRef} size="sm" variant="ghost" className="h-7 min-h-0" data-workspace-remove-keep={row.slug} onClick={onKeep}>
           Keep
         </Button>
       </div>
@@ -250,6 +268,9 @@ function RemoveConfirm({ row, removal, onConfirm, onKeep }: { row: WorkspaceInve
 
 interface RowProps {
   row: WorkspaceInventoryRow;
+  /** Its menu is open (the ⋯ button, or Shift+F10 / the menu key on the row). */
+  menuOpen: boolean;
+  onMenuOpenChange: (open: boolean) => void;
   active: boolean;
   machine: string;
   waiting: { count: number; fresh: boolean } | undefined;
@@ -262,7 +283,7 @@ interface RowProps {
 }
 
 /** The desk's row: one table row, then the removal confirmation under it while one is asked. */
-function DeskRow({ row, active, machine, waiting, removal, onFocusRow, onAction, onConfirmRemove, onKeep, rowRef }: RowProps) {
+function DeskRow({ row, menuOpen, onMenuOpenChange, active, machine, waiting, removal, onFocusRow, onAction, onConfirmRemove, onKeep, rowRef }: RowProps) {
   const attention = row.state !== "available";
   const chip = attentionChip(row, machine);
   const activity = lastActivityWords(row);
@@ -272,6 +293,7 @@ function DeskRow({ row, active, machine, waiting, removal, onFocusRow, onAction,
         ref={rowRef}
         role="row"
         tabIndex={active ? 0 : -1}
+        aria-keyshortcuts="Enter Delete Shift+F10"
         data-workspace-row={row.slug}
         data-workspace-state={row.state}
         aria-label={attention ? `${row.slug}, ${chip.label}` : row.slug}
@@ -299,21 +321,21 @@ function DeskRow({ row, active, machine, waiting, removal, onFocusRow, onAction,
         </div>
         {attention ? (
           // One cell spans Location through Open tasks: the last known place over one sentence.
-          <div role="cell" aria-colspan={3} className="col-span-3 flex min-w-0 flex-col gap-1 xl:col-span-4">
+          <div role="cell" aria-colspan={4} className="col-span-3 flex min-w-0 flex-col gap-1 xl:col-span-4">
             {row.state === "missing" && row.displayPath ? (
               <span className="flex min-w-0 items-center gap-1.5 text-label text-text-secondary">
                 <span className="shrink-0">Was at</span>
                 <MiddlePath path={row.displayPath} />
               </span>
             ) : (
-              <Location row={row} />
+              <Location row={row} machine={machine} />
             )}
             <span className="text-label text-text-tertiary">{attentionSentence(row)}</span>
           </div>
         ) : (
           <>
             <div role="cell" className="min-w-0">
-              <Location row={row} />
+              <Location row={row} machine={machine} />
             </div>
             <div role="cell" className="min-w-0">
               <SyncCell row={row} />
@@ -362,6 +384,8 @@ function DeskRow({ row, active, machine, waiting, removal, onFocusRow, onAction,
           )}
           <RowMenu
             row={row}
+            open={menuOpen}
+            onOpenChange={onMenuOpenChange}
             onAction={onAction}
             className={attention ? undefined : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"}
           />
@@ -373,16 +397,17 @@ function DeskRow({ row, active, machine, waiting, removal, onFocusRow, onAction,
 }
 
 /** The phone's row: two lines, the waiting count, and its menu; Locate for a row that needs it. */
-function PhoneRow({ row, active, machine, waiting, removal, onFocusRow, onAction, onConfirmRemove, onKeep, rowRef }: RowProps) {
+function PhoneRow({ row, menuOpen, onMenuOpenChange, active, machine, waiting, removal, onFocusRow, onAction, onConfirmRemove, onKeep, rowRef }: RowProps) {
   const attention = row.state !== "available";
   const chip = attentionChip(row, machine);
-  const location = locationOf(row);
+  const location = locationOf(row, machine);
   return (
     <div className="border-b last:border-b-0" data-workspace-entry={row.slug}>
       <div
         ref={rowRef}
         role="row"
         tabIndex={active ? 0 : -1}
+        aria-keyshortcuts="Enter Delete Shift+F10"
         data-workspace-row={row.slug}
         data-workspace-state={row.state}
         aria-label={attention ? `${row.slug}, ${chip.label}` : row.slug}
@@ -437,7 +462,7 @@ function PhoneRow({ row, active, machine, waiting, removal, onFocusRow, onAction
           ) : (
             <Waiting waiting={waiting} />
           )}
-          <RowMenu row={row} onAction={onAction} />
+          <RowMenu row={row} open={menuOpen} onOpenChange={onMenuOpenChange} onAction={onAction} />
         </div>
       </div>
       {removal ? <RemoveConfirm row={row} removal={removal} onConfirm={onConfirmRemove} onKeep={onKeep} /> : null}
@@ -445,8 +470,7 @@ function PhoneRow({ row, active, machine, waiting, removal, onFocusRow, onAction
   );
 }
 
-function DeskGroup({ label, count, warn, children }: { label: string; count: number; warn?: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(true);
+function DeskGroup({ label, count, warn, open, onToggle, children }: { label: string; count: number; warn?: boolean; open: boolean; onToggle: () => void; children: ReactNode }) {
   return (
     <div role="rowgroup" aria-label={label} data-workspaces-group={label}>
       <div role="row" className="border-b bg-surface-sunken">
@@ -454,7 +478,7 @@ function DeskGroup({ label, count, warn, children }: { label: string; count: num
           <button
             type="button"
             aria-expanded={open}
-            onClick={() => setOpen((value) => !value)}
+            onClick={onToggle}
             className="-ml-1 flex items-center gap-2 rounded-md px-1 text-label font-medium text-foreground focus-ring"
           >
             <ChevronDown aria-hidden className={cn("size-3.5 text-text-tertiary transition-transform", !open && "-rotate-90")} />
@@ -491,7 +515,7 @@ function SyncPointer() {
       Sync and sharing for each workspace is in Settings, under Sync &amp; sharing.{" "}
       <button
         type="button"
-        className="rounded-sm text-foreground underline underline-offset-2 hover:text-foreground focus-ring"
+        className="inline min-h-0 rounded-sm text-foreground underline underline-offset-2 hover:text-foreground focus-ring"
         onClick={() => openSettings({ section: "cloud" })}
       >
         Open sync settings
@@ -531,6 +555,14 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
   const [query, setQuery] = useState("");
   const [activeSlug, setActiveSlug] = useState<string | null>(null);
   const [removal, setRemoval] = useState<Removal | null>(null);
+  const [menuSlug, setMenuSlug] = useState<string | null>(null);
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  const fold = (group: string) =>
+    setFolded((held) => {
+      const next = new Set(held);
+      if (!next.delete(group)) next.add(group);
+      return next;
+    });
   const filterRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const alive = useRef(true);
@@ -547,7 +579,11 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
   const filtering = showsFilter(all.length);
   const shownRows = filtering ? filterWorkspaces(all, query) : all;
   const groups = groupWorkspaces(shownRows);
-  const order = pageOrder(groups);
+  // The keyboard walks the rows on screen: a folded group's rows are not among them.
+  const order = pageOrder({
+    attention: folded.has(NEEDS_ATTENTION) ? [] : groups.attention,
+    here: folded.has(HERE) ? [] : groups.here,
+  });
   const active = order.find((row) => row.slug === activeSlug) ?? order[0] ?? null;
   const machine = machineWords(session.host);
 
@@ -672,6 +708,10 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
     } else if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
       act(active, "remove");
+    } else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      // The row's menu, from the keyboard: the same items as its ⋯ button.
+      event.preventDefault();
+      setMenuSlug(active.slug);
     }
   };
 
@@ -683,6 +723,8 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
 
   const rowProps = (row: WorkspaceInventoryRow): RowProps => ({
     row,
+    menuOpen: menuSlug === row.slug,
+    onMenuOpenChange: (open) => setMenuSlug(open ? row.slug : null),
     active: active?.slug === row.slug,
     machine,
     waiting: waiting.get(row.slug),
@@ -786,14 +828,14 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
             </div>
           </div>
           {groups.attention.length > 0 ? (
-            <DeskGroup label={NEEDS_ATTENTION} count={groups.attention.length} warn>
+            <DeskGroup label={NEEDS_ATTENTION} count={groups.attention.length} warn open={!folded.has(NEEDS_ATTENTION)} onToggle={() => fold(NEEDS_ATTENTION)}>
               {groups.attention.map((row) => (
                 <DeskRow key={row.slug} {...rowProps(row)} />
               ))}
             </DeskGroup>
           ) : null}
           {groups.here.length > 0 ? (
-            <DeskGroup label={hereLabel} count={groups.here.length}>
+            <DeskGroup label={hereLabel} count={groups.here.length} open={!folded.has(HERE)} onToggle={() => fold(HERE)}>
               {groups.here.map((row) => (
                 <DeskRow key={row.slug} {...rowProps(row)} />
               ))}

@@ -949,15 +949,15 @@ function HubSelfPanel({
   ].filter((part): part is string => part !== null);
 
   return (
-    <PageGroup title="This computer's hub" data-cloud-hub-self="">
+    <PageGroup title="Your list of workspaces" data-cloud-hub-self="">
       <Rows>
         <Row icon={<Server aria-hidden />} title={counts.join(" · ")} data-cloud-hub-counts="" />
         <Row
           icon={<Archive aria-hidden />}
-          title="Back up the hub"
+          title="Back up your list"
           /*
             Not a tooltip and not behind the disclosure. A person will reasonably read "back
-            up the hub" as "back up my work", and it is not: there is no issues table in
+            up your list" as "back up my work", and it is not: there is no issues table in
             hub.db at all. The sentence that corrects that sits under the button, every time.
           */
           secondary={<span data-cloud-hub-backup-note="">{report.self.backupHeadline}</span>}
@@ -983,7 +983,7 @@ function HubSelfPanel({
                   {outcome.detail}
                 </p>
               ) : null}
-              <Details summary="What a hub backup contains">
+              <Details summary="What a backup of your list contains">
                 <div data-cloud-hub-backup-details="" className="space-y-1 text-label text-muted-foreground">
                   <ul className="m-0 list-disc space-y-0.5 pl-4">
                     {report.self.backupContents.map((line) => (
@@ -1336,6 +1336,11 @@ function HubWorkspaceList({
           ) : counts.total === 0 ? (
             <EmptyState icon={Server} title="No workspaces on this computer yet">
               {hubSelfSummary(report)}
+            </EmptyState>
+          ) : syncing.length === 0 ? (
+            // Every row on the list is one whose folder is not here and that does not sync from here.
+            <EmptyState icon={Server} title="Nothing on this computer to sync">
+              None of the workspaces on your list is on this computer. The Workspaces page lists them.
             </EmptyState>
           ) : (
             <Rows>

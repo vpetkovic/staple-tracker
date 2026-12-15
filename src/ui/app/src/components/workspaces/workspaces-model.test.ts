@@ -101,6 +101,8 @@ describe("a row's cells", () => {
     expect(locationOf(row())).toEqual({ kind: "path", text: "~/code/acme-app" });
     expect(locationOf(row({ layout: "global", folder: null, displayPath: "~/.staple/workspaces/reading.db" }))).toEqual({ kind: "global", text: "No folder · kept by Staple" });
     expect(locationOf(row({ state: "absent", path: null, folder: null, displayPath: null, layout: null }))).toEqual({ kind: "none", text: "No folder on this computer yet" });
+    // A page open from another device names the host.
+    expect(locationOf(row({ state: "absent", path: null, folder: null, displayPath: null, layout: null }), "build-box").text).toBe("No folder on build-box yet");
   });
 
   it("says why a row needs attention, in words and a tone", () => {
@@ -135,6 +137,8 @@ describe("a row's cells", () => {
     expect(lastActivityWords(row({ lastActivity: null, addedAt: NOW.toISOString() }), NOW)).toBe("Added today");
     expect(lastActivityWords(row({ lastActivity: null, addedAt: new Date(2026, 11, 4, 9).toISOString() }), NOW)).toBe("Added Dec 4");
     expect(lastActivityWords(row({ state: "absent", lastActivity: null }), NOW)).toBeNull();
+    // A folder that is gone did not "get added today".
+    expect(lastActivityWords(row({ state: "missing", lastActivity: null, addedAt: NOW.toISOString() }), NOW)).toBeNull();
   });
 
   it("counts what waits on a person in each workspace, and whether some of it is new", () => {
@@ -176,6 +180,10 @@ describe("the removal confirmation", () => {
     });
     expect(removalWords(row({ tasks: 1 }), { connected: false, crossLinks: 0 }).detail).toContain("Its folder and its 1 task stay where they are");
     expect(removalWords(row({ state: "missing" }), { connected: false, crossLinks: 0 }).detail).toBe("Nothing is deleted, and you can add it again.");
+    expect(removalWords(row({ tasks: 0 }), { connected: false, crossLinks: 0 }).detail).toBe("Its folder stays where it is, and you can add it again.");
+    // A workspace without a folder has no folder to keep.
+    expect(removalWords(row({ layout: "global", folder: null, tasks: 4 }), { connected: false, crossLinks: 0 }).detail).toBe("Its 4 tasks stay where Staple keeps them, and you can add it again.");
+    expect(removalWords(row({ layout: "global", folder: null, tasks: 0 }), { connected: false, crossLinks: 0 }).detail).toBe("It stays where Staple keeps it, and you can add it again.");
   });
 
   it("says when links to other workspaces go with it", () => {
