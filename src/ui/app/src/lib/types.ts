@@ -1910,6 +1910,44 @@ export interface CloudSurfaceReport {
 }
 
 /**
+ * One row of `GET /api/hub/workspaces` (`WorkspaceInventoryRow` in src/ui/workspace-routes.ts,
+ * pinned equal by test/contract-ui-types.test.ts): a workspace on this computer's list and its
+ * state here. The Workspaces page draws it.
+ */
+export interface WorkspaceInventoryRow {
+  slug: string;
+  prefix: string;
+  kind: string;
+  /** The registered database; null for a row with no path on this computer. */
+  path: string | null;
+  /** The project folder; null for a workspace without one, and for an absent row. */
+  folder: string | null;
+  displayPath: string | null;
+  state: "available" | "missing" | "absent" | "unreadable";
+  /** Why it cannot be opened, for `unreadable`. */
+  problem: string | null;
+  layout: "current" | "legacy" | "global" | null;
+  git: boolean;
+  addedAt: string;
+  lastSeenAt: string | null;
+  /** Its sync connection here, and how many people share it (from the members cache; null when unknown). */
+  sync: { state: string; auto: boolean; members: number | null } | null;
+  /** From the workspace itself, when this server has it open. */
+  tasks: number | null;
+  open: number | null;
+  lastActivity: string | null;
+}
+
+/** `GET /api/hub/workspaces`: every row on this computer's list. */
+export interface WorkspaceInventory {
+  mode: UiMode;
+  workspaces: WorkspaceInventoryRow[];
+  counts: { total: number; available: number; missing: number; absent: number; unreadable: number };
+  registryVersion: string | null;
+  host: { name: string; remote: boolean };
+}
+
+/**
  * `GET /api/cloud/workspaces` — every registered workspace with its OWN
  * connection state. S16 (STA-275). Mirrors `HubCloudReport` in
  * src/core/cloud/hub-surface.ts, and pinned equal to it by

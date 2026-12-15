@@ -57,6 +57,8 @@ import { CRITERION_VERDICTS, PACE_VERDICTS } from "../src/core/milestone-goal.js
 import type { MilestoneGoal } from "../src/core/milestone-store.js";
 import type { LabsReport } from "../src/core/labs-report.js";
 import type { LabsReport as UiLabsReport } from "../src/ui/app/src/lib/types.js";
+import type { WorkspaceInventoryRow } from "../src/ui/workspace-routes.js";
+import type { WorkspaceInventoryRow as UiWorkspaceInventoryRow } from "../src/ui/app/src/lib/types.js";
 import type { CalibrationReport as UiCalibrationReport, ForecastReport as UiForecastReport } from "../src/ui/app/src/lib/types.js";
 import type { TimingQuality as UiTimingQuality, TimingQualityReport as UiTimingQualityReport } from "../src/ui/app/src/lib/types.js";
 import type { CloudSurfaceReport } from "../src/core/cloud/surface.js";
@@ -257,6 +259,13 @@ type _MilestoneGoalMatches = Expect<Equals<MilestoneGoal, UiMilestoneGoal>>;
  */
 type _LabsReportMatches = Expect<Equals<LabsReport, UiLabsReport>>;
 
+/**
+ * A row of `GET /api/hub/workspaces`, which the Workspaces page draws: where a workspace lives,
+ * its state here, its sync and its counts. A mirror that drifted would put a missing workspace
+ * under "On this computer", or a path in a row that has none.
+ */
+type _WorkspaceInventoryRowMatches = Expect<Equals<WorkspaceInventoryRow, UiWorkspaceInventoryRow>>;
+
 describe("the browser app's mirror of the wire vocabulary", () => {
   /**
    * The assertions above are types, and types are erased — so `vitest` would
@@ -292,6 +301,7 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _RunReferencesMatch,
       true satisfies _MilestoneGoalMatches,
       true satisfies _LabsReportMatches,
+      true satisfies _WorkspaceInventoryRowMatches,
     ];
     // GOLDEN, moved by S13 (STA-258): 4 -> 6. The two additions are the connect
     // preview and the device row; see the comment above them.
@@ -316,7 +326,9 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by milestone goal mode: 16 -> 17. The milestone's goal check; see the comment above it.
     // GOLDEN, moved by run names and references: 17 -> 18. A run's title and the issues it names; see the comment above it.
     // GOLDEN, moved by Settings → Labs: 18 -> 19. The Labs report; see the comment above it.
-    expect(proofs).toHaveLength(20);
+    // GOLDEN, moved by the Workspaces page: 19 -> 20. The inventory row; see the comment above it.
+    // GOLDEN, moved by Autopilot initiative progress: 20 -> 21. The current ticket counts for a scope.
+    expect(proofs).toHaveLength(21);
   });
 
   it("words the same stop and wait reasons as core, in the same order", () => {

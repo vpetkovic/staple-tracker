@@ -42,7 +42,7 @@ import {
   traversalKind,
   whenHistoryIsFree,
 } from "@/lib/back-to-close";
-import { onOpenSettings } from "@/lib/shell-events";
+import { onOpenSettings, onOpenWorkspacesPage } from "@/lib/shell-events";
 import { rememberWorkspace } from "@/lib/session-workspace";
 import { lazyNamed } from "@/lib/lazy";
 import type { RepointRequest } from "./SettingsDialog";
@@ -157,6 +157,10 @@ export function SettingsMount() {
       setRoute(null);
     });
   }, []);
+
+  // Going to the Workspaces page from a section closes Settings; App.tsx moves the page after.
+  const open = route !== null;
+  useEffect(() => (open ? onOpenWorkspacesPage(close) : undefined), [open, close]);
 
   const onOpenChange = useCallback(
     (open: boolean) => {

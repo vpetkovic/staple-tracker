@@ -8,14 +8,21 @@
  *
  * A page open from another device names the computer the command runs on: the folders are that
  * computer's, not this device's.
+ *
+ * "From a link" takes the pasted share link and hands it to the join dialog
+ * (components/join/LinkJoinMount.tsx), which previews it exactly as `?join=<link>` would.
  */
+import { useId, useState } from "react";
 import { CommandLine } from "@/components/plain/States";
+import { shareLinkOf } from "@/components/join/LinkJoinMount";
+import { Input } from "@/components/ui/input";
 import { PHONE_SHEET_CLASS } from "@/components/CreateIssueDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSessionNav } from "@/lib/session";
-import type { WorkspaceDialogRequest } from "@/lib/shell-events";
+import { openJoinLink, type WorkspaceDialogRequest } from "@/lib/shell-events";
 import { useReturnFocus } from "@/lib/return-focus";
+import { whenHistoryIsFree } from "@/lib/back-to-close";
 
 interface DialogCopy {
   title: string;
@@ -38,6 +45,12 @@ export function workspaceDialogCopy(request: WorkspaceDialogRequest, host: { nam
         title: "Find workspaces in a folder",
         description: "Staple reads the folders under the one you name, six levels deep, and adds only what you choose.",
         steps: [{ lead: `Run this ${where}:`, command: "staple discover <folder>" }],
+      };
+    case "link":
+      return {
+        title: "Join from a link",
+        description: "Paste the share link a teammate sent you. Staple shows what it would join before anything is sent.",
+        steps: [],
       };
     case "locate":
       return {
@@ -74,6 +87,60 @@ function useFocusBack(): (event: Event) => void {
   };
 }
 
+/** "From a link": the pasted link goes to the join dialog, which previews before it sends anything. */
+function ShareLinkForm({ onDone }: { onDone: () => void }) {
+  const id = useId();
+  const [text, setText] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  return (
+    <form
+      data-workspace-link-form
+      className="flex flex-col gap-1.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (shareLinkOf(text) === null) {
+          setProblem("This is not a share link. A share link ends in /join/ and a code.");
+          return;
+        }
+        const link = text.trim();
+        onDone();
+        // After this dialog's own history entry has gone, so the join dialog's is not popped with it.
+        whenHistoryIsFree(() => openJoinLink(link));
+      }}
+    >
+      <label htmlFor={id} className="text-label font-medium text-text-secondary">
+        Share link
+      </label>
+      <Input
+        id={id}
+        autoFocus
+        value={text}
+        placeholder="https://…/join/…"
+        aria-invalid={problem !== null}
+        aria-describedby={problem ? `${id}-problem` : undefined}
+        className="font-mono"
+        onChange={(event) => {
+          setText(event.target.value);
+          setProblem(null);
+        }}
+      />
+      {problem ? (
+        <p id={`${id}-problem`} className="m-0 text-label text-[var(--plain-risk-fg)]">
+          {problem}
+        </p>
+      ) : null}
+      <div className="mt-2 flex justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={text.trim() === ""}>
+          Continue
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceDialogRequest; onOpenChange: (open: boolean) => void }) {
   const session = useSessionNav();
   const copy = workspaceDialogCopy(request, session.host);
@@ -85,22 +152,28 @@ export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceD
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription>{copy.description}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3">
-          {copy.steps.map((step) => (
-            <div key={step.command} className="flex flex-col gap-1.5">
-              <p className="m-0 text-body text-text-secondary">{step.lead}</p>
-              <CommandLine text={step.command} className="w-full" />
+        {request.mode === "link" ? (
+          <ShareLinkForm onDone={() => onOpenChange(false)} />
+        ) : (
+          <>
+            <div className="flex flex-col gap-3">
+              {copy.steps.map((step) => (
+                <div key={step.command} className="flex flex-col gap-1.5">
+                  <p className="m-0 text-body text-text-secondary">{step.lead}</p>
+                  <CommandLine text={step.command} className="w-full" />
+                </div>
+              ))}
+              <p className="m-0 text-label text-text-tertiary">
+                {request.mode === "locate" ? "Your list updates here by itself, in every open tab." : "The new workspace appears here by itself, in every open tab."}
+              </p>
             </div>
-          ))}
-          <p className="m-0 text-label text-text-tertiary">
-            {request.mode === "locate" ? "Your list updates here by itself, in every open tab." : "The new workspace appears here by itself, in every open tab."}
-          </p>
-        </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Done
-          </Button>
-        </DialogFooter>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => onOpenChange(false)}>
+                Done
+              </Button>
+            </DialogFooter>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );
