@@ -6,7 +6,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { listConflicts } from "../src/core/cloud/conflicts.js";
 import { openDb } from "../src/core/db.js";
-import { registerFeatureFlag, type LabFlagDefinition } from "../src/core/labs-registry.js";
+import { overrideLabsEnvForTests, registerFeatureFlag, type LabFlagDefinition } from "../src/core/labs-registry.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
@@ -96,6 +96,22 @@ describe("a workspace flag in the store", () => {
     const resumed = store.labFlagState("wsDependent");
     expect(resumed).toMatchObject({ stored: true, effective: true });
     expect(resumed.paused).toBeUndefined();
+  });
+
+  it("refuses a dependent whose requirement only this process's STAPLE_LABS forces on", () => {
+    const previous = overrideLabsEnvForTests("wsBase");
+    try {
+      // Forced on here, stored nowhere: every other member and device reads it off.
+      expect(store.labFlagState("wsBase")).toMatchObject({ effective: true, source: "env", stored: null });
+      expect(() => store.setSetting("labs.wsDependent", true, "vp", PERSON)).toThrow(/needs Fixture experiment: turn it on in this workspace first/);
+      expect(metaRow("labs.wsDependent")).toBeUndefined();
+    } finally {
+      overrideLabsEnvForTests(previous);
+    }
+    // Stored on, the requirement admits the dependent, as before.
+    store.setSetting("labs.wsBase", true, "vp", PERSON);
+    store.setSetting("labs.wsDependent", true, "vp", PERSON);
+    expect(metaRow("labs.wsDependent")).toBe('{"v":1,"value":true}');
   });
 
   it("fails closed on a row it cannot read, and the rest of the settings keep working", () => {
