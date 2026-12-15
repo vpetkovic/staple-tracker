@@ -21,13 +21,14 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { initWorkspace } from "../src/core/workspace.js";
+import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
 const reason = browserSkipReason("ui-inbox-autopilot");
 
 let home: string;
+let dbPath: string;
 let ui: UiHandle;
 let browser: Browser;
 /** Two runs that stopped after two failures (each a dismissible Inbox row), and two workers on one live epic. */
@@ -69,7 +70,7 @@ beforeAll(async () => {
   runs.peer = store_runs.start({ actor: "opus-peer", scope: live.parent }).id;
   const peer = store_runs.continue({ actor: "opus-peer" });
   if (peer.action !== "take" || peer.ref === live.child) throw new Error("expected a separate worker ticket");
-  const dbPath = ws.dbPath;
+  dbPath = ws.dbPath;
   store.db.close();
   ui = startUiServer({ port: 0, hub: false, db: dbPath });
   await once(ui.server, "listening");
@@ -206,6 +207,34 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
       expect(errors).toEqual([]);
     } finally {
       await context.close();
+    }
+  });
+
+  it("keeps focus on a worker in the list and rail when a peer joins and leaves", async () => {
+    const { store } = openWorkspace(dbPath);
+    const scope = store.createIssue({ title: "Changing team", kind: "epic" }).identifier;
+    store.createIssue({ title: "Shared work", parent: scope, status: "todo" });
+    const active = store.runs().start({ actor: "first", scope });
+    const { page, context, errors } = await open(DESK, "view=autopilot");
+    try {
+      const item = page.locator(`[data-run-item="${active.id}"]`);
+      const link = page.locator(`[data-nav-run="${active.id}"]`);
+      // The first poll establishes the page's baseline before the other worker starts.
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+      await item.focus();
+      const peer = store.runs().start({ actor: "second", scope });
+      const peerLink = page.locator(`[data-nav-run="${peer.id}"]`);
+      await peerLink.waitFor();
+      expect(await focused(page)).toBe(`run-item:${active.id}`);
+      await link.focus();
+      store.runs().stop(peer.id, "tester");
+      await peerLink.waitFor({ state: "detached" });
+      expect(await link.evaluate((node) => document.activeElement === node)).toBe(true);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+      store.runs().stop(active.id, "tester");
+      store.db.close();
     }
   });
 

@@ -556,11 +556,15 @@ export function RailTopRows({
                   </li>
                 );
               });
-              if (!grouped) return links[0];
+              // Keep the focused link mounted as workers join or leave the scope.
               return (
-                <li key={key}>
-                  <span className="block truncate px-2 pt-1.5 pb-1 text-label font-medium" title={first.title}>{first.title}</span>
-                  <ul aria-label={first.title} className={SPINE_CLASS}>{links}</ul>
+                <li key={key} role={grouped ? undefined : "none"}>
+                  {grouped ? (
+                    <span className="block truncate px-2 pt-1.5 pb-1 text-label font-medium" title={first.title}>{first.title}</span>
+                  ) : null}
+                  <ul role={grouped ? "list" : "none"} aria-label={grouped ? first.title : undefined} className={grouped ? SPINE_CLASS : "m-0 list-none p-0"}>
+                    {links}
+                  </ul>
                 </li>
               );
             })}

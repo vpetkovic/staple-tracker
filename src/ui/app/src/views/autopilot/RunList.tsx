@@ -106,17 +106,21 @@ function Group({ label, entries, ...rest }: { label: string; entries: readonly R
               now={rest.now}
             />
           ));
-          if (!grouped) return buttons[0];
+          // Keep each worker's button mounted when a poll changes the group size.
           return (
-            <li key={key}>
-              <div className="px-4 pt-3 pb-1">
-                <h3 className="m-0 text-body font-semibold wrap-anywhere">{runTitle(first)}</h3>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-label text-text-secondary">
-                  {scopeLine(first)} · {workers.length} workers
-                  {rest.showWorkspace ? <WorkspacePill workspace={first.workspace} /> : null}
+            <li key={key} role={grouped ? undefined : "none"}>
+              {grouped ? (
+                <div className="px-4 pt-3 pb-1">
+                  <h3 className="m-0 text-body font-semibold wrap-anywhere">{runTitle(first)}</h3>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-label text-text-secondary">
+                    {scopeLine(first)} · {workers.length} workers
+                    {rest.showWorkspace ? <WorkspacePill workspace={first.workspace} /> : null}
+                  </div>
                 </div>
-              </div>
-              <ul aria-label={runTitle(first)} className="m-0 ml-4 list-none border-l p-0">{buttons}</ul>
+              ) : null}
+              <ul role={grouped ? "list" : "none"} aria-label={grouped ? runTitle(first) : undefined} className={cn("m-0 list-none p-0", grouped && "ml-4 border-l")}>
+                {buttons}
+              </ul>
             </li>
           );
         })}
