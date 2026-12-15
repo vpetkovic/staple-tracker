@@ -857,7 +857,10 @@ export interface WorkspaceRef {
 
 /** GET /api/bootstrap */
 export interface Bootstrap {
+  /** Whether planning is set up in each workspace. Not an experiment: those are in `labs`. */
   features?: Record<string, { planning: boolean }>;
+  /** Every Labs experiment's effective value, `id -> on`: this computer's, and each workspace's. */
+  labs?: { computer: Record<string, boolean>; workspaces: Record<string, Record<string, boolean>> };
   mode: UiMode;
   workspaces: WorkspaceRef[];
   /** Which workspace a fresh hub page opens on (`machine.startupWorkspace`). */

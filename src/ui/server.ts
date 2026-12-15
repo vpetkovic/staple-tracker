@@ -187,6 +187,9 @@ import { hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
+import { LabsRunningValues, labsReport, setLabFlag } from "../core/labs-report.js";
+import { flagStates, labFlag, type FlagState } from "../core/labs-registry.js";
+import { computerFlagReader } from "../config/labs.js";
 
 interface UiOptions {
   port: number;
@@ -691,6 +694,20 @@ function requiredEstimate(body: Record<string, unknown>): number | null {
  * reserved here as on the CLI and over MCP (`assertNotReservedActor`), so no HTTP field can
  * name an actor `goal-run:…`.
  */
+/**
+ * The bootstrap's `labs`: every experiment's effective value, `id -> on`, on this computer and in
+ * each workspace served. Read through each workspace's settings snapshot and this computer's
+ * parsed `config.json`, so it costs what any settings read costs.
+ */
+function labsBootstrap(handles: readonly StoreHandle[]): { computer: Record<string, boolean>; workspaces: Record<string, Record<string, boolean>> } {
+  const sources = { computer: computerFlagReader(stapleHome()) };
+  const on = (states: readonly FlagState[]) => Object.fromEntries(states.map((state) => [state.id, state.effective]));
+  return {
+    computer: on(flagStates(sources, "computer")),
+    workspaces: Object.fromEntries(handles.map((h) => [h.slug, on(h.store.labFlagStates(sources).filter((state) => state.scope === "workspace"))])),
+  };
+}
+
 function bodyActor(body: Record<string, unknown>): string {
   const actor = (body.actor as string) || "ui";
   assertNotReservedActor(actor);
@@ -1508,6 +1525,13 @@ export function startUiServer(options: UiOptions): UiHandle {
    * from that id rather than from anything the request said.
    */
   const consents = new ConsentTicketStore();
+  /**
+   * The values this server runs with for experiments that apply at the next start: this
+   * computer's now, each workspace's the first time it is served (`labs-report.ts`). A change
+   * after that reads "on at next start" until this process is started again.
+   */
+  const labsRunning = new LabsRunningValues();
+  labsReport({ home: stapleHome(), workspaces: [], running: labsRunning });
   /** members and joining. Joins in flight hold their request secret in this process only. */
   const memberRoutes = createMemberRoutes({
     readBody,
@@ -2172,7 +2196,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           url.pathname === BUDGET_REFRESH_ROUTE ||
           url.pathname === "/api/budget/forget"
             ? ["POST"]
-            : url.pathname === "/api/settings" || url.pathname === "/api/analytics/cost-model"
+            : url.pathname === "/api/settings" || url.pathname === "/api/analytics/cost-model" || url.pathname === "/api/labs"
               ? ["GET", "POST"]
               : ["GET"];
         const allow = expected.join(", ");
@@ -2423,7 +2447,17 @@ export function startUiServer(options: UiOptions): UiHandle {
         json(res, 200, {
           mode: options.hub ? "hub" : "workspace",
           workspaces: handles.map((h) => ({ slug: h.slug, prefix: h.prefix })),
+          /**
+           * Whether planning is set up in each workspace. Planning is not an experiment and
+           * this map takes no new keys: experiments are in `labs` below.
+           */
           features: Object.fromEntries(handles.map(h => [h.slug, { planning: h.store.planningOn() }])),
+          /**
+           * Every experiment's effective value, `id -> on`: this computer's, and each
+           * workspace's. What a page gates a view or an entry on; Settings → Labs reads the
+           * whole state from `/api/labs`. Refetched with the bootstrap on `session.version`.
+           */
+          labs: labsBootstrap(handles),
           startupWorkspace,
           /**
            * The origins a write is accepted from (the Origin check below). A page compares
@@ -5217,6 +5251,71 @@ export function startUiServer(options: UiOptions): UiHandle {
         // The workspace is named in the body, which the post-write trigger cannot read.
         syncTargets(res, options.hub ? [writeHandle.slug] : [undefined]);
         json(res, 200, envelope(writeHandle));
+        return;
+      }
+
+      /**
+       * `GET /api/labs` and `POST /api/labs`: Settings → Labs (`core/labs-report.ts`).
+       *
+       * GET answers the report for this computer and one workspace (`?ws=`, else this
+       * server's), or every workspace a hub serves with `?all=1`: each flag's own words, its
+       * stored and effective value and where that came from, a lock, a pause, who changed it
+       * here and when (`setting_changed`), an open sync conflict, the value this server runs
+       * with for a flag that applies at the next start, and each workspace's members as this
+       * computer knows them. Nothing here asks the sync service.
+       *
+       * POST `{ op: "set", id, value: true | false, ws? }`, `{ op: "reset", id, ws? }` or
+       * `{ op: "resolve", id, take: "local" | "remote", ws? }` writes one flag in its own
+       * store, behind the Origin check every POST passes. The page is the person, so each write
+       * carries the person's decision, which every experiment needs. A computer flag is written
+       * to this computer's `config.json` and syncs nowhere; a workspace flag to `ws`'s
+       * settings, journaled and synced. `resolve` settles that flag's open sync conflict
+       * through the conflict route's own resolution. Answers the report as GET would for the
+       * same `ws` and `all`.
+       */
+      if (url.pathname === "/api/labs") {
+        const report = (ws: string | undefined, all: boolean) =>
+          labsReport({
+            home: stapleHome(),
+            workspaces: options.hub && all && !ws ? allHandles().map((h) => h.store) : [handleFor(ws).store],
+            running: labsRunning,
+          });
+        if (req.method === "GET") {
+          json(res, 200, report(url.searchParams.get("ws") ?? undefined, url.searchParams.get("all") === "1"));
+          return;
+        }
+        const body = await readBody(req);
+        const ws = typeof body.ws === "string" && body.ws !== "" ? body.ws : undefined;
+        const id = body.id;
+        if (typeof id !== "string" || id === "") throw new StapleError("validation", "labs requires id, the experiment's id");
+        const flag = labFlag(id);
+        const actor = bodyActor(body);
+        const person = { via: "settings" };
+        if (body.op === "set" || body.op === "reset") {
+          if (body.op === "set" && typeof body.value !== "boolean") throw new StapleError("validation", 'labs set requires value: true or false');
+          setLabFlag({
+            id,
+            value: body.op === "reset" ? null : (body.value as boolean),
+            home: stapleHome(),
+            workspace: () => handleFor(ws).store,
+            actor,
+            person,
+            running: labsRunning,
+          });
+        } else if (body.op === "resolve") {
+          const take = body.take;
+          if (take !== "local" && take !== "remote") throw new StapleError("validation", 'labs resolve requires take: "local" or "remote"');
+          if (flag?.scope !== "workspace") throw new StapleError("validation", `"${id}" is not a workspace experiment; only a workspace's settings have sync conflicts`, { flag: id });
+          const store = handleFor(ws).store;
+          const conflict = store.labFlagState(id, { detail: true }).conflict;
+          if (!conflict) throw new StapleError("not_found", `"${id}" has no open sync conflict in workspace "${store.slug}"`, { flag: id, ws: store.slug });
+          resolveConflict(store.db, { id: conflict.id, choice: take, actor, person });
+        } else {
+          throw new StapleError("validation", 'labs requires op "set", "reset" or "resolve"');
+        }
+        // A computer flag is this computer's config.json and journals nothing.
+        syncTargets(res, flag?.scope === "workspace" ? (options.hub ? [handleFor(ws).slug] : [undefined]) : []);
+        json(res, 200, report(ws, body.all === true));
         return;
       }
 

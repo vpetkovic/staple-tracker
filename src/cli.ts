@@ -1058,6 +1058,13 @@ Workspace
   settings set <key> <value> [--person] write one; queue.policy takes advisory | strict.
               --person records it as your decision (needs humanName); a
               person-only setting (labs.<id>) is refused without it
+  labs [ls] [--ws W]                    the experiments on this computer and in this
+              workspace: on or off, where that came from, who changed it, and
+              STAPLE_LABS entries this staple ignores (staple labs --help)
+  labs on|off|reset <id> [--ws W] --person
+              turn an experiment on or off, or back to its default, in its own
+              store (a workspace's synced settings, or this computer's
+              config.json); a person's decision only, agents read experiments
 
 Cloud (optional, off until you turn it on — see staple cloud --help)
   cloud [status] [--refresh]            this machine's relationship to a sync service.
@@ -1517,7 +1524,7 @@ Exit codes: 0 ok · 1 unknown · 2 validation · 3 not_found · 4 conflict
             22 feature_off (a Labs experiment is off — a person turns it on, detail.enable)`;
 
 /** Commands whose own module answers `--help` / `-h` with a page of its own. */
-const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "forecast", "queue", "run", "timing"]);
+const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "forecast", "labs", "queue", "run", "timing"]);
 
 /**
  * `staple <command> --help` for a command with no page of its own: its entries in HELP (every
@@ -3366,6 +3373,13 @@ async function main() {
     case "budget": {
       const { runBudgetCommand } = await import("./commands/budget.js");
       runBudgetCommand(rest);
+      break;
+    }
+
+    /** `staple labs` — experiments, person-only to switch (src/commands/labs.ts). */
+    case "labs": {
+      const { runLabsCommand } = await import("./commands/labs.js");
+      runLabsCommand(rest);
       break;
     }
 
