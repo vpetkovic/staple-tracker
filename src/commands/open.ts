@@ -7,6 +7,8 @@
  * the current one (`/?ws=<slug>`), or on All workspaces (`/`) outside any workspace.
  * `--single`, `--db`, `STAPLE_DB` and `openScope=workspace` keep the one-workspace page;
  * `--hub` stays as an alias of the default. {@link decideOpenScope} is the whole rule.
+ * When such a page is already running from this home, a launch that would open a browser
+ * opens it there instead and exits 0 ({@link launchOpen}); `--new` starts another.
  *
  * This is the FOREGROUND process. Plan §1 bare-command step 7: "On Ctrl-C or
  * termination, stop accepting requests, close database handles, close the
@@ -32,7 +34,7 @@
  * without ever starting a server.
  */
 import { parseArgs } from "node:util";
-import { effectiveConfig, type OpenScope } from "../config/index.js";
+import { effectiveConfig, stapleHome, type OpenScope } from "../config/index.js";
 import { Hub, describeAbsentRow, isAbsentRow } from "../core/hub.js";
 import { normalizePath } from "../core/path-migration.js";
 import { findLaunchWorkspace, openFoundWorkspace, resolveWorkspace, type OpenedWorkspace } from "../core/workspace.js";
@@ -45,6 +47,14 @@ import {
   type BrowserOpener,
 } from "../ui/open-browser.js";
 import { isInteractive } from "../onboarding/prompts.js";
+import {
+  STAPLE_RELEASE,
+  findAllWorkspacesServer,
+  readHomeUiToken,
+  removeServerRecord,
+  writeServerRecord,
+  type RunningServer,
+} from "../ui/running-server.js";
 
 /** Injected by tests, so no test ever launches a real browser. */
 export interface OpenDeps {
@@ -314,6 +324,8 @@ export interface OpenOptions {
   browser: boolean;
   noBrowser: boolean;
   token?: string;
+  /** `--new`: start a server even when a page for every workspace is already running. */
+  fresh?: boolean;
 }
 
 /** The scope `runOpen` will serve for these options, from this process's env and config. */
@@ -328,7 +340,95 @@ export function openScopeFor(options: Pick<OpenOptions, "hub" | "single" | "db" 
   });
 }
 
+/** What a launch decided before it serves: the scope and, on the all-workspaces page, where it lands. */
+interface PreparedOpen {
+  scope: OpenScopeDecision;
+  landing: string;
+}
+
+/**
+ * Start the server, in the foreground, without looking for one that is already running.
+ * {@link launchOpen} is what the commands call.
+ */
 export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
+  return serveOpen(options, prepareOpen(options), deps);
+}
+
+/**
+ * `staple open`: open the browser on a page for every workspace that is already running from
+ * this home, or start one.
+ *
+ * Reuse is for a person. It is tried only when this launch would serve every workspace, was
+ * not given `--new`, `--no-browser` or `--port 0`, has a UI token to ask with, and is at a
+ * terminal or would open a browser anyway (`--browser`, `browser=always`). So a service, a
+ * pipe and `--no-browser` start a server exactly as before, while a terminal with no display
+ * (an SSH session) is told where the running page is rather than given a second one. Then
+ * `GET /api/health` is asked on the configured port (an explicit `--port` instead), and on
+ * the ports this home's server records name. A server that answers as a page for every
+ * workspace gets the browser, when this launch would open one, on its landing
+ * (`/?ws=<slug>`), and the command exits 0 with no server of its own. Resolution comes first either way, so
+ * a `--ws` that names nothing still exits 3, and a workspace this folder adds to the list is
+ * served by the running page, which reads the list again.
+ *
+ * Resolves with the started server, or null when the running one was opened.
+ */
+export async function launchOpen(options: OpenOptions, deps: OpenDeps = {}): Promise<UiHandle | null> {
+  const prepared = prepareOpen(options);
+  const running = await runningToReuse(options, prepared, deps);
+  if (running !== null) {
+    openRunning(running, prepared.landing, options, deps);
+    return null;
+  }
+  return serveOpen(options, prepared, deps);
+}
+
+/** The launch's browser decision, the one the server's `listening` handler also takes. */
+function browserDecision(options: OpenOptions, deps: OpenDeps) {
+  return decideBrowserLaunch({
+    preference: effectiveConfig().settings.browser.value,
+    forced: options.browser,
+    suppressed: options.noBrowser,
+    interactive: deps.interactive ?? isInteractive(),
+    display: deps.display ?? hasDisplay(),
+  });
+}
+
+async function runningToReuse(options: OpenOptions, prepared: PreparedOpen, deps: OpenDeps): Promise<RunningServer | null> {
+  if (!prepared.scope.hub || options.fresh === true || options.explicitPort === 0) return null;
+  if (options.noBrowser) return null;
+  if (!(deps.interactive ?? isInteractive()) && !browserDecision(options, deps).launch) return null;
+  const home = stapleHome();
+  const token = deps.token ?? options.token ?? readHomeUiToken(home);
+  if (!token) return null;
+  return findAllWorkspacesServer({
+    home,
+    token,
+    ports: [options.explicitPort ?? options.configPort],
+    records: options.explicitPort === null,
+  });
+}
+
+/** What a reused launch prints on stderr when the running page is another release. */
+export function versionMismatchNotice(running: string, mine: string): string {
+  return (
+    `staple ui — the running page is staple ${running}, and this is staple ${mine}. It opens as it is; ` +
+    `restart it to run ${mine}, or pass --new to start a second page on ${mine}.`
+  );
+}
+
+function openRunning(running: RunningServer, landing: string, options: OpenOptions, deps: OpenDeps): void {
+  const url = `http://localhost:${running.port}${landing}`;
+  const decision = browserDecision(options, deps);
+  const action = decision.launch ? "opening it there" : `not opening a browser (${decision.reason})`;
+  console.log(`staple ui — every workspace is already open at ${url} (pid ${running.health.pid}); ${action}.`);
+  console.log("  (pass --new to start another server instead)");
+  if (running.health.version !== STAPLE_RELEASE) console.error(versionMismatchNotice(running.health.version, STAPLE_RELEASE));
+  if (!decision.launch) return;
+  const result = launchBrowser(url, deps.openBrowser);
+  if (!result.ok) console.error(`staple ui — could not launch a browser (${result.error}). Open ${url} yourself.`);
+}
+
+function prepareOpen(options: OpenOptions): PreparedOpen {
   const scope = openScopeFor(options);
   if (scope.warning !== null) console.error(scope.warning);
 
@@ -356,19 +456,38 @@ export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
     // Opened only to prove it opens; the server opens its own handle lazily.
     opened.store.db.close();
   }
+  return { scope, landing };
+}
 
+function serveOpen(options: OpenOptions, prepared: PreparedOpen, deps: OpenDeps): UiHandle {
+  const { scope, landing } = prepared;
   const built = uiBundleExists();
   // Warn but serve: the placeholder page repeats the build instruction, and the
   // dev workflow (vite on :4401 proxying /api here) needs this process either way.
   if (!built) console.error(UI_BUILD_HINT);
 
   const port = options.explicitPort ?? options.configPort;
-  const handle = startUiServer({
+  const started = startUiServer({
     port,
     hub: scope.hub,
     ...(scope.hub ? { landing } : { db: options.db, ws: options.ws }),
     token: deps.token ?? options.token,
   });
+  /**
+   * This server's record in the staple home (`running-server.ts`), so a later `staple open`
+   * and a one-workspace page can find it: written once it listens, removed when it closes or
+   * the process exits.
+   */
+  const home = stapleHome();
+  const forget = () => removeServerRecord(home, process.pid);
+  process.once("exit", forget);
+  const handle: UiHandle = {
+    ...started,
+    close() {
+      forget();
+      started.close();
+    },
+  };
 
   installShutdown(handle);
 
@@ -420,21 +539,20 @@ export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
    * are read from the same live socket rather than from `options.port`.
    */
   handle.server.on("listening", () => {
-    if (!built) return; // nothing to look at yet; the hint is already on stderr
-    const config = effectiveConfig();
     const address = handle.server.address();
     const bound = typeof address === "object" && address ? address.port : port;
+    writeServerRecord(home, {
+      pid: process.pid,
+      port: bound,
+      mode: scope.hub ? "hub" : "workspace",
+      version: STAPLE_RELEASE,
+      startedAt: new Date().toISOString(),
+    });
+    if (!built) return; // nothing to look at yet; the hint is already on stderr
     // The page the banner names: on the all-workspaces page, the workspace this was started in.
     const url = `http://localhost:${bound}${landing}`;
 
-    const decision = decideBrowserLaunch({
-      preference: config.settings.browser.value,
-      forced: options.browser,
-      suppressed: options.noBrowser,
-      interactive: deps.interactive ?? isInteractive(),
-      display: deps.display ?? hasDisplay(),
-    });
-    if (!decision.launch) return;
+    if (!browserDecision(options, deps).launch) return;
 
     // No ?token= — the server seeds the token into pages served to loopback hosts.
     const result = launchBrowser(url, deps.openBrowser);
@@ -456,7 +574,7 @@ export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
  * compatibility alias for `open`" for at least one minor release. One flag set,
  * one implementation: an alias that drifts is worse than no alias.
  */
-export function runOpenCommand(argv: string[], deps: OpenDeps = {}): void {
+export async function runOpenCommand(argv: string[], deps: OpenDeps = {}): Promise<void> {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -468,6 +586,7 @@ export function runOpenCommand(argv: string[], deps: OpenDeps = {}): void {
       browser: { type: "boolean" },
       "no-browser": { type: "boolean" },
       "no-open": { type: "boolean" },
+      new: { type: "boolean" },
       json: { type: "boolean" },
     },
   });
@@ -486,7 +605,7 @@ export function runOpenCommand(argv: string[], deps: OpenDeps = {}): void {
     throw new StapleError("validation", "--browser and --no-browser contradict each other; pass one.");
   }
 
-  runOpen(
+  await launchOpen(
     {
       db: values.db,
       ws: values.ws,
@@ -496,6 +615,7 @@ export function runOpenCommand(argv: string[], deps: OpenDeps = {}): void {
       configPort: effectiveConfig().settings.port.value,
       browser: values.browser === true,
       noBrowser: values["no-browser"] === true || values["no-open"] === true,
+      fresh: values.new === true,
     },
     deps,
   );
