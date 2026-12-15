@@ -63,6 +63,7 @@ import {
   type SavedFilterChange,
 } from "@/lib/saved-filters";
 import { currentWorkspace, navigateTo, useSession, viewLabel, type Selection } from "@/lib/session";
+import { useLabs } from "@/lib/labs";
 import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
 import { openLinkExternal, openSettings } from "@/lib/shell-events";
 import type { IssueStatus } from "@/lib/types";
@@ -114,6 +115,7 @@ function localRefusal(message: string, retryable = false): Refusal {
 
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const session = useSession();
+  const hiddenViews = useLabs().hiddenViews;
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<PalettePage | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -160,6 +162,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       orderCommands(
         buildCommands({
           planningEnabled: session.planningEnabled,
+          hiddenViews,
           selection: selected,
           selectionStatus: selectedStatus,
           planRecord,
@@ -192,6 +195,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       selectedStatus,
       planRecord,
       session.planningEnabled,
+      hiddenViews,
       session.view,
       session.ws,
       session.assignee,

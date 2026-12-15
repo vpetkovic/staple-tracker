@@ -30,6 +30,7 @@ import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { useRuns } from "@/lib/runs";
 import { useConnection } from "@/lib/useStaple";
 import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
+import { useLabs } from "@/lib/labs";
 import { useTheme } from "@/lib/theme";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
@@ -224,13 +225,16 @@ function ViewRow({ entry, view, onChoose }: { entry: ViewName; view: ViewName; o
 export function MoreSheetRows({
   view,
   planningEnabled,
+  hidden,
   onChoose,
 }: {
   view: ViewName;
   planningEnabled: boolean | undefined;
+  /** Views behind a Labs experiment that is off everywhere in scope. */
+  hidden?: ReadonlySet<ViewName>;
   onChoose: (view: ViewName) => void;
 }) {
-  const { views } = moreSheetViews(planningEnabled);
+  const { views } = moreSheetViews(planningEnabled, hidden);
   return (
     <ul role="list" data-more-views className="flex flex-col">
       {views.map((entry) => (
@@ -391,10 +395,11 @@ export function MoreSheetBody({
   onCloseThen: (open: () => void) => void;
 }) {
   const session = useSessionNav();
-  const { machine, foot } = moreSheetViews(session.planningEnabled);
+  const hidden = useLabs().hiddenViews;
+  const { machine, foot } = moreSheetViews(session.planningEnabled, hidden);
   return (
     <>
-      <MoreSheetRows view={session.view} planningEnabled={session.planningEnabled} onChoose={onChoose} />
+      <MoreSheetRows view={session.view} planningEnabled={session.planningEnabled} hidden={hidden} onChoose={onChoose} />
       <MoreSheetProjects onClose={onClose} onCloseThen={onCloseThen} />
       <MoreSheetMachine machine={machine} foot={foot} view={session.view} onChoose={onChoose} onCloseThen={onCloseThen} />
     </>

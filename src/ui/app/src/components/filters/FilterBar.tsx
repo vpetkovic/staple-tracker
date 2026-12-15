@@ -30,7 +30,8 @@ import { SortByMenu } from "@/components/view-options/SortByMenu";
 import { Input } from "@/components/ui/input";
 import { countActiveFilters } from "@/lib/filter-dimensions";
 import { withShowDone, withText } from "@/lib/filters";
-import { useSession, viewControls } from "@/lib/session";
+import { useSession } from "@/lib/session";
+import { useViewControls } from "@/lib/labs";
 import { cn } from "@/lib/utils";
 import { FilterMenu } from "./FilterMenu";
 import { HeaderButton } from "./HeaderButton";
@@ -44,7 +45,7 @@ export function FilterBar() {
   const active = countActiveFilters(filters);
   const compact = useCompactHeader();
   /** Only the controls this view honours (`viewControls` in lib/session.ts). */
-  const controls = viewControls(session.view);
+  const controls = useViewControls();
   /** What Done shows or hides here: finished milestones on Milestones, finished tasks elsewhere. */
   const doneNoun = session.view === "milestones" ? "finished milestones" : "done and cancelled tasks";
   const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

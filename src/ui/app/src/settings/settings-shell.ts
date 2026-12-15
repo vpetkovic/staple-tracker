@@ -469,6 +469,12 @@ export function withLabsScope(href: string, scope: { all: true } | { workspace: 
   return url.toString();
 }
 
+/** The href a request to open Labs lands on: its experiment (`labs-flag`) and, when asked, All workspaces (`labs-scope=all`). */
+export function withLabsRequest(href: string, request: { flag?: string; labsAll?: true }): string {
+  const flagged = withLabsFlag(href, request.flag);
+  return request.labsAll ? withLabsScope(flagged, { all: true }) : flagged;
+}
+
 /** The href with Labs' experiment set (`labs-flag`), or left as it is for no flag. */
 export function withLabsFlag(href: string, flag: string | undefined): string {
   if (!flag) return href;

@@ -28,7 +28,8 @@ import { SortByMenu } from "@/components/view-options/SortByMenu";
 import { countActiveFilters } from "@/lib/filter-dimensions";
 import { withShowDone, withText } from "@/lib/filters";
 import { ROOMY_QUERY, useMediaQuery } from "@/lib/use-media";
-import { useSession, viewControls } from "@/lib/session";
+import { useSession } from "@/lib/session";
+import { useViewControls } from "@/lib/labs";
 import { cn } from "@/lib/utils";
 import { FilterChips } from "./FilterChips";
 import { FilterMenu } from "./FilterMenu";
@@ -73,7 +74,7 @@ export function Toolbar() {
   const session = useSession();
   const { filters, setFilters } = session;
   const rows = session.issues.data ?? [];
-  const controls = viewControls(session.view);
+  const controls = useViewControls();
   const active = countActiveFilters(filters);
   // Wide where nothing can answer (a string render), which is the roomy desk.
   const roomy = useMediaQuery(ROOMY_QUERY, true);
