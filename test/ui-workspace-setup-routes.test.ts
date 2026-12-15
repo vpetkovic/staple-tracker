@@ -310,6 +310,7 @@ describe("POST /api/hub/workspaces/inspect: every verdict, and nothing written",
       { path: join(dir, ".staple", "staple.db"), role: "database", optional: false },
       { path: join(dir, ".staple", "AGENTS.md"), role: "guide", optional: false },
       { path: join(dir, ".staple", ".gitignore"), role: "gitignore", optional: true },
+      { path: join(dir, ".staple", "repository.json"), role: "manifest", optional: false },
     ]);
     expect(body.ticket.id).toBeTruthy();
     expect(body.ticket.digest).toMatch(/^[0-9a-f]{64}$/);
@@ -517,9 +518,34 @@ describe("inspect gives nothing away and leaves the folder as it was", () => {
     writeFileSync(join(dir, ".staple", "AGENTS.md"), "# committed guide");
     await start();
     const { body } = await inspect({ path: dir });
-    expect(body.verdict.writes.map((w: { role: string }) => w.role)).toEqual(["database", "gitignore"]);
+    expect(body.verdict.writes.map((w: { role: string }) => w.role)).toEqual(["database", "gitignore", "manifest"]);
     const added = await post("/api/hub/workspaces/add", { ticket: body.ticket.id, digest: body.ticket.digest });
     expect(added.body).toMatchObject({ guideWritten: false, gitignoreWritten: true });
+  });
+
+  it("lists the files adding an existing workspace writes back, and the add writes only those", async () => {
+    const db = workspace("lost-guide", 1);
+    withHub((hub) => hub.unregister("lost-guide"));
+    const dir = join(homeDir, "code", "lost-guide");
+    rmSync(join(dir, ".staple", "AGENTS.md"));
+    // An existing workspace with every companion lists none, and its add changes no file.
+    workspace("complete", 1);
+    withHub((hub) => hub.unregister("complete"));
+    await start();
+
+    const whole = await inspect({ path: "~/code/complete" });
+    expect(whole.body.verdict).toMatchObject({ classification: "register", writes: [] });
+    const unchanged = tree(join(homeDir, "code", "complete"));
+    expect((await post("/api/hub/workspaces/add", { ticket: whole.body.ticket.id, digest: whole.body.ticket.digest, gitignore: false })).status).toBe(200);
+    expect(tree(join(homeDir, "code", "complete"))).toEqual(unchanged);
+
+    const { body } = await inspect({ path: "~/code/lost-guide" });
+    expect(body.verdict).toMatchObject({ classification: "register", writes: [{ path: join(dir, ".staple", "AGENTS.md"), role: "guide", optional: false }] });
+    const before = tree(dir);
+    const added = await post("/api/hub/workspaces/add", { ticket: body.ticket.id, digest: body.ticket.digest, gitignore: false });
+    expect(added.body).toMatchObject({ classification: "register", created: false, guideWritten: true, gitignoreWritten: false });
+    expect(tree(dir).filter((path) => !before.includes(path) && !/-(wal|shm)$/.test(path))).toEqual([join(".staple", "AGENTS.md")]);
+    expect(db).toBe(join(dir, ".staple", "staple.db"));
   });
 });
 

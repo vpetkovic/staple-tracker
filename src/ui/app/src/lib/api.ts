@@ -14,7 +14,18 @@
  * WAVE 2: import from here. Adding an endpoint means adding a function here.
  */
 import { replaceUrl } from "./back-to-close";
-import type { AttentionList, AttentionRow, IssuePriority, WorkspaceVerdictLite } from "./types";
+import type {
+  AttentionList,
+  AttentionRow,
+  DiscoverJobView,
+  DiscoverRegisterResult,
+  FolderListing,
+  IssuePriority,
+  WorkspaceAddResult,
+  WorkspaceInspectResponse,
+  WorkspaceLocateResult,
+  WorkspaceVerdictLite,
+} from "./types";
 import type { IdeaDetailData, PlanData, PlanFilesData, PlanFilesWriteResult, PlanWriteResult } from "./plan-types";
 import type {
   ActionPayload,
@@ -1534,9 +1545,44 @@ export const inspectWorkspaceFolder = (path: string) =>
     { intent: "add", path },
   );
 
-/** Do what an inspect's ticket described, and only that (`POST /api/hub/workspaces/add`). */
-export const addInspectedWorkspace = (ticket: { id: string; digest: string }) =>
-  postJson<{ classification: string; workspace: { slug: string; prefix: string }; registryVersion: string | null }>(
-    "/api/hub/workspaces/add",
-    { ticket: ticket.id, digest: ticket.digest },
-  );
+/**
+ * Do what an inspect's ticket described, and only that (`POST /api/hub/workspaces/add`). The two
+ * switches are the preview's: write `.staple/.gitignore` (on unless switched off) and move a
+ * legacy `.tasks` database (only when its box was checked).
+ */
+export const addInspectedWorkspace = (ticket: { id: string; digest: string }, options: { gitignore?: boolean; migrate?: boolean } = {}) =>
+  postJson<WorkspaceAddResult>("/api/hub/workspaces/add", { ticket: ticket.id, digest: ticket.digest, ...options });
+
+/** What the Add workspace dialog asks inspect about: a folder to add, a workspace without one, or a folder to locate a listed one in. */
+export type WorkspaceInspectAsk =
+  | { intent: "add"; path: string; slug?: string; nested?: boolean }
+  | { intent: "add"; global: true; slug: string }
+  | { intent: "locate"; path: string; target: string };
+
+/** The whole verdict for one ask (`POST /api/hub/workspaces/inspect`). Writes nothing. */
+export const inspectWorkspace = (ask: WorkspaceInspectAsk, init?: { signal?: AbortSignal }) =>
+  request<WorkspaceInspectResponse>("/api/hub/workspaces/inspect", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(ask),
+    signal: init?.signal,
+  });
+
+/** Point a listed workspace at the folder a locate inspect described (`POST /api/hub/workspaces/locate`). */
+export const locateInspectedWorkspace = (ticket: { id: string; digest: string }) =>
+  postJson<WorkspaceLocateResult>("/api/hub/workspaces/locate", { ticket: ticket.id, digest: ticket.digest });
+
+/** One folder of the computer that runs Staple, directories only (`POST /api/fs/list`). */
+export const listHostFolders = (path: string, options: { showHidden?: boolean; signal?: AbortSignal } = {}) =>
+  request<FolderListing & { host: { name: string; remote: boolean } }>("/api/fs/list", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path, showHidden: options.showHidden === true }),
+    signal: options.signal,
+  });
+
+/** Find in a folder: start a search, read it, stop it, and add what it found (`/api/hub/discover…`). */
+export const startDiscover = (path: string) => postJson<{ job: DiscoverJobView }>("/api/hub/discover", { path });
+export const discoverStatus = (id: string) => postJson<{ job: DiscoverJobView }>("/api/hub/discover/status", { id });
+export const cancelDiscover = (id: string) => postJson<{ job: DiscoverJobView }>("/api/hub/discover/cancel", { id });
+export const registerDiscovered = (id: string, dirs: readonly string[]) => postJson<DiscoverRegisterResult>("/api/hub/discover/register", { id, dirs });

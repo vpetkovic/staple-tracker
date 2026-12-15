@@ -26,7 +26,7 @@ import { readWorkspaceIdentity } from "../core/discovery.js";
 import { displayHostPath, expandHostPath, probeFolder } from "../core/folder-list.js";
 import { absentRowRefusal, firstFreePrefix, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
 import { currentDbPathFor, normalizePath, type LayoutReport } from "../core/path-migration.js";
-import { readWorkspaceManifest } from "../core/repo-identity.js";
+import { readWorkspaceManifest, REPOSITORY_MANIFEST_FILENAME } from "../core/repo-identity.js";
 import { openSqlitePeek } from "../core/sqlite.js";
 import { assertInTestSandbox } from "../core/test-sandbox.js";
 import { StapleError } from "../core/types.js";
@@ -99,7 +99,7 @@ export interface WorkspaceVerdict {
   /** For a create: the prefix allocated, the natural one, and who holds the natural one. */
   prefix: { allocated: string; natural: string; heldBy: string | null } | null;
   /** Exactly the files the add writes; `optional` ones the page may switch off. */
-  writes: Array<{ path: string; role: "database" | "guide" | "gitignore"; optional: boolean }>;
+  writes: Array<{ path: string; role: "database" | "guide" | "gitignore" | "manifest"; optional: boolean }>;
   /** The row on the list this verdict is about: already here, moved from, absent, holding the name. */
   listed: ListedRow | null;
   /** Where the page should send the person instead. */
@@ -199,16 +199,25 @@ function verdict(
 }
 
 /**
- * The files creating a workspace in `dir` writes: the database, and the guide and ignore file
- * unless they are already there (a clone carries them; `initWorkspace` keeps what it finds).
+ * The files `initWorkspace` writes beside a database when they are missing: the guide, the
+ * ignore file (optional) and the repository manifest. It keeps whatever it finds, so a folder
+ * that has them all gets none, and one that lost some (or an older `.tasks` workspace that never
+ * had them) gets exactly those.
  */
-function createWrites(dir: string): WorkspaceVerdict["writes"] {
-  const writes: WorkspaceVerdict["writes"] = [{ path: currentDbPathFor(dir), role: "database", optional: false }];
-  const guide = join(dir, ".staple", "AGENTS.md");
-  const ignore = join(dir, ".staple", ".gitignore");
+function companionWrites(dbDir: string): WorkspaceVerdict["writes"] {
+  const writes: WorkspaceVerdict["writes"] = [];
+  const guide = join(dbDir, "AGENTS.md");
+  const ignore = join(dbDir, ".gitignore");
+  const manifest = join(dbDir, REPOSITORY_MANIFEST_FILENAME);
   if (!existsSync(guide)) writes.push({ path: guide, role: "guide", optional: false });
   if (!existsSync(ignore)) writes.push({ path: ignore, role: "gitignore", optional: true });
+  if (!existsSync(manifest)) writes.push({ path: manifest, role: "manifest", optional: false });
   return writes;
+}
+
+/** The files creating a workspace in `dir` writes: the database, and its companions that are not there yet (a clone carries some). */
+function createWrites(dir: string): WorkspaceVerdict["writes"] {
+  return [{ path: currentDbPathFor(dir), role: "database", optional: false }, ...companionWrites(join(dir, ".staple"))];
 }
 
 /**
@@ -368,6 +377,8 @@ function inspectExisting(
   }
   const workspace = { slug: identity.slug, prefix: identity.prefix, layout, dbPath };
   const stats = statsOf(dbPath);
+  // Adding runs `initWorkspace` over the database, which writes the companions it lacks.
+  const writes = companionWrites(dirname(dbPath));
   const here = normalizePath(dbPath);
   const atPath = entries.find((e) => !isAbsentRow(e) && normalizePath(e.path) === here);
   if (atPath) return v("registered", { reason: `It is already on your list as ${atPath.slug}.`, workspace: { ...workspace, slug: atPath.slug, prefix: atPath.prefix }, listed: rowOf(atPath), stats });
@@ -379,7 +390,7 @@ function inspectExisting(
   if (bySlug && isAbsentRow(bySlug)) {
     const refusal = absentRowRefusal(bySlug, dbPath);
     return refusal === null
-      ? v("absent_match", { reason: `This folder is ${bySlug.slug}, listed with no folder on this computer; adding attaches it here.`, workspace, listed: rowOf(bySlug), stats })
+      ? v("absent_match", { reason: `This folder is ${bySlug.slug}, listed with no folder on this computer; adding attaches it here.`, workspace, writes, listed: rowOf(bySlug), stats })
       : v("absent_mismatch", { reason: refusal, workspace, listed: rowOf(bySlug), stats });
   }
   if (bySlug && bySlug.available) {
@@ -390,20 +401,26 @@ function inspectExisting(
       stats,
     });
   }
-  if (bySlug) return v("moved", { reason: `${identity.slug} was at ${bySlug.path}; adding updates its location on your list.`, workspace, listed: rowOf(bySlug), stats });
+  if (bySlug) return v("moved", { reason: `${identity.slug} was at ${bySlug.path}; adding updates its location on your list.`, workspace, writes, listed: rowOf(bySlug), stats });
 
   const holder = entries.find((e) => e.prefix === identity.prefix);
   if (holder) return v("conflict", { reason: `Its task prefix ${identity.prefix} already belongs to ${holder.slug}.`, workspace, listed: rowOf(holder), stats });
 
   if (layout === "legacy") {
     return v("legacy", {
-      reason: `This workspace keeps its tasks in ${dbPath}, the earlier layout. Adding it changes no file; moving it is optional.`,
+      reason: `This workspace keeps its tasks in ${dbPath}, the earlier layout. Adding it ${writes.length === 0 ? "changes no file" : "writes only the files it lacks"}; moving it is optional.`,
       workspace,
+      writes,
       migration: { from: report.legacyPath, to: report.currentPath },
       stats,
     });
   }
-  return v("register", { reason: `An existing workspace, ${identity.slug}; adding it changes no file.`, workspace, stats });
+  return v("register", {
+    reason: writes.length === 0 ? `An existing workspace, ${identity.slug}; adding it changes no file.` : `An existing workspace, ${identity.slug}; adding it writes only the files it lacks.`,
+    workspace,
+    writes,
+    stats,
+  });
 }
 
 function inspectLocate(request: { path: string; target: string }, entries: readonly WorkspaceEntry[]): WorkspaceVerdict {

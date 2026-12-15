@@ -25,7 +25,7 @@ import {
 import { ONBOARDING_ROWS, onboardingSentence } from "./WorkspacesOnboarding";
 import { startupView } from "@/lib/session-workspace";
 import { shareLinkOf } from "@/components/join/LinkJoinMount";
-import { workspaceDialogCopy } from "./WorkspaceDialog";
+import { WORKSPACE_TABS } from "./WorkspaceDialog";
 
 function row(over: Partial<WorkspaceInventoryRow> = {}): WorkspaceInventoryRow {
   return {
@@ -242,9 +242,7 @@ describe("Join from a link", () => {
     expect(shareLinkOf("")).toBeNull();
   });
 
-  it("has its own title and no terminal command", () => {
-    const copy = workspaceDialogCopy({ mode: "link" }, null);
-    expect(copy.title).toBe("Join from a link");
-    expect(copy.steps).toEqual([]);
+  it("is the Add workspace dialog's fourth way in, Link on a phone", () => {
+    expect(WORKSPACE_TABS.find((tab) => tab.key === "link")).toEqual({ key: "link", label: "From a link", short: "Link" });
   });
 });

@@ -59,6 +59,15 @@ import type { LabsReport } from "../src/core/labs-report.js";
 import type { LabsReport as UiLabsReport } from "../src/ui/app/src/lib/types.js";
 import type { WorkspaceInventoryRow } from "../src/ui/workspace-routes.js";
 import type { WorkspaceInventoryRow as UiWorkspaceInventoryRow } from "../src/ui/app/src/lib/types.js";
+import type { FolderListing } from "../src/core/folder-list.js";
+import { WORKSPACE_CLASSIFICATIONS, type WorkspaceVerdict } from "../src/onboarding/workspace-inspect.js";
+import type { DiscoverJobView } from "../src/onboarding/discover-jobs.js";
+import {
+  WORKSPACE_CLASSIFICATIONS as UI_WORKSPACE_CLASSIFICATIONS,
+  type DiscoverJobView as UiDiscoverJobView,
+  type FolderListing as UiFolderListing,
+  type WorkspaceVerdict as UiWorkspaceVerdict,
+} from "../src/ui/app/src/lib/types.js";
 import type { CalibrationReport as UiCalibrationReport, ForecastReport as UiForecastReport } from "../src/ui/app/src/lib/types.js";
 import type { TimingQuality as UiTimingQuality, TimingQualityReport as UiTimingQualityReport } from "../src/ui/app/src/lib/types.js";
 import type { CloudSurfaceReport } from "../src/core/cloud/surface.js";
@@ -266,6 +275,15 @@ type _LabsReportMatches = Expect<Equals<LabsReport, UiLabsReport>>;
  */
 type _WorkspaceInventoryRowMatches = Expect<Equals<WorkspaceInventoryRow, UiWorkspaceInventoryRow>>;
 
+/**
+ * What the Add workspace dialog reads: a folder listing of the computer that runs Staple, the
+ * verdict for a folder (the preview, and what the consent is bound to) and a Find in a folder
+ * job. A drifted verdict would word one folder as another, or show a verb the add refuses.
+ */
+type _FolderListingMatches = Expect<Equals<FolderListing, UiFolderListing>>;
+type _WorkspaceVerdictMatches = Expect<Equals<WorkspaceVerdict, UiWorkspaceVerdict>>;
+type _DiscoverJobViewMatches = Expect<Equals<DiscoverJobView, UiDiscoverJobView>>;
+
 describe("the browser app's mirror of the wire vocabulary", () => {
   /**
    * The assertions above are types, and types are erased — so `vitest` would
@@ -302,6 +320,9 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _MilestoneGoalMatches,
       true satisfies _LabsReportMatches,
       true satisfies _WorkspaceInventoryRowMatches,
+      true satisfies _FolderListingMatches,
+      true satisfies _WorkspaceVerdictMatches,
+      true satisfies _DiscoverJobViewMatches,
     ];
     // GOLDEN, moved by S13 (STA-258): 4 -> 6. The two additions are the connect
     // preview and the device row; see the comment above them.
@@ -328,7 +349,12 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by Settings → Labs: 18 -> 19. The Labs report; see the comment above it.
     // GOLDEN, moved by the Workspaces page: 19 -> 20. The inventory row; see the comment above it.
     // GOLDEN, moved by Autopilot initiative progress: 20 -> 21. The current ticket counts for a scope.
-    expect(proofs).toHaveLength(21);
+    // GOLDEN, moved by the Add workspace dialog: 21 -> 24. The folder listing, the verdict and the Find job; see the comment above them.
+    expect(proofs).toHaveLength(24);
+  });
+
+  it("names the same seventeen workspace verdicts as core, in the same order", () => {
+    expect([...UI_WORKSPACE_CLASSIFICATIONS]).toEqual([...WORKSPACE_CLASSIFICATIONS]);
   });
 
   it("words the same stop and wait reasons as core, in the same order", () => {
