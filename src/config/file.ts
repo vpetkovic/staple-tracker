@@ -69,7 +69,7 @@ export interface StapleConfig {
   telemetry: TelemetryConfig;
   /**
    * This computer's experiments (`labs-registry.ts`, scope `computer`): flag id to the value a
-   * person chose. Only this build's computer flags appear here, and only once chosen; every other
+   * person chose. Only this build's active computer flags appear here, and only once chosen; every other
    * id in the file's `labs` map is kept unread (`LoadedConfig.unknownLabIds`) and written back as
    * it was. A structured field like `telemetry`, so adding a flag adds no top-level key.
    */
@@ -125,10 +125,12 @@ export interface LoadedConfig {
   /**
    * The file's whole `labs` map as it was read, in file order, ids this build does not read
    * included; empty when the file has none. A write rebuilds the map from this, so an id from
-   * a newer staple keeps its value and its place.
+   * a newer staple keeps its value and its place. Preserved as a JSON value: a stored `true` or
+   * `false`, all a flag ever holds, is written back byte for byte; a hand-written number or escape
+   * comes back in JSON's own spelling, as any unknown top-level key does.
    */
   labsRaw: Record<string, unknown>;
-  /** Ids in `labs` that are not this build's computer flags: kept unread, written back as they were. */
+  /** Ids in `labs` this build does not read (not one of its computer experiments, or one that graduated or retired): kept unread, written back as they were. */
   unknownLabIds: string[];
 }
 
@@ -141,18 +143,26 @@ function freshDefaults(): StapleConfig {
 }
 
 /**
- * When `config.json` last changed, for caches and the page's live refresh: inode, size and
- * nanosecond mtime. Every write renames a fresh file into place, so the inode moves even when
- * two writes land in the same millisecond with the same length. "" when there is no file.
+ * When `config.json` last changed, for caches and the page's live refresh: device, inode, size,
+ * and nanosecond mtime and ctime. mtime alone misses two same-length writes in one clock tick, and
+ * the inode alone misses a filesystem that hands a freed inode number to the next file renamed into
+ * place (ext4 does). ctime moves on every rename and on a `chmod`, which nothing can set back, so a
+ * fixed permission is seen too. "" when there is no file.
  */
 export function configFileFingerprint(path: string): string {
   const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
-  return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}` : "";
+  return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "";
 }
 
-/** A flag id this build reads from `config.json`: a computer experiment in its registry. */
+/**
+ * A flag id this build reads from `config.json`: a computer experiment of its registry that is
+ * still an experiment. A graduated or retired flag's stored value is never read (it is on, or off,
+ * whatever is stored), so it is kept unread like an id from a newer staple, and a bad value there
+ * cannot refuse the file.
+ */
 function isComputerFlag(id: string): boolean {
-  return labFlag(id)?.scope === "computer";
+  const flag = labFlag(id);
+  return flag !== undefined && flag.scope === "computer" && isActiveLabFlag(flag);
 }
 
 /**

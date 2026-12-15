@@ -5,7 +5,7 @@
  * one has never heard of, this one rewrites the file, and the newer staple still finds its flag.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { CONFIG_SCHEMA_VERSION, configFileFingerprint, configPath, readConfig, updateConfig } from "../src/config/file.js";
@@ -42,6 +42,7 @@ beforeAll(() => {
   registerFeatureFlag(flag({ id: "cfgOther" }));
   registerFeatureFlag(flag({ id: "cfgWorkspace", scope: "workspace" }));
   registerFeatureFlag(flag({ id: "cfgGraduated", stage: "graduated", graduatedIn: "0.6.0" }));
+  registerFeatureFlag(flag({ id: "cfgRetired", stage: "retired", removedIn: "0.6.0" }));
 });
 
 let home: string;
@@ -136,6 +137,19 @@ describe("ids this build does not read", () => {
     updateConfig(home, { port: 4412 });
     expect((raw().labs as Record<string, unknown>).cfgWorkspace).toBe("not even a boolean");
     expect(flagState("cfgWorkspace", { computer: computerFlagReader(home), workspace: null })).toMatchObject({ effective: false, stored: null });
+  });
+
+  it("never reads a graduated or retired flag's stored value: kept unread, and a bad one cannot refuse the file", () => {
+    writeRaw({ schemaVersion: 1, port: 4415, labs: { cfgGraduated: "yes", cfgRetired: false, cfgKnown: true } });
+    const loaded = readConfig(home);
+    expect(loaded.config.port).toBe(4415);
+    expect(loaded.config.labs).toEqual({ cfgKnown: true });
+    expect(loaded.unknownLabIds).toEqual(["cfgGraduated", "cfgRetired"]);
+    updateConfig(home, { labs: { cfgKnown: false } });
+    expect(raw().labs).toEqual({ cfgGraduated: "yes", cfgRetired: false, cfgKnown: false });
+    const computer = computerFlagReader(home);
+    expect(flagState("cfgGraduated", { computer })).toMatchObject({ effective: true, source: "graduated", stored: null });
+    expect(flagState("cfgRetired", { computer })).toMatchObject({ effective: false, source: "retired", stored: null });
   });
 
   it("newer -> older -> newer: a flag the middle binary never heard of survives and reads as it was written", () => {
@@ -287,6 +301,30 @@ describe("the fingerprint", () => {
     updateConfig(home, { labs: { cfgKnown: false, cfgOther: true } });
     pin();
     expect(configFileFingerprint(configPath(home))).not.toBe(first);
+  });
+
+  it("moves when a filesystem hands the freed inode back: A, B, then C with A's length and mtime", () => {
+    const seen = new Set<string>();
+    updateConfig(home, { labs: { cfgKnown: true, cfgOther: false } });
+    pin();
+    seen.add(configFileFingerprint(configPath(home)));
+    expect(computerFlagReader(home).read("cfgKnown")).toEqual({ state: "set", value: true });
+    updateConfig(home, { labs: { cfgKnown: null } });
+    updateConfig(home, { labs: { cfgKnown: false, cfgOther: true } });
+    pin();
+    seen.add(configFileFingerprint(configPath(home)));
+    expect(seen.size).toBe(2);
+    expect(computerFlagReader(home).read("cfgKnown")).toEqual({ state: "set", value: false });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("sees a permission fixed after a refusal, with nothing else about the file changed", () => {
+    updateConfig(home, { labs: { cfgKnown: true } });
+    pin();
+    chmodSync(configPath(home), 0o000);
+    expect(computerFlagReader(home).read("cfgKnown").state).toBe("unreadable");
+    chmodSync(configPath(home), 0o600);
+    pin();
+    expect(computerFlagReader(home).read("cfgKnown")).toEqual({ state: "set", value: true });
   });
 
   it("keeps the hot-path reader from serving a same-length, same-millisecond rewrite stale", () => {
