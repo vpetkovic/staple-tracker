@@ -222,7 +222,21 @@ function refusalOf(error: unknown): { message: string; stale: boolean } {
 function useFocusOnDone(done: unknown): React.RefObject<HTMLButtonElement | null> {
   const ref = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    if (done) ref.current?.focus();
+    if (!done) return;
+    // The verb that was pressed is gone, and the dialog's focus trap moves focus to its frame
+    // when that is noticed, which can be after this effect: focus again once it has, unless the
+    // person has already moved on to another control.
+    const land = () => {
+      const at = document.activeElement;
+      if (!at || at === document.body || at.getAttribute("role") === "dialog" || at === ref.current) ref.current?.focus();
+    };
+    ref.current?.focus();
+    const frame = requestAnimationFrame(land);
+    const later = window.setTimeout(land, 60);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(later);
+    };
   }, [done]);
   return ref;
 }
