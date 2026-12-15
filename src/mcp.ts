@@ -2769,9 +2769,11 @@ const settingValueShape = {
   key: z.string(),
   scope: z.enum(["workspace", "global"]),
   value: z.unknown().optional().describe("Absent when redacted"),
-  source: z.enum(["default", "workspace", "config"]).describe("Where the effective value came from"),
+  source: z.enum(["default", "workspace", "config", "env"]).describe("Where the effective value came from; env: a labs.<id> experiment forced by this process's STAPLE_LABS, never stored"),
   version: z.number(),
   redacted: z.literal(true).optional(),
+  lockedBy: z.literal("env").optional().describe("source env only: set by the environment, not changeable here"),
+  stored: z.unknown().optional().describe("source env only: the stored value (null when nothing is), which applies again without STAPLE_LABS"),
 };
 
 /**
@@ -3835,7 +3837,7 @@ server.registerTool(
   "get_setting",
   {
     description:
-      "The effective value of ONE registered workspace setting with its provenance: source is default (nothing stored) or workspace (a human or agent set it). Keys are namespaced category.name — queue.policy (advisory | strict, default advisory) says whether the pickup queue is advisory or refuses an out-of-order checkout; kinds.default is the kind a new task gets. A global machine preference is not readable here.",
+      "The effective value of ONE registered workspace setting with its provenance: source is default (nothing stored) or workspace (a human or agent set it), or env for a labs.<id> experiment this server's STAPLE_LABS forces (lockedBy env, with the stored value beside it; never set STAPLE_LABS yourself). Keys are namespaced category.name — queue.policy (advisory | strict, default advisory) says whether the pickup queue is advisory or refuses an out-of-order checkout; kinds.default is the kind a new task gets. A global machine preference is not readable here.",
     inputSchema: { key: z.string().describe("Setting key, e.g. queue.policy"), ws: wsSchema },
     outputSchema: settingValueShape,
     annotations: { title: "Get setting", readOnlyHint: true, idempotentHint: true, openWorldHint: false },

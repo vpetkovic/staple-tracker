@@ -202,7 +202,8 @@ describe("run drive and instructions", () => {
     const gates = join(dir, "gates.md");
     writeFileSync(gates, "Run the gates before handing on.\n");
 
-    const drove = await cli(dir, ["run", "drive", "--scope", epic.identifier, "--max-tickets", "1", "--instructions", gates, ...fake("review"), "--poll", "0.2", "--json"]);
+    // Started by a person under STAPLE_LABS: the override is theirs, not the session's.
+    const drove = await runCliAtAsync(dir, ["run", "drive", "--scope", epic.identifier, "--max-tickets", "1", "--instructions", gates, ...fake("review"), "--poll", "0.2", "--json"], { ...env(), STAPLE_LABS: "someExperiment=on" }, 60_000);
     expect(drove.status, drove.stderr).toBe(0);
     const runId = String(lines(drove.stdout)[0]!.runId);
     const { run } = await runOf(dir, runId);
@@ -223,6 +224,7 @@ describe("run drive and instructions", () => {
     expect(written.instructions.map((entry) => entry.key)).toEqual(["rules", "gates"]);
     const session = JSON.parse(readFileSync(sessionFile(logDir, `001-${child.identifier}`, ".stdout.log"), "utf8").split("\n")[0]!) as { env: Record<string, string> };
     expect(session.env.STAPLE_RUN_INSTRUCTIONS).toBe(file);
+    expect(session.env).not.toHaveProperty("STAPLE_LABS");
   }, 120_000);
 });
 
