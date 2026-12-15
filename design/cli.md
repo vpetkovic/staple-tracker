@@ -15,7 +15,7 @@ staple inbox [--hub] [--assignee A]   staple doc <ref> <key> [--put f --base N]
 staple events [--since N]             staple hub [ls|links|events]
 staple comment <ref> <text>           staple hub unregister <slug|prefix> | prune | unlink
 staple status <ref> <status>          staple hub registry [status|identity|connect|publish|adopt|backup|restore]
-staple open [--port 4400] [--hub]     staple config [show|set|home]
+staple open [--single] [--new]       staple config [show|set|home]
 staple migrate [--yes]                staple doctor [--json] [--fix --only <check>]
 staple install [status|--rollback]    staple add <path> --yes | discover <root>
 staple settings [get <key>|set <key> <value>]       this workspace's registered settings
@@ -94,9 +94,119 @@ staple release|status|done ... --outcome failed --reason R   only the agent says
 `checkout` is an alias for `start`, and
 `staple ui` is a compatibility alias for `staple open`.
 
+## Opening the web UI
+
+`staple open`, `staple ui` and bare `staple` serve one of two pages
+(`src/commands/open.ts`): the **all-workspaces page** (`mode: "hub"` in
+`/api/bootstrap` and `/api/health`), which serves every workspace on this
+computer's list, or a **one-workspace page** (`mode: "workspace"`). One function,
+`decideOpenScope`, picks, and the first match wins:
+
+| Input | Serves | Notes |
+|---|---|---|
+| `--hub` | every workspace | Kept as an alias of the default. Beside `--db` it prints `--db does not narrow --hub` on stderr and still serves every workspace, so a service that has always run `--hub --db <file>` keeps its page. `--hub` with `--single` is a validation error (exit 2). |
+| `--single` | one workspace | The workspace this folder resolves to, or the one `--ws` names. |
+| `--db <path>` | one workspace | A scratch or pinned database is never served beside the list. |
+| `STAPLE_DB` | one workspace | `--ws` still picks which workspace that is. |
+| `openScope=workspace` (`config.json`) | one workspace | `staple config set openScope workspace`; Settings → General. |
+| nothing | every workspace | The default. |
+
+**Where the all-workspaces page lands.** `--ws <slug>` lands on `/?ws=<slug>`,
+and one that names nothing on the list exits 3 before a port is bound. Without
+it, the folder's workspace (`findLaunchWorkspace`: at or above the folder; one
+rooted at the home folder counts only in the home folder itself) is looked up on
+the list without being opened; one not listed yet is opened once, which records
+it, the walk-up repair every command makes. No workspace lands on `/`, which the
+page resolves through `startupWorkspace`, and an empty list is the first-run
+Workspaces page, never an error. A folder whose workspace cannot be read (two
+databases, a damaged file) or whose slug the list holds for another database
+only loses the landing: the reason goes to stderr and the page opens on `/`. The
+one-workspace page resolves its workspace first and exits 3 or 4 exactly as
+before. The banner names the landing:
+
+```text
+staple ui — all workspaces at http://localhost:4400/?ws=app
+staple ui — workspace "app" at http://localhost:4400/
+```
+
+**Reusing a running page.** Every `staple open` writes
+`<home>/runtime/servers/<pid>.json` (pid, port, mode, version, start time) once
+it listens and removes it when it closes. Before binding, a launch that would
+serve every workspace looks for one already running from the same home: it asks
+`GET /api/health` with the home's `ui-token` on the configured port and on the
+ports the records name (with an explicit `--port`, on that port alone), 500ms at
+most, loopback only, opening no database on either side. A server that answers `mode: "hub"`
+is reused: the browser opens on its landing, or with no display the command
+prints its address, and the command exits 0.
+
+```text
+staple ui — every workspace is already open at http://localhost:4400/?ws=web (pid 48121); not opening a browser (no graphical display detected).
+  (pass --new to start another server instead)
+```
+
+A different release prints a notice on stderr and still opens it. Reuse is for
+a person, so it is skipped with `--new`, `--no-browser`, `--port 0`, without a
+token, and when the process is neither at a terminal nor told to open a browser.
+A service (`--no-browser`) therefore always starts its own server. Another
+home's server answers 401 and is never reused. One-workspace pages use the same
+records for their door: `/api/bootstrap` `allWorkspaces` is `{ url, reachable }`
+when a recorded all-workspaces server answers, and null when none does.
+
+**Bare `staple`** makes a new workspace only inside a Git checkout, through the
+same `performSetup` as `staple init`. In any other folder it writes nothing: at
+a terminal it prints why and serves every workspace, opening `/?add=<folder>`:
+the page opens on Workspaces with Add workspace on *From a folder*, that folder
+in the path field and its read-only preview on screen, and takes `add` out of the
+address so a reload does not open the dialog again (a page for one workspace
+ignores it). Nothing is written until the person confirms in the dialog. With no
+terminal it exits 2 and names `staple init --yes` and `staple open`. When the launch would serve one workspace (`openScope=workspace`,
+`STAPLE_DB`) there is no page to open, and it exits 2 the same way. `/`, the home
+folder and the staple home open the page with nothing passed. A workspace at or
+above the folder is opened, never nested.
+
+**Where a workspace may be created** (`src/core/workspace-target.ts`). `planSetup`
+and `initWorkspace` refuse a filesystem root, the home folder, the staple home
+and anything in it (and any folder whose `.staple/` would be inside it), and
+anything inside a `.staple/` or `.tasks/` directory, with a validation error
+(exit 2) that names the folder and why. A workspace without a folder
+(`init --global <slug>`, the web UI's *Without a folder*) is not a folder target:
+it is kept in the staple home's `workspaces/` by design. Every way of making a
+workspace goes
+through one of the two (`init`, `add`, bare `staple`, the MCP `init`
+tool, the web UI's Add workspace), so they agree. The refusal is for creating
+only: a database already at such a place (an older `staple init` in `$HOME`
+wrote `~/.staple/staple.db`) keeps opening, serving and syncing, and nothing
+moves or deletes it.
+
+### Running the page as a service
+
+A long-running page (a systemd unit, a forwarder in front of it for other
+devices) needs no flags beyond the port and `--no-browser`, as long as
+`openScope` is `all` (the default) and the service's environment has no
+`STAPLE_DB`: either one narrows it to one workspace, which only `--hub`
+overrides. Check both before dropping `--hub` from a unit (`staple config`
+prints `open all (default)`).
+
+```ini
+ExecStart=/home/you/.local/bin/staple open --port 4400 --no-browser
+```
+
+It serves every workspace on the list, picks up workspaces added or removed
+later without a restart, and never reuses or probes another page. Keep the
+explicit `--port`: an explicit port that is taken fails (exit 4) and the unit
+restarts, where an implicit one would fall back to a port the forwarder does not
+know. A unit that still runs `--hub --db <file>` keeps working and prints the
+`--db` warning on every start; drop both to silence it.
+
 ## The machine registry
 
-`staple init` adds a row to `~/.staple/hub.db`; three verbs take one back out.
+`staple init` adds a row to `~/.staple/hub.db`; three verbs take one back out. The
+web UI's Workspaces page does the same: it adds and locates through
+`POST /api/hub/workspaces/*` and removes through `POST /api/hub/unregister`
+([web-ui.md](web-ui.md#workspaces)), and a running server reconciles its open
+handles with the list on the next read: a new row is served, and a row
+unregistered, repointed or gone is closed and evicted, gated on the hub's
+`PRAGMA data_version` and `total_changes()` so an unchanged list is not read again.
 
 ```bash
 staple hub ls                              # what is registered, and whether its file is there

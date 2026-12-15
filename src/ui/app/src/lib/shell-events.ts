@@ -128,12 +128,13 @@ export function onCloudStatusChanged(handler: () => void): () => void {
  * group and the Workspaces page ask for it, and the mount above the shell owns the dialog
  * (`components/workspaces/WorkspaceDialogMount.tsx`). `mode` is the way in: a folder (the
  * default), a workspace without a folder, a search of a folder, a teammate's share link, or
- * locating a listed workspace (`slug`) that is not where the list says.
+ * locating a listed workspace (`slug`) that is not where the list says. A folder request may
+ * name the folder to start on (`path`), as if it had been chosen there: `?add=` does.
  */
 const WORKSPACE_DIALOG = "staple:open-workspace-dialog";
 
 export type WorkspaceDialogRequest =
-  | { mode: "folder" }
+  | { mode: "folder"; path?: string }
   | { mode: "global" }
   | { mode: "find" }
   | { mode: "link" }

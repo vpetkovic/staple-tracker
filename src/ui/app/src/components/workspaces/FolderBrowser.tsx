@@ -77,10 +77,29 @@ export interface FolderBrowserApi {
   reload: () => void;
 }
 
-/** The browser's state and moves, starting at `start` (`~` unless told otherwise). */
-export function useFolderBrowser(start = "~", options: { enabled?: boolean } = {}): FolderBrowserApi {
+/** The field's text for a folder itself, the way it reads before a name is typed in it. */
+function folderText(dir: string): string {
+  return dir === "~" ? "~/" : dir === "/" ? "/" : `${dir}/`;
+}
+
+/** Where the browser starts: `start` untouched, or `target` already pointed at, its row selected in its folder. */
+function startState(start: string, target: string | null): BrowserState {
+  const fresh = { listing: null, listedFor: null, loading: true, listError: null, typed: false, showHidden: false };
+  if (target === null) return { ...fresh, asked: start, text: start === "~" ? "~/" : start, selected: null, touched: false };
+  const parent = parentPath(target);
+  if (parent === null) return { ...fresh, asked: target, text: folderText(target), selected: null, touched: true };
+  const name = baseName(target);
+  // A hidden folder's row is shown, so what is selected is on screen.
+  return { ...fresh, asked: parent, text: joinPath(parent, name), selected: name, showHidden: name.startsWith("."), touched: true };
+}
+
+/**
+ * The browser's state and moves, starting at `start` (`~` unless told otherwise), or with
+ * `target` already chosen, as if its row had been clicked: its folder listed and the preview asked.
+ */
+export function useFolderBrowser(start = "~", options: { enabled?: boolean; target?: string | null } = {}): FolderBrowserApi {
   const enabled = options.enabled ?? true;
-  const [state, setState] = useState<BrowserState>({ asked: start, listing: null, listedFor: null, loading: true, listError: null, text: start === "~" ? "~/" : start, typed: false, selected: null, showHidden: false, touched: false });
+  const [state, setState] = useState<BrowserState>(() => startState(start, options.target ?? null));
   const [host, setHost] = useState<Host | null>(null);
   const [home, setHome] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -97,7 +116,15 @@ export function useFolderBrowser(start = "~", options: { enabled?: boolean } = {
           if (listing.displayPath === "~" || listing.displayPath.startsWith("~/")) {
             setHome(listing.path.slice(0, listing.path.length - (listing.displayPath.length - 1)).replace(/\/$/, "") || "/");
           }
-          setState((s) => ({ ...s, listing, listedFor: state.asked, loading: false, listError: listing.denied ? "Staple cannot read this folder." : null }));
+          setState((s) => ({
+            ...s,
+            listing,
+            listedFor: state.asked,
+            loading: false,
+            listError: listing.denied ? "Staple cannot read this folder." : null,
+            // Not typed, the field shows the target as the listing names it (`~/…` under the home folder), however it was asked.
+            text: s.typed || s.asked !== state.asked ? s.text : s.selected ? joinPath(listing.displayPath, s.selected) : folderText(listing.displayPath),
+          }));
         },
         (error: unknown) => {
           if (controller.signal.aborted) return;
@@ -135,13 +162,13 @@ export function useFolderBrowser(start = "~", options: { enabled?: boolean } = {
   const targetEntry = targetName ? (entries.find((e) => e.name === targetName) ?? null) : null;
 
   const browse = useCallback((path: string, select: string | null = null) => {
-    setState((s) => ({ ...s, asked: path, text: select ? joinPath(path, select) : path === "~" ? "~/" : path === "/" ? "/" : `${path}/`, typed: false, selected: select, listError: null, touched: true }));
+    setState((s) => ({ ...s, asked: path, text: select ? joinPath(path, select) : folderText(path), typed: false, selected: select, listError: null, touched: true }));
   }, []);
 
   const select = useCallback((name: string | null) => {
     setState((s) => {
       const dir = s.listing?.displayPath ?? s.asked;
-      return { ...s, selected: name, typed: false, touched: true, text: name ? joinPath(dir, name) : dir === "~" ? "~/" : dir === "/" ? "/" : `${dir}/` };
+      return { ...s, selected: name, typed: false, touched: true, text: name ? joinPath(dir, name) : folderText(dir) };
     });
   }, []);
 

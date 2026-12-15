@@ -66,8 +66,8 @@ A new connection is **manual**: nothing syncs until someone asks.
 `staple cloud connect --all …` connects every workspace on this machine in one
 go, after showing the list.
 
-In the web UI the same steps are under **Settings → Cloud account** and, per
-workspace, **Settings → Cloud sync**.
+In the web UI the same steps are under **Settings → Sync & sharing → All
+workspaces** and, per workspace, **Settings → Sync & sharing → This workspace**.
 
 ## 3. Sync
 

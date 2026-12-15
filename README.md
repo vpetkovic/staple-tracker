@@ -17,8 +17,11 @@ npx staple-cli                      # set this repository up, then open the web 
 ```
 
 The first run sets the repository up in a `.staple/` folder, writes
-`.staple/AGENTS.md` (the protocol your agents follow) and opens the web UI. Then
-connect your agent harness to the MCP server:
+`.staple/AGENTS.md` (the protocol your agents follow) and opens the web UI on it,
+with every other workspace on this computer a click away. Outside a Git repository
+it makes nothing and opens the web UI with *Add workspace* on that folder, showing
+exactly what adding it will write before it writes it.
+Then connect your agent harness to the MCP server:
 
 ```bash
 claude mcp add staple -e STAPLE_AGENT=claude -- npx -y staple-cli mcp
@@ -60,11 +63,12 @@ works with Claude Code and Codex. Keep `.staple/AGENTS.md` as the repository's p
 - **Milestones and autopilot runs.** A date and a definition of done over a set of
   epics, and one agent working a scope ticket after ticket within a budget
   ([milestones](https://github.com/vpetkovic/staple-tracker/blob/master/docs/milestones.md), [autopilot runs](https://github.com/vpetkovic/staple-tracker/blob/master/docs/runs.md)).
-- **Web UI.** Tasks, queue, dependency graph, milestones, estimates and usage, on
-  localhost ([web UI tour](https://github.com/vpetkovic/staple-tracker/blob/master/docs/web-ui.md),
+- **Web UI.** Tasks, queue, dependency graph, milestones, estimates and usage for
+  every workspace on this computer, on localhost; add, find and locate workspaces
+  from the page ([web UI tour](https://github.com/vpetkovic/staple-tracker/blob/master/docs/web-ui.md),
   [budget and estimates](https://github.com/vpetkovic/staple-tracker/blob/master/docs/budget-and-estimates.md)).
 - **Across machines and repositories.** Optional cloud sync between two machines,
-  and one hub over every repository on this one
+  and one list of every repository on this one, which the web UI opens by default
   ([cloud sync](https://github.com/vpetkovic/staple-tracker/blob/master/docs/cloud-sync.md), [several repositories](https://github.com/vpetkovic/staple-tracker/blob/master/docs/hub.md)).
 
 ## Everyday commands
@@ -77,7 +81,7 @@ staple doc APP-3 plan --put plan.md         # the plan lives on the ticket
 staple comment APP-3 "route added, tests next"
 staple done APP-3                           # finish it; the inbox shows what it unblocked
 
-staple open                                 # the web UI; Ctrl-C stops it
+staple open                                 # the web UI, on this workspace; Ctrl-C stops it
 staple queue add APP-4 --at 1               # say what gets picked up next
 staple start APP-4 --steal-if-stale 1h      # take over a dead agent's claim
 ```

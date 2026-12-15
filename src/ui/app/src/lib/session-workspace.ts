@@ -165,9 +165,31 @@ export function resolveStartupWorkspace(input: {
 
 /**
  * The view a fresh page opens on when its address names none: Workspaces, on a page for every
- * workspace whose list is empty (the first run lives there); otherwise null, and the page keeps
- * the view it would have had. An address that names a view or a workspace is never overridden.
+ * workspace whose list is empty (the first run lives there) or that was opened to add a folder
+ * (`?add=`); otherwise null, and the page keeps the view it would have had. An address that
+ * names a view or a workspace is never overridden.
  */
-export function startupView(input: { mode: UiMode; workspaces: readonly WorkspaceRef[] }): "workspaces" | null {
-  return input.mode === "hub" && input.workspaces.length === 0 ? "workspaces" : null;
+export function startupView(input: { mode: UiMode; workspaces: readonly WorkspaceRef[]; adding?: boolean }): "workspaces" | null {
+  return input.mode === "hub" && (input.workspaces.length === 0 || input.adding === true) ? "workspaces" : null;
+}
+
+/**
+ * `?add=<folder>`: bare `staple` run in a folder that is not a Git checkout opens the page for
+ * every workspace with that folder as the one to add (src/commands/bare.ts). The page opens Add
+ * workspace on it, which previews the folder and writes nothing until the person confirms.
+ */
+export const ADD_FOLDER_PARAM = "add";
+
+/** The folder `?add=` names, or null when there is none or it is not a path from `/` or `~`. */
+export function addFolderFromSearch(search: string): string | null {
+  const raw = new URLSearchParams(search).get(ADD_FOLDER_PARAM)?.trim() ?? "";
+  if (!raw.startsWith("/") && raw !== "~" && !raw.startsWith("~/")) return null;
+  return raw;
+}
+
+/** The address with `?add=` taken out, every other parameter kept. */
+export function withoutAddFolder(href: string): string {
+  const url = new URL(href);
+  url.searchParams.delete(ADD_FOLDER_PARAM);
+  return url.pathname + url.search + url.hash;
 }

@@ -21,6 +21,14 @@ The first run asks a few questions, sets the repository up and opens the web UI.
 Where there is no terminal to answer in (CI, a script), run `npx staple-cli init --yes`
 instead: the same setup with the defaults, and no UI.
 
+Bare `staple` sets a folder up on its own only inside a Git repository. In any other
+folder it writes nothing and opens the web UI on the *Workspaces* page with **Add
+workspace** already on that folder, showing what adding it would write before it
+writes anything ([Workspaces](web-ui.md#9-workspaces-and-adding-one)); `staple init`
+makes the folder a workspace anyway. No command sets up `/`, your home folder, or a
+folder inside staple's own `~/.staple` folder as a workspace; a workspace without a
+folder (`staple init --global <name>`) is the one kind staple keeps there.
+
 ```text
 Created workspace "app" (prefix APP) at /work/app/.staple/staple.db — registered in hub.
 Wrote the agent protocol guide to /work/app/.staple/AGENTS.md — read it before working this repo.
@@ -69,12 +77,18 @@ staple open
 ```
 
 ```text
-staple ui — workspace "app" at http://localhost:4400/
+staple ui — all workspaces at http://localhost:4400/?ws=app
 ```
 
-The UI runs until you press Ctrl-C, on port 4400 or a free port if that one is busy.
-It shows the board, the ticket tree, dependencies and every ticket's plan, worklog
-and comments. [Tour](web-ui.md) covers each view.
+The browser opens on this repository's workspace, and the switcher at the top of the
+rail reaches every other workspace on this computer. The UI runs until you press
+Ctrl-C, on port 4400 or a free port if that one is busy; run `staple open` again
+while it runs and it opens the same page instead of starting another. It shows the
+board, the ticket tree, dependencies and every ticket's plan, worklog and comments.
+[Tour](web-ui.md) covers each view.
+
+To add another repository later, run `staple` in it, or use **Add workspace** on the
+web UI's *Workspaces* page and pick its folder.
 
 ## 4. File your first tickets
 

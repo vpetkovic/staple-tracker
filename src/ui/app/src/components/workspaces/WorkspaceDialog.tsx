@@ -241,12 +241,12 @@ function useFocusOnDone(done: unknown): React.RefObject<HTMLButtonElement | null
   return ref;
 }
 
-/** "From a folder", and Locate (`locate` names the listed workspace to find). */
-function FolderFlow({ locate, onClose, onWithoutFolder, onDirty, verbRef }: { locate: string | null; onClose: () => void; onWithoutFolder: () => void; onDirty: (dirty: boolean) => void; verbRef: React.Ref<HTMLButtonElement> }) {
+/** "From a folder", and Locate (`locate` names the listed workspace to find). `start` is a folder already chosen (`?add=`). */
+function FolderFlow({ locate, start = null, onClose, onWithoutFolder, onDirty, verbRef }: { locate: string | null; start?: string | null; onClose: () => void; onWithoutFolder: () => void; onDirty: (dirty: boolean) => void; verbRef: React.Ref<HTMLButtonElement> }) {
   const session = useSessionNav();
   const desk = useIsDesk();
   const sentenceId = useId();
-  const browser = useFolderBrowser("~");
+  const browser = useFolderBrowser("~", { target: start });
   const [done, setDone] = useState<CreatedView | null>(null);
   const openRef = useFocusOnDone(done);
   const [busy, setBusy] = useState(false);
@@ -866,7 +866,7 @@ export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceD
         ) : tab === "find" && !locate ? (
           <FindFlow key="find" onClose={close} onAddFolder={() => setTab("folder")} verbRef={verbRef} />
         ) : (
-          <FolderFlow key={locate ?? "folder"} locate={locate} onClose={close} onWithoutFolder={() => setTab("global")} onDirty={onDirty} verbRef={verbRef} />
+          <FolderFlow key={locate ?? "folder"} locate={locate} start={request.mode === "folder" ? (request.path ?? null) : null} onClose={close} onWithoutFolder={() => setTab("global")} onDirty={onDirty} verbRef={verbRef} />
         )}
       </DialogContent>
     </Dialog>

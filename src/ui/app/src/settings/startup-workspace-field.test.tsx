@@ -62,7 +62,9 @@ describe("the startup workspace Settings row", () => {
     expect(html).not.toMatch(/<button[^>]*role="combobox"[^>]* disabled=/);
     expect(html).toContain('for="setting-machine.startupWorkspace"');
     expect(html).toContain("Workspace on open");
-    expect(html).toContain("Which workspace a fresh hub page opens on. Links that name a workspace or view always win.");
+    expect(html).toContain("Which workspace a new page for all workspaces opens on. Links that name a workspace or view always win.");
+    // The page never calls the list of workspaces a "hub".
+    expect(html).not.toMatch(/\bhub\b/i);
     expect(html).not.toContain(">Changed<");
     expect(html).not.toContain('aria-label="Reset Workspace on open to default"');
     expect(html).not.toContain("data-startup-workspace-missing");

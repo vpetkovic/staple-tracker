@@ -19,24 +19,42 @@ staple open
 ```
 
 ```text
-staple ui — workspace "app" at http://localhost:4400/
+staple ui — all workspaces at http://localhost:4400/?ws=app
   (browser on this machine needs no token; API callers use ~/.staple/ui-token or ?token=25nHEhaY…)
 ```
 
-Your browser opens on this repository's workspace. The server listens on this
-machine only and stops on Ctrl-C.
+One page serves every workspace on this computer's list. Run inside a repository,
+your browser opens on that repository's workspace (`/?ws=app`), and every other one
+is a click away in the switcher at the top of the rail. Run anywhere else, it opens
+where *Workspace on open* in Settings → General says: the workspace this browser used
+last (or *All workspaces*) unless you pick one. With no workspace on the list yet, it
+opens the [Workspaces](#9-workspaces-and-adding-one) page, ready to add the first one. The
+server listens on this machine only and stops on Ctrl-C.
 
+- `staple open --ws web` opens on another workspace from anywhere.
+- When the page is already running from this computer, `staple open` opens it
+  there and exits instead of starting a second server. Pass `--new` to start
+  another anyway; a notice says when the running page is an older or newer staple.
+- `staple open --single` serves only this repository's workspace. So do
+  `staple open --db <file>`, the `STAPLE_DB` variable, and
+  `staple config set openScope workspace` for every launch (a CLI setting; the
+  page does not show it). A page opened that way
+  shows a small grid button at the top of its rail: it opens *All workspaces* when
+  that page is running, or shows the `staple open` command to start it.
 - `staple open --port 4410` picks the port. Without `--port`, staple takes 4400,
   or a free port when 4400 is busy.
-- `staple open --hub` shows every workspace on this machine at once. See
-  [Several repositories](hub.md).
-- `staple open --no-browser` starts the server without opening a tab.
+- `staple open --no-browser` starts the server without opening a tab, which is
+  what a service runs. It never reuses a running page.
+
+`staple ui` is the same command, and `--hub` is still accepted: it always serves
+every workspace, and with `--db` beside it, says that `--db` does not narrow it.
 
 ## 2. Find your way around
 
 On a wide screen the **rail** on the left starts with the workspace you are
 looking at. Click its name to switch to another workspace, or to *All
-workspaces*; the list shows how much waits on you in each one. Everything under
+workspaces*; the list shows how much waits on you in each one, and ends with
+*Add workspace…* and *Manage workspaces*. Everything under
 the name is in that workspace:
 
 - *Inbox* (what waits on you, with a count and a dot when something is new),
@@ -45,7 +63,8 @@ the name is in that workspace:
 - *Tasks* with your projects under it, *Graph*, *Milestones* and *Plan* (when
   planning is on).
 
-At the foot are the things about this computer: *Usage*, *Integrations*,
+At the foot are the things about this computer: *Workspaces* (with an amber
+mark when one needs attention), *Usage*, *Integrations*,
 [*Analytics*](analytics.md), *Settings* and the dark-mode switch. The page follows your system's light or dark
 setting until you use that switch. One row is highlighted: the page you are
 on, or the project or run inside it.
@@ -75,7 +94,8 @@ workspace list and the More sheet stay as they are), and the rail says
 Below 768 px the UI becomes a phone app. The workspace is the pill at the top;
 tap it to switch. The tab bar holds *Inbox*, *Autopilot*, *Queue*, *Tasks* and
 *More*. *More* holds the rest: the other views, your projects (and *New
-project*), then *Usage*, *Integrations*, *Settings* and *Dark mode*. The address
+project*), then *Workspaces*, *Usage*, *Integrations*, *Analytics*, *Settings* and
+*Dark mode*. The address
 always describes the page, filters included, so you can bookmark or share a view.
 
 ## 3. Tasks: the whole tree
@@ -247,7 +267,7 @@ approve all, approve some children, or send it back with a note
 ([Approval gates](approval-gates.md)).
 
 The open ticket is part of the address, so a link opens it directly:
-`?issue=APP-12`, or `?ws=app&issue=APP-12` with `staple open --hub`. The ticket
+`?issue=APP-12`, or `?ws=app&issue=APP-12` to name its workspace. The ticket
 stays open through a reload, Back closes it, and a ref that does not exist shows
 *not found* instead of an empty drawer.
 
@@ -278,7 +298,68 @@ While a run is live, a dot marks *Autopilot*
 on the icon rail and on a phone's tab. When a run stops, open pages say why and link to what needs you and to
 the run. Agents start runs; the web UI watches, pauses and stops them.
 
-## 9. Analytics and Usage
+## 9. Workspaces and adding one
+
+*Workspaces*, first at the foot of the rail, is this computer's list of workspaces
+(`?view=workspaces`). The top bar reads *This computer › Workspaces*, or the
+computer's name (*devbox › Workspaces*) when the page is open from another device,
+so you always know whose folders you are looking at.
+
+- **Needs attention** comes first: a workspace whose folder is not where it was
+  (*Folder not found*: nothing is removed, since an unplugged drive looks the
+  same), one another computer's list has that is not here yet (*Not on devbox*),
+  and one whose database cannot be opened. **Locate…** points staple at where the
+  folder is now.
+- **On this computer** lists the rest: the path (shortened in the middle, so the
+  folder's own name stays whole), its sync state (a click opens its sync
+  settings), what waits in its Inbox, its open tasks and its last activity.
+- A row's `⋯` menu opens it, copies its path, or **Remove from list…**, which
+  asks inside the row and says what stays: the folder and its tasks are never
+  touched, and you can add it again. A workspace that still syncs from this
+  computer is disconnected in its sync settings first. If you remove the
+  workspace you are looking at, the page moves to *All workspaces* and a corner
+  notice offers **Add it back**.
+
+With no workspace on the list, the page is *Add your first workspace*: **Add a
+folder**, or create one without a folder, find the ones already in a folder, or
+join from a teammate's link.
+
+**Add workspace** (the top bar's button on this page, the switcher's *Add
+workspace…*, `N` on the page, or `⌘K`) opens a dialog with four tabs. Bare
+`staple` run in a folder that is not a Git repository opens the page here with
+the dialog on *From a folder* and that folder already chosen, its preview on
+screen; nothing is written until you confirm.
+
+- **From a folder.** Browse the folders of the computer that runs staple, or type
+  a path: `~` is that computer's home folder and Tab completes the folder name.
+  Only folders are listed, never files, with a word for what each one is: *Git*,
+  *Workspace*, *Older workspace* (tasks kept in `.tasks`), *On your list* or *No
+  access*. Choosing a folder shows what adding it would do before anything is
+  written: a new workspace lists the files it will create (with the `.gitignore`
+  that keeps the database out of Git on by default), its name and its prefix; an
+  existing one is added to your list as it is. An older `.tasks` workspace is
+  added where it is, and moves to `.staple/staple.db` only if you tick *Move it
+  to .staple/staple.db*. A Git worktree or a folder inside another workspace
+  points you to the workspace it belongs to (*Make this folder its own
+  workspace* is still there for a nested one). `/`, your home folder and the
+  folders inside staple's own folder are refused, the same as `staple init`
+  refuses them. From
+  another device the browser says *Folders on devbox*, because the folders are
+  the host's, not your phone's.
+- **Without a folder.** A workspace staple keeps in its own folder, for work not
+  tied to a project.
+- **Find in a folder.** Search a folder, six levels deep, for workspaces that
+  already exist, then tick the ones to add. **Stop** ends a search early;
+  adding changes your list only.
+- **From a link.** Paste a teammate's share link to join their workspace
+  ([cloud sync](cloud-sync.md)).
+
+If the folder changed between the preview and your confirmation, staple refuses
+and shows the folder again rather than doing something you did not see. On a
+phone the dialog is a full-height sheet in two steps (choose the folder, then
+review and confirm), and its tabs read *Folder*, *No folder*, *Find* and *Link*.
+
+## 10. Analytics and Usage
 
 **Analytics** is about the whole computer: what agents delivered across every
 workspace, the return on your AI spend against hiring, and, under its *Estimates*
@@ -287,22 +368,24 @@ lens, how long work really takes against its estimate. See [Analytics](analytics
 **Usage** shows this computer's provider limits and whether your pace keeps a
 reserve. It is covered in [Budget and estimates](budget-and-estimates.md).
 
-## 10. Settings
+## 11. Settings
 
 Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` then
 *Settings*.
 
-- **Across all workspaces:** *Cloud account* and *Workspaces on this computer*
-  ([cloud sync](cloud-sync.md) and the [hub](hub.md)), *Usage* (provider budget
-  capture) and *General* (the default port, whether a browser opens, *Workspace
+- **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
+  milestones here) and *Queue* (the queue's advisory or strict policy), for the
+  workspace you pick beside the heading. [Planning](plan.md) has no switch: every
+  workspace has it.
+- **Sync & sharing:** *This workspace* (its [cloud sync](cloud-sync.md)),
+  *Members*, *All workspaces* (how each workspace on this computer syncs; adding
+  and removing them is on the *Workspaces* page, which it links to) and *Workspace
+  list backup*.
+- **This computer:** *General* (the default port, whether a browser opens, *Workspace
   on open* — defaulting to the last workspace this browser used, or settable to
   *All workspaces* or a specific workspace — and *Your name*, which Approve and
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
-  recorded under).
-- **Per workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here), *Queue* (the queue's advisory or strict policy), and *This
-  workspace* under *Sync & sharing* (its cloud sync). [Planning](plan.md) has no
-  switch: every workspace has it.
+  recorded under), *Integrations* and *Usage* (provider budget capture).
 - **Experimental → Labs:** features you can try before they are part of staple for
   everybody ([Labs experiments](configuration.md#labs-experiments)). The page has two
   groups. *This computer* holds experiments stored on this computer only. *Workspace*
