@@ -52,7 +52,7 @@ const SettingsDialogChunk = lazyNamed(() => import("./SettingsDialog"), "Setting
 const SettingsDialog = SettingsDialogChunk.Component;
 // A page that arrives with Settings open fetches the dialog alongside its first data.
 if (typeof window !== "undefined" && readSettingsRoute(window.location.search) !== null) void SettingsDialogChunk.preload().catch(() => {});
-import { closeAction, readSettingsRoute, withSettingsRoute, type SettingsRoute } from "./settings-shell";
+import { closeAction, readSettingsRoute, withLabsFlag, withSettingsRoute, type SettingsRoute } from "./settings-shell";
 
 export function SettingsMount() {
   const [route, setRoute] = useState<SettingsRoute | null>(() => readSettingsRoute(window.location.search));
@@ -80,10 +80,11 @@ export function SettingsMount() {
           // Already open (the palette re-dispatching over an open shell): the dialog re-points
           // itself, through its unsaved-changes guard (`repointMoves`).
           if (readSettingsRoute(window.location.search)) {
+            if (request.flag) replaceUrl(withLabsFlag(window.location.href, request.flag));
             setRepoint((previous) => ({ category, workspace, seq: (previous?.seq ?? 0) + 1 }));
             return;
           }
-          entry.current = pushOverlayEntry(withSettingsRoute(window.location.href, category, workspace || null));
+          entry.current = pushOverlayEntry(withLabsFlag(withSettingsRoute(window.location.href, category, workspace || null), request.flag));
           setRoute({ category, workspace });
         });
       }),

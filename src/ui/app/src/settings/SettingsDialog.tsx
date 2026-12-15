@@ -93,6 +93,8 @@ import {
 import { useTargetSettings } from "./useTargetSettings";
 import { WorkspaceChooser } from "./WorkspaceChooser";
 import { useReturnFocus } from "@/lib/return-focus";
+import { useLabsReport } from "./labs/labs-store";
+import { labsOnCount } from "./labs/labs-model";
 
 /**
  * Is the viewport too narrow for two panes? Read once at mount and then subscribed, so
@@ -182,6 +184,12 @@ export function SettingsDialog({
   /** Which workspace the per-workspace sections edit; "" = not chosen, so they ask. */
   const target = settingsTarget(session, workspace, remembered);
   const targetSettings = useTargetSettings(target, session.version);
+  /**
+   * The Labs row's mark: this computer's experiments plus the workspace Settings points at; with
+   * none chosen, every workspace (a workspace experiment counts once if it is on in any).
+   */
+  const labsQuery = useMemo(() => (target ? { ws: target } : session.mode === "hub" ? { all: true } : { ws: session.ws || undefined }), [target, session.mode, session.ws]);
+  const labsOn = labsOnCount(useLabsReport(labsQuery, session.version).report);
 
   const write = useCallback(
     async (
@@ -348,7 +356,7 @@ export function SettingsDialog({
       <SelectTrigger
         data-settings-target
         aria-label="Workspace these settings change"
-        className="relative h-7 min-h-0 w-full gap-1 px-2 text-body before:absolute before:-inset-y-1 before:inset-x-0 pointer-coarse:before:-inset-y-2 data-[size=default]:h-7"
+        className="relative h-7 min-h-0 w-full gap-1 px-2 text-body md:text-body before:absolute before:-inset-y-1 before:inset-x-0 pointer-coarse:before:-inset-y-2 data-[size=default]:h-7"
       >
         <SelectValue placeholder="Choose…" />
       </SelectTrigger>
@@ -410,6 +418,7 @@ export function SettingsDialog({
             mode={mode}
             scope={scopeSummaryOf(page, target)}
             workspacePicker={workspacePicker}
+            labsOn={labsOn}
             onSelect={select}
             onBack={back}
             onToggleMode={toggleMode}
@@ -441,6 +450,7 @@ export function SettingsDialog({
                   onDirtyChange={setDirty}
                   ws={perWorkspace ? target : session.ws || undefined}
                   joinWs={target || undefined}
+                  chooseWorkspace={chooseWorkspace}
                   />
                 </>
               );

@@ -10,7 +10,7 @@
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MEMBERS_CACHE_VERSION, writeMembersCache } from "../src/core/cloud/members-cache.js";
@@ -249,6 +249,12 @@ describe("/api/labs", () => {
     const printed = await cliJson("labs", "--ws", WS);
     expect(withoutRunning(page.body.workspaces)).toEqual(printed.workspaces);
     expect(page.body.noLongerExperiments).toEqual(printed.noLongerExperiments);
+    // What this computer is called, so a page served to a phone can say whose computer it is, and
+    // the release the page counts "No longer experiments" back from. The same in both.
+    expect(page.body.computer.name).toBe(hostname().trim() || "this computer");
+    expect(printed.computer.name).toBe(page.body.computer.name);
+    expect(page.body.release).toMatch(/^\d+\.\d+\.\d+/);
+    expect(printed.release).toBe(page.body.release);
     // The server keeps the value it started with for a next-start flag.
     expect(flagIn(page.body.computer.flags, RESTART_FLAG)).toMatchObject({ running: false, effective: false });
     expect(flagIn(page.body.computer.flags, RESTART_FLAG).restartPending).toBeUndefined();

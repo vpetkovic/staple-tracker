@@ -46,6 +46,10 @@ import { MEMBERS_CATEGORY } from "./members-settings";
 export const SETTINGS_PARAM = "settings";
 /** Which workspace the per-workspace sections edit. Absent: the default (`settingsTarget`). */
 export const SETTINGS_WS_PARAM = "settings-ws";
+/** Labs only: `all` points its Workspace group at every workspace this window serves. */
+export const LABS_SCOPE_PARAM = "labs-scope";
+/** Labs only: the experiment whose row is scrolled to, with its Details open and its switch focused. */
+export const LABS_FLAG_PARAM = "labs-flag";
 
 /**
  * What the URL says about the shell: closed, or open on a requested category (`""` = none
@@ -74,7 +78,14 @@ export function withSettingsRoute(href: string, category: string | null, workspa
   if (category === null) {
     url.searchParams.delete(SETTINGS_PARAM);
     url.searchParams.delete(SETTINGS_WS_PARAM);
+    url.searchParams.delete(LABS_SCOPE_PARAM);
+    url.searchParams.delete(LABS_FLAG_PARAM);
     return url.toString();
+  }
+  // Labs' own parameters mean nothing on another section.
+  if (category !== LABS_CATEGORY_ID) {
+    url.searchParams.delete(LABS_SCOPE_PARAM);
+    url.searchParams.delete(LABS_FLAG_PARAM);
   }
   url.searchParams.set(SETTINGS_PARAM, category);
   if (workspace) url.searchParams.set(SETTINGS_WS_PARAM, workspace);
@@ -209,6 +220,8 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   { id: "workspace", heading: "Workspace", picker: true },
   { id: "sync", heading: "Sync & sharing" },
   { id: "computer", heading: "This computer" },
+  // Last, a group of its own: half of Labs syncs to other people and half never leaves the machine.
+  { id: "labs", heading: "Experimental" },
 ];
 
 /** Where a section sits, by category id. `label`/`description` override the registry's words. */
@@ -217,6 +230,11 @@ export interface SettingsPlacement {
   order: number;
   label?: string;
   description?: string;
+  /**
+   * `false`: the section's header draws no scope chip. A section that spans both scopes
+   * (Labs) says each scope in its own group heading instead of one chip that is half wrong.
+   */
+  chip?: false;
 }
 
 export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
@@ -275,7 +293,19 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     label: "Usage",
     description: "Whether this computer tracks how much of your Claude and Codex plans your agents use.",
   },
+  labs: {
+    group: "labs",
+    order: 10,
+    label: "Labs",
+    description: "Features you can try before they are finished. Turning one off hides it again and keeps everything it made.",
+    chip: false,
+  },
 };
+
+/** Whether a section's header draws the scope chip beside its name. */
+export function showsScopeChip(id: string, table: Readonly<Record<string, SettingsPlacement>> = SETTINGS_PLACEMENT): boolean {
+  return table[id]?.chip !== false;
+}
 
 /**
  * Old id -> current id. A deep link to an old id lands on the new section and the address is
@@ -392,10 +422,65 @@ export function isWorkspaceCloudCategory(id: string | null | undefined): boolean
 export const INTEGRATIONS_CATEGORY_ID = "integrations";
 const INTEGRATIONS_PLACEMENT = { scope: "global", order: 83 } as const;
 
+/**
+ * LABS IS A CLIENT SECTION OVER BOTH SCOPES. Its computer flags live in `config.json` and its
+ * workspace flags in each workspace's settings, written through `/api/labs`. The registry's
+ * `labs` category (the generated `labs.<id>` keys) is not served to the shell, so this is the
+ * only Labs entry. Declared `global` so it needs no
+ * workspace: it opens from All workspaces, and `landingCategory` never lands on it (its group
+ * is not the computer's).
+ */
+export const LABS_CATEGORY_ID = "labs";
+export const LABS_CATEGORY: SettingCategoryView = {
+  id: LABS_CATEGORY_ID,
+  label: "Labs",
+  description: "Features you can try before they are finished.",
+  scope: "global",
+  editor: "fields",
+  order: 90,
+};
+
+export function isLabsCategory(id: string | null | undefined): boolean {
+  return id === LABS_CATEGORY_ID;
+}
+
+/** What a Labs deep link asks for beside the section: every workspace, and one experiment's row. */
+export interface LabsRoute {
+  all: boolean;
+  flag: string;
+}
+
+export function readLabsRoute(search: string): LabsRoute {
+  const params = new URLSearchParams(search);
+  return { all: params.get(LABS_SCOPE_PARAM) === "all", flag: params.get(LABS_FLAG_PARAM) ?? "" };
+}
+
+/**
+ * The href with Labs' scope set: `all` adds `labs-scope=all`, a workspace sets `settings-ws`
+ * and drops it. Every other parameter survives, as `withSettingsRoute` keeps them.
+ */
+export function withLabsScope(href: string, scope: { all: true } | { workspace: string }): string {
+  const url = new URL(href);
+  if ("all" in scope) url.searchParams.set(LABS_SCOPE_PARAM, "all");
+  else {
+    url.searchParams.delete(LABS_SCOPE_PARAM);
+    if (scope.workspace) url.searchParams.set(SETTINGS_WS_PARAM, scope.workspace);
+  }
+  return url.toString();
+}
+
+/** The href with Labs' experiment set (`labs-flag`), or left as it is for no flag. */
+export function withLabsFlag(href: string, flag: string | undefined): string {
+  if (!flag) return href;
+  const url = new URL(href);
+  url.searchParams.set(LABS_FLAG_PARAM, flag);
+  return url.toString();
+}
+
 /** The registry plus the two split-out cloud sections; untouched while the registry is empty. */
 export function withShellCategories(categories: readonly SettingCategoryView[]): SettingCategoryView[] {
   if (categories.length === 0) return [...categories];
-  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY].filter(
+  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, LABS_CATEGORY].filter(
     (added) => !categories.some((category) => category.id === added.id),
   );
   return navOrder(

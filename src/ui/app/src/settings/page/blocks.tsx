@@ -179,7 +179,16 @@ export function FieldRow({
   );
 }
 
-/** On or off. A setting that applies at once flips it directly; a drafted one flips the draft. */
+/**
+ * On or off. A setting that applies at once flips it directly; a drafted one flips the draft.
+ *
+ * A switch that cannot be pressed (`disabled`: locked by the environment, waiting on another
+ * setting, a write under way) stays in the tab order with `aria-disabled`, so a screen reader
+ * still reaches it and reads why; a press, Space or Enter does nothing. Locked and on is drawn
+ * at half strength; locked and off is drawn hollow, because the off track at half strength all
+ * but disappears in light mode. In dark mode the off thumb is a light grey, so it is lighter
+ * than its track (the page's own background would be darker than the track it sits on).
+ */
 export function Switch({
   checked,
   onCheckedChange,
@@ -196,8 +205,11 @@ export function Switch({
   label?: string;
   /** The ids of the sentences that describe it (what it does, why it was refused). */
   "aria-describedby"?: string;
+  "aria-labelledby"?: string;
   "aria-invalid"?: boolean;
+  title?: string;
 } & Record<`data-${string}`, string | undefined>) {
+  const hollow = disabled && !checked;
   return (
     <button
       type="button"
@@ -205,21 +217,32 @@ export function Switch({
       id={id}
       aria-checked={checked}
       aria-label={label}
-      disabled={disabled}
-      onClick={() => onCheckedChange(!checked)}
+      aria-disabled={disabled || undefined}
+      data-switch-state={hollow ? "locked-off" : disabled ? "locked-on" : checked ? "on" : "off"}
+      onClick={() => {
+        if (!disabled) onCheckedChange(!checked);
+      }}
       className={cn(
-        // No border: `before:` insets are measured from the padding box, and a border would shrink the 44px target.
-        "relative inline-flex h-[18px] min-h-0 w-8 shrink-0 items-center rounded-full px-px transition-colors focus-ring",
+        // A border would shrink the 44px target (`before:` insets are measured from the padding
+        // box), so the hollow look draws its hairline as an inset ring instead.
+        "relative inline-flex h-[18px] min-h-0 w-8 shrink-0 items-center rounded-full px-px transition-colors duration-150 focus-ring motion-reduce:transition-none",
         "before:absolute before:-inset-2 pointer-coarse:before:-inset-y-[14px]",
-        checked ? "bg-primary" : "bg-surface-active",
-        disabled && "cursor-not-allowed opacity-50",
+        hollow ? "bg-transparent ring-1 ring-border-strong ring-inset" : checked ? "bg-primary" : "bg-surface-active",
+        // Forced colours drop the fills: the on track keeps an outline so on and off still differ.
+        "forced-colors:border forced-colors:border-[ButtonText]",
+        checked && !hollow && "forced-colors:bg-[Highlight] forced-colors:forced-color-adjust-none",
+        disabled && "cursor-not-allowed",
+        disabled && !hollow && "opacity-50",
       )}
       {...rest}
     >
       <span
         aria-hidden
         className={cn(
-          "block size-3.5 rounded-full bg-background shadow-sm transition-transform",
+          "block size-3.5 rounded-full shadow-sm transition-transform duration-150 motion-reduce:transition-none",
+          hollow ? "bg-[var(--ds-gray-500)] shadow-none" : checked ? "bg-background" : "bg-background dark:bg-[var(--ds-gray-800)]",
+          "forced-colors:forced-color-adjust-none",
+          checked && !hollow ? "forced-colors:bg-[HighlightText]" : "forced-colors:bg-[ButtonText]",
           checked ? "translate-x-[16px]" : "translate-x-0",
         )}
       />

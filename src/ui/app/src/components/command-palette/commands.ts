@@ -448,6 +448,7 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
     ["telemetry", "Settings: Usage", "usage budget telemetry claude codex plan limits tracking"],
     ["cloud", "Settings: Cloud account", "cloud sync hub connect devices backup"],
     ["statuses", "Settings: Statuses", "statuses status vocabulary workflow states"],
+    ["labs", "Settings: Labs", "labs experiments experimental try beta preview features"],
   ] as const) {
     commands.push({
       id: `settings:${section}`,
