@@ -216,13 +216,30 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
     it("asks in the row before removing, keeps on Keep, and removes from the list only", async () => {
       await withPage(DESK, "&view=workspaces", async (page) => {
         await page.locator('[data-workspaces-view="desk"]').waitFor();
+        // Timing, so a slow answer on a busy machine says which side was slow.
+        const timings: string[] = [];
+        page.on("requestfinished", (request) => {
+          const url = new URL(request.url());
+          if (url.pathname.startsWith("/api/")) timings.push(`${url.pathname} ${Math.round(request.timing().responseEnd)}ms`);
+        });
+        page.on("requestfailed", (request) => timings.push(`${new URL(request.url()).pathname} failed ${request.failure()?.errorText}`));
+        const direct = Date.now();
+        await fetch(`${origin}/api/hub/unregister`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-staple-token": ui.token, origin },
+          body: JSON.stringify({ slug: "recipes" }),
+        }).then((response) => timings.push(`direct preview ${response.status} ${Date.now() - direct}ms`));
         await page.locator('[data-workspace-row="recipes"]').focus();
         await expect.poll(() => focused(page)).toBe("recipes");
         await page.keyboard.press("Delete");
         // The server previews first; whatever it answered, the row says it.
         const asked = page.locator('[data-workspace-remove="recipes"]');
         await asked.waitFor();
-        await expect.poll(() => asked.getAttribute("data-remove-stage"), { timeout: 15_000 }).not.toBe("checking");
+        try {
+          await expect.poll(() => asked.getAttribute("data-remove-stage"), { timeout: 15_000 }).not.toBe("checking");
+        } catch (error) {
+          throw new Error(`${String(error)}\n${timings.join("\n")}`);
+        }
         expect(`${await asked.getAttribute("data-remove-stage")}: ${await asked.textContent()}`).toMatch(/^ready: /);
         const confirm = page.locator('[data-workspace-remove="recipes"][data-remove-stage="ready"]');
         expect(await confirm.textContent()).toContain("Remove recipes from your list?");
