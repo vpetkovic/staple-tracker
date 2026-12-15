@@ -1551,15 +1551,18 @@ function asksForHelp(args: readonly string[]): boolean {
 /** argv as the dispatcher read it, once `main` has run (`normalizeArgv`); the sync trigger below keys off it. */
 let invocation: NormalizedArgv | null = null;
 
+/** The spellings that run the same command as another word, as the gate tables name it. */
+const GATE_ALIASES: Readonly<Record<string, string>> = { start: "checkout", ui: "open" };
+
 /**
- * The CLI's Labs gate: refuse a command (`settings`) or subcommand (`settings get`) that
- * `core/labs-gates.ts` names while its experiment is off, before it parses or runs. A
- * workspace flag is read from the workspace the command would resolve (its `--ws`/`--db`,
- * else `STAPLE_DB`/`STAPLE_WS`, else the directory); a computer flag opens none.
+ * The CLI's Labs gate: refuse a command `core/labs-gates.ts` names while its experiment is
+ * off, before it parses or runs. Gated by the command word, never a guessed subcommand: a
+ * command's options may come before its subcommand, and some run a default one. A workspace
+ * flag is read from the workspace the command would resolve (its `--ws`/`--db`, else
+ * `STAPLE_DB`/`STAPLE_WS`, else the directory); a computer flag opens none.
  */
 function requireFlag(command: string, args: readonly string[]): void {
-  const sub = args[0] !== undefined && !args[0].startsWith("-") ? args[0] : undefined;
-  const flag = (sub !== undefined ? featureGate("cli", `${command} ${sub}`) : undefined) ?? featureGate("cli", command);
+  const flag = featureGate("cli", GATE_ALIASES[command] ?? command);
   if (!flag) return;
   assertFeatureGate(flag, () => resolveWorkspace(workspaceFlags(args)).store);
 }
@@ -1635,8 +1638,9 @@ async function main() {
   // With neither, the actor is $USER (`agentName` and every command's own fallback).
   if (!named && process.env.STAPLE_AGENT === undefined) assertNotReservedActor(process.env.USER);
 
-  // Behind a Labs experiment that is off: refused before the command runs (help answered above).
-  requireFlag(command, rest);
+  // Behind a Labs experiment that is off: refused before the command runs. Help never acts,
+  // so a command with its own help page still answers it.
+  if (!asksForHelp(rest)) requireFlag(command, rest);
 
   const common = {
     db: { type: "string" as const },

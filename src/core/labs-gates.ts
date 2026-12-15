@@ -52,7 +52,10 @@ export interface FeatureOffDetail {
 
 /**
  * What each surface is gated by, `name -> flag id`. An MCP tool by its name, a CLI command by
- * its word or `<command> <subcommand>`, an HTTP route by its path (every method). None in this
+ * its word (the whole command: its options may precede a subcommand, and some run a default
+ * one, so a subcommand cannot be told apart before it parses; `start` and `ui` are read as
+ * `checkout` and `open`), an HTTP route by its path (every method). Each names a real tool,
+ * command or route (`test/contract-labs-gates.test.ts` checks every entry against them). None in this
  * build: v1 ships no flags. An adopter adds its flag to the registry and its surfaces here.
  */
 const gatedBy: Record<GateSurface, Record<string, string>> = {
@@ -63,7 +66,7 @@ const gatedBy: Record<GateSurface, Record<string, string>> = {
 
 const NAME_PATTERN: Record<GateSurface, RegExp> = {
   mcp: /^[a-z][a-z0-9_]*$/,
-  cli: /^[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)?$/,
+  cli: /^[a-z][a-z0-9-]*$/,
   http: /^\/api\/[a-zA-Z0-9/_-]+$/,
 };
 
@@ -168,31 +171,26 @@ export function assertFlag(id: string, sources: FlagSources = {}, options: { ws?
 /** The `feature_off` refusal for a flag that is off, with the sentence and detail every surface gives. */
 export function featureOffError(state: FlagState, sources: FlagSources = {}, ws?: string): StapleError {
   const flag = labFlag(state.id)!;
-  const where = flag.scope === "workspace" ? `in workspace "${ws ?? "?"}"` : "on this computer";
+  const where = flag.scope === "workspace" ? (ws !== undefined ? `in workspace "${ws}"` : "in this workspace") : "on this computer";
   const name = `"${flag.title}" (${flag.id})`;
-  const toTurnOn = (id: string): string => {
-    const scope = labFlag(id)!.scope;
-    return scope === "workspace" && ws !== undefined ? `staple labs on ${id} --ws ${ws} --person` : `staple labs on ${id} --person`;
-  };
 
   let why: string;
-  let enable: string;
+  let remedies: Remedy[];
   if (state.stage === "retired") {
     why = `was removed from Labs in ${flag.removedIn} and is off for good`;
-    enable = "none: it was removed";
-  } else if (state.source === "env" && !state.paused) {
-    why = "is forced off for this process by STAPLE_LABS";
-    enable = `start this process without ${flag.id}=off in STAPLE_LABS`;
+    remedies = [];
   } else if (state.paused) {
     const off = offRequirements(flag, sources);
-    why = `is on but paused: it needs ${off.map((id) => `"${id}"`).join(" and ")}, which ${off.length === 1 ? "is" : "are"} off`;
-    enable = off.map(toTurnOn).join(" && ");
+    const named = off.map(({ state: required }) => `"${required.id}"${required.unreadable ? ` (reads as off: ${required.unreadable})` : ""}`);
+    why = `is on but paused: it needs ${named.join(" and ")}, which ${off.length === 1 ? "is" : "are"} off`;
+    remedies = off.map(({ state: required }) => remedyFor(required, ws));
   } else {
     const off = offRequirements(flag, sources);
-    why = state.unreadable ? `reads as off: ${state.unreadable}` : "is off";
-    enable = [...off, flag.id].map(toTurnOn).join(" && ");
+    why = state.source === "env" ? "is forced off for this process by STAPLE_LABS" : state.unreadable ? `reads as off: ${state.unreadable}` : "is off";
+    remedies = [...off.map(({ state: required }) => remedyFor(required, ws)), remedyFor(state, ws)];
   }
 
+  const enable = remedies.length === 0 ? "none: it was removed" : remedies.map((remedy) => remedy.step).join(" && ");
   const detail: FeatureOffDetail = {
     flag: flag.id,
     scope: flag.scope,
@@ -200,8 +198,27 @@ export function featureOffError(state: FlagState, sources: FlagSources = {}, ws?
     stage: flag.stage,
     enable,
   };
-  const ask = state.stage === "retired" ? "" : ` Only a person turns it on: Settings → Labs, or \`${enable}\`.`;
+  // Settings → Labs moves a stored value; it cannot lift what this process's environment forces.
+  const ask =
+    remedies.length === 0
+      ? ""
+      : remedies.every((remedy) => remedy.env)
+        ? ` This process's environment sets it: \`${enable}\`.`
+        : ` Only a person turns it on: ${remedies.some((remedy) => remedy.env) ? "" : "Settings → Labs, or "}\`${enable}\`.`;
   return new StapleError("feature_off", `Labs experiment ${name} ${why} ${where}.${ask}`, { ...detail });
+}
+
+interface Remedy {
+  readonly step: string;
+  /** Forced off by STAPLE_LABS: only a process started without it changes it. */
+  readonly env: boolean;
+}
+
+/** What turns one flag that is off by its own value on: a person's command, or the environment. */
+function remedyFor(state: FlagState, ws: string | undefined): Remedy {
+  if (state.source === "env") return { step: `start this process without ${state.id}=off in STAPLE_LABS`, env: true };
+  const scope = labFlag(state.id)!.scope;
+  return { step: scope === "workspace" && ws !== undefined ? `staple labs on ${state.id} --ws ${ws} --person` : `staple labs on ${state.id} --person`, env: false };
 }
 
 /**
@@ -209,8 +226,8 @@ export function featureOffError(state: FlagState, sources: FlagSources = {}, ws?
  * on (a requirement before what needs it). A requirement that is only paused is on itself and
  * is not listed; what pauses it is.
  */
-function offRequirements(flag: LabFlagDefinition, sources: FlagSources): string[] {
-  const out: string[] = [];
+function offRequirements(flag: LabFlagDefinition, sources: FlagSources): Array<{ state: FlagState }> {
+  const out: Array<{ state: FlagState }> = [];
   const seen = new Set<string>();
   const walk = (definition: LabFlagDefinition): void => {
     for (const id of definition.requires) {
@@ -219,7 +236,7 @@ function offRequirements(flag: LabFlagDefinition, sources: FlagSources): string[
       const state = flagState(id, sources);
       if (state.effective) continue;
       walk(labFlag(id)!);
-      if (!state.paused) out.push(id);
+      if (!state.paused) out.push({ state });
     }
   };
   walk(flag);

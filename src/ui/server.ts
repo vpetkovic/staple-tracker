@@ -1468,23 +1468,31 @@ export function startUiServer(options: UiOptions): UiHandle {
 
   /**
    * The HTTP Labs gate: refuse a route `core/labs-gates.ts` names while its experiment is off,
-   * before the route runs. A workspace flag is read from the workspace the route resolves:
-   * `?ws=`, else a POST body's `ws`, else this server's default (`handleFor`). An unparsable
-   * body is left for the route to refuse.
+   * before the route runs. A workspace flag must be on in every workspace the request names,
+   * `?ws=` and a POST body's `ws` both, since a route may act on either. A request that names
+   * none acts on this server's workspace; on a hub it may act on any of them, so the flag must
+   * be on in each. An unparsable body is left for the route to refuse.
    */
   async function assertRouteGate(req: IncomingMessage, url: URL): Promise<void> {
     const flag = featureGate("http", url.pathname);
     if (!flag) return;
-    let ws = url.searchParams.get("ws") ?? undefined;
-    if (ws === undefined && flag.scope === "workspace" && req.method === "POST") {
+    if (flag.scope !== "workspace") {
+      assertFeatureGate(flag, () => handleFor().store);
+      return;
+    }
+    const named = new Set<string>();
+    const query = url.searchParams.get("ws");
+    if (query) named.add(query);
+    if (req.method === "POST") {
       try {
-        const named = (await readBody(req)).ws;
-        if (typeof named === "string" && named !== "") ws = named;
+        const body = (await readBody(req)).ws;
+        if (typeof body === "string" && body !== "") named.add(body);
       } catch {
         // Not JSON: the route's own read says so.
       }
     }
-    assertFeatureGate(flag, () => handleFor(ws).store);
+    const handles = named.size > 0 ? [...named].map((ws) => handleFor(ws)) : options.hub ? allHandles() : [handleFor()];
+    for (const handle of handles) assertFeatureGate(flag, () => handle.store);
   }
 
   // ------------------------------------------------------------- cloud (S13, STA-258)

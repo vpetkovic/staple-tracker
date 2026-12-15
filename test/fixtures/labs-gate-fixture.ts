@@ -13,9 +13,12 @@ export const COMPUTER_GATE = "contractComputerGate";
 
 /** What each fixture flag gates on each surface. */
 export const GATED = {
-  [WORKSPACE_GATE]: { mcp: "get_setting", cli: "settings get", http: "/api/settings" },
-  [COMPUTER_GATE]: { mcp: "list_kinds", cli: "kinds ls", http: "/api/analytics/cost-model" },
+  [WORKSPACE_GATE]: { mcp: "get_setting", cli: "statuses", http: "/api/settings" },
+  [COMPUTER_GATE]: { mcp: "list_kinds", cli: "kinds", http: "/api/analytics/cost-model" },
 } as const;
+
+/** A command with a help page of its own, gated too, so its help is shown to answer while off. */
+export const OWN_HELP_GATED = "queue";
 
 function fixture(over: Partial<LabFlagDefinition> & { id: string }): LabFlagDefinition {
   return {
@@ -44,4 +47,5 @@ export function registerLabsGateFixture(): void {
     registerFeatureGate("cli", surfaces.cli, flag);
     registerFeatureGate("http", surfaces.http, flag);
   }
+  registerFeatureGate("cli", OWN_HELP_GATED, WORKSPACE_GATE);
 }

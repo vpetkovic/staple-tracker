@@ -32,7 +32,8 @@ import {
   type ToolCallResult,
 } from "./fixtures/contract-support.js";
 import { CLI_EXIT_CODES, ERROR_CONTRACT, httpStatusFor, tripleOf } from "./fixtures/error-contract.js";
-import { COMPUTER_GATE, GATED, WORKSPACE_GATE, registerLabsGateFixture } from "./fixtures/labs-gate-fixture.js";
+import { COMPUTER_GATE, GATED, OWN_HELP_GATED, WORKSPACE_GATE, registerLabsGateFixture } from "./fixtures/labs-gate-fixture.js";
+import { featureGates } from "../src/core/labs-gates.js";
 
 const WS = "contract";
 const ENTRY = join(REPO_ROOT, "test/fixtures/labs-gate-entry.ts");
@@ -103,14 +104,14 @@ describe.each([
     flag: WORKSPACE_GATE,
     expected: ERROR_CONTRACT.featureOff(WORKSPACE_GATE, "workspace", "experimental", `staple labs on ${WORKSPACE_GATE} --ws ${WS} --person`, WS),
     mcp: () => tool(GATED[WORKSPACE_GATE].mcp, { key: "queue.policy", ws: WS }),
-    cli: () => cli(...GATED[WORKSPACE_GATE].cli.split(" "), "queue.policy", "--ws", WS, "--json"),
+    cli: () => cli(GATED[WORKSPACE_GATE].cli, "ls", "--ws", WS, "--json"),
     http: () => http(`${GATED[WORKSPACE_GATE].http}?ws=${WS}`),
   },
   {
     flag: COMPUTER_GATE,
     expected: ERROR_CONTRACT.featureOff(COMPUTER_GATE, "computer", "beta", `staple labs on ${COMPUTER_GATE} --person`),
     mcp: () => tool(GATED[COMPUTER_GATE].mcp, { ws: WS }),
-    cli: () => cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json"),
+    cli: () => cli(GATED[COMPUTER_GATE].cli, "ls", "--ws", WS, "--json"),
     http: () => http(GATED[COMPUTER_GATE].http),
   },
 ])("while $flag is off", (testCase) => {
@@ -164,9 +165,9 @@ describe("once a person turns the workspace flag on", () => {
     expect(mcpResult.isError).toBeFalsy();
     expect(toolPayload(mcpResult)).toMatchObject({ key: "queue.policy" });
 
-    const cliResult = await cli(...GATED[WORKSPACE_GATE].cli.split(" "), "queue.policy", "--ws", WS, "--json");
+    const cliResult = await cli(GATED[WORKSPACE_GATE].cli, "ls", "--ws", WS, "--json");
     expect(cliResult.status, cliResult.stderr).toBe(0);
-    expect(JSON.parse(cliResult.stdout)).toMatchObject({ key: "queue.policy" });
+    expect(Array.isArray(JSON.parse(cliResult.stdout))).toBe(true);
 
     const httpResult = await http(`${GATED[WORKSPACE_GATE].http}?ws=${WS}`);
     expect(httpResult.status).toBe(200);
@@ -179,7 +180,7 @@ describe("once a person turns the workspace flag on", () => {
   });
 
   it("the computer flag still refuses: it is a different store", async () => {
-    expect((await cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json")).status).toBe(CLI_EXIT_CODES.feature_off);
+    expect((await cli(GATED[COMPUTER_GATE].cli, "--ws", WS, "--json")).status).toBe(CLI_EXIT_CODES.feature_off);
   });
 });
 
@@ -191,7 +192,7 @@ describe("once a person turns the computer flag on in this computer's config.jso
   it("the tool, the command and the route answer, from any workspace", async () => {
     const mcpResult = await tool(GATED[COMPUTER_GATE].mcp, { ws: WS });
     expect(mcpResult.isError).toBeFalsy();
-    const cliResult = await cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json");
+    const cliResult = await cli(GATED[COMPUTER_GATE].cli, "--ws", WS, "--json");
     expect(cliResult.status, cliResult.stderr).toBe(0);
     expect(Array.isArray(JSON.parse(cliResult.stdout))).toBe(true);
     expect((await http(GATED[COMPUTER_GATE].http)).status).toBe(200);
@@ -203,7 +204,7 @@ describe("once a person turns the computer flag on in this computer's config.jso
     writeFileSync(path, "{ not json");
     try {
       const mcpError = mcpEnvelope(await tool(GATED[COMPUTER_GATE].mcp, { ws: WS }));
-      const cliResult = await cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json");
+      const cliResult = await cli(GATED[COMPUTER_GATE].cli, "--ws", WS, "--json");
       const httpResult = await http(GATED[COMPUTER_GATE].http);
       expect(cliResult.status).toBe(CLI_EXIT_CODES.feature_off);
       expect(tripleOf(mcpError)).toEqual(tripleOf(cliEnvelope(cliResult)));
@@ -226,9 +227,89 @@ describe("once the workspace flag is off again", () => {
     expect(answer.body).toMatchObject({ code: "feature_off", detail: { flag: WORKSPACE_GATE, ws: WS } });
   });
 
-  it("the CLI's help still answers: help never acts", async () => {
-    const help = await cli("settings", "get", "--help");
+  it("the CLI's help still answers, a command with its own help page included: help never acts", async () => {
+    const help = await cli(GATED[WORKSPACE_GATE].cli, "--help");
     expect(help.status).toBe(0);
-    expect(help.stdout).toContain("settings get");
+    expect(help.stdout).toContain("statuses ls");
+    const own = await cli(OWN_HELP_GATED, "--help");
+    expect(own.status, own.stderr).toBe(0);
+    expect(own.stdout).toContain("queue");
+    expect((await cli(OWN_HELP_GATED, "ls", "--ws", WS, "--json")).status).toBe(CLI_EXIT_CODES.feature_off);
+  });
+
+  it("the CLI refuses the command however it is spelled: options first, a default subcommand, global flags before it", async () => {
+    const spellings = [
+      [GATED[WORKSPACE_GATE].cli, "--json", "ls", "--ws", WS],
+      [GATED[WORKSPACE_GATE].cli, "--ws", WS, "--json"],
+      [GATED[WORKSPACE_GATE].cli, `--ws=${WS}`, "--json", "ls"],
+      ["--ws", WS, "--json", GATED[WORKSPACE_GATE].cli, "ls"],
+    ];
+    for (const args of spellings) {
+      const result = await cli(...args);
+      expect(result.status, args.join(" ")).toBe(CLI_EXIT_CODES.feature_off);
+      expect(cliEnvelope(result)).toMatchObject({ code: "feature_off", detail: { flag: WORKSPACE_GATE, ws: WS } });
+    }
+  });
+});
+
+describe("every gate names a real tool, command and route", () => {
+  it("each MCP gate is a listed tool, each CLI gate a command the dispatcher runs, each HTTP gate a route the server serves", async () => {
+    const gates = featureGates();
+    const tools = new Set((await mcp.listTools()).tools.map((t) => t.name));
+    for (const name of Object.keys(gates.mcp)) expect(tools.has(name), `mcp ${name}`).toBe(true);
+
+    const cliSource = readFileSync(join(REPO_ROOT, "src/cli.ts"), "utf8");
+    const dispatch = cliSource.slice(cliSource.indexOf("  switch (command) {"));
+    const commands = new Set([...dispatch.matchAll(/^ {4}case "([a-z-]+)":/gm)].map((m) => m[1]!));
+    for (const name of Object.keys(gates.cli)) expect(commands.has(name), `cli ${name}`).toBe(true);
+    // An alias the gate does not read as its command would leave a spelling ungated.
+    expect(commands.has("start") && commands.has("checkout") && commands.has("ui") && commands.has("open")).toBe(true);
+
+    const serverSource = readFileSync(join(REPO_ROOT, "src/ui/server.ts"), "utf8");
+    const routes = new Set([...serverSource.matchAll(/(?:url\.pathname === |case )"(\/api\/[a-z/-]+)"|"(\/api\/[a-z/-]+)": "/g)].map((m) => (m[1] ?? m[2])!));
+    for (const name of Object.keys(gates.http)) expect(routes.has(name), `http ${name}`).toBe(true);
+  });
+});
+
+describe("on a hub, the route gate asks every workspace a request can act on", () => {
+  const OTHER = "contract-b";
+  let hub: UiHandle;
+  let hubOrigin: string;
+
+  beforeAll(async () => {
+    const init = await cli("init", "--global", OTHER);
+    expect(init.status, init.stderr).toBe(0);
+    resolveWorkspace({ ws: WS }).store.setSetting(`labs.${WORKSPACE_GATE}`, true, "A Person");
+    resolveWorkspace({ ws: OTHER }).store.setSetting(`labs.${WORKSPACE_GATE}`, false, "A Person");
+    hub = startUiServer({ port: 0, hub: true });
+    await once(hub.server, "listening");
+    hubOrigin = `http://127.0.0.1:${(hub.server.address() as AddressInfo).port}`;
+  }, 60_000);
+
+  afterAll(() => {
+    hub?.close();
+  });
+
+  async function hubHttp(path: string, init?: RequestInit) {
+    const response = await fetch(`${hubOrigin}${path}`, { ...init, headers: { "x-staple-token": hub.token, "content-type": "application/json" } });
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  }
+
+  it("answers for the workspace where it is on, and refuses where it is off", async () => {
+    expect((await hubHttp(`${GATED[WORKSPACE_GATE].http}?ws=${WS}`)).status).toBe(200);
+    expect((await hubHttp(`${GATED[WORKSPACE_GATE].http}?ws=${OTHER}`)).body).toMatchObject({ code: "feature_off", detail: { ws: OTHER } });
+  });
+
+  it("refuses a write whose body names a workspace where it is off, whatever the query names", async () => {
+    const answer = await hubHttp(`${GATED[WORKSPACE_GATE].http}?ws=${WS}`, {
+      method: "POST",
+      body: JSON.stringify({ ws: OTHER, target: "settings", ops: [{ op: "set", key: "queue.policy", value: "strict" }] }),
+    });
+    expect(answer.body).toMatchObject({ code: "feature_off", detail: { ws: OTHER } });
+    expect(resolveWorkspace({ ws: OTHER }).store.settingValue("queue.policy").value).toBe("advisory");
+  });
+
+  it("refuses a request that names no workspace while any workspace has it off", async () => {
+    expect((await hubHttp(`${GATED[WORKSPACE_GATE].http}?all=1`)).body).toMatchObject({ code: "feature_off", detail: { ws: OTHER } });
   });
 });

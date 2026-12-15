@@ -136,8 +136,33 @@ describe("the feature_off refusal", () => {
   it("for a flag the environment forces off, names the override rather than a command", () => {
     store.setSetting("labs.gateWs", true, "person");
     const error = refusal(() => store.assertLabFlag("gateWs", { env: new Map([["gateWs", false]]) }));
-    expect(error.message).toContain("is forced off for this process by STAPLE_LABS");
+    expect(error.message).toBe(
+      'Labs experiment "Workspace gate" (gateWs) is forced off for this process by STAPLE_LABS in workspace "acme". This process\'s environment sets it: `start this process without gateWs=off in STAPLE_LABS`.',
+    );
     expect(error.detail).toMatchObject({ enable: "start this process without gateWs=off in STAPLE_LABS" });
+  });
+
+  it("for a flag paused by a requirement the environment forces off, names the override, not a command", () => {
+    store.setSetting("labs.gateTop", true, "person");
+    store.setSetting("labs.gateMiddle", true, "person");
+    store.setSetting("labs.gateBase", true, "person");
+    const error = refusal(() => store.assertLabFlag("gateTop", { env: new Map([["gateBase", false]]) }));
+    expect(error.detail).toMatchObject({ enable: "start this process without gateBase=off in STAPLE_LABS" });
+    expect(error.message).toContain("This process's environment sets it");
+    expect(error.message).not.toContain("Settings → Labs");
+  });
+
+  it("for a flag paused by a requirement it cannot read, says why that requirement reads as off", () => {
+    store.setSetting("labs.gateMiddle", true, "person");
+    store.db.prepare("INSERT INTO meta (key, value) VALUES ('setting:labs.gateBase', '{\"v\":1,\"value\":7}')").run();
+    store.db.prepare("INSERT INTO meta (key, value) VALUES ('settings_revision', '9') ON CONFLICT(key) DO UPDATE SET value = '9'").run();
+    const error = refusal(() => store.assertLabFlag("gateMiddle"));
+    expect(error.message).toMatch(/is on but paused: it needs "gateBase" \(reads as off: .+\), which is off/);
+    expect(error.detail).toMatchObject({ enable: "staple labs on gateBase --ws acme --person" });
+  });
+
+  it("names this workspace when the caller has no workspace name", () => {
+    expect(refusal(() => assertFlag("gateWs")).message).toContain("in this workspace.");
   });
 
   it("never refuses a graduated flag, a stored false included, and always refuses a retired one", () => {
@@ -157,11 +182,8 @@ describe("the feature_off refusal", () => {
 
 describe("the gate tables", () => {
   it("ship no gates: v1 ships no flags", () => {
-    // Run in a process with no fixture gates registered: this file registers its own below,
-    // so read the shipped tables before any test here adds one.
-    const gates = featureGates();
-    const shipped = Object.values(gates).flatMap((table) => Object.entries(table)).filter(([, id]) => !id.startsWith("gate"));
-    expect(shipped).toEqual([]);
+    // Read before any test in this file registers a fixture gate (tests in a file run in order).
+    expect(featureGates()).toEqual({ mcp: {}, cli: {}, http: {} });
   });
 
   it("every entry names a registered flag that is not retired and declares the surface", () => {
@@ -182,7 +204,8 @@ describe("the gate tables", () => {
     expect(() => assertGatesConsistent({ ...empty, cli: { settings: "gateRetired" } })).toThrow(/retired flag "gateRetired"/);
     expect(() => assertGatesConsistent({ ...empty, http: { "/api/settings": "gateUiOnly" } })).toThrow(/does not list http in its surfaces/);
     expect(() => assertGatesConsistent({ ...empty, http: { "settings": "gateWs" } })).toThrow(/http "settings" is not a http name/);
-    expect(() => assertGatesConsistent({ ...empty, cli: { "settings get key": "gateWs" } })).toThrow(/is not a cli name/);
+    // A command word, never a subcommand: options may precede it, and some commands run a default one.
+    expect(() => assertGatesConsistent({ ...empty, cli: { "settings get": "gateWs" } })).toThrow(/cli "settings get" is not a cli name/);
   });
 
   it("registers a test gate through the same rules, once per name", () => {
