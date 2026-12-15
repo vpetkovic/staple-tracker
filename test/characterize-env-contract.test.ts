@@ -18,10 +18,13 @@
  * …and note what is NOT in that list: `STAPLE_WS`. It is documented in
  * src/mcp.ts's header and honoured by the MCP server, and the CLI ignores it.
  * Pinned below as a KNOWN divergence.
+ *
+ * `STAPLE_LABS` (forcing Labs experiments on or off for one process) is pinned
+ * at the end: read once at start, never written to `config.json` or a workspace.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -35,6 +38,14 @@ import {
   TSX_CLI,
 } from "./fixtures/characterize-support.js";
 import { checkpointArgs } from "./fixtures/contract-support.js";
+import {
+  ENV_COMPUTER_FLAG,
+  ENV_GRADUATED_FLAG,
+  ENV_WORKSPACE_FLAG,
+  registerLabsEnvFixture,
+} from "./fixtures/labs-env-fixture.js";
+import { updateConfig } from "../src/config/file.js";
+import { openDb } from "../src/core/db.js";
 
 let home: string;
 let root: string;
@@ -323,4 +334,100 @@ describe("STAPLE_HOME", () => {
     expect(hubSrc).toContain("join(stapleHome(), \"hub.db\")");
     expect(cliSrc).toContain("const home = stapleHome();");
   });
+});
+
+// ---------------------------------------------------------------- STAPLE_LABS
+
+describe("STAPLE_LABS", () => {
+  const ENTRY = join(CLI_ENTRY, "..", "..", "test", "fixtures", "labs-env-entry.ts");
+  const WS = ENV_WORKSPACE_FLAG;
+  const PC = ENV_COMPUTER_FLAG;
+  let labsHome: string;
+  let labsDb: string;
+
+  /** A child with the fixture experiments registered, as staple would start under STAPLE_LABS. */
+  const child = (args: string[], labs?: string) => {
+    const result = spawnSync(process.execPath, [TSX_CLI, ENTRY, ...args], {
+      cwd: repo,
+      env: bareEnv({ STAPLE_HOME: labsHome, STAPLE_AGENT: "char-env", NODE_ENV: "test", ...(labs === undefined ? {} : { STAPLE_LABS: labs }) }),
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  const probe = (labs?: string) =>
+    JSON.parse(child(["probe", labsDb], labs)) as {
+      raw: string | null;
+      overrides: Record<string, boolean>;
+      ignored: Array<{ entry: string; id: string | null; reason: string }>;
+      states: Array<{ id: string; stored: boolean | null; effective: boolean; source: string; lockedBy?: string }>;
+    };
+  const state = (states: ReturnType<typeof probe>["states"], id: string) => {
+    const { stored, effective, source, lockedBy } = states.find((s) => s.id === id)!;
+    return { stored, effective, source, ...(lockedBy ? { lockedBy } : {}) };
+  };
+  const labsRows = () =>
+    (openDb(labsDb).prepare("SELECT key, value FROM meta WHERE key LIKE 'setting:labs.%' ORDER BY key").all() as Array<{ key: string; value: string }>)
+      .map((row) => ({ key: row.key, value: (JSON.parse(row.value) as { value: unknown }).value }));
+
+  beforeAll(() => {
+    registerLabsEnvFixture();
+    labsHome = tempDir("char-env-labs-home");
+    labsDb = join(labsHome, "workspaces", "labsws.db");
+    expect(runCliAt(repo, ["init", "--global", "labsws"], { STAPLE_HOME: labsHome }).status).toBe(0);
+    // A person left this computer's experiment on and never touched the workspace one.
+    updateConfig(labsHome, { labs: { [PC]: true } });
+  }, 60_000);
+
+  afterAll(() => removeDir(labsHome));
+
+  it("with nothing set, every experiment reads its store", () => {
+    const seen = probe();
+    expect(seen.raw).toBeNull();
+    expect(seen.overrides).toEqual({});
+    expect(state(seen.states, WS)).toEqual({ stored: null, effective: false, source: "default" });
+    expect(state(seen.states, PC)).toEqual({ stored: true, effective: true, source: "config" });
+  }, 30_000);
+
+  it("forces either scope on or off over the stored value, locked by the environment, read once at start", () => {
+    // The probe sets STAPLE_LABS to the opposite in-process before it reads: nothing moves.
+    const seen = probe(`${WS},${PC}=off`);
+    expect(seen.raw).toBe(`${WS},${PC}=off`);
+    expect(seen.overrides).toEqual({ [WS]: true, [PC]: false });
+    expect(state(seen.states, WS)).toEqual({ stored: null, effective: true, source: "env", lockedBy: "env" });
+    expect(state(seen.states, PC)).toEqual({ stored: true, effective: false, source: "env", lockedBy: "env" });
+    expect(seen.ignored).toEqual([]);
+  }, 30_000);
+
+  it("ignores unknown ids, flags no longer experiments and malformed entries, and lists each", () => {
+    const seen = probe(`nope=on, ${ENV_GRADUATED_FLAG}=off ,${WS}=maybe,${PC}=off`);
+    expect(seen.overrides).toEqual({ [PC]: false });
+    expect(seen.ignored.map(({ entry, id, reason }) => ({ entry, id, reason }))).toEqual([
+      { entry: "nope=on", id: "nope", reason: "unknown" },
+      { entry: `${ENV_GRADUATED_FLAG}=off`, id: ENV_GRADUATED_FLAG, reason: "graduated" },
+      { entry: `${WS}=maybe`, id: WS, reason: "malformed" },
+    ]);
+    expect(state(seen.states, WS)).toEqual({ stored: null, effective: false, source: "default" });
+    expect(state(seen.states, ENV_GRADUATED_FLAG)).toEqual({ stored: null, effective: true, source: "graduated" });
+  }, 30_000);
+
+  it("is never written: config.json and the workspace keep what a person stored after writes under it", () => {
+    const before = readFileSync(join(labsHome, "config.json"), "utf8");
+    const labs = `${WS}=on,${PC}=off`;
+    // A computer write and a workspace settings write, each in a process the variable forces.
+    child(["cli", "config", "set", "port", "4555"], labs);
+    child(["cli", "settings", "set", "queue.requireEstimate", "true", "--db", labsDb], labs);
+    child(["cli", "new", "made under STAPLE_LABS", "--db", labsDb], labs);
+
+    const after = JSON.parse(readFileSync(join(labsHome, "config.json"), "utf8")) as Record<string, unknown>;
+    expect(after.port).toBe(4555);
+    expect(after.labs).toEqual((JSON.parse(before) as { labs: unknown }).labs);
+    expect(after.labs).toEqual({ [PC]: true });
+    expect(labsRows()).toEqual([]);
+
+    // A process started without it reads only what is stored.
+    const seen = probe();
+    expect(state(seen.states, WS)).toEqual({ stored: null, effective: false, source: "default" });
+    expect(state(seen.states, PC)).toEqual({ stored: true, effective: true, source: "config" });
+  }, 60_000);
 });
