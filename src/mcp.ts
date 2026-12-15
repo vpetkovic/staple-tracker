@@ -50,6 +50,8 @@ import {
   withAttemptResult,
 } from "./mcp-attempts.js";
 import { listConflicts, resolveConflict } from "./core/cloud/conflicts.js";
+import { LAB_KEY_PREFIX } from "./core/labs-registry.js";
+import { personOnlyRefusal } from "./core/settings-registry.js";
 import { localCloudStatus } from "./core/cloud/status.js";
 import {
   cloudSurfaceReport,
@@ -3869,7 +3871,7 @@ server.registerTool(
   "set_setting",
   {
     description:
-      "Write ONE registered workspace setting. The value is validated against the registry's schema (queue.policy takes advisory or strict) and the change is logged with actor, previous and new value. Answers the new effective value with source workspace. Changing queue.policy to strict changes what every agent's checkout is allowed to do — do it because a human asked.",
+      "Write ONE registered workspace setting. The value is validated against the registry's schema (queue.policy takes advisory or strict) and the change is logged with actor, previous and new value. Answers the new effective value with source workspace. Changing queue.policy to strict changes what every agent's checkout is allowed to do — do it because a human asked. A labs.<id> key (an experiment) is the person's and is always refused here, as is any person-only setting: read it with get_setting or show_about; a person turns it on or off in Settings → Labs or with staple labs on|off <id> --person.",
     inputSchema: {
       key: z.string().describe("Setting key, e.g. queue.policy"),
       value: z.union([z.string(), z.number(), z.boolean()]).describe("The typed value the setting's schema expects"),
@@ -3886,7 +3888,14 @@ server.registerTool(
       openWorldHint: false,
     },
   },
-  ({ key, value, actor, ws }) => run(() => storeFor(ws).setSetting(key, value, requireActor(actor))),
+  ({ key, value, actor, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      // An agent never moves an experiment, a key this build does not know included; the store
+      // refuses every other person-only setting, as no MCP write carries a person's decision.
+      if (key.startsWith(LAB_KEY_PREFIX)) throw personOnlyRefusal(key, store.slug);
+      return store.setSetting(key, value, requireActor(actor));
+    }),
 );
 
 /**
@@ -4618,7 +4627,7 @@ server.registerTool(
   "conflict_resolve",
   {
     description:
-      "Settle one conflict by choosing a value, explicitly. take='local' keeps what this database holds, take='remote' adopts what arrived, and passing value instead writes a third answer. Emits a NEW operation carrying the choice, so every other device converges on it; it never rewrites the two operations that disagreed and never picks a winner on your behalf. Resolving the same conflict the same way twice is a no-op; resolving it a DIFFERENT way after it is settled is refused — edit the field instead, which is its own decision on the record. Resolving an identifier collision frees the contested number, renumbering whichever issue was holding it, and reports that.",
+      "Settle one conflict by choosing a value, explicitly. take='local' keeps what this database holds, take='remote' adopts what arrived, and passing value instead writes a third answer. Emits a NEW operation carrying the choice, so every other device converges on it; it never rewrites the two operations that disagreed and never picks a winner on your behalf. Resolving the same conflict the same way twice is a no-op; resolving it a DIFFERENT way after it is settled is refused — edit the field instead, which is its own decision on the record. Resolving an identifier collision frees the contested number, renumbering whichever issue was holding it, and reports that. A conflict on a labs.<id> setting (an experiment) is the person's to settle, in Settings → Labs, and is refused here.",
     inputSchema: {
       id: z.string(),
       take: z.enum(["local", "remote"]).optional(),
@@ -4644,6 +4653,7 @@ server.registerTool(
           'Nothing chosen. Pass take="local", take="remote", or a value to write instead.',
         );
       }
+      // No person's decision: a conflict on an experiment (labs.<id>) is refused by resolveConflict.
       return resolveConflict(storeFor(ws).db, {
         id,
         choice: take ?? "custom",
