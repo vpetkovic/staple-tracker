@@ -50,7 +50,7 @@ import {
   withAttemptResult,
 } from "./mcp-attempts.js";
 import { listConflicts, resolveConflict } from "./core/cloud/conflicts.js";
-import { LAB_KEY_PREFIX } from "./core/labs-registry.js";
+import { LAB_KEY_PREFIX, flagStates, labFlag } from "./core/labs-registry.js";
 import { personOnlyRefusal } from "./core/settings-registry.js";
 import { localCloudStatus } from "./core/cloud/status.js";
 import {
@@ -73,7 +73,7 @@ import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
 import { INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
-import { assertFeatureGate, featureGate, labsNotice } from "./core/labs-gates.js";
+import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
 import {
   COMMENT_AUTHOR_TYPES,
   COMMENT_PAGE_LIMITS,
@@ -4689,15 +4689,74 @@ const aboutStatusShape = {
   count: z.number().int(),
 };
 
+/** One experiment in `show_about.labs`: what an agent needs to know it is on, and nothing to switch. */
+const aboutLabShape = {
+  id: z.string(),
+  scope: z.enum(["computer", "workspace"]),
+  stage: z.enum(["experimental", "beta"]),
+  title: z.string(),
+  effective: z.boolean().describe("Whether its behaviour is on here and now"),
+  source: z.enum(["default", "workspace", "config", "env"]).describe("default (nothing stored), workspace (the workspace's setting), config (this computer's config.json), env (this server's STAPLE_LABS)"),
+  stored: z.boolean().nullable().describe("The stored value; null when nothing is stored"),
+  lockedBy: z.enum(["env", "requires"]).optional().describe("env: forced by STAPLE_LABS; requires: a flag it needs is off"),
+  paused: z.literal(true).optional().describe("Stored on, and off until a flag it needs is on again"),
+  ws: z.string().optional().describe("The workspace a workspace experiment was read in"),
+};
+
+/**
+ * `show_about.labs`: every experiment still in Labs, this computer's, then the workspace's, as
+ * the gates read them (this computer's config.json, the workspace's settings snapshot, this
+ * server's STAPLE_LABS).
+ */
+function aboutLabs(store: WorkspaceStore | null): Array<{
+  id: string;
+  scope: "computer" | "workspace";
+  stage: "experimental" | "beta";
+  title: string;
+  effective: boolean;
+  source: "default" | "workspace" | "config" | "env";
+  stored: boolean | null;
+  lockedBy?: "env" | "requires";
+  paused?: true;
+  ws?: string;
+}> {
+  const sources = surfaceFlagSources();
+  const states = [
+    ...flagStates(sources, "computer"),
+    ...(store === null ? [] : store.labFlagStates(sources).filter((state) => state.scope === "workspace")),
+  ];
+  return states.flatMap((state) => {
+    if (state.stage !== "experimental" && state.stage !== "beta") return [];
+    if (state.source === "graduated" || state.source === "retired") return [];
+    return [
+      {
+        id: state.id,
+        scope: state.scope,
+        stage: state.stage,
+        title: labFlag(state.id)!.title,
+        effective: state.effective,
+        source: state.source,
+        stored: state.stored,
+        ...(state.lockedBy ? { lockedBy: state.lockedBy } : {}),
+        ...(state.paused ? { paused: true as const } : {}),
+        ...(state.scope === "workspace" && store !== null ? { ws: store.slug } : {}),
+      },
+    ];
+  });
+}
+
 server.registerTool(
   "show_about",
   {
     description:
-      "Show what this staple server is: its version, the workspace this call resolves to with its tickets by status, and the views staple can render. In a host with MCP Apps it renders as a card in the thread (the about view); any other host gets the same facts as text. Call it when the user asks which staple this is, or to check that staple's views render in this host.",
+      "Show what this staple server is: its version, the workspace this call resolves to with its tickets by status, the Labs experiments in effect (labs: this computer's and that workspace's, each with its effective value and where it came from), and the views staple can render. In a host with MCP Apps it renders as a card in the thread (the about view); any other host gets the same facts as text. Call it when the user asks which staple this is, or to check that staple's views render in this host. Only a person turns an experiment on or off: read labs, never set it, and never set STAPLE_LABS.",
     inputSchema: { ws: wsSchema },
     outputSchema: {
       server: z.object({ name: z.string(), version: z.string() }),
-      features: z.object({ planning: z.boolean() }).nullable(),
+      features: z.object({ planning: z.boolean() }).nullable().describe("Whether planning is set up in the workspace; not an experiment. Experiments are in labs"),
+      labs: z
+        .array(z.object(aboutLabShape))
+        .describe("Every Labs experiment of this build, this computer's first, then the workspace's (none when no workspace resolves). Read only: a person turns one on or off in Settings, under Labs, or with staple labs"),
       workspace: z
         .object({ slug: z.string(), prefix: z.string(), total: z.number().int(), statuses: z.array(z.object(aboutStatusShape)) })
         .nullable()
@@ -4732,7 +4791,8 @@ server.registerTool(
     }
     const views = VIEWS.map((view) => ({ name: view.name, uri: viewUri(view.name), title: view.title }));
     const features = workspace === null ? null : { planning: storeFor(ws).planningOn() };
-    const payload = { server: { name: "staple", version: STAPLE_VERSION }, workspace, views, features };
+    const labs = aboutLabs(workspace === null ? null : storeFor(ws));
+    const payload = { server: { name: "staple", version: STAPLE_VERSION }, workspace, views, features, labs };
     // The text is the whole answer for a host without MCP Apps, so it is prose, not JSON.
     const lines = [
       `staple ${STAPLE_VERSION}`,
@@ -4746,6 +4806,9 @@ server.registerTool(
                 .map((status) => `${status.count} ${status.label.toLowerCase()}`)
                 .join(", ")}.`),
       features?.planning === false ? PLAN_KINDS_MISSING_MESSAGE : null,
+      labs.length === 0
+        ? null
+        : `Labs: ${labs.map((lab) => `${lab.id} ${lab.paused ? "paused" : lab.effective ? "on" : "off"} (${lab.ws ?? "this computer"})`).join(", ")}. Only a person turns these on or off.`,
       `Views: ${views.map((view) => `${view.name} (${view.uri})`).join(", ")}.`,
     ];
     return { content: [{ type: "text" as const, text: lines.filter((line) => line !== null).join("\n") }], structuredContent: payload };

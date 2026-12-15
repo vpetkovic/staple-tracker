@@ -152,6 +152,9 @@ const COMMANDS: ReadonlyArray<{
   // workspace values (queue.policy first) with their provenance. Only the
   // common flags — a setting is selected by positional key, never by flag.
   { name: "settings", strings: ["db", "ws"], booleans: ["json"], shorts: [] },
+  // `labs`: the experiments on this computer and in a workspace, and the person's on, off and
+  // reset (src/commands/labs.ts). `--person` is the decision every write needs.
+  { name: "labs", strings: ["db", "ws"], booleans: ["json", "person", "help"], shorts: ["h"] },
   // R2c (STA-168) added `queue`, one dispatcher token with seven subcommands
   // (ls, next, add, rm, mv, reorder, prune) sharing one parseArgs table, the way
   // `milestone` does. `-m` is the entry note on `add`; `--effective` switches
@@ -224,7 +227,7 @@ describe("command inventory", () => {
       "init", "new", "ls", "show", "checkout", "start", "done", "cancel",
       "status", "estimate", "release", "block", "blocked-by", "wait", "link", "comment",
       "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
-      "migrate", "install", "doctor", "add", "discover", "milestone", "settings",
+      "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
       "queue", "budget", "attempt", "attempts", "compare", "timing", "calibrate",
       "forecast", "run",
     ]);
@@ -245,8 +248,8 @@ describe("command inventory", () => {
     // 36 with `estimate`, the explicit estimate write. 37 with `compare`, the
     // certified plan of named issues. 38 with `timing`, the timing quality read.
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
-    // `run`, autopilot runs.
-    expect(COMMAND_NAMES).toHaveLength(41);
+    // `run`, autopilot runs. 42 with `labs`, the person's experiments.
+    expect(COMMAND_NAMES).toHaveLength(42);
   });
 
   it.each(COMMANDS.map((c) => c.name))(

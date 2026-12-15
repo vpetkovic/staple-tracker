@@ -339,6 +339,8 @@ describe("read shapes", () => {
     expect(await (await get("/api/bootstrap")).json()).toEqual({
       mode: "workspace",
       features: { [WS]: { planning: true } },
+      // Every experiment's effective value; this build ships none (fixtures in labs-surfaces.test.ts).
+      labs: { computer: {}, workspaces: { [WS]: {} } },
       startupWorkspace: "last",
       workspaces: [{ slug: WS, prefix: "CON" }],
       writeOrigins: [origin, origin.replace("127.0.0.1", "localhost")],
@@ -815,6 +817,12 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/integrations",
       "/api/issue",
       "/api/issues",
+      /**
+       * Settings → Labs (`core/labs-report.ts`): GET reads every experiment on this computer and
+       * in a workspace, POST sets, resets or resolves one, as the person, behind the Origin check.
+       * `test/labs-surfaces.test.ts` pins it against `staple labs --json`.
+       */
+      "/api/labs",
       // This machine's copy of a shared workspace's member list, or null. GET-only, local,
       // never a call to the sync service (`/api/cloud/members` is the refresh that is).
       "/api/members-cache",

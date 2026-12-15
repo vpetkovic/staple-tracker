@@ -2581,7 +2581,7 @@ export class WorkspaceStore {
    * value that has since been replaced; then nothing is reported rather than the wrong person.
    */
   private labFlagProvenance(): Map<string, FlagProvenance> {
-    const values = this.settings().values;
+    const { values, unreadable } = this.settings();
     const out = new Map<string, FlagProvenance>();
     const decided = new Set<string>();
     const rows = this.stmt(`SELECT json_extract(payload, '$.key') AS key, json_extract(payload, '$.action') AS action,
@@ -2593,6 +2593,8 @@ export class WorkspaceStore {
       const id = labFlagIdFromKey(row.key);
       if (id === null || decided.has(id)) continue;
       decided.add(id);
+      // A row this build cannot read was written by nobody it can name: no event explains it.
+      if (unreadable.has(row.key)) continue;
       const stored = values.get(row.key);
       // json_extract answers a JSON boolean as 1 or 0.
       const explains = row.action === "reset" ? stored === undefined : stored !== undefined && (row.to === 1) === stored.value && (row.to === 0 || row.to === 1);
