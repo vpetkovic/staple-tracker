@@ -463,7 +463,7 @@ export interface HubRowView {
 }
 
 /** One verb a row offers. Six of them, on every row, always. */
-export type HubRowAction = "connect" | "sync" | "auto" | "backup" | "disconnect" | "remove";
+export type HubRowAction = "connect" | "sync" | "auto" | "backup" | "disconnect";
 
 export interface HubRowControl {
   action: HubRowAction;
@@ -617,19 +617,15 @@ function rowBlocked(row: HubWorkspaceReport): string | null {
 }
 
 /**
- * The six controls a row offers, in the order they are drawn.
+ * The five controls a row offers, in the order they are drawn. (Remove from list was a sixth;
+ * removing is the Workspaces page's now, components/workspaces/WorkspacesView.tsx.)
  *
- * **All six, on every row, always** — this function returns them all, and a
+ * **All five, on every row, always** — this function returns them all, and a
  * reachable row draws them all. Enablement is expressed by `disabledReason` and
  * never by omission, which is the acceptance criterion and also the thing that
  * makes this list teachable: a reader who presses nothing still learns that
  * connecting, syncing and backing up are three separate decisions, because they
  * can see all three and read why two of them are not available yet.
- *
- * The renderer narrows that for the "not on this machine" group only: a control
- * whose reason every row in the group shares is stated once in the group header
- * and not drawn per row (`groupSharedReasons`). The six are still returned here,
- * so the decision stays per control.
  *
  * ## The three asymmetries worth reading before changing this
  *
@@ -646,17 +642,8 @@ function rowBlocked(row: HubWorkspaceReport): string | null {
  * absent. That reads oddly beside "not on this machine" and is right: the
  * consent is this device's, it persists, and it applies the moment the volume
  * returns.
- *
- * **Remove is refused while connected.** The connection record and credential
- * are keyed by repository id in the staple home, and the registry row is the
- * only thing on this machine that points a human at them. Removing it leaves a
- * live credential nothing names. The server refuses this too; it is stated here
- * so the reason is visible before the press rather than after it.
  */
-export function hubRowControls(
-  row: HubWorkspaceReport,
-  options: { current?: boolean } = {},
-): HubRowControl[] {
+export function hubRowControls(row: HubWorkspaceReport): HubRowControl[] {
   const connected = row.state !== "disconnected";
   const blocked = rowBlocked(row);
   const notConnected = "It is not connected on this machine, so there is nothing to act on.";
@@ -706,20 +693,6 @@ export function hubRowControls(
       destructive: true,
       // Deliberately NOT gated on `available`. See the header.
       disabledReason: connected ? null : notConnected,
-    },
-    {
-      action: "remove",
-      label: "Remove from list",
-      effect:
-        "Takes it off this machine's list of workspaces. It unregisters; it does not delete — " +
-        "the database and every file beside it stay exactly where they are.",
-      destructive: true,
-      disabledReason: connected
-        ? "Disconnect it first. Removing it now would leave this machine's credential for it " +
-          "with nothing pointing at it."
-        : options.current === true
-          ? "This is the workspace this window is serving. It would register itself again immediately."
-          : null,
     },
   ];
 }
@@ -775,66 +748,6 @@ export function groupDisabledReasons(
     else grouped.set(control.disabledReason, [control.label]);
   }
   return [...grouped].map(([reason, labels]) => ({ reason, labels }));
-}
-
-/**
- * The reasons EVERY row in a group shares, lifted out of the rows — so the
- * group states them once.
- *
- * The same rule as {@link groupDisabledReasons}, applied one level up. Within a
- * row, one sentence that covers four controls is printed once; across the
- * "not on this machine" group it was printed once per row, five rows deep, and
- * every one of those rows also drew five controls that could not be pressed.
- * On a phone that was 1,325px of screen for workspaces whose only live action
- * is Remove.
- *
- * A pair is shared only when every row carries that action with exactly that
- * reason. A row whose reason differs — a missing workspace that is still
- * connected, whose Remove is refused because it would strand a credential —
- * keeps its own sentence on its own row, because that is information the group
- * heading does not have.
- *
- * A group of one lifts everything, because the group IS that row: its heading
- * already says the workspace is not on this machine, so five dead controls
- * under it only repeat the heading. (The first cut exempted a lone row on the
- * theory that "shared" needs two to mean anything. It protected nothing — no
- * test renders a lone debris row — and it left the commonest case, one stray
- * workspace, at its full height.)
- *
- * Keyed by action rather than by a joined `action + reason` string: each row
- * carries each action once, so the action alone identifies the pair, and there
- * is no separator character to get wrong.
- */
-export function groupSharedReasons(rows: readonly (readonly HubRowControl[])[]): {
-  shared: Array<{ reason: string; labels: string[] }>;
-  covers: (control: HubRowControl) => boolean;
-} {
-  const byAction = new Map<HubRowAction, string>();
-  const [first, ...rest] = rows;
-  if (first !== undefined) {
-    for (const control of first) {
-      const reason = control.disabledReason;
-      if (reason === null) continue;
-      const everywhere = rest.every((row) =>
-        row.some((other) => other.action === control.action && other.disabledReason === reason),
-      );
-      if (everywhere) byAction.set(control.action, reason);
-    }
-  }
-  const shared = groupDisabledReasons(
-    (first ?? []).filter((control) => byAction.has(control.action)),
-  );
-  return {
-    shared,
-    covers: (control) =>
-      control.disabledReason !== null && byAction.get(control.action) === control.disabledReason,
-  };
-}
-
-/** "Sync now, Automatic sync, Backup and Disconnect" — an Oxford-free list. */
-export function joinLabels(labels: readonly string[]): string {
-  if (labels.length <= 1) return labels[0] ?? "";
-  return `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
 }
 
 /**
@@ -1380,44 +1293,4 @@ export function hubListDescription(report: HubCloudReport): string {
    */
   parts.push("Each row acts on its own workspace; the hub panel above acts on all of them.");
   return parts.join(" ");
-}
-
-/**
- * The heading over the subordinate group, with its count.
- *
- * Says what removal means in the heading rather than in each row's confirmation,
- * because the question "does this delete my data" is asked once about the group
- * and not six times about its members.
- */
-export function hubUnreachableDescription(count: number): string {
-  return (
-    `${count} registered ${count === 1 ? "workspace is" : "workspaces are"} not on this machine ` +
-    "right now. An unmounted volume is not a deleted workspace, so they are left alone rather " +
-    "than repaired — and removing one only unregisters it. Nothing is deleted, and if its files " +
-    "come back, running staple in that directory registers it again."
-  );
-}
-
-/**
- * What the removal confirmation says.
- *
- * The sentence STA-282 asks for — *"removal explains that it unregisters and
- * does not delete data"* — and it is not a reassurance, it is the mechanism:
- * `deleteHubRegistration` is handed a database connection and a NAME, with no
- * `fs` module and no workspace opener, so it has nothing to delete a file WITH.
- */
-export function removeWarning(row: HubWorkspaceReport, crossLinks: number): string {
-  const base =
-    `"${row.slug}" comes off this machine's list. Its database and every file beside it are ` +
-    `left exactly as they are — this unregisters, it does not delete. Its prefix ${row.prefix} ` +
-    "becomes available for another workspace to use.";
-  const returning = row.available
-    ? " Because its files are still here, running staple in that directory registers it again."
-    : " Its files are not on this machine, so nothing will bring it back on its own.";
-  const links =
-    crossLinks > 0
-      ? ` ${crossLinks} cross-workspace ${crossLinks === 1 ? "link names" : "links name"} it. ` +
-        "Removing it removes those links too, which is a change to another workspace's blockers."
-      : "";
-  return base + returning + links;
 }

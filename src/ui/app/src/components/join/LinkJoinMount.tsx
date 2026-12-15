@@ -14,6 +14,7 @@
 import { useEffect, useState } from "react";
 import { replaceUrl } from "@/lib/back-to-close";
 import { syncWorkspace } from "@/lib/api";
+import { onOpenJoinLink } from "@/lib/shell-events";
 import { JoinDialog } from "./JoinDialog";
 
 /** The search parameter the landing page uses. */
@@ -33,6 +34,13 @@ export function joinLinkFromSearch(search: string): { link: string; name: string
   } catch {
     return null;
   }
+}
+
+/** A pasted share link, read as the address would carry it; null when it is not one. */
+export function shareLinkOf(text: string): { link: string; name: string } | null {
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  return joinLinkFromSearch(`?${JOIN_PARAM}=${encodeURIComponent(trimmed)}`);
 }
 
 /** The address with `?join=` taken out, every other parameter kept. */
@@ -75,6 +83,16 @@ export function LinkJoinMount({ hubMode }: { hubMode: boolean }) {
     typeof location === "undefined" ? null : joinLinkFromSearch(location.search),
   );
   const [notice, setNotice] = useState<string | null>(null);
+
+  // A link pasted into the page ("Join from a link") opens the same dialog the address would.
+  useEffect(
+    () =>
+      onOpenJoinLink((link) => {
+        const asked = shareLinkOf(link);
+        if (asked) setRequest(asked);
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (request === null && typeof location !== "undefined" && new URLSearchParams(location.search).has(JOIN_PARAM)) {

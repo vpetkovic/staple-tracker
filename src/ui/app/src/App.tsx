@@ -36,7 +36,7 @@ import { SettingsMount } from "@/settings/SettingsMount";
 import { LinkJoinMount, joinLinkFromSearch } from "@/components/join/LinkJoinMount";
 import { ProjectDialogMount } from "@/components/projects/ProjectDialogMount";
 import { WorkspaceDialogMount } from "@/components/workspaces/WorkspaceDialogMount";
-import { announceWorkspaceLeftScreen } from "@/lib/shell-events";
+import { announceWorkspaceLeftScreen, onOpenWorkspacesPage } from "@/lib/shell-events";
 import {
   AuthError,
   getBootstrap,
@@ -89,6 +89,7 @@ import {
   rememberLastWorkspace,
   rememberWorkspace,
   resolveStartupWorkspace,
+  startupView,
 } from "@/lib/session-workspace";
 import { linkWorkspace, withIssue } from "@/lib/issue-url";
 import {
@@ -741,8 +742,14 @@ export function App() {
       correcting.current = true;
       setWsState(openingWs);
     }
+    // An empty list opens on Workspaces, where the first run is (an address naming a view never gets here).
+    const openingView = startupView({ mode: bootstrap.data.mode, workspaces: bootstrap.data.workspaces });
+    if (openingView !== null && openingView !== view) {
+      correcting.current = true;
+      setView(openingView);
+    }
     setStartupResolved(true);
-  }, [startupResolved, bootstrap.data, ws]);
+  }, [startupResolved, bootstrap.data, ws, view]);
 
   // An explicit hub link that landed on a valid workspace (or All workspaces) counts as the
   // last workspace used; an unknown workspace that gets corrected away does not overwrite it.
@@ -859,6 +866,9 @@ export function App() {
    * A view this page does not offer (Workspaces, on a page opened for one workspace) lands on
    * Tasks, and the address says Tasks too: corrected, not navigated, so no Back step is left.
    */
+  // Settings' "Add, find or remove workspaces": Settings closes itself, then the page moves.
+  useEffect(() => onOpenWorkspacesPage(() => whenHistoryIsFree(() => setView("workspaces"))), []);
+
   const pageMode = bootstrap.data?.mode;
   useEffect(() => {
     if (!pageMode || viewOffered(view, pageMode)) return;

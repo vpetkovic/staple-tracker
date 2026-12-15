@@ -33,6 +33,7 @@ import type {
   HubBackupResult,
   HubBackupsResult,
   HubCloudReport,
+  WorkspaceInventory,
   HubConnectPreviewResponse,
   HubConnectPreviewResult,
   HubFanOutResult,
@@ -358,6 +359,11 @@ export const getCloudStatus = (params: { ws?: string } = {}) =>
  * round trip per workspace.
  */
 export const getCloudWorkspaces = () => request<HubCloudReport>("/api/cloud/workspaces");
+/**
+ * Every workspace on this computer's list and its state here (`GET /api/hub/workspaces`): the
+ * Workspaces page's one read, asked once per list version (lib/workspace-inventory.ts).
+ */
+export const getWorkspaceInventory = () => request<WorkspaceInventory>("/api/hub/workspaces");
 
 // ---------- cloud mutations (S13, STA-258) ----------
 

@@ -65,6 +65,8 @@ import { useViewControls } from "@/lib/labs";
 import { refreshSharedWorkspaces } from "@/lib/shared-workspaces";
 import { RunStopNotices } from "@/components/autopilot/RunStopNotices";
 import { WorkspaceNotices } from "@/components/workspaces/WorkspaceNotice";
+import { WorkspacesBarActions } from "@/components/workspaces/WorkspacesBarActions";
+import { useWorkspaceList } from "@/lib/workspace-list";
 import { getCloudStatus, getCloudWorkspaces } from "@/lib/api";
 import { syncThisWorkspace, type SyncNowResult } from "@/lib/sync-now";
 import { watchCloudStatus } from "@/lib/cloud-status-watch";
@@ -144,6 +146,8 @@ export function TopBar({
   const machine = isMachineView(session.view);
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
   const crumb = machine || railMode === "narrow";
+  // The list the rail's mark already reads (one read per list version): is it empty?
+  const listed = useWorkspaceList({ hub: session.mode === "hub", registryVersion: session.registryVersion });
   return (
     <header data-top-bar className="flex h-topbar shrink-0 items-center gap-3 border-b px-page">
       <Tooltip>
@@ -214,6 +218,10 @@ export function TopBar({
             {paletteKeys()}
           </kbd>
         </button>
+        {session.view === "workspaces" ? (
+          // Workspaces' own verbs take New task's place; the first run (an empty list) draws none.
+          listed !== null && listed.length > 0 ? <WorkspacesBarActions /> : null
+        ) : (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -229,6 +237,7 @@ export function TopBar({
             Create a task<span className="ml-1.5 font-mono text-caption opacity-70">C</span>
           </TooltipContent>
         </Tooltip>
+        )}
       </div>
     </header>
   );

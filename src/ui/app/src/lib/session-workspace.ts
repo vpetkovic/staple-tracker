@@ -162,3 +162,12 @@ export function resolveStartupWorkspace(input: {
   if (input.rememberedWorkspace && isKnown(input.rememberedWorkspace)) return input.rememberedWorkspace;
   return "";
 }
+
+/**
+ * The view a fresh page opens on when its address names none: Workspaces, on a page for every
+ * workspace whose list is empty (the first run lives there); otherwise null, and the page keeps
+ * the view it would have had. An address that names a view or a workspace is never overridden.
+ */
+export function startupView(input: { mode: UiMode; workspaces: readonly WorkspaceRef[] }): "workspaces" | null {
+  return input.mode === "hub" && input.workspaces.length === 0 ? "workspaces" : null;
+}

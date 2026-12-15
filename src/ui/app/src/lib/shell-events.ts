@@ -127,8 +127,8 @@ export function onCloudStatusChanged(handler: () => void): () => void {
  * Add, find or locate a workspace: the switcher's "Add workspace…", the palette's Workspaces
  * group and the Workspaces page ask for it, and the mount above the shell owns the dialog
  * (`components/workspaces/WorkspaceDialogMount.tsx`). `mode` is the way in: a folder (the
- * default), a workspace without a folder, a search of a folder, or locating a listed workspace
- * (`slug`) that is not where the list says.
+ * default), a workspace without a folder, a search of a folder, a teammate's share link, or
+ * locating a listed workspace (`slug`) that is not where the list says.
  */
 const WORKSPACE_DIALOG = "staple:open-workspace-dialog";
 
@@ -136,6 +136,7 @@ export type WorkspaceDialogRequest =
   | { mode: "folder" }
   | { mode: "global" }
   | { mode: "find" }
+  | { mode: "link" }
   | { mode: "locate"; slug: string };
 
 export function openWorkspaceDialog(request: WorkspaceDialogRequest = { mode: "folder" }): void {
@@ -146,6 +147,38 @@ export function onOpenWorkspaceDialog(handler: (request: WorkspaceDialogRequest)
   const listener = (event: Event) => handler((event as CustomEvent<WorkspaceDialogRequest | null>).detail ?? { mode: "folder" });
   window.addEventListener(WORKSPACE_DIALOG, listener);
   return () => window.removeEventListener(WORKSPACE_DIALOG, listener);
+}
+
+/**
+ * Go to the Workspaces page from somewhere that is not the shell's navigation: Settings' "Add,
+ * find or remove workspaces" link. Settings closes and the page moves once its history entry
+ * has gone (App.tsx, SettingsMount.tsx).
+ */
+const WORKSPACES_PAGE = "staple:open-workspaces-page";
+
+export function openWorkspacesPage(): void {
+  window.dispatchEvent(new CustomEvent(WORKSPACES_PAGE));
+}
+
+export function onOpenWorkspacesPage(handler: () => void): () => void {
+  window.addEventListener(WORKSPACES_PAGE, handler);
+  return () => window.removeEventListener(WORKSPACES_PAGE, handler);
+}
+
+/**
+ * A share link pasted into the page: the join dialog (components/join/LinkJoinMount.tsx) opens on
+ * it exactly as it does for `?join=<link>` in the address, preview first.
+ */
+const JOIN_LINK = "staple:open-join-link";
+
+export function openJoinLink(link: string): void {
+  window.dispatchEvent(new CustomEvent<string>(JOIN_LINK, { detail: link }));
+}
+
+export function onOpenJoinLink(handler: (link: string) => void): () => void {
+  const listener = (event: Event) => handler((event as CustomEvent<string>).detail);
+  window.addEventListener(JOIN_LINK, listener);
+  return () => window.removeEventListener(JOIN_LINK, listener);
 }
 
 /**
