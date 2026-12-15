@@ -147,7 +147,8 @@ function flagNote(flag: LabFlagReport): string | null {
   if (flag.paused) parts.push(`paused: needs ${flag.requires.join(" and ")}`);
   else if (flag.lockedBy === "requires") parts.push(`needs ${flag.requires.join(" and ")}`);
   if (flag.restartPending) parts.push(`${flag.effective ? "on" : "off"} at next start`);
-  if (flag.unreadable) parts.push(`reads as off: ${flag.unreadable}`);
+  // A workspace row this build cannot read is cleared by a reset; an unreadable config.json refuses every write until it is fixed.
+  if (flag.unreadable) parts.push(`reads as off: ${flag.unreadable}${flag.ws !== undefined ? `; \`staple labs reset ${flag.id} --ws ${flag.ws} --person\` clears it` : ""}`);
   if (flag.conflict) parts.push("changed on two devices while offline; resolve it in Settings → Labs or staple cloud resolve");
   if (flag.changedAt && !flag.lockedBy) parts.push(`changed by ${flag.changedBy ?? "someone"} at ${flag.changedAt}`);
   return parts.length === 0 ? null : parts.join("; ");

@@ -102,9 +102,10 @@ export interface LabsReport {
 }
 
 /**
- * The values a long-lived process runs with for `next-start` flags, read the first time it reads
- * each place: this computer once, each workspace the first time it is served. A short-lived
- * process (the CLI) keeps none, and its report carries no `running`.
+ * The values a long-lived process runs with for `next-start` flags: this computer's as read when
+ * it started, each workspace's as read when it first opened that workspace (`noteLabsServed`),
+ * which is when code that reads such a flag once reads it. A short-lived process (the CLI)
+ * keeps none, and its report carries no `running`.
  */
 export class LabsRunningValues {
   private computer: Map<string, boolean> | null = null;
@@ -127,6 +128,15 @@ export class LabsRunningValues {
   }
 }
 
+/** Record what a long-lived process runs with in a workspace it has just opened. Call once per open. */
+export function noteLabsServed(running: LabsRunningValues, home: string, store: WorkspaceStore): void {
+  running.forWorkspace(store.slug, () => workspaceStates(store, computerSources(home)));
+}
+
+function workspaceStates(store: WorkspaceStore, sources: Omit<FlagSources, "workspace"> & { detail?: boolean }): FlagState[] {
+  return store.labFlagStates(sources).filter((state) => state.scope === "workspace");
+}
+
 function runningOf(states: readonly FlagState[]): Map<string, boolean> {
   const out = new Map<string, boolean>();
   for (const state of states) if (labFlag(state.id)?.takesEffect === "next-start") out.set(state.id, state.effective);
@@ -145,16 +155,13 @@ export interface LabsReportInput {
 /** Every experiment this build lists, on this computer and in each workspace given. */
 export function labsReport(input: LabsReportInput): LabsReport {
   const computer = computerSources(input.home);
-  const computerStates = flagStates(computer, "computer");
-  const running = input.running?.forComputer(() => computerStates);
-  const computerFlags = (running ? flagStates({ ...computer, running }, "computer") : computerStates).filter(listed).map((state) => flagReport(state));
+  const running = input.running?.forComputer(() => flagStates(computer, "computer"));
+  const computerFlags = flagStates({ ...computer, ...(running ? { running } : {}) }, "computer").filter(listed).map((state) => flagReport(state));
 
   const workspaces = input.workspaces.map((store): LabsWorkspaceReport => {
-    const read = (extra: Omit<FlagSources, "workspace" | "computer"> = {}) =>
-      store.labFlagStates({ ...computer, ...extra, detail: true }).filter((state) => state.scope === "workspace");
-    const plain = read();
-    const wsRunning = input.running?.forWorkspace(store.slug, () => plain);
-    const states = wsRunning && wsRunning.size > 0 ? read({ running: wsRunning }) : plain;
+    // Already noted when the process opened it, else read now: one plain read, once per process.
+    const wsRunning = input.running?.forWorkspace(store.slug, () => workspaceStates(store, computer));
+    const states = workspaceStates(store, { ...computer, ...(wsRunning && wsRunning.size > 0 ? { running: wsRunning } : {}), detail: true });
     return { slug: store.slug, prefix: store.prefix, members: membersOf(store), flags: states.filter(listed).map((state) => flagReport(state, store.slug)) };
   });
 
@@ -279,24 +286,31 @@ export interface SetLabFlagInput {
 }
 
 /**
- * Turn one experiment on or off, or back to its default, in its own store. Answers its report
- * after the write. Refuses an unknown, graduated or retired id, a write without a person's
- * decision, and turning a flag on while a flag it requires is off in that store (the
- * environment is not consulted: a requirement forced on here is still off everywhere else).
+ * Turn one experiment on or off, or back to its default, in its own store. Refuses an unknown,
+ * graduated or retired id, a write without a person's decision, and turning a flag on while a
+ * flag it requires is off in that store (the environment is not consulted: a requirement forced
+ * on here is still off everywhere else). Answers the workspace it wrote in, or null for a
+ * computer flag.
  */
-export function setLabFlag(input: SetLabFlagInput): LabFlagReport {
+export function writeLabFlag(input: SetLabFlagInput): WorkspaceStore | null {
   const flag = requireListedFlag(input.id);
   if (flag.scope === "workspace") {
     const store = input.workspace();
     const key = labFlagKey(flag.id);
     if (input.value === null) store.resetSetting(key, input.actor, input.person);
     else store.setSetting(key, input.value, input.actor, input.person);
-    return labFlagReport(flag.id, { home: input.home, workspace: store, running: input.running });
+    return store;
   }
   if (!input.person) throw personOnlyRefusal(labFlagKey(flag.id));
   if (input.value === true) assertComputerRequirementsOn(flag, input.home);
   updateConfig(input.home, { labs: { [flag.id]: input.value } });
-  return labFlagReport(flag.id, { home: input.home, running: input.running });
+  return null;
+}
+
+/** `writeLabFlag`, then the flag's report as it now stands. */
+export function setLabFlag(input: SetLabFlagInput): LabFlagReport {
+  const store = writeLabFlag(input);
+  return labFlagReport(input.id, { home: input.home, workspace: store, running: input.running });
 }
 
 /** The computer twin of the store's rule for workspace flags, read from `config.json` alone. */

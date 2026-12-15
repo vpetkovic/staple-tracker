@@ -29,6 +29,8 @@ export const COMPUTER_DEPENDENT = "surfaceComputerNeeds";
 export const FLOWS_FLAG = "surfaceFlows";
 /** Workspace scope, Beta, needs FLOWS_FLAG. */
 export const ESCALATE_FLAG = "surfaceEscalate";
+/** Workspace scope, applies at the next start. */
+export const WS_RESTART_FLAG = "surfaceWsRestart";
 /** Graduated: listed under no longer experiments, never switchable. */
 export const GRADUATED_FLAG = "surfaceGraduated";
 
@@ -42,5 +44,6 @@ if (!labFlag(RESTART_FLAG)) {
   registerFeatureFlag(flag({ id: COMPUTER_DEPENDENT, title: "Fixture computer dependent", scope: "computer", requires: [RESTART_FLAG] }));
   registerFeatureFlag(flag({ id: FLOWS_FLAG, title: "Fixture flows", docsUrl: "https://example.com/flows" }));
   registerFeatureFlag(flag({ id: ESCALATE_FLAG, title: "Fixture escalate", stage: "beta", requires: [FLOWS_FLAG] }));
+  registerFeatureFlag(flag({ id: WS_RESTART_FLAG, title: "Fixture workspace restart", takesEffect: "next-start" }));
   registerFeatureFlag(flag({ id: GRADUATED_FLAG, title: "Fixture graduated", stage: "graduated", graduatedIn: "0.6.0" }));
 }

@@ -187,7 +187,8 @@ import { hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
-import { LabsRunningValues, labsReport, setLabFlag } from "../core/labs-report.js";
+import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
+import { configuredHumanName } from "../mcp-view-actions.js";
 import { flagStates, labFlag, type FlagState } from "../core/labs-registry.js";
 import { computerFlagReader } from "../config/labs.js";
 
@@ -695,16 +696,26 @@ function requiredEstimate(body: Record<string, unknown>): number | null {
  * name an actor `goal-run:…`.
  */
 /**
- * The bootstrap's `labs`: every experiment's effective value, `id -> on`, on this computer and in
- * each workspace served. Read through each workspace's settings snapshot and this computer's
- * parsed `config.json`, so it costs what any settings read costs.
+ * The bootstrap's `labs`: whether each experiment is in effect in this server, `id -> on`, on this
+ * computer and in each workspace served. A flag that applies at the next start answers the value
+ * this server runs with, not the one stored since. Read through each workspace's settings
+ * snapshot and this computer's parsed `config.json`, so it costs what any settings read costs.
  */
-function labsBootstrap(handles: readonly StoreHandle[]): { computer: Record<string, boolean>; workspaces: Record<string, Record<string, boolean>> } {
+function labsBootstrap(
+  handles: readonly StoreHandle[],
+  running: LabsRunningValues,
+): { computer: Record<string, boolean>; workspaces: Record<string, Record<string, boolean>> } {
   const sources = { computer: computerFlagReader(stapleHome()) };
-  const on = (states: readonly FlagState[]) => Object.fromEntries(states.map((state) => [state.id, state.effective]));
+  const on = (states: readonly FlagState[]) => Object.fromEntries(states.map((state) => [state.id, state.running ?? state.effective]));
+  const computerRunning = running.forComputer(() => flagStates(sources, "computer"));
   return {
-    computer: on(flagStates(sources, "computer")),
-    workspaces: Object.fromEntries(handles.map((h) => [h.slug, on(h.store.labFlagStates(sources).filter((state) => state.scope === "workspace"))])),
+    computer: on(flagStates({ ...sources, running: computerRunning }, "computer")),
+    workspaces: Object.fromEntries(
+      handles.map((h) => {
+        const wsRunning = running.forWorkspace(h.slug, () => h.store.labFlagStates(sources).filter((state) => state.scope === "workspace"));
+        return [h.slug, on(h.store.labFlagStates({ ...sources, running: wsRunning }).filter((state) => state.scope === "workspace"))];
+      }),
+    ),
   };
 }
 
@@ -791,6 +802,17 @@ const ETAG_MIN_BYTES = 512;
 
 export function startUiServer(options: UiOptions): UiHandle {
   const stores = new Map<string, StoreHandle>();
+  /**
+   * The values this server runs with for experiments that apply at the next start: this
+   * computer's now, each workspace's when this server opens it (`labs-report.ts`). A change
+   * after that reads "on at next start" until this process is started again.
+   */
+  const labsRunning = new LabsRunningValues();
+  labsReport({ home: stapleHome(), workspaces: [], running: labsRunning });
+  function opened(handle: StoreHandle): StoreHandle {
+    noteLabsServed(labsRunning, stapleHome(), handle.store);
+    return handle;
+  }
   const staticAssetCache = new Map<
     string,
     { raw: Buffer; compressible: boolean; gzip?: Buffer; br?: Buffer; contentType: string }
@@ -870,12 +892,12 @@ export function startUiServer(options: UiOptions): UiHandle {
       for (const entry of entries) {
         if (!stores.has(entry.slug)) {
           const ws = openWorkspace(entry.path);
-          stores.set(entry.slug, {
+          stores.set(entry.slug, opened({
             slug: entry.slug,
             prefix: entry.prefix,
             store: ws.store,
             dbPath: ws.dbPath,
-          });
+          }));
         }
       }
       const wanted = slug ?? entries[0]?.slug;
@@ -886,12 +908,12 @@ export function startUiServer(options: UiOptions): UiHandle {
     let handle = stores.get("__single__");
     if (!handle) {
       const ws = resolveWorkspace({ db: options.db, ws: options.ws });
-      handle = {
+      handle = opened({
         slug: ws.store.slug,
         prefix: ws.store.prefix,
         store: ws.store,
         dbPath: ws.dbPath,
-      };
+      });
       stores.set("__single__", handle);
     }
     return handle;
@@ -1525,13 +1547,7 @@ export function startUiServer(options: UiOptions): UiHandle {
    * from that id rather than from anything the request said.
    */
   const consents = new ConsentTicketStore();
-  /**
-   * The values this server runs with for experiments that apply at the next start: this
-   * computer's now, each workspace's the first time it is served (`labs-report.ts`). A change
-   * after that reads "on at next start" until this process is started again.
-   */
-  const labsRunning = new LabsRunningValues();
-  labsReport({ home: stapleHome(), workspaces: [], running: labsRunning });
+
   /** members and joining. Joins in flight hold their request secret in this process only. */
   const memberRoutes = createMemberRoutes({
     readBody,
@@ -2457,7 +2473,7 @@ export function startUiServer(options: UiOptions): UiHandle {
            * workspace's. What a page gates a view or an entry on; Settings → Labs reads the
            * whole state from `/api/labs`. Refetched with the bootstrap on `session.version`.
            */
-          labs: labsBootstrap(handles),
+          labs: labsBootstrap(handles, labsRunning),
           startupWorkspace,
           /**
            * The origins a write is accepted from (the Origin check below). A page compares
@@ -5289,11 +5305,18 @@ export function startUiServer(options: UiOptions): UiHandle {
         const id = body.id;
         if (typeof id !== "string" || id === "") throw new StapleError("validation", "labs requires id, the experiment's id");
         const flag = labFlag(id);
-        const actor = bodyActor(body);
+        // The workspace named is resolved before anything is written: a write is never answered with a refusal.
+        if (ws !== undefined) handleFor(ws);
+        /**
+         * The page is this computer's person: recorded under their configured name, as the CLI's
+         * `--person` is, unless the page names somebody. Members read it as who changed the flag.
+         */
+        const named = typeof body.actor === "string" && body.actor !== "" && body.actor !== "ui";
+        const actor = named ? bodyActor(body) : (configuredHumanName() ?? bodyActor(body));
         const person = { via: "settings" };
         if (body.op === "set" || body.op === "reset") {
           if (body.op === "set" && typeof body.value !== "boolean") throw new StapleError("validation", 'labs set requires value: true or false');
-          setLabFlag({
+          writeLabFlag({
             id,
             value: body.op === "reset" ? null : (body.value as boolean),
             home: stapleHome(),

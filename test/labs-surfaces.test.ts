@@ -27,6 +27,7 @@ import {
   GRADUATED_FLAG,
   REGISTER_SURFACE_FLAGS_NODE_OPTIONS,
   RESTART_FLAG,
+  WS_RESTART_FLAG,
 } from "./fixtures/labs-surface-flags.js";
 
 const WS = "orchard";
@@ -98,7 +99,7 @@ describe("staple labs", () => {
     expect(report.workspaces).toHaveLength(1);
     const ws = report.workspaces[0];
     expect(ws).toMatchObject({ slug: WS, members: { shared: false, names: [], count: 0, devices: null } });
-    expect(ws.flags.map((flag: { id: string }) => flag.id)).toEqual([FLOWS_FLAG, ESCALATE_FLAG]);
+    expect(ws.flags.map((flag: { id: string }) => flag.id)).toEqual([FLOWS_FLAG, ESCALATE_FLAG, WS_RESTART_FLAG]);
     expect(flagIn(ws.flags, FLOWS_FLAG)).toEqual({
       id: FLOWS_FLAG,
       scope: "workspace",
@@ -223,12 +224,30 @@ describe("staple labs", () => {
   });
 });
 
+/** A report's workspaces without what only a long-lived server keeps. */
+const withoutRunning = (workspaces: Array<{ flags: Array<Record<string, unknown>> }>) =>
+  workspaces.map((ws) => ({ ...ws, flags: ws.flags.map(({ running: _running, restartPending: _pending, ...flag }) => flag) }));
+
 describe("/api/labs", () => {
+  it("keeps the value a workspace restart flag had when this server opened the workspace", async () => {
+    // This server's first request opens the workspace; neither Labs nor the bootstrap has been read.
+    expect((await http(`/api/settings?ws=${WS}`)).status).toBe(200);
+    await cliJson("labs", "on", WS_RESTART_FLAG, "--ws", WS, "--person");
+    try {
+      const page = await http(`/api/labs?ws=${WS}`);
+      expect(flagIn(page.body.workspaces[0].flags, WS_RESTART_FLAG)).toMatchObject({ stored: true, effective: true, running: false, restartPending: true });
+      // The bootstrap gates on what this server runs with, not on what is stored since.
+      expect((await http("/api/bootstrap")).body.labs.workspaces[WS][WS_RESTART_FLAG]).toBe(false);
+    } finally {
+      await cliJson("labs", "reset", WS_RESTART_FLAG, "--ws", WS, "--person");
+    }
+  });
+
   it("answers the report the CLI prints, for the workspace named", async () => {
     const page = await http(`/api/labs?ws=${WS}`);
     expect(page.status).toBe(200);
     const printed = await cliJson("labs", "--ws", WS);
-    expect(page.body.workspaces).toEqual(printed.workspaces);
+    expect(withoutRunning(page.body.workspaces)).toEqual(printed.workspaces);
     expect(page.body.noLongerExperiments).toEqual(printed.noLongerExperiments);
     // The server keeps the value it started with for a next-start flag.
     expect(flagIn(page.body.computer.flags, RESTART_FLAG)).toMatchObject({ running: false, effective: false });
@@ -243,6 +262,35 @@ describe("/api/labs", () => {
     expect(storedLab(FLOWS_FLAG)).toBeUndefined();
     expect((await http("/api/labs", { op: "toggle", id: FLOWS_FLAG, ws: WS })).body).toMatchObject({ code: "validation" });
     expect((await http("/api/labs", { op: "set", id: FLOWS_FLAG, value: "yes", ws: WS })).body).toMatchObject({ code: "validation" });
+    // A workspace that is not served is refused before anything is written, a computer flag's included.
+    const before = readFileSync(configPath(home), "utf8");
+    expect((await http("/api/labs", { op: "set", id: RESTART_FLAG, value: true, ws: "nosuch" })).status).toBe(404);
+    expect(readFileSync(configPath(home), "utf8")).toBe(before);
+  });
+
+  it("records a page's write under this computer's person when the page names nobody", async () => {
+    for (const actor of [undefined, "ui"]) {
+      const written = await http("/api/labs", { op: "set", id: FLOWS_FLAG, value: true, ws: WS, ...(actor ? { actor } : {}) });
+      expect(flagIn(written.body.workspaces[0].flags, FLOWS_FLAG).changedBy, String(actor)).toBe(PERSON);
+      await http("/api/labs", { op: "reset", id: FLOWS_FLAG, ws: WS });
+    }
+  });
+
+  it("names nobody for a row this build cannot read, and says a reset clears it", async () => {
+    // The newest local event is a reset, which an absent row would be explained by; this row is unreadable instead.
+    await http("/api/labs", { op: "set", id: FLOWS_FLAG, value: true, ws: WS, actor: PERSON });
+    await http("/api/labs", { op: "reset", id: FLOWS_FLAG, ws: WS, actor: PERSON });
+    store.db.prepare("INSERT INTO meta (key, value) VALUES (?, 'not json')").run(`setting:labs.${FLOWS_FLAG}`);
+    store.db.prepare("UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'settings_revision'").run();
+    try {
+      const row = flagIn((await cliJson("labs", "--ws", WS)).workspaces[0].flags, FLOWS_FLAG);
+      expect(row).toMatchObject({ effective: false, unreadable: expect.any(String) });
+      expect(row.changedBy).toBeUndefined();
+      expect((await cli("labs", "--ws", WS)).stdout).toContain(`\`staple labs reset ${FLOWS_FLAG} --ws ${WS} --person\` clears it`);
+    } finally {
+      await cliJson("labs", "reset", FLOWS_FLAG, "--ws", WS, "--person");
+    }
+    expect(storedLab(FLOWS_FLAG)).toBeUndefined();
   });
 
   it("writes a workspace experiment as the person and answers the whole report with its provenance", async () => {
@@ -259,6 +307,7 @@ describe("/api/labs", () => {
     const on = await http("/api/labs", { op: "set", id: RESTART_FLAG, value: true, ws: WS });
     expect(flagIn(on.body.computer.flags, RESTART_FLAG)).toMatchObject({ stored: true, effective: true, running: false, restartPending: true });
     expect(configLabs()).toMatchObject({ [RESTART_FLAG]: true });
+    expect((await http("/api/bootstrap")).body.labs.computer[RESTART_FLAG]).toBe(false);
     const back = await http("/api/labs", { op: "reset", id: RESTART_FLAG, ws: WS });
     expect(flagIn(back.body.computer.flags, RESTART_FLAG).restartPending).toBeUndefined();
   });
@@ -329,7 +378,7 @@ describe("the bootstrap and show_about", () => {
       expect(boot.body.features).toEqual({ [WS]: { planning: true } });
       expect(boot.body.labs).toEqual({
         computer: { [RESTART_FLAG]: false, [COMPUTER_DEPENDENT]: false },
-        workspaces: { [WS]: { [FLOWS_FLAG]: true, [ESCALATE_FLAG]: false, [GRADUATED_FLAG]: true } },
+        workspaces: { [WS]: { [FLOWS_FLAG]: true, [ESCALATE_FLAG]: false, [WS_RESTART_FLAG]: false, [GRADUATED_FLAG]: true } },
       });
     } finally {
       await http("/api/labs", { op: "reset", id: FLOWS_FLAG, ws: WS, actor: PERSON });
@@ -347,9 +396,10 @@ describe("the bootstrap and show_about", () => {
         { id: COMPUTER_DEPENDENT, scope: "computer", stage: "experimental", title: "Fixture computer dependent", effective: false, source: "default", stored: null, lockedBy: "requires" },
         { id: FLOWS_FLAG, scope: "workspace", stage: "experimental", title: "Fixture flows", effective: true, source: "workspace", stored: true, ws: WS },
         { id: ESCALATE_FLAG, scope: "workspace", stage: "beta", title: "Fixture escalate", effective: false, source: "default", stored: null, ws: WS },
+        { id: WS_RESTART_FLAG, scope: "workspace", stage: "experimental", title: "Fixture workspace restart", effective: false, source: "default", stored: null, ws: WS },
       ]);
       const text = JSON.stringify(about.content);
-      expect(text).toContain(`Labs: ${RESTART_FLAG} off (this computer), ${COMPUTER_DEPENDENT} off (this computer), ${FLOWS_FLAG} on (${WS}), ${ESCALATE_FLAG} off (${WS}). Only a person turns these on or off.`);
+      expect(text).toContain(`Labs: ${RESTART_FLAG} off (this computer), ${COMPUTER_DEPENDENT} off (this computer), ${FLOWS_FLAG} on (${WS}), ${ESCALATE_FLAG} off (${WS}), ${WS_RESTART_FLAG} off (${WS}). Only a person turns these on or off.`);
       // An agent still cannot switch one.
       expect((await mcp.call("set_setting", { ws: WS, key: `labs.${FLOWS_FLAG}`, value: false })).isError).toBe(true);
     } finally {
