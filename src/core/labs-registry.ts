@@ -41,6 +41,16 @@
  * its requirements is. Turning a requirement off writes one key: a dependent's stored value is
  * left alone, it reads as paused, and it is on again when the requirement is.
  *
+ * ## The environment
+ *
+ * `STAPLE_LABS` forces flags on or off for one process: `id`, `id=on` or `id=off`, comma
+ * separated. It is read once, when this module loads at process start, and wins over every
+ * store. It is never written anywhere: nothing here or in a store persists an effective value,
+ * so a forced flag reads `source: "env"`, `lockedBy: "env"` in this process and its stored value
+ * is untouched. An entry this build cannot apply (an unknown or retired id, a flag that has
+ * left the experiment stages, a malformed entry, one repeated later) is ignored and listed by
+ * `labsEnvironment()` for the surfaces that report it.
+ *
  * This module touches no store. Its readers are handed what each store holds
  * (`FlagSources`); an absent or unreadable value reads as off.
  */
@@ -362,7 +372,11 @@ export interface FlagSources {
   readonly workspace?: FlagStoreReader | null;
   /** This computer's `config.json` flags. */
   readonly computer?: FlagStoreReader | null;
-  /** Process-local overrides, forced on or off. They win over every store. */
+  /**
+   * Process-local overrides, forced on or off. They win over every store. Absent: this
+   * process's `STAPLE_LABS` (`labsEnvironment`), so a caller cannot forget a flag forced off.
+   * A map, empty included, replaces it.
+   */
   readonly env?: ReadonlyMap<string, boolean>;
   /** For `next-start` flags: the value this process read when it started. */
   readonly running?: ReadonlyMap<string, boolean>;
@@ -447,7 +461,7 @@ function evaluate(id: string, sources: FlagSources, memo: Map<string, FlagState>
     ? safeRead(reader, id)
     : { state: "unreadable", reason: flag.scope === "workspace" ? "no workspace was read for this flag" : "this computer's flags were not read" };
   const stored = read.state === "set" ? read.value : null;
-  const forced = sources.env?.get(id);
+  const forced = (sources.env ?? labsEnvironment().overrides).get(id);
 
   let own: boolean;
   let source: FlagSource;
@@ -515,4 +529,116 @@ export function flagRecordReader(record: Readonly<Record<string, unknown>> | nul
         : { state: "unreadable", reason: `stored value for "${labFlagKey(id)}" is not true or false` };
     },
   };
+}
+
+// ---------------------------------------------------------------- STAPLE_LABS
+
+/** Why an entry of `STAPLE_LABS` is not applied. */
+export type LabsEnvIgnoredReason = "malformed" | "unknown" | "left" | "graduated" | "retired" | "repeated";
+
+/** One entry of `STAPLE_LABS` this process does not apply. */
+export interface LabsEnvIgnored {
+  /** The entry as written, trimmed. */
+  readonly entry: string;
+  /** The id it names, or null when it names none this grammar reads. */
+  readonly id: string | null;
+  readonly reason: LabsEnvIgnoredReason;
+  /** One sentence for `staple labs` and `staple doctor`. */
+  readonly message: string;
+}
+
+/** `STAPLE_LABS` as this process applies it. */
+export interface LabsEnvironment {
+  /** The variable as read at process start, or null when it was not set. */
+  readonly raw: string | null;
+  /** The flags it forces, `id -> on`, in the order written. Experiments of this build only. */
+  readonly overrides: ReadonlyMap<string, boolean>;
+  /** The entries it does not apply, in the order written. */
+  readonly ignored: readonly LabsEnvIgnored[];
+}
+
+/**
+ * Read a `STAPLE_LABS` value against this build's registry: comma-separated `id` (on),
+ * `id=on` or `id=off`. Spaces around an entry, its id and its value are ignored, `on`/`off` in
+ * any case, an empty entry is skipped. Ids are matched exactly, as the registry keys them. An
+ * id named twice takes its last entry. Nothing here refuses: an entry that cannot be applied is
+ * listed in `ignored` and the rest still apply.
+ */
+export function parseLabsEnv(raw: string | null | undefined): LabsEnvironment {
+  const entries: Array<{ at: number; entry: string; id: string; on: boolean }> = [];
+  const ignored: Array<{ at: number; item: LabsEnvIgnored }> = [];
+  (raw ? raw.split(",") : []).forEach((text, at) => {
+    const entry = text.trim();
+    if (entry === "") return;
+    const eq = entry.indexOf("=");
+    const id = (eq < 0 ? entry : entry.slice(0, eq)).trim();
+    const value = eq < 0 ? "on" : entry.slice(eq + 1).trim().toLowerCase();
+    if (!LAB_ID_PATTERN.test(id)) {
+      ignored.push({ at, item: { entry, id: null, reason: "malformed", message: `${JSON.stringify(entry)} does not name an experiment; write id, id=on or id=off` } });
+    } else if (value !== "on" && value !== "off") {
+      ignored.push({ at, item: { entry, id, reason: "malformed", message: `${JSON.stringify(entry)} sets ${id} to ${JSON.stringify(value)}; write ${id}=on or ${id}=off` } });
+    } else {
+      entries.push({ at, entry, id, on: value === "on" });
+    }
+  });
+
+  const last = new Map<string, number>();
+  entries.forEach((item, index) => last.set(item.id, index));
+  const overrides = new Map<string, boolean>();
+  entries.forEach((item, index) => {
+    const skip = (reason: LabsEnvIgnoredReason, message: string): void => {
+      ignored.push({ at: item.at, item: { entry: item.entry, id: item.id, reason, message } });
+    };
+    if (last.get(item.id) !== index) return skip("repeated", `${JSON.stringify(item.entry)} is replaced by a later entry for ${item.id}`);
+    const flag = byId.get(item.id);
+    if (!flag) {
+      const gone = retiredById.get(item.id);
+      return gone
+        ? skip("left", `${item.id} left Labs in ${gone.in} (${gone.outcome}); nothing reads it`)
+        : skip("unknown", `${item.id} is not an experiment this staple knows${caseTwin(item.id)}`);
+    }
+    if (flag.stage === "graduated") return skip("graduated", `${item.id} graduated in ${flag.graduatedIn} and is on for everybody`);
+    if (flag.stage === "retired") return skip("retired", `${item.id} was retired in ${flag.removedIn} and is off for everybody`);
+    overrides.set(item.id, item.on);
+  });
+
+  return {
+    raw: raw ?? null,
+    overrides,
+    ignored: ignored.sort((a, b) => a.at - b.at).map(({ item }) => item),
+  };
+}
+
+/** "; did you mean <id>?" for an id that differs from a known one only in case (ids never do). */
+function caseTwin(id: string): string {
+  const twin = flags.find((flag) => flag.id.toLowerCase() === id.toLowerCase());
+  return twin ? `; did you mean ${twin.id}?` : "";
+}
+
+/** Read once, as this module loads: a process's `STAPLE_LABS` is the one it started with. */
+let labsEnvRaw: string | null = process.env.STAPLE_LABS ?? null;
+/** Judged against the registry as it stood; again only if a test registers a flag after. */
+let labsEnvParsed: { readonly flags: number; readonly env: LabsEnvironment } | null = null;
+
+/**
+ * This process's `STAPLE_LABS`, as read at start: the overrides every evaluation applies unless
+ * it is handed its own, and the entries it ignores. Process-local; nothing persists it.
+ */
+export function labsEnvironment(): LabsEnvironment {
+  if (labsEnvParsed === null || labsEnvParsed.flags !== flags.length) {
+    labsEnvParsed = { flags: flags.length, env: parseLabsEnv(labsEnvRaw) };
+  }
+  return labsEnvParsed.env;
+}
+
+/**
+ * TEST ONLY: replace the `STAPLE_LABS` this process read at start, `undefined` or null for
+ * unset. Answers the value it replaced. Refused outside a test process.
+ */
+export function overrideLabsEnvForTests(raw: string | null | undefined): string | null {
+  if (!inTestProcess()) throw new Error("labs registry: overrideLabsEnvForTests is for tests; STAPLE_LABS is read once at process start");
+  const previous = labsEnvRaw;
+  labsEnvRaw = raw ?? null;
+  labsEnvParsed = null;
+  return previous;
 }

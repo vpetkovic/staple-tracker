@@ -155,7 +155,7 @@ export const SEED_SETTINGS: WorkspaceSettings = SEED;
  * every accessor below is total over that.
  */
 export type SettingScope = "workspace" | "global";
-export type SettingValueSource = "default" | "workspace" | "config";
+export type SettingValueSource = "default" | "workspace" | "config" | "env";
 export type SettingCategoryEditor = "fields" | "statuses" | "kinds";
 
 export interface SettingCategoryView {
@@ -197,6 +197,10 @@ export interface SettingValueView {
   source: SettingValueSource;
   version: number;
   redacted?: true;
+  /** `source: "env"` only: forced by the server's `STAPLE_LABS`; the switch cannot move. */
+  lockedBy?: "env";
+  /** `source: "env"` only: what is stored, null when nothing is. */
+  stored?: unknown;
 }
 
 /** One op in a `putSettings("settings", …)` batch — the mirror of the store's `SettingOp`. */

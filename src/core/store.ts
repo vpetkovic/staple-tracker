@@ -86,8 +86,8 @@ import {
   settingKeyFromMetaKey,
   settingMetaKey,
   settingRegistryGeneration,
-  settingValueView,
   validateSettingValue,
+  workspaceSettingView,
   WORKSPACE_SETTING_META_PREFIX,
   type QueuePolicy,
   type SettingValueView,
@@ -2489,10 +2489,7 @@ export class WorkspaceStore {
    */
   settingValue(key: string): SettingValueView {
     const definition = requireSettingDefinition(key, "workspace");
-    const stored = this.storedSetting(key);
-    return stored
-      ? settingValueView(definition, stored.value, "workspace")
-      : settingValueView(definition, definition.default, "default");
+    return workspaceSettingView(definition, this.storedSetting(key));
   }
 
   /** The decoded stored value of a registered key, or undefined; throws that key's refusal when its row is unreadable. */
@@ -2513,12 +2510,7 @@ export class WorkspaceStore {
     const snapshot = this.settings();
     return settingDefinitionsFor("workspace")
       .filter((definition) => !snapshot.unreadable.has(definition.key))
-      .map((definition) => {
-        const stored = snapshot.values.get(definition.key);
-        return stored
-          ? settingValueView(definition, stored.value, "workspace")
-          : settingValueView(definition, definition.default, "default");
-      });
+      .map((definition) => workspaceSettingView(definition, snapshot.values.get(definition.key)));
   }
 
   /**
@@ -2711,7 +2703,7 @@ export class WorkspaceStore {
         payload: { value: next },
         actor: actor ?? null,
       });
-      return settingValueView(definition, next, "workspace");
+      return workspaceSettingView(definition, { value: next });
     });
   }
 
@@ -2786,7 +2778,7 @@ export class WorkspaceStore {
           actor: actor ?? null,
         });
       }
-      return settingValueView(definition, definition.default, "default");
+      return workspaceSettingView(definition, undefined);
     });
   }
 

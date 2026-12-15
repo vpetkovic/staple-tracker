@@ -3395,7 +3395,10 @@ async function main() {
       const shown = (value: unknown) =>
         typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
       const line = (view: SettingValueView) =>
-        console.log(`${view.key} = ${view.redacted ? "<redacted>" : shown(view.value)}  (${view.source})`);
+        console.log(
+          `${view.key} = ${view.redacted ? "<redacted>" : shown(view.value)}  (${view.source})` +
+            (view.source === "env" ? `  locked by STAPLE_LABS; stored ${view.stored === null ? "nothing" : shown(view.stored)}` : ""),
+        );
       switch (sub) {
         case "ls": {
           const views = store.settingValues();
