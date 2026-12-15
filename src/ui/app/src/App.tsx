@@ -84,6 +84,7 @@ import {
   type ShellUrlState,
 } from "@/lib/session-url";
 import {
+  addFolderFromSearch,
   loadLastWorkspace,
   loadRememberedWorkspace,
   rememberLastWorkspace,
@@ -247,6 +248,8 @@ export function App() {
     return linkWorkspace(window.location.search) || new URLSearchParams(window.location.search).get("ws")?.trim() || "";
   });
   const [ws, setWsState] = useState(() => initialUrl?.ws ?? initialExplicitWs);
+  /** `?add=<folder>` (bare `staple` outside a Git checkout): Workspaces, with Add workspace open on it. */
+  const [initialAddFolder] = useState(() => (typeof window === "undefined" ? null : addFolderFromSearch(window.location.search)));
   /**
    * When the address names neither a page (`view`) nor a workspace (`ws`), the opening
    * workspace is decided by `machine.startupWorkspace` once `/api/bootstrap` reports the hub's
@@ -742,14 +745,14 @@ export function App() {
       correcting.current = true;
       setWsState(openingWs);
     }
-    // An empty list opens on Workspaces, where the first run is (an address naming a view never gets here).
-    const openingView = startupView({ mode: bootstrap.data.mode, workspaces: bootstrap.data.workspaces });
+    // An empty list opens on Workspaces, where the first run is, and so does `?add=` (an address naming a view never gets here).
+    const openingView = startupView({ mode: bootstrap.data.mode, workspaces: bootstrap.data.workspaces, adding: initialAddFolder !== null });
     if (openingView !== null && openingView !== view) {
       correcting.current = true;
       setView(openingView);
     }
     setStartupResolved(true);
-  }, [startupResolved, bootstrap.data, ws, view]);
+  }, [startupResolved, bootstrap.data, ws, view, initialAddFolder]);
 
   // An explicit hub link that landed on a valid workspace (or All workspaces) counts as the
   // last workspace used; an unknown workspace that gets corrected away does not overwrite it.
@@ -1007,14 +1010,14 @@ export function App() {
         {/* The project dialog (migration 009): opened from the rail's `+` and each project's gear. */}
         <MountBoundary label="Project settings" placement="overlay"><ProjectDialogMount /></MountBoundary>
         {/* Add, find or locate a workspace: opened from the switcher's footer, the palette and the Workspaces page. */}
-        <MountBoundary label="Add workspace" placement="overlay"><WorkspaceDialogMount /></MountBoundary>
+        <MountBoundary label="Add workspace" placement="overlay"><WorkspaceDialogMount addFolder={hubMode ? initialAddFolder : null} /></MountBoundary>
         {/* `?join=<link>`: join a shared workspace from a link, on any page, even with no workspace. */}
         <LinkJoinMount hubMode={hubMode} />
         {/* The Inbox notification: raises a desktop notification for a new row while its setting is on. */}
         <AttentionNotifier />
       </>
     ),
-    [hubMode],
+    [hubMode, initialAddFolder],
   );
   const shell = useMemo(() => {
     if (!viewName) return null;

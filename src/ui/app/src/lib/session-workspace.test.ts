@@ -7,6 +7,7 @@ import { currentWorkspace, isAllWorkspaces, scopeName, type WorkspaceScope } fro
 import {
   LAST_WORKSPACE_KEY,
   TARGET_WORKSPACE_KEY,
+  addFolderFromSearch,
   asksForWorkspace,
   defaultTargetWorkspace,
   loadLastWorkspace,
@@ -15,7 +16,9 @@ import {
   rememberLastWorkspace,
   rememberWorkspace,
   resolveStartupWorkspace,
+  startupView,
   startupWorkspaceValue,
+  withoutAddFolder,
 } from "./session-workspace";
 
 const WORKSPACES = [
@@ -212,5 +215,31 @@ describe("resolving the startup workspace on fresh open", () => {
         lastWorkspace: "",
       }),
     ).toBe("all");
+  });
+});
+
+describe("?add=<folder>, the folder bare staple was started in", () => {
+  it("reads the folder from the address, and only a path from / or ~", () => {
+    expect(addFolderFromSearch("?add=%2Fsrv%2Fcode%2Facme-notes")).toBe("/srv/code/acme-notes");
+    expect(addFolderFromSearch("?token=t&add=/srv/code/acme%20notes")).toBe("/srv/code/acme notes");
+    expect(addFolderFromSearch("?add=~/code/acme-notes")).toBe("~/code/acme-notes");
+    expect(addFolderFromSearch("?add=%20/srv/code%20")).toBe("/srv/code");
+    expect(addFolderFromSearch("?add=code/acme-notes")).toBeNull();
+    expect(addFolderFromSearch("?add=")).toBeNull();
+    expect(addFolderFromSearch("?ws=staple")).toBeNull();
+    expect(addFolderFromSearch("")).toBeNull();
+  });
+
+  it("takes add out of the address and keeps everything else", () => {
+    expect(withoutAddFolder("http://localhost:4400/?add=%2Fsrv%2Fcode&token=t#top")).toBe("/?token=t#top");
+    expect(withoutAddFolder("http://localhost:4400/?token=t&add=%2Fsrv%2Fcode&view=workspaces")).toBe("/?token=t&view=workspaces");
+    expect(withoutAddFolder("http://localhost:4400/?add=%2Fsrv%2Fcode")).toBe("/");
+  });
+
+  it("opens a page for every workspace on Workspaces, whatever the list holds, and never a page for one", () => {
+    expect(startupView({ mode: "hub", workspaces: WORKSPACES, adding: true })).toBe("workspaces");
+    expect(startupView({ mode: "hub", workspaces: [], adding: true })).toBe("workspaces");
+    expect(startupView({ mode: "hub", workspaces: WORKSPACES, adding: false })).toBeNull();
+    expect(startupView({ mode: "workspace", workspaces: [], adding: true })).toBeNull();
   });
 });
