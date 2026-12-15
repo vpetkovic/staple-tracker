@@ -233,7 +233,7 @@ describe("POST /api/fs/list", () => {
     expect((await post("/api/fs/list", {})).body.path).toBe(homeDir);
     expect((await post("/api/fs/list", { path: "~/shortcut" })).body.path).toBe(real);
     const relativePath = await post("/api/fs/list", { path: "code" });
-    expect(relativePath.status).toBe(409);
+    expect(relativePath.status).toBe(400);
     expect(relativePath.body.detail.reason).toBe("relative");
   });
 
@@ -245,7 +245,7 @@ describe("POST /api/fs/list", () => {
     expect(missing.status).toBe(404);
     expect(missing.body.detail.reason).toBe("not_found");
     const file = await post("/api/fs/list", { path: join(at, "file.txt") });
-    expect(file.status).toBe(409);
+    expect(file.status).toBe(400);
     expect(file.body.detail.reason).toBe("not_directory");
     if (asRoot) return; // root reads everything; the refusal cannot be staged
     const locked = folder("browse", "locked");
@@ -486,6 +486,43 @@ describe("POST /api/hub/workspaces/inspect: every verdict, and nothing written",
   });
 });
 
+describe("inspect gives nothing away and leaves the folder as it was", () => {
+  it("never answers with the name of a file a link points at", async () => {
+    writeFileSync(join(homeDir, "code", "salary-2026.xlsx"), "private");
+    symlinkSync(join(homeDir, "code", "salary-2026.xlsx"), join(homeDir, "code", "innocent"));
+    await start();
+    const { body } = await inspect({ path: "~/code/innocent" });
+    expect(body.verdict).toMatchObject({ classification: "not_found", cause: "not_directory", path: join(homeDir, "code", "innocent") });
+    expect(JSON.stringify(body)).not.toContain("salary");
+  });
+
+  it("writes no file in a folder it looks into, current or older layout", async () => {
+    workspace("existing", 2);
+    withHub((hub) => hub.unregister("existing"));
+    const legacyDb = workspace("older", 1);
+    withHub((hub) => hub.unregister("older"));
+    mkdirSync(join(homeDir, "code", "older", ".tasks"));
+    renameSync(legacyDb, join(homeDir, "code", "older", ".tasks", "tasks.db"));
+    await start();
+    const before = tree(join(homeDir, "code"));
+    expect((await inspect({ path: "~/code/existing" })).body.verdict.classification).toBe("register");
+    expect((await inspect({ path: "~/code/older" })).body.verdict.classification).toBe("legacy");
+    expect((await inspect({ intent: "add", path: "~/code/older" })).body.verdict.stats).toEqual({ tasks: 1, lastChange: expect.any(String) });
+    expect(tree(join(homeDir, "code"))).toEqual(before);
+  });
+
+  it("lists only the files it will write: a guide already there is kept, not written", async () => {
+    const dir = folder("clone");
+    mkdirSync(join(dir, ".staple"));
+    writeFileSync(join(dir, ".staple", "AGENTS.md"), "# committed guide");
+    await start();
+    const { body } = await inspect({ path: dir });
+    expect(body.verdict.writes.map((w: { role: string }) => w.role)).toEqual(["database", "gitignore"]);
+    const added = await post("/api/hub/workspaces/add", { ticket: body.ticket.id, digest: body.ticket.digest });
+    expect(added.body).toMatchObject({ guideWritten: false, gitignoreWritten: true });
+  });
+});
+
 describe("POST /api/hub/workspaces/add", () => {
   it("creates what the preview showed, with its prefix, and the server serves it at once", async () => {
     const dir = folder("acme-app");
@@ -511,7 +548,7 @@ describe("POST /api/hub/workspaces/add", () => {
     await start();
     const { body: first } = await inspect({ path: "~/code/acme-app" });
     const wrong = await post("/api/hub/workspaces/add", { ticket: first.ticket.id, digest: "0".repeat(64) });
-    expect(wrong.status).toBe(409);
+    expect(wrong.status).toBe(400);
     expect(wrong.body.detail.reason).toBe("consent_digest");
     // The refused attempt spent it.
     expect((await post("/api/hub/workspaces/add", { ticket: first.ticket.id, digest: first.ticket.digest })).status).toBe(404);
@@ -547,6 +584,7 @@ describe("POST /api/hub/workspaces/add", () => {
     initWorkspace({ dir, slug: "someone-else" }).store.db.close();
     const refused = await post("/api/hub/workspaces/add", { ticket: preview.ticket.id, digest: preview.ticket.digest });
     expect(refused.status).toBe(409);
+    expect(refused.body.detail.reason).toBe("changed");
     expect(refused.body.detail.verdict.classification).toBe("registered");
   });
 
@@ -576,7 +614,7 @@ describe("POST /api/hub/workspaces/add", () => {
     folder("fresh");
     const { body: c } = await inspect({ path: "~/code/fresh" });
     const notLegacy = await post("/api/hub/workspaces/add", { ticket: c.ticket.id, digest: c.ticket.digest, migrate: true });
-    expect(notLegacy.status).toBe(409);
+    expect(notLegacy.status).toBe(400);
     expect(notLegacy.body.code).toBe("validation");
   });
 
@@ -623,7 +661,7 @@ describe("POST /api/hub/workspaces/locate", () => {
     expect((await get("/api/bootstrap")).body.workspaces).toEqual([{ slug: "field-notes", prefix: "FIE" }]);
 
     const available = await inspect({ intent: "locate", target: "field-notes", path: "~/code/field-notes" });
-    expect(available.status).toBe(409);
+    expect(available.status).toBe(400);
     expect(available.body.detail.reason).toBe("available");
   });
 
@@ -677,6 +715,49 @@ describe("Find in a folder", () => {
     expect(existsSync(a) && existsSync(b)).toBe(true);
   });
 
+  it("adds what is in the folder now: a database swapped in since the search is refused", async () => {
+    workspace("alpha");
+    const zulu = workspace("zulu");
+    withHub((hub) => {
+      hub.unregister("alpha");
+      hub.unregister("zulu");
+    });
+    await start();
+    let job = (await post("/api/hub/discover", { path: "~/code/alpha" })).body.job;
+    for (let tries = 0; job.state === "running" && tries < 200; tries += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+      job = (await post("/api/hub/discover/status", { id: job.id })).body.job;
+    }
+    expect(job.candidates.map((c: { slug: string }) => c.slug)).toEqual(["alpha"]);
+    const alphaDb = join(homeDir, "code", "alpha", ".staple", "staple.db");
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${alphaDb}${suffix}`, { force: true });
+    copyFileSync(zulu, alphaDb);
+    const registered = await post("/api/hub/discover/register", { id: job.id, dirs: [join(homeDir, "code", "alpha")] });
+    expect(registered.body.registered).toEqual([]);
+    expect(registered.body.failed).toMatchObject([{ slug: "alpha", state: "changed" }]);
+    expect(withHub((hub) => hub.findBySlug("alpha"))).toBeUndefined();
+  });
+
+  it("will not put a workspace in the home folder on the list, as inspect will not", async () => {
+    const made = workspace("seed");
+    withHub((hub) => hub.unregister("seed"));
+    mkdirSync(join(homeDir, ".staple"));
+    copyFileSync(made, join(homeDir, ".staple", "staple.db"));
+    rmSync(join(homeDir, "code", "seed"), { recursive: true, force: true });
+    await start();
+    expect((await inspect({ path: "~" })).body.verdict.classification).toBe("unsafe");
+    let job = (await post("/api/hub/discover", { path: "~" })).body.job;
+    for (let tries = 0; job.state === "running" && tries < 200; tries += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+      job = (await post("/api/hub/discover/status", { id: job.id })).body.job;
+    }
+    expect(job.candidates).toMatchObject([{ dir: homeDir, registrable: false }]);
+    const registered = await post("/api/hub/discover/register", { id: job.id, dirs: [homeDir] });
+    expect(registered.body.registered).toEqual([]);
+    expect(registered.body.failed).toMatchObject([{ dir: homeDir, state: "unregistered" }]);
+    expect(withHub((hub) => hub.list())).toEqual([]);
+  });
+
   it("stops when cancelled, and will not add from a search still running", async () => {
     const at = folder("wide");
     for (let i = 0; i < 40; i += 1) for (let j = 0; j < 40; j += 1) mkdirSync(join(at, `d${i}`, `e${j}`), { recursive: true });
@@ -713,7 +794,7 @@ describe("GET /api/hub/workspaces", () => {
     const { status, body } = await get("/api/hub/workspaces");
     expect(status).toBe(200);
     const bySlug = Object.fromEntries(body.workspaces.map((w: { slug: string }) => [w.slug, w]));
-    expect(bySlug["acme-app"]).toMatchObject({ state: "available", folder: join(homeDir, "code", "acme-app"), displayPath: "~/code/acme-app", layout: "current", git: true, tasks: 3, open: 3, sync: { state: "disconnected" } });
+    expect(bySlug["acme-app"]).toMatchObject({ state: "available", folder: join(homeDir, "code", "acme-app"), displayPath: "~/code/acme-app", layout: "current", git: true, tasks: 3, open: 3, sync: { state: "disconnected", auto: false, members: null } });
     expect(bySlug.gone).toMatchObject({ state: "missing", tasks: null });
     expect(bySlug.away).toMatchObject({ state: "absent", path: null, folder: null });
     expect(bySlug.broken.state).toBe("unreadable");

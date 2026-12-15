@@ -23,7 +23,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, dirname, sep } from "node:path";
 import { previewAdd } from "../commands/add.js";
-import { classifyCandidates } from "../core/discovery.js";
+import { classifyCandidates, WorkspaceScan, type RawCandidate } from "../core/discovery.js";
 import { displayHostPath, expandHostPath, listFolders, probeFolder } from "../core/folder-list.js";
 import { Hub, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
 import { repairHubRegistration } from "../core/hub-repair.js";
@@ -214,6 +214,17 @@ function folderOf(entry: WorkspaceEntry): string | null {
   return dirname(entry.path);
 }
 
+/** What is in `dir` right now, read as a search reads it (this folder only), or null for nothing. */
+function readCandidate(dir: string): RawCandidate | null {
+  try {
+    const scan = new WorkspaceScan({ root: dir, maxDepth: 0 });
+    scan.step(1);
+    return scan.report.candidates.find((c) => c.dir === dir) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function realOrNull(path: string): string | null {
   try {
     return realpathSync.native(path);
@@ -377,22 +388,28 @@ export function createWorkspaceRoutes(deps: WorkspaceRoutesDeps) {
         throw new StapleError("conflict", "That search is still running. Stop it, or wait for it to finish, then add what it found.", { reason: "running" });
       }
       const registered: Array<{ dir: string; slug: string; prefix: string; path: string; outcome: string }> = [];
-      const failed: Array<{ dir: string; slug: string | null; reason: string }> = [];
+      /** `state` says why without words: the candidate's state, or `missing` / `changed` / `failed`. */
+      const failed: Array<{ dir: string; slug: string | null; state: string; reason: string }> = [];
       for (const dir of new Set(dirs as string[])) {
-        const raw = jobs.candidate(body.id, dir);
-        if (!raw) {
-          failed.push({ dir, slug: null, reason: "This search did not find a workspace in that folder." });
+        const found = jobs.candidate(body.id, dir);
+        if (!found) {
+          failed.push({ dir, slug: null, state: "missing", reason: "This search did not find a workspace in that folder." });
           continue;
         }
-        const [candidate] = classifyCandidates([raw], registryViewOf(deps.entries()));
+        // The folder as it is now, not as the search saw it: a database swapped in between is not what was chosen.
+        const now = readCandidate(dir);
+        if (now === null || now.dbPath !== found.dbPath || now.slug !== found.slug || now.prefix !== found.prefix || now.layout !== found.layout) {
+          failed.push({ dir, slug: found.slug, state: "changed", reason: "The workspace in this folder changed since the search. Search again." });
+          continue;
+        }
+        const [candidate] = classifyCandidates([now], registryViewOf(deps.entries()));
         if (!candidate!.registrable) {
-          failed.push({ dir, slug: candidate!.slug, reason: candidate!.reason });
+          failed.push({ dir, slug: candidate!.slug, state: candidate!.state, reason: candidate!.reason });
           continue;
         }
         const outcome = repairHubRegistration({ slug: candidate!.slug!, prefix: candidate!.prefix!, dbPath: candidate!.dbPath!, kind: "repo" });
-        if (outcome.error) failed.push({ dir, slug: candidate!.slug, reason: outcome.error });
+        if (outcome.error) failed.push({ dir, slug: candidate!.slug, state: "failed", reason: outcome.error });
         else registered.push({ dir, slug: candidate!.slug!, prefix: candidate!.prefix!, path: outcome.pathAfter, outcome: outcome.outcome });
-        deps.reconcile();
       }
       return { registered, failed, registryVersion: deps.reconcile() };
     },
@@ -422,7 +439,8 @@ export interface WorkspaceInventoryRow {
   git: boolean;
   addedAt: string;
   lastSeenAt: string | null;
-  sync: { state: string; auto: boolean } | null;
+  /** Its sync connection here, and how many people share it (from the members cache; null when unknown). */
+  sync: { state: string; auto: boolean; members: number | null } | null;
   /** From the workspace itself, when this server has it open. */
   tasks: number | null;
   open: number | null;
@@ -433,7 +451,7 @@ export interface WorkspaceInventoryRow {
 export function inventoryRow(
   entry: WorkspaceEntry,
   opened: { store: WorkspaceStore } | { problem: string } | null,
-  sync: { state: string; auto: boolean } | null,
+  sync: WorkspaceInventoryRow["sync"],
   hasGit: (folder: string) => boolean,
 ): WorkspaceInventoryRow {
   const absent = isAbsentRow(entry);

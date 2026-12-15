@@ -107,7 +107,7 @@ import { adoptRegistry, exportRegistry } from "../core/cloud/hub-registry.js";
  * `test/ui-cloud-workspace-actions.test.ts` drives them in single-workspace mode
  * for that reason and no other.
  */
-import { listHubWorkspaces, reconcileRepositoryIds, type HubWorkspace } from "../core/cloud/hub-scope.js";
+import { describeWorkspace, listHubWorkspaces, reconcileRepositoryIds, type HubWorkspace } from "../core/cloud/hub-scope.js";
 import { buildHubConnectPreview, type HubConnectEntry } from "../core/cloud/hub-preview.js";
 import { performHubConnect, performHubDisconnect } from "../core/cloud/hub-connect.js";
 import { syncAllWorkspaces } from "../core/cloud/hub-sync.js";
@@ -160,7 +160,7 @@ import { readConnection, setConsent } from "../core/cloud/connection.js";
 import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.js";
 /** Folder browsing, inspect/add, locate and Find in a folder (`workspace-routes.ts`). */
 import { BodyError, createWorkspaceRoutes, inventoryRow, WORKSPACE_SETUP_POST_ROUTES } from "./workspace-routes.js";
-import { membersCachePath } from "../core/cloud/members-cache.js";
+import { membersCachePath, readMembersCache } from "../core/cloud/members-cache.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { readDriver } from "../core/run-attachment.js";
@@ -1729,6 +1729,16 @@ export function startUiServer(options: UiOptions): UiHandle {
         deny(res, 400, "validation", error.message);
         return;
       }
+      /**
+       * A request these routes cannot act on as asked (a relative path, a file, a consent that
+       * does not match its preview) is 400 here, so that 409 means only that something changed
+       * or is in the way: the folder or the list moved since the preview, or a search is busy.
+       */
+      if (error instanceof StapleError && error.code === "validation") {
+        const envelope = errorEnvelope(error);
+        json(res, 400, { error: envelope.message, message: envelope.message, code: envelope.code, detail: envelope.detail, retryable: envelope.retryable });
+        return;
+      }
       throw error;
     }
   }
@@ -1739,9 +1749,19 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   function workspaceInventory(req: IncomingMessage) {
     const entries = hubEntries(true);
-    const sync = new Map<string, { state: string; auto: boolean }>();
+    const sync = new Map<string, { state: string; auto: boolean; members: number | null }>();
     try {
-      for (const row of hubCloudReport(stapleHome()).workspaces) sync.set(row.slug, { state: row.state, auto: row.auto });
+      // From the list already read: the report reads connection records and no hub.
+      const home = stapleHome();
+      const report = hubCloudReport(home, {
+        workspaces: entries.map((entry) => describeWorkspace(entry)),
+        crossLinks: 0,
+        registry: { hubId: null, connected: false, endpoint: null, disclosure: "", consent: false, backup: false },
+      });
+      for (const row of report.workspaces) {
+        const members = row.repositoryId === null ? null : (readMembersCache(home, row.repositoryId)?.members.length ?? null);
+        sync.set(row.slug, { state: row.state, auto: row.auto, members });
+      }
     } catch {
       // A list that will not report sync still lists; the rows carry `sync: null`.
     }
@@ -2351,8 +2371,8 @@ export function startUiServer(options: UiOptions): UiHandle {
            * the shared prefix, and a `startsWith("/api/cloud/")` family rule
            * would make all three cross-origin-writable in one line.
            *
-           * `/api/hub/unregister` is the only `/api/hub/` route and is still
-           * named rather than prefixed, so that adding a `/api/hub/…` READ later
+           * `/api/hub/unregister` is named rather than prefixed, like every
+           * `/api/hub/` route, so that a `/api/hub/…` READ (`/api/hub/workspaces`)
            * does not inherit a write pin nobody asked for.
            */
           url.pathname === "/api/cloud/workspace/connect/preview" ||

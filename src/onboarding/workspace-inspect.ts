@@ -27,7 +27,7 @@ import { displayHostPath, expandHostPath, probeFolder } from "../core/folder-lis
 import { absentRowRefusal, firstFreePrefix, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
 import { currentDbPathFor, normalizePath, type LayoutReport } from "../core/path-migration.js";
 import { readWorkspaceManifest } from "../core/repo-identity.js";
-import { openSqlite } from "../core/sqlite.js";
+import { openSqlitePeek } from "../core/sqlite.js";
 import { assertInTestSandbox } from "../core/test-sandbox.js";
 import { StapleError } from "../core/types.js";
 import { describeWorkspaceTarget } from "../core/workspace-target.js";
@@ -127,7 +127,7 @@ function rowOf(entry: WorkspaceEntry): ListedRow {
 function statsOf(dbPath: string): WorkspaceVerdict["stats"] {
   try {
     assertInTestSandbox(dbPath, "workspace database");
-    const db = openSqlite(dbPath, { readOnly: true });
+    const db = openSqlitePeek(dbPath);
     try {
       const row = db.prepare("SELECT COUNT(*) AS n, MAX(updated_at) AS last FROM issues WHERE kind NOT IN ('idea', 'milestone')").get() as
         | { n: number; last: string | null }
@@ -198,13 +198,17 @@ function verdict(
   };
 }
 
-/** The files creating a workspace in `dir` writes. */
+/**
+ * The files creating a workspace in `dir` writes: the database, and the guide and ignore file
+ * unless they are already there (a clone carries them; `initWorkspace` keeps what it finds).
+ */
 function createWrites(dir: string): WorkspaceVerdict["writes"] {
-  return [
-    { path: currentDbPathFor(dir), role: "database", optional: false },
-    { path: join(dir, ".staple", "AGENTS.md"), role: "guide", optional: false },
-    { path: join(dir, ".staple", ".gitignore"), role: "gitignore", optional: true },
-  ];
+  const writes: WorkspaceVerdict["writes"] = [{ path: currentDbPathFor(dir), role: "database", optional: false }];
+  const guide = join(dir, ".staple", "AGENTS.md");
+  const ignore = join(dir, ".staple", ".gitignore");
+  if (!existsSync(guide)) writes.push({ path: guide, role: "guide", optional: false });
+  if (!existsSync(ignore)) writes.push({ path: ignore, role: "gitignore", optional: true });
+  return writes;
 }
 
 /**
@@ -245,7 +249,8 @@ function inspectGlobal(slugInput: string, entries: readonly WorkspaceEntry[]): W
 function unreadableFolder(intent: WorkspaceVerdict["intent"], typed: string): { verdict: WorkspaceVerdict } | { dir: string } {
   const probe = probeFolder(typed);
   if (probe.kind === "not_found") return { verdict: verdict(intent, typed, "not_found", { reason: "No folder at this path.", cause: "no_folder" }) };
-  if (probe.kind === "not_directory") return { verdict: verdict(intent, probe.path, "not_found", { reason: "This is a file, not a folder.", cause: "not_directory" }) };
+  // The path as typed: a link to a file must not answer with the file's own name.
+  if (probe.kind === "not_directory") return { verdict: verdict(intent, typed, "not_found", { reason: "This is a file, not a folder.", cause: "not_directory" }) };
   if (probe.kind === "denied") return { verdict: verdict(intent, probe.path, "denied", { reason: "Staple cannot read this folder.", cause: "permission" }) };
   return { dir: probe.path };
 }

@@ -40,9 +40,10 @@ import { describeLayout, journalPathFor, normalizePath, type MigrationJournal } 
 import { existsSync } from "node:fs";
 import { readMeta } from "./open.js";
 import { WorkspaceStore } from "./store.js";
-import { openSqlite } from "./sqlite.js";
+import { openSqlitePeek } from "./sqlite.js";
 import { StapleError } from "./types.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
+import { unsafeWorkspaceTarget } from "./workspace-target.js";
 
 /**
  * Directories a scan never enters.
@@ -137,7 +138,8 @@ function identityOf(dbPath: string): { slug: string | null; prefix: string | nul
     // Read-only: discovery must not convert a stranger's database to WAL, and
     // must not migrate one. A candidate is something to REPORT, not to touch.
     assertInTestSandbox(dbPath, "workspace database");
-    const db = openSqlite(dbPath, { readOnly: true });
+    // A peek, not an open: no `-wal`/`-shm` left beside a database it only looked at.
+    const db = openSqlitePeek(dbPath);
     try {
       const probe = new WorkspaceStore(db, "", "");
       return { slug: readMeta(probe, "slug"), prefix: readMeta(probe, "prefix"), readError: null };
@@ -399,103 +401,118 @@ export function classifyCandidates(
   candidates: readonly RawCandidate[],
   registry: RegistryView,
 ): ClassifiedCandidate[] {
-  return candidates.map((candidate): ClassifiedCandidate => {
-    const base = { ...candidate, registeredPath: null as string | null };
+  return candidates.map((candidate) => refuseUnsafe(classifyOne(candidate, registry)));
+}
 
-    if (candidate.ambiguous) {
-      return {
-        ...base,
-        state: "ambiguous",
-        registrable: false,
-        reason:
-          "two canonical databases here and nothing proves one is a copy of the other; " +
-          "registering would silently pick a winner",
-      };
-    }
-    if (candidate.journalState !== null && candidate.journalState !== "complete") {
-      return {
-        ...base,
-        state: "in-migration",
-        registrable: false,
-        reason: `a path migration is at "${candidate.journalState}" here; finish it with \`staple migrate --yes\` first`,
-      };
-    }
-    if (!candidate.dbPath || !candidate.slug || !candidate.prefix) {
-      return {
-        ...base,
-        state: "unreadable",
-        registrable: false,
-        reason: candidate.readError
-          ? `its database could not be read (${candidate.readError})`
-          : "it has no slug/prefix metadata, so it is not a staple workspace this build wrote",
-      };
-    }
+/**
+ * Putting a database at an unsafe place (`/`, the home folder, the staple home, inside a
+ * `.staple`/`.tasks` folder) on the list is refused here as creating one there is refused in
+ * `planSetup`, so `staple discover`, Find in a folder and Add workspace agree about a folder.
+ * One already listed at that path is `registered` and keeps opening; nothing here touches it.
+ */
+function refuseUnsafe(candidate: ClassifiedCandidate): ClassifiedCandidate {
+  if (!candidate.registrable) return candidate;
+  const unsafe = unsafeWorkspaceTarget(candidate.dir);
+  if (unsafe === null) return candidate;
+  return { ...candidate, registrable: false, reason: `it is in an unsafe place for a workspace: ${unsafe.reason}` };
+}
 
-    const here = normalizePath(candidate.dbPath);
-    const existing = registry.bySlug(candidate.slug);
+function classifyOne(candidate: RawCandidate, registry: RegistryView): ClassifiedCandidate {
+  const base = { ...candidate, registeredPath: null as string | null };
 
-    if (existing && existing.prefix !== candidate.prefix) {
-      return {
-        ...base,
-        state: "slug-conflict",
-        registeredPath: existing.path,
-        registrable: false,
-        reason:
-          `the hub registers "${candidate.slug}" with prefix ${existing.prefix}, but this database is ` +
-          `stamped ${candidate.prefix} — two different workspaces have collided on a name`,
-      };
-    }
-    /**
-     * An absent row holds no path, so there is nothing to compare with `here` and no
-     * registered path to report. Normalising its `""` gave the current directory, and
-     * the reason read "registered at , which is not here". Registering goes through
-     * `repairHubRegistration`, which attaches it only when the identity matches.
-     */
-    if (existing && isAbsentRow(existing)) {
-      return {
-        ...base,
-        state: "moved",
-        registrable: true,
-        reason:
-          "in the hub from an adopted registry with no database on this machine; registering " +
-          "attaches it here if its sync identity matches",
-      };
-    }
-    if (existing) {
-      const registered = normalizePath(existing.path);
-      if (registered === here) {
-        return {
-          ...base,
-          state: "registered",
-          registeredPath: existing.path,
-          registrable: false,
-          reason: "already registered at this exact path",
-        };
-      }
-      return {
-        ...base,
-        state: "moved",
-        registeredPath: existing.path,
-        registrable: true,
-        reason: `registered at ${existing.path}, which is not here; registering repoints it`,
-      };
-    }
-
-    const holder = registry.slugForPrefix(candidate.prefix);
-    if (holder !== undefined && holder !== candidate.slug) {
-      return {
-        ...base,
-        state: "prefix-conflict",
-        registrable: false,
-        reason: `prefix ${candidate.prefix} already belongs to workspace "${holder}"`,
-      };
-    }
-
+  if (candidate.ambiguous) {
     return {
       ...base,
-      state: "unregistered",
-      registrable: true,
-      reason: "not in the hub yet",
+      state: "ambiguous",
+      registrable: false,
+      reason:
+        "two canonical databases here and nothing proves one is a copy of the other; " +
+        "registering would silently pick a winner",
     };
-  });
+  }
+  if (candidate.journalState !== null && candidate.journalState !== "complete") {
+    return {
+      ...base,
+      state: "in-migration",
+      registrable: false,
+      reason: `a path migration is at "${candidate.journalState}" here; finish it with \`staple migrate --yes\` first`,
+    };
+  }
+  if (!candidate.dbPath || !candidate.slug || !candidate.prefix) {
+    return {
+      ...base,
+      state: "unreadable",
+      registrable: false,
+      reason: candidate.readError
+        ? `its database could not be read (${candidate.readError})`
+        : "it has no slug/prefix metadata, so it is not a staple workspace this build wrote",
+    };
+  }
+
+  const here = normalizePath(candidate.dbPath);
+  const existing = registry.bySlug(candidate.slug);
+
+  if (existing && existing.prefix !== candidate.prefix) {
+    return {
+      ...base,
+      state: "slug-conflict",
+      registeredPath: existing.path,
+      registrable: false,
+      reason:
+        `the hub registers "${candidate.slug}" with prefix ${existing.prefix}, but this database is ` +
+        `stamped ${candidate.prefix} — two different workspaces have collided on a name`,
+    };
+  }
+  /**
+   * An absent row holds no path, so there is nothing to compare with `here` and no
+   * registered path to report. Normalising its `""` gave the current directory, and
+   * the reason read "registered at , which is not here". Registering goes through
+   * `repairHubRegistration`, which attaches it only when the identity matches.
+   */
+  if (existing && isAbsentRow(existing)) {
+    return {
+      ...base,
+      state: "moved",
+      registrable: true,
+      reason:
+        "in the hub from an adopted registry with no database on this machine; registering " +
+        "attaches it here if its sync identity matches",
+    };
+  }
+  if (existing) {
+    const registered = normalizePath(existing.path);
+    if (registered === here) {
+      return {
+        ...base,
+        state: "registered",
+        registeredPath: existing.path,
+        registrable: false,
+        reason: "already registered at this exact path",
+      };
+    }
+    return {
+      ...base,
+      state: "moved",
+      registeredPath: existing.path,
+      registrable: true,
+      reason: `registered at ${existing.path}, which is not here; registering repoints it`,
+    };
+  }
+
+  const holder = registry.slugForPrefix(candidate.prefix);
+  if (holder !== undefined && holder !== candidate.slug) {
+    return {
+      ...base,
+      state: "prefix-conflict",
+      registrable: false,
+      reason: `prefix ${candidate.prefix} already belongs to workspace "${holder}"`,
+    };
+  }
+
+  return {
+    ...base,
+    state: "unregistered",
+    registrable: true,
+    reason: "not in the hub yet",
+  };
 }
