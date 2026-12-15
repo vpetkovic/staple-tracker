@@ -64,7 +64,7 @@ import { insideGitCheckout, unsafeWorkspaceTarget } from "../core/workspace-targ
 import { isInteractive } from "../onboarding/prompts.js";
 import { planSetup } from "../onboarding/setup.js";
 import { performSetup, printInitReport } from "./init.js";
-import { openScopeFor, runOpen, type OpenDeps } from "./open.js";
+import { launchOpen, openScopeFor, type OpenDeps } from "./open.js";
 
 /**
  * The message a CI log has to be able to act on.
@@ -97,7 +97,7 @@ export interface BareDeps extends OpenDeps {
   interactive?: boolean;
 }
 
-export function runBareCommand(argv: string[], deps: BareDeps = {}): void {
+export async function runBareCommand(argv: string[], deps: BareDeps = {}): Promise<void> {
   // The bare command's whole flag surface. Anything else on a bare invocation
   // is a usage error (ERR_PARSE_ARGS → validation exit 2), same as every other
   // command's parse; parsing is pure, so the no-mutation refusal still holds.
@@ -122,7 +122,7 @@ export function runBareCommand(argv: string[], deps: BareDeps = {}): void {
     const unsafe = plan.action === "blocked" && unsafeWorkspaceTarget(dir) !== null;
     const noGit = plan.action === "create" && !insideGitCheckout(dir);
     if (unsafe || noGit) {
-      openWithoutCreating({ dir, unsafe, reason: plan.reason, blocker: plan.blocker, interactive, deps });
+      await openWithoutCreating({ dir, unsafe, reason: plan.reason, blocker: plan.blocker, interactive, deps });
       return;
     }
   }
@@ -152,11 +152,12 @@ export function runBareCommand(argv: string[], deps: BareDeps = {}): void {
   // Steps 5-7. The explicit `open` and this share one implementation, so "bare
   // opens the current workspace" cannot drift from "`staple open` opens the
   // current workspace" — they are the same call.
-  open(undefined, deps);
+  await open(undefined, deps);
 }
 
-function open(landing: string | undefined, deps: BareDeps): void {
-  runOpen(
+/** `staple open` with no flags: a page for every workspace already running is opened, not doubled. */
+async function open(landing: string | undefined, deps: BareDeps): Promise<void> {
+  await launchOpen(
     {
       hub: false,
       ...(landing !== undefined ? { landing } : {}),
@@ -190,14 +191,14 @@ export const BARE_SINGLE_NO_WORKSPACE_MESSAGE =
  * unsafe places (`/`, the home folder, the staple home). Nothing is written. At a terminal the
  * page for every workspace opens, passing an ordinary folder on to Add workspace.
  */
-function openWithoutCreating(input: {
+async function openWithoutCreating(input: {
   dir: string;
   unsafe: boolean;
   reason: string;
   blocker: StapleError | null;
   interactive: boolean;
   deps: BareDeps;
-}): void {
+}): Promise<void> {
   if (!input.interactive) {
     if (input.unsafe) throw input.blocker ?? new StapleError("conflict", input.reason);
     throw new StapleError("validation", BARE_YES_NO_GIT_MESSAGE);
@@ -209,7 +210,7 @@ function openWithoutCreating(input: {
   if (input.unsafe) {
     console.log(`${input.reason}\nOpening the page for every workspace on this computer's list.`);
     console.log("");
-    open("/", input.deps);
+    await open("/", input.deps);
     return;
   }
   console.log(
@@ -218,5 +219,5 @@ function openWithoutCreating(input: {
       "Opening the page for every workspace on this computer's list, with this folder as the one to add.",
   );
   console.log("");
-  open(`/?add=${encodeURIComponent(input.dir)}`, input.deps);
+  await open(`/?add=${encodeURIComponent(input.dir)}`, input.deps);
 }

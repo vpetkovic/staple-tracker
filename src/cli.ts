@@ -1460,7 +1460,7 @@ Documents & events
               --max N exits after N events (bounded runs, CI, tests)
 
 UI
-  open [--port 4400] [--single] [--browser|--no-browser]
+  open [--port 4400] [--single] [--new] [--browser|--no-browser]
               local web UI (board, tree, graph, detail) in the FOREGROUND, serving
               every workspace on this computer's list; inside a workspace, or with
               --ws <slug>, the browser opens on that workspace (/?ws=<slug>), and
@@ -1468,9 +1468,14 @@ UI
               config openScope=workspace serve only the one workspace instead;
               --hub is kept as an alias for the default (it always serves every
               workspace, and warns that a --db beside it does not narrow it);
-              Ctrl-C closes the server and every database handle; an implicit
-              port that is busy falls back to a free one, an explicit --port
-              collision fails; the browser follows config browser=auto|always|never
+              when that page is already running from this staple home (it answers
+              GET /api/health with your ui-token on the port), a launch that opens
+              a browser opens it there and exits 0, with a notice if its version
+              differs; --new starts another server anyway (--no-browser always
+              starts one); Ctrl-C closes the server and every database handle; an
+              implicit port that is busy falls back to a free one, an explicit
+              --port collision fails; the browser follows config
+              browser=auto|always|never
   ui [--port 4400] [--single]           compatibility alias for open
 
 Provider budget
@@ -1640,7 +1645,7 @@ async function main() {
     // the questions answered up front. Any other leading flag is a global flag
     // (normalizeArgv) or refused as not being one.
     const { runBareCommand } = await import("./commands/bare.js");
-    runBareCommand(command ? [command, ...rest] : rest, { token: persistentUiToken() });
+    await runBareCommand(command ? [command, ...rest] : rest, { token: persistentUiToken() });
     return;
   }
 
@@ -3277,7 +3282,7 @@ async function main() {
       // compatibility alias for `open` … for at least one minor release", and an
       // alias that is a second code path is how the two stop agreeing.
       const { runOpenCommand } = await import("./commands/open.js");
-      runOpenCommand(rest, { token: persistentUiToken() });
+      await runOpenCommand(rest, { token: persistentUiToken() });
       break;
     }
 

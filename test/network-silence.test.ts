@@ -1122,6 +1122,8 @@ describe("the UI server serves the whole page, connected or not, and calls nobod
         "/api/budget/polling",
         // The Workspaces view's list: the hub's rows and each workspace's own counts.
         "/api/hub/workspaces",
+        // What `staple open` asks before starting a second server: this process alone.
+        "/api/health",
       ];
 
       for (let round = 0; round < 3; round += 1) {

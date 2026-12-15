@@ -191,6 +191,7 @@ import { horizonTreeRecords } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
+import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, type HealthReport, type RunningServer } from "./running-server.js";
 import { configuredHumanName } from "../mcp-view-actions.js";
 import { flagStates, labFlag, type FlagState } from "../core/labs-registry.js";
 import { computerFlagReader } from "../config/labs.js";
@@ -809,6 +810,8 @@ const COMPRESS_MIN_BYTES = 1024;
 const ETAG_MIN_BYTES = 512;
 
 export function startUiServer(options: UiOptions): UiHandle {
+  /** When this server started: `/api/health` reports it, so a restart reads as a new server. */
+  const startedAt = new Date().toISOString();
   const stores = new Map<string, StoreHandle>();
   /** The list path each hub-mode store was opened from, by slug: what `reconcile` compares. */
   const openedFrom = new Map<string, string>();
@@ -1246,6 +1249,52 @@ export function startUiServer(options: UiOptions): UiHandle {
     const said = req.headers["x-staple-page-origin"];
     const origin = typeof said === "string" && said !== "" ? said : req.headers.origin;
     return typeof origin === "string" && origin !== "" && origin !== "null" && !writeOrigins().includes(origin);
+  }
+
+  /**
+   * The door a one-workspace page shows to the rest: where this computer's page for every
+   * workspace is, as `/api/bootstrap` `allWorkspaces` carries it. Null on an all-workspaces
+   * server (this is it) and when none is running; otherwise `{ url, reachable }`.
+   *
+   * Running means a server this home's records name (every `staple open` writes one,
+   * `running-server.ts`) answers `/api/health` as a page for every workspace, asked with the
+   * home's UI token, the one this page already holds when `staple open` started both, so the
+   * link needs no second sign-in. Only recorded ports are asked: a page booting never knocks
+   * on a port nothing in this home claims.
+   *
+   * The address is built from the asking page's own host, so it is one that page can open:
+   * a page on this computer gets the same loopback name it was opened at. A page open from
+   * another device gets `reachable: false`, "running, not reachable from here": every staple
+   * server binds 127.0.0.1 only, so the other page is not on any address that device can
+   * reach unless something forwards it, and the server cannot see a forward.
+   *
+   * Concurrent boots share one probe; nothing is cached, so "Check again" checks again.
+   */
+  let doorProbe: Promise<RunningServer | null> | null = null;
+  async function allWorkspacesDoor(req: IncomingMessage): Promise<{ url: string; reachable: boolean } | null> {
+    if (options.hub) return null;
+    doorProbe ??= (async () => {
+      const home = stapleHome();
+      return findAllWorkspacesServer({ home, token: readHomeUiToken(home) ?? token, ports: [] });
+    })().finally(() => {
+      doorProbe = null;
+    });
+    const found = await doorProbe;
+    if (found === null) return null;
+    if (viewedRemotely(req)) {
+      const said = req.headers["x-staple-page-origin"];
+      const origin = typeof said === "string" && said !== "" ? said : req.headers.origin;
+      let host = hostname();
+      try {
+        if (typeof origin === "string") host = new URL(origin).hostname || host;
+      } catch {
+        // not a URL: name the computer instead
+      }
+      return { url: `http://${host.includes(":") ? `[${host}]` : host}:${found.port}/`, reachable: false };
+    }
+    const asked = (req.headers.host ?? "").replace(/:\d+$/, "");
+    const local = isLoopbackHost(asked) ? asked : "localhost";
+    return { url: `http://${local}:${found.port}/`, reachable: true };
   }
 
   /**
@@ -2563,6 +2612,27 @@ export function startUiServer(options: UiOptions): UiHandle {
       }
 
       /**
+       * `GET /api/health`: which program this is, which release, which page it serves and its
+       * pid, so `staple open` can tell a running page for every workspace from anything else
+       * on the port and open the browser on it (`running-server.ts`). Opens no database and
+       * reads no file: it answers from this process alone, before any workspace is touched,
+       * and behind the same token as every other route, which is what makes the answer this
+       * home's.
+       */
+      if (url.pathname === "/api/health") {
+        const health: HealthReport = {
+          app: "staple",
+          version: STAPLE_RELEASE,
+          mode: options.hub ? "hub" : "workspace",
+          pid: process.pid,
+          host: { name: hostname(), remote: viewedRemotely(req) },
+          startedAt,
+        };
+        json(res, 200, health);
+        return;
+      }
+
+      /**
        * Automatic budget collection. One service method per route, the same
        * ones `staple budget setup|unsetup|status|collect` call. Machine-local: nothing
        * here reads or writes a workspace, and nothing replicates.
@@ -2747,10 +2817,11 @@ export function startUiServer(options: UiOptions): UiHandle {
           registryVersion: options.hub ? registryVersion : null,
           /**
            * Where this computer's All workspaces page is, from a single-workspace page: null on
-           * an all-workspaces server (this is it), and null on a single-workspace one until it
-           * knows of a running all-workspaces server to link to.
+           * an all-workspaces server (this is it) and when none is running; `{ url, reachable }`
+           * when one is, `reachable: false` for a page open from another device
+           * (`allWorkspacesDoor`).
            */
-          allWorkspaces: null,
+          allWorkspaces: await allWorkspacesDoor(req),
           /**
            * Whether planning is set up in each workspace. Planning is not an experiment and
            * this map takes no new keys: experiments are in `labs` below.

@@ -657,6 +657,12 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/glyph/sanitize",
       "/api/graph",
       /**
+       * Which program, release and page answers on a port, and its pid: what `staple open`
+       * asks before starting a second server, and what a one-workspace page asks to find
+       * the page for every workspace. GET-only; opens no database. `test/ui-running-server.test.ts`.
+       */
+      "/api/health",
+      /**
        * S21 (STA-282) — the only `/api/hub/` route, and it is under `/api/hub/`
        * rather than `/api/cloud/` because it is NOT a cloud operation.
        *
