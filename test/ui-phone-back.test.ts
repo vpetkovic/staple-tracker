@@ -743,21 +743,31 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     await context.close();
   }, 30_000);
 
-  it("the desktop switcher answers the keyboard without a search box: current first, Up wraps, Home/End, Enter switches, Escape closes", async () => {
+  it("the desktop switcher answers the keyboard without a search box: current first, Up wraps through the footer, Home/End, Enter switches, Escape closes", async () => {
     const { page: p, context } = await page("/?view=tasks", DESK);
+    // A workspace row answers with its slug, a footer row with its verb ("footer:add", "footer:manage").
     const selected = () =>
-      p.evaluate(() => document.querySelector("[data-workspace-list] [cmdk-item][data-selected=true]")?.getAttribute("data-workspace-option"));
+      p.evaluate(() => {
+        const item = document.querySelector("[data-workspace-list] [cmdk-item][data-selected=true]");
+        const footer = item?.getAttribute("data-switcher-footer");
+        return footer ? `footer:${footer}` : item?.getAttribute("data-workspace-option");
+      });
     // The desk's switcher is the rail's head.
     await p.locator('[data-workspace-switcher="head"]').focus();
     await p.keyboard.press("Enter");
     await settle(p, 300);
     expect(await selected()).toBe("");
+    // Up wraps to the list's last option: the footer's Manage workspaces, under Add workspace….
+    await p.keyboard.press("ArrowUp");
+    expect(await selected()).toBe("footer:manage");
+    await p.keyboard.press("ArrowUp");
+    expect(await selected()).toBe("footer:add");
     await p.keyboard.press("ArrowUp");
     expect(await selected()).toBe("beta");
     await p.keyboard.press("Home");
     expect(await selected()).toBe("");
     await p.keyboard.press("End");
-    expect(await selected()).toBe("beta");
+    expect(await selected()).toBe("footer:manage");
     await p.keyboard.press("ArrowDown");
     await p.keyboard.press("ArrowDown");
     expect(await selected()).toBe("alpha");
