@@ -189,6 +189,13 @@ describe("the read cost of a gate", () => {
     expect(one).toBe(1);
     expect(many).toBe(one);
   });
+
+  it("lists every flag for the cost of one read outside any scope", () => {
+    store.setSetting("labs.wsBase", true, "vp");
+    store.labFlagStates();
+    expect(executions(() => store.labFlagStates())).toBe(executions(() => store.labFlagState("wsFlag")));
+    expect(executions(() => store.labFlagStates())).toBe(1);
+  });
 });
 
 describe("a workspace flag across devices", () => {
