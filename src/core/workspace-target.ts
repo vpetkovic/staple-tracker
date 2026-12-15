@@ -28,9 +28,8 @@
  * link to the home folder is the home folder.
  */
 import { statSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { stapleHome } from "../config/home.js";
+import { stapleHome, userHome } from "../config/home.js";
 import { linkedWorktreeMainCheckout } from "./git-worktree.js";
 import { LEGACY_WORKSPACE_DIRNAME, WORKSPACE_DIRNAME, normalizePath } from "./path-migration.js";
 import { StapleError } from "./types.js";
@@ -65,7 +64,7 @@ function real(path: string): string {
 export function unsafeWorkspaceTarget(dir: string): UnsafeTarget | null {
   const path = resolve(dir);
   const at = real(path);
-  const home = real(homedir());
+  const home = real(userHome());
   const staple = real(stapleHome());
 
   if (dirname(at) === at) {

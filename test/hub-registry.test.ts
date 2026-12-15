@@ -59,7 +59,8 @@ function seed(
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "staple-hub-registry-"));
   previousHome = process.env.STAPLE_HOME;
-  process.env.STAPLE_HOME = dir;
+  // The staple home in a folder of its own: workspaces are never created inside it.
+  process.env.STAPLE_HOME = join(dir, "staple-home");
 });
 
 afterEach(() => {
