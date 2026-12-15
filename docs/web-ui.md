@@ -288,9 +288,9 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
   recorded under).
 - **Per workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here), *Queue* (the queue's advisory or strict policy) and
-  *Cloud sync* for that workspace. [Planning](plan.md) has no switch: every workspace
-  has it.
+  milestones here), *Queue* (the queue's advisory or strict policy), and *This
+  workspace* under *Sync & sharing* (its cloud sync). [Planning](plan.md) has no
+  switch: every workspace has it.
 - **Experimental → Labs:** features you can try before they are part of staple for
   everybody ([Labs experiments](configuration.md#labs-experiments)). The page has two
   groups. *This computer* holds experiments stored on this computer only. *Workspace*
@@ -304,8 +304,9 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   - In a workspace shared with other members, a change asks first, naming the
     members and devices it reaches.
   - A row may also show one of these: *Paused* while an experiment it needs is off;
-    locked with *Set by server environment* while `STAPLE_LABS` forces it; *Applies
-    at next start* for one that is read when staple starts; or amber *Differs on two
+    locked with *Set by server environment* while `STAPLE_LABS` forces it; *On at
+    next start* or *Off at next start* for one that is read when staple starts and
+    was changed since; or amber *Differs on two
     devices* after two devices changed it offline, with one button that keeps this
     device's value and one that takes the other's (such as *Keep on* and *Turn off*).
   - A change from the CLI, another tab or another device appears within one refresh.

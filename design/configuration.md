@@ -135,8 +135,10 @@ model, plan files, saved filters) is edited on its own page, and the `labs`
 category holds only the generated `labs.<id>` keys, which the shell draws in its
 own Labs section rather than as fields. The web Settings sheet adds its own
 sections beside them for things that are not registry settings (Cloud account,
-Workspaces on this computer, Usage, Cloud sync, and Labs, which shows both
-scopes on one page; see `src/ui/app/src/settings/settings-shell.ts`). Adding a setting or a registry
+Workspaces on this computer, Usage, Cloud sync), and draws the `labs` category
+as its own Labs section, which also holds this computer's experiments from
+`config.json`, so both scopes are on one page (see
+`src/ui/app/src/settings/settings-shell.ts`). Adding a setting or a registry
 category is a registry entry (plus a field on `StapleConfig` for a global one);
 no shell component changes.
 
@@ -184,7 +186,7 @@ reads or writes the key. Work down this list.
 | `version` | Starts at `1`. Bump only when the persisted value's **meaning** changes. |
 | `migrate` | Optional, and only alongside a `version` bump. Deterministic: same input, same output, no clock, no I/O. |
 | `sensitivity` | `normal`, or `sensitive` for a value that must never leave the process on a read surface (the wire view then carries `redacted: true` and no value). |
-| `ui` | `label`, `description`, `control` (`toggle`/`number`/`text`/`select`) and `order` within the category. The description is the only place a **side effect** can be stated before Save — say what changes, as `queue.policy` does. |
+| `ui` | `label`, `description`, `control` (`toggle`/`number`/`text`/`select`) and `order` within the category, and for a global setting `browserWritable: true` when the web Settings may write it (`POST /api/settings` with `target: "global"`). The description is the only place a **side effect** can be stated before Save — say what changes, as `queue.policy` does. |
 | `configKey` | Global scope **only**: the top-level `config.json` field the value is stored under. Required for a global setting, forbidden for a workspace one. |
 | `personOnly` | Optional, workspace scope only, `true`: the store refuses a set or reset that carries no person's decision (`personOnlyRefusal`). The web UI's settings routes and the CLI's `--person` supply one; MCP never does. Every `labs.<id>` is person-only; any other setting needs a reason a person must own it. |
 
@@ -572,8 +574,9 @@ never this process's `STAPLE_LABS`) and by the UI.
 
 **`next-start` experiments** are read once per process. A long-lived server keeps the
 value it started with (`running`), the bootstrap's `labs` map answers that value, and
-Settings → Labs shows "Applies at next start" until a restart. There is no restart
-button.
+while the stored value differs Settings → Labs shows "On at next start" or "Off at
+next start" on the row (its Details always say it applies at next start). There is no
+restart button.
 
 **Read cost.** A workspace experiment is read through the store's settings snapshot
 (`labFlagReader`, inside `readScope`), so a gate costs what any setting read costs and
@@ -590,7 +593,10 @@ never written anywhere: the stored value is untouched and applies again in a pro
 started without it. Entries this build cannot apply (malformed, an unknown id, one that
 graduated, retired or left Labs, one repeated later) are ignored and listed by
 `staple labs` and `staple doctor`. Settings → Labs shows a forced experiment locked,
-"Set by server environment", with the stored value beside it.
+"Set by server environment"; for a computer experiment it names the saved choice that
+applies again without the variable, and for a workspace one it says nothing is written
+to the workspace. `staple labs`, `get_setting` and `show_about` carry the `stored`
+value.
 
 It is a developer's and a test's switch, not a way to turn an experiment on for a
 workspace: a workspace experiment forced on in one process is still off for every
@@ -671,8 +677,10 @@ The read-only `labs` check of `staple doctor` reports `STAPLE_LABS` overrides an
 entries it ignores, a `config.json` whose `labs` cannot be read, and stored entries
 this build does not read, in either store: unknown ids, an experiment stored in the
 other scope's store, unreadable values, and graduated, retired or departed
-experiments' rows. It warns and never fails, and it has no `--fix`, deliberately (see
-the playbook below).
+experiments' rows. It passes when the only entries are kept graduated, retired or
+departed rows (listing them as kept), warns on overrides, ignored entries, an
+unreadable `config.json` and unknown, other-scope or unreadable rows, and never
+fails. It has no `--fix`, deliberately (see the playbook below).
 
 ### Flag lifecycle playbook
 
@@ -728,25 +736,32 @@ everybody) or `retired` (off for everybody). Two rules hold at every step:
    release notes; Settings → Labs lists it under "No longer experiments" for two minor
    releases.
 2. Remove its `gatedBy` entries and the checks that read it in the same release: they
-   always pass now. Every experiment that requires it must graduate with it, or drop
-   the requirement.
+   always pass now. An experiment graduates only once everything in its own `requires`
+   has graduated, or after it drops those requirements. Experiments that require it may
+   stay experiments for now: it reads as on for them.
 3. Do not add a public opt-out, such as a `--no-<feature>` flag or a setting with the
    old key. If the feature needs a switch once it is part of staple, add an ordinary
    setting with a new key.
 4. After those two minor releases, remove the entry from `flags` and append
-   `{ id, scope, outcome: "graduated", in }` to `RETIRED_FLAGS`. The id is reserved
-   forever.
+   `{ id, scope, outcome: "graduated", in }` to `RETIRED_FLAGS`, where `in` is the
+   release it graduated in (its `graduatedIn`), not the release that removes the entry:
+   "No longer experiments" is dated from it. Every experiment that still requires it
+   drops the requirement first, since a requirement must name a flag in `flags`. The id
+   is reserved forever.
 
 #### Retire an experiment
 
 1. Set `stage: "retired"` and `removedIn` to the release. It is off for everybody and
    its stored rows are no longer read. What it made stays, as its `whenOff` promised;
    remove its code, its gates (a gate on a retired flag is refused at import) and its
-   surfaces. Any experiment that requires it is retired too, or drops the requirement.
+   surfaces. Every experiment that requires it drops the requirement in the same
+   release, whether it stays an experiment or is retired too: no flag may require a
+   retired one.
 2. A migration it shipped stays: migrations are never undone, and its tables stay
    valid and unused.
 3. After two minor releases, remove the entry from `flags` and append
-   `{ id, scope, outcome: "removed", in }` to `RETIRED_FLAGS`. Never reuse the id.
+   `{ id, scope, outcome: "removed", in }` to `RETIRED_FLAGS`, `in` being its
+   `removedIn`. Never reuse the id.
 
 `staple doctor`'s `labs` check lists the rows of graduated, retired and departed
 experiments as kept. That is the expected state, not something to clean up.

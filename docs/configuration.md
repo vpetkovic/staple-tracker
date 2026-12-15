@@ -132,8 +132,8 @@ staple labs reset <id> --person              # back to its default
 Only a person turns an experiment on or off. `--person` says you are one, and a
 workspace experiment is recorded under your `humanName`, so set that first
 (`staple config set humanName "Mira Lane"`). Agents can read which experiments are on
-(`show_about`, `get_setting`, `staple labs --json`) but are refused when they try to
-change one. When an agent meets a command or tool that belongs to an experiment that
+(`show_about`, `get_setting`, `staple labs --json`) and must never change one: the MCP
+tools refuse, and so does `staple labs` without `--person`, which an agent never passes. When an agent meets a command or tool that belongs to an experiment that
 is off, it gets a `feature_off` refusal (exit 22) naming the command that turns it on,
 and tells you.
 
