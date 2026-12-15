@@ -45,6 +45,9 @@ beforeAll(() => {
   registerFeatureFlag(flag({ id: "envRetired", stage: "retired", removedIn: "0.6.0" }));
 });
 
+/** A person's decision, as the Settings page passes it: `labs.*` writes are the person's. */
+const PERSON = { via: "settings" } as const;
+
 let saved: string | null = null;
 beforeEach(() => {
   saved = overrideLabsEnvForTests(null);
@@ -158,7 +161,7 @@ describe("the evaluator applies this process's STAPLE_LABS", () => {
     migrateWorkspace(db);
     const store = new WorkspaceStore(db, "test", "TST");
     expect(store.labFlagState("envWs")).toMatchObject({ stored: null, effective: true, source: "env", lockedBy: "env" });
-    store.setSetting("labs.envWs", false, "mira");
+    store.setSetting("labs.envWs", false, "mira", PERSON);
     expect(store.labFlagState("envWs", { detail: true })).toMatchObject({ stored: false, effective: true, source: "env", lockedBy: "env", changedBy: "mira" });
     const row = db.prepare("SELECT value FROM meta WHERE key = 'setting:labs.envWs'").get() as { value: string };
     expect(JSON.parse(row.value)).toMatchObject({ value: false });
@@ -179,7 +182,7 @@ describe("a forced labs.<id> setting, as get_setting and settings get read it", 
     overrideLabsEnvForTests("envWs=on");
     const { store } = fresh();
     expect(store.settingValue("labs.envWs")).toEqual({ key: "labs.envWs", scope: "workspace", value: true, source: "env", version: 1, lockedBy: "env", stored: null });
-    store.setSetting("labs.envWs", false, "mira");
+    store.setSetting("labs.envWs", false, "mira", PERSON);
     expect(store.settingValue("labs.envWs")).toEqual({ key: "labs.envWs", scope: "workspace", value: true, source: "env", version: 1, lockedBy: "env", stored: false });
     expect(store.settingValues().find((view) => view.key === "labs.envWs")).toEqual(store.settingValue("labs.envWs"));
   });
@@ -187,9 +190,9 @@ describe("a forced labs.<id> setting, as get_setting and settings get read it", 
   it("answers a write and a reset the same way, and writes only what was asked", () => {
     overrideLabsEnvForTests("envWs=off");
     const { db, store } = fresh();
-    expect(store.setSetting("labs.envWs", true, "mira")).toMatchObject({ value: false, source: "env", lockedBy: "env", stored: true });
+    expect(store.setSetting("labs.envWs", true, "mira", PERSON)).toMatchObject({ value: false, source: "env", lockedBy: "env", stored: true });
     expect(JSON.parse((db.prepare("SELECT value FROM meta WHERE key = 'setting:labs.envWs'").get() as { value: string }).value)).toMatchObject({ value: true });
-    expect(store.resetSetting("labs.envWs", "mira")).toMatchObject({ value: false, source: "env", lockedBy: "env", stored: null });
+    expect(store.resetSetting("labs.envWs", "mira", PERSON)).toMatchObject({ value: false, source: "env", lockedBy: "env", stored: null });
     expect(db.prepare("SELECT value FROM meta WHERE key = 'setting:labs.envWs'").get()).toBeUndefined();
   });
 
