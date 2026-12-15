@@ -8,7 +8,7 @@
 import { createContext, use, useContext } from "react";
 import type { FilterContext } from "./filter-dimensions";
 import type { FilterState } from "./filters";
-import type { IssueRow, ProjectRow, UiMode, WorkspaceRef } from "./types";
+import type { Bootstrap, IssueRow, ProjectRow, UiMode, WorkspaceRef } from "./types";
 import type { SortPref } from "./sort-modes";
 import type { GroupBy } from "./view-prefs";
 import type { Resource } from "./useStaple";
@@ -233,6 +233,11 @@ export function pinSelection(current: Selection | null, loaded: { workspace: str
 export interface StapleSession {
   /** Effective workspace flag; absent and all-workspace scope default to off. */
   planningEnabled?: boolean;
+  /**
+   * Every Labs experiment's effective value (`Bootstrap.labs`), refetched with the bootstrap on
+   * `version`. Read through `lib/labs.ts`; absent reads every experiment as off.
+   */
+  labs?: Bootstrap["labs"];
   mode: UiMode;
   workspaces: WorkspaceRef[];
 

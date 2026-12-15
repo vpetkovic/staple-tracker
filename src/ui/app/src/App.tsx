@@ -28,6 +28,7 @@ import { AppShell } from "@/components/AppShell";
 import { CommandPaletteMount } from "@/components/CommandPaletteMount";
 import { LinkExternalMount } from "@/integrations/LinkExternalMount";
 import { MountBoundary } from "@/components/MountBoundary";
+import { GatedView } from "@/components/labs/GatedView";
 import { CreateIssueMount } from "@/components/CreateIssueMount";
 import { TokenGate } from "@/components/TokenGate";
 import { IssueDetailMount } from "@/detail/IssueDetailMount";
@@ -857,6 +858,7 @@ export function App() {
     if (!bootstrap.data || !startupResolved) return null;
     return {
       planningEnabled,
+      labs: bootstrap.data.labs,
       mode: bootstrap.data.mode,
       workspaces: bootstrap.data.workspaces,
       view: view === "plan" && !planningEnabled ? "tree" : view,
@@ -977,7 +979,10 @@ export function App() {
     return (
       <AppShell>
         <MountBoundary key={viewName} label="This view" placement="inline">
-          <View onAuthError={onAuthError} />
+          {/* A view behind a Labs experiment that is off here renders its locked state, never a redirect. */}
+          <GatedView view={viewName}>
+            <View onAuthError={onAuthError} />
+          </GatedView>
         </MountBoundary>
       </AppShell>
     );

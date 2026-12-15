@@ -60,6 +60,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { CloudStrip } from "@/components/CloudStrip";
 import { JoinRequestWatcher } from "@/components/join/JoinRequestToast";
 import { SharedBadge } from "@/components/SharedBadge";
+import { LabsScopeLine, ViewStageTag } from "@/components/labs/ViewLabsChrome";
 import { refreshSharedWorkspaces } from "@/lib/shared-workspaces";
 import { RunStopNotices } from "@/components/autopilot/RunStopNotices";
 import { getCloudStatus, getCloudWorkspaces } from "@/lib/api";
@@ -179,6 +180,8 @@ export function TopBar({
         )}
         {crumb ? <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" /> : null}
         <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5")}>{title}</h1>
+        {/* A view behind an experiment wears its stage tag here, and only here. */}
+        <ViewStageTag className="ml-1" />
       </div>
       {machine ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} />}
       {machine ? null : <CloudStrip report={cloud} hub={hubCloud} onSyncNow={onSyncNow} />}
@@ -323,6 +326,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           <>
             {/* ── the desk: where you are and the primary action; then which tasks and how ── */}
             <TopBar railMode={railMode} onToggleRail={toggleRail} cloud={cloud} hubCloud={hubCloud} onSyncNow={onSyncNow} />
+            {/* All workspaces, a view whose experiment is on in some of them: which ones it leaves out. */}
+            <LabsScopeLine />
             <Toolbar />
           </>
         ) : (
@@ -350,6 +355,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="relative flex min-h-13 items-center gap-1 pr-2 pl-4">
                 <div className="flex min-w-0 items-baseline gap-2">
                   <h1 className="truncate text-[20px] font-semibold tracking-tight">{title}</h1>
+                  <ViewStageTag className="self-center" />
                 </div>
                 {/*
                   A view's own controls beside its name, where the row has room: the view portals
@@ -360,6 +366,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 {hasHeaderControls ? <FilterBar /> : null}
               </div>
             </header>
+
+            <LabsScopeLine />
 
             {/* The quick-filter strip, directly under the header. See FilterChips. */}
             {filterable ? <FilterChips /> : null}
