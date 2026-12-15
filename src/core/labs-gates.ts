@@ -30,6 +30,8 @@ import {
   type LabStage,
 } from "./labs-registry.js";
 import { StapleError } from "./types.js";
+import { stapleHome } from "../config/home.js";
+import { computerFlagReader } from "../config/labs.js";
 
 /** The surfaces a gate can stand in front of. Each is also a `LabSurface` its flag declares. */
 export const GATE_SURFACES = ["mcp", "cli", "http"] as const;
@@ -125,12 +127,13 @@ export function labsNotice(flag: LabFlagDefinition): string {
 
 /**
  * What every surface hands the evaluator besides the workspace's own settings, read once per
- * command, tool call or request. This computer's flags are not among them in this build:
- * `config.json` does not carry them yet, so a computer flag reads as off and its refusal says
- * they were not read. The environment and running values join here with their own changes.
+ * command, tool call or request: this computer's `config.json` flags (one `stat` while the
+ * file is unchanged, `config/labs.ts`). A config that cannot be read reads every computer
+ * flag as off, with the file's own refusal. The environment and running values join here
+ * with their own changes.
  */
 export function surfaceFlagSources(): Omit<FlagSources, "workspace"> {
-  return {};
+  return { computer: computerFlagReader(stapleHome()) };
 }
 
 /** The workspace a gate asks: `WorkspaceStore.assertLabFlag` reads its settings snapshot. */

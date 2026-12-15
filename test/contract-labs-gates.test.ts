@@ -8,13 +8,14 @@
  * `fixtures/labs-gate-entry.ts`: v1 ships no flags, so nothing real is gated.
  */
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { configPath, updateConfig } from "../src/config/file.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
@@ -179,6 +180,38 @@ describe("once a person turns the workspace flag on", () => {
 
   it("the computer flag still refuses: it is a different store", async () => {
     expect((await cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json")).status).toBe(CLI_EXIT_CODES.feature_off);
+  });
+});
+
+describe("once a person turns the computer flag on in this computer's config.json", () => {
+  beforeAll(() => {
+    updateConfig(home, { labs: { [COMPUTER_GATE]: true } });
+  });
+
+  it("the tool, the command and the route answer, from any workspace", async () => {
+    const mcpResult = await tool(GATED[COMPUTER_GATE].mcp, { ws: WS });
+    expect(mcpResult.isError).toBeFalsy();
+    const cliResult = await cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json");
+    expect(cliResult.status, cliResult.stderr).toBe(0);
+    expect(Array.isArray(JSON.parse(cliResult.stdout))).toBe(true);
+    expect((await http(GATED[COMPUTER_GATE].http)).status).toBe(200);
+  });
+
+  it("an unreadable config.json reads it as off again, the same on every surface", async () => {
+    const path = configPath(home);
+    const kept = readFileSync(path, "utf8");
+    writeFileSync(path, "{ not json");
+    try {
+      const mcpError = mcpEnvelope(await tool(GATED[COMPUTER_GATE].mcp, { ws: WS }));
+      const cliResult = await cli(...GATED[COMPUTER_GATE].cli.split(" "), "--ws", WS, "--json");
+      const httpResult = await http(GATED[COMPUTER_GATE].http);
+      expect(cliResult.status).toBe(CLI_EXIT_CODES.feature_off);
+      expect(tripleOf(mcpError)).toEqual(tripleOf(cliEnvelope(cliResult)));
+      expect(tripleOf(httpEnvelope(httpResult.body))).toEqual(tripleOf(mcpError));
+      expect(String(mcpError.message)).toMatch(/reads as off: .+ on this computer\./);
+    } finally {
+      writeFileSync(path, kept);
+    }
   });
 });
 
