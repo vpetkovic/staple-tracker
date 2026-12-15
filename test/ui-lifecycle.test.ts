@@ -20,7 +20,7 @@
  * child has no TTY.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { freePort, removeDir, runCliAt, tempDir, REPO_ROOT } from "./fixtures/characterize-support.js";
@@ -297,8 +297,8 @@ describe("resolution happens before the socket binds", () => {
    * process died looking like a crash. `staple open` now resolves first, which
    * means the failure is an ordinary typed exit and no socket is ever bound.
    */
-  it("exits 3 in a directory with no workspace, and never prints a listening line", () => {
-    const result = runCliAt(barren, ["open", "--port", "0", "--no-browser"], { STAPLE_HOME: home }, 25_000);
+  it("--single exits 3 in a directory with no workspace, and never prints a listening line", () => {
+    const result = runCliAt(barren, ["open", "--single", "--port", "0", "--no-browser"], { STAPLE_HOME: home }, 25_000);
     expect(result.status).toBe(3);
     expect(result.stderr).toContain("error(not_found):");
     expect(result.stdout).not.toMatch(LISTENING);
@@ -315,7 +315,7 @@ describe("resolution happens before the socket binds", () => {
    * two canonical databases is the second trigger A5 warned the listen-callback
    * bug had acquired.
    */
-  it("exits 4 in a forked directory, and never prints a listening line", () => {
+  it("--single exits 4 in a forked directory and never listens; the default still serves", async () => {
     const forked = join(root, "forkedrepo");
     mkdirSync(forked, { recursive: true });
     expect(runCliAt(forked, ["init"], { STAPLE_HOME: home }).status).toBe(0);
@@ -325,11 +325,93 @@ describe("resolution happens before the socket binds", () => {
     mkdirSync(join(forked, ".tasks"), { recursive: true });
     copyFileSync(join(forked, ".staple", "staple.db"), join(forked, ".tasks", "tasks.db"));
 
-    const result = runCliAt(forked, ["open", "--port", "0", "--no-browser"], { STAPLE_HOME: home }, 25_000);
+    const result = runCliAt(forked, ["open", "--single", "--port", "0", "--no-browser"], { STAPLE_HOME: home }, 25_000);
     expect(result.status).toBe(4);
     expect(result.stderr).toContain("Ambiguous workspace");
     expect(result.stdout).not.toMatch(LISTENING);
+
+    // Every other workspace is still served by default: the fork only loses its landing.
+    const proc = open(["--port", "0"], forked);
+    expect(await proc.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+    expect(proc.stdout().split("\n")[0]).toMatch(/^staple ui — all workspaces at http:\/\/localhost:\d+\/$/);
+    expect(proc.stderr()).toContain("the workspace in this folder could not be opened (conflict: Ambiguous workspace");
+    proc.killHard();
   }, 60_000);
+});
+
+describe("the default serves every workspace and lands on the current one", () => {
+  /** Changed deliberately: this used to exit 3. */
+  it("outside any workspace it serves All workspaces at /", async () => {
+    const proc = open(["--port", "0"], barren);
+    expect(await proc.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+    expect(proc.stdout().split("\n")[0]).toMatch(/^staple ui — all workspaces at http:\/\/localhost:\d+\/$/);
+    expect(proc.stderr()).toBe("");
+    const bound = boundPortOf(proc.stdout());
+    expect((await fetch(`http://127.0.0.1:${bound}/`)).status).toBe(200);
+    proc.killHard();
+  }, 40_000);
+
+  it("from a subfolder it lands on the workspace above, and --ws lands on the one it names", async () => {
+    const sub = join(repo, "src", "deep");
+    mkdirSync(sub, { recursive: true });
+    const fromSub = open(["--port", "0"], sub);
+    expect(await fromSub.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+    expect(fromSub.stdout().split("\n")[0]).toMatch(/at http:\/\/localhost:\d+\/\?ws=openrepo$/);
+    fromSub.killHard();
+
+    const named = open(["--port", "0", "--ws", "openrepo"], barren);
+    expect(await named.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+    expect(named.stdout().split("\n")[0]).toMatch(/at http:\/\/localhost:\d+\/\?ws=openrepo$/);
+    named.killHard();
+
+    const unknown = runCliAt(barren, ["open", "--ws", "nowhere", "--port", "0", "--no-browser"], { STAPLE_HOME: home }, 25_000);
+    expect(unknown.status).toBe(3);
+    expect(unknown.stdout).not.toMatch(LISTENING);
+  }, 60_000);
+
+  it("STAPLE_DB and openScope=workspace keep the one-workspace page", async () => {
+    const pinned = spawnCli(["open", "--port", "0", "--no-browser"], {
+      cwd: barren,
+      env: { STAPLE_HOME: home, STAPLE_DB: join(repo, ".staple", "staple.db") },
+    });
+    expect(await pinned.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+    expect(pinned.stdout().split("\n")[0]).toMatch(/^staple ui — workspace "openrepo" at http:\/\/localhost:\d+\/$/);
+    pinned.killHard();
+
+    expect(runCliAt(repo, ["config", "set", "openScope", "workspace"], { STAPLE_HOME: home }).status).toBe(0);
+    try {
+      const configured = open(["--port", "0"]);
+      expect(await configured.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+      expect(configured.stdout().split("\n")[0]).toMatch(/^staple ui — workspace "openrepo" at /);
+      configured.killHard();
+      // An explicit --hub still serves every workspace.
+      const hub = open(["--port", "0", "--hub"]);
+      expect(await hub.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+      expect(hub.stdout().split("\n")[0]).toMatch(/^staple ui — all workspaces at .*\?ws=openrepo$/);
+      hub.killHard();
+    } finally {
+      expect(runCliAt(repo, ["config", "set", "openScope", "all"], { STAPLE_HOME: home }).status).toBe(0);
+    }
+  }, 80_000);
+
+  /** The shape a long-running service is started with, from a folder holding a damaged database. */
+  it("--hub --db starts from a folder whose database is damaged, and says why it does not land there", async () => {
+    const damaged = join(root, "damagedrepo");
+    mkdirSync(join(damaged, ".staple"), { recursive: true });
+    writeFileSync(join(damaged, ".staple", "staple.db"), "this is not a database\n");
+    const proc = open(["--port", "0", "--hub", "--db", join(repo, ".staple", "staple.db")], damaged);
+    expect(await proc.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+    expect(proc.stdout().split("\n")[0]).toMatch(/^staple ui — all workspaces at http:\/\/localhost:\d+\/$/);
+    expect(proc.stderr()).toContain("--db does not narrow --hub");
+    expect(proc.stderr()).toContain("the workspace in this folder could not be opened (");
+    proc.killHard();
+  }, 40_000);
+
+  it("refuses --hub with --single", () => {
+    const result = runCliAt(repo, ["open", "--hub", "--single", "--no-browser"], { STAPLE_HOME: home }, 25_000);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--hub and --single contradict each other");
+  }, 30_000);
 });
 
 // --------------------------------------------------------------- the alias
@@ -349,7 +431,7 @@ describe("`ui` is an alias for `open`, not a second implementation", () => {
     viaUi.killHard();
 
     expect(uiLine).toBe(openLine);
-    expect(openLine).toBe('staple ui — workspace "openrepo" at http://localhost:PORT/');
+    expect(openLine).toBe("staple ui — all workspaces at http://localhost:PORT/?ws=openrepo");
   }, 60_000);
 
   it("refuses --json rather than pretending a foreground server has a result", () => {

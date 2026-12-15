@@ -789,6 +789,7 @@ function runConfigCommand(rest: string[]): void {
     console.log(
       configLine("startup", effective.settings.startupWorkspace.value, effective.settings.startupWorkspace.source),
     );
+    console.log(configLine("open", effective.settings.openScope.value, effective.settings.openScope.source));
     // Kept off stdout so the settings table stays clean to parse.
     if (effective.unknownKeys.length > 0) {
       console.error(
@@ -973,13 +974,18 @@ function runMigrateCommand(options: { dir?: string; yes: boolean; json: boolean 
 const HELP = `staple — local-first task tracker for coding agents
 
 Workspace
-  (no command) [--yes]                  set this repo up if it needs it, then open the UI;
-              --yes skips the questions and takes the defaults — the same
-              choices staple init --yes makes (a legacy .tasks repo is
-              migrated; the legacy database is retained);
+  (no command) [--yes]                  set this repo up if it needs it, then open the UI
+              as staple open does (on this workspace, with every other one a
+              click away); a new workspace is only made inside a Git checkout:
+              in any other folder nothing is written and the UI opens on All
+              workspaces, passing this folder on as the one to add (staple init
+              makes one there anyway); --yes skips the questions and takes the
+              defaults — the same choices staple init --yes makes (a legacy
+              .tasks repo is migrated; the legacy database is retained);
               with no terminal, --yes still does the setup but refuses to start
-              the server and prints the follow-up commands, exit 0; without
-              --yes it exits 2 and names the explicit commands instead of prompting
+              the server and prints the follow-up commands, exit 0 (outside a
+              Git checkout it exits 2 and writes nothing); without --yes it
+              exits 2 and names the explicit commands instead of prompting
   init [--slug s] [--global <slug>] [--yes] [--no-gitignore] [--json]
               create + register a workspace and EXIT — never starts the UI;
               repo-local also writes .staple/AGENTS.md, the working protocol for
@@ -1050,7 +1056,9 @@ Workspace
               attentionNotifications (true: an open web page notifies when the
               Inbox gains a row; off by default) | startupWorkspace (last | all |
               workspace:<slug>; which workspace a fresh hub page opens on; last
-              by default)
+              by default) | openScope (all | workspace; what staple open serves
+              when no flag says: all workspaces, or only the current one as
+              --single does; all by default)
   config home <path> --move --yes       relocate ~/.staple, verify, then repoint the
               bootstrap locator; the old home is retained until you delete it
               --home <path> targets a home other than the resolved one
@@ -1452,12 +1460,18 @@ Documents & events
               --max N exits after N events (bounded runs, CI, tests)
 
 UI
-  open [--port 4400] [--hub] [--browser|--no-browser]
-              local web UI (board, tree, graph, detail) in the FOREGROUND;
+  open [--port 4400] [--single] [--browser|--no-browser]
+              local web UI (board, tree, graph, detail) in the FOREGROUND, serving
+              every workspace on this computer's list; inside a workspace, or with
+              --ws <slug>, the browser opens on that workspace (/?ws=<slug>), and
+              elsewhere on All workspaces (/); --single, --db <path>, STAPLE_DB or
+              config openScope=workspace serve only the one workspace instead;
+              --hub is kept as an alias for the default (it always serves every
+              workspace, and warns that a --db beside it does not narrow it);
               Ctrl-C closes the server and every database handle; an implicit
               port that is busy falls back to a free one, an explicit --port
               collision fails; the browser follows config browser=auto|always|never
-  ui [--port 4400] [--hub]              compatibility alias for open
+  ui [--port 4400] [--single]           compatibility alias for open
 
 Provider budget
   budget ingest --source claude-statusline|codex-rollout|manual …

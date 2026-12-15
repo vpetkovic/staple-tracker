@@ -39,7 +39,7 @@ let home: string;
 let root: string;
 let repo: string;
 
-const LISTENING = /staple ui — .* at http:\/\/localhost:\d+\/\n/;
+const LISTENING = /staple ui — .* at http:\/\/localhost:\d+\/\S*\n/;
 
 beforeAll(async () => {
   home = tempDir("char-ui-home");
@@ -62,7 +62,12 @@ function startUi(args: string[]) {
 }
 
 describe("startup logging", () => {
-  it("prints exactly two lines on STDOUT, naming the workspace and the bound URL", async () => {
+  /**
+   * The default serves every workspace on the list and names the page the browser opens: the
+   * workspace it was started in. Changed deliberately from the one-workspace default, whose line
+   * `--single` still prints (below).
+   */
+  it("prints exactly two lines on STDOUT, naming all workspaces and the URL of this one", async () => {
     const port = await freePort();
     const proc = startUi(["--port", String(port)]);
     // Wait for BOTH lines. They are two writes, and the second can reach the
@@ -71,7 +76,7 @@ describe("startup logging", () => {
     const lines = proc.stdout().split("\n");
     proc.kill();
 
-    expect(lines[0]).toBe(`staple ui — workspace "uirepo" at http://localhost:${port}/`);
+    expect(lines[0]).toBe(`staple ui — all workspaces at http://localhost:${port}/?ws=uirepo`);
     // The second line names the token FILE and shows only the first 8 characters
     // of the token itself, followed by a U+2026 ellipsis — deliberately not a
     // usable credential, so a shared terminal log does not leak one.
@@ -82,13 +87,47 @@ describe("startup logging", () => {
     expect(lines).toHaveLength(3);
   }, 40_000);
 
-  it("says \"hub (all workspaces)\" in hub mode instead of naming one workspace", async () => {
+  it("names the one workspace, at the bare URL, with --single", async () => {
+    const port = await freePort();
+    const proc = startUi(["--port", String(port), "--single"]);
+    expect(await proc.waitFor((out) => LISTENING.test(out) && out.split("\n").length >= 3, 25_000)).toBe(true);
+    const lines = proc.stdout().split("\n");
+    proc.kill();
+    expect(lines[0]).toBe(`staple ui — workspace "uirepo" at http://localhost:${port}/`);
+    expect(lines).toHaveLength(3);
+  }, 40_000);
+
+  it("--hub is the default's alias: the same line, and no warning", async () => {
     const port = await freePort();
     const proc = startUi(["--port", String(port), "--hub"]);
     expect(await proc.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
     const first = proc.stdout().split("\n")[0];
+    const stderr = proc.stderr();
     proc.kill();
-    expect(first).toBe(`staple ui — hub (all workspaces) at http://localhost:${port}/`);
+    expect(first).toBe(`staple ui — all workspaces at http://localhost:${port}/?ws=uirepo`);
+    expect(stderr).not.toContain("does not narrow");
+  }, 40_000);
+
+  /** The shape a long-running service starts with: it keeps every workspace, and says why. */
+  it("--hub with --db warns on STDERR that --db does not narrow it, and serves every workspace", async () => {
+    const port = await freePort();
+    const proc = startUi(["--port", String(port), "--hub", "--db", join(repo, ".staple", "staple.db")]);
+    expect(await proc.waitFor((out) => LISTENING.test(out) && out.split("\n").length >= 3, 25_000)).toBe(true);
+    const lines = proc.stdout().split("\n");
+    const stderr = proc.stderr();
+    proc.kill();
+    expect(lines[0]).toBe(`staple ui — all workspaces at http://localhost:${port}/?ws=uirepo`);
+    expect(lines).toHaveLength(3);
+    expect(stderr).toContain("--db does not narrow --hub: serving every workspace on this computer's list.");
+  }, 40_000);
+
+  it("--db alone serves that one workspace", async () => {
+    const port = await freePort();
+    const proc = startUi(["--port", String(port), "--db", join(repo, ".staple", "staple.db")]);
+    expect(await proc.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+    const first = proc.stdout().split("\n")[0];
+    proc.kill();
+    expect(first).toBe(`staple ui — workspace "uirepo" at http://localhost:${port}/`);
   }, 40_000);
 
   /**

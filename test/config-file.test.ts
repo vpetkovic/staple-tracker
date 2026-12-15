@@ -69,6 +69,8 @@ describe("reading", () => {
       attentionNotifications: false,
       // Fresh hub opens default to whichever workspace this browser last used.
       startupWorkspace: "last",
+      // staple open serves every workspace on the list unless told to serve one.
+      openScope: "all",
       connectors: {},
       // Budget capture is opt-in: off, and nothing bound, until the operator says so.
       telemetry: { budgetCapture: false, bindings: [] },

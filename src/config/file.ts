@@ -20,10 +20,12 @@ import { join } from "node:path";
 import { StapleError } from "../core/types.js";
 import {
   BROWSER_PREFERENCES,
+  OPEN_SCOPES,
   STARTUP_WORKSPACE_PATTERN,
   settingDefinitionsFor,
   validateSettingValue,
   type BrowserPreference,
+  type OpenScope,
   type SettingDefinition,
   type StartupWorkspacePreference,
 } from "../core/settings-registry.js";
@@ -35,14 +37,16 @@ export const CONFIG_SCHEMA_VERSION = 1;
 export const CONFIG_FILENAME = "config.json";
 
 /**
- * The browser and startup workspace definitions live on their registry entries
- * (`machine.browser`, `machine.startupWorkspace`, R6a); re-exported so `config/index.ts`
- * callers keep one import.
+ * The browser, startup workspace and open scope definitions live on their registry entries
+ * (`machine.browser`, `machine.startupWorkspace`, `machine.openScope`, R6a); re-exported so
+ * `config/index.ts` callers keep one import.
  */
 export {
   BROWSER_PREFERENCES,
+  OPEN_SCOPES,
   STARTUP_WORKSPACE_PATTERN,
   type BrowserPreference,
+  type OpenScope,
   type StartupWorkspacePreference,
 };
 
@@ -60,6 +64,8 @@ export interface StapleConfig {
   attentionNotifications: boolean;
   /** Which workspace a fresh hub page opens on (`machine.startupWorkspace`). */
   startupWorkspace: StartupWorkspacePreference;
+  /** What `staple open` serves when no flag says (`machine.openScope`). */
+  openScope: OpenScope;
   connectors: Record<string, ConnectorReceipt>;
   /**
    * Budget capture and its source bindings (design/execution-telemetry.md). A structured
@@ -98,6 +104,7 @@ export const SETTING_KEYS = GLOBAL_SETTINGS.map((definition) => definition.confi
   "humanName",
   "attentionNotifications",
   "startupWorkspace",
+  "openScope",
 ];
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
@@ -330,6 +337,7 @@ export interface ConfigPatch {
   humanName?: string;
   attentionNotifications?: boolean;
   startupWorkspace?: StartupWorkspacePreference;
+  openScope?: OpenScope;
   /** Merged key-by-key into the existing receipts rather than replacing them. */
   connectors?: Record<string, ConnectorReceipt>;
   /** Replaces the whole `telemetry` value; callers read, change and write it back. */

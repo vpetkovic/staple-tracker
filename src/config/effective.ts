@@ -32,6 +32,7 @@ export interface EffectiveConfig {
     humanName: SettingView<string>;
     attentionNotifications: SettingView<boolean>;
     startupWorkspace: SettingView<StapleConfig["startupWorkspace"]>;
+    openScope: SettingView<StapleConfig["openScope"]>;
   };
   connectors: Record<string, ConnectorReceipt>;
   /**
@@ -65,6 +66,7 @@ export function effectiveConfig(): EffectiveConfig {
       humanName: { value: loaded.config.humanName, source: sourceOf("humanName") },
       attentionNotifications: { value: loaded.config.attentionNotifications, source: sourceOf("attentionNotifications") },
       startupWorkspace: { value: loaded.config.startupWorkspace, source: sourceOf("startupWorkspace") },
+      openScope: { value: loaded.config.openScope, source: sourceOf("openScope") },
     },
     connectors: loaded.config.connectors,
     labs: { values: loaded.config.labs, unknownIds: loaded.unknownLabIds },

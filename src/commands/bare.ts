@@ -45,13 +45,26 @@
  *     the UI server: a foreground server in CI is a hang, not a feature. It
  *     prints what was created and the explicit follow-up commands, exit 0.
  *   - With no terminal and no `--yes`, the exit-2 refusal above is unchanged.
+ *
+ * ## Only a Git checkout gets a workspace without asking
+ *
+ * Bare `staple` makes a new workspace only inside a Git checkout (the `npx` first run in a
+ * repository). In any other folder it writes nothing: at a terminal it opens every workspace
+ * with this folder passed on as the one to add (`/?add=<folder>`); with no terminal it refuses
+ * (exit 2) and names `staple init --yes`. `/`, the home folder and the staple home are never
+ * made workspaces here either; at a terminal those open the page with nothing passed.
+ * A workspace that already exists at or above the folder is opened, never nested; one rooted
+ * at the home folder counts only from there (`findLaunchWorkspace`).
  */
 import { parseArgs } from "node:util";
 import { effectiveConfig } from "../config/index.js";
 import { StapleError } from "../core/types.js";
+import { findLaunchWorkspace } from "../core/workspace.js";
+import { insideGitCheckout, unsafeWorkspaceTarget } from "../core/workspace-target.js";
 import { isInteractive } from "../onboarding/prompts.js";
+import { planSetup } from "../onboarding/setup.js";
 import { performSetup, printInitReport } from "./init.js";
-import { runOpen, type OpenDeps } from "./open.js";
+import { openScopeFor, runOpen, type OpenDeps } from "./open.js";
 
 /**
  * The message a CI log has to be able to act on.
@@ -97,6 +110,23 @@ export function runBareCommand(argv: string[], deps: BareDeps = {}): void {
     throw new StapleError("validation", BARE_NON_TTY_MESSAGE);
   }
 
+  // The workspace this folder is in, at or above it, so a subfolder opens it rather than
+  // nesting a second one; a workspace rooted at the home folder does not claim the folders
+  // beneath it. The walk-up refuses a folder holding two databases (exit 4).
+  const cwd = process.cwd();
+  const found = findLaunchWorkspace(cwd);
+  const dir = found?.root ?? cwd;
+
+  if (found === null) {
+    const plan = planSetup(dir);
+    const unsafe = plan.action === "blocked" && unsafeWorkspaceTarget(dir) !== null;
+    const noGit = plan.action === "create" && !insideGitCheckout(dir);
+    if (unsafe || noGit) {
+      openWithoutCreating({ dir, unsafe, reason: plan.reason, blocker: plan.blocker, interactive, deps });
+      return;
+    }
+  }
+
   // Steps 3-4: the same application service `staple init` runs. Without
   // `--yes` the migration question is asked rather than flagged — at a
   // terminal, consent comes from the prompt, and passing `--yes` on the
@@ -104,6 +134,7 @@ export function runBareCommand(argv: string[], deps: BareDeps = {}): void {
   // WITH `--yes`, consent was typed on the command line, and it means exactly
   // what `staple init --yes` means, because this is the same function.
   const report = performSetup({
+    dir,
     yes,
     gitignore: true,
     interactive,
@@ -121,9 +152,14 @@ export function runBareCommand(argv: string[], deps: BareDeps = {}): void {
   // Steps 5-7. The explicit `open` and this share one implementation, so "bare
   // opens the current workspace" cannot drift from "`staple open` opens the
   // current workspace" — they are the same call.
+  open(undefined, deps);
+}
+
+function open(landing: string | undefined, deps: BareDeps): void {
   runOpen(
     {
       hub: false,
+      ...(landing !== undefined ? { landing } : {}),
       explicitPort: null,
       configPort: effectiveConfig().settings.port.value,
       browser: false,
@@ -132,4 +168,55 @@ export function runBareCommand(argv: string[], deps: BareDeps = {}): void {
     },
     { ...deps, interactive: true },
   );
+}
+
+/** What a non-TTY `staple --yes` prints outside a Git checkout, where it writes nothing. */
+export const BARE_YES_NO_GIT_MESSAGE =
+  "This folder is not in a Git checkout, so bare `staple` makes no workspace here, and with no " +
+  "terminal attached it opens no page either. Nothing was written.\n" +
+  "  staple init --yes     make this folder a workspace anyway, then exit\n" +
+  "  staple open           run the web UI for every workspace on this computer's list";
+
+/** Bare `staple` outside a Git checkout when this computer serves one workspace at a time. */
+export const BARE_SINGLE_NO_WORKSPACE_MESSAGE =
+  "This folder has no workspace and is not in a Git checkout, so bare `staple` makes none here; " +
+  "and this computer serves one workspace at a time (openScope=workspace or STAPLE_DB), so there " +
+  "is no page to open. Nothing was written.\n" +
+  "  staple init           make this folder a workspace anyway\n" +
+  "  staple open --hub     open every workspace on this computer's list";
+
+/**
+ * A folder bare `staple` will not make a workspace in: outside a Git checkout, or one of the
+ * unsafe places (`/`, the home folder, the staple home). Nothing is written. At a terminal the
+ * page for every workspace opens, passing an ordinary folder on to Add workspace.
+ */
+function openWithoutCreating(input: {
+  dir: string;
+  unsafe: boolean;
+  reason: string;
+  blocker: StapleError | null;
+  interactive: boolean;
+  deps: BareDeps;
+}): void {
+  if (!input.interactive) {
+    if (input.unsafe) throw input.blocker ?? new StapleError("conflict", input.reason);
+    throw new StapleError("validation", BARE_YES_NO_GIT_MESSAGE);
+  }
+  if (!openScopeFor({ hub: false }).hub) {
+    if (input.unsafe) throw input.blocker ?? new StapleError("conflict", input.reason);
+    throw new StapleError("validation", BARE_SINGLE_NO_WORKSPACE_MESSAGE);
+  }
+  if (input.unsafe) {
+    console.log(`${input.reason}\nOpening the page for every workspace on this computer's list.`);
+    console.log("");
+    open("/", input.deps);
+    return;
+  }
+  console.log(
+    `${input.dir} is not in a Git checkout, so staple made no workspace here.\n` +
+      "  staple init           make this folder a workspace anyway\n" +
+      "Opening the page for every workspace on this computer's list, with this folder as the one to add.",
+  );
+  console.log("");
+  open(`/?add=${encodeURIComponent(input.dir)}`, input.deps);
 }

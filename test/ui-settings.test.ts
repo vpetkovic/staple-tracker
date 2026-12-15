@@ -479,6 +479,7 @@ describe("registered settings on /api/settings", () => {
       "queue.requireEstimate:workspace",
       "machine.humanName:global",
       "machine.attentionNotifications:global",
+      "machine.openScope:global",
     ]);
   });
 

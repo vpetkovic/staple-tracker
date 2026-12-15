@@ -1,6 +1,6 @@
 import { existsSync, rmSync, rmdirSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { stapleHome } from "../config/home.js";
 import { openDb } from "./db.js";
 import { migrateWorkspace } from "./schema.js";
@@ -20,6 +20,8 @@ import {
   currentDbPathFor,
   describeLayout,
   normalizePath,
+  LEGACY_WORKSPACE_DIRNAME,
+  WORKSPACE_DIRNAME,
   type LayoutReport,
   type WorkspaceLayout,
 } from "./path-migration.js";
@@ -595,6 +597,36 @@ export function resolveWorkspace(options: { db?: string; ws?: string } = {}): Op
         "Run `staple init` to create one, or pass --ws <slug> / --db <path>.",
     );
   }
+  return openFoundWorkspace(found);
+}
+
+/**
+ * The workspace a launch from `dir` belongs to (bare `staple`, and where `staple open` lands):
+ * {@link findWorkspace}, except that a workspace whose root is an unsafe place to make one
+ * (`/`, the home folder, the staple home) counts only from that folder itself or from inside
+ * its `.staple`/`.tasks`. Such a workspace keeps opening where it is, but it does not claim
+ * every folder beneath it: a new repository under the home folder is its own workspace, and
+ * a plain folder there is one to add. Reads only; throws what the walk-up throws.
+ */
+export function findLaunchWorkspace(dir: string): FoundWorkspace | null {
+  const found = findWorkspace(dir);
+  if (found === null || unsafeWorkspaceTarget(found.root) === null) return found;
+  const at = normalizePath(resolve(dir));
+  const root = normalizePath(found.root);
+  if (at === root) return found;
+  for (const name of [WORKSPACE_DIRNAME, LEGACY_WORKSPACE_DIRNAME]) {
+    const data = join(root, name);
+    if (at === data || at.startsWith(data + sep)) return found;
+  }
+  return null;
+}
+
+/**
+ * The walk-up door of {@link resolveWorkspace} for a workspace already found: opened, and its
+ * registration repaired. Never reads STAPLE_DB, so a caller that has its own idea of where to
+ * look ({@link findLaunchWorkspace}) is not redirected into a pinned file.
+ */
+export function openFoundWorkspace(found: FoundWorkspace): OpenedWorkspace {
   const opened = openWorkspace(found.dbPath);
 
   /**

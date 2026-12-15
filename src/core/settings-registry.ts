@@ -259,6 +259,14 @@ export const STARTUP_WORKSPACE_PATTERN = /^(?:last|all|workspace:[a-z0-9](?:[a-z
 export type StartupWorkspacePreference = "last" | "all" | `workspace:${string}`;
 
 /**
+ * `machine.openScope`: what `staple open`, `staple ui` and bare `staple` serve when nothing on
+ * the command line says. `"all"` serves every workspace on this computer's list (landing on
+ * the current one); `"workspace"` serves only the current one, as `--single` does.
+ */
+export const OPEN_SCOPES = ["all", "workspace"] as const;
+export type OpenScope = (typeof OPEN_SCOPES)[number];
+
+/**
  * The pickup-queue policy, exactly as design/queue.md "Policy: advisory or strict"
  * defines it (R2a, STA-166). This module REGISTERS the setting; the resolver
  * that reads it on checkout is R2c's (STA-168), which imports this set rather
@@ -518,6 +526,23 @@ const definitions: SettingDefinition[] = [
       browserWritable: true,
     },
     configKey: "startupWorkspace",
+  },
+  {
+    key: "machine.openScope",
+    category: "machine",
+    scope: "global",
+    schema: { type: "enum", values: OPEN_SCOPES },
+    default: "all" satisfies OpenScope,
+    version: 1,
+    sensitivity: "normal",
+    ui: {
+      label: "What staple open serves",
+      description:
+        "What `staple open` serves when no flag says: all (every workspace on your list, opening on the current one) or workspace (only the current one, like --single).",
+      control: "select",
+      order: 60,
+    },
+    configKey: "openScope",
   },
   ...labFlagsFor("workspace").filter(isActiveLabFlag).map(labSettingDefinition),
 ];
