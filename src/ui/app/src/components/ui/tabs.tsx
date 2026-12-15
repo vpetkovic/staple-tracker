@@ -34,6 +34,8 @@ const tabsListVariants = cva(
   {
     variants: {
       variant: {
+        // On a dark overlay the track would equal the surface; the overlay scope in
+        // geist-tokens.css drops it one step below, under the thumb.
         default: "bg-segment-track",
         line: "gap-1 rounded-none bg-transparent",
       },

@@ -2,13 +2,15 @@
  * The text tiers clear WCAG AA (4.5:1) on every light surface the desk shell puts them on —
  * computed from the token sheets themselves, so a value edit that drops below AA fails here.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const geist = readFileSync(fileURLToPath(new URL("./geist-tokens.css", import.meta.url)), "utf8");
-// Every `.dark { … }` block removed: what is left is the light theme.
-const lightRoot = geist.replace(/^\.dark\s*\{[^}]*\}/gm, "");
+// Every `.dark … { … }` rule removed (the theme blocks and the dark overlay scope): what is left
+// is the light theme.
+const lightRoot = geist.replace(/^\.dark[^{\n]*\{[^}]*\}/gm, "");
 
 // And only the `.dark { … }` blocks: what dark mode overrides.
 const darkRoot = [...geist.matchAll(/^\.dark\s*\{([^}]*)\}/gm)].map((m) => m[1]).join("\n");
@@ -117,6 +119,101 @@ describe("dark-mode switch contrast", () => {
       expect(ratio(thumb, track)).toBeGreaterThanOrEqual(3);
       // The page background the thumb used to be.
       expect(ratio(rgb(hexOf("--ds-gray-100", darkRoot)), track)).toBeLessThan(3);
+    }
+  });
+});
+
+/**
+ * Overlay surfaces in dark mode. The menus, popovers, dialogs and sheets are gray-300 (#262626),
+ * which is also the value of the neutrals the primitives fill with: `--accent` (a cmdk row's
+ * keyboard highlight), `--muted` (a disabled filled button), `--secondary` and `--segment-track`.
+ * Unscoped, each of those fills is the overlay itself and disappears. The dark overlay scope gives
+ * them their own values: the fills one ramp step above the overlay, the track one step below it,
+ * so the segmented control's thumb still sits above its track.
+ */
+describe("dark-mode overlay surfaces", () => {
+  const SCOPE = /^\.dark\s+:is\(\.bg-popover,\s*\.bg-surface-overlay\)\s*\{([^}]*)\}/m;
+  const overlayScope = SCOPE.exec(geist)?.[1] ?? "";
+  const NESTED = /^\.dark\s+:is\(\.bg-popover,\s*\.bg-surface-overlay\)\s+:is\(\.bg-card,\s*\.bg-surface-raised\)\s*\{([^}]*)\}/m;
+  const nestedScope = NESTED.exec(geist)?.[1] ?? "";
+  // A token's value inside the scope, resolved against the dark ramp.
+  const scoped = (name: string, block: string = overlayScope) => rgb(hexOf(name, `\n${block}\n${darkRoot}`));
+  // One step on the dark ramp near the overlay: #1f1f1f to #262626 is 1.09:1. Equal colours are 1:1.
+  const STEP = 1.08;
+  const lighter = (a: number[], b: number[]) => lum(a) > lum(b);
+
+  it("is a dark-only rule on both overlay fills", () => {
+    expect(overlayScope, "the .dark :is(.bg-popover, .bg-surface-overlay) rule").not.toBe("");
+    expect(lightRoot).not.toMatch(/bg-surface-overlay\)\s*\{/);
+  });
+
+  it("collides without the scope: the dark neutrals equal the overlay", () => {
+    const overlay = hexOf("--popover", darkRoot);
+    for (const name of ["--accent", "--muted", "--secondary", "--segment-track"]) {
+      expect(hexOf(name, darkRoot), name).toBe(overlay);
+    }
+  });
+
+  it("puts the highlight, the disabled fill and the secondary fill one step above the overlay", () => {
+    const overlay = rgb(hexOf("--popover", darkRoot));
+    for (const name of ["--accent", "--muted", "--secondary"]) {
+      const fill = scoped(name);
+      expect(lighter(fill, overlay), `${name} above the overlay`).toBe(true);
+      expect(ratio(fill, overlay), name).toBeGreaterThanOrEqual(STEP);
+    }
+  });
+
+  it("puts the segmented track one step below the overlay and keeps the thumb above the track", () => {
+    const overlay = rgb(hexOf("--popover", darkRoot));
+    const track = scoped("--segment-track");
+    const thumb = scoped("--segment-thumb");
+    expect(lighter(overlay, track), "track below the overlay").toBe(true);
+    expect(ratio(track, overlay)).toBeGreaterThanOrEqual(STEP);
+    expect(lighter(thumb, track), "thumb above the track").toBe(true);
+    expect(ratio(thumb, track)).toBeGreaterThanOrEqual(STEP);
+  });
+
+  it("gives a raised surface inside an overlay the page values back", () => {
+    expect(nestedScope, "the nested raised-surface rule").not.toBe("");
+    for (const name of ["--accent", "--muted", "--secondary", "--segment-track"]) {
+      expect(hexOf(name, `\n${nestedScope}\n${darkRoot}`), name).toBe(hexOf(name, darkRoot));
+    }
+  });
+
+  it("disabled filled button text stays legible on the scoped fill", () => {
+    const fill = scoped("--muted");
+    expect(ratio(rgb(hexOf("--text-tertiary", darkRoot)), fill)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("light mode needs no scope: its neutrals already sit apart from the white overlay", () => {
+    const overlay = rgb(hexOf("--popover"));
+    for (const name of ["--accent", "--muted", "--secondary", "--segment-track"]) {
+      const fill = rgb(hexOf(name));
+      expect(lighter(overlay, fill), name).toBe(true);
+      expect(ratio(fill, overlay), name).toBeGreaterThanOrEqual(STEP);
+    }
+    expect(lighter(rgb(hexOf("--segment-thumb")), rgb(hexOf("--segment-track")))).toBe(true);
+  });
+});
+
+/**
+ * The scope matches the overlay fill by its utility class, so an overlay painted any other way
+ * (an arbitrary `bg-[var(--popover)]`, an opacity modifier, an inline style) would escape it and
+ * collide again. Every overlay in the app paints with one of the two classes.
+ */
+describe("overlay fills stay inside the scope", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((f) => /\.(tsx?|css)$/.test(f) && !/\.test\.tsx?$/.test(f));
+
+  it("no source paints an overlay with an escaping form of the overlay fill", () => {
+    const escaping = /bg-\[var\(--(?:popover|surface-overlay)\)\]|bg-(?:popover|surface-overlay)\/\d|background(?:-color)?:\s*var\(--(?:popover|surface-overlay)\)/;
+    const offenders = files.filter((f) => !f.startsWith("styles/") && escaping.test(readFileSync(join(root, f), "utf8")));
+    expect(offenders).toEqual([]);
+  });
+
+  it("the overlay primitives paint with a scoped class", () => {
+    for (const file of ["components/ui/command.tsx", "components/ui/popover.tsx", "components/ui/dropdown-menu.tsx", "components/ui/select.tsx", "components/ui/dialog.tsx", "components/nav/BottomSheet.tsx", "settings/SettingsDialog.tsx", "components/command-palette/CommandPalette.tsx"]) {
+      expect(readFileSync(join(root, file), "utf8"), file).toMatch(/\bbg-(?:popover|surface-overlay)\b(?!\/)/);
     }
   });
 });

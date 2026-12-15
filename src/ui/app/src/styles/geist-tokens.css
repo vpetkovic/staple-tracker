@@ -349,6 +349,36 @@
   --segment-thumb: var(--ds-gray-400); /* #333333 — one step UP from the track */
 }
 
+/* ── Dark overlay neutrals ───────────────────────────────────────────────────
+ *
+ * Menus, popovers, dialogs and sheets are gray-300 (#262626), and so are the
+ * neutrals the primitives fill with: `--accent` (a cmdk row's keyboard
+ * highlight), `--muted` (a disabled filled button), `--secondary` and
+ * `--segment-track`. Drawn on an overlay, each of those fills IS the overlay
+ * and disappears. On an overlay they move off it: the fills one step above
+ * (gray-400), the track one step below (gray-200), so the thumb still sits
+ * above its track. Light needs none of this: its overlay is white and its
+ * neutrals are gray-100.
+ *
+ * The scope is the overlay fill itself: every overlay paints with exactly
+ * `bg-popover` or `bg-surface-overlay` (contrast.test.ts holds that), and the
+ * Tailwind colours are `@theme inline`, so a utility inside reads the scoped
+ * value. A raised surface nested in an overlay gets the page values back.
+ */
+.dark :is(.bg-popover, .bg-surface-overlay) {
+  --accent: var(--ds-gray-400); /* #333333 */
+  --muted: var(--ds-gray-400);
+  --secondary: var(--ds-gray-400);
+  --segment-track: var(--ds-gray-200); /* #1f1f1f */
+}
+
+.dark :is(.bg-popover, .bg-surface-overlay) :is(.bg-card, .bg-surface-raised) {
+  --accent: var(--ds-gray-300);
+  --muted: var(--ds-gray-300);
+  --secondary: var(--ds-gray-300);
+  --segment-track: var(--ds-gray-300);
+}
+
 /* ── Sidebar family ──────────────────────────────────────────────────────────
  *
  * The rail and the frame around the content card. `--sidebar` is ONE STEP OFF the
