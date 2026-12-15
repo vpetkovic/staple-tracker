@@ -8,7 +8,7 @@
  * removal or the rows not on this computer, and each surface links to the other once.
  */
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,6 +98,34 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
         await page.getByRole("heading", { level: 1, name: "Tasks" }).waitFor();
         expect(param(page, "view")).toBe("tasks");
         expect(await page.locator("[data-workspaces-onboarding]").count()).toBe(0);
+      });
+    });
+
+    it("opens this computer's Settings, says a workspace's sections need one, and offers no New task", async () => {
+      await withPage(DESK, "&settings=machine", async (page) => {
+        const dialog = page.locator("[data-settings-dialog]");
+        await dialog.getByText("Your name").first().waitFor();
+        await page.locator('[data-settings-category="statuses"]').click();
+        await dialog.locator("[data-settings-no-workspace]").getByText("No workspace on your list yet").waitFor();
+        await page.locator('[data-settings-category="cloud"]').click();
+        await dialog.getByText("No workspaces on this computer yet").waitFor();
+        await page.locator('[data-settings-category="labs"]').click();
+        await dialog.getByText("No experiments in this version").waitFor();
+        expect(await dialog.locator("[data-settings-read-problem]").count()).toBe(0);
+        expect(await dialog.getByText("couldn't be loaded").count()).toBe(0);
+      });
+      await withPage(DESK, "&view=tasks", async (page) => {
+        await page.getByRole("heading", { level: 1, name: "Tasks" }).waitFor();
+        await page.locator("[data-add-workspace]").waitFor();
+        expect(await page.locator("[data-top-new-task], [data-new-task]").count()).toBe(0);
+        // C does nothing: there is no workspace for a task to go in.
+        await page.locator("body").press("c");
+        await page.waitForTimeout(300);
+        expect(await page.getByRole("dialog").count()).toBe(0);
+      });
+      await withPage(PHONE, "&view=tasks", async (page) => {
+        await page.getByRole("heading", { level: 1, name: "Tasks" }).waitFor();
+        expect(await page.locator("[data-bar-new-task]").count()).toBe(0);
       });
     });
   });
@@ -297,6 +325,33 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
         expect(await page.locator("[data-workspaces-filter]").evaluate((field) => getComputedStyle(field).fontSize)).toBe("16px");
         await page.locator("[data-workspaces-phone-add]").click();
         await page.locator('[data-workspace-dialog="folder"]').waitFor();
+      });
+    });
+  });
+
+  describe("with a database that will not open", () => {
+    beforeAll(() => {
+      const dir = join(code, "broken-db");
+      mkdirSync(join(dir, ".git"), { recursive: true });
+      const ws = initWorkspace({ dir, slug: "broken-db" });
+      const dbPath = ws.dbPath;
+      ws.store.db.close();
+      for (const suffix of ["-wal", "-shm"]) rmSync(dbPath + suffix, { force: true });
+      writeFileSync(dbPath, "not a database ".repeat(512));
+    });
+
+    it("still boots, serves the others, and shows the row in Needs attention as Cannot be opened", async () => {
+      await withPage(DESK, "&view=workspaces", async (page) => {
+        await page.locator('[data-workspaces-view="desk"]').waitFor();
+        const row = page.locator('[data-workspace-row="broken-db"]');
+        await row.waitFor();
+        expect(await row.textContent()).toContain("Cannot be opened");
+        expect(await page.locator('[data-workspaces-group="Needs attention"] [data-workspace-row="broken-db"]').count()).toBe(1);
+        // The others are still served: one opens on its tasks.
+        await page.locator('[data-workspace-row="pinecone"]').focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(() => param(page, "ws")).toBe("pinecone");
+        await page.getByText("pinecone task 1").first().waitFor();
       });
     });
   });

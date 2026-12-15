@@ -1017,8 +1017,15 @@ export const requestGateChanges = (target: { ws?: string; ref: string; comment: 
 export const getSettings = (params: { ws?: string } = {}, signal?: AbortSignal) =>
   request<WorkspaceSettingsEnvelope>(`/api/settings${qs(params)}`, signal ? { signal } : undefined);
 
+/**
+ * Every workspace's envelope, and this computer's halves of one (the registry and config.json)
+ * beside them, which is all there is on a computer with nothing on its list.
+ */
 export const getAllSettings = (signal?: AbortSignal) =>
-  request<{ workspaces: WorkspaceSettingsEnvelope[] }>("/api/settings?all=1", signal ? { signal } : undefined);
+  request<{ workspaces: WorkspaceSettingsEnvelope[] } & Pick<WorkspaceSettingsEnvelope, "registry" | "global">>(
+    "/api/settings?all=1",
+    signal ? { signal } : undefined,
+  );
 
 /**
  * Apply an ordered batch of vocabulary edits. Same-origin POST for the same reason

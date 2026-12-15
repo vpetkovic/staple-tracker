@@ -618,8 +618,8 @@ export function useWorkspaceSettings(options: {
 } = {}): SettingsResource {
   const { ws, version, onAuthError, wait = false } = options;
   const allKey = (options.all ?? []).join(",");
-  // All workspaces with none on the list: no workspace has a vocabulary to read, and the server
-  // refuses a read that names none. The built-in vocabulary stands until one is added.
+  // All workspaces with none on the list: no workspace has a vocabulary to read, so the built-in
+  // vocabulary stands until one is added; this computer's registry and config.json still load.
   const noneListed = options.all !== undefined && options.all.length === 0;
   const [snapshot, setSnapshot] = useState<WorkspaceSettingsEnvelope>(current);
   const [loading, setLoading] = useState(true);
@@ -651,7 +651,7 @@ export function useWorkspaceSettings(options: {
             return mergeWorkspaceVocabularies(ordered.length > 0 ? ordered : workspaces) ?? current;
           })
         : noneListed
-          ? Promise.resolve(current)
+          ? getAllSettings(controller.signal).then(({ registry, global }) => withComputerHalves(current, registry, global))
           : getSettings({ ws }, controller.signal);
     read
       .then((next) => {
@@ -681,6 +681,18 @@ export function useWorkspaceSettings(options: {
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { settings: snapshot, loading, error, reload };
+}
+
+/**
+ * The vocabulary on screen with this computer's registry and config.json put in, for a computer
+ * with nothing on its list. A workspace's values stay empty: there is no workspace to have any.
+ */
+export function withComputerHalves(
+  base: WorkspaceSettingsEnvelope,
+  registry: WorkspaceSettingsEnvelope["registry"] | undefined,
+  global: WorkspaceSettingsEnvelope["global"] | undefined,
+): WorkspaceSettingsEnvelope {
+  return { ...base, registry: registry ?? base.registry, global: global ?? base.global, values: {}, unknownKeys: [] };
 }
 
 /**

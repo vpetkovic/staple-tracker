@@ -1576,7 +1576,7 @@ describe("the hub panel performs all three verbs, each naming its count (S18/STA
     const html = panel({ workspaces: hubReport([]) });
     expect(html).toContain('data-actions="connect sync disconnect"');
     for (const control of hubWideControls(hubReport([]))) expect(control.disabledReason).not.toBeNull();
-    expect(html).toContain("No workspaces are registered on this machine yet.");
+    expect(html).toContain("Nothing is on your list yet.");
   });
 
   it("groups a shared reason into one line rather than repeating it three times", () => {

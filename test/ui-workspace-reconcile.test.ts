@@ -7,13 +7,16 @@
  *     pointed at another database, or whose database is gone is closed and forgotten (its
  *     store, its integration store, its poll and pull request discovery state).
  *   - A request that names no workspace acts on the only one, and is refused as `validation`
- *     naming `ws` when there are none or several, instead of picking the first.
+ *     naming `ws` when there are none or several, instead of picking the first. This computer's
+ *     own reads (the settings registry and config.json, sync status, Labs) answer with none.
+ *   - A workspace whose database will not open never takes the page down: the others are
+ *     served, the list reports it `unreadable` with the reason, and it is served once mended.
  *
  * Handles are observed through the process's own open files (`/proc/self/fd`, Linux), the
  * only place a store left open after removal shows from outside the server.
  */
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,6 +123,28 @@ describe("an all-workspaces server with no workspace", () => {
     const settings = await get("/api/settings");
     expect(settings.status).toBe(409);
     expect(settings.body).toMatchObject({ code: "validation", detail: { field: "ws", workspaces: [] } });
+  });
+
+  it("answers this computer's settings, sync status and Labs with nothing on the list", async () => {
+    await start({ hub: true });
+    const all = await get("/api/settings?all=1");
+    expect(all.status).toBe(200);
+    expect(all.body.workspaces).toEqual([]);
+    expect(all.body.registry.categories.map((c: { id: string }) => c.id)).toContain("machine");
+    expect(all.body.global).toMatchObject({ present: false });
+    // A change to this computer's settings is still this computer's to make.
+    const written = await post("/api/settings", { target: "global", ops: [{ op: "set", key: "machine.attentionNotifications", value: true }] });
+    expect(written.status).toBe(200);
+    expect(written.body.workspaces).toEqual([]);
+    expect(written.body.global.values["machine.attentionNotifications"].value).toBe(true);
+
+    const status = await get("/api/cloud/status");
+    expect(status.status).toBe(200);
+    expect(status.body).toMatchObject({ state: "disconnected", repositoryId: null });
+    const labs = await get("/api/labs");
+    expect(labs.status).toBe(200);
+    // A workspace's own read still names one.
+    expect((await get("/api/settings")).status).toBe(409);
   });
 
   it("serves a workspace added to the list after it started, and the poll moves", async () => {
@@ -240,6 +265,64 @@ describe("an all-workspaces server whose list changes under it", () => {
     } finally {
       close.mockRestore();
     }
+  });
+});
+
+describe("an all-workspaces server with a database that will not open", () => {
+  /** Overwrite a workspace's database with bytes that are not a database. */
+  function corrupt(dbPath: string): void {
+    for (const suffix of ["-wal", "-shm"]) rmSync(dbPath + suffix, { force: true });
+    writeFileSync(dbPath, "not a database ".repeat(512));
+  }
+
+  it("serves the others, reports the row unreadable, and serves it again once mended", async () => {
+    workspace("acme-app", "Alpha item");
+    const broken = workspace("bolt-api", "Bolt item");
+    const good = join(home, "bolt-copy.db");
+    copyFileSync(broken, good);
+    corrupt(broken);
+    await start({ hub: true });
+
+    const boot = await get("/api/bootstrap");
+    expect(boot.status).toBe(200);
+    expect(boot.body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app"]);
+    const poll = await get("/api/poll");
+    expect(poll.status).toBe(200);
+    expect((await get("/api/issues")).body.map((row: { issue: { title: string } }) => row.issue.title)).toEqual(["Alpha item"]);
+    const named = await get("/api/issues?ws=bolt-api");
+    expect(named.status).toBe(404);
+    expect(named.body.message).toContain('Workspace "bolt-api" cannot be opened');
+
+    const inventory = await get("/api/hub/workspaces");
+    expect(inventory.status).toBe(200);
+    const row = inventory.body.workspaces.find((w: { slug: string }) => w.slug === "bolt-api");
+    expect(row).toMatchObject({ state: "unreadable" });
+    expect(row.problem).toMatch(/not a database/);
+    expect(inventory.body.counts).toMatchObject({ total: 2, available: 1, unreadable: 1 });
+
+    // Mended: the list's next fresh read (the Workspaces page opening) opens it again.
+    copyFileSync(good, broken);
+    expect((await get("/api/hub/workspaces")).body.counts).toMatchObject({ available: 2, unreadable: 0 });
+    expect((await get("/api/issues?ws=bolt-api")).body.map((r: { issue: { title: string } }) => r.issue.title)).toEqual(["Bolt item"]);
+    expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app", "bolt-api"]);
+  });
+
+  it("keeps serving when a broken database joins the list while it runs", async () => {
+    workspace("acme-app", "Alpha item");
+    await start({ hub: true });
+    const before = await get("/api/poll");
+    corrupt(workspace("bolt-api", "Bolt item"));
+    await settle();
+    const poll = await get("/api/poll");
+    expect(poll.status).toBe(200);
+    expect(poll.body.registryVersion).not.toBe(before.body.registryVersion);
+    expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app"]);
+    expect((await get("/api/hub/workspaces")).body.counts).toMatchObject({ unreadable: 1 });
+    // Removed from the list: forgotten, and the page carries on.
+    withHub((hub) => hub.unregister("bolt-api"));
+    await settle();
+    expect((await get("/api/hub/workspaces")).body.counts).toMatchObject({ total: 1, unreadable: 0 });
+    expect((await get("/api/issues?ws=bolt-api")).body.message).toBe('No available workspace "bolt-api"');
   });
 });
 

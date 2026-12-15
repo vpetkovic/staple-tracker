@@ -198,6 +198,15 @@ export function isAllWorkspaces(scope: Pick<WorkspaceScope, "mode" | "ws">): boo
 }
 
 /**
+ * Can a task be made from this page? Not on a page for every workspace with none it can open
+ * (the first run, or a list whose every row is missing or cannot be opened): a task needs a
+ * workspace to go in, so New task is not offered and C does nothing until one is added.
+ */
+export function canCreateTask(scope: Pick<WorkspaceScope, "mode" | "workspaces">): boolean {
+  return scope.mode !== "hub" || scope.workspaces.length > 0;
+}
+
+/**
  * The one workspace the page is on, or `null` when it is on all of them.
  *
  * Single-workspace mode has exactly one workspace and it IS current — that is the only

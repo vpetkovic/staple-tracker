@@ -407,6 +407,34 @@ describe("the default serves every workspace and lands on the current one", () =
     proc.killHard();
   }, 40_000);
 
+  /** The same service shape, with a workspace on the list whose database is damaged: one bad row never takes the page down. */
+  it("--hub --db serves the others when a listed workspace's database is damaged, and lists it as unreadable", async () => {
+    const listed = join(root, "listedbroken");
+    mkdirSync(listed, { recursive: true });
+    expect(runCliAt(listed, ["init"], { STAPLE_HOME: home }).status).toBe(0);
+    writeFileSync(join(listed, ".staple", "staple.db"), "this is not a database\n");
+    try {
+      const proc = open(["--port", "0", "--hub", "--db", join(repo, ".staple", "staple.db")], barren);
+      expect(await proc.waitFor((out) => LISTENING.test(out), 25_000)).toBe(true);
+      const bound = boundPortOf(proc.stdout());
+      const token = readFileSync(join(home, "ui-token"), "utf8").trim();
+      const get = async (path: string) => {
+        const response = await fetch(`http://127.0.0.1:${bound}${path}`, { headers: { authorization: `Bearer ${token}` } });
+        return { status: response.status, body: (await response.json()) as any };
+      };
+      const boot = await get("/api/bootstrap");
+      expect(boot.status).toBe(200);
+      expect(boot.body.workspaces.map((w: { slug: string }) => w.slug)).toContain("openrepo");
+      expect(boot.body.workspaces.map((w: { slug: string }) => w.slug)).not.toContain("listedbroken");
+      expect((await get("/api/poll")).status).toBe(200);
+      const inventory = await get("/api/hub/workspaces");
+      expect(inventory.body.workspaces.find((w: { slug: string }) => w.slug === "listedbroken")).toMatchObject({ state: "unreadable" });
+      proc.killHard();
+    } finally {
+      expect(runCliAt(barren, ["hub", "unregister", "listedbroken"], { STAPLE_HOME: home }).status).toBe(0);
+    }
+  }, 60_000);
+
   it("refuses --hub with --single", () => {
     const result = runCliAt(repo, ["open", "--hub", "--single", "--no-browser"], { STAPLE_HOME: home }, 25_000);
     expect(result.status).toBe(2);

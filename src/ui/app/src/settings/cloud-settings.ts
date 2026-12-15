@@ -812,7 +812,7 @@ export function hubGroups(
 export function hubSelfSummary(report: HubCloudReport): string {
   const { registered, present, absent, crossLinks } = report.self;
   if (registered === 0) {
-    return "No workspaces are registered on this machine yet. The hub is the list they will appear in.";
+    return "Nothing is on your list yet. Add a workspace on the Workspaces page and it shows up here.";
   }
   const lead =
     absent === 0

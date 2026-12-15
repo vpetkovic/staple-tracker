@@ -82,7 +82,7 @@ import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { onCloudStatusChanged, openCommandPalette, openCreateIssue } from "@/lib/shell-events";
-import { currentWorkspace, isAllWorkspaces, isMachineView, machineName, scopeName, useSessionNav, viewLabel } from "@/lib/session";
+import { canCreateTask, currentWorkspace, isAllWorkspaces, isMachineView, machineName, scopeName, useSessionNav, viewLabel } from "@/lib/session";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useIsDesk } from "@/lib/use-media";
@@ -221,7 +221,7 @@ export function TopBar({
         {session.view === "workspaces" ? (
           // Workspaces' own verbs take New task's place; the first run (an empty list) draws none.
           listed !== null && listed.length > 0 ? <WorkspacesBarActions /> : null
-        ) : (
+        ) : !canCreateTask(session) ? null : (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -358,9 +358,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               <BarButton label="Search and commands" onClick={openCommandPalette} data-bar-search>
                 <Search aria-hidden />
               </BarButton>
-              <BarButton label="New task" onClick={() => openCreateIssue()} data-bar-new-task>
-                <SquarePen aria-hidden />
-              </BarButton>
+              {canCreateTask(session) ? (
+                <BarButton label="New task" onClick={() => openCreateIssue()} data-bar-new-task>
+                  <SquarePen aria-hidden />
+                </BarButton>
+              ) : null}
             </div>
 
             {/* ── the phone's content header: what the view is, and its controls ── */}
