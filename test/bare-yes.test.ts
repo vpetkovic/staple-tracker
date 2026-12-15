@@ -10,6 +10,11 @@
  *   | non-TTY, no `--yes`  | the exit-2 refusal, byte-for-byte unchanged       |
  *   | workspace exists     | `--yes` is a setup no-op; bare behaviour holds    |
  *   | legacy `.tasks`      | migrated, because that is what `init --yes` does  |
+ *   | not a Git checkout   | nothing written: non-TTY exit 2; at a terminal    |
+ *   |                      | All workspaces opens with the folder to add       |
+ *
+ * Every repository here is a real Git checkout (`git init`), because a new workspace is
+ * only made without asking inside one.
  *
  * The non-TTY rows run the real CLI as a child with piped stdio, the same
  * environment CI is in — the idiom of init-lifecycle.test.ts. The TTY row runs
@@ -18,7 +23,7 @@
  * fake.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -31,7 +36,7 @@ import {
   runCliAt,
   tempDir,
 } from "./fixtures/characterize-support.js";
-import { BARE_NON_TTY_MESSAGE, BARE_YES_NON_TTY_MESSAGE } from "../src/commands/bare.js";
+import { BARE_NON_TTY_MESSAGE, BARE_YES_NO_GIT_MESSAGE, BARE_YES_NON_TTY_MESSAGE } from "../src/commands/bare.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
@@ -47,9 +52,18 @@ afterAll(() => {
   removeDir(root);
 });
 
-function repo(name: string): string {
+/** A plain folder, in no Git checkout. */
+function folder(name: string): string {
   const dir = join(root, name);
   mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** A Git checkout: where bare `staple` makes a workspace without asking. */
+function repo(name: string): string {
+  const dir = folder(name);
+  const git = spawnSync("git", ["init", "-q"], { cwd: dir, encoding: "utf8" });
+  expect(git.status, git.stderr).toBe(0);
   return dir;
 }
 
@@ -155,6 +169,45 @@ describe("bare `staple --yes` with no terminal", () => {
   }, 30_000);
 });
 
+// ------------------------------------------------- outside a Git checkout
+
+describe("bare `staple --yes` outside a Git checkout, with no terminal", () => {
+  it("writes nothing and exits 2, naming staple init --yes", () => {
+    const dir = folder("yes-no-git");
+    writeFileSync(join(dir, "notes.txt"), "hello\n");
+    const before = diskTree(dir);
+
+    const result = cli(dir, ["--yes"]);
+    expect(result.status).toBe(2);
+    expect(result.timedOut).toBe(false);
+    expect(result.stderr).toContain(BARE_YES_NO_GIT_MESSAGE.split("\n")[0]!);
+    expect(result.stderr).toContain("staple init --yes");
+    expect(result.stdout).not.toContain("http://localhost");
+    expect(diskTree(dir)).toEqual(before);
+    expect(existsSync(join(dir, ".staple"))).toBe(false);
+  }, 40_000);
+
+  it("still opens a workspace that already exists there", () => {
+    const dir = folder("yes-no-git-existing");
+    expect(cli(dir, ["init"]).status).toBe(0);
+    const result = cli(dir, ["--yes"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Opened workspace "yes-no-git-existing"');
+  }, 40_000);
+
+  it("opens the workspace above a subfolder instead of nesting a new one", () => {
+    const dir = repo("yes-parent");
+    expect(cli(dir, ["init"]).status).toBe(0);
+    const sub = join(dir, "packages", "core");
+    mkdirSync(sub, { recursive: true });
+
+    const result = cli(sub, ["--yes"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Opened workspace "yes-parent"');
+    expect(existsSync(join(sub, ".staple"))).toBe(false);
+  }, 40_000);
+});
+
 // ------------------------------------------------- non-TTY refusal, unchanged
 
 describe("bare `staple` without --yes and without a terminal (pinned unchanged)", () => {
@@ -229,6 +282,53 @@ function spawnUnderPty(cwd: string, env: Record<string, string>, cliArgs: string
   };
 }
 
+describe("bare `staple` at a terminal, outside a Git checkout", () => {
+  it("writes nothing and opens All workspaces with this folder as the one to add", async () => {
+    const dir = folder("tty-no-git");
+    const ttyHome = tempDir("bare-tty-nogit-home");
+    expect(runCliAt(dir, ["config", "set", "browser", "never"], { STAPLE_HOME: ttyHome }).status).toBe(0);
+    const before = diskTree(dir);
+
+    const pty = spawnUnderPty(dir, { STAPLE_HOME: ttyHome }, []);
+    try {
+      expect(await pty.waitForOutput("staple ui — all workspaces at http://localhost:")).toBe(true);
+      expect(await pty.waitForOutput("(browser on this machine")).toBe(true);
+      expect(pty.output()).toContain("is not in a Git checkout, so staple made no workspace here.");
+      expect(pty.output()).toMatch(
+        new RegExp(`staple ui — all workspaces at http://localhost:\\d+/\\?add=${encodeURIComponent(dir).replace(/[.]/g, "\\.")}\\r?\\n`),
+      );
+      expect(pty.output()).not.toContain("Created workspace");
+      expect(existsSync(join(dir, ".staple"))).toBe(false);
+      expect(diskTree(dir)).toEqual(before);
+      pty.kill("SIGTERM");
+      await pty.waitForExit();
+    } finally {
+      pty.kill("SIGKILL");
+      removeDir(ttyHome);
+    }
+  }, 120_000);
+
+  it("refuses the home folder even then, and opens All workspaces with nothing to add", async () => {
+    const home = process.env.HOME!;
+    const ttyHome = tempDir("bare-tty-home-home");
+    expect(runCliAt(home, ["config", "set", "browser", "never"], { STAPLE_HOME: ttyHome }).status).toBe(0);
+
+    const pty = spawnUnderPty(home, { STAPLE_HOME: ttyHome, HOME: home }, []);
+    try {
+      expect(await pty.waitForOutput("staple ui — all workspaces at http://localhost:")).toBe(true);
+      expect(await pty.waitForOutput("(browser on this machine")).toBe(true);
+      expect(pty.output()).toContain("Refusing to create a workspace at");
+      expect(pty.output()).toMatch(/staple ui — all workspaces at http:\/\/localhost:\d+\/\r?\n/);
+      expect(existsSync(join(home, ".staple", "staple.db"))).toBe(false);
+      pty.kill("SIGTERM");
+      await pty.waitForExit();
+    } finally {
+      pty.kill("SIGKILL");
+      removeDir(ttyHome);
+    }
+  }, 120_000);
+});
+
 describe("bare `staple --yes` at a terminal", () => {
   it("skips every prompt, onboards with defaults, and starts the UI", async () => {
     const dir = repo("yes-tty");
@@ -241,8 +341,10 @@ describe("bare `staple --yes` at a terminal", () => {
     try {
       // Onboarded…
       expect(await pty.waitForOutput('Created workspace "yes-tty"')).toBe(true);
-      // …and then the server, which non-TTY --yes must never reach.
+      // …and then the server, which non-TTY --yes must never reach: every workspace, opening on this one.
       expect(await pty.waitForOutput("http://localhost")).toBe(true);
+      expect(await pty.waitForOutput("?ws=yes-tty")).toBe(true);
+      expect(pty.output()).toContain("staple ui — all workspaces at http://localhost:");
 
       // No question was ever printed: --yes at a terminal is silent consent.
       expect(pty.output()).not.toContain("[Y/n]");

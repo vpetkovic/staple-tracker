@@ -12,7 +12,19 @@
  * representative: every combination of the five inputs is enumerated below, so
  * a future edit that reorders the rules has to state which cell it changed.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import {
+  decideOpenScope,
+  hubLanding,
+  HUB_WITH_DB_WARNING,
+  runOpen,
+  type OpenScopeDecision,
+  type OpenScopeInput,
+} from "../src/commands/open.js";
+import { removeDir, runCliAt, tempDir } from "./fixtures/characterize-support.js";
+import { uiBundleExists } from "../src/ui/server.js";
 import {
   browserCommandFor,
   decideBrowserLaunch,
@@ -139,4 +151,125 @@ describe("launching", () => {
     expect(result.attempted).toBe(true);
     expect(result.error).toContain("no such program");
   });
+});
+
+/**
+ * What `staple open` serves and where the browser lands. Every workspace on the list by default;
+ * one workspace only when something asks for isolation; an explicit `--hub` always every
+ * workspace, `--db` beside it included (the shape a long-running service is started with).
+ */
+describe("the open scope", () => {
+  const BASE_SCOPE: OpenScopeInput = { hub: false, single: false, openScope: "all" };
+
+  it("pins every cell of the scope rule, first match wins", () => {
+    const cells: Array<[Partial<OpenScopeInput>, boolean, OpenScopeDecision["reason"]]> = [
+      [{}, true, "default"],
+      [{ ws: "acme" }, true, "default"],
+      [{ hub: true }, true, "hub-flag"],
+      [{ hub: true, db: "/x/staple.db" }, true, "hub-flag"],
+      [{ hub: true, openScope: "workspace" }, true, "hub-flag"],
+      [{ hub: true, envDb: "/x/staple.db" }, true, "hub-flag"],
+      [{ single: true }, false, "single-flag"],
+      [{ single: true, ws: "acme" }, false, "single-flag"],
+      [{ db: "/x/staple.db" }, false, "db-flag"],
+      [{ envDb: "/x/staple.db" }, false, "env-db"],
+      // An explicit --ws skips STAPLE_DB, as resolution itself does.
+      [{ envDb: "/x/staple.db", ws: "acme" }, true, "default"],
+      [{ envDb: "" }, true, "default"],
+      [{ openScope: "workspace" }, false, "config"],
+      [{ openScope: "workspace", ws: "acme" }, false, "config"],
+    ];
+    for (const [patch, hub, reason] of cells) {
+      const decision = decideOpenScope({ ...BASE_SCOPE, ...patch });
+      expect({ hub: decision.hub, reason: decision.reason }, JSON.stringify(patch)).toEqual({ hub, reason });
+    }
+  });
+
+  it("warns only when --hub is paired with --db, and still serves every workspace", () => {
+    const paired = decideOpenScope({ ...BASE_SCOPE, hub: true, db: "/x/staple.db" });
+    expect(paired).toEqual({ hub: true, reason: "hub-flag", warning: HUB_WITH_DB_WARNING });
+    expect(HUB_WITH_DB_WARNING).toContain("--db does not narrow --hub");
+    expect(decideOpenScope({ ...BASE_SCOPE, hub: true }).warning).toBeNull();
+    expect(decideOpenScope({ ...BASE_SCOPE, db: "/x/staple.db" }).warning).toBeNull();
+  });
+
+  it("refuses --hub with --single", () => {
+    expect(() => decideOpenScope({ ...BASE_SCOPE, hub: true, single: true })).toThrow(/contradict/);
+  });
+});
+
+describe("the page the browser opens", () => {
+  let scratch: string;
+  let home: string;
+  let repo: string;
+  let barren: string;
+  const previous = { cwd: process.cwd(), home: process.env.STAPLE_HOME };
+
+  beforeAll(() => {
+    scratch = tempDir("open-landing");
+    home = join(scratch, "home");
+    repo = join(scratch, "acme-app");
+    barren = join(scratch, "elsewhere");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(barren, { recursive: true });
+    expect(runCliAt(repo, ["init"], { STAPLE_HOME: home }).status).toBe(0);
+    process.env.STAPLE_HOME = home;
+  }, 60_000);
+
+  afterAll(() => {
+    process.chdir(previous.cwd);
+    if (previous.home === undefined) delete process.env.STAPLE_HOME;
+    else process.env.STAPLE_HOME = previous.home;
+    removeDir(scratch);
+  });
+
+  it("lands on the workspace it is started in, on --ws, and on All workspaces elsewhere", () => {
+    expect(hubLanding(undefined, repo)).toEqual({ path: "/?ws=acme-app", slug: "acme-app", notice: null });
+    expect(hubLanding(undefined, join(repo, ".staple"))).toMatchObject({ path: "/?ws=acme-app" });
+    expect(hubLanding("acme-app", barren)).toMatchObject({ path: "/?ws=acme-app", notice: null });
+    // The prefix names it too, and the landing uses the slug.
+    expect(hubLanding("ACM", barren)).toMatchObject({ path: "/?ws=acme-app" });
+    expect(hubLanding(undefined, barren)).toEqual({ path: "/", slug: null, notice: null });
+    expect(() => hubLanding("no-such-workspace", barren)).toThrow(/No workspace "no-such-workspace"/);
+  });
+
+  // No bundle, no page, no browser (the build hint goes to stderr instead); the unit lane has
+  // none. The startup line names the same address and is pinned in characterize-ui-server.
+  it.skipIf(!uiBundleExists())("opens the browser on /?ws=<slug>, after listen, through the injected opener", async () => {
+    process.chdir(repo);
+    const opened: string[] = [];
+    const handle = runOpen(
+      { hub: false, explicitPort: 0, configPort: 4400, browser: true, noBrowser: false },
+      { openBrowser: (url) => opened.push(url), interactive: true, display: true },
+    );
+    try {
+      const deadline = Date.now() + 10_000;
+      while (opened.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      const address = handle.server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      expect(opened).toEqual([`http://localhost:${port}/?ws=acme-app`]);
+    } finally {
+      handle.close();
+      process.chdir(previous.cwd);
+    }
+  }, 30_000);
+
+  it.skipIf(!uiBundleExists())("opens the bare page on --single, with no ws in the address", async () => {
+    process.chdir(repo);
+    const opened: string[] = [];
+    const handle = runOpen(
+      { hub: false, single: true, explicitPort: 0, configPort: 4400, browser: true, noBrowser: false },
+      { openBrowser: (url) => opened.push(url), interactive: true, display: true },
+    );
+    try {
+      const deadline = Date.now() + 10_000;
+      while (opened.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      const address = handle.server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      expect(opened).toEqual([`http://localhost:${port}/`]);
+    } finally {
+      handle.close();
+      process.chdir(previous.cwd);
+    }
+  }, 30_000);
 });

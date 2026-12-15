@@ -3,6 +3,11 @@
  * command table row `staple open`: "Open current project; `--hub` opens the
  * machine hub; `--browser` forces and `--no-browser` suppresses browser launch."
  *
+ * It now serves every workspace on this computer's list by default and opens the browser on
+ * the current one (`/?ws=<slug>`), or on All workspaces (`/`) outside any workspace.
+ * `--single`, `--db`, `STAPLE_DB` and `openScope=workspace` keep the one-workspace page;
+ * `--hub` stays as an alias of the default. {@link decideOpenScope} is the whole rule.
+ *
  * This is the FOREGROUND process. Plan §1 bare-command step 7: "On Ctrl-C or
  * termination, stop accepting requests, close database handles, close the
  * server, and return the signal-appropriate exit status." That sentence is four
@@ -27,8 +32,10 @@
  * without ever starting a server.
  */
 import { parseArgs } from "node:util";
-import { effectiveConfig } from "../config/index.js";
-import { resolveWorkspace } from "../core/workspace.js";
+import { effectiveConfig, type OpenScope } from "../config/index.js";
+import { Hub } from "../core/hub.js";
+import { normalizePath } from "../core/path-migration.js";
+import { resolveWorkspace, resolveWorkspaceAbove, type OpenedWorkspace } from "../core/workspace.js";
 import { StapleError } from "../core/types.js";
 import { startUiServer, uiBundleExists, UI_BUILD_HINT, type UiHandle } from "../ui/server.js";
 import {
@@ -116,10 +123,143 @@ function installShutdown(handle: UiHandle): void {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 }
 
+/**
+ * What decides between the two pages `staple open` can serve.
+ *
+ * `hub` and `single` are the flags as typed; `envDb` is `STAPLE_DB`; `openScope` is the
+ * machine setting (`config.json` `openScope`).
+ */
+export interface OpenScopeInput {
+  hub: boolean;
+  single: boolean;
+  db?: string;
+  ws?: string;
+  envDb?: string;
+  openScope: OpenScope;
+}
+
+export interface OpenScopeDecision {
+  /** true: every workspace on this computer's list; false: one workspace only. */
+  hub: boolean;
+  /** Which input decided it, first match wins in this order. */
+  reason: "hub-flag" | "single-flag" | "db-flag" | "env-db" | "config" | "default";
+  /** A line for stderr when the flags given say something the decision does not honour. */
+  warning: string | null;
+}
+
+/** What `--hub` beside `--db` prints. The live service runs exactly that pair. */
+export const HUB_WITH_DB_WARNING =
+  "staple ui — --db does not narrow --hub: serving every workspace on this computer's list. " +
+  "Drop --hub (or pass --single) to serve only that database.";
+
+/**
+ * Every workspace by default; one workspace only when something asks for isolation.
+ *
+ * An explicit `--hub` always serves every workspace, `--db` beside it included: it is kept as
+ * an alias of the default, and a script that has always run `--hub --db <file>` keeps the page
+ * it had. Without `--hub`, `--single`, `--db`, `STAPLE_DB` and `openScope=workspace` each keep
+ * the one-workspace page, so a scratch or pinned database is never served beside the list.
+ * `STAPLE_DB` yields to an explicit `--ws`, exactly as resolution itself does.
+ */
+export function decideOpenScope(input: OpenScopeInput): OpenScopeDecision {
+  if (input.hub && input.single) {
+    throw new StapleError("validation", "--hub and --single contradict each other; pass one.");
+  }
+  if (input.hub) {
+    return { hub: true, reason: "hub-flag", warning: input.db !== undefined ? HUB_WITH_DB_WARNING : null };
+  }
+  if (input.single) return { hub: false, reason: "single-flag", warning: null };
+  if (input.db !== undefined) return { hub: false, reason: "db-flag", warning: null };
+  if (input.ws === undefined && input.envDb !== undefined && input.envDb !== "") {
+    return { hub: false, reason: "env-db", warning: null };
+  }
+  if (input.openScope === "workspace") return { hub: false, reason: "config", warning: null };
+  return { hub: true, reason: "default", warning: null };
+}
+
+/** Where the all-workspaces page opens: the path and query the browser is sent to. */
+export interface Landing {
+  /** `/?ws=<slug>`, or `/` for All workspaces (and the startup preference). */
+  path: string;
+  slug: string | null;
+  /** A line for stderr when the folder's workspace could not be the landing. */
+  notice: string | null;
+}
+
+const ALL_WORKSPACES: Landing = { path: "/", slug: null, notice: null };
+
+/** `/?ws=<slug>` for a workspace this computer lists, else `/` with the reason. */
+function landingOn(opened: OpenedWorkspace): Landing {
+  const slug = opened.store.slug;
+  const dbPath = opened.dbPath;
+  // Opened only to name it; the server opens its own handle.
+  opened.store.db.close();
+  let listed: boolean | null = null;
+  let hub: Hub | null = null;
+  try {
+    hub = Hub.openReadOnly();
+    const entry = hub.findBySlug(slug);
+    listed = entry !== undefined && entry.path !== "" && normalizePath(entry.path) === normalizePath(dbPath);
+  } catch {
+    listed = null; // no list to read: send the slug and let the page decide
+  } finally {
+    try {
+      hub?.close();
+    } catch {
+      /* unwinding */
+    }
+  }
+  if (listed === false) {
+    // The slug on the list names another database (a registration conflict `doctor` reports):
+    // landing on it would show a different workspace under this one's name.
+    return {
+      path: "/",
+      slug: null,
+      notice:
+        `staple ui — the workspace here ("${slug}") is not the one your list holds under that name; ` +
+        "opening All workspaces instead. Run `staple doctor`.",
+    };
+  }
+  return { path: `/?ws=${encodeURIComponent(slug)}`, slug, notice: null };
+}
+
+/**
+ * The workspace the all-workspaces page opens on.
+ *
+ * `--ws` names it, and a `--ws` that names nothing is an error (exit 3) like everywhere else.
+ * Otherwise it is the workspace at or above `cwd`, registered on the way if it was not
+ * (resolution's walk-up repair), and none is All workspaces. A folder whose workspace cannot
+ * be opened (two databases in one folder, say) does not stop the page: every other workspace
+ * is still served, and the reason goes to stderr.
+ */
+export function hubLanding(ws: string | undefined, cwd: string = process.cwd()): Landing {
+  if (ws !== undefined) return landingOn(resolveWorkspace({ ws }));
+  let opened: OpenedWorkspace | null;
+  try {
+    opened = resolveWorkspaceAbove(cwd);
+  } catch (error) {
+    if (!(error instanceof StapleError)) throw error;
+    const first = error.message.split("\n")[0];
+    return {
+      ...ALL_WORKSPACES,
+      notice: `staple ui — the workspace in this folder could not be opened (${error.code}: ${first}); opening All workspaces instead.`,
+    };
+  }
+  return opened === null ? ALL_WORKSPACES : landingOn(opened);
+}
+
 export interface OpenOptions {
   db?: string;
   ws?: string;
+  /** `--hub` as typed: every workspace, whatever else is given. */
   hub: boolean;
+  /** `--single` as typed: one workspace, whatever the machine setting says. */
+  single?: boolean;
+  /**
+   * All-workspaces mode only: the path the browser opens instead of the one the launch
+   * target decides (bare `staple` outside a workspace sends `/?add=<folder>`).
+   */
+  landing?: string;
   /** The port the user typed, or null to take the configured default. */
   explicitPort: number | null;
   configPort: number;
@@ -128,7 +268,22 @@ export interface OpenOptions {
   token?: string;
 }
 
+/** The scope `runOpen` will serve for these options, from this process's env and config. */
+export function openScopeFor(options: Pick<OpenOptions, "hub" | "single" | "db" | "ws">): OpenScopeDecision {
+  return decideOpenScope({
+    hub: options.hub,
+    single: options.single === true,
+    db: options.db,
+    ws: options.ws,
+    envDb: process.env.STAPLE_DB,
+    openScope: effectiveConfig().settings.openScope.value,
+  });
+}
+
 export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
+  const scope = openScopeFor(options);
+  if (scope.warning !== null) console.error(scope.warning);
+
   /**
    * Resolve first, bind second.
    *
@@ -139,10 +294,16 @@ export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
    * here, but the ORDER is what makes that work: after `server.listen()` there
    * is no catch left to throw into.
    *
-   * Hub mode resolves nothing: `--hub` serves every registered workspace and an
-   * empty registry is a legitimate (if dull) thing to look at.
+   * The all-workspaces page resolves only where to land: it serves every workspace on the
+   * list, and an empty list is the first-run page, not an error. `--db` does not narrow it
+   * (the warning above), so it is not opened.
    */
-  if (!options.hub) {
+  let landing = "/";
+  if (scope.hub) {
+    const target = hubLanding(options.ws);
+    if (target.notice !== null) console.error(target.notice);
+    landing = options.landing ?? target.path;
+  } else {
     const opened = resolveWorkspace({ db: options.db, ws: options.ws });
     // Opened only to prove it opens; the server opens its own handle lazily.
     opened.store.db.close();
@@ -156,9 +317,8 @@ export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
   const port = options.explicitPort ?? options.configPort;
   const handle = startUiServer({
     port,
-    hub: options.hub,
-    db: options.db,
-    ws: options.ws,
+    hub: scope.hub,
+    ...(scope.hub ? { landing } : { db: options.db, ws: options.ws }),
     token: deps.token ?? options.token,
   });
 
@@ -216,7 +376,8 @@ export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
     const config = effectiveConfig();
     const address = handle.server.address();
     const bound = typeof address === "object" && address ? address.port : port;
-    const url = `http://localhost:${bound}/`;
+    // The page the banner names: on the all-workspaces page, the workspace this was started in.
+    const url = `http://localhost:${bound}${landing}`;
 
     const decision = decideBrowserLaunch({
       preference: config.settings.browser.value,
@@ -255,6 +416,7 @@ export function runOpenCommand(argv: string[], deps: OpenDeps = {}): void {
       ws: { type: "string" },
       port: { type: "string" },
       hub: { type: "boolean" },
+      single: { type: "boolean" },
       browser: { type: "boolean" },
       "no-browser": { type: "boolean" },
       "no-open": { type: "boolean" },
@@ -281,6 +443,7 @@ export function runOpenCommand(argv: string[], deps: OpenDeps = {}): void {
       db: values.db,
       ws: values.ws,
       hub: values.hub === true,
+      single: values.single === true,
       explicitPort: values.port === undefined ? null : parsePort(values.port),
       configPort: effectiveConfig().settings.port.value,
       browser: values.browser === true,

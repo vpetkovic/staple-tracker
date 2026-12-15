@@ -32,8 +32,11 @@ export interface LifecycleProcess {
   killHard(): void;
 }
 
-/** The banner every listening staple UI prints, whatever else it is doing. */
-export const LISTENING = /staple ui — .* at http:\/\/localhost:(\d+)\/\n/;
+/**
+ * The banner every listening staple UI prints, whatever else it is doing. The URL may carry the
+ * page it opens on (`/?ws=<slug>` on the all-workspaces page).
+ */
+export const LISTENING = /staple ui — .* at http:\/\/localhost:(\d+)\/\S*\n/;
 
 export function boundPortOf(output: string): number | null {
   const match = LISTENING.exec(output);

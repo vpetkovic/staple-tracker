@@ -198,6 +198,11 @@ interface UiOptions {
   hub: boolean;
   db?: string;
   ws?: string;
+  /**
+   * Hub mode: the path the startup line names, `/?ws=<slug>` when the page opens on one
+   * workspace. `/` when absent. Only the banner reads it; every route is unchanged.
+   */
+  landing?: string;
   /** Caller-managed credential (the CLI's persistent ~/.staple/ui-token). Absent = per-process random. */
   token?: string;
   /** Tests only: the automatic-sync timing and transport. Production passes nothing. */
@@ -6465,7 +6470,7 @@ export function startUiServer(options: UiOptions): UiHandle {
    * expression, so every pinned startup line is unchanged.
    */
   function describeMode(): string {
-    if (options.hub) return "hub (all workspaces)";
+    if (options.hub) return "all workspaces";
     try {
       return `workspace "${handleFor().slug}"`;
     } catch (error) {
@@ -6491,7 +6496,8 @@ export function startUiServer(options: UiOptions): UiHandle {
     autoSync.startSession();
     const mode = describeMode();
     // The token rides in the URL because that URL is the only way into the page.
-    console.log(`staple ui — ${mode} at http://localhost:${boundPort()}/`);
+    const path = options.hub && options.landing ? options.landing : "/";
+    console.log(`staple ui — ${mode} at http://localhost:${boundPort()}${path}`);
     console.log(`  (browser on this machine needs no token; API callers use ~/.staple/ui-token or ?token=${token.slice(0, 8)}…)`);
   });
 

@@ -587,14 +587,27 @@ export function resolveWorkspace(options: { db?: string; ws?: string } = {}): Op
       hub.close();
     }
   }
-  const found = findWorkspace(process.cwd());
-  if (!found) {
+  const opened = resolveWorkspaceAbove(process.cwd());
+  if (!opened) {
     throw new StapleError(
       "not_found",
       "No .staple/staple.db (or legacy .tasks/tasks.db) found here or above. " +
         "Run `staple init` to create one, or pass --ws <slug> / --db <path>.",
     );
   }
+  return opened;
+}
+
+/**
+ * The walk-up door of {@link resolveWorkspace} on its own: the workspace at or above `dir`,
+ * opened and its registration repaired, or null when there is none. Never reads STAPLE_DB,
+ * so a caller that only wants "the workspace this folder is in" (the launch target of
+ * `staple open`) is not redirected into a pinned file. Throws what the walk-up throws
+ * (`conflict` for a directory holding two canonical databases).
+ */
+export function resolveWorkspaceAbove(dir: string): OpenedWorkspace | null {
+  const found = findWorkspace(dir);
+  if (!found) return null;
   const opened = openWorkspace(found.dbPath);
 
   /**

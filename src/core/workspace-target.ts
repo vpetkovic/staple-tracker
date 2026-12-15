@@ -165,6 +165,21 @@ function hasGit(dir: string): boolean {
 }
 
 /**
+ * Whether `dir` is inside a Git checkout: a `.git` entry (directory, or a worktree's file) at
+ * it or above. Reads only, and runs no `git` process.
+ */
+export function insideGitCheckout(dir: string): boolean {
+  let current = real(dir);
+  for (let hops = 0; hops < 64; hops += 1) {
+    if (hasGit(current)) return true;
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+  return false;
+}
+
+/**
  * What `dir` is: whether it is unsafe, inside a linked worktree, or inside another workspace.
  * Reads only, and runs no `git` process (the files git writes, as `git-worktree.ts` reads them).
  */

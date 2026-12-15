@@ -42,6 +42,7 @@ interface ShowJson {
     humanName: { value: unknown; source: string };
     attentionNotifications: { value: unknown; source: string };
     startupWorkspace: { value: unknown; source: string };
+    openScope: { value: unknown; source: string };
   };
   unknownKeys: string[];
 }
@@ -126,7 +127,7 @@ describe("config show", () => {
       .trimEnd()
       .split("\n")
       .map((l) => l.slice(0, 14).trimEnd());
-    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify", "startup"]);
+    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify", "startup", "open"]);
   });
 
   it("lists unknown future keys instead of hiding them", () => {
@@ -188,6 +189,17 @@ describe("config set", () => {
     const refused = config(home, ["set", "startupWorkspace", "staple"]);
     expect(refused.status).toBe(2);
     expect(refused.stderr).toContain("startupWorkspace");
+  });
+
+  it("sets openScope to all or workspace and defaults to all", () => {
+    const home = freshHome("setopenscope");
+    expect(showJson(home).settings.openScope).toEqual({ value: "all", source: "default" });
+    expect(config(home, []).stdout).toMatch(/^open\s+all\s+\(default\)$/m);
+    expect(config(home, ["set", "openScope", "workspace"]).status).toBe(0);
+    expect(showJson(home).settings.openScope).toEqual({ value: "workspace", source: "config" });
+    const refused = config(home, ["set", "openScope", "single"]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain("openScope");
   });
 
   it("sets setupComplete from a boolean word", () => {

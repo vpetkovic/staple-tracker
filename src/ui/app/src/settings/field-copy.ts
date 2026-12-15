@@ -87,6 +87,9 @@ export const FIELD_COPY: Readonly<Record<string, FieldCopy>> = {
     note: "Change with `staple config set port <number>`",
   },
   "machine.setupComplete": { hidden: true },
+  // Read by the command line only: it decides what the next `staple open` serves, and a page
+  // is already being served by then.
+  "machine.openScope": { hidden: true },
 };
 
 /** Each category's group for a key that names none. */
