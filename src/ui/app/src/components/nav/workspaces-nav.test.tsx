@@ -12,7 +12,7 @@ import type { ReactElement } from "react";
 import { TopBar } from "@/components/AppShell";
 import { MoreSheetBody } from "@/components/nav/ViewTabBar";
 import { WorkspaceNoticeCard, noticesFor, removedNoticeCopy, wasOnScreen, type RemovedNotice } from "@/components/workspaces/WorkspaceNotice";
-import { workspaceDialogCopy } from "@/components/workspaces/WorkspaceDialog";
+import { WORKSPACE_TABS, workspaceDialogTitle } from "@/components/workspaces/WorkspaceDialog";
 import { buildFilterContext } from "@/lib/filter-dimensions";
 import { emptyFilters } from "@/lib/filters";
 import { AttentionContext } from "@/lib/attention";
@@ -303,12 +303,11 @@ describe("the removal notice", () => {
 });
 
 describe("the Add workspace dialog's words", () => {
-  it("names the terminal command for each way in, on the host when the page is remote", () => {
-    expect(workspaceDialogCopy({ mode: "folder" }, null).steps.map((step) => step.command)).toEqual(["staple init", "staple add <folder> --yes"]);
-    expect(workspaceDialogCopy({ mode: "global" }, null).steps[0]!.command).toBe("staple init --global <name>");
-    expect(workspaceDialogCopy({ mode: "find" }, null).steps[0]!.command).toBe("staple discover <folder>");
-    const locate = workspaceDialogCopy({ mode: "locate", slug: "infra-ops" }, { name: "vpnode01", remote: true });
-    expect(locate.title).toBe("Locate infra-ops");
-    expect(locate.steps[0]!.lead).toBe("Run this in a terminal on vpnode01, with the folder that holds infra-ops now:");
+  it("names four ways in as tabs, short on a phone, and Locate by the workspace it finds", () => {
+    expect(WORKSPACE_TABS.map((tab) => tab.label)).toEqual(["From a folder", "Without a folder", "Find in a folder", "From a link"]);
+    expect(WORKSPACE_TABS.map((tab) => tab.short)).toEqual(["Folder", "No folder", "Find", "Link"]);
+    expect(workspaceDialogTitle({ mode: "folder" }).title).toBe("Add workspace");
+    expect(workspaceDialogTitle({ mode: "find" }).title).toBe("Add workspace");
+    expect(workspaceDialogTitle({ mode: "locate", slug: "infra-ops" })).toEqual({ title: "Locate infra-ops", description: "Show Staple where this workspace is now." });
   });
 });

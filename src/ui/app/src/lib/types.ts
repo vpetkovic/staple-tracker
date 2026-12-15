@@ -1948,6 +1948,153 @@ export interface WorkspaceInventory {
 }
 
 /**
+ * Setting a workspace up from the page: the Add workspace dialog's wire types, mirrors of
+ * src/core/folder-list.ts, src/onboarding/workspace-inspect.ts and src/onboarding/discover-jobs.ts,
+ * pinned equal by test/contract-ui-types.test.ts.
+ */
+export interface FolderEntry {
+  name: string;
+  path: string;
+  git: boolean;
+  workspace: "current" | "legacy" | null;
+  registered: string | null;
+  readable: boolean;
+}
+
+/** `POST /api/fs/list`: one folder of the computer that runs Staple, directories only. */
+export interface FolderListing {
+  path: string;
+  displayPath: string;
+  parent: string | null;
+  entries: FolderEntry[];
+  total: number;
+  hidden: number;
+  truncated: boolean;
+  limit: number;
+  denied: { code: string; message: string } | null;
+}
+
+export const WORKSPACE_CLASSIFICATIONS = [
+  "create",
+  "register",
+  "registered",
+  "legacy",
+  "resume",
+  "absent_match",
+  "absent_mismatch",
+  "moved",
+  "worktree",
+  "inside_workspace",
+  "git_subdir",
+  "name_taken",
+  "conflict",
+  "blocked",
+  "unsafe",
+  "not_found",
+  "denied",
+] as const;
+export type WorkspaceClassification = (typeof WORKSPACE_CLASSIFICATIONS)[number];
+
+/** `POST /api/hub/workspaces/inspect`'s verdict: what adding or locating a folder would do. */
+export interface WorkspaceVerdict {
+  intent: "add" | "locate";
+  classification: WorkspaceClassification;
+  path: string | null;
+  displayPath: string | null;
+  reason: string;
+  cause: "no_folder" | "not_directory" | "no_workspace" | "permission" | null;
+  actionable: boolean;
+  workspace: { slug: string; prefix: string; layout: "current" | "legacy" | "global"; dbPath: string } | null;
+  prefix: { allocated: string; natural: string; heldBy: string | null } | null;
+  writes: Array<{ path: string; role: "database" | "guide" | "gitignore"; optional: boolean }>;
+  listed: { slug: string; prefix: string; path: string | null; state: "available" | "missing" | "absent" } | null;
+  redirect: { kind: "worktree" | "inside_workspace" | "repository_root"; path: string | null; workspace: { slug: string; prefix: string } | null } | null;
+  migration: { from: string; to: string } | null;
+  unsafe: { kind: string } | null;
+  repair: { command: string } | null;
+  stats: { tasks: number; lastChange: string | null } | null;
+}
+
+export interface WorkspaceConsentTicket {
+  readonly id: string;
+  readonly digest: string;
+  readonly expiresAt: string;
+}
+
+export interface WorkspaceInspectResponse {
+  verdict: WorkspaceVerdict;
+  ticket: WorkspaceConsentTicket | null;
+  host: { name: string; remote: boolean };
+}
+
+/** `POST /api/hub/workspaces/add`: what was done. */
+export interface WorkspaceAddResult {
+  classification: WorkspaceClassification;
+  workspace: { slug: string; prefix: string; dbPath: string; layout: string; kind: string };
+  created: boolean;
+  guideWritten: boolean;
+  gitignoreWritten: boolean;
+  migrated: boolean;
+  warnings: string[];
+  hub: string;
+  hubError: string | null;
+  registryVersion: string | null;
+}
+
+/** `POST /api/hub/workspaces/locate`. */
+export interface WorkspaceLocateResult {
+  classification: WorkspaceClassification;
+  workspace: { slug: string; prefix: string; dbPath: string; kind: string };
+  registryVersion: string | null;
+}
+
+export type DiscoverCandidateState = "registered" | "moved" | "unregistered" | "prefix-conflict" | "slug-conflict" | "ambiguous" | "in-migration" | "unreadable";
+
+/** One workspace a search found, classified against the list. */
+export interface DiscoverCandidate {
+  dir: string;
+  dbPath: string | null;
+  layout: "current" | "legacy" | null;
+  ambiguous: boolean;
+  aliased: boolean;
+  /** A move's journal found here (`JournalState` in src/core/path-migration.ts). */
+  journalState: "planned" | "locked" | "snapshotted" | "target_installed" | "hub_repaired" | "complete" | "rollback_required" | null;
+  slug: string | null;
+  prefix: string | null;
+  readError: string | null;
+  state: DiscoverCandidateState;
+  registeredPath: string | null;
+  registrable: boolean;
+  reason: string;
+}
+
+/** A Find in a folder job as a request sees it (`POST /api/hub/discover`, `/status`, `/cancel`). */
+export interface DiscoverJobView {
+  id: string;
+  root: string;
+  displayRoot: string;
+  state: "running" | "done" | "cancelled" | "failed";
+  scannedDirs: number;
+  maxDirs: number;
+  maxDepth: number;
+  truncated: boolean;
+  limitReached: boolean;
+  elapsedMs: number;
+  candidates: DiscoverCandidate[];
+  denied: Array<{ path: string; reason: string }>;
+  deniedCount: number;
+  skipped: Record<string, number>;
+  error: string | null;
+}
+
+/** `POST /api/hub/discover/register`. */
+export interface DiscoverRegisterResult {
+  registered: Array<{ dir: string; slug: string; prefix: string; path: string; outcome: string }>;
+  failed: Array<{ dir: string; slug: string | null; state: string; reason: string }>;
+  registryVersion: string | null;
+}
+
+/**
  * `GET /api/cloud/workspaces` — every registered workspace with its OWN
  * connection state. S16 (STA-275). Mirrors `HubCloudReport` in
  * src/core/cloud/hub-surface.ts, and pinned equal to it by
