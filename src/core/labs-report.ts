@@ -18,6 +18,7 @@
  * `resetSetting` with the person's decision (revision bump, `setting_changed`, the sync
  * journal), a computer flag through `updateConfig` (never synced, no author recorded).
  */
+import { hostname } from "node:os";
 import { updateConfig } from "../config/file.js";
 import { computerFlagReader } from "../config/labs.js";
 import {
@@ -92,8 +93,18 @@ export interface LabsFormerFlag {
   readonly in: string;
 }
 
+declare const __STAPLE_VERSION__: string;
+/** The release this build is, `x.y.z`; `0.0.0-dev` from source. */
+export const LABS_RELEASE: string = typeof __STAPLE_VERSION__ === "string" ? __STAPLE_VERSION__ : "0.0.0-dev";
+
 export interface LabsReport {
-  readonly computer: { readonly flags: readonly LabFlagReport[] };
+  /**
+   * `name`: what this computer is called (its hostname), so a page served to another device (a
+   * phone over the tailnet) can say whose computer "This computer" is.
+   */
+  readonly computer: { readonly name: string; readonly flags: readonly LabFlagReport[] };
+  /** The release this build is: the page lists what left Labs in its last two minor releases. */
+  readonly release: string;
   readonly workspaces: readonly LabsWorkspaceReport[];
   /** This process's `STAPLE_LABS`: what it forces, and the entries it ignores. Never stored. */
   readonly env: { readonly overrides: ReadonlyArray<{ readonly id: string; readonly on: boolean }>; readonly ignored: readonly LabsEnvIgnored[] };
@@ -167,7 +178,8 @@ export function labsReport(input: LabsReportInput): LabsReport {
 
   const env = labsEnvironment();
   return {
-    computer: { flags: computerFlags },
+    computer: { name: computerName(), flags: computerFlags },
+    release: LABS_RELEASE,
     workspaces,
     env: { overrides: [...env.overrides].map(([id, on]) => ({ id, on })), ignored: env.ignored },
     noLongerExperiments: formerFlags(),
@@ -185,6 +197,11 @@ export function labFlagReport(id: string, input: { home: string; workspace?: Wor
 /** A flag the two groups list: still an experiment. A graduated or retired one is under `noLongerExperiments`. */
 function listed(state: FlagState): boolean {
   return state.stage === "experimental" || state.stage === "beta";
+}
+
+function computerName(): string {
+  const name = hostname().trim();
+  return name === "" ? "this computer" : name;
 }
 
 function computerSources(home: string): Omit<FlagSources, "workspace"> {

@@ -96,3 +96,27 @@ describe("plan flag contrast", () => {
     });
   }
 });
+
+/**
+ * The Settings switch's off state in dark mode: its thumb is `--ds-gray-800` on a track of
+ * `--surface-active` (14% white) over the card and the page. The page's own background, the
+ * thumb before, was darker than its track (1.6:1); a page that is mostly switches needs the
+ * thumb to read against it, at 3:1 for a control's state.
+ */
+describe("dark-mode switch contrast", () => {
+  const alphaOf = (name: string) => {
+    const raw = new RegExp(`\\n\\s*${name}:\\s*rgb\\(255 255 255 / ([0-9.]+)\\);`).exec(darkRoot)?.[1];
+    expect(raw, name).toBeDefined();
+    return Number(raw);
+  };
+  it("the off thumb clears 3:1 against its track on the card and the page, and the old one did not", () => {
+    const thumb = rgb(hexOf("--ds-gray-800", darkRoot));
+    const active = alphaOf("--surface-active");
+    for (const under of [rgb(hexOf("--ds-gray-200", darkRoot)), rgb(hexOf("--ds-gray-100", darkRoot))]) {
+      const track = over(WHITE, under, active);
+      expect(ratio(thumb, track)).toBeGreaterThanOrEqual(3);
+      // The page background the thumb used to be.
+      expect(ratio(rgb(hexOf("--ds-gray-100", darkRoot)), track)).toBeLessThan(3);
+    }
+  });
+});

@@ -43,7 +43,9 @@ import {
   appliesToText,
   recallScroll,
   rememberScroll,
+  isLabsCategory,
   scopeSummaryText,
+  showsScopeChip,
   settingsName,
   settingsDescription,
   settingsNav,
@@ -57,6 +59,8 @@ import { settingsIcon } from "./settings-icons";
 import { PageFooterSlot } from "./page/blocks";
 import { isMembersCategory } from "./members-settings";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
+import { MARK_CLASS } from "@/components/nav/nav-shared";
+import { labsMark } from "./labs/labs-model";
 
 /** Exactly this, everywhere: the sheet is the computer's, never one workspace's. The dialog's accessible name. */
 export const SETTINGS_TITLE = "Settings";
@@ -81,6 +85,8 @@ export interface SettingsShellProps {
   fallback?: ReactNode;
   /** Shown above a per-workspace section's content: which workspace it edits, changeable in place. */
   workspacePicker?: ReactNode;
+  /** How many experiments are on, for the Labs row's mark ("3 on"). Zero or absent draws nothing. */
+  labsOn?: number;
   /** `DialogTitle` inside the dialog; a plain heading anywhere else. */
   TitleTag?: ElementType;
   DescriptionTag?: ElementType;
@@ -100,6 +106,7 @@ export function SettingsShell({
   renderCategory,
   fallback,
   workspacePicker,
+  labsOn = 0,
   TitleTag = "h2",
   DescriptionTag = "p",
 }: SettingsShellProps) {
@@ -249,6 +256,7 @@ export function SettingsShell({
                       </span>
                     ) : null}
                     {isMembersCategory(category.id) ? <MembersCount /> : null}
+                    {isLabsCategory(category.id) ? <LabsMark count={labsOn} /> : null}
                     {stacked ? <ChevronRight aria-hidden /> : null}
                   </button>
                 </li>
@@ -261,7 +269,7 @@ export function SettingsShell({
   );
 
   /** What the section applies to, in a chip beside its name: the workspace, or this computer. */
-  const scopeChip = current ? (
+  const scopeChip = current && showsScopeChip(current.id) ? (
     <span
       title={appliesToText(current.scope, scope.workspace)}
       className="inline-flex h-5 max-w-full items-center gap-1 rounded-full border bg-surface-sunken px-2 text-label text-text-secondary"
@@ -397,6 +405,18 @@ export function SettingsShell({
         <div ref={setFooterSlot} hidden={!showContent} data-settings-pinned-slot className="shrink-0" />
       </div>
     </div>
+  );
+}
+
+/** "3 on" beside Labs: tertiary text, not a dot, because nothing is waiting on anybody. */
+function LabsMark({ count }: { count: number }) {
+  const mark = labsMark(count);
+  if (!mark) return null;
+  return (
+    <span data-labs-mark={count} title={mark.title} className={cn(MARK_CLASS, "ml-0")}>
+      <span aria-hidden>{mark.text}</span>
+      <span className="sr-only">, {mark.title}</span>
+    </span>
   );
 }
 

@@ -58,6 +58,8 @@ export function onOpenCommandPalette(handler: () => void): () => void {
 export interface SettingsRequest {
   section?: string;
   workspace?: string;
+  /** Labs only: the experiment whose row opens with its Details shown (`labs-flag`). */
+  flag?: string;
 }
 
 /** Ask whatever owns the settings dialog to open it. No-op if nothing is listening. */

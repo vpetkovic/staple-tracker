@@ -3567,3 +3567,91 @@ export interface AttentionList {
   failed: Array<{ workspace: string; message: string }>;
   now: string;
 }
+
+// ---------- Labs (`GET`/`POST /api/labs`, src/core/labs-report.ts) ----------
+
+export type LabScope = "computer" | "workspace";
+export type LabStage = "experimental" | "beta" | "graduated" | "retired";
+export type LabSurface = "ui" | "cli" | "mcp" | "http" | "sync";
+export type LabFlagSource = "default" | "workspace" | "config" | "env" | "graduated" | "retired";
+
+/** An open sync conflict on a workspace experiment. Mirrors `FlagConflict`. */
+export interface LabFlagConflict {
+  readonly id: string;
+  /** This device's value: what the flag reads as until it is resolved. */
+  readonly local: unknown;
+  readonly remote: unknown;
+  readonly remoteAt: string | null;
+  readonly detectedAt: string;
+}
+
+/** One experiment in one place (this computer, or one workspace). Mirrors `LabFlagReport`. */
+export interface LabFlagReport {
+  readonly id: string;
+  readonly scope: LabScope;
+  readonly stage: LabStage;
+  readonly stored: boolean | null;
+  readonly effective: boolean;
+  readonly source: LabFlagSource;
+  readonly lockedBy?: "env" | "requires";
+  readonly paused?: true;
+  readonly running?: boolean;
+  readonly unreadable?: string;
+  readonly changedBy?: string | null;
+  readonly changedAt?: string;
+  readonly conflict?: LabFlagConflict;
+  readonly title: string;
+  readonly summary: string;
+  readonly whenOn: string;
+  readonly whenOff: string;
+  readonly surfaces: readonly LabSurface[];
+  readonly takesEffect: "immediately" | "next-start";
+  readonly requires: readonly string[];
+  readonly since: string;
+  readonly ideaRef?: string;
+  readonly docsUrl?: string;
+  readonly ws?: string;
+  readonly restartPending?: true;
+  readonly command: string;
+}
+
+export interface LabsMembers {
+  readonly shared: boolean;
+  /** Current members, this computer's own first. */
+  readonly names: readonly string[];
+  readonly count: number;
+  readonly devices: number | null;
+}
+
+export interface LabsWorkspaceReport {
+  readonly slug: string;
+  readonly prefix: string;
+  readonly members: LabsMembers;
+  readonly flags: readonly LabFlagReport[];
+}
+
+export interface LabsFormerFlag {
+  readonly id: string;
+  readonly scope: LabScope;
+  readonly title: string | null;
+  readonly outcome: "graduated" | "removed";
+  readonly in: string;
+}
+
+/** `GET /api/labs`. Mirrors `LabsReport`. */
+export interface LabsReport {
+  readonly computer: { readonly name: string; readonly flags: readonly LabFlagReport[] };
+  readonly release: string;
+  readonly workspaces: readonly LabsWorkspaceReport[];
+  readonly env: {
+    readonly overrides: ReadonlyArray<{ readonly id: string; readonly on: boolean }>;
+    readonly ignored: ReadonlyArray<{ readonly entry: string; readonly id: string | null; readonly reason: "malformed" | "unknown" | "left" | "graduated" | "retired" | "repeated"; readonly message: string }>;
+  };
+  readonly noLongerExperiments: readonly LabsFormerFlag[];
+}
+
+/** `POST /api/labs`. */
+export type LabsWrite =
+  | { op: "set"; id: string; value: boolean; ws?: string; all?: boolean }
+  | { op: "reset"; id: string; ws?: string; all?: boolean }
+  | { op: "resolve"; id: string; take: "local" | "remote"; ws?: string; all?: boolean };

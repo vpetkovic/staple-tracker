@@ -94,6 +94,7 @@ import type {
 } from "./types";
 // Type-only, so the cycle with lib/settings.ts (which imports `getSettings`) is erased.
 import type { SettingExpectOp, SettingOp, WorkspaceSettingsEnvelope } from "./settings";
+import type { LabsReport, LabsWrite } from "./types";
 
 const TOKEN_KEY = "staple:token";
 
@@ -1461,3 +1462,26 @@ export const integrationConfigure = <T>(command: Record<string, unknown>, ws?: s
  * auth broadcast as every call in this file.
  */
 export { request as apiRequest, qs as queryString };
+
+// ---------- Labs (Settings → Labs) ----------
+
+/**
+ * Every experiment on this computer and in one workspace (`ws`), or in every workspace this
+ * window serves (`all`). Local; nothing here asks the sync service.
+ */
+export function getLabs(params: { ws?: string; all?: boolean } = {}): Promise<LabsReport> {
+  const query = new URLSearchParams();
+  if (params.ws) query.set("ws", params.ws);
+  if (params.all) query.set("all", "1");
+  const search = query.toString();
+  return request<LabsReport>(`/api/labs${search ? `?${search}` : ""}`);
+}
+
+/** Turn one experiment on or off, back to its default, or settle its sync conflict. Answers the report as `getLabs` would. */
+export function postLabs(write: LabsWrite): Promise<LabsReport> {
+  return request<LabsReport>("/api/labs", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(write),
+  });
+}

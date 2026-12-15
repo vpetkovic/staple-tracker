@@ -452,17 +452,20 @@ describe("the navigation is the placement table", () => {
   ];
   const sheet = () => withShellCategories([...SERVED, CLOUD_CATEGORY, TELEMETRY_CATEGORY]);
 
-  it("is the approved arrangement: Workspace, Sync & sharing, This computer", () => {
+  it("is the approved arrangement: Workspace, Sync & sharing, This computer, Experimental", () => {
     expect(settingsNav(sheet()).map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
       ["workspace", ["statuses", "kinds", "queue"]],
       ["sync", ["workspace-cloud", "members", "cloud", "hub-registry"]],
       ["computer", ["machine", "integrations", "telemetry"]],
+      // Its own group, last: half of Labs syncs to other people and half never leaves the machine.
+      ["labs", ["labs"]],
     ]);
     // And the flat list is the nav read top to bottom, so "the first section" means the first one shown.
     expect(sheet().map((c) => c.id)).toEqual([
       "statuses", "kinds", "queue",
       "workspace-cloud", "members", "cloud", "hub-registry",
       "machine", "integrations", "telemetry",
+      "labs",
     ]);
     expect(settingsNav(sheet())[0]!.group.picker).toBe(true);
     // Scope stays physical inside the mixed group.
@@ -488,7 +491,7 @@ describe("the navigation is the placement table", () => {
       ["workspace", ["statuses", "kinds", "queue", "members"]],
       ["sync", ["cloud", "workspace-cloud"]],
       // No group is called "global" here: unplaced computer sections close the last group.
-      ["computer", ["machine", "hub-registry", "integrations", "telemetry"]],
+      ["computer", ["machine", "hub-registry", "integrations", "telemetry", "labs"]],
     ]);
     // Nothing the registry serves is ever dropped from the nav.
     expect(nav.flatMap(({ categories }) => categories).length).toBe(sheet().length);

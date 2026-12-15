@@ -31,6 +31,8 @@ export interface ConfirmDialogProps {
   onCancel: () => void;
   /** Anything the choice needs besides the sentence (a note field), between it and the buttons. */
   children?: ReactNode;
+  /** Nothing is left to choose: only the safe button is drawn (`cancelLabel`, e.g. "Close"). */
+  noChoice?: boolean;
 }
 
 export function ConfirmDialog({
@@ -44,6 +46,7 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
   children,
+  noChoice = false,
 }: ConfirmDialogProps) {
   const safe = useRef<HTMLButtonElement>(null);
   // Phone Back is the safe answer — Keep editing, Cancel — and never reaches what is beneath.
@@ -70,9 +73,11 @@ export function ConfirmDialog({
             <Button ref={safe} type="button" variant="outline" size="sm" onClick={onCancel}>
               {cancelLabel}
             </Button>
-            <Button type="button" variant={destructive ? "destructive" : "default"} size="sm" disabled={busy} onClick={onConfirm}>
-              {confirmLabel}
-            </Button>
+            {noChoice ? null : (
+              <Button type="button" variant={destructive ? "destructive" : "default"} size="sm" disabled={busy} onClick={onConfirm}>
+                {confirmLabel}
+              </Button>
+            )}
           </div>
         </DialogPrimitive.Content>
       </DialogPortal>

@@ -39,6 +39,12 @@ import { INTEGRATIONS_CATEGORY_ID, isHubRegistryCategory, isWorkspaceCloudCatego
 import { isMembersCategory } from "./members-settings";
 import { MembersSection } from "./MembersSection";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
+import { lazyNamed } from "@/lib/lazy";
+import { LoadingState } from "@/views/ViewChrome";
+import { isLabsCategory } from "./settings-shell";
+
+/** Labs loads the first time it is opened, as the views and dialogs do. */
+const LabsSection = lazyNamed(() => import("./LabsSection"), "LabsSection", <LoadingState rows={4} />).Component;
 
 /**
  * The type a new task really gets, which is what the page marks Default. The stored choice
@@ -69,9 +75,11 @@ export interface CategoryContentProps {
    * offers "Join the shared workspace" for it, which `ws` cannot say on a single-workspace page.
    */
   joinWs?: string;
+  /** The nav picker's choose, for a section that draws the picker a second time (Labs). */
+  chooseWorkspace?: (slug: string) => void;
 }
 
-export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws, joinWs }: CategoryContentProps) {
+export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws, joinWs, chooseWorkspace }: CategoryContentProps) {
   /**
    * CLOUD IS MATCHED BY ID, BEFORE THE EDITOR SWITCH — S13 (STA-258).
    *
@@ -88,6 +96,8 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
    * down: `applyTo` writes `/api/settings`, and there is nothing in this section
    * that route could ever legally carry.
    */
+  /** Labs spans both scopes and writes through `/api/labs`, never `applyTo`. */
+  if (isLabsCategory(category.id)) return <LabsSection settings={settings} target={joinWs ?? ""} chooseWorkspace={chooseWorkspace} />;
   if (category.id === INTEGRATIONS_CATEGORY_ID) return <IntegrationsSection ws={ws} settings={settings} applyTo={applyTo} onDirtyChange={onDirtyChange} />;
   if (isCloudCategory(category.id)) {
     return (

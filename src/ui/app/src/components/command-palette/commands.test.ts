@@ -230,6 +230,16 @@ describe("buildCommands", () => {
     expect(settings?.action).toEqual({ type: "settings" });
   });
 
+  it("opens Settings on Labs, found by its name or by experiments, from any page", () => {
+    for (const hub of [false, true]) {
+      const commands = buildCommands(context({ hub, ws: "" }));
+      const labs = commands.find((c) => c.id === "settings:labs");
+      expect(labs?.label).toBe("Settings: Labs");
+      expect(labs?.action).toEqual({ type: "settings", section: "labs" });
+      expect(filterCommands(commands, "experiments")[0]?.id).toBe("settings:labs");
+    }
+  });
+
   /**
    * The status commands come from the CONFIGURED vocabulary when one is handed over, and
    * fall back to the built-in seven when it is not — which is what keeps every other test

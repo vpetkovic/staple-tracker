@@ -2457,7 +2457,9 @@ describe("a shared workspace's automatic sync is on and locked", () => {
     // DELIBERATELY CHANGED: the page's Switch is a `role="switch"` button, and its
     // description (not an "On · locked" label) says why it cannot be turned off.
     const toggle = /<button[^>]*data-cloud-consent-toggle="auto"[^>]*>/.exec(html)?.[0] ?? "";
-    for (const attribute of ['data-locked=""', 'aria-checked="true"', 'disabled=""']) {
+    // DELIBERATELY CHANGED: a locked switch stays in the tab order (`aria-disabled`), so a screen
+    // reader still reaches it and reads why.
+    for (const attribute of ['data-locked=""', 'aria-checked="true"', 'aria-disabled="true"']) {
       expect(toggle).toContain(attribute);
     }
     expect(html).toContain("Shared workspaces always sync automatically. Leave or disconnect to stop.");

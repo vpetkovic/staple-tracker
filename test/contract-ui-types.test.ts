@@ -54,6 +54,8 @@ import {
 } from "../src/ui/app/src/lib/types.js";
 import { CRITERION_VERDICTS, PACE_VERDICTS } from "../src/core/milestone-goal.js";
 import type { MilestoneGoal } from "../src/core/milestone-store.js";
+import type { LabsReport } from "../src/core/labs-report.js";
+import type { LabsReport as UiLabsReport } from "../src/ui/app/src/lib/types.js";
 import type { CalibrationReport as UiCalibrationReport, ForecastReport as UiForecastReport } from "../src/ui/app/src/lib/types.js";
 import type { TimingQuality as UiTimingQuality, TimingQualityReport as UiTimingQualityReport } from "../src/ui/app/src/lib/types.js";
 import type { CloudSurfaceReport } from "../src/core/cloud/surface.js";
@@ -245,6 +247,14 @@ type _RunReferencesMatch = Expect<Equals<RunReferences, Pick<UiRunEntry, "title"
  */
 type _MilestoneGoalMatches = Expect<Equals<MilestoneGoal, UiMilestoneGoal>>;
 
+/**
+ * The Labs report Settings → Labs renders: each experiment's state, lock, pause, provenance and
+ * open conflict, and each workspace's members for the shared-change confirmation. A mirror that
+ * drifted would draw a switch that is not locked as pressable, or a confirmation that stopped
+ * naming who a change reaches.
+ */
+type _LabsReportMatches = Expect<Equals<LabsReport, UiLabsReport>>;
+
 describe("the browser app's mirror of the wire vocabulary", () => {
   /**
    * The assertions above are types, and types are erased — so `vitest` would
@@ -278,6 +288,7 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _RunEntryMatches,
       true satisfies _RunReferencesMatch,
       true satisfies _MilestoneGoalMatches,
+      true satisfies _LabsReportMatches,
     ];
     // GOLDEN, moved by S13 (STA-258): 4 -> 6. The two additions are the connect
     // preview and the device row; see the comment above them.
@@ -301,7 +312,8 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by autopilot runs: 15 -> 16. The run entry; see the comment above it.
     // GOLDEN, moved by milestone goal mode: 16 -> 17. The milestone's goal check; see the comment above it.
     // GOLDEN, moved by run names and references: 17 -> 18. A run's title and the issues it names; see the comment above it.
-    expect(proofs).toHaveLength(18);
+    // GOLDEN, moved by Settings → Labs: 18 -> 19. The Labs report; see the comment above it.
+    expect(proofs).toHaveLength(19);
   });
 
   it("words the same stop and wait reasons as core, in the same order", () => {

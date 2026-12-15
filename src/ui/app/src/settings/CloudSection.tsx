@@ -763,7 +763,8 @@ function WorkspaceSync(props: CloudPanelProps & { autoLocked?: boolean }) {
                     data-cloud-consent-toggle={control.key}
                     data-locked={locked ? "" : undefined}
                     checked={locked ? true : control.value}
-                    disabled={busy !== null || locked}
+                    disabled={locked}
+                    busy={busy !== null}
                     onCheckedChange={(next) => props.onConsent(control.key, next)}
                   />
                 }
