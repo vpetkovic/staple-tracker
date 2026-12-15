@@ -1036,8 +1036,8 @@ Workspace
               rewind the registry ON THE SERVICE to a backup, then adopt what comes
               back; reports one decision per incoming workspace
   doctor [--json] [--dir p] [--home p]  read-only diagnosis of home, config, hub, workspace,
-              schema, migration journals, UI port, runtime and assets; exits 1
-              when a check fails and prints the exact repair commands
+              schema, migration journals, experiments, UI port, runtime and assets;
+              exits 1 when a check fails and prints the exact repair commands
   doctor --fix --only <check> --yes     apply ONE named idempotent repair; bare --fix is
               refused with or without --yes, and --only without --yes previews;
               a failed migration additionally needs --keep legacy|new
