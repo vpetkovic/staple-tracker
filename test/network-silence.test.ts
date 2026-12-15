@@ -1120,6 +1120,8 @@ describe("the UI server serves the whole page, connected or not, and calls nobod
         "/api/budget/bindings",
         // Live polling's switch and each account's last check (config.json and a state file).
         "/api/budget/polling",
+        // The Workspaces view's list: the hub's rows and each workspace's own counts.
+        "/api/hub/workspaces",
       ];
 
       for (let round = 0; round < 3; round += 1) {
@@ -1378,6 +1380,20 @@ describe("the UI server serves the whole page, connected or not, and calls nobod
         ["/api/hub/registry/adopt", {}, 404],
         ["/api/hub/registry/adopt", { apply: true }, 400],
         ["/api/hub/registry/adopt", { apply: true, digest: "0".repeat(64) }, 404],
+        /*
+         * Setting workspaces up from the page: folder listing, the preview, add and locate
+         * in their refused forms, and Find in a folder's refusals. All local by construction:
+         * folders, the hub and workspace files. A search that runs is driven below the loop.
+         */
+        ["/api/fs/list", { path: uiRepo, showHidden: true }, 200],
+        ["/api/hub/workspaces/inspect", { path: uiRepo }, 200],
+        ["/api/hub/workspaces/inspect", { global: true, slug: "netsilence-notes" }, 200],
+        ["/api/hub/workspaces/add", { ticket: "made-up", digest: "made-up" }, 404],
+        ["/api/hub/workspaces/locate", { ticket: "made-up", digest: "made-up" }, 404],
+        ["/api/hub/discover", { path: join(uiRepo, "no-such-folder") }, 404],
+        ["/api/hub/discover/status", { id: "made-up" }, 404],
+        ["/api/hub/discover/cancel", { id: "made-up" }, 404],
+        ["/api/hub/discover/register", { id: "made-up", dirs: [uiRepo] }, 404],
       ];
 
       /**
@@ -1426,6 +1442,33 @@ describe("the UI server serves the whole page, connected or not, and calls nobod
           }
         }
       }
+
+      /**
+       * Find in a folder, run to the end and its find added, and a workspace created
+       * without a folder through its preview: the setup routes doing their work, silently.
+       */
+      const postJson = async (route: string, body: Record<string, unknown>) => {
+        const res = await fetch(`${origin}${route}`, {
+          method: "POST",
+          headers: { "x-staple-token": token, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json()) as any };
+      };
+      const started = await postJson("/api/hub/discover", { path: uiRepo });
+      expect(started.status).toBe(200);
+      let search = started.body.job;
+      for (let tries = 0; search.state === "running" && tries < 200; tries += 1) {
+        await new Promise((r) => setTimeout(r, 5));
+        search = (await postJson("/api/hub/discover/status", { id: search.id })).body.job;
+      }
+      expect(search.state).toBe("done");
+      expect(search.candidates.map((c: { slug: string }) => c.slug)).toEqual(["netsilenceui"]);
+      expect((await postJson("/api/hub/discover/register", { id: search.id, dirs: [search.root] })).status).toBe(200);
+      const global = await postJson("/api/hub/workspaces/inspect", { global: true, slug: "netsilence-notes" });
+      const created = await postJson("/api/hub/workspaces/add", { ticket: global.body.ticket.id, digest: global.body.ticket.digest });
+      expect(created.status, JSON.stringify(created.body)).toBe(200);
+      expect(created.body.workspace.kind).toBe("global");
 
       // The anchor: the server really served, so "zero violations" means "it ran
       // and stayed silent" rather than "nothing happened".

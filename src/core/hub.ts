@@ -361,6 +361,20 @@ function crossLinkRefusal(slug: string, links: CrossLink[]): string {
 }
 
 /**
+ * The prefix {@link Hub.allocatePrefix} gives `slug` when `taken` are the prefixes already on
+ * the list: BASE, BASEA, BASEAA, ... Pure, so a preview can name the prefix an add will use.
+ */
+export function firstFreePrefix(slug: string, taken: Iterable<string>): string {
+  const base = derivePrefixBase(slug);
+  const held = new Set(taken);
+  for (let attempt = 1; attempt <= 100; attempt += 1) {
+    const candidate = `${base}${prefixSuffixForAttempt(attempt)}`;
+    if (!held.has(candidate)) return candidate;
+  }
+  throw new StapleError("conflict", `Could not allocate a unique prefix for "${slug}"`);
+}
+
+/**
  * The hub: registry of workspaces, unique identifier prefixes, and the edges
  * that span workspace files. Derived + linking state only — issues always live
  * in their workspace file, and every hub read degrades gracefully when a
@@ -435,17 +449,8 @@ export class Hub {
 
   /** Mint a hub-unique prefix from a slug: BASE, BASEA, BASEAA, ... */
   allocatePrefix(slug: string): string {
-    const base = derivePrefixBase(slug);
-    const taken = new Set(
-      (this.stmt("SELECT prefix FROM workspaces").all() as Array<{ prefix: string }>).map(
-        (r) => r.prefix,
-      ),
-    );
-    for (let attempt = 1; attempt <= 100; attempt += 1) {
-      const candidate = `${base}${prefixSuffixForAttempt(attempt)}`;
-      if (!taken.has(candidate)) return candidate;
-    }
-    throw new StapleError("conflict", `Could not allocate a unique prefix for "${slug}"`);
+    const taken = (this.stmt("SELECT prefix FROM workspaces").all() as Array<{ prefix: string }>).map((r) => r.prefix);
+    return firstFreePrefix(slug, taken);
   }
 
   /**
