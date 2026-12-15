@@ -1469,10 +1469,11 @@ UI
               --hub is kept as an alias for the default (it always serves every
               workspace, and warns that a --db beside it does not narrow it);
               when that page is already running from this staple home (it answers
-              GET /api/health with your ui-token on the port), a launch that opens
-              a browser opens it there and exits 0, with a notice if its version
-              differs; --new starts another server anyway (--no-browser always
-              starts one); Ctrl-C closes the server and every database handle; an
+              GET /api/health with your ui-token on the port), a launch from a
+              terminal (or with --browser) opens it there, or prints its address
+              with no display, and exits 0, with a notice if its version differs;
+              --new starts another server anyway (--no-browser always starts
+              one); Ctrl-C closes the server and every database handle; an
               implicit port that is busy falls back to a free one, an explicit
               --port collision fails; the browser follows config
               browser=auto|always|never

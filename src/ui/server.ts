@@ -757,6 +757,23 @@ function contentTypeFor(path: string): string {
  * collapses to something outside UI_DIST_DIR and is refused. The `sep` suffix matters —
  * without it a sibling directory whose name merely starts with "dist" would pass.
  */
+/**
+ * The host a remote page's door names: its own origin's host name (`URL.hostname`, an IPv6
+ * address already in brackets), when it is a plain DNS name or address, else this computer's
+ * name. The origin is the page's own say-so, so nothing else from it reaches the address.
+ */
+function doorHost(origin: string | undefined): string {
+  try {
+    if (typeof origin === "string") {
+      const name = new URL(origin).hostname;
+      if (/^[a-z0-9.-]+$/i.test(name) || /^\[[0-9a-f:.]+\]$/i.test(name)) return name;
+    }
+  } catch {
+    // not a URL
+  }
+  return hostname();
+}
+
 /** Hosts the browser was actually pointed at locally — the DNS-rebinding gate. */
 function isLoopbackHost(host: string | undefined): boolean {
   if (!host) return false;
@@ -1284,16 +1301,11 @@ export function startUiServer(options: UiOptions): UiHandle {
     if (viewedRemotely(req)) {
       const said = req.headers["x-staple-page-origin"];
       const origin = typeof said === "string" && said !== "" ? said : req.headers.origin;
-      let host = hostname();
-      try {
-        if (typeof origin === "string") host = new URL(origin).hostname || host;
-      } catch {
-        // not a URL: name the computer instead
-      }
-      return { url: `http://${host.includes(":") ? `[${host}]` : host}:${found.port}/`, reachable: false };
+      return { url: `http://${doorHost(origin)}:${found.port}/`, reachable: false };
     }
-    const asked = (req.headers.host ?? "").replace(/:\d+$/, "");
-    const local = isLoopbackHost(asked) ? asked : "localhost";
+    // Every staple server binds 127.0.0.1, so `[::1]` would not connect: name it by its IPv4.
+    const asked = (req.headers.host ?? "").replace(/:\d+$/, "").toLowerCase();
+    const local = asked === "localhost" || asked === "127.0.0.1" ? asked : isLoopbackHost(asked) ? "127.0.0.1" : "localhost";
     return { url: `http://${local}:${found.port}/`, reachable: true };
   }
 

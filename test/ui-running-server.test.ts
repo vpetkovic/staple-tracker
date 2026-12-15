@@ -10,7 +10,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, request, type Server } from "node:http";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { freePort, removeDir, runCliAt, runCliAtAsync, spawnStaple, CLI_ENTRY, tempDir } from "./fixtures/characterize-support.js";
@@ -18,6 +18,7 @@ import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import {
   STAPLE_RELEASE,
   findAllWorkspacesServer,
+  listenerUids,
   probeHealth,
   readServerRecords,
   removeServerRecord,
@@ -178,6 +179,28 @@ describe("probing a port", () => {
     expect(await findAllWorkspacesServer({ home, token: TOKEN, ports: [await freePort()], records: false })).toBeNull();
   });
 
+  it("asks every port at once, so hung ports cost one timeout, not one each", async () => {
+    const first = await fake(null);
+    const second = await fake(null);
+    const { port } = await hub();
+    const started = Date.now();
+    expect(await findAllWorkspacesServer({ home, token: TOKEN, ports: [first.port, second.port, port] })).toMatchObject({ port });
+    expect(Date.now() - started).toBeLessThan(900);
+  });
+
+  it("reads who listens on a loopback port from /proc/net/tcp, so the token never goes to another user's", () => {
+    const table = [
+      "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+      "   0: 0100007F:1130 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 0 0",
+      "   1: 00000000:1131 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 2 1 0 0 0",
+      "   2: 0100007F:1130 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1002        0 3 1 0 0 0",
+      "   3: 0200A8C0:1130 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1003        0 4 1 0 0 0",
+    ].join("\n");
+    expect(listenerUids(table, 4400)).toEqual([1000]); // listening on loopback; not the connection, not another address
+    expect(listenerUids(table, 4401)).toEqual([1001]); // listening on every address
+    expect(listenerUids(table, 4402)).toEqual([]);
+  });
+
   it("never counts a one-workspace page", async () => {
     const { port } = await single();
     expect(await probeHealth(port, TOKEN)).toMatchObject({ mode: "workspace" });
@@ -260,7 +283,18 @@ describe("staple open with a page for every workspace already running", () => {
     );
   });
 
-  it("starts its own server with --new, with --no-browser, with --single, and when the running one is another home's", async () => {
+  it("at a terminal with no display, says where the running page is and starts nothing", async () => {
+    const { port } = await hub();
+    const opened: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    expect(await launchOpen(options({ configPort: port, ws: "acme-app", browser: false }), { interactive: true, display: false, openBrowser: (url) => opened.push(url) })).toBeNull();
+    expect(opened).toEqual([]);
+    expect(String(log.mock.calls[0]?.[0])).toBe(
+      `staple ui — every workspace is already open at http://localhost:${port}/?ws=acme-app (pid ${process.pid}); not opening a browser (no graphical display detected).`,
+    );
+  });
+
+  it("starts its own server with --new, with --no-browser, with --single, from a pipe, and when the running one is another home's", async () => {
     const { port } = await hub();
     const foreign = await hub("another-homes-token");
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -271,11 +305,13 @@ describe("staple open with a page for every workspace already running", () => {
       ["--single", { configPort: port, single: true }],
       ["another home", { configPort: foreign.port }],
       ["--port 0", { configPort: port, explicitPort: 0 }],
+      ["a pipe", { configPort: port, browser: false }],
     ];
     process.chdir(repo);
     for (const [name, patch] of cases) {
       const opened: string[] = [];
-      const handle = await launchOpen(options(patch), { ...AT_A_TERMINAL, openBrowser: (url) => opened.push(url) });
+      const at = name === "a pipe" ? { interactive: false, display: true } : AT_A_TERMINAL;
+      const handle = await launchOpen(options(patch), { ...at, openBrowser: (url) => opened.push(url) });
       expect(handle, name).not.toBeNull();
       servers.push(handle!);
       const own = await listening(handle!);
@@ -346,6 +382,34 @@ describe("a one-workspace page's door to every workspace", () => {
       url: `http://box.example.ts.net:${running.port}/`,
       reachable: false,
     });
+  });
+
+  it("names a remote page's host only when it is a plain name or address, and maps [::1] to the address served", async () => {
+    const running = await hub();
+    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeFileSync(join(home, "ui-token"), `${TOKEN}\n`, { mode: 0o600 });
+    const page = await single();
+    expect(await door(page.port, { "x-staple-page-origin": "http://[fd7a:115c::1]:8443" })).toEqual({
+      url: `http://[fd7a:115c::1]:${running.port}/`,
+      reachable: false,
+    });
+    expect(await door(page.port, { "x-staple-page-origin": 'http://a@evil.example"/x' })).toEqual({
+      url: `http://${hostname()}:${running.port}/`,
+      reachable: false,
+    });
+    const asIpv6 = await new Promise<string>((resolve, reject) => {
+      const req = request(
+        { host: "127.0.0.1", port: page.port, path: "/api/bootstrap", headers: { host: `[::1]:${page.port}`, "x-staple-token": TOKEN } },
+        (res) => {
+          let body = "";
+          res.on("data", (chunk) => (body += chunk));
+          res.on("end", () => resolve(body));
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    expect((JSON.parse(asIpv6) as { allWorkspaces: unknown }).allWorkspaces).toEqual({ url: `http://127.0.0.1:${running.port}/`, reachable: true });
   });
 
   it("is null when the record outlived its server, or names another home's", async () => {

@@ -19,10 +19,10 @@ import { request } from "node:http";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../config/atomic.js";
+import { LABS_RELEASE } from "../core/labs-report.js";
 
-declare const __STAPLE_VERSION__: string;
 /** The release this build is, `x.y.z`; `0.0.0-dev` from source. */
-export const STAPLE_RELEASE: string = typeof __STAPLE_VERSION__ === "string" ? __STAPLE_VERSION__ : "0.0.0-dev";
+export const STAPLE_RELEASE: string = LABS_RELEASE;
 
 /** How long a probe waits for `/api/health` before it counts the port as not running staple. */
 export const HEALTH_TIMEOUT_MS = 500;
@@ -162,7 +162,7 @@ function parseHealth(raw: string): HealthReport | null {
  */
 export function probeHealth(port: number, token: string, timeoutMs: number = HEALTH_TIMEOUT_MS): Promise<HealthReport | null> {
   return new Promise((resolve) => {
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    if (!Number.isInteger(port) || port <= 0 || port > 65535 || listenedByAnotherUser(port)) {
       resolve(null);
       return;
     }
@@ -211,6 +211,42 @@ export function probeHealth(port: number, token: string, timeoutMs: number = HEA
   });
 }
 
+/**
+ * The uids of the sockets listening on loopback `port` in a `/proc/net/tcp` table: `local_address`
+ * is `HEXIP:HEXPORT` (the IPv4 address little-endian), `st` 0A is LISTEN, and the eighth
+ * column is the owner's uid.
+ */
+export function listenerUids(table: string, port: number): number[] {
+  const hexPort = port.toString(16).toUpperCase().padStart(4, "0");
+  const uids: number[] = [];
+  for (const line of table.split("\n").slice(1)) {
+    const columns = line.trim().split(/\s+/);
+    if (columns.length < 8 || columns[3] !== "0A") continue;
+    const [ip, at] = columns[1]!.split(":");
+    if (at !== hexPort || (ip !== "0100007F" && ip !== "00000000")) continue;
+    uids.push(Number(columns[7]));
+  }
+  return uids;
+}
+
+/**
+ * Whether the port is held by another user of this computer, where the system says (Linux's
+ * `/proc/net/tcp`). The probe sends this home's UI token, so it must not go to a listener some
+ * other account put on the configured port while staple was down. Elsewhere, or when the table
+ * cannot be read, there is nothing to tell and the token check is the gate, as for the page.
+ */
+function listenedByAnotherUser(port: number): boolean {
+  const uid = process.getuid?.();
+  if (uid === undefined || process.platform !== "linux") return false;
+  let table: string;
+  try {
+    table = readFileSync("/proc/net/tcp", "utf8");
+  } catch {
+    return false;
+  }
+  return listenerUids(table, port).some((owner) => owner !== uid);
+}
+
 /** A page for every workspace found running. */
 export interface RunningServer {
   port: number;
@@ -220,7 +256,8 @@ export interface RunningServer {
 /**
  * The first all-workspaces server from this home that answers: on the given ports, in order,
  * then on the ports the live records name. Only a page for every workspace counts, so a
- * one-workspace server asking never finds itself.
+ * one-workspace server asking never finds itself. The ports are asked at once, so the whole
+ * search waits one timeout at most, however many records there are.
  */
 export async function findAllWorkspacesServer(input: {
   home: string;
@@ -237,11 +274,9 @@ export async function findAllWorkspacesServer(input: {
       if (record.mode === "hub" && !candidates.includes(record.port)) candidates.push(record.port);
     }
   }
-  for (const port of candidates) {
-    const health = await probeHealth(port, input.token, input.timeoutMs);
-    if (health !== null && health.mode === "hub") return { port, health };
-  }
-  return null;
+  const answers = await Promise.all(candidates.map((port) => probeHealth(port, input.token, input.timeoutMs)));
+  const at = answers.findIndex((health) => health !== null && health.mode === "hub");
+  return at === -1 ? null : { port: candidates[at]!, health: answers[at]! };
 }
 
 /** The home's UI token as `staple open` keeps it, or null when it has none yet. Never mints one. */

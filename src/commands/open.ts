@@ -358,13 +358,15 @@ export function runOpen(options: OpenOptions, deps: OpenDeps = {}): UiHandle {
  * `staple open`: open the browser on a page for every workspace that is already running from
  * this home, or start one.
  *
- * Reuse is for a person at a terminal. It is tried only when this launch would serve every
- * workspace, would open a browser (so `--no-browser`, a service, a pipe and `browser=never`
- * start a server exactly as before), was not given `--new` or `--port 0`, and a UI token
- * exists to ask with. Then `GET /api/health` is asked on the configured port (an explicit
- * `--port` instead), and on the ports this home's server records name. A server that answers
- * as a page for every workspace gets the browser, on this launch's landing (`/?ws=<slug>`),
- * and the command exits 0 with no server of its own. Resolution comes first either way, so
+ * Reuse is for a person. It is tried only when this launch would serve every workspace, was
+ * not given `--new`, `--no-browser` or `--port 0`, has a UI token to ask with, and is at a
+ * terminal or would open a browser anyway (`--browser`, `browser=always`). So a service, a
+ * pipe and `--no-browser` start a server exactly as before, while a terminal with no display
+ * (an SSH session) is told where the running page is rather than given a second one. Then
+ * `GET /api/health` is asked on the configured port (an explicit `--port` instead), and on
+ * the ports this home's server records name. A server that answers as a page for every
+ * workspace gets the browser, when this launch would open one, on its landing
+ * (`/?ws=<slug>`), and the command exits 0 with no server of its own. Resolution comes first either way, so
  * a `--ws` that names nothing still exits 3, and a workspace this folder adds to the list is
  * served by the running page, which reads the list again.
  *
@@ -374,7 +376,7 @@ export async function launchOpen(options: OpenOptions, deps: OpenDeps = {}): Pro
   const prepared = prepareOpen(options);
   const running = await runningToReuse(options, prepared, deps);
   if (running !== null) {
-    openRunning(running, prepared.landing, deps);
+    openRunning(running, prepared.landing, options, deps);
     return null;
   }
   return serveOpen(options, prepared, deps);
@@ -393,7 +395,8 @@ function browserDecision(options: OpenOptions, deps: OpenDeps) {
 
 async function runningToReuse(options: OpenOptions, prepared: PreparedOpen, deps: OpenDeps): Promise<RunningServer | null> {
   if (!prepared.scope.hub || options.fresh === true || options.explicitPort === 0) return null;
-  if (!browserDecision(options, deps).launch) return null;
+  if (options.noBrowser) return null;
+  if (!(deps.interactive ?? isInteractive()) && !browserDecision(options, deps).launch) return null;
   const home = stapleHome();
   const token = deps.token ?? options.token ?? readHomeUiToken(home);
   if (!token) return null;
@@ -413,11 +416,14 @@ export function versionMismatchNotice(running: string, mine: string): string {
   );
 }
 
-function openRunning(running: RunningServer, landing: string, deps: OpenDeps): void {
+function openRunning(running: RunningServer, landing: string, options: OpenOptions, deps: OpenDeps): void {
   const url = `http://localhost:${running.port}${landing}`;
-  console.log(`staple ui — every workspace is already open at ${url} (pid ${running.health.pid}); opening it there.`);
+  const decision = browserDecision(options, deps);
+  const action = decision.launch ? "opening it there" : `not opening a browser (${decision.reason})`;
+  console.log(`staple ui — every workspace is already open at ${url} (pid ${running.health.pid}); ${action}.`);
   console.log("  (pass --new to start another server instead)");
   if (running.health.version !== STAPLE_RELEASE) console.error(versionMismatchNotice(running.health.version, STAPLE_RELEASE));
+  if (!decision.launch) return;
   const result = launchBrowser(url, deps.openBrowser);
   if (!result.ok) console.error(`staple ui — could not launch a browser (${result.error}). Open ${url} yourself.`);
 }
