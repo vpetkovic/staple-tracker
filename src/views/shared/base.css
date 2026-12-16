@@ -965,6 +965,10 @@ textarea.view-field {
     gap: 6px;
   }
 
+  .card-name {
+    font-size: 14px;
+  }
+
   /* Touch keeps this gap too: each control's 44px target comes from its own invisible area. */
   .card-tools {
     gap: 4px;
@@ -973,7 +977,7 @@ textarea.view-field {
   .card-tools > .view-button,
   .view-split > .view-open {
     gap: 3px;
-    padding-inline: 7px;
+    padding-inline: 6px;
   }
 
   .view-split > .view-dest {

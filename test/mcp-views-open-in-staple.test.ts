@@ -385,13 +385,17 @@ describe.skipIf(Boolean(reason))("Open in Staple in an MCP Apps host", () => {
         ["show_progress", { ref: refs.ticket }],
       ] as const) {
         const view = await show(tool, input, { theme });
-        const rows = await view.frame.evaluate(() => {
-          const bar = document.querySelector(".card-bar")!;
-          const tops = [...bar.querySelectorAll(".card-name, .view-ref, [data-action]")].map((element) => Math.round(element.getBoundingClientRect().top));
-          return { spread: Math.max(...tops) - Math.min(...tops), height: Math.round(bar.getBoundingClientRect().height) };
-        });
-        expect(rows.spread, tool).toBeLessThanOrEqual(6);
-        expect(rows.height, tool).toBeLessThan(40);
+        // As drawn, and in the wider DejaVu Sans a Linux host without other fonts falls back to.
+        for (const font of ["", "DejaVu Sans"]) {
+          const rows = await view.frame.evaluate((family) => {
+            if (family) document.head.append(Object.assign(document.createElement("style"), { textContent: `* { font-family: "${family}" !important; }` }));
+            const bar = document.querySelector(".card-bar")!;
+            const tops = [...bar.querySelectorAll(".card-name, .view-ref, [data-action]")].map((element) => Math.round(element.getBoundingClientRect().top));
+            return { spread: Math.max(...tops) - Math.min(...tops), height: Math.round(bar.getBoundingClientRect().height) };
+          }, font);
+          expect(rows.spread, `${tool} ${font}`).toBeLessThanOrEqual(6);
+          expect(rows.height, `${tool} ${font}`).toBeLessThan(40);
+        }
         expect(await view.frame.locator("[data-open-split]").count(), tool).toBe(1);
       }
     });
