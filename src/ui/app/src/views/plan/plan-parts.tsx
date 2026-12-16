@@ -187,8 +187,8 @@ export function HorizonWhen({ date, today }: { date: string; today?: string }) {
  * bar, the server's percent and the flags, then its counts and units. `risk` false leaves late,
  * not started, approval and shipped to a surface that prints them elsewhere.
  */
-export function HorizonSummary({ horizon, today, heading, risk = true, className }: { horizon: HorizonData; today?: string; heading?: ReactNode; risk?: boolean; className?: string }) {
-  const words = treeHeader(horizon);
+export function HorizonSummary({ horizon, today, heading, risk = true, noun = "idea", className }: { horizon: HorizonData; today?: string; heading?: ReactNode; risk?: boolean; noun?: string; className?: string }) {
+  const words = treeHeader(horizon, noun);
   const done = horizonDone(horizon);
   const { units } = horizon;
   const flags = [
