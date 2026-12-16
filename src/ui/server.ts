@@ -186,7 +186,7 @@ import {
   type BindingHome,
 } from "../core/telemetry/budget-config.js";
 import { usagePollingStatus } from "../core/telemetry/polling/run.js";
-import { hideDraftIdentifiers } from "../core/plan.js";
+import { PROMOTED_KIND, hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
@@ -1702,15 +1702,22 @@ export function startUiServer(options: UiOptions): UiHandle {
    * these, never from the issue's own fields, so an unpromoted idea's stored identifier is never
    * what it shows.
    */
-  function planDetail(handle: ReturnType<typeof handleFor>, issueId: string): { planRecord?: unknown; horizonPlan?: unknown } {
+  function planDetail(handle: ReturnType<typeof handleFor>, issueId: string): { planRecord?: unknown; horizonPlan?: unknown; epicHorizon?: unknown } {
     const plan = handle.store.plan();
     if (!plan.enabled()) return {};
     // Ordinary tasks have neither plan_maturity nor plan_rank; skip loading the entire
     // workspace plan view on every ticket open.
     const probe = handle.store
-      .stmt("SELECT plan_maturity, plan_rank FROM issues WHERE id = ?")
-      .get(issueId) as { plan_maturity: string | null; plan_rank: number | null } | undefined;
+      .stmt("SELECT kind, plan_maturity, plan_rank FROM issues WHERE id = ?")
+      .get(issueId) as { kind: string; plan_maturity: string | null; plan_rank: number | null } | undefined;
     if (!probe || (probe.plan_maturity === null && probe.plan_rank === null)) {
+      /**
+       * The unified workflow: a plain epic's detail carries the horizon it is scheduled on and the
+       * horizons the person may pick from (`EpicHorizonDetail`). The flag is read only for an epic.
+       */
+      if (probe?.kind === PROMOTED_KIND && probe.plan_maturity === null && unifiedWorkflowOn()) {
+        return { planRecord: null, horizonPlan: null, epicHorizon: epicHorizonDetail(handle, issueId) };
+      }
       return { planRecord: null, horizonPlan: null };
     }
     const view = plan.view();
@@ -1718,6 +1725,24 @@ export function startUiServer(options: UiOptions): UiHandle {
     if (horizon) return { planRecord: null, horizonPlan: { horizon, ideas: horizonTreeRecords(view.ideas, issueId), horizons: view.horizons.map((h) => ({ id: h.id, name: h.name })) } };
     if (!view.ideas.some((idea) => idea.id === issueId)) return { planRecord: null, horizonPlan: null };
     return { planRecord: plan.detail(issueId), horizonPlan: null };
+  }
+
+  /**
+   * A plain epic's horizon for its detail: the one a person scheduled it on, the one it sits on
+   * (that, or one it takes from above it: a plan record whose work it is, an epic it is under),
+   * the horizons in the plan's order, and why it cannot be scheduled here when it cannot.
+   */
+  function epicHorizonDetail(handle: ReturnType<typeof handleFor>, issueId: string): unknown {
+    const plan = handle.store.plan();
+    const refusal = plan.epicScheduleRefusal(issueId);
+    const on = plan.horizonsOf([issueId], { decoupled: true }).get(issueId);
+    return {
+      // Kept by one a record's work since: the person may still take it off.
+      horizon: plan.epicHorizon(issueId).horizon,
+      effective: on ? { id: on.id, identifier: on.identifier, name: on.name, date: on.date } : null,
+      horizons: plan.horizonChoices(),
+      refusal,
+    };
   }
 
   /**
@@ -6520,6 +6545,20 @@ export function startUiServer(options: UiOptions): UiHandle {
             );
             idea = null;
             break;
+          case "/api/plan/epic-horizon": {
+            /**
+             * The unified workflow lists a plain epic as a feature, and the person schedules it on a
+             * horizon from its detail: `horizon` names one, or null takes it off. Off, no such route.
+             */
+            if (!unifiedWorkflowOn()) {
+              json(res, 404, { error: "not found" });
+              return;
+            }
+            if (!("horizon" in body)) throw new StapleError("validation", "Scheduling an epic needs horizon: a horizon's id or identifier, or null to take it off.");
+            const epic = plan.scheduleEpic(ref, (body.horizon ?? null) as string | null, actor, person);
+            json(res, 200, { plan: plan.view(), idea: null, epic });
+            return;
+          }
           case "/api/plan/horizon-queue":
             // A horizon is a milestone: queueing it is the queue's own enqueue, held to the horizon's lifecycle.
             handle.store.queue().enqueue(ref, {}, actor);

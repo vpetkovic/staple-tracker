@@ -110,7 +110,7 @@ const READS: Record<StoreName, readonly string[]> = {
   QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership", "scopeProgress"],
   ProjectStore: ["list", "get", "issueCounts"],
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
-  PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles"],
+  PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices"],
 };
 
 /** A workspace root holding plan files, made once: the plan-file scenarios read it on device A. */
@@ -593,6 +593,16 @@ const SCENARIOS: readonly Scenario[] = [
   },
   { method: "PlanStore.createHorizon", name: "add a dated horizon", run: (w) => void (w.ids["Q2"] = w.a.store.plan().createHorizon({ name: "Q2", date: "2027-06-30" }, "alice", { person: { via: "test" } }).id) },
   { method: "PlanStore.updateHorizon", name: "rename, re-date and move a horizon", run: (w) => void w.a.store.plan().updateHorizon(w.ids["Q2"]!, { name: "Q2 launch", date: "2027-06-15", before: null }, "alice", { person: { via: "test" } }) },
+  {
+    method: "PlanStore.scheduleEpic",
+    name: "schedule a plain epic on a horizon, its task inheriting it",
+    prep: (w) => {
+      issue(w, "Plain epic", { kind: "epic" });
+      issue(w, "Plain epic task", { parent: w.ids["Plain epic"]! });
+    },
+    // On the second default horizon, which no later step removes: an epic holding open work holds its horizon's removal back.
+    run: (w) => void w.a.store.plan().scheduleEpic(w.ids["Plain epic"]!, w.a.store.plan().view().horizons[1]!.id, "alice", { person: { via: "test" } }),
+  },
   {
     method: "PlanStore.setHorizonRun",
     name: "set how agents run a horizon, and its goal",

@@ -65,7 +65,7 @@ import {
   useIssueActions,
   type IssueActionsController,
 } from "./IssueActions";
-import { InlineAssignee, InlineKind, InlineLabels, InlinePriority, InlineProject, InlineTitle } from "./InlineProperties";
+import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePriority, InlineProject, InlineTitle } from "./InlineProperties";
 import { useMembersCache, useOtherMembersRule } from "@/lib/members";
 import { EmptyValue, MoreDetails, PropertyList, PropertyRow, type PropertyLayout } from "./PropertyGrid";
 import { PersonChip, RelativeTime } from "./parts";
@@ -760,7 +760,13 @@ function Properties({
         <PropertyRow label="Project">
           <InlineProject {...editor} />
         </PropertyRow>
-        {detail.milestone ? (
+        {detail.epicHorizon ? (
+          <PropertyRow label="Horizon">
+            <InlineHorizon {...editor} epic={detail.epicHorizon} />
+          </PropertyRow>
+        ) : null}
+        {/* A plain epic's Horizon row already names the horizon it sits on; the Milestone row would only repeat it. */}
+        {detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? (
           <PropertyRow label="Milestone">
             <MilestoneValue milestone={detail.milestone} workspace={workspace} />
           </PropertyRow>
