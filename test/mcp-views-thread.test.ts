@@ -223,6 +223,8 @@ describe("show_thread over MCP", () => {
     for (const ref of Object.values(refs).filter((ref) => ![refs.spare, refs.doomed, refs.blocker].includes(ref))) expect(body).toContain(ref);
     expect(body).toMatch(/Needs you:[\s\S]*Blocked:[\s\S]*Changed since the last read:[\s\S]*No change since the last read:/);
     expect(body).toContain("Keep excluded folders visible in the tree?");
+    // The text names who asked for the gate, as the card does.
+    expect(body).toMatch(new RegExp(`${refs.gate} \\[epic\\] .*gate pending, owner mira, asked by claude`));
     expect(body).toContain("checks failing (unit, lint)");
     expect(body).toContain(`Open in Staple: http://127.0.0.1:4999/?ws=${SLUG}`);
     expect(body).toContain(`To inspect an item, ask for it ("show ${refs.gate}")`);
@@ -445,10 +447,73 @@ describe.skipIf(Boolean(reason))("the In this thread view in an MCP Apps host", 
   it("a closed host turns the buttons off and says how to get a fresh card", async () => {
     await mainConversation();
     const view = await open({ thread: { binding: "conv-main" } });
+    expect(await view.frame.locator('[data-action="open"]').count()).toBe(1);
     await view.teardown();
     await view.frame.waitForSelector("[data-closed]");
     expect(await view.frame.locator("[data-closed]").textContent()).toContain("show this thread");
-    for (const action of ["refresh", "track-toggle", "mark-read", "load-more"]) expect(await view.frame.locator(`[data-action="${action}"]`).count(), action).toBe(0);
+    for (const action of ["refresh", "track-toggle", "mark-read", "load-more", "open"]) expect(await view.frame.locator(`[data-action="${action}"]`).count(), action).toBe(0);
+    // An item page of the closed card offers no links either.
+    await row(view, refs.reviewed).locator('[data-action="inspect"]').click();
+    await view.frame.waitForSelector("[data-item]");
+    for (const action of ["open", "open-pr", "stop", "refresh"]) expect(await view.frame.locator(`[data-action="${action}"]`).count(), action).toBe(0);
+  });
+
+  /** Make the host answer `name` with `answer` (a decline, a delay) instead of the server. */
+  async function hostAnswers(view: RenderedView, name: string, mode: "decline" | "delay"): Promise<void> {
+    await view.page.evaluate(
+      ({ name, mode }) => {
+        const real = window.hostCallTool;
+        window.hostCallTool = async (params) => {
+          if (params.name !== name) return real(params);
+          if (mode === "decline") throw new Error("The person declined the call.");
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          return real(params);
+        };
+      },
+      { name, mode },
+    );
+  }
+
+  it("a declined read marks nothing read and asks the host nothing more", async () => {
+    const key = await conversation("conv-decline", [refs.active]);
+    withStore((store) => store.addComment(refs.active, "A change the person has not seen.", "rio"));
+    const view = await open({ thread: { binding: "conv-decline" } });
+    const stored = () => withSelections((selections) => selections.items(key, { limit: 10 }).items[0]!.readPosition);
+    const before = stored();
+    await hostAnswers(view, "show_ticket", "decline");
+    await row(view, refs.active).locator('[data-action="inspect"]').click();
+    await view.frame.waitForSelector("[data-denied]");
+    expect(await view.frame.locator("[data-denied]").textContent()).toContain("The person declined the call. Nothing was changed.");
+    await view.page.waitForTimeout(300);
+    expect((await view.record()).toolCalls).toEqual(["show_ticket"]);
+    expect(await view.frame.locator('section[aria-label="Changed since your last read"]').count()).toBe(1);
+    expect(stored()).toBe(before);
+    await view.frame.locator('[data-denied] [data-action="back-list"]').click();
+    expect(await row(view, refs.active).getAttribute("data-acked")).toBeNull();
+  });
+
+  it("a Track while a refresh is out reads the list again after it, and says what it did", async () => {
+    await conversation("conv-race", [refs.todo]);
+    const view = await open({ thread: { binding: "conv-race" } }, { width: 720 });
+    await hostAnswers(view, "show_thread", "delay");
+    await view.frame.locator('[data-action="refresh"]').click();
+    await view.frame.locator('[data-action="track-toggle"]').click();
+    await view.frame.locator("[data-track] input").fill(refs.done);
+    await view.frame.locator('[data-action="track"]').click();
+    await expect.poll(() => row(view, refs.done).count(), { timeout: 10_000 }).toBe(1);
+    expect(await view.frame.locator("[data-action-note]").textContent()).toContain(`Now tracking ${refs.done}`);
+    expect((await view.record()).toolCalls).toEqual(["show_thread", "follow_items", "show_thread"]);
+  });
+
+  it("a refused first read says why and offers Try again", async () => {
+    const view = await open({ thread: { collection: `thr_${"B".repeat(32)}` } });
+    await view.frame.waitForSelector("[data-refused]");
+    const band = view.frame.locator("[data-refused] .view-band");
+    expect(await band.textContent()).toContain("No conversation selection matches that key");
+    expect(await band.textContent()).not.toContain('{"error"');
+    await band.locator('[data-action="retry-first"]').click();
+    await waitCalls(view, "show_thread", 1);
+    await view.frame.waitForSelector("[data-refused]");
   });
 
   it("a host that lets views call no tools gets the list read-only, rows still open from what was loaded", async () => {

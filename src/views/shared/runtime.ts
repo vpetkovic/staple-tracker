@@ -57,6 +57,11 @@ export interface ViewOptions<T> {
   read(result: CallToolResult): T | null;
   /** Render the data. Called again for every result the view receives, and when the host context changes. */
   render(data: T, host: ViewHost): void;
+  /**
+   * Render a refused result (`isError`) the view can say more about than its text, with a next
+   * step. Without it the runtime shows the result's text as an error.
+   */
+  renderError?(text: string, host: ViewHost): void;
 }
 
 /** The text blocks of a tool result, joined: what a host without MCP Apps would have shown. */
@@ -152,6 +157,7 @@ export function startView<T>(options: ViewOptions<T>): ViewHost {
   const show = (result: CallToolResult): void => {
     shown = result.isError ? null : options.read(result);
     if (shown !== null) options.render(shown, host);
+    else if (result.isError && options.renderError) options.renderError(resultText(result) || "The tool call failed.", host);
     else if (result.isError) renderMessage(options.root, "error", resultText(result) || "The tool call failed.");
     else renderMessage(options.root, "error", resultText(result) || "This result has nothing to show.");
     markReady();

@@ -282,8 +282,25 @@ function trackThread(host: ViewHost): Record<string, string> | null {
 // ---------- actions ----------
 
 /** Read the list again (the first page) and show it. A failure keeps the snapshot on screen. */
+/** A refresh asked for while one was out (after a Track, say): it runs once that one ends, with its note. */
+let queuedRefresh: string | null = null;
+
 async function refresh(host: ViewHost, after = ""): Promise<void> {
-  if (state.pending.has("refresh")) return;
+  if (state.pending.has("refresh")) {
+    queuedRefresh = after || queuedRefresh || "";
+    if (after) say(host, after);
+    return;
+  }
+  try {
+    await readList(host, after);
+  } finally {
+    const next = queuedRefresh;
+    queuedRefresh = null;
+    if (next !== null && !state.tornDown) await refresh(host, next);
+  }
+}
+
+async function readList(host: ViewHost, after: string): Promise<void> {
   state.pending.add("refresh");
   if (!after) state.note = "";
   rerender(host);
@@ -474,7 +491,11 @@ function inspect(host: ViewHost, item: Item): void {
   if (!canCall(host)) return;
   void (async () => {
     if (item.issue && state.details.get(key)?.state !== "read") await readDetail(host, item);
-    // Opening an item is one of the two acknowledgements (Mark read is the other).
+    // Opening an item is one of the two acknowledgements (Mark read is the other), but only once
+    // it opened: a read the person declined or the server refused shows them nothing new, so it
+    // marks nothing and asks the host nothing more.
+    if (item.issue && state.details.get(key)?.state !== "read") return;
+    if (state.viewing !== key || state.tornDown) return;
     if (savedThread() && unread([item]).length > 0) await markRead(host, [item], true);
   })();
 }
@@ -899,7 +920,8 @@ function drawList(card: Card, host: ViewHost): HTMLElement {
   const readAts = [...new Set(changed.map((item) => item.read.at).filter((at): at is string => at !== null))];
   const since = readAts.length === 1 ? `since you read at ${clockTime(readAts[0]!, host)}` : "since your last read";
 
-  const open = openInStapleButtons(card, `the ${card.workspace} workspace`, (url) => void openLink(host, url));
+  // A closed card offers nothing to click: its links go too.
+  const open = state.tornDown ? [] : openInStapleButtons(card, `the ${card.workspace} workspace`, (url) => void openLink(host, url));
   const empty = items.length === 0 && state.page.total === 0;
   const loaded = items.length;
   let footMore: HTMLElement | null = null;
@@ -960,7 +982,9 @@ function drawList(card: Card, host: ViewHost): HTMLElement {
       h(
         "span",
         { class: "thread-summary" },
-        state.page.next !== null || loaded < state.page.total ? `${loaded} of ${state.page.total} tracked are loaded · ${card.workspace}` : `${state.page.total} tracked · ${card.workspace}`,
+        state.page.next !== null || loaded < state.page.total
+          ? `${loaded} of ${state.page.total} ${saved ? "tracked" : "listed"} are loaded · ${card.workspace}`
+          : `${state.page.total} ${saved || card.kind === "unbound" ? "tracked" : "listed"} · ${card.workspace}`,
       ),
       footMore,
     ),
@@ -1002,8 +1026,8 @@ function pullRequestRows(host: ViewHost, prs: PullRequest[]): HTMLElement {
     "ul",
     { class: "view-rows view-rows-stacked" },
     ...prs.map((pr) => {
-      const open = h("button", { class: "view-button view-button-quiet", type: "button", "data-action": "open-pr", "aria-label": `Open ${pr.key}`, title: `Ask the host to open ${pr.key}` }, icon("external"));
-      open.addEventListener("click", () => void openLink(host, pr.url));
+      const open = state.tornDown ? null : h("button", { class: "view-button view-button-quiet", type: "button", "data-action": "open-pr", "aria-label": `Open ${pr.key}`, title: `Ask the host to open ${pr.key}` }, icon("external"));
+      open?.addEventListener("click", () => void openLink(host, pr.url));
       return h(
         "li",
         { class: "view-row", "data-pr": pr.key },
@@ -1079,7 +1103,9 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
         onRefresh: () => void readDetail(host, item),
       })
     : snapshotControl({ asOf: card.asOf, host, reading: false, canRead: false, onRefresh: () => undefined });
-  const open = ticket
+  const open = state.tornDown
+    ? []
+    : ticket
     ? openInStapleButtons({ url: ticket.url, destinations: ticket.destinations }, nameOf(item), (url) => void openLink(host, url))
     : item.pullRequest
       ? [(() => {
@@ -1238,7 +1264,47 @@ function render(card: Card, host: ViewHost): void {
   draw(host);
 }
 
-const started = startView({ name: "thread", root, read, render });
+/**
+ * A refused first read: the selection named nothing here (a stale or foreign key), or the call
+ * failed. Says what happened and what to do; Try again reads the same list once more.
+ */
+function renderError(text: string, host: ViewHost): void {
+  lastHost = host;
+  const why = sentence((text.split("\n", 1)[0] ?? "").replace(/^ERROR\([^)]*\):\s*/, "") || "The call failed.");
+  const retry =
+    canCall(host) && Object.keys(host.toolArguments).length > 0
+      ? h("button", { class: "view-button", type: "button", "data-action": "retry-first" }, "Try again")
+      : null;
+  retry?.addEventListener("click", () => {
+    retry.disabled = true;
+    host
+      .callTool("show_thread", host.toolArguments)
+      .then((result) => host.show(result))
+      .catch((error: unknown) => renderError(errorText(error), host));
+  });
+  replaceKeepingFocus(
+    root,
+    h(
+      "article",
+      { class: "view-card card-compact thread", "data-view": "thread", "data-refused": "", "aria-label": "Work tracked in this thread" },
+      h("header", { class: "card-bar" }, h("div", { class: "card-bar-lead" }, h("h1", { class: "card-name" }, "In this thread"))),
+      h(
+        "div",
+        { class: "view-band", "data-tone": "danger", role: "alert" },
+        h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "This list can’t be read"))),
+        h("p", { class: "view-band-detail" }, `${why} Nothing was changed.`),
+        h(
+          "p",
+          { class: "view-band-detail" },
+          "Ask the agent to show this thread again with this conversation’s own identifier or a selection key it was given, or to follow items here.",
+        ),
+        retry ? h("div", { class: "view-buttons" }, retry) : null,
+      ),
+    ),
+  );
+}
+
+const started = startView({ name: "thread", root, read, render, renderError });
 started.onTeardown(() => {
   state.tornDown = true;
   state.tracking = false;

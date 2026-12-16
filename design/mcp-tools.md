@@ -599,7 +599,9 @@ Open in Staple lines and how to inspect an item.
   disclosures the person opened. A refused read shows Try again, Stop tracking and Back.
 - Without `serverTools` the card is read-only (rows still open from what was loaded); after
   `ui/resource-teardown` its buttons go and it says to ask for a fresh card. A failed
-  refresh keeps the snapshot on screen with its unread changes.
+  refresh keeps the snapshot on screen with its unread changes; a refused first read (a key
+  that names nothing here) says why and offers Try again. Opening an item acknowledges its
+  changes only once its read succeeded: a declined or refused read marks nothing.
 - Only `show_thread` declares the thread view. `thread_snapshot` and `list_thread` are the
   agent's reads and declare none.
 
