@@ -72,6 +72,8 @@ import { syncThisWorkspace, type SyncNowResult } from "@/lib/sync-now";
 import { watchCloudStatus } from "@/lib/cloud-status-watch";
 import type { CloudSurfaceReport, HubCloudReport } from "@/lib/types";
 import { FilterBar } from "@/components/filters/FilterBar";
+import { useRecordPage, type RecordPageState } from "@/lib/record-page";
+import { RecordPageMount } from "@/detail/record/RecordPageMount";
 import { FilterChips } from "@/components/filters/FilterChips";
 import { DoneToggle, Toolbar, doneLivesInTopBar } from "@/components/filters/Toolbar";
 import { NavRail } from "@/components/nav/NavRail";
@@ -159,10 +161,13 @@ export function TopBar({
   const lenses = shellLensesFor(session.view, unified);
   const title = page.name;
   const machine = isMachineView(session.view);
+  // A feature's or a milestone's page (unified workflow): the crumb is the page it belongs to, the name is the record.
+  const record = useRecordPage();
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
   const crumb = machine || railMode === "narrow";
   // The list the rail's mark already reads (one read per list version): is it empty?
   const listed = useWorkspaceList({ hub: session.mode === "hub", registryVersion: session.registryVersion });
+  if (unified && record) return <RecordTopBar record={record} railMode={railMode} onToggleRail={onToggleRail} cloud={cloud} hubCloud={hubCloud} onSyncNow={onSyncNow} />;
   return (
     <header data-top-bar className="flex h-topbar shrink-0 items-center gap-3 border-b px-page">
       <Tooltip>
@@ -276,6 +281,127 @@ export function TopBar({
   );
 }
 
+/** Where a record page belongs, as a view: Features (Plan) or Milestones. */
+function recordView(noun: "Features" | "Milestones"): "plan" | "milestones" {
+  return noun === "Features" ? "plan" : "milestones";
+}
+
+/** Leave the record page for the page it belongs to: the ticket closes, and the view is that page. */
+function useLeaveRecord(): (noun: "Features" | "Milestones") => void {
+  const session = useSessionNav();
+  return (noun) => {
+    session.close();
+    const view = recordView(noun);
+    if (session.view !== view) session.setView(view);
+  };
+}
+
+/**
+ * The top bar of a record page (unified workflow): the rail toggle, the page the record belongs
+ * to as a link, a chevron, the record's title (truncated, whole in the tooltip), the sync pill;
+ * on the right search and New task as on every page. No lens control: the record has tabs.
+ */
+function RecordTopBar({
+  record,
+  railMode,
+  onToggleRail,
+  cloud,
+  hubCloud,
+  onSyncNow,
+}: {
+  record: RecordPageState;
+  railMode: RailMode;
+  onToggleRail: () => void;
+  cloud: CloudSurfaceReport | null;
+  hubCloud: HubCloudReport | null;
+  onSyncNow?: () => Promise<SyncNowResult>;
+}) {
+  const session = useSessionNav();
+  const leave = useLeaveRecord();
+  const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
+  const crumb = record.crumb;
+  return (
+    <header data-top-bar data-record-top-bar className="flex h-topbar shrink-0 items-center gap-3 border-b px-page">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={toggleLabel}
+        aria-expanded={railMode === "full"}
+        aria-keyshortcuts="["
+        data-nav-toggle
+        onClick={onToggleRail}
+        className="relative -ml-2 shrink-0 rounded-lg text-text-tertiary hover:text-foreground"
+      >
+        <PanelLeft className="size-4" />
+      </Button>
+      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1" data-top-bar-title>
+        {crumb ? (
+          <>
+            <button
+              type="button"
+              data-record-crumb={crumb.noun}
+              onClick={() => leave(crumb.noun)}
+              className="focus-ring shrink-0 rounded-md px-1 py-0.5 text-body text-text-secondary hover:bg-surface-hover hover:text-foreground"
+            >
+              {crumb.noun}
+            </button>
+            <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" />
+            <h1 title={crumb.title} className="min-w-0 truncate pl-0.5 text-heading font-semibold" data-record-title="">
+              {crumb.title}
+            </h1>
+          </>
+        ) : (
+          <span aria-hidden className="h-5 w-64 rounded-md bg-[var(--segment-track)]" />
+        )}
+      </nav>
+      <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} />
+      <CloudStrip report={cloud} hub={hubCloud} onSyncNow={onSyncNow} />
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          data-top-search
+          aria-label="Find a task or run a command"
+          aria-keyshortcuts="Meta+K Control+K"
+          onClick={openCommandPalette}
+          className={cn(
+            "relative flex h-control-md items-center gap-2 rounded-lg border bg-surface-sunken",
+            "w-control-md justify-center px-0 lg:w-[clamp(14rem,20vw,20rem)] lg:justify-start lg:pr-1.5 lg:pl-2.5",
+            "text-body text-text-tertiary transition-colors hover:border-border-strong hover:text-text-secondary focus-ring",
+          )}
+        >
+          <Search aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-left max-lg:hidden">Find a task or command</span>
+          <kbd className="shrink-0 max-lg:hidden rounded-md border bg-surface-raised px-1.5 font-sans text-caption leading-5 text-text-tertiary">{paletteKeys()}</kbd>
+        </button>
+        {canCreateTask(session) ? <NewTaskSplitButton ideas={ideasOffered(session)} /> : null}
+      </div>
+    </header>
+  );
+}
+
+/** The phone's header on a record page: Back to the page it belongs to, then the record's title on up to two lines. */
+function RecordPhoneHeader({ record }: { record: RecordPageState }) {
+  const leave = useLeaveRecord();
+  const crumb = record.crumb;
+  return (
+    <header className="flex shrink-0 items-center gap-1 border-b py-1 pr-3 pl-1" data-record-phone-header="">
+      <Button
+        variant="ghost"
+        aria-label={crumb ? `Back to ${crumb.noun}` : "Back"}
+        data-record-back=""
+        onClick={() => leave(crumb?.noun ?? "Features")}
+        className="relative h-9 min-h-0 shrink-0 gap-0.5 px-2 text-[15px] font-normal text-foreground before:absolute before:-inset-y-1 before:inset-x-0 before:content-['']"
+      >
+        <ChevronRight aria-hidden className="size-5 rotate-180" />
+        {crumb?.noun ?? "Back"}
+      </Button>
+      <h1 className="line-clamp-2 min-w-0 flex-1 text-[17px] leading-tight font-semibold" data-record-title="">
+        {crumb?.title ?? ""}
+      </h1>
+    </header>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const session = useSessionNav();
   const wide = useWideViewport();
@@ -349,12 +475,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   const phoneLenses = shellLensesFor(session.view, unified);
   const phoneTitle = phoneLenses ? pageTitle(session.view, unified).name : title;
   const scope = scopeName(session);
-  useEffect(() => {
-    document.title = `${title} · ${scope} · staple`;
-  }, [title, scope]);
+
   const controls = useViewControls();
   const filterable = controls.filter;
   const hasHeaderControls = controls.arrange || controls.filter || controls.done;
+  // The unified workflow's record page, over the view (detail/record/RecordPageMount.tsx).
+  const record = useRecordPage();
+  const pageOpen = unified && record !== null;
+  const recordTitle = pageOpen && record?.crumb ? `${record.crumb.title} · ${record.crumb.noun}` : null;
+  useEffect(() => {
+    document.title = recordTitle ? `${recordTitle} · staple` : `${title} · ${scope} · staple`;
+  }, [title, scope, recordTitle]);
 
   return (
     /*
@@ -376,9 +507,14 @@ export function AppShell({ children }: { children: ReactNode }) {
           <>
             {/* ── the desk: where you are and the primary action; then which tasks and how ── */}
             <TopBar railMode={railMode} onToggleRail={toggleRail} cloud={cloud} hubCloud={hubCloud} onSyncNow={onSyncNow} />
-            {/* All workspaces, a view whose experiment is on in some of them: which ones it leaves out. */}
-            <LabsScopeLine />
-            <Toolbar />
+            {/* A record page has no list controls: the view's scope line and toolbar wait under it. */}
+            {pageOpen ? null : (
+              <>
+                {/* All workspaces, a view whose experiment is on in some of them: which ones it leaves out. */}
+                <LabsScopeLine />
+                <Toolbar />
+              </>
+            )}
           </>
         ) : (
           <>
@@ -403,6 +539,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             {/* ── the phone's content header: what the view is, and its controls ── */}
+            {pageOpen ? <RecordPhoneHeader record={record!} /> : (
             <header className="shrink-0 border-b">
               <div className={cn("relative flex min-h-13 items-center gap-1 pr-2 pl-4", phoneLenses && "flex-wrap")}>
                 <div className="flex min-w-0 items-baseline gap-2">
@@ -435,11 +572,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                 {hasHeaderControls ? <FilterBar /> : null}
               </div>
             </header>
+            )}
 
-            <LabsScopeLine />
+            {pageOpen ? null : <LabsScopeLine />}
 
             {/* The quick-filter strip, directly under the header. See FilterChips. */}
-            {filterable ? <FilterChips /> : null}
+            {filterable && !pageOpen ? <FilterChips /> : null}
           </>
         )}
 
@@ -451,7 +589,22 @@ export function AppShell({ children }: { children: ReactNode }) {
           lets the graph canvas fill the box instead of computing its height from the
           viewport minus a guess at this header's size.
         */}
-        <main className="relative min-h-0 flex-1 overflow-hidden">{children}</main>
+        <main className="relative min-h-0 flex-1 overflow-hidden">
+          {unified ? (
+            <>
+              {/*
+                The view stays mounted under a record page, inert and covered, so Back to drawer
+                returns to the same list where it was. `contents`: the wrapper adds no box.
+              */}
+              <div className="contents" data-record-under="" inert={pageOpen || undefined}>
+                {children}
+              </div>
+              <RecordPageMount />
+            </>
+          ) : (
+            children
+          )}
+        </main>
 
         {/*
           A run that ended: a notice naming why and what needs a person, on every view. A

@@ -58,6 +58,8 @@ import {
 import { issueHistoryStep, readIssueUrl, resolveIssueWorkspace, sameIssue, withIssue } from "@/lib/issue-url";
 import { isTyping } from "@/lib/keyboard";
 import { useSession, type Selection, type StapleSession } from "@/lib/session";
+import { forgetRecordPage, syncRecordPageFromUrl, useRecordPage, withRecordPage, withRecordPageState } from "@/lib/record-page";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
 import { loadMode, otherMode, panelClass, presentationFor, saveMode, SHEET_BELOW, type DetailMode } from "./drawer";
 import { lazyNamed } from "@/lib/lazy";
@@ -67,6 +69,9 @@ import { neighbours, type NavTarget } from "./navigation";
 import "./detail.css";
 
 /** `window.localStorage` can throw on ACCESS, not just on use, when site data is blocked. */
+/** The kinds a record page shows (a horizon is a milestone too, and the panel corrects that once it loads). */
+const RECORD_KINDS: ReadonlySet<string> = new Set(["idea", "epic", "milestone"]);
+
 function safeStorage(): Storage | undefined {
   try {
     return window.localStorage;
@@ -126,6 +131,16 @@ function useViewportWidth(): number {
 function useIssueAddress(session: StapleSession): void {
   const selection = session.selection;
   const hub = session.mode === "hub";
+  /*
+   * While the unified workflow is on, a feature's or a milestone's address can say it is shown as
+   * its page (lib/record-page.ts): `page=full&tab=…` ride on the ticket's entry. Off, the address
+   * is written exactly as it always was.
+   */
+  const unified = unifiedWorkflowOn(session.labs);
+  const address = useRef((href: string) => href);
+  address.current = unified ? withRecordPageState : (href: string) => href;
+  const strip = useRef((href: string) => href);
+  strip.current = unified ? (href: string) => withRecordPage(href, null) : (href: string) => href;
   /** The overlay entry this pushed when the detail opened from the page, or null. */
   const entry = useRef<string | null>(null);
   /** The ticket the address was last brought in line with. */
@@ -139,7 +154,10 @@ function useIssueAddress(session: StapleSession): void {
   // the workspace list the ref is resolved against is already known.
   useEffect(() => {
     const request = readIssueUrl(window.location.search);
-    if (request) live.current.open(resolveIssueWorkspace(request, live.current), request.ref);
+    const ideaAliases = unifiedWorkflowOn(live.current.labs);
+    // A link that names the page opens the page (unified workflow only).
+    if (request && ideaAliases) syncRecordPageFromUrl(window.location.search);
+    if (request) live.current.open(resolveIssueWorkspace(request, live.current, { ideaAliases }), request.ref);
   }, []);
 
   useEffect(() => {
@@ -159,13 +177,13 @@ function useIssueAddress(session: StapleSession): void {
         pushing.current = false;
         // Closed again before the history was free: nothing to push.
         if (!sameIssue(shown.current, opened)) return;
-        entry.current = pushOverlayEntry(withIssue(window.location.href, opened, hub));
+        entry.current = pushOverlayEntry(address.current(withIssue(window.location.href, opened, hub)));
       });
     } else if (step === "replace") {
       const showing = selection;
       afterHistorySettles(() => {
         if (!sameIssue(shown.current, showing)) return;
-        const href = withIssue(window.location.href, showing, hub);
+        const href = address.current(withIssue(window.location.href, showing, hub));
         if (href !== window.location.href) replaceUrl(href);
       });
     } else if (step === "pop") {
@@ -176,10 +194,18 @@ function useIssueAddress(session: StapleSession): void {
       // Out of any overlay entries above the page first (a reload keeps their ids), then
       // the parameter goes, unless a ticket was opened again in the meantime.
       leaveOverlays(() => {
-        if (shown.current === null) replaceUrl(withIssue(window.location.href, null, hub));
+        if (shown.current === null) replaceUrl(strip.current(withIssue(window.location.href, null, hub)));
       });
     }
   }, [selection, hub]);
+
+  // The ticket closed: no page to show it as. Only on a close: before the first ticket opens, a
+  // link's page is already waiting for it (the arrival above).
+  const hadSelection = useRef(false);
+  useEffect(() => {
+    if (selection === null && hadSelection.current) forgetRecordPage();
+    hadSelection.current = selection !== null;
+  }, [selection]);
 
   /*
    * The page's workspace changed under an open ticket without a navigation — the address
@@ -194,7 +220,7 @@ function useIssueAddress(session: StapleSession): void {
       const showing = shown.current;
       // A navigation closed the ticket and took `issue` off the address: nothing to redo.
       if (!showing || readIssueUrl(window.location.search) === null) return;
-      const href = withIssue(window.location.href, showing, hub);
+      const href = address.current(withIssue(window.location.href, showing, hub));
       if (href !== window.location.href) replaceUrl(href);
     });
   }, [pageWs, hub]);
@@ -209,6 +235,9 @@ function useIssueAddress(session: StapleSession): void {
        */
       if (pushing.current || traversalKind() === "close") return;
       const request = readIssueUrl(window.location.search);
+      const ideaAliases = unifiedWorkflowOn(live.current.labs);
+      // Back and Forward bring the page in and out with the address (unified workflow only).
+      if (ideaAliases) syncRecordPageFromUrl(window.location.search);
       const held = shown.current;
       if (request === null) {
         if (held === null) return;
@@ -218,7 +247,7 @@ function useIssueAddress(session: StapleSession): void {
         live.current.close();
         return;
       }
-      const target = { workspace: resolveIssueWorkspace(request, live.current), ref: request.ref };
+      const target = { workspace: resolveIssueWorkspace(request, live.current, { ideaAliases }), ref: request.ref };
       if (sameIssue(held, target)) return;
       // Forward onto an entry that names a ticket: open it as the address says. The entry
       // is not one this page pushed, so closing it strips in place.
@@ -250,7 +279,49 @@ export function IssueDetailMount() {
    * It is a preference about how you are working, not a property of the ticket.
    */
   const [mode, setMode] = useState<DetailMode>(() => loadMode(safeStorage()));
-  const presentation = presentationFor(useViewportWidth(), mode);
+  /*
+   * THE UNIFIED WORKFLOW (a computer experiment, off by default). A feature or a milestone opens
+   * as the drawer from a row whatever the stored mode says, and as its page from Open page or a
+   * link; the page is drawn inside the content card (record/RecordPageMount.tsx), so while it is
+   * shown this dialog is closed. A task keeps the stored mode. Off, none of this applies.
+   */
+  const unified = unifiedWorkflowOn(session.labs);
+  const page = useRecordPage();
+  const pageShown = unified && page !== null;
+  /** The panel's answer: the open ticket is a feature or a milestone (reported only while unified). */
+  const [record, setRecord] = useState<{ key: string; record: boolean } | null>(null);
+  const selectionKey = selection ? `${selection.workspace}:${selection.ref}` : null;
+  /*
+   * Until the panel has loaded and said, the row the ticket was opened from answers: a feature or
+   * a milestone row opens straight into the drawer, never through a flash of the stored full mode.
+   */
+  const rows = session.issues.data;
+  const guessed = useMemo(() => {
+    if (!unified || selection === null || !rows) return false;
+    const row = rows.find((entry) => entry.workspace === selection.workspace && (entry.issue.identifier === selection.ref || entry.issue.id === selection.ref));
+    if (row) return RECORD_KINDS.has(row.issue.kind);
+    // Not a list row: an idea opened from the plan by its id, or a stored key.
+    return selection.ref.startsWith("~") || /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(selection.ref);
+  }, [unified, selection, rows]);
+  const isRecord = unified && (record !== null && record.key === selectionKey ? record.record : guessed);
+  const presentation = presentationFor(useViewportWidth(), isRecord ? "drawer" : mode);
+  /*
+   * Back to the drawer from the page: the focus goes to the drawer, not with the page that held it
+   * (Radix focuses on open only once its content has mounted afresh, and a drawer that was still
+   * closing when the page opened has not).
+   */
+  const wasShown = useRef(pageShown);
+  useEffect(() => {
+    const back = wasShown.current && !pageShown;
+    wasShown.current = pageShown;
+    if (!back || selection === null) return;
+    const frame = requestAnimationFrame(() => {
+      const drawer = document.querySelector<HTMLElement>("[data-detail-overlay][data-state='open']");
+      if (drawer && !drawer.contains(document.activeElement)) drawer.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pageShown, selection]);
+  const onRecord = useCallback((key: string, value: boolean) => setRecord((current) => (current?.key === key && current.record === value ? current : { key, record: value })), []);
   const toggleMode = useCallback(() => {
     setMode((current) => {
       const next = otherMode(current);
@@ -314,7 +385,7 @@ export function IssueDetailMount() {
 
   return (
     <DialogPrimitive.Root
-      open={selection !== null}
+      open={selection !== null && !pageShown}
       onOpenChange={(open) => {
         // One-way. The overlay is opened by `session.open()` from a row, a chip, a
         // graph node or the palette — never by this component — so the only
@@ -436,8 +507,9 @@ export function IssueDetailMount() {
             // boundary, correctly does not reset.
             key={`${selection.workspace}:${selection.ref}`}
             selection={selection}
-            mode={mode}
+            mode={isRecord ? "drawer" : mode}
             presentation={presentation}
+            onRecord={unified ? onRecord : undefined}
             onToggleMode={toggleMode}
             nav={nav}
             onNavigate={navigate}

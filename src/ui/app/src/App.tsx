@@ -67,6 +67,7 @@ import { asksForGraphLens, featuresOffered, filterScopeView, isTasksLensSwitch }
 import { forgetCheckedRows } from "@/lib/tasks-lens-memory";
 import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { withRecordPage } from "@/lib/record-page";
 import { projectsForWorkspace } from "@/lib/projects";
 import {
   DEFAULT_VIEW,
@@ -872,7 +873,8 @@ export function App() {
     // The address is built when the write RUNS, not now: a write queued behind an overlay
     // closing (lib/back-to-close.ts) must see the address the traversal landed on.
     const write = () => {
-      const from = navigating ? withIssue(window.location.href, null, false) : window.location.href;
+      // The record page's `page` and `tab` (unified workflow) go with the ticket they showed.
+      const from = navigating ? (unified ? withRecordPage(withIssue(window.location.href, null, false), null) : withIssue(window.location.href, null, false)) : window.location.href;
       // The page being left forgets the ticket too, the way it does for one opened from the
       // page (whose entry was stepped past): Back returns to the page, not to the ticket.
       if (navigating && from !== window.location.href) replaceUrl(from);
@@ -888,7 +890,7 @@ export function App() {
     // returns to the old page and not to a stale overlay entry of it.
     if (navigating) leaveOverlays(write);
     else afterHistorySettles(write);
-  }, [startupResolved, graphLensAsked, shellState, planWorkspace, planningEnabled, shellOptions]);
+  }, [startupResolved, graphLensAsked, shellState, planWorkspace, planningEnabled, shellOptions, unified]);
 
   useEffect(() => {
     const onPop = () => {
