@@ -43,6 +43,7 @@
  * the thing this note has just finished saying grouped mode deliberately does not do.
  */
 import {
+  decoupledAxes,
   forEachAncestor,
   parentRollups,
   type ParentRollup,
@@ -301,6 +302,11 @@ export interface BuildOptions {
    * over what it does have.
    */
   rollupSource?: readonly IssueRow[];
+  /**
+   * What a project's section is called (Group: Project, unified workflow): its name, with the
+   * workspace when two workspaces' projects are on the page. Absent, a section names the id.
+   */
+  projectLabel?: (projectId: string) => string;
   /**
    * MAY A MISSING PARENT BE DRAWN INSIDE THIS BUCKET — O3c (STA-128).
    *
@@ -677,6 +683,8 @@ function flatten(
       cues: r.cues ?? null,
       // Carried like `cues`: the ◇ horizon chip reads it, under every grouping.
       horizon: r.horizon ?? null,
+      // Carried the same way: the unified workflow's milestone chip and flow stage read them.
+      ...decoupledAxes(r),
       depth: line.depth,
       hasChildren: line.hasChildren,
       isExpanded: line.isExpanded,
@@ -1211,6 +1219,66 @@ export function buildKindGroups(rows: IssueRow[], options: BuildOptions): Status
   return out;
 }
 
+/** The key of the bucket for work in no project. */
+export const NO_PROJECT_GROUP_KEY = "__no_project__";
+
+/**
+ * Group by Project (unified workflow, where projects left the rail): one section per project the
+ * rows are in, by name, then "No project". A row sits in its own project's section; the parent
+ * rules and ghosts are the Kind axis's, so a task in another project than its epic nests under
+ * the epic drawn as context.
+ */
+export function buildProjectGroups(rows: IssueRow[], options: BuildOptions): StatusGroup[] {
+  const { showResolved = false, ghostParents = true, statusOrder = configuredGroupOrder() } = options;
+  const visible = showResolved ? rows : rows.filter((r) => !isResolvedStatus(r.issue.status));
+  const presentAnywhere = new Map(rows.map((r) => [r.issue.id, r.issue]));
+  const rollups = parentRollups(options.rollupSource ?? rows);
+  const labelOf = (id: string) => options.projectLabel?.(id) ?? id;
+
+  const buckets = new Map<string, IssueRow[]>();
+  for (const r of visible) {
+    const key = r.issue.projectId ?? NO_PROJECT_GROUP_KEY;
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(r);
+    else buckets.set(key, [r]);
+  }
+  const order = [...buckets.keys()]
+    .filter((key) => key !== NO_PROJECT_GROUP_KEY)
+    .sort((a, b) => labelOf(a).localeCompare(labelOf(b)) || a.localeCompare(b));
+  order.push(NO_PROJECT_GROUP_KEY);
+
+  const subtree = subtreeActivityTiers(visible, statusOrder);
+  const byRow = rowComparator(visible, options, statusOrder, (row) => activityRank(row, subtree, statusOrder));
+  const holdsActiveWork = subtreesHoldingActiveWork(visible);
+
+  const out: StatusGroup[] = [];
+  for (const key of order) {
+    const bucket = buckets.get(key);
+    if (!bucket || bucket.length === 0) continue;
+    out.push({
+      status: key,
+      rows: flatten(
+        bucket,
+        presentAnywhere,
+        options,
+        (issue) => DEFAULT_EXPANDED_GROUPS.has(issue.status) || holdsActiveWork.has(issue.id),
+        byRow,
+        rollups,
+        ghostParents,
+      ),
+      count: bucket.length,
+      heading: {
+        issue: null,
+        label: key === NO_PROJECT_GROUP_KEY ? "No project" : labelOf(key),
+        identifier: null,
+        kind: null,
+        rollup: null,
+      },
+    });
+  }
+  return out;
+}
+
 /** The key of the bucket for work on no horizon. */
 export const NO_HORIZON_GROUP_KEY = "__no_horizon__";
 
@@ -1437,6 +1505,8 @@ export function buildList(
     // The same `"grouped"` shape: only what a header names differs.
     case "horizon":
       return { kind: "grouped", groups: buildHorizonGroups(rows, options) };
+    case "project":
+      return { kind: "grouped", groups: buildProjectGroups(rows, options) };
     case "pickup":
       return {
         kind: "pickup",

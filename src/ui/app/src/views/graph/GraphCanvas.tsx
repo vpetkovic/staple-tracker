@@ -50,7 +50,9 @@ import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
 import { buildLineageIndex, lineageFrom, type Lineage } from "@/lib/graph-lineage";
-import { useSession } from "@/lib/session";
+import { useSession, type StapleSession } from "@/lib/session";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { peekCheckedRows } from "@/lib/tasks-lens-memory";
 import type { Graph, GraphNode, IssueStatus, ScopedGraph } from "@/lib/types";
 import {
   absorption,
@@ -263,6 +265,27 @@ export function homeWorkspace(graph: Graph, mode: string, ws: string): string | 
  * A record's Map is open on the record, which is the page's selection: tracing from it would dim
  * everything it holds, so a Map traces only a selection that is one of its own tickets.
  */
+/**
+ * The one row checked in Tasks' List, as the identifier the canvas lights, while the unified
+ * workflow is on and the canvas is Tasks › Graph; null with none, several, elsewhere, or the
+ * experiment off. Read after mount: the list leaves its checked rows when it unmounts, in the same
+ * commit this canvas mounts in.
+ */
+function useCheckedRowRef(session: StapleSession, tasks: boolean): string | null {
+  const wanted = tasks && unifiedWorkflowOn(session.labs);
+  const [ids, setIds] = useState<ReadonlySet<string>>(() => new Set());
+  const ws = session.ws;
+  useEffect(() => {
+    setIds(wanted ? peekCheckedRows(ws) : new Set());
+  }, [wanted, ws]);
+  const rows = session.issues.data;
+  return useMemo(() => {
+    if (ids.size !== 1) return null;
+    const [id] = ids;
+    return rows?.find((row) => row.issue.id === id)?.issue.identifier ?? null;
+  }, [ids, rows]);
+}
+
 export function canvasSelection(scope: GraphScope, picked: string | null, nodes: readonly GraphNode[]): string | null {
   if (scope.kind === "ticket") return scope.focus;
   if (scope.kind === "tasks" || picked === null) return picked;
@@ -756,7 +779,12 @@ export function GraphCanvas({
    * dimming would be total, which reads as a bug rather than as "it is in there".
    */
   const absorbed = useMemo(() => absorption(epics, collapsed), [epics, collapsed]);
-  const selected = canvasSelection(scope, session.selection?.ref ?? null, graph.nodes);
+  /**
+   * On Tasks › Graph with the unified workflow on, a row checked in the list is the selected node
+   * when no ticket is open (lib/tasks-lens-memory.ts).
+   */
+  const checkedRef = useCheckedRowRef(session, scope.kind === "tasks");
+  const selected = canvasSelection(scope, session.selection?.ref ?? checkedRef, graph.nodes);
   /**
    * O4c added the second half of the same question; O4d moved both into `selectionTarget`
    * so that the answer has a signature.
