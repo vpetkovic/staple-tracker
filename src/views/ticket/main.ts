@@ -14,13 +14,33 @@
  * redraws with the gate decided: "Gate approved by <person> · from the card". Open in Staple
  * asks the host to open the web UI's deep link.
  *
+ * The decision sits beside the criteria and the evidence it is about: side by side on a wide
+ * card, first on a narrow one. The attempt, branch, time spent and estimate fold into
+ * Details, which opens without a tool call. The snapshot time in the bar is Refresh: it reads
+ * the card again through `show_ticket`, on a click only.
+ *
  * Under the facts the card lists the ticket's pull requests (`pull-requests.ts`): a parent's
  * with its descendants', a leaf's its own. A row asks the host to open the pull request.
  */
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import "../shared/base.css";
 import "./ticket.css";
-import { h, resultText, startView, type ViewHost } from "../shared/runtime.js";
+import {
+  disclosure,
+  duration,
+  formatAt,
+  h,
+  icon,
+  mark,
+  openInStaple,
+  replaceKeepingFocus,
+  resultText,
+  snapshotControl,
+  startView,
+  statusPill,
+  type IconName,
+  type ViewHost,
+} from "../shared/runtime.js";
 import { openInStapleButtons } from "../shared/open-in-staple.js";
 import { pullRequestsSection } from "./pull-requests.js";
 
@@ -67,6 +87,8 @@ interface Card {
   subtreePullRequests?: unknown;
   /** The ticket's own pull requests, drawn when it has no subtree set. Read defensively. */
   pullRequests?: unknown;
+  /** When the card was read; absent from an older server's card. */
+  asOf?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -80,7 +102,6 @@ function read(result: CallToolResult): Card | null {
 
 const root = document.getElementById("view")!;
 
-/** Stored with an approval from the card, so the ticket's history says where it came from. */
 /** The app-only tools the buttons call; the server records the person, not the agent. */
 const APPROVE_TOOL = "approve_gate_from_view";
 const SEND_BACK_TOOL = "request_changes_from_view";
@@ -111,11 +132,17 @@ const state = {
    * its gate buttons stay hidden until a fresh card arrives, so nobody approves or sends back twice.
    */
   stale: false,
+  /** A Refresh read is in flight. */
+  refreshing: false,
+  /** The host closed the view: nothing can be read again. */
+  tornDown: false,
+  /** Disclosures a person opened. */
+  open: new Set<string>(),
 };
 
 function resetFor(identifier: string): void {
   if (state.identifier === identifier) return;
-  Object.assign(state, { identifier, busy: false, composing: false, draft: "", note: "", noteTone: "info", stale: false });
+  Object.assign(state, { identifier, busy: false, composing: false, draft: "", note: "", noteTone: "info", stale: false, refreshing: false, open: new Set<string>() });
 }
 
 /** The `ws` the agent called with, passed on so every follow-up call reads the same workspace. */
@@ -134,26 +161,8 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function duration(seconds: number): string {
-  const whole = Math.max(0, Math.round(seconds));
-  if (whole < 60) return `${whole}s`;
-  const minutes = Math.floor(whole / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest === 0 ? `${hours}h` : `${hours}h ${String(rest).padStart(2, "0")}m`;
-}
-
 function when(iso: string, host: ViewHost): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const locale = typeof host.context?.locale === "string" ? host.context.locale : undefined;
-  const timeZone = typeof host.context?.timeZone === "string" ? host.context.timeZone : undefined;
-  try {
-    return date.toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone });
-  } catch {
-    return date.toISOString().slice(0, 16).replace("T", " ");
-  }
+  return formatAt(iso, host, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 let lastShown: Card | null = null;
@@ -198,18 +207,47 @@ async function act(host: ViewHost, card: Card, tool: GateTool, args: Record<stri
   }
 }
 
-function statusPill(label: string, category: string): HTMLElement {
-  return h("span", { class: "ticket-status", "data-category": category, "data-status-pill": "" }, label);
+/** Read the card again through the host, on a person's click. */
+async function refresh(host: ViewHost, card: Card): Promise<void> {
+  if (state.refreshing || state.tornDown) return;
+  const identifier = card.identifier;
+  state.refreshing = true;
+  rerender(host);
+  try {
+    const result = await host.callTool("show_ticket", { ref: identifier, ...wsArgument(host) });
+    state.refreshing = false;
+    // Another ticket arrived while this read was out: it is already on screen.
+    if (identifier !== state.identifier) return;
+    if (result.isError || read(result) === null) {
+      state.note = `Reading the ticket again failed: ${result.isError ? refusal(result) : "the answer had no card in it."}`;
+      state.noteTone = "error";
+      rerender(host);
+      return;
+    }
+    state.stale = false;
+    state.note = "";
+    host.show(result);
+  } catch (error) {
+    state.refreshing = false;
+    if (identifier !== state.identifier) return;
+    state.note = `Reading the ticket again failed: ${errorText(error)}`;
+    state.noteTone = "error";
+    rerender(host);
+  }
 }
 
+/**
+ * The decision: the gate and what it waits on, with Approve and Request changes while it is
+ * pending. Tinted only while it needs a person; a decided gate is a plain record.
+ */
 function gateSection(card: Card, host: ViewHost): HTMLElement | null {
   const gate = card.gate;
   if (gate === null) {
     if (card.queuedBy === null) return null;
     return h(
-      "div",
-      { class: "ticket-gate", "data-gate": "queued" },
-      h("p", { class: "ticket-gate-line" }, h("strong", {}, "Queued"), ` behind ${card.queuedBy.identifier}, waiting on ${card.queuedBy.owner}`),
+      "section",
+      { class: "view-band ticket-gate", "data-gate": "queued", "aria-label": "Queued" },
+      h("p", { class: "view-band-line ticket-gate-line" }, icon("clock"), h("span", {}, h("strong", {}, "Queued"), ` behind ${card.queuedBy.identifier}, waiting on ${card.queuedBy.owner}`)),
     );
   }
   const from = gate.state === "pending" ? null : viaWords(card.decision?.via);
@@ -226,13 +264,15 @@ function gateSection(card: Card, host: ViewHost): HTMLElement | null {
     gate.state === "pending"
       ? `Requested${gate.requestedBy ? ` by ${gate.requestedBy}` : ""} · ${when(gate.requestedAt, host)}`
       : `Owner ${gate.owner}${gate.resolvedAt ? ` · ${when(gate.resolvedAt, host)}` : ""}`;
+  const actionable = !state.stale && (card.actions.approve || card.actions.requestChanges);
+  const tone = gate.state === "approved" ? "success" : gate.state === "pending" ? "warning" : null;
   const section = h(
-    "div",
-    { class: "ticket-gate", "data-gate": gate.state },
-    h("p", { class: "ticket-gate-line" }, ...heading),
-    h("p", { class: "ticket-gate-detail view-muted" }, detail),
+    "section",
+    { class: "view-band ticket-gate", "data-gate": gate.state, "aria-label": "Decision", ...(tone ? { "data-tone": tone } : {}) },
+    h("p", { class: "view-band-line ticket-gate-line" }, icon(gate.state === "approved" ? "check" : "gate"), h("span", {}, ...heading)),
+    h("p", { class: "view-band-detail ticket-gate-detail" }, detail),
   );
-  if (!state.stale && (card.actions.approve || card.actions.requestChanges)) section.append(gateActions(card, host));
+  if (actionable) section.append(gateActions(card, host));
   return section;
 }
 
@@ -240,11 +280,12 @@ function gateActions(card: Card, host: ViewHost): HTMLElement {
   const wrap = h("div", { class: "ticket-gate-actions" });
   if (state.composing) {
     const field = h("textarea", {
-      class: "ticket-note-field",
+      class: "view-field ticket-note-field",
       rows: "3",
       "aria-label": "Note for the next agent",
       placeholder: "What should change? This becomes a comment on the ticket.",
       "data-note-field": "",
+      "data-focus-key": "note-field",
     });
     field.value = state.draft;
     field.disabled = state.busy;
@@ -264,13 +305,22 @@ function gateActions(card: Card, host: ViewHost): HTMLElement {
     cancel.addEventListener("click", () => {
       state.composing = false;
       rerender(host);
+      // Back to the button that opened the form.
+      root.querySelector<HTMLElement>('[data-action="request-changes"]')?.focus({ preventScroll: true });
     });
-    wrap.append(field, h("div", { class: "ticket-buttons" }, send, cancel));
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") cancel.click();
+    });
+    wrap.append(field, h("div", { class: "view-buttons" }, send, cancel));
     return wrap;
   }
-  const buttons = h("div", { class: "ticket-buttons" });
+  const buttons = h("div", { class: "view-buttons" });
   if (card.actions.approve) {
-    const approve = h("button", { class: "view-button view-button-primary", type: "button", "data-action": "approve" }, "Approve");
+    const approve = h(
+      "button",
+      { class: "view-button view-button-primary", type: "button", "data-action": "approve", title: `Approve the gate on ${card.identifier}. The host asks first.` },
+      "Approve",
+    );
     approve.disabled = state.busy;
     // The server records the person (humanName, else the gate's owner) and writes the
     // comment that says it came from the card; the host asked them first.
@@ -292,32 +342,37 @@ function gateActions(card: Card, host: ViewHost): HTMLElement {
   return wrap;
 }
 
+const CRITERION_MARKS: Record<Mark, [IconName, string | null, string]> = {
+  met: ["done", "done", "met"],
+  unmet: ["unmet", "failed", "not met"],
+  open: ["open", null, "open"],
+};
+
 function criteriaSection(card: Card): HTMLElement | null {
   if (card.criteria.length === 0) return null;
   const met = card.criteria.filter((criterion) => criterion.mark === "met").length;
   return h(
     "section",
-    { class: "ticket-section", "aria-label": "Acceptance criteria" },
-    h("h2", { class: "ticket-heading" }, "Done when", h("span", { class: "view-muted ticket-count" }, `${met}/${card.criteria.length}`)),
+    { class: "view-group", "aria-label": "Acceptance criteria" },
+    h("h2", { class: "view-group-head" }, "Done when", h("span", { class: "view-count", "data-met": String(met) }, `${met} of ${card.criteria.length} met`)),
     h(
       "ul",
       { class: "ticket-criteria", "data-criteria": "" },
-      ...card.criteria.map((criterion) =>
-        h(
-          "li",
-          { "data-criterion": criterion.mark },
-          h("span", { class: "ticket-mark", "aria-label": criterion.mark === "met" ? "met" : criterion.mark === "unmet" ? "not met" : "open" }),
-          h("span", { class: "ticket-criterion-text" }, criterion.text),
-        ),
-      ),
+      ...card.criteria.map((criterion) => {
+        const [name, tone, label] = CRITERION_MARKS[criterion.mark];
+        return h("li", { "data-criterion": criterion.mark }, mark(name, tone, label), h("span", { class: "ticket-criterion-text" }, criterion.text));
+      }),
     ),
   );
 }
 
-function factsSection(card: Card, host: ViewHost): HTMLElement | null {
+/** Attempt, branch, time spent and estimate: folded, already loaded, opened without a call. */
+function detailsSection(card: Card, host: ViewHost): HTMLElement | null {
   const rows: HTMLElement[] = [];
+  const aside: string[] = [];
   if (card.attempt) {
     const attempt = card.attempt;
+    aside.push(`attempt #${attempt.ordinal}`);
     rows.push(
       h("dt", {}, attempt.current ? "Attempt" : "Last attempt"),
       h(
@@ -329,6 +384,7 @@ function factsSection(card: Card, host: ViewHost): HTMLElement | null {
     );
   }
   if (card.branch) {
+    aside.push(card.branch.name);
     rows.push(
       h("dt", {}, "Branch"),
       h(
@@ -343,20 +399,40 @@ function factsSection(card: Card, host: ViewHost): HTMLElement | null {
   if (estimatedSeconds !== null || (elapsedSeconds ?? 0) > 0) {
     const elapsed = elapsedSeconds ?? 0;
     const over = estimatedSeconds !== null && elapsed > estimatedSeconds;
-    const value = h(
-      "dd",
-      { "data-time": over ? "over" : "within" },
-      estimatedSeconds !== null ? `${duration(elapsed)} of ${duration(estimatedSeconds)} estimate` : `${duration(elapsed)}, no estimate`,
+    aside.push(`${duration(elapsed)} spent`);
+    rows.push(
+      h("dt", {}, "Time spent"),
+      h(
+        "dd",
+        { "data-time": over ? "over" : "within" },
+        h("span", { class: over ? "view-over" : "" }, over ? `${duration(elapsed)}, ${duration(elapsed - estimatedSeconds!)} over` : duration(elapsed)),
+      ),
+      h("dt", {}, "Estimate"),
+      h("dd", { "data-estimate": estimatedSeconds === null ? "" : String(estimatedSeconds) }, estimatedSeconds === null ? "none" : duration(estimatedSeconds)),
     );
-    if (estimatedSeconds !== null && estimatedSeconds > 0) {
-      const share = Math.min(1, elapsed / estimatedSeconds);
-      const bar = h("span", { class: "ticket-bar-fill" });
-      bar.style.width = `${Math.round(share * 100)}%`;
-      value.append(h("span", { class: "ticket-bar", "data-over": over ? "true" : "false", "aria-hidden": "true" }, bar));
-    }
-    rows.push(h("dt", {}, "Time"), value);
   }
-  return rows.length === 0 ? null : h("dl", { class: "ticket-facts" }, ...rows);
+  if (rows.length === 0) return null;
+  return disclosure({
+    key: "details",
+    open: state.open,
+    summary: ["Details", h("span", { class: "view-aside" }, aside.join(" · "))],
+    body: h("dl", { class: "view-facts view-more-body ticket-facts" }, ...rows),
+  });
+}
+
+function openButtons(card: Card, host: ViewHost): HTMLElement[] {
+  // Both a local and a tailnet address and no preference: one button per destination.
+  if (!card.url) return openInStapleButtons(card, card.identifier, (url) => void openLink(host, url), "view-button view-open");
+  return [openInStaple({
+    url: card.url,
+    host,
+    what: "this ticket",
+    refused: (why) => {
+      state.note = why;
+      state.noteTone = "error";
+      rerender(host);
+    },
+  })];
 }
 
 /** Ask the host to open a link; a refusal or a failure becomes the card's note. */
@@ -378,25 +454,49 @@ async function openLink(host: ViewHost, url: string): Promise<void> {
 function renderCard(card: Card, host: ViewHost): void {
   resetFor(card.identifier);
   const meta = [card.kind.label, `${card.priority} priority`, card.assignee ? card.assignee : "unassigned"];
-  const open = openInStapleButtons(card, card.identifier, (url) => void openLink(host, url), "view-button ticket-open");
-  root.replaceChildren(
+  const decide = gateSection(card, host);
+  const snapshot = card.asOf
+    ? snapshotControl({
+        asOf: card.asOf,
+        host,
+        reading: state.refreshing,
+        canRead: host.canCallTools !== false && !state.tornDown,
+        onRefresh: () => void refresh(host, card),
+      })
+    : null;
+  const tools = [snapshot, ...openButtons(card, host)].filter((tool): tool is HTMLElement => tool !== null);
+  replaceKeepingFocus(
+    root,
     h(
       "article",
-      { class: "view-card ticket", "data-view": "ticket", "data-ticket": card.identifier, "aria-label": `${card.identifier} ${card.title}` },
+      { class: "view-card card-compact ticket", "data-view": "ticket", "data-ticket": card.identifier, "aria-label": `${card.identifier} ${card.title}` },
       h(
         "header",
-        { class: "ticket-head" },
-        h("span", { class: "ticket-id view-mono" }, card.identifier),
-        statusPill(card.status.label, card.status.category),
+        { class: "card-bar" },
+        h("div", { class: "card-bar-lead" }, h("span", { class: "view-ref ticket-id" }, card.identifier)),
+        tools.length > 0 ? h("div", { class: "card-tools" }, ...tools) : null,
       ),
-      h("h1", { class: "ticket-title" }, card.title),
-      h("p", { class: "ticket-meta view-muted" }, meta.join(" · ")),
-      gateSection(card, host),
-      criteriaSection(card),
-      factsSection(card, host),
-      pullRequestsSection(card, (url) => void openLink(host, url)),
-      state.note ? h("p", { class: `ticket-note ticket-note-${state.noteTone}`, role: "status", "data-action-note": "" }, state.note) : null,
-      open.length > 0 ? h("footer", { class: "ticket-foot" }, ...open) : null,
+      h("h1", { class: "card-title ticket-title" }, card.title),
+      h("p", { class: "card-meta" }, statusPill(card.status, card.gate?.state === "pending"), h("span", { class: "ticket-meta" }, meta.join(" · "))),
+      h(
+        "div",
+        { class: `ticket-body${decide ? " ticket-body-decide" : ""}` },
+        decide ? h("div", { class: "ticket-decide" }, decide) : null,
+        h(
+          "div",
+          { class: "ticket-main" },
+          criteriaSection(card),
+          pullRequestsSection(card, (url) => void openLink(host, url)),
+          detailsSection(card, host),
+        ),
+      ),
+      state.note
+        ? h(
+            "footer",
+            { class: "card-foot" },
+            h("p", { class: "view-note ticket-note", role: "status", "data-action-note": "", "data-focus-fallback": "", "data-focus-key": "note", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, icon(state.noteTone === "error" ? "alert" : "check"), h("span", {}, state.note)),
+          )
+        : null,
     ),
   );
 }
@@ -406,4 +506,8 @@ function render(card: Card, host: ViewHost): void {
   renderCard(card, host);
 }
 
-startView({ name: "ticket", root, read, render });
+const started = startView({ name: "ticket", root, read, render });
+started.onTeardown(() => {
+  state.tornDown = true;
+  rerender(started);
+});

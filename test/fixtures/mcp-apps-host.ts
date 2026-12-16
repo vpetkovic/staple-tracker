@@ -121,6 +121,8 @@ window.startHost = async ({ html, theme, width, tool, toolInput, toolResult, ser
     return {};
   };
   created.onopenlink = async ({ url }) => {
+    // A test sets `hostOpenLinkRefused` to play a host that declines to open the link.
+    if ((window as unknown as { hostOpenLinkRefused?: boolean }).hostOpenLinkRefused) return { isError: true };
     window.hostRecord.links.push(url);
     return {};
   };
