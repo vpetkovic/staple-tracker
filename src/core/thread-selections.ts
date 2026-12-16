@@ -93,6 +93,8 @@ const KEY_PREFIX = "thr_";
 const KEY_BYTES = 24;
 const KEY_PATTERN = /^thr_[A-Za-z0-9_-]{32}$/;
 const MAX_BINDING_LENGTH = 512;
+const MAX_ID_LENGTH = 256;
+const MAX_POSITION_LENGTH = 256;
 export const THREAD_PAGE_DEFAULT = 50;
 export const THREAD_PAGE_MAX = 200;
 export const MAX_EXPLICIT_REFERENCES = 200;
@@ -129,11 +131,32 @@ function bindingDigest(binding: string): string {
   return createHash("sha256").update(`staple-thread-binding\0${trimmed}`).digest("hex");
 }
 
-function assertItemRef(ref: ThreadItemRef): void {
+/** The reference as stored: a known kind and a trimmed, bounded id. */
+function itemRef(ref: ThreadItemRef): ThreadItemRef {
   if (!ITEM_KINDS.includes(ref.kind)) {
     throw new StapleError("validation", `Unknown item kind "${String(ref.kind)}". Valid: ${ITEM_KINDS.join(", ")}`);
   }
-  if (typeof ref.id !== "string" || !ref.id.trim()) throw new StapleError("validation", "An item reference needs an id.");
+  const id = typeof ref.id === "string" ? ref.id.trim() : "";
+  if (!id) throw new StapleError("validation", "An item reference needs an id.");
+  if (id.length > MAX_ID_LENGTH) throw new StapleError("validation", `An item id is at most ${MAX_ID_LENGTH} characters.`);
+  return { kind: ref.kind, id };
+}
+
+function assertSource(source: ThreadItemSource): void {
+  if (!ITEM_SOURCES.includes(source)) {
+    throw new StapleError("validation", `Unknown item source "${String(source)}". Valid: ${ITEM_SOURCES.join(", ")}`);
+  }
+}
+
+/**
+ * Forget every selection of a workspace slug, for when the hub forgets the workspace itself
+ * (unregister, prune) or a new workspace takes a slug nobody holds, so a later workspace under
+ * the same name never inherits them. Tolerates a hub that predates the tables.
+ */
+export function forgetWorkspaceSelections(db: DatabaseSync, workspace: string): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_collections'").get() === undefined) return;
+  db.prepare("DELETE FROM thread_items WHERE collection_key IN (SELECT key FROM thread_collections WHERE workspace = ?)").run(workspace);
+  db.prepare("DELETE FROM thread_collections WHERE workspace = ?").run(workspace);
 }
 
 interface CollectionRow {
@@ -202,14 +225,15 @@ export class ThreadSelections {
 
   /** A new, unbound selection, optionally holding `items` already (a one-off list being saved). */
   create(items: readonly ThreadItemRef[] = [], source: ThreadItemSource = "listed"): ThreadCollection {
-    items.forEach(assertItemRef);
+    const refs = items.map(itemRef);
+    assertSource(source);
     return tx(this.db, () => {
       const at = this.now();
       const key = mintKey();
       this.db
         .prepare("INSERT INTO thread_collections (key, workspace, local_user, host, binding_digest, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?)")
         .run(key, this.scope.workspace, this.scope.localUser, this.scope.host, at, at);
-      for (const item of items) this.insertItem(key, item, source, at);
+      for (const item of refs) this.insertItem(key, item, source, at);
       return this.requireRow(key);
     });
   }
@@ -251,16 +275,19 @@ export class ThreadSelections {
 
   /** One page of a selection's items in the order they were added. */
   items(key: string, page: { after?: number | null; limit?: number } = {}): ThreadItemPage {
-    const limit = Math.min(Math.max(1, Math.trunc(page.limit ?? THREAD_PAGE_DEFAULT)), THREAD_PAGE_MAX);
-    return this.readItems(key, page.after ?? 0, limit);
+    const limit = page.limit ?? THREAD_PAGE_DEFAULT;
+    const after = page.after ?? 0;
+    if (typeof limit !== "number" || !Number.isFinite(limit)) throw new StapleError("validation", "A page limit is a number.");
+    if (typeof after !== "number" || !Number.isInteger(after) || after < 0) {
+      throw new StapleError("validation", "A continuation is the `next` of an earlier page.");
+    }
+    return this.readItems(key, after, Math.min(Math.max(1, Math.trunc(limit)), THREAD_PAGE_MAX));
   }
 
   /** Add one item. Adding an item already held changes nothing and answers `added: false`. */
-  add(key: string, item: ThreadItemRef, source: ThreadItemSource): { added: boolean; item: ThreadItem } {
-    assertItemRef(item);
-    if (!ITEM_SOURCES.includes(source)) {
-      throw new StapleError("validation", `Unknown item source "${String(source)}". Valid: ${ITEM_SOURCES.join(", ")}`);
-    }
+  add(key: string, ref: ThreadItemRef, source: ThreadItemSource): { added: boolean; item: ThreadItem } {
+    const item = itemRef(ref);
+    assertSource(source);
     return tx(this.db, () => {
       this.requireRow(key);
       const at = this.now();
@@ -271,8 +298,8 @@ export class ThreadSelections {
   }
 
   /** Remove one item from this selection only. Removing one it does not hold answers `removed: false`. */
-  remove(key: string, item: ThreadItemRef): { removed: boolean } {
-    assertItemRef(item);
+  remove(key: string, ref: ThreadItemRef): { removed: boolean } {
+    const item = itemRef(ref);
     return tx(this.db, () => {
       this.requireRow(key);
       const removed = Number(
@@ -307,9 +334,10 @@ export class ThreadSelections {
    * Record the reader's acknowledged position on one held item. The position is opaque here; the
    * caller advances it only for content the reader acknowledged.
    */
-  markRead(key: string, item: ThreadItemRef, position: string): { changed: boolean; item: ThreadItem } {
-    assertItemRef(item);
+  markRead(key: string, ref: ThreadItemRef, position: string): { changed: boolean; item: ThreadItem } {
+    const item = itemRef(ref);
     if (typeof position !== "string" || !position.trim()) throw new StapleError("validation", "A read position cannot be empty.");
+    if (position.length > MAX_POSITION_LENGTH) throw new StapleError("validation", `A read position is at most ${MAX_POSITION_LENGTH} characters.`);
     return tx(this.db, () => {
       this.requireRow(key);
       const held = this.itemRow(key, item);
@@ -336,17 +364,14 @@ export class ThreadSelections {
     return { items, total, next: more ? items[items.length - 1]!.seq : null };
   }
 
+  /** Inside a transaction: add the item under the selection's next number, unless it is held. */
   private insertItem(key: string, item: ThreadItemRef, source: ThreadItemSource, at: string): boolean {
-    const next = Number(
-      (this.db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM thread_items WHERE collection_key = ?").get(key) as { seq: number }).seq,
-    );
-    const result = this.db
-      .prepare(
-        `INSERT INTO thread_items (collection_key, item_kind, item_id, seq, source, added_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (collection_key, item_kind, item_id) DO NOTHING`,
-      )
-      .run(key, item.kind, item.id, next, source, at);
-    return Number(result.changes) > 0;
+    if (this.itemRow(key, item)) return false;
+    const { seq } = this.db.prepare("UPDATE thread_collections SET next_seq = next_seq + 1 WHERE key = ? RETURNING next_seq - 1 AS seq").get(key) as { seq: number };
+    this.db
+      .prepare("INSERT INTO thread_items (collection_key, item_kind, item_id, seq, source, added_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(key, item.kind, item.id, seq, source, at);
+    return true;
   }
 
   private itemRow(key: string, item: ThreadItemRef): ThreadItem | null {
@@ -390,8 +415,9 @@ export class ThreadSelections {
 /**
  * Explicit references to stable items, for a host with no conversation binding or a list
  * reopened on another machine. Each reference is any spelling the workspace answers to (an
- * identifier, an id, an idea number, an identifier an issue used to carry) or the URL of a linked
- * pull request. Duplicates collapse; what names nothing is returned in `missing`. Reads only.
+ * identifier, an id, an idea number, an identifier an issue used to carry while no issue holds it
+ * now) or the exact URL of a pull request linked to a record here. Duplicates collapse; what names
+ * nothing is returned in `missing`. Reads only.
  */
 export function resolveReferences(store: WorkspaceStore, refs: readonly string[]): { items: ThreadItemRef[]; missing: string[] } {
   if (refs.length > MAX_EXPLICIT_REFERENCES) {
@@ -400,7 +426,12 @@ export function resolveReferences(store: WorkspaceStore, refs: readonly string[]
   const items: ThreadItemRef[] = [];
   const missing: string[] = [];
   const seen = new Set<string>();
-  const pullRequest = store.db.prepare("SELECT id FROM external_resources WHERE kind = 'pull_request' AND url = ? ORDER BY created_at, id LIMIT 1");
+  // A pull request this workspace links to a record, not merely one it once saw.
+  const pullRequest = store.db.prepare(
+    `SELECT r.id FROM external_resources r
+      WHERE r.kind = 'pull_request' AND r.url = ? AND EXISTS (SELECT 1 FROM external_links l WHERE l.resource_id = r.id)
+      ORDER BY r.created_at, r.id LIMIT 1`,
+  );
   for (const raw of refs) {
     const ref = typeof raw === "string" ? raw.trim() : "";
     if (!ref) continue;

@@ -14,6 +14,7 @@ import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError, nowIso } from "./types.js";
 import { crossLinkEntityId, type CrossLinkIdentity } from "./cloud/cross-link-key.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
+import { forgetWorkspaceSelections } from "./thread-selections.js";
 
 /** Best-effort cross-workspace fan-out after a resolution; never throws. */
 export function notifyHubResolvedSafe(workspaceSlug: string, identifier: string): void {
@@ -321,6 +322,8 @@ export function deleteHubRegistration(
     if (outcome.changes === 0) {
       throw new StapleError("not_found", unknownWorkspaceMessage(slug));
     }
+    // What conversations followed here belonged to this registration, not to its name.
+    forgetWorkspaceSelections(db, slug);
     return links;
   });
 }
@@ -492,6 +495,8 @@ export class Hub {
   register(entry: { slug: string; prefix: string; path: string; kind: string }): void {
     tx(this.db, () => {
       this.assertRegistrable(entry);
+      // A slug nobody holds starts with no conversation selections, whatever an earlier holder left.
+      if (this.findBySlug(entry.slug) === undefined) forgetWorkspaceSelections(this.db, entry.slug);
       this.stmt(`INSERT INTO workspaces (slug, prefix, path, kind, added_at, last_seen_at)
            VALUES (?,?,?,?,?,?)
            ON CONFLICT(slug) DO UPDATE SET path = excluded.path, last_seen_at = excluded.last_seen_at`)

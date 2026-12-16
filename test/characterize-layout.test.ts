@@ -466,7 +466,7 @@ describe("the machine home", () => {
       "index:sqlite_autoindex_workspaces_1",
       "index:sqlite_autoindex_workspaces_2",
       "index:thread_collections_binding_uq",
-      "index:thread_items_order_idx",
+      "index:thread_items_order_uq",
       "index:workspaces_repository_id_idx",
       // Hub migration 005: provider limit windows and budget samples, machine state.
       "table:attempt_presence",

@@ -157,6 +157,7 @@ CREATE TABLE thread_collections (
   local_user TEXT NOT NULL,
   host TEXT NOT NULL,
   binding_digest TEXT,
+  next_seq INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -169,12 +170,12 @@ CREATE TABLE thread_items (
   item_kind TEXT NOT NULL CHECK (item_kind IN ('issue', 'pull_request')),
   item_id TEXT NOT NULL,
   seq INTEGER NOT NULL,
-  source TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('created', 'claimed', 'followed', 'listed')),
   added_at TEXT NOT NULL,
   read_position TEXT,
   read_at TEXT,
   PRIMARY KEY (collection_key, item_kind, item_id)
 );
 
-CREATE INDEX thread_items_order_idx ON thread_items(collection_key, seq);
+CREATE UNIQUE INDEX thread_items_order_uq ON thread_items(collection_key, seq);
 `;

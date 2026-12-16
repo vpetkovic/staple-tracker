@@ -247,6 +247,29 @@ describe("a key outside its scope", () => {
     expect(owner.items(key).items).toMatchObject([{ id: a.id, readPosition: null }]);
   });
 
+  it("is not inherited by a new workspace that takes an unregistered workspace's slug", () => {
+    const { owner, key } = setup();
+    const hub = Hub.openAt(home);
+    try {
+      hub.unregister("app");
+    } finally {
+      hub.close();
+    }
+    expect(owner.get(key)).toBeNull();
+    expect(owner.findByBinding("conversation-one")).toBeNull();
+    expect(owner.db.prepare("SELECT COUNT(*) AS n FROM thread_items").get()).toEqual({ n: 0 });
+    // A selection left by a holder the hub no longer lists goes when the slug is registered anew.
+    const stale = owner.bind("conversation-two").collection.key;
+    const dir = join(root, "elsewhere");
+    mkdirSync(dir, { recursive: true });
+    const reused = initWorkspace({ dir, slug: "app" }).store;
+    opened.push({ close: () => reused.db.close() });
+    expect(reused.slug).toBe("app");
+    const fresh = selections(scope(reused.slug));
+    expect(fresh.get(stale)).toBeNull();
+    expect(fresh.findByBinding("conversation-two")).toBeNull();
+  });
+
   it("resolves nothing for a guessed or malformed key", () => {
     const { owner, key } = setup();
     for (const guess of ["", "thr_", "app", key.slice(0, -1), `${key}x`, key.toUpperCase(), "'; DROP TABLE thread_items; --"]) {
@@ -290,6 +313,47 @@ describe("items", () => {
     expect(sel.items(key, { limit: 10_000 }).items).toHaveLength(7);
   });
 
+  it("never hands out an item's number again, so a continuation stays valid after a remove or clear", () => {
+    const store = workspace("app");
+    const sel = selections(scope(store.slug));
+    const key = sel.create([issue("a"), issue("b"), issue("c")]).key;
+    const cursor = sel.items(key, { limit: 3 }).items.at(-1)!.seq;
+    sel.remove(key, issue("c"));
+    sel.add(key, issue("d"), "followed");
+    expect(sel.items(key, { after: cursor }).items.map((item) => item.id)).toEqual(["d"]);
+    sel.clear(key);
+    sel.add(key, issue("e"), "followed");
+    expect(sel.items(key, { after: cursor }).items).toMatchObject([{ id: "e", seq: 5 }]);
+  });
+
+  it("refuses a page limit or continuation that is not one", () => {
+    const store = workspace("app");
+    const sel = selections(scope(store.slug));
+    const key = sel.create([issue("a")]).key;
+    expect(() => sel.items(key, { limit: Number.NaN })).toThrow(/page limit/);
+    expect(() => sel.items(key, { after: Number.NaN })).toThrow(/continuation/);
+    expect(() => sel.items(key, { after: "x" as never })).toThrow(/continuation/);
+    expect(() => sel.items(key, { after: -1 })).toThrow(/continuation/);
+  });
+
+  it("stamps a selection's update time on a change and leaves it on a no-op", () => {
+    const store = workspace("app");
+    let clock = 0;
+    const sel = ThreadSelections.openAt(home, scope(store.slug), () => `2026-12-01T00:00:0${clock}.000Z`);
+    opened.push(sel);
+    const key = sel.create().key;
+    clock = 1;
+    sel.add(key, issue("a"), "followed");
+    expect(sel.require(key).updatedAt).toBe("2026-12-01T00:00:01.000Z");
+    clock = 2;
+    sel.add(key, issue("a"), "followed");
+    sel.remove(key, issue("zzz"));
+    expect(sel.require(key).updatedAt).toBe("2026-12-01T00:00:01.000Z");
+    clock = 3;
+    sel.remove(key, issue("a"));
+    expect(sel.require(key)).toMatchObject({ createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:03.000Z" });
+  });
+
   it("keeps a renumbered issue, and a missing record does not break the list", () => {
     const store = workspace("app");
     const kept = store.createIssue({ title: "Renumbered" });
@@ -328,8 +392,24 @@ describe("items", () => {
     const key = sel.create().key;
     expect(() => sel.add(key, { kind: "comment" as never, id: "x" }, "followed")).toThrow(/Unknown item kind/);
     expect(() => sel.add(key, issue("x"), "mentioned" as never)).toThrow(/Unknown item source/);
+    expect(() => sel.create([issue("x")], "mentioned" as never)).toThrow(/Unknown item source/);
+    expect(() => sel.add(key, issue("x".repeat(257)), "followed")).toThrow(/at most 256/);
+    expect(() => sel.markRead(key, issue("x"), "p".repeat(257))).toThrow(/at most 256/);
     expect(() => sel.bind("   ")).toThrow(/cannot be empty/);
     expect(sel.items(key).total).toBe(0);
+    // The schema holds the same line for a writer that skips this module.
+    expect(() =>
+      sel.db.prepare("INSERT INTO thread_items (collection_key, item_kind, item_id, seq, source, added_at) VALUES (?, 'issue', 'x', 9, 'mentioned', 'now')").run(key),
+    ).toThrow(/CHECK constraint/);
+  });
+
+  it("stores an id trimmed, so a padded duplicate adds nothing", () => {
+    const store = workspace("app");
+    const sel = selections(scope(store.slug));
+    const key = sel.create().key;
+    expect(sel.add(key, issue("abc"), "followed").added).toBe(true);
+    expect(sel.add(key, issue("  abc "), "followed")).toMatchObject({ added: false, item: { id: "abc" } });
+    expect(sel.remove(key, issue(" abc"))).toEqual({ removed: true });
   });
 });
 
@@ -371,6 +451,9 @@ describe("explicit references", () => {
     const result = resolveReferences(store, [ticket.identifier, ticket.id, milestone.milestone.identifier, url, "APP-999", "https://example.com/nope", " "]);
     expect(result.items).toEqual([issue(ticket.id), issue(milestone.milestone.id), { kind: "pull_request", id: resource.id }]);
     expect(result.missing).toEqual(["APP-999", "https://example.com/nope"]);
+    // Once no record links it, the URL names nothing here.
+    store.externalLinks().unlink(ticket.id, resource.id, "ada");
+    expect(resolveReferences(store, [url])).toEqual({ items: [], missing: [url] });
   });
 
   it("are bounded", () => {
