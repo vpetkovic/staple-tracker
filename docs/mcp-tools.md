@@ -215,7 +215,7 @@ HTML file with nothing to download, shipped inside `staple-cli`. A tool names it
 ### Buttons in a view
 
 Approve and Request changes on the ticket card, and Approve on the queue view, call two
-tools that only a view may call. They declare MCP Apps `_meta.ui.visibility: ["app"]`, so a
+tools that only a view may call, and Open in Staple's Remember on this machine calls a third. They declare MCP Apps `_meta.ui.visibility: ["app"]`, so a
 client that follows the standard offers them to the view and leaves them out of the agent's
 tool list.
 
@@ -223,6 +223,7 @@ tool list.
 |---|---|---|---|
 | `approve_gate_from_view` | Approve the whole gate on `ref` as the person on this machine | the card's and the queue's Approve (`view`: `ticket_card` or `queue`) | yes |
 | `request_changes_from_view` | Send the gate on `ref` back with the person's note, as that person | the card's Request changes (`view`: `ticket_card`) | yes |
+| `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
 They take no `actor`. The decision is recorded under `humanName` from the machine's
 config (`staple config set humanName "Mira Lane"`, see

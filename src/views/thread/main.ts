@@ -51,7 +51,7 @@ import {
   type IconName,
   type ViewHost,
 } from "../shared/runtime.js";
-import { openInStapleButtons } from "../shared/open-in-staple.js";
+import { linksTo, openInStaple, type OpenControl, type OpenLinks } from "../shared/open-in-staple.js";
 
 type Group = "needs_you" | "blocked" | "changed" | "unchanged" | "missing";
 type Need = "gate" | "review" | "questions";
@@ -204,6 +204,15 @@ const state = {
 };
 
 const keyOf = (item: Item): string => `${item.ref.kind}:${item.ref.id}`;
+
+/** A link's host, for a tooltip. */
+function hostName(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
 
 /** The name an item goes by on screen and in a note. */
 function nameOf(item: Item): string {
@@ -862,8 +871,19 @@ function emptyState(card: Card, host: ViewHost): HTMLElement {
   );
 }
 
-function bar(lead: HTMLElement, snapshot: HTMLElement | null, open: HTMLElement[], extra: HTMLElement | null = null): HTMLElement {
-  return h("header", { class: "card-bar" }, h("div", { class: "card-bar-lead" }, lead), h("div", { class: "card-tools" }, extra, snapshot, ...open));
+function bar(lead: HTMLElement, snapshot: HTMLElement | null, open: HTMLElement | null, extra: HTMLElement | null = null): HTMLElement {
+  return h("header", { class: "card-bar" }, h("div", { class: "card-bar-lead" }, lead), h("div", { class: "card-tools" }, extra, snapshot, open));
+}
+
+/**
+ * Where an item opens in Staple, on every destination the list's links name: a ticket's detail,
+ * an idea's Plan panel, and a linked pull request's owning ticket (the first it is linked on), so
+ * the review is read with its ticket. Null for an item with nothing in Staple to open.
+ */
+function itemLinks(card: Card, item: Item): { links: OpenLinks; what: string } | null {
+  if (item.issue) return { links: linksTo(card, { issue: item.issue.identifier, plan: item.issue.kind === "idea" }), what: item.issue.identifier };
+  const owner = item.pullRequest?.linkedTo[0];
+  return owner ? { links: linksTo(card, { issue: owner }), what: owner } : null;
 }
 
 function listSnapshot(card: Card, host: ViewHost): HTMLElement {
@@ -921,7 +941,7 @@ function drawList(card: Card, host: ViewHost): HTMLElement {
   const since = readAts.length === 1 ? `since you read at ${clockTime(readAts[0]!, host)}` : "since your last read";
 
   // A closed card offers nothing to click: its links go too.
-  const open = state.tornDown ? [] : openInStapleButtons(card, `the ${card.workspace} workspace`, (url) => void openLink(host, url));
+  const open = openInStaple({ links: card, what: `the ${card.workspace} workspace`, key: "list", host, live: !state.tornDown, rerender: () => rerender(host) });
   const empty = items.length === 0 && state.page.total === 0;
   const loaded = items.length;
   let footMore: HTMLElement | null = null;
@@ -962,7 +982,8 @@ function drawList(card: Card, host: ViewHost): HTMLElement {
       "data-total": String(state.page.total),
       "aria-label": "Work tracked in this thread",
     },
-    bar(h("h1", { class: "card-name" }, "In this thread"), listSnapshot(card, host), open, toggle),
+    bar(h("h1", { class: "card-name" }, "In this thread"), listSnapshot(card, host), open.control, toggle),
+    open.chooser,
     state.tracking && canTrack && !empty ? trackField(host, true) : null,
     ...strips(card, host),
     card.kind === "list" && !empty
@@ -978,6 +999,7 @@ function drawList(card: Card, host: ViewHost): HTMLElement {
     h(
       "footer",
       { class: "card-foot" },
+      open.note,
       noteElement(),
       h(
         "span",
@@ -1103,17 +1125,10 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
         onRefresh: () => void readDetail(host, item),
       })
     : snapshotControl({ asOf: card.asOf, host, reading: false, canRead: false, onRefresh: () => undefined });
-  const open = state.tornDown
-    ? []
-    : ticket
-    ? openInStapleButtons({ url: ticket.url, destinations: ticket.destinations }, nameOf(item), (url) => void openLink(host, url))
-    : item.pullRequest
-      ? [(() => {
-          const button = h("button", { class: "view-button", type: "button", "data-action": "open", title: `Ask the host to open ${item.pullRequest!.key}` }, "Open ↗");
-          button.addEventListener("click", () => void openLink(host, item.pullRequest!.url));
-          return button;
-        })()]
-      : [];
+  const target = itemLinks(card, item);
+  const open: OpenControl = target
+    ? openInStaple({ links: target.links, what: target.what, key: `item:${key}`, host, live: !state.tornDown, rerender: () => rerender(host) })
+    : { control: null, chooser: null, note: null };
 
   const blocks: Array<HTMLElement | null> = [];
   const stop = savedThread() && canCall(host) ? stopButton(host, item) : null;
@@ -1208,9 +1223,15 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
       ),
     );
   }
-  if (item.pullRequest && item.pullRequest.linkedTo.length > 0) {
-    blocks.push(section("Linked to", {}, h("p", {}, item.pullRequest.linkedTo.join(", "))));
-    blocks.push(section("Checks", {}, h("p", {}, checkWords(item.pullRequest))));
+  if (item.pullRequest) {
+    const pr = item.pullRequest;
+    // The review itself lives with its provider; Open in Staple above opens the ticket it is linked on.
+    const openPr = state.tornDown
+      ? null
+      : h("button", { class: "view-button", type: "button", "data-action": "open-pr", title: `Ask the host to open ${pr.key} at ${hostName(pr.url)}` }, `Open ${pr.key}`, icon("external"));
+    openPr?.addEventListener("click", () => void openLink(host, pr.url));
+    if (pr.linkedTo.length > 0) blocks.push(section("Linked to", {}, h("p", {}, pr.linkedTo.join(", "))));
+    blocks.push(section("Checks", {}, h("p", {}, checkWords(pr)), openPr ? h("div", { class: "view-buttons" }, openPr) : null));
   }
   if (item.pullRequests.count > 0) {
     blocks.push(
@@ -1228,17 +1249,18 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
   return h(
     "article",
     { class: "view-card card-compact thread thread-item", "data-view": "thread", "data-item": key, "aria-label": nameOf(item) },
-    bar(backButton, snapshot, open),
+    bar(backButton, snapshot, open.control),
+    open.chooser,
     ...(state.tornDown || host.canCallTools === false ? strips(card, host) : []),
     title ? h("h2", { class: "card-title", "data-item-title": "" }, title) : null,
     meta.length > 0 ? h("p", { class: "card-meta" }, ...meta.map((part) => (typeof part === "string" ? h("span", {}, part) : part))) : null,
     ...blocks,
     // A band that already offers Stop tracking and Back leaves the footer to the note alone.
     item.missing || detail?.state === "denied"
-      ? state.note
-        ? h("footer", { class: "card-foot" }, noteElement())
+      ? state.note || open.note
+        ? h("footer", { class: "card-foot" }, open.note, noteElement())
         : null
-      : h("footer", { class: "card-foot" }, noteElement(), h("div", { class: "view-buttons" }, stop, backAgain())),
+      : h("footer", { class: "card-foot" }, open.note, noteElement(), h("div", { class: "view-buttons" }, stop, backAgain())),
   );
 }
 

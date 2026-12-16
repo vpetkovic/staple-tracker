@@ -32,7 +32,6 @@ import {
   h,
   icon,
   mark,
-  openInStaple,
   replaceKeepingFocus,
   resultText,
   snapshotControl,
@@ -41,7 +40,7 @@ import {
   type IconName,
   type ViewHost,
 } from "../shared/runtime.js";
-import { openInStapleButtons } from "../shared/open-in-staple.js";
+import { openInStaple } from "../shared/open-in-staple.js";
 import { pullRequestsSection } from "./pull-requests.js";
 
 type Mark = "met" | "unmet" | "open";
@@ -420,21 +419,6 @@ function detailsSection(card: Card, host: ViewHost): HTMLElement | null {
   });
 }
 
-function openButtons(card: Card, host: ViewHost): HTMLElement[] {
-  // Both a local and a tailnet address and no preference: one button per destination.
-  if (!card.url) return openInStapleButtons(card, card.identifier, (url) => void openLink(host, url), "view-button view-open");
-  return [openInStaple({
-    url: card.url,
-    host,
-    what: "this ticket",
-    refused: (why) => {
-      state.note = why;
-      state.noteTone = "error";
-      rerender(host);
-    },
-  })];
-}
-
 /** Ask the host to open a link; a refusal or a failure becomes the card's note. */
 async function openLink(host: ViewHost, url: string): Promise<void> {
   try {
@@ -464,7 +448,8 @@ function renderCard(card: Card, host: ViewHost): void {
         onRefresh: () => void refresh(host, card),
       })
     : null;
-  const tools = [snapshot, ...openButtons(card, host)].filter((tool): tool is HTMLElement => tool !== null);
+  const open = openInStaple({ links: card, what: card.identifier, host, live: !state.tornDown, rerender: () => rerender(host) });
+  const tools = [snapshot, open.control].filter((tool): tool is HTMLElement => tool !== null);
   replaceKeepingFocus(
     root,
     h(
@@ -476,6 +461,7 @@ function renderCard(card: Card, host: ViewHost): void {
         h("div", { class: "card-bar-lead" }, h("span", { class: "view-ref ticket-id" }, card.identifier)),
         tools.length > 0 ? h("div", { class: "card-tools" }, ...tools) : null,
       ),
+      open.chooser,
       h("h1", { class: "card-title ticket-title" }, card.title),
       h("p", { class: "card-meta" }, statusPill(card.status, card.gate?.state === "pending"), h("span", { class: "ticket-meta" }, meta.join(" · "))),
       h(
@@ -490,11 +476,12 @@ function renderCard(card: Card, host: ViewHost): void {
           detailsSection(card, host),
         ),
       ),
-      state.note
+      state.note || open.note
         ? h(
             "footer",
             { class: "card-foot" },
-            h("p", { class: "view-note ticket-note", role: "status", "data-action-note": "", "data-focus-fallback": "", "data-focus-key": "note", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, icon(state.noteTone === "error" ? "alert" : "check"), h("span", {}, state.note)),
+            open.note,
+            state.note ? h("p", { class: "view-note ticket-note", role: "status", "data-action-note": "", "data-focus-fallback": "", "data-focus-key": "note", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, icon(state.noteTone === "error" ? "alert" : "check"), h("span", {}, state.note)) : null,
           )
         : null,
     ),

@@ -111,8 +111,9 @@ try {
   const tools = await rpc("tools/list", {});
   // Following work in a conversation added follow_items, unfollow_items and list_thread: 95, and
   // what changed since the last read added thread_snapshot and mark_thread_read: 97, and the In
-  // this thread card added show_thread: 98.
-  assert(tools.tools.length === 98, `tools/list exposes ${tools.tools.length} tools`);
+  // this thread card added show_thread: 98. Open in Staple's Remember on this machine added the
+  // app-only set_open_destination_from_view: 99.
+  assert(tools.tools.length === 99, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -999,7 +1000,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 98,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 99,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1043,7 +1044,7 @@ try {
   assert(wsTargetable.length === 88, `88 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these two
   // away from the model: both declare MCP Apps visibility ["app"] and take no actor.
-  for (const name of ["approve_gate_from_view", "request_changes_from_view"]) {
+  for (const name of ["approve_gate_from_view", "request_changes_from_view", "set_open_destination_from_view"]) {
     const tool = coldTools.tools.find((t: any) => t.name === name);
     assert(
       JSON.stringify(tool?._meta?.ui?.visibility) === JSON.stringify(["app"]) && tool?.inputSchema?.properties?.actor === undefined,

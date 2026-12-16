@@ -82,7 +82,7 @@ export async function renderView(
   browser: Browser,
   client: Client,
   view: ViewSource,
-  options: { theme: "light" | "dark"; width: number; serverTools?: boolean },
+  options: { theme: "light" | "dark"; width: number; serverTools?: boolean; openLinks?: boolean },
 ): Promise<RenderedView> {
   const context = await browser.newContext({
     colorScheme: options.theme,
@@ -95,7 +95,7 @@ export async function renderView(
   );
   await page.exposeFunction("hostReadResource", (params: { uri: string }) => client.readResource(params));
   await page.setContent(await hostPageHtml());
-  const start: HostStart = { ...view, theme: options.theme, width: options.width, serverTools: options.serverTools ?? true };
+  const start: HostStart = { ...view, theme: options.theme, width: options.width, serverTools: options.serverTools ?? true, openLinks: options.openLinks ?? true };
   await page.evaluate((args) => window.startHost(args), start);
   const frame = await (await page.$("#app-frame"))!.contentFrame();
   if (!frame) throw new Error("the host page has no app frame");

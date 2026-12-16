@@ -540,7 +540,9 @@ requestedAt, resolvedBy, resolvedVia, behind, holds: [row], heldTotal, approve}]
 heldBy, idleSeconds, attempt:
 {ordinal, state, startedAt} | null, milestoneCount, lastMilestone, timing}], blocked:
 [{identifier, title, blockers}], unavailable: [{identifier, title, status}], totals,
-asOf}`. Its text lists the lanes as prose.
+asOf, url, destinations}`. `url` is the queue page (`<base>?ws=<workspace>&view=queue`) on
+the preferred destination, and `destinations` the page on every one, as on `show_ticket`. Its
+text lists the lanes as prose, then every Open in Staple link.
 
 - The lanes are `store.queue().effectiveQueue({scope})`, the resolver `next_task` and
   `staple queue next` read, split by eligibility and kept in effective order: `ready` is

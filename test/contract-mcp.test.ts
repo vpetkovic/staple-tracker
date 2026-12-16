@@ -337,7 +337,8 @@ describe("tool inventory", () => {
   // file added import_idea: 91 -> 92. Following work in a conversation added follow_items,
   // unfollow_items and list_thread: 92 -> 95. What changed since the last read added
   // thread_snapshot and mark_thread_read: 95 -> 97. The In this thread card added show_thread: 97 -> 98.
-  it("exposes exactly these 98 tools with these annotations and output schemas", async () => {
+  // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 98 -> 99.
+  it("exposes exactly these 99 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -564,6 +565,18 @@ describe("tool inventory", () => {
           readOnlyHint: false,
           destructiveHint: true,
           idempotentHint: false,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      // Remember on this machine, in a card's Open in Staple chooser: app-only, a machine setting.
+      {
+        name: "set_open_destination_from_view",
+        annotations: {
+          title: "Remember Open in Staple destination (from a view)",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
           openWorldHint: false,
         },
         hasOutputSchema: true,
@@ -2101,6 +2114,8 @@ describe("tool response shapes (31/31)", () => {
       // visibility) and through the views in test/mcp-views-ticket.test.ts and -queue.test.ts.
       "approve_gate_from_view",
       "request_changes_from_view",
+      // Remember on this machine: pinned in test/mcp-view-actions.test.ts (config write, refusals, visibility).
+      "set_open_destination_from_view",
       "list_statuses",
       "list_kinds",
       "update_statuses",

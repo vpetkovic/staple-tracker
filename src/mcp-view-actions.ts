@@ -19,11 +19,12 @@
  * ignores it would let the model call them, and the record would then name the person for a
  * decision the agent took. The views are the only intended caller.
  */
-import { readConfig } from "./config/file.js";
+import { readConfig, updateConfig } from "./config/file.js";
 import { stapleHome } from "./config/home.js";
 import { assertNotReservedActor } from "./core/milestones.js";
 import type { WorkspaceStore } from "./core/store.js";
 import { StapleError } from "./core/types.js";
+import { resolveUiDestinations, type OpenDestinationPreference } from "./core/ui-destinations.js";
 
 /** The views a person decides from, and how a sentence names each. */
 export const DECISION_VIEWS = {
@@ -80,4 +81,44 @@ export function approvalComment(name: string, view: DecisionView): string {
 /** The comment a send-back from a view writes: the person's note, then where it came from. */
 export function sendBackComment(note: string, name: string, view: DecisionView): string {
   return `${note.trim()}\n\nSent back by ${name} from ${DECISION_VIEWS[view].phrase}.`;
+}
+
+/**
+ * "Remember on this machine" in a card's Open in Staple chooser: the reader's pick becomes this
+ * machine's `openDestination` (config.json, `staple config set openDestination`), so every
+ * card, and the text answers, use it without asking from then on.
+ *
+ * Machine-local, like the address it picks from: nothing reaches the workspace database or the
+ * synced log. Refused when `STAPLE_UI_URL` decides where links go on this server (there is
+ * nothing to choose), and for a destination that has no address here, so a reader is never
+ * pointed at a tailnet that is not set, or quietly sent to loopback instead. The same pick twice
+ * writes nothing and says it was unchanged.
+ */
+export function rememberOpenDestination(
+  destination: "local" | "tailnet",
+  options: { env?: NodeJS.ProcessEnv; home?: string } = {},
+): { openDestination: "local" | "tailnet"; previous: OpenDestinationPreference; changed: boolean } {
+  const env = options.env ?? process.env;
+  const home = options.home ?? stapleHome();
+  if (env.STAPLE_UI_URL?.trim()) {
+    throw new StapleError(
+      "conflict",
+      "STAPLE_UI_URL decides where Open in Staple goes on this server, so there is nothing to remember. Unset it to choose between local and tailnet.",
+    );
+  }
+  const config = readConfig(home).config;
+  const resolved = resolveUiDestinations({ config: { port: config.port, tailnetUrl: config.tailnetUrl, openDestination: config.openDestination } });
+  if (!resolved.destinations.some((entry) => entry.id === destination)) {
+    throw new StapleError(
+      "conflict",
+      destination === "tailnet"
+        ? "No tailnet address is set on this machine (staple config set tailnetUrl <url>), so Open in Staple cannot go there."
+        : "The local address is not usable on this machine (check staple config show), so Open in Staple cannot go there.",
+      { destination },
+    );
+  }
+  const previous = config.openDestination;
+  if (previous === destination) return { openDestination: destination, previous, changed: false };
+  updateConfig(home, { openDestination: destination });
+  return { openDestination: destination, previous, changed: true };
 }

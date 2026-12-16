@@ -771,6 +771,138 @@ textarea.view-field {
 }
 
 /*
+ * Open in Staple: the action, and beside it the caret that changes where it goes. The chooser
+ * opens inside the card, under its header (a floating menu would be clipped by the frame).
+ */
+.view-split {
+  display: inline-flex;
+}
+
+.view-split > .view-button:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.view-split > .view-dest {
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding-inline: 7px;
+  color: var(--view-text-muted);
+}
+
+.view-split > .view-button:focus-visible {
+  z-index: 1;
+}
+
+.view-choose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.view-choice {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 9px;
+  border: 1px solid var(--view-border-strong);
+  border-radius: var(--view-radius-sm);
+  background: var(--view-bg-raised);
+  color: var(--view-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-choice:hover {
+  background: var(--view-bg-muted);
+}
+
+.view-choice:focus-visible {
+  outline: 2px solid var(--view-ring);
+  outline-offset: 1px;
+}
+
+.view-choice:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.view-choice[aria-current="true"] {
+  border-color: var(--view-text);
+}
+
+.view-choice b {
+  flex: none;
+  min-width: 46px;
+  font-weight: 600;
+}
+
+.view-choice .view-mono {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--view-text-muted);
+}
+
+.view-choice .view-icon {
+  align-self: center;
+  color: var(--view-text-muted);
+}
+
+.view-choice-current {
+  flex: none;
+  font-size: 11px;
+  color: var(--view-text-muted);
+}
+
+.view-check {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--view-text-muted);
+}
+
+.view-check input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--view-inverse-bg);
+}
+
+.view-check input:focus-visible {
+  outline: 2px solid var(--view-ring);
+  outline-offset: 1px;
+}
+
+/* A link the host did not open: plain text to select and copy. */
+.view-url {
+  display: block;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--view-border);
+  border-radius: var(--view-radius-sm);
+  background: var(--view-bg-raised);
+  color: var(--view-text);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.view-open-note p {
+  margin: 0;
+}
+
+/*
  * Touch: every control keeps its drawn size and gets a 44px target through an invisible
  * hit area; list rows are at least 44px tall; field text never zooms the page.
  */
@@ -785,6 +917,29 @@ textarea.view-field {
     width: max(100%, 44px);
     height: max(100%, 44px);
     transform: translate(-50%, -50%);
+  }
+
+  .view-choice::after,
+  .view-check::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  /* The split's halves each grow away from their neighbour, so their targets never overlap. */
+  .view-split > .view-button:first-child::after {
+    left: auto;
+    right: 0;
+    transform: translate(0, -50%);
+  }
+
+  .view-split > .view-dest::after {
+    left: 0;
+    transform: translate(0, -50%);
   }
 
   .card-tools {

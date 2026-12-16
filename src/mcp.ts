@@ -36,7 +36,7 @@ import { ticketCard, ticketCardText, type TicketCard } from "./mcp-ticket-card.j
 import { subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch } from "./core/ticket-branch.js";
 import { writeCheckpoint } from "./core/checkpoint.js";
-import { DECISION_VIEW_IDS, approvalComment, configuredHumanName, personFor, sendBackComment } from "./mcp-view-actions.js";
+import { DECISION_VIEW_IDS, approvalComment, configuredHumanName, personFor, rememberOpenDestination, sendBackComment } from "./mcp-view-actions.js";
 import { queueLanes, queueText, type QueueLanes } from "./mcp-queue.js";
 import {
   assertThreadInput,
@@ -1496,7 +1496,8 @@ const queueLanesShape = {
   url: z
     .string()
     .nullable()
-    .describe("The web UI's queue page for this workspace, <base>?ws=<slug>&view=queue, the base as on show_ticket; null when STAPLE_UI_URL=off"),
+    .describe("The web UI's queue page for this workspace, <base>?ws=<slug>&view=queue, the base as on show_ticket; null when STAPLE_UI_URL=off or unusable, or when both local and tailnet are configured and the reader chooses"),
+  destinations: openDestinationsShape,
 };
 type _QueueLanesShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<typeof queueLanesShape>>, QueueLanes>>;
 
@@ -2563,6 +2564,36 @@ server.registerTool(
         ticket: ticketCard(store, issue.identifier),
       };
     }),
+);
+
+/**
+ * "Remember on this machine" in a card's Open in Staple chooser. APP-ONLY, like the two above:
+ * a person's pick in a view, never the model's. It writes this machine's openDestination
+ * (config.json), nothing in the workspace, and refuses a destination with no address here.
+ */
+server.registerTool(
+  "set_open_destination_from_view",
+  {
+    description:
+      "App-only: Remember on this machine, in a card's Open in Staple chooser. Saves where Open in Staple goes without asking on this machine (config openDestination: local or tailnet), the same setting as staple config set openDestination. Refused when STAPLE_UI_URL is set or the destination has no address here; the same value twice changes nothing. Hosts hide it from the model.",
+    inputSchema: {
+      destination: z.enum(["local", "tailnet"]).describe("The destination the person picked"),
+    },
+    outputSchema: {
+      openDestination: z.enum(["local", "tailnet"]).describe("Where Open in Staple now goes without asking"),
+      previous: z.enum(["ask", "local", "tailnet"]).describe("What it was before"),
+      changed: z.boolean().describe("False when it already was this destination: nothing was written"),
+    },
+    annotations: {
+      title: "Remember Open in Staple destination (from a view)",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: appOnly,
+  },
+  ({ destination }) => run(() => rememberOpenDestination(destination)),
 );
 
 server.registerTool(

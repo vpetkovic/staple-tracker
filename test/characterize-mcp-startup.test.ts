@@ -130,7 +130,7 @@ describe("a server started with no workspace in reach", () => {
     await client?.close();
   });
 
-  it("still connects and still lists all 98 tools", async () => {
+  it("still connects and still lists all 99 tools", async () => {
     const { tools } = await client.listTools();
     // The inventory does not shrink when there is nowhere to write: a harness
     // configured before the user ever ran `init` sees the full tool set.
@@ -159,7 +159,8 @@ describe("a server started with no workspace in reach", () => {
     // Following work in a conversation added follow_items, unfollow_items and list_thread (95).
     // What changed since the last read added thread_snapshot and mark_thread_read (97).
     // The In this thread card added show_thread (98).
-    expect(tools).toHaveLength(98);
+    // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (99).
+    expect(tools).toHaveLength(99);
   });
 
   it("pins the not_found guidance a read tool returns instead of an empty result", async () => {

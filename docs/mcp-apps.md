@@ -49,24 +49,8 @@ spent and the estimate.
   ([Approval gates](approval-gates.md)). Once decided, the card says who and
   where: **Gate approved** by Mira Lane · from the card.
 - **Open in Staple** opens the ticket in the [web UI](web-ui.md), at
-  `<base>?ws=<workspace>&issue=<REF>`. The server cannot see a running UI or
-  where you are reading, so it never probes or guesses: `STAPLE_UI_URL`, when set,
-  is the only address, and `STAPLE_UI_URL=off` (or a value that is not an http or
-  https address) leaves the button out. Otherwise the local address is
-  `http://127.0.0.1:<port>/` with the port `staple ui` tries first
-  (`staple config set port`), and `staple config set tailnetUrl <url>` adds the
-  address other devices on your tailnet reach. With both, `staple config set
-  openDestination local|tailnet` picks the one the button uses. With `ask`, the
-  default, nobody has chosen: the card shows **Open on tailnet** and **Open
-  locally** side by side (the local one says it works only on the computer
-  running Staple), the text answer lists both links, and the payload's `url` is
-  null with every link in `destinations`. A preferred tailnet with no tailnet
-  address set is never quietly replaced by the local one: the card labels the
-  local button for what it is. A tailnet address is refused when it is a
-  loopback address or carries a user name, password, query, fragment or anything
-  but plain path segments, and the refusal never repeats it. Links keep only
-  the address, a plain path and `view`: never a user name, password, token,
-  signed query or fragment.
+  `<base>?ws=<workspace>&issue=<REF>`, on the destination
+  [Open in Staple](#open-in-staple) picks.
 - The branch is the newest branch pointer comment on the ticket (`Branch pointer:
   branch feat/x, base 3f2a1bc.`, see [How an agent works a ticket](working-a-ticket.md)).
   The criteria show as met once the ticket is done; a milestone's show its goal
@@ -122,9 +106,53 @@ line naming the tickets. `scope` narrows the card to one epic or milestone.
   card names it as Next, outside this view, with its Take, and every row in the
   scope waits for it.
 - **Open in Staple** opens the web UI's queue page for the workspace
-  (`<base>?ws=<workspace>&view=queue`, the base as on the ticket card).
+  (`<base>?ws=<workspace>&view=queue`), on the same destinations as the ticket
+  card: the payload's `destinations` lists the page on each.
 
 The snapshot time in the bar (**Refresh**) reads the queue again.
+
+## Open in Staple
+
+Every card has the same Open in Staple control beside its snapshot time. It
+opens the web UI at the card's own item, and never carries a user name,
+password, token, signed query or fragment: links keep only the address, a plain
+path, the workspace and the item.
+
+The server cannot see a running UI or where you are reading, so it never probes
+or guesses. `STAPLE_UI_URL`, when set, is the only address, and
+`STAPLE_UI_URL=off` (or a value that is not an http or https address) leaves the
+control out. Otherwise the local address is `http://127.0.0.1:<port>/` with the
+port `staple ui` tries first (`staple config set port`), and
+`staple config set tailnetUrl <url>` adds the address other devices on your
+tailnet reach. A tailnet address is refused when it is a loopback address or
+carries a user name, password, query, fragment or anything but plain path
+segments, and the refusal never repeats it.
+
+- **One address**: a plain **Open ↗** (**Open in Staple ↗** on a wide card). Its
+  tooltip names the address; a local one says it opens only on the computer
+  running Staple.
+- **Local and tailnet, one preferred** (`staple config set openDestination
+  local|tailnet`): **Open ↗** plus a caret. The caret opens a chooser inside the
+  card listing both, with the one in use marked. On a wide card the destination
+  is written beside the caret; on a narrow one it stays in the chooser, the
+  tooltip and the note after opening.
+- **Local and tailnet, nobody chose** (`ask`, the default): **Open** with a caret
+  asks where, in the card. Picking one opens it there. With **Remember on this
+  machine** ticked the card also asks your client to save the pick as this
+  machine's `openDestination` (the app-only `set_open_destination_from_view`, the
+  same setting as `staple config set openDestination`), so every card and the
+  text answers use it without asking from then on. Unticked, the pick holds for
+  that card only. The text answer lists every link, and the payload's `url` is
+  null with each link in `destinations`.
+- **A preferred tailnet with no address** is never quietly replaced by the local
+  one: **Open** asks, the chooser says no tailnet address is set, and only the
+  local address is offered, for you to pick.
+
+After opening, the card says what it asked your client to do and where ("Asked
+the host to open REL-7 on the tailnet, studio.example.ts.net."), never that the
+page loaded. If your client declines, or cannot open links at all, the card
+says nothing loaded and shows the link as text to copy. Your browser signs in
+to Staple as it always does; nothing in the conversation authenticates.
 
 ## Your clicks are recorded as you
 
@@ -342,6 +370,11 @@ the same `thread` (or `refs` for a one-off list) as `thread_snapshot`.
   changed. A ticket is then read once more for its criteria and time figures.
   **Back** returns to the list on the same row, with the keyboard on it and the
   sections you opened still open. Rows keep their place until you refresh.
+- **Open in Staple** on the list opens the workspace; on an item it opens that
+  item: a ticket's detail, an idea's Plan panel (`view=plan&issue=<REF>`), and for
+  a linked pull request the ticket it is linked on, with **Open #84** beside its
+  checks for the review itself. A destination picked on the list holds for every
+  item you open in the card, and one changed on an item holds when you go back.
 - **Stop tracking** (on an item, or on a row that can no longer be read) removes it
   from this conversation only. The ticket, its gate, the queue and other
   conversations are untouched.
