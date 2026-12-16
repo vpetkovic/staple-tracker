@@ -17,7 +17,7 @@ import type { IdeaData, IdeaState } from "@/lib/plan-types";
 import type { IssueDetail, StatusCategory } from "@/lib/types";
 import { formatEffort } from "@/lib/forecast-text";
 import { horizonPlanOf, isIdeaDetail, planRecordOf } from "../plan-record";
-import { PAGE_TABS, TABS, UNIFIED_TABS, type PageRecord, type TabDefinition } from "../tabs/registry";
+import { PAGE_OWN_TABS, PAGE_TABS, TABS, UNIFIED_TABS, type PageRecord, type TabDefinition } from "../tabs/registry";
 import type { RecordNoun } from "@/lib/record-page";
 
 export type RecordKind = "feature" | "milestone";
@@ -453,7 +453,7 @@ export interface RecordTab {
 export function recordTabs(detail: IssueDetail, kind: RecordKind): RecordTab[] {
   const record: PageRecord = kind === "milestone" ? "milestone" : isIdeaDetail(detail) ? "idea" : "feature";
   return PAGE_TABS.filter((definition) => definition.records.includes(record) && (definition.available?.(detail) ?? true)).map((definition) => {
-    const shown = [...TABS, ...UNIFIED_TABS].find((candidate) => candidate.id === definition.from);
+    const shown = [...TABS, ...UNIFIED_TABS, ...PAGE_OWN_TABS].find((candidate) => candidate.id === definition.from);
     if (!shown) throw new Error(`no detail tab ${definition.from}`);
     return { id: definition.id, label: definition.label, component: shown.component, count: definition.count?.(detail) ?? null };
   });

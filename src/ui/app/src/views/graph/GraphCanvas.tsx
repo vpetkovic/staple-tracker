@@ -127,6 +127,12 @@ import type { CanvasNode } from "./graph-clusters";
 import { EpicPicker } from "./EpicPicker";
 import { initialFit } from "./phone-fit";
 import { nodeTypes, type GraphFlowNode } from "./node-types";
+import { arrangeInLanes, checkpointFlowEdges, type CanvasLanes } from "./graph-lanes";
+
+/** A lane band or a checkpoint pill: drawn on a coordinated milestone's Map, never a ticket. */
+function isLaneLayer(node: { type?: string }): boolean {
+  return node.type === "lane" || node.type === "checkpoint";
+}
 import { graphState } from "./graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
 import "@/styles/graph.css";
@@ -331,6 +337,7 @@ export function GraphCanvas({
   scope = TASKS_SCOPE,
   grammar = "legacy",
   classNameFor,
+  lanes = null,
 }: {
   graph: Graph;
   /**
@@ -347,6 +354,12 @@ export function GraphCanvas({
   grammar?: "legacy" | "unified";
   /** An extra class on a node's wrapper (Connections tints the ticket's open blockers). */
   classNameFor?: (node: CanvasNode) => string | undefined;
+  /**
+   * A coordinated milestone's Map (graph-lanes.ts): lanes by stream and, with a "verified with"
+   * edge, the Checkpoints column. Null, the canvas is drawn as it always was. Laned, nodes keep
+   * their place in the lane and are not dragged.
+   */
+  lanes?: CanvasLanes | null;
 }) {
   // The desktop legend from 720px up; the phone keeps the compact one it shipped with.
   const desk = useRowPlan().layout === "line";
@@ -1021,7 +1034,7 @@ export function GraphCanvas({
   );
 
   const previousFlowNodes = useRef<GraphFlowNode[]>([]);
-  const flowNodes = useMemo<GraphFlowNode[]>(
+  const ticketNodes = useMemo<GraphFlowNode[]>(
     () =>
       (previousFlowNodes.current = reuseUnchangedNodes(previousFlowNodes.current, canvasFlowNodes({
         nodes,
@@ -1055,7 +1068,17 @@ export function GraphCanvas({
     ],
   );
 
-  const flowEdges = useMemo<Edge[]>(() => canvasFlowEdges(links, emphasis, grammar), [links, emphasis, grammar]);
+  const ticketEdges = useMemo<Edge[]>(() => canvasFlowEdges(links, emphasis, grammar), [links, emphasis, grammar]);
+  /** In lanes (a coordinated milestone's Map): the same nodes moved into their stream's lane, the lane bands and the checkpoint pills. */
+  const laneParents = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node.parent ?? null])), [graph.nodes]);
+  const flowNodes = useMemo<GraphFlowNode[]>(
+    () => (lanes ? (arrangeInLanes(ticketNodes, lanes, laneParents) as GraphFlowNode[]) : ticketNodes),
+    [lanes, ticketNodes, laneParents],
+  );
+  const flowEdges = useMemo<Edge[]>(
+    () => (lanes ? [...ticketEdges, ...checkpointFlowEdges(lanes, new Set(ticketNodes.map((node) => node.id)))] : ticketEdges),
+    [lanes, ticketEdges, ticketNodes],
+  );
 
   /**
    * Every box's size, in one lookup, for the drag clamp below. Through a ref so that
@@ -1121,6 +1144,8 @@ export function GraphCanvas({
   const openTicket = session.open;
   const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>(
     (_event, node) => {
+      // A lane or a checkpoint (a coordinated Map) is not a ticket.
+      if (isLaneLayer(node)) return;
       const ticket = canvasTicket(node);
       openTicket(ticket.workspace, ticket.id);
     },
@@ -1128,7 +1153,7 @@ export function GraphCanvas({
   );
 
   const onNodeMouseEnter = useCallback<NodeMouseHandler<GraphFlowNode>>(
-    (_event, node) => setHovered(node.id),
+    (_event, node) => setHovered(isLaneLayer(node) ? null : node.id),
     [],
   );
   const onNodeMouseLeave = useCallback(() => setHovered(null), []);
@@ -1266,7 +1291,7 @@ export function GraphCanvas({
           onNodeMouseLeave={onNodeMouseLeave}
           // Dependencies are a store write, never a canvas gesture.
           nodesConnectable={false}
-          {...(ticket ? { nodesDraggable: false } : {})}
+          {...(ticket || lanes ? { nodesDraggable: false } : {})}
           elementsSelectable={false}
           proOptions={{ hideAttribution: false }}
           minZoom={0.1}
@@ -1281,7 +1306,7 @@ export function GraphCanvas({
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />
           {/* A read-only canvas, and a Map inside another page, frame what they draw whenever its shape changes. */}
-          {!tasks ? <FitOnShape signature={signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} /> : null}
+          {!tasks ? <FitOnShape signature={lanes ? `${signature}|lanes:${lanes.lanes.length}:${lanes.checkpointEdges.length}` : signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} /> : null}
           {ticket ? null : (
           <MiniMap
             pannable

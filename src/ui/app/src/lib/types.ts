@@ -1645,6 +1645,12 @@ export interface MilestoneMemberRow {
   addedBy: string;
   addedAt: string;
   note: string | null;
+  /**
+   * The workspace the member's work is in, when it is not the milestone's own (the coordination
+   * layer's work from anywhere). No producer sends it yet; absent, the member is the milestone's
+   * workspace's.
+   */
+  workspace?: string;
 }
 
 export interface MilestoneNext {
@@ -1664,6 +1670,61 @@ export interface MilestoneView {
   goal: MilestoneGoal;
   /** The work still open in it, from its estimates. Mirrors core `MilestoneRemaining`. */
   remaining: MilestoneRemaining;
+  /**
+   * What the coordination layer knows about the milestone: its named streams, the sources its
+   * work tracks and the checkpoints work is verified with. No producer sends it yet; absent or
+   * empty, the milestone page shows none of the coordinated parts (DESIGN-SPEC §7.2).
+   */
+  coordination?: MilestoneCoordination;
+}
+
+/** The coordination layer's facts about a milestone (`MilestoneView.coordination`). Every part is optional. */
+export interface MilestoneCoordination {
+  /** Lanes a person named: a workspace or an epic each, with the members that run in it. */
+  streams?: MilestoneStream[];
+  /** Sources the milestone's work tracks: what moved, and the revision each consumer was verified at. */
+  sources?: TrackedSource[];
+  /** "Verified with" edges: a ticket checked together with a checkpoint. */
+  checkpointEdges?: CheckpointEdge[];
+}
+
+export interface MilestoneStream {
+  id: string;
+  name: string;
+  /** The workspace the stream's work is in. */
+  workspace: string;
+  /** Where it comes from, in words: "workspace fds", "epic APP-530 in acme-app". */
+  from: string;
+  /** The member identifiers that run in it, in the milestone's order. */
+  members: string[];
+}
+
+export interface TrackedSource {
+  id: string;
+  /** What the source is: "Equipment vocabulary". */
+  name: string;
+  /** The ticket that produces it, and where. */
+  producer: { ref: string; workspace: string; title: string };
+  /** The source's revision now ("r2"), and the day it moved there. */
+  revision: string;
+  revisedAt: string | null;
+  consumers: SourceConsumer[];
+}
+
+export interface SourceConsumer {
+  ref: string;
+  workspace: string;
+  title: string;
+  status: StatusId;
+  /** The revision it was verified at, or null when it never was. */
+  verifiedAt: string | null;
+}
+
+export interface CheckpointEdge {
+  /** The ticket. */
+  from: string;
+  /** The checkpoint's 1-based position in the milestone's criteria. */
+  checkpoint: number;
 }
 
 /**

@@ -5,27 +5,51 @@
  * `WorkspaceMilestones` reads the workspace's milestone list and its queue; each section of the
  * outline reads its own milestone (`useMilestoneWork.ts`) once it is unfolded.
  */
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { getMilestones, getQueue, type AuthError } from "@/lib/api";
 import { readState } from "@/lib/page-state";
 import { useSession } from "@/lib/session";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
+import type { EffectiveQueueRow, MilestoneListRow } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { ErrorState } from "@/views/ViewChrome";
 import { workspaceScope } from "@/views/workspace-scope";
 import { AllWorkspacesMilestones, MilestonesOff } from "./AllWorkspacesMilestones";
+import { browserStorage, loadMilestonesLens, saveMilestonesLens, type MilestonesLens } from "./milestones-lens";
+import { MilestonesLensControl } from "./MilestonesLensControl";
 import { isMissingMilestoneKind, sortMilestones } from "./milestones-model";
-import { MilestonesOutline, MilestonesSkeleton } from "./MilestonesOutline";
+import { MilestonesOutline, MilestonesSkeleton, outlineGroups } from "./MilestonesOutline";
+
+/**
+ * The index's lens while the unified workflow is on ("Open | Shipped", remembered per browser),
+ * or null while it is off: then the page is the outline with its Finished shelf, as it always was.
+ */
+export interface IndexLens {
+  lens: MilestonesLens;
+  onLens: (lens: MilestonesLens) => void;
+}
+
+function useIndexLens(): IndexLens | null {
+  const unified = useUnifiedWorkflow();
+  const [lens, setLens] = useState<MilestonesLens>(() => loadMilestonesLens(browserStorage()));
+  const onLens = useCallback((next: MilestonesLens) => {
+    setLens(next);
+    saveMilestonesLens(browserStorage(), next);
+  }, []);
+  return unified ? { lens, onLens } : null;
+}
 
 export function MilestonesView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
   const session = useSession();
+  const lens = useIndexLens();
   const scope = workspaceScope(session.mode, session.ws, session.workspaces);
   if (scope.kind === "choose") {
-    return <AllWorkspacesMilestones workspaces={scope.workspaces} onAuthError={onAuthError} />;
+    return <AllWorkspacesMilestones workspaces={scope.workspaces} onAuthError={onAuthError} lens={lens} />;
   }
-  return <WorkspaceMilestones key={scope.slug} workspace={scope.slug} onAuthError={onAuthError} />;
+  return <WorkspaceMilestones key={scope.slug} workspace={scope.slug} onAuthError={onAuthError} lens={lens} />;
 }
 
-function WorkspaceMilestones({ workspace, onAuthError }: { workspace: string; onAuthError: (error: AuthError) => void }) {
+function WorkspaceMilestones({ workspace, onAuthError, lens }: { workspace: string; onAuthError: (error: AuthError) => void; lens: IndexLens | null }) {
   const session = useSession();
   // Always the workspace the page names — never the server's own first (workspace-scope.ts).
   const ws = workspace || undefined;
@@ -42,10 +66,41 @@ function WorkspaceMilestones({ workspace, onAuthError }: { workspace: string; on
   const loadQueue = useCallback(() => getQueue({ ws }), [ws]);
   const queue = useResource(loadQueue, [ws, session.version], onAuthError);
   const effective = queue.data?.effective ?? [];
+  const counts = useMemo(() => {
+    if (!list.data) return null;
+    const groups = outlineGroups(sorted);
+    return { open: groups.open.length, shipped: groups.finished.length };
+  }, [list.data, sorted]);
+  const control = lens ? <MilestonesLensControl lens={lens.lens} onLens={lens.onLens} counts={counts} /> : null;
 
   // The workspace has no milestone kind: the whole page says so, in words, with the fix. Asked
   // before the read's state, so turning milestones off under a loaded list still says it.
   if (isMissingMilestoneKind(list.error)) return <MilestonesOff workspace={workspace} />;
+  return (
+    <>
+      {control}
+      <WorkspaceMilestonesBody workspace={workspace} list={list} sorted={sorted} effective={effective} queueRevision={queue.data?.revision} lens={lens} onAuthError={onAuthError} />
+    </>
+  );
+}
+
+function WorkspaceMilestonesBody({
+  workspace,
+  list,
+  sorted,
+  effective,
+  queueRevision,
+  lens,
+  onAuthError,
+}: {
+  workspace: string;
+  list: { data: MilestoneListRow[] | undefined; error: Error | undefined };
+  sorted: readonly MilestoneListRow[];
+  effective: readonly EffectiveQueueRow[];
+  queueRevision: number | undefined;
+  lens: IndexLens | null;
+  onAuthError: (error: AuthError) => void;
+}) {
   // A list that loaded stays when a later re-read fails (lib/page-state.ts).
   const state = readState(list);
   if (state.kind === "error") {
@@ -57,6 +112,6 @@ function WorkspaceMilestones({ workspace, onAuthError }: { workspace: string; on
   }
   if (state.kind === "loading") return <MilestonesSkeleton />;
   return (
-    <MilestonesOutline workspace={workspace} rows={sorted} effective={effective} queueRevision={queue.data?.revision} stale={state.stale} onAuthError={onAuthError} />
+    <MilestonesOutline workspace={workspace} rows={sorted} effective={effective} queueRevision={queueRevision} stale={state.stale} onAuthError={onAuthError} lens={lens?.lens ?? null} onLens={lens?.onLens} />
   );
 }

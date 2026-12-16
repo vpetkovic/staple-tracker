@@ -15,7 +15,7 @@
  * act. If a tab needs more data it fetches it itself with useResource, which enrols it
  * in the fingerprint refresh automatically.
  */
-import type { ComponentType } from "react";
+import { createElement, type ComponentType } from "react";
 import type { AuthError } from "@/lib/api";
 import type { IssueDetail } from "@/lib/types";
 
@@ -65,6 +65,9 @@ import { IdeaAgentViewTab } from "./IdeaAgentViewTab";
 import { PlanTimeTab } from "./PlanTimeTab";
 import { MapTab } from "./MapTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
+import { lazyNamed } from "@/lib/lazy";
+import { LoadingState } from "@/views/ViewChrome";
+import { milestoneDisclosure } from "../record/milestone-model";
 
 /**
  * AN IDEA HAS ITS OWN STRIP. An unpromoted idea is a plan, not work: Plan replaces Details, and
@@ -145,6 +148,27 @@ export const UNIFIED_TABS: ReadonlyArray<TabDefinition & { after: string }> = [
   { id: "map", label: "Map", component: MapTab, available: hasMap, after: "idea-connections" },
 ];
 
+/**
+ * THE MILESTONE PAGE'S OWN TABS (unified workflow): drawn only on a milestone's record page, never
+ * on the drawer's strip, and loaded with the page's first look at one (they carry the milestone's
+ * work list and readiness, which no drawer needs).
+ *
+ *   milestone-overview   its work in order and its checkpoints; streams and sources when it has them
+ *   milestone-work       its work, editable in order as on Milestones; grouped by stream when it has them
+ *   milestone-readiness  five questions per stream, the behind-source card and the contracts
+ */
+const milestoneTabs = (name: "MilestoneOverviewTab" | "MilestoneWorkTab" | "MilestoneReadinessTab") =>
+  lazyNamed(() => import("../record/milestone/MilestoneTabs"), name, createElement(LoadingState, { rows: 4 })).Component;
+
+export const PAGE_OWN_TABS: readonly TabDefinition[] = [
+  { id: "milestone-overview", label: "Overview", component: milestoneTabs("MilestoneOverviewTab") },
+  { id: "milestone-work", label: "Work", component: milestoneTabs("MilestoneWorkTab") },
+  { id: "milestone-readiness", label: "Readiness", component: milestoneTabs("MilestoneReadinessTab") },
+];
+
+/** A milestone's page has Readiness once it has streams, a tracked source or a verified-with edge (DESIGN-SPEC §7.2). */
+const milestoneReadiness = (detail: IssueDetail) => (detail.milestonePlan ? milestoneDisclosure(detail.milestonePlan, detail.workspace).shows.readiness : false);
+
 const OFF: TabContext = { unified: false };
 
 /** The strip for this detail; without a context, as it is with every experiment off. */
@@ -163,10 +187,12 @@ export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): Tab
  * records it applies to; a tab of the page's own registers here the same way.
  *
  *   Feature:   Overview, Plan, Work, Map, Timeline, Activity, Documents, Files, For agents
- *   Milestone: Overview, Work, Map, Readiness, Activity, Documents, Files
+ *   Milestone: Overview, Work, Map, Readiness (when it has streams, a tracked source or a
+ *              verified-with edge), Activity, Documents, Files
  *
- * Map is the scoped graph (MapTab.tsx). Until a feature's Work and Timeline and a milestone's Work
- * and Readiness exist, Time stands where the Timeline goes, under its own name. External links
+ * Map is the scoped graph (MapTab.tsx). A milestone's Overview, Work and Readiness are the page's
+ * own (`PAGE_OWN_TABS`). Until a feature's Work and Timeline exist, Time stands where the
+ * Timeline goes, under its own name. External links
  * stay a tab while there are any, until the Details panel carries them.
  */
 export type PageRecord = "feature" | "idea" | "milestone";
@@ -184,11 +210,14 @@ export interface PageTabDefinition {
 }
 
 export const PAGE_TABS: readonly PageTabDefinition[] = [
-  { id: "overview", label: "Overview", from: "overview", records: ["feature", "milestone"] },
+  { id: "overview", label: "Overview", from: "overview", records: ["feature"] },
+  { id: "overview", label: "Overview", from: "milestone-overview", records: ["milestone"] },
   // An idea's plan is its overview until it is promoted: the brief, the questions, the decisions.
   { id: "overview", label: "Overview", from: "plan", records: ["idea"] },
   { id: "plan", label: "Plan", from: "plan", records: ["feature"], available: (detail) => planRecordOf(detail) !== null },
+  { id: "work", label: "Work", from: "milestone-work", records: ["milestone"], count: (detail) => detail.milestonePlan?.members.length || null },
   { id: "map", label: "Map", from: "map", records: ["feature", "idea", "milestone"] },
+  { id: "readiness", label: "Readiness", from: "milestone-readiness", records: ["milestone"], available: milestoneReadiness },
   { id: "analytics", label: "Time", from: "analytics", records: ["feature"] },
   { id: "plan-time", label: "Time", from: "plan-time", records: ["idea"] },
   { id: "activity", label: "Activity", from: "activity", records: ["feature", "idea", "milestone"] },
