@@ -480,7 +480,7 @@ export interface PlainEpicFeature {
   state: Extract<IdeaState, "started" | "shipped" | "dropped">;
   /** The plain epic it sits under, when it is a sub-feature; null at the top. */
   parentId: string | null;
-  /** The horizon it is on: one a person scheduled it on, else the one its membership (or an ancestor's) gives; null for none. */
+  /** The horizon it is on: one a person scheduled it on, else its own or its nearest ancestor's horizon membership, past any plain milestone; null for none. */
   horizonId: string | null;
   /** Its ticket leaves, done and not cancelled, as a linked issue measures them. */
   leaves: number;
@@ -1369,7 +1369,8 @@ export class PlanStore {
       .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
     if (plain.length === 0) return [];
     const plainIds = new Set(plain.map((row) => row.id));
-    const membership = this.horizonsOf(plain.map((row) => row.id));
+    // The horizon on its own axis, as the unified workflow reads it: a plain milestone it was put in does not hide the horizon above it.
+    const membership = this.horizonsOf(plain.map((row) => row.id), { decoupled: true });
     /** The nearest plain epic above it, through whatever lies between. */
     const parentOf = (row: WorkRow): string | null => {
       const seen = new Set<string>([row.id]);

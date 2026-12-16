@@ -108,6 +108,16 @@ describe("a plain epic as a feature", () => {
     expect(under).toBeTruthy();
   });
 
+  it("keeps the horizon above it when a person also put it in a plain milestone", () => {
+    const spring = plan.createHorizon({ name: "Spring" }, "vp", PERSON);
+    const outer = epic("Outer on horizon");
+    store.milestones().addMember(spring.identifier, outer, {}, "vp");
+    const inner = epic("Inner in a milestone", outer);
+    const launch = store.milestones().create({ title: "Launch" }, "vp") as { milestone: { identifier: string } };
+    store.milestones().addMember(launch.milestone.identifier, inner, {}, "vp");
+    expect(byTitle("Inner in a milestone")?.horizonId).toBe(spring.id);
+  });
+
   it("writes nothing and is derived once per state of the database", () => {
     const checkout = epic("Checkout redesign");
     task("Card form", checkout);
