@@ -1438,6 +1438,10 @@ const queueLanesShape = {
     })
     .describe("Each lane's full length in tickets (gates: how many gates hold the gated ones); a lane carries at most 20 entries"),
   asOf: z.string(),
+  url: z
+    .string()
+    .nullable()
+    .describe("The web UI's queue page for this workspace, <base>?ws=<slug>&view=queue, the base as on show_ticket; null when STAPLE_UI_URL=off"),
 };
 type _QueueLanesShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<typeof queueLanesShape>>, QueueLanes>>;
 
@@ -4849,6 +4853,15 @@ server.registerTool(
   },
 );
 
+/** One entry of a progress timeline. */
+const progressEntryShape = z.object({
+  kind: z.enum(["started", "milestone", "paused", "resumed", "interrupted", "ended", "comment"]),
+  at: z.string(),
+  actor: z.string().nullable(),
+  text: z.string().describe("A milestone's label, a comment's first line, or what happened"),
+  detail: z.string().nullable().describe("What a milestone points at: a comment's first line, or document <key> r<n>"),
+});
+
 const progressShape = {
   workspace: z.string().describe("The workspace slug: the web UI's ws parameter"),
   identifier: z.string(),
@@ -4869,17 +4882,12 @@ const progressShape = {
     })
     .nullable(),
   timeline: z
-    .array(
-      z.object({
-        kind: z.enum(["started", "milestone", "paused", "resumed", "interrupted", "ended", "comment"]),
-        at: z.string(),
-        actor: z.string().nullable(),
-        text: z.string().describe("A milestone's label, a comment's first line, or what happened"),
-        detail: z.string().nullable().describe("What a milestone points at: a comment's first line, or document <key> r<n>"),
-      }),
-    )
+    .array(progressEntryShape)
     .describe("The attempt's milestones, other transitions and the comments posted while it ran, oldest first; the newest 20"),
   earlier: z.number().int().describe("How many older timeline entries were left out"),
+  latestMilestone: progressEntryShape
+    .nullable()
+    .describe("The newest milestone, even when later entries pushed it out of timeline; null before the first"),
   milestoneCount: z.number().int(),
   timing: z.object({ estimatedSeconds: z.number().nullable(), elapsedSeconds: z.number().nullable() }),
   lastActivityAt: z.string().nullable(),

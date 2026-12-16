@@ -23,10 +23,12 @@ import {
   h,
   icon,
   mark,
+  openInStaple,
   replaceKeepingFocus,
   resultText,
   snapshotControl,
   startView,
+  statusPill,
   type IconName,
   type ViewHost,
 } from "../shared/runtime.js";
@@ -60,6 +62,8 @@ interface Progress {
   } | null;
   timeline: Entry[];
   earlier: number;
+  /** The newest milestone, even when it is no longer in `timeline`; absent from an older server. */
+  latestMilestone?: Entry | null;
   milestoneCount: number;
   timing: { estimatedSeconds: number | null; elapsedSeconds: number | null };
   lastActivityAt: string | null;
@@ -90,6 +94,10 @@ const reading = {
   tornDown: false,
   /** Disclosures a person opened. */
   open: new Set<string>(),
+  /** Which read is current: a read that answers after another ticket arrived changes nothing. */
+  token: 0,
+  /** Why the host did not open Open in Staple's link; null otherwise. */
+  openRefused: null as string | null,
 };
 
 /** How many entries the activity shows before the rest fold away. */
@@ -124,13 +132,15 @@ function rerender(): void {
 async function refresh(): Promise<void> {
   if (shown === null || host === undefined || reading.inFlight || reading.tornDown) return;
   const identifier = shown.identifier;
+  const token = ++reading.token;
   reading.inFlight = true;
   reading.failed = null;
   rerender();
   try {
     const result = await host.callTool("show_progress", { ref: identifier, ...wsArgument() });
+    // Another ticket arrived while this read was out: it is already on screen, with its own state.
+    if (token !== reading.token) return;
     reading.inFlight = false;
-    // Another ticket arrived while this read was out: it is already on screen.
     if (reading.tornDown || identifier !== reading.identifier) return rerender();
     if (result.isError || read(result) === null) {
       reading.failed = result.isError ? `The read failed: ${refusal(result)}` : "The answer had no progress in it.";
@@ -138,6 +148,7 @@ async function refresh(): Promise<void> {
     }
     host.show(result);
   } catch (error) {
+    if (token !== reading.token) return;
     reading.inFlight = false;
     if (!reading.tornDown && identifier === reading.identifier) reading.failed = errorText(error);
     rerender();
@@ -228,17 +239,8 @@ function liveLine(progress: Progress, view: ViewHost): HTMLElement {
   );
 }
 
-const STATUS_MARKS: Record<string, [IconName, string | null]> = {
-  done: ["done", "done"],
-  active: ["active", "active"],
-  review: ["ring", "active"],
-  blocked: ["blocked", "blocked"],
-  cancelled: ["unmet", null],
-};
-
 function attemptLine(progress: Progress, view: ViewHost): HTMLElement {
-  const [name, tone] = STATUS_MARKS[progress.status.category] ?? ["todo", null];
-  const status = h("span", { class: "view-status", "data-category": progress.status.category }, mark(name, tone, null), progress.status.label);
+  const status = statusPill(progress.status);
   const attempt = progress.attempt;
   if (attempt === null) {
     return h("p", { class: "card-meta" }, status, h("span", {}, progress.assignee ? `Assigned to ${progress.assignee} · not started` : "Not started"));
@@ -256,10 +258,20 @@ function attemptLine(progress: Progress, view: ViewHost): HTMLElement {
   );
 }
 
-/** The newest milestone in the result, which the card leads with; null before the first. */
+/**
+ * The newest milestone, which the card leads with; null before the first. The payload names
+ * it even when later comments pushed it out of the timeline; an older server's does not, and
+ * then the timeline's newest milestone stands in.
+ */
 function newestMilestone(progress: Progress): Entry | null {
+  if (progress.latestMilestone) return progress.latestMilestone;
   for (let index = progress.timeline.length - 1; index >= 0; index--) if (progress.timeline[index]!.kind === "milestone") return progress.timeline[index]!;
   return null;
+}
+
+/** Whether a timeline entry is the lead milestone, which the activity then leaves out. */
+function isLead(entry: Entry, lead: Entry | null): boolean {
+  return lead !== null && entry.kind === "milestone" && entry.at === lead.at && entry.text === lead.text;
 }
 
 /** `6m before this snapshot`: how old an entry was when the card was read. */
@@ -352,7 +364,7 @@ function entryRow(entry: Entry, asOfDay: string, view: ViewHost): HTMLElement {
 function activitySection(progress: Progress, lead: Entry | null, view: ViewHost): HTMLElement | null {
   if (progress.attempt === null) return null;
   const asOfDay = day(progress.asOf, view);
-  const entries = progress.timeline.filter((entry) => entry !== lead).reverse();
+  const entries = progress.timeline.filter((entry) => !isLead(entry, lead)).reverse();
   const shown = entries.slice(0, ACTIVITY_SHOWN);
   const folded = entries.slice(ACTIVITY_SHOWN);
   return h(
@@ -380,23 +392,23 @@ function activitySection(progress: Progress, lead: Entry | null, view: ViewHost)
 
 function openButton(progress: Progress, view: ViewHost): HTMLElement | null {
   if (!progress.url) return null;
-  const url = progress.url;
-  const button = h(
-    "button",
-    { class: "view-button", type: "button", "data-action": "open", "aria-label": "Open in Staple", title: "Open this ticket in the Staple web UI" },
-    "Open",
-    h("span", { class: "wide-only" }, " in Staple"),
-    icon("external"),
-  );
-  button.addEventListener("click", () => {
-    void view.openLink(url).catch(() => false);
+  return openInStaple({
+    url: progress.url,
+    host: view,
+    what: "this ticket",
+    refused: (why) => {
+      reading.openRefused = why;
+      rerender();
+    },
   });
-  return button;
 }
 
 function render(progress: Progress, view: ViewHost): void {
   host = view;
-  if (progress.identifier !== reading.identifier) Object.assign(reading, { identifier: progress.identifier, failed: null, open: new Set<string>() });
+  if (progress.identifier !== reading.identifier) {
+    // A read out for the ticket before stops counting: this one has its own Refresh.
+    Object.assign(reading, { identifier: progress.identifier, failed: null, open: new Set<string>(), inFlight: false, openRefused: null, token: reading.token + 1 });
+  }
   shown = progress;
   const lead = newestMilestone(progress);
   const snapshot = snapshotControl({
@@ -429,7 +441,14 @@ function render(progress: Progress, view: ViewHost): void {
       leadSection(progress, lead, view),
       statsSection(progress, view),
       activitySection(progress, lead, view),
-      h("footer", { class: "card-foot" }, liveLine(progress, view)),
+      h(
+        "footer",
+        { class: "card-foot" },
+        liveLine(progress, view),
+        reading.openRefused
+          ? h("p", { class: "view-note progress-open-note", role: "status", "data-tone": "error", "data-action-note": "" }, icon("alert"), h("span", {}, reading.openRefused))
+          : null,
+      ),
     ),
   );
 }

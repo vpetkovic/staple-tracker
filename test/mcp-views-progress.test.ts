@@ -66,6 +66,8 @@ const refs = {
   next: "",
   /** Claimed two hours ago against a one-hour estimate: an overrun. */
   over: "",
+  /** One milestone, then more comments than the timeline carries: the milestone falls out of it. */
+  buried: "",
 };
 
 async function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
@@ -136,6 +138,12 @@ beforeAll(async () => {
   s.checkoutIssue(long.identifier, "pat");
   for (let i = 1; i <= 40; i++) s.recordAttemptEvent(long.identifier, "milestone", "pat", { label: `Step ${i}` });
   refs.long = long.identifier;
+
+  const buried = s.createIssue({ title: "Gift card refunds" });
+  s.checkoutIssue(buried.identifier, "pat");
+  s.recordAttemptEvent(buried.identifier, "milestone", "pat", { label: "Refund rules agreed" });
+  for (let i = 1; i <= 23; i++) s.addComment(buried.identifier, `Refund note ${i}.`, "pat", "agent");
+  refs.buried = buried.identifier;
 
   // Claimed two hours back on the write clock, against a one-hour estimate.
   const over = s.createIssue({ title: "Store credit refunds", estimatedSeconds: 3600 });
@@ -521,4 +529,36 @@ describe.skipIf(Boolean(reason))("the progress view in a host", () => {
       });
     }
   }
+  it("still leads with the newest milestone when later comments pushed it out of the timeline", async () => {
+    const client = await connect({ apps: false });
+    const answer = (await client.callTool({ name: "show_progress", arguments: { ref: refs.buried } })) as CallToolResult;
+    const progress = (answer.structuredContent as { progress: { timeline: Array<{ kind: string }>; latestMilestone: { text: string } | null; milestoneCount: number } }).progress;
+    expect(progress.timeline.some((entry) => entry.kind === "milestone")).toBe(false);
+    expect(progress.latestMilestone).toMatchObject({ kind: "milestone", text: "Refund rules agreed" });
+    expect(progress.milestoneCount).toBe(1);
+    // The text answer names it too.
+    expect(text(answer)).toMatch(/Milestones \(1\):\n {2}- .* UTC Refund rules agreed/);
+    const view = await show(refs.buried);
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      expect(await view.frame.locator('[data-lead="milestone"]').innerText()).toContain("Refund rules agreed");
+      expect(await view.frame.locator('[data-lead="none"]').count()).toBe(0);
+    } finally {
+      await view.context.close();
+    }
+  });
+
+  it("says so when the host does not open Open in Staple's link", async () => {
+    const view = await show(refs.worked);
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      await view.page.evaluate(() => {
+        (window as unknown as { hostOpenLinkRefused: boolean }).hostOpenLinkRefused = true;
+      });
+      await view.frame.locator('[data-action="open"]').click();
+      await view.frame.getByText("The host did not open the link", { exact: false }).waitFor();
+    } finally {
+      await view.context.close();
+    }
+  });
 });

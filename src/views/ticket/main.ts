@@ -32,10 +32,12 @@ import {
   h,
   icon,
   mark,
+  openInStaple,
   replaceKeepingFocus,
   resultText,
   snapshotControl,
   startView,
+  statusPill,
   type IconName,
   type ViewHost,
 } from "../shared/runtime.js";
@@ -231,20 +233,6 @@ async function refresh(host: ViewHost, card: Card): Promise<void> {
   }
 }
 
-const STATUS_MARKS: Record<string, [IconName, string | null]> = {
-  done: ["done", "done"],
-  active: ["active", "active"],
-  review: ["ring", "active"],
-  blocked: ["blocked", "blocked"],
-  cancelled: ["unmet", null],
-};
-
-function statusPill(card: Card): HTMLElement {
-  const awaiting = card.gate?.state === "pending";
-  const [name, tone] = awaiting ? (["gate", "decision"] as [IconName, string]) : (STATUS_MARKS[card.status.category] ?? ["todo", null]);
-  return h("span", { class: "view-status", "data-category": card.status.category, "data-status-pill": "" }, mark(name, tone, null), card.status.label);
-}
-
 /**
  * The decision: the gate and what it waits on, with Approve and Request changes while it is
  * pending. Tinted only while it needs a person; a decided gate is a plain record.
@@ -431,16 +419,16 @@ function detailsSection(card: Card, host: ViewHost): HTMLElement | null {
 
 function openButton(card: Card, host: ViewHost): HTMLElement | null {
   if (!card.url) return null;
-  const url = card.url;
-  const button = h(
-    "button",
-    { class: "view-button ticket-open", type: "button", "data-action": "open", "aria-label": "Open in Staple", title: "Open this ticket in the Staple web UI" },
-    "Open",
-    h("span", { class: "wide-only" }, " in Staple"),
-    icon("external"),
-  );
-  button.addEventListener("click", () => void openLink(host, url));
-  return button;
+  return openInStaple({
+    url: card.url,
+    host,
+    what: "this ticket",
+    refused: (why) => {
+      state.note = why;
+      state.noteTone = "error";
+      rerender(host);
+    },
+  });
 }
 
 /** Ask the host to open a link; a refusal or a failure becomes the card's note. */
@@ -485,7 +473,7 @@ function renderCard(card: Card, host: ViewHost): void {
         tools.length > 0 ? h("div", { class: "card-tools" }, ...tools) : null,
       ),
       h("h1", { class: "card-title ticket-title" }, card.title),
-      h("p", { class: "card-meta" }, statusPill(card), h("span", { class: "ticket-meta" }, meta.join(" · "))),
+      h("p", { class: "card-meta" }, statusPill(card.status, card.gate?.state === "pending"), h("span", { class: "ticket-meta" }, meta.join(" · "))),
       h(
         "div",
         { class: `ticket-body${decide ? " ticket-body-decide" : ""}` },
@@ -502,7 +490,7 @@ function renderCard(card: Card, host: ViewHost): void {
         ? h(
             "footer",
             { class: "card-foot" },
-            h("p", { class: "view-note ticket-note", role: "status", "data-action-note": "", "data-focus-fallback": "", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, icon(state.noteTone === "error" ? "alert" : "check"), h("span", {}, state.note)),
+            h("p", { class: "view-note ticket-note", role: "status", "data-action-note": "", "data-focus-fallback": "", "data-focus-key": "note", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, icon(state.noteTone === "error" ? "alert" : "check"), h("span", {}, state.note)),
           )
         : null,
     ),

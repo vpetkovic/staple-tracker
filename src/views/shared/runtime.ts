@@ -383,3 +383,42 @@ export function replaceKeepingFocus(root: HTMLElement, card: HTMLElement): void 
   // what happened takes focus, so the keyboard stays in the card.
   root.querySelector<HTMLElement>("[data-focus-fallback]")?.focus({ preventScroll: true });
 }
+
+/** The mark a status pill draws, by status category. */
+const STATUS_MARKS: Record<string, [IconName, string | null]> = {
+  done: ["done", "done"],
+  active: ["active", "active"],
+  review: ["ring", "active"],
+  blocked: ["blocked", "blocked"],
+  cancelled: ["unmet", null],
+};
+
+/** A status pill: the status's mark and label. `awaiting` draws the gate mark instead. */
+export function statusPill(status: { label: string; category: string }, awaiting = false): HTMLElement {
+  const [name, tone] = awaiting ? (["gate", "decision"] as [IconName, string]) : (STATUS_MARKS[status.category] ?? ["todo", null]);
+  return h("span", { class: "view-status", "data-category": status.category, "data-status-pill": "" }, mark(name, tone, null), status.label);
+}
+
+/**
+ * Open in Staple: asks the host to open the web UI link (`ui/open-link`). "Open ↗" on a
+ * narrow card, "Open in Staple ↗" on a wide one. `refused` hears why the host did not open it,
+ * so the card can say so instead of implying the page loaded.
+ */
+export function openInStaple(options: { url: string; host: ViewHost; what: string; refused: (why: string) => void }): HTMLButtonElement {
+  const button = h(
+    "button",
+    { class: "view-button view-open", type: "button", "data-action": "open", "aria-label": "Open in Staple", title: `Open ${options.what} in the Staple web UI` },
+    "Open",
+    h("span", { class: "wide-only" }, " in Staple"),
+    icon("external"),
+  );
+  button.addEventListener("click", () => {
+    options.host.openLink(options.url).then(
+      (opened) => {
+        if (!opened) options.refused("The host did not open the link.");
+      },
+      (error: unknown) => options.refused(`The host did not open the link: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  });
+  return button;
+}

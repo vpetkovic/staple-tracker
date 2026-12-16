@@ -58,6 +58,11 @@ export interface TicketProgress {
   timeline: TimelineEntry[];
   /** How many older entries were left out of `timeline`. */
   earlier: number;
+  /**
+   * The newest milestone the attempt recorded, whether or not it is still among the newest
+   * entries `timeline` carries (comments after it can push it out); null before the first.
+   */
+  latestMilestone: TimelineEntry | null;
   milestoneCount: number;
   timing: { estimatedSeconds: number | null; elapsedSeconds: number | null };
   /** The newest thing the attempt recorded: its last activity, or its newest timeline entry. */
@@ -186,6 +191,7 @@ export function ticketProgress(store: WorkspaceStore, ref: string, uiBase: strin
       : null,
     timeline,
     earlier: entries.length - timeline.length,
+    latestMilestone: [...entries].reverse().find((entry) => entry.kind === "milestone") ?? null,
     milestoneCount: entries.filter((entry) => entry.kind === "milestone").length,
     timing: {
       estimatedSeconds: timing.subtreePlan?.estimatedSeconds ?? timing.estimatedSeconds,
@@ -230,9 +236,11 @@ export function progressText(progress: TicketProgress): string {
     if (progress.milestoneCount === 0) {
       lines.push("No milestones recorded yet.");
     } else {
-      const left = progress.milestoneCount - milestones.length;
-      lines.push(`Milestones (${progress.milestoneCount}${left > 0 ? `, the newest ${milestones.length} shown` : ""}):`);
-      for (const entry of milestones) lines.push(`  - ${stamp(entry.at)} ${entry.text}${entry.detail ? ` (${entry.detail})` : ""}`);
+      // The newest milestone always shows, even when later comments pushed it out of the timeline.
+      const listed = milestones.length > 0 || progress.latestMilestone === null ? milestones : [progress.latestMilestone];
+      const left = progress.milestoneCount - listed.length;
+      lines.push(`Milestones (${progress.milestoneCount}${left > 0 ? `, the newest ${listed.length} shown` : ""}):`);
+      for (const entry of listed) lines.push(`  - ${stamp(entry.at)} ${entry.text}${entry.detail ? ` (${entry.detail})` : ""}`);
     }
   }
   if (progress.url) lines.push(`Open in Staple: ${progress.url}`);

@@ -67,7 +67,8 @@ without an extra call.
 ![The progress view for REL-4 Debounce the file watcher: the newest milestone, Burst test passes at 500 files, recorded 18 minutes before the snapshot, then time spent 1h 06m beside a 3h estimate, 3 milestones, the last activity, and the activity newest first with two earlier entries folded](../site/static/img/screens/mcp-progress-light.webp)
 
 How one ticket's current attempt is going. It leads with the newest milestone
-and how long before the snapshot it was recorded, then the figures: time spent
+(even when later comments pushed it out of the entries the card carries) and how
+long before the snapshot it was recorded, then the figures: time spent
 beside the estimate, milestones recorded and the last activity. The activity
 below reads newest first; older entries the card holds fold into **N earlier
 entries**, and the card says how many older ones it left out.
@@ -105,7 +106,10 @@ line naming the tickets. `scope` narrows the card to one epic or milestone.
 - Under `queue.policy = strict` only the row checkout accepts now has a Take
   button; the others say which row they wait for. Strict order is checked
   against the whole plan: when `scope` hides the row checkout takes first, the
-  card names it as Next, outside this view, and offers no Take at all.
+  card names it as Next, outside this view, with its Take, and every row in the
+  scope waits for it.
+- **Open in Staple** opens the web UI's queue page for the workspace
+  (`<base>?ws=<workspace>&view=queue`, the base as on the ticket card).
 
 The snapshot time in the bar (**Refresh**) reads the queue again.
 

@@ -30,6 +30,7 @@ import {
   h,
   icon,
   mark,
+  openInStaple,
   replaceKeepingFocus,
   resultText,
   snapshotControl,
@@ -89,6 +90,8 @@ interface Lanes {
   unavailable: Array<{ identifier: string; title: string; status: string }>;
   totals: { ready: number; gated: number; gates: number; inProgress: number; blocked: number; unavailable: number };
   asOf: string;
+  /** The web UI's queue page; null when no UI base is known (absent from an older server). */
+  url?: string | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -130,6 +133,14 @@ const state = {
   unfolded: new Set<string>(),
   /** Disclosures a person opened. */
   open: new Set<string>(),
+  /**
+   * Actions out with the host (`take:<REF>`, `approve:<REF>`). A Refresh ends the wait on
+   * every other button, but these stay disabled until their own call answers, so a second
+   * click never asks the person twice or reports the first one's success as a failure.
+   */
+  pending: new Set<string>(),
+  /** The host closed the view: nothing can be read again. */
+  tornDown: false,
 };
 
 /** The arguments every follow-up read passes on: the same workspace and the same scope. */
@@ -190,9 +201,12 @@ async function refresh(host: ViewHost, after: string): Promise<void> {
   }
 }
 
-async function take(host: ViewHost, row: ReadyRow): Promise<void> {
+async function take(host: ViewHost, row: { identifier: string }): Promise<void> {
+  const key = `take:${row.identifier}`;
+  if (state.pending.has(key)) return;
   const message = `Work ${row.identifier}`;
   state.busy = true;
+  state.pending.add(key);
   say(host, `Asking the host to send “${message}”…`);
   try {
     const sent = await host.sendMessage(message);
@@ -206,11 +220,17 @@ async function take(host: ViewHost, row: ReadyRow): Promise<void> {
   } catch (error) {
     state.busy = false;
     say(host, `The message was not sent: ${errorText(error)}`, "error");
+  } finally {
+    state.pending.delete(key);
+    rerender(host);
   }
 }
 
 async function approve(host: ViewHost, group: GateGroup): Promise<void> {
+  const key = `approve:${group.identifier}`;
+  if (state.pending.has(key)) return;
   state.busy = true;
+  state.pending.add(key);
   say(host, `Asking the host to approve ${group.identifier}…`);
   try {
     const result = await host.callTool(APPROVE_TOOL, { ref: group.identifier, view: "queue", ...readArguments(host) });
@@ -236,6 +256,9 @@ async function approve(host: ViewHost, group: GateGroup): Promise<void> {
   } catch (error) {
     state.busy = false;
     say(host, `Approve did not go through: ${errorText(error)}`, "error");
+  } finally {
+    state.pending.delete(key);
+    rerender(host);
   }
 }
 
@@ -244,10 +267,15 @@ function rowHead(row: { identifier: string; title: string }, titleClass = "view-
   return h("p", { class: "view-row-head" }, h("span", { class: "view-ref" }, row.identifier), " ", h("span", { class: titleClass }, row.title));
 }
 
-/** Where a ready row comes from: its milestone and epics, or the band outside the plan. */
+/**
+ * Where a ready row sits: its effective position (the number `queue next` and an
+ * out-of-order refusal speak), its plan row or the band outside the plan, and its milestone
+ * and epics.
+ */
 function whereLine(row: LaneRow): string {
-  if (row.path.length > 0) return row.path.join(" › ");
-  return row.planPosition === null ? "Not in the plan order" : `Plan row ${row.planPosition}`;
+  const parts = [`pos ${row.position}`, row.planPosition === null ? "not in the plan order" : `plan ${row.planPosition}`];
+  if (row.path.length > 0) parts.push(row.path.join(" › "));
+  return parts.join(" · ");
 }
 
 /** Rows past {@link FOLDED_ROWS}: a Show more over what the result holds, else how many it left out. */
@@ -266,7 +294,7 @@ function moreRows(host: ViewHost, key: string, shown: number, held: number, tota
   return total > shown ? h("p", { class: "view-note" }, `${total - shown} more not shown`) : null;
 }
 
-function takeButton(host: ViewHost, row: ReadyRow, primary: boolean): HTMLButtonElement {
+function takeButton(host: ViewHost, row: { identifier: string }, primary: boolean): HTMLButtonElement {
   const button = h(
     "button",
     {
@@ -278,7 +306,7 @@ function takeButton(host: ViewHost, row: ReadyRow, primary: boolean): HTMLButton
     },
     "Take",
   );
-  button.disabled = state.busy;
+  button.disabled = state.busy || state.pending.has(`take:${row.identifier}`);
   button.addEventListener("click", () => void take(host, row));
   return button;
 }
@@ -298,11 +326,18 @@ function hero(lanes: Lanes, host: ViewHost): HTMLElement {
   const expected = lanes.expected;
   const outside = lanes.policy === "strict" && expected !== null && !lanes.ready.some((row) => row.identifier === expected.identifier);
   if (outside) {
+    // Checkout accepts it now, so Take hands it to the agent, as the text answer says to.
+    const sent = state.sent.has(expected.identifier);
     return h(
       "section",
-      { class: "view-hero", "data-lane": "ready", "aria-label": "Next ticket", "data-expected-outside": expected.identifier },
+      { class: "view-hero", "aria-label": "Next ticket", "data-expected-outside": expected.identifier, ...(sent ? { "data-taken": "" } : {}) },
       h("p", { class: "view-hero-head" }, h("span", { class: "view-badge" }, "Next"), " ", h("span", { class: "view-ref" }, expected.identifier), " ", h("span", { class: "view-hero-title" }, expected.title)),
-      h("p", { class: "view-hero-meta" }, "Outside this view · checkout takes it before anything here"),
+      h("p", { class: "view-hero-meta" }, `pos ${expected.position} · outside this view · checkout takes it before anything here`),
+      h(
+        "div",
+        { class: "view-row-act" },
+        sent ? h("span", { class: "queue-sent view-note", "data-sent": "", "data-tone": "ok" }, icon("check"), "Sent") : takeButton(host, expected, true),
+      ),
     );
   }
   const first = lanes.ready[0];
@@ -379,7 +414,7 @@ function gateRow(group: GateGroup, host: ViewHost): HTMLElement {
       { class: "view-button view-button-primary", type: "button", "data-action": "approve", title: `Approve the gate on ${group.identifier}. The host asks first.`, "aria-label": `Approve ${group.identifier}` },
       "Approve",
     );
-    button.disabled = state.busy;
+    button.disabled = state.busy || state.pending.has(`approve:${group.identifier}`);
     button.addEventListener("click", () => void approve(host, group));
     action = button;
   }
@@ -546,7 +581,7 @@ function renderLanes(lanes: Lanes, host: ViewHost): void {
     reading: state.refreshing,
     // Usable while a Take or an Approve waits on the host: a person who never answers the
     // host's question can still read the queue again, which ends the wait on this side.
-    canRead: host.canCallTools !== false,
+    canRead: host.canCallTools !== false && !state.tornDown,
     onRefresh: () => {
       say(host, "Reading the queue again…");
       void refresh(host, "");
@@ -577,7 +612,12 @@ function renderLanes(lanes: Lanes, host: ViewHost): void {
             lanes.policy,
           ),
         ),
-        h("div", { class: "card-tools" }, snapshot),
+        h(
+          "div",
+          { class: "card-tools" },
+          snapshot,
+          lanes.url ? openInStaple({ url: lanes.url, host, what: "the queue", refused: (why) => say(host, why, "error") }) : null,
+        ),
       ),
       strictLine(lanes),
       hero(lanes, host),
@@ -590,7 +630,7 @@ function renderLanes(lanes: Lanes, host: ViewHost): void {
         "footer",
         { class: "card-foot" },
         state.note
-          ? h("p", { class: "view-note queue-note", role: "status", "data-action-note": "", "data-focus-fallback": "", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, state.noteTone === "error" ? icon("alert") : null, h("span", {}, state.note))
+          ? h("p", { class: "view-note queue-note", role: "status", "data-action-note": "", "data-focus-fallback": "", "data-focus-key": "note", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, state.noteTone === "error" ? icon("alert") : null, h("span", {}, state.note))
           : null,
         h("span", { class: "queue-summary" }, `${lanes.workspace} · ${summary.join(" · ")}`),
       ),
@@ -603,4 +643,8 @@ function render(lanes: Lanes, host: ViewHost): void {
   renderLanes(lanes, host);
 }
 
-startView({ name: "queue", root, read, render });
+const started = startView({ name: "queue", root, read, render });
+started.onTeardown(() => {
+  state.tornDown = true;
+  rerender(started);
+});

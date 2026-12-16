@@ -531,10 +531,18 @@ describe.skipIf(Boolean(reason))("the queue view in a host", () => {
           const next = view.frame.locator("[data-expected-outside]");
           expect(await next.getAttribute("data-expected-outside")).toBe(expected.identifier);
           expect(await next.innerText()).toContain(expected.title);
-          expect(await next.innerText()).toContain("Outside this view");
-          expect(await view.frame.locator('[data-action="take"]').count()).toBe(0);
+          expect(await next.innerText()).toContain("outside this view");
+          // Checkout accepts that row now, so it alone offers Take; nothing in the scope does.
+          expect(await view.frame.locator('[data-action="take"]').count()).toBe(1);
+          expect(await next.locator('[data-action="take"]').count()).toBe(1);
           expect(await view.frame.locator(`[data-row="${refs.scopeChild}"] [data-waits-for]`).innerText()).toBe(`after ${expected.identifier}`);
           expect(await view.frame.locator("[data-expected]").innerText()).toContain(`checkout takes ${expected.identifier} ${expected.title} first, outside this view`);
+          if (theme === "dark") {
+            await next.locator('[data-action="take"]').click();
+            await next.locator("[data-sent]").waitFor();
+            expect((await view.record()).messages).toEqual([{ role: "user", content: [{ type: "text", text: `Work ${expected.identifier}` }] }]);
+            expect((await view.record()).toolCalls).toEqual([]);
+          }
         } finally {
           await view.context.close();
         }
@@ -544,18 +552,67 @@ describe.skipIf(Boolean(reason))("the queue view in a host", () => {
     }
   });
 
-  /** A gate still pending, whatever earlier tests approved: the keyboard checks reach its Approve. */
-  let pendingGate = "";
-  function ensurePendingGate(): void {
-    if (pendingGate) return;
-    withStore((store) => {
-      const epic = store.createIssue({ title: "Referral payouts", kind: "epic" });
-      store.createIssue({ title: "Pay out a referral credit", parent: epic.identifier, status: "todo" });
+  /** A new pending gate on the queue, whatever earlier tests approved. */
+  function newPendingGate(title: string): string {
+    return withStore((store) => {
+      const epic = store.createIssue({ title, kind: "epic" });
+      store.createIssue({ title: `${title}: first step`, parent: epic.identifier, status: "todo" });
       store.gateIssue(epic.identifier, { owner: "reviewer" }, "pat");
       store.queue().mutate("add", { ref: epic.identifier }, "pat");
-      pendingGate = epic.identifier;
+      return epic.identifier;
     });
   }
+
+  /** A gate still pending for the keyboard checks to reach its Approve. */
+  let pendingGate = "";
+  function ensurePendingGate(): void {
+    if (!pendingGate) pendingGate = newPendingGate("Referral payouts");
+  }
+
+  it("keeps an Approve that is out with the host disabled through a Refresh, so a second click never asks twice", async () => {
+    const gate = newPendingGate("Partner discounts");
+    const view = await queueView();
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      // The host takes its time over the approval (it is asking the person).
+      await view.page.evaluate(() => {
+        const forward = window.hostCallTool;
+        window.hostCallTool = async (params) => {
+          if (params.name === "approve_gate_from_view") await new Promise((resolve) => setTimeout(resolve, 2_000));
+          return forward(params);
+        };
+      });
+      await view.frame.locator(`[data-gate="${gate}"] [data-action="approve"]`).click();
+      await view.frame.locator('[data-action="refresh"]').click();
+      await expect.poll(async () => (await view.record()).toolCalls).toEqual(["approve_gate_from_view", "show_queue"]);
+      await view.frame.locator('[data-action="refresh"]:not([disabled])').waitFor();
+      // The refreshed lanes still hold the gate; its Approve waits for its own answer.
+      expect(await view.frame.locator(`[data-gate="${gate}"] [data-action="approve"]`).isDisabled()).toBe(true);
+      await view.frame.getByText(`Approved ${gate}`, { exact: false }).waitFor();
+      expect((await view.record()).toolCalls.filter((name) => name === "approve_gate_from_view")).toHaveLength(1);
+      withStore((store) => expect(store.gate(gate)).toMatchObject({ state: "approved" }));
+    } finally {
+      await view.context.close();
+    }
+  });
+
+  it("offers Open in Staple on the queue page, and no Refresh once the host closed the view", async () => {
+    const view = await queueView();
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      const open = view.frame.locator('[data-action="open"]');
+      expect(await open.innerText()).toBe("Open");
+      await open.click();
+      await expect.poll(async () => (await view.record()).links).toEqual([expect.stringMatching(/\?ws=lanes&view=queue$/)]);
+      expect((await view.record()).links[0]).not.toMatch(/token/i);
+      await view.teardown();
+      await expect.poll(() => view.frame.locator('[data-action="refresh"]').count()).toBe(0);
+      expect(await view.frame.locator("[data-snapshot]").count()).toBe(1);
+      expect((await view.record()).toolCalls).toEqual([]);
+    } finally {
+      await view.context.close();
+    }
+  });
 
   for (const width of [360, 720]) {
     for (const theme of ["light", "dark"] as const) {
@@ -568,7 +625,7 @@ describe.skipIf(Boolean(reason))("the queue view in a host", () => {
           expect(sweep.controls.length).toBeGreaterThan(6);
           expect(sweep.missed).toEqual([]);
           expect(sweep.unringed).toEqual([]);
-          for (const action of ["refresh", "take", "approve"]) expect(sweep.reached.some((id) => id.endsWith(`:${action}`)), action).toBe(true);
+          for (const action of ["refresh", "open", "take", "approve"]) expect(sweep.reached.some((id) => id.endsWith(`:${action}`)), action).toBe(true);
           // Opening the disclosures from the keyboard made no tool call.
           expect((await view.record()).toolCalls).toEqual([]);
         } finally {
