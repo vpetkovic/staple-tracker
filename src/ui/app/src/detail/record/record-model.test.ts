@@ -249,10 +249,10 @@ describe("the band", () => {
 
 describe("the tabs", () => {
   it("opens on Overview, in the page's order", () => {
-    expect(recordTabs(plainEpic(), "feature").map((tab) => tab.label)).toEqual(["Overview", "Map", "Time", "Activity", "Documents", "Files", "For agents"]);
+    expect(recordTabs(plainEpic(), "feature").map((tab) => tab.label)).toEqual(["Overview", "Work", "Map", "Timeline", "Activity", "Documents", "Files", "For agents"]);
     const promoted = detail({ issue: issue({ identifier: "APP-40", kind: "epic" }), planRecord: record({ promoted: true }) });
-    expect(recordTabs(promoted, "feature").map((tab) => tab.id)).toEqual(["overview", "plan", "map", "analytics", "activity", "documents", "files", "agent"]);
-    expect(recordTabs(ideaDetail(), "feature")[0]).toMatchObject({ id: "overview", label: "Overview" });
+    expect(recordTabs(promoted, "feature").map((tab) => tab.id)).toEqual(["overview", "plan", "work", "map", "timeline", "activity", "documents", "files", "agent"]);
+    expect(recordTabs(ideaDetail(), "feature").map((tab) => tab.id)).toEqual(["overview", "plan", "work", "map", "timeline", "activity", "documents", "files", "idea-agent"]);
     expect(recordTabs(milestone([]), "milestone").map((tab) => tab.label)).toEqual(["Overview", "Map", "Activity", "Documents", "Files"]);
   });
 
@@ -262,6 +262,8 @@ describe("the tabs", () => {
     expect(tabs.find((tab) => tab.id === "documents")!.count).toBe(2);
     expect(tabs.find((tab) => tab.id === "files")!.count).toBe(1);
     expect(tabs.find((tab) => tab.id === "activity")!.count).toBeNull();
+    // Work counts the feature's tickets, cancelled ones left out.
+    expect(tabs.find((tab) => tab.id === "work")!.count).toBe(4);
   });
 
   it("lands an unknown or absent tab on Overview, and maps the page's tab back to the drawer's", () => {
@@ -272,5 +274,9 @@ describe("the tabs", () => {
     expect(drawerTabFor([{ id: "plan" }, { id: "documents" }], "overview", true)).toBe("plan");
     expect(drawerTabFor([{ id: "overview" }, { id: "files" }], "files", false)).toBe("files");
     expect(drawerTabFor([{ id: "overview" }], "analytics", false)).toBe("overview");
+    // The page's Timeline is the drawer's Time.
+    expect(drawerTabFor([{ id: "overview" }, { id: "analytics" }], "timeline", false)).toBe("analytics");
+    expect(drawerTabFor([{ id: "plan" }, { id: "plan-time" }], "timeline", true)).toBe("plan-time");
+    expect(drawerTabFor([{ id: "overview" }], "work", false)).toBe("overview");
   });
 });

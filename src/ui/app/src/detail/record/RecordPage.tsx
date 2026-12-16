@@ -50,7 +50,8 @@ import { RelativeTime } from "../parts";
 import { isIdeaDetail, planRecordOf, STATE_WORDS } from "../plan-record";
 import { openTabOnArrival } from "../tabs/open-tab";
 import { DetailTabStrip } from "../tabs/DetailTabStrip";
-import { visibleTabs } from "../tabs/registry";
+import { PAGE_TAB_OF_DRAWER, visibleTabs } from "../tabs/registry";
+import { onOpenDetailTab } from "../tabs/open-tab";
 import {
   checkpointTrack,
   drawerTabFor,
@@ -67,6 +68,8 @@ import {
   type RecordKind,
 } from "./record-model";
 import { detailsOpenByDefault, loadDetailsOpen, saveDetailsOpen } from "./details-pref";
+import { liveWorkOf } from "./feature-work-model";
+import { openQuestions } from "./feature-overview-model";
 import "./record.css";
 
 const ignoreAuthError = (_error: AuthError) => {};
@@ -241,6 +244,16 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
     backToDrawer((href) => (shown ? withIssue(href, shown, hub) : href));
   }, [detail, active, idea, shown, hub]);
 
+  // A block on the page asking for a tab (Scaffold's preview on Plan, "Open map", "more in Work") gets the page's tab.
+  useEffect(
+    () =>
+      onOpenDetailTab((asked) => {
+        const tab = PAGE_TAB_OF_DRAWER[asked];
+        if (tab && tabs.some((entry) => entry.id === tab)) selectTab(tab);
+      }),
+    [tabs, selectTab],
+  );
+
   // The page's keys: D shows or hides Details, 1 to 9 choose a tab, Escape returns to the drawer it came from.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -267,7 +280,12 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   }, [toggleDetails, onBackToDrawer, page.fromDrawer, tabs, selectTab]);
 
   const today = new Date().toISOString().slice(0, 10);
-  const band = kind === "feature" ? featureBand(detail, statusCategory, today) : milestoneBand(detail);
+  const rows = session.issues.data;
+  const bandWork = useMemo(
+    () => (kind === "feature" ? { tickets: liveWorkOf(detail, rows), openQuestions: openQuestions(detail).length } : undefined),
+    [kind, detail, rows],
+  );
+  const band = kind === "feature" ? featureBand(detail, statusCategory, today, bandWork) : milestoneBand(detail);
   const tabLabels = Object.fromEntries(tabs.map((entry) => [entry.id, entry.label]));
 
   return (
@@ -278,7 +296,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
           <Identifiers detail={detail} />
           <Chips detail={detail} />
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            <Primary detail={detail} controller={controller} />
+            <Primary detail={detail} kind={kind} controller={controller} />
             {idea ? (
               <PlanOverflow workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} />
             ) : (
@@ -464,11 +482,14 @@ function Chips({ detail }: { detail: IssueDetail }) {
 }
 
 /** The record's one primary action, where its state offers one. */
-function Primary({ detail, controller }: { detail: IssueDetail; controller: IssueActionsController }) {
-  if (isIdeaDetail(detail)) return <PlanPrimary workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} />;
+function Primary({ detail, kind, controller }: { detail: IssueDetail; kind: RecordKind; controller: IssueActionsController }) {
+  // The page says the spec's words: accepting a proposal is Mark shaped, and Scaffold is Scaffold.
+  if (isIdeaDetail(detail)) return <PlanPrimary workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} pageWords />;
   // An open milestone's drawer offers its section on Milestones; on its own page there is nowhere to go.
   if (opensPlan(detail)) return null;
-  return <PrimaryAction detail={detail} controller={controller} onReview={() => {}} />;
+  // A dropped feature comes back with Restore, not Reopen.
+  const dropped = kind === "feature" && featureFacts(detail, statusCategory).state === "dropped";
+  return <PrimaryAction detail={detail} controller={controller} onReview={() => {}} reopenLabel={dropped ? "Restore" : undefined} />;
 }
 
 /** The band: a row of labelled figures, split by hairlines. On a phone it scrolls sideways. */
