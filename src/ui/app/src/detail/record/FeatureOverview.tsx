@@ -79,9 +79,10 @@ export function FeatureOverview({ detail, workspace, onAuthError, refresh }: Tab
 
 // ---------------------------------------------------------------- layout
 
+/** Two columns only where the lists keep their whole titles beside them (DESIGN-SPEC §6.3); narrower, one. */
 function TwoColumns({ left, right }: { left: ReactNode; right: ReactNode }) {
   return (
-    <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)]">
+    <div className="grid grid-cols-1 gap-8 xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)]">
       <div className="flex min-w-0 flex-col gap-8" data-overview-column="left">
         {left}
       </div>
@@ -115,7 +116,7 @@ function Card({ children, className }: { children: ReactNode; className?: string
 
 function TextLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="focus-ring rounded-sm text-label text-text-secondary underline-offset-2 hover:text-foreground hover:underline pointer-coarse:min-h-0">
+    <button type="button" onClick={onClick} className="focus-ring relative rounded-sm text-label text-text-secondary underline-offset-2 hover:text-foreground hover:underline pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']">
       {children}
     </button>
   );

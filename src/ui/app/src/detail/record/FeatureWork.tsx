@@ -97,7 +97,7 @@ function Section({
         {sub ? <TrackGlyph model={stateGlyphModel(sub.state, sub.noPlan, section.standing)} /> : null}
         <h3 id={headingId} className="m-0 min-w-0 flex-[1_1_14rem] text-label font-semibold">
           {sub ? (
-            <button type="button" onClick={() => onOpenSub(sub.ref)} className="focus-ring rounded-sm text-left hover:underline pointer-coarse:min-h-0">
+            <button type="button" onClick={() => onOpenSub(sub.ref)} className="focus-ring relative rounded-sm text-left hover:underline pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']">
               {title}
             </button>
           ) : (
@@ -116,7 +116,7 @@ function Section({
             title={section.scaffold.held ?? undefined}
             data-work-scaffold={section.scaffold.ref}
             onClick={() => onScaffold(section.scaffold!)}
-            className="relative h-7 px-2.5 text-label pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
+            className="relative h-7 px-2.5 text-label pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
           >
             Scaffold
           </Button>
@@ -131,7 +131,7 @@ function Section({
                 type="button"
                 aria-expanded={showDone}
                 onClick={() => setShowDone((value) => !value)}
-                className="focus-ring flex min-h-9 w-full items-center gap-2 border-t px-4 text-left text-label text-text-secondary hover:bg-surface-hover"
+                className="focus-ring flex min-h-9 w-full items-center gap-2 border-t px-4 text-left pointer-coarse:min-h-11 text-label text-text-secondary hover:bg-surface-hover"
                 data-work-done-fold=""
               >
                 {showDone ? <ChevronDown aria-hidden className="size-3.5" /> : <ChevronRight aria-hidden className="size-3.5" />}
