@@ -298,7 +298,8 @@ export function MilestonesSkeleton({ lead }: { lead?: ReactNode } = {}) {
       <span role="status" className="sr-only">
         Loading the milestones
       </span>
-      <div className="flex items-center gap-2 border-b px-gutter py-2 @max-[760px]/ms:hidden">
+      {/* With the lens it leads, the row is drawn at every width, as the toolbar it stands for is. */}
+      <div className={lead ? "flex items-center gap-2 border-b px-gutter py-2" : "flex items-center gap-2 border-b px-gutter py-2 @max-[760px]/ms:hidden"}>
         {lead ?? <Skeleton className="h-3.5 w-32" />}
         <span className="ms-auto" />
         <Skeleton className="h-8 w-28" />

@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 export function PlanSearch({ text, onText, label = "Filter the plan", overlay = false }: { text: string; onText: (text: string) => void; label?: string; overlay?: boolean }) {
   const [opened, setOpened] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
   // A filter that is on is never hidden behind the button.
   const open = opened || text !== "";
   const toggle = () => {
@@ -27,9 +28,16 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
     requestAnimationFrame(() => input.current?.focus());
   };
   if (overlay) {
+    // Closing over the line gives focus back to the line's button, which comes back as the field goes.
+    const close = () => {
+      onText("");
+      setOpened(false);
+      requestAnimationFrame(() => button.current?.focus());
+    };
     return (
       <>
         <div
+          data-open={open ? "" : undefined}
           className={cn(
             "relative w-[200px] shrink-0",
             open
@@ -48,18 +56,22 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
               value={text}
               onChange={(event) => onText(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape" && text !== "") onText("");
+                // Escape clears the text, and with none left closes the field.
+                if (event.key !== "Escape") return;
+                if (text !== "") onText("");
+                else if (opened) close();
               }}
             />
           </div>
           {/* Over the line, the field carries its own way back; above 620px the line's button does. */}
           {open ? (
-            <Button variant="outline" size="icon" className="relative hidden size-8 min-h-0 shrink-0 @max-[620px]/plan:inline-flex" aria-label="Close the filter" onClick={toggle} data-plan-search-close>
+            <Button variant="outline" size="icon" className="relative hidden size-8 min-h-0 shrink-0 @max-[620px]/plan:inline-flex" aria-label="Close the filter" onClick={close} data-plan-search-close>
               <X aria-hidden />
             </Button>
           ) : null}
         </div>
         <Button
+          ref={button}
           variant="outline"
           size="icon"
           className={cn("relative hidden size-8 min-h-0 @max-[1100px]/plan:inline-flex", open && "@max-[620px]/plan:hidden")}

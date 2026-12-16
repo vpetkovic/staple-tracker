@@ -62,10 +62,14 @@ export function MineToggle({
 /**
  * Mine | All in the phone's quick-filter strip (unified workflow), after the page's lens: the same
  * choice as `MineToggle`, drawn as the lens control is (a 28px track, 24px segments in 12px
- * medium), reaching 44px under a finger through an invisible area. What Mine hides stays said, in
- * the list (`MineHiddenNote`).
+ * medium), reaching 44px under a finger through an invisible area. What Mine hides is still said,
+ * on All itself, as a lens carries its count: "All 2", named "All, 2 assigned to jon hidden", so
+ * the list gets no line of its own for it.
  */
-export function MineSwitch({ mine, onChange }: { mine: boolean; onChange: (mine: boolean) => void }) {
+export function MineSwitch({ mine, onChange, hidden }: { mine: boolean; onChange: (mine: boolean) => void; hidden: ReadonlyArray<{ memberId: string; name: string; count: number }> }) {
+  const shown = mine ? hidden : [];
+  const count = shown.reduce((sum, entry) => sum + entry.count, 0);
+  const said = shown.map((entry) => `${entry.count} assigned to ${entry.name}`).join(", ");
   const options = [
     { value: true, label: "Mine" },
     { value: false, label: "All" },
@@ -78,37 +82,31 @@ export function MineSwitch({ mine, onChange }: { mine: boolean; onChange: (mine:
       data-mine-switch=""
       className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-lg bg-segment-track p-0.5"
     >
-      {options.map((option) => (
-        <button
-          key={option.label}
-          type="button"
-          aria-pressed={mine === option.value}
-          data-mine-option={option.label.toLowerCase()}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            "relative inline-flex h-6 items-center rounded-[6.4px] border border-transparent px-2.5 text-label font-medium whitespace-nowrap",
-            "focus-ring transition-colors",
-            mine === option.value ? "border-border bg-segment-thumb text-foreground shadow-xs" : "text-text-secondary hover:text-foreground",
-            // 22px inside the border, and 11px above and below it: 44px.
-            "min-h-0 before:absolute before:-inset-y-[11px] before:inset-x-0 before:content-['']",
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
+      {options.map((option) => {
+        const hides = !option.value && count > 0;
+        return (
+          <button
+            key={option.label}
+            type="button"
+            aria-pressed={mine === option.value}
+            aria-label={hides ? `All, ${said} hidden` : undefined}
+            title={hides ? `${said} hidden · show all` : undefined}
+            data-mine-option={option.label.toLowerCase()}
+            data-mine-hidden={hides ? String(count) : undefined}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              "relative inline-flex h-6 items-center gap-1 rounded-[6.4px] border border-transparent px-2.5 text-label font-medium whitespace-nowrap",
+              "focus-ring transition-colors",
+              mine === option.value ? "border-border bg-segment-thumb text-foreground shadow-xs" : "text-text-secondary hover:text-foreground",
+              // 22px inside the border, and 11px above and below it: 44px.
+              "min-h-0 before:absolute before:-inset-y-[11px] before:inset-x-0 before:content-['']",
+            )}
+          >
+            {option.label}
+            {hides ? <span className="text-caption tabular-nums text-text-tertiary">{count}</span> : null}
+          </button>
+        );
+      })}
     </div>
-  );
-}
-
-/** What Mine left out, said in the list while Mine | All is in the strip: "2 assigned to jon hidden · show". */
-export function MineHiddenNote({ mine, onChange, hidden }: { mine: boolean; onChange: (mine: boolean) => void; hidden: ReadonlyArray<{ memberId: string; name: string; count: number }> }) {
-  if (!mine || hidden.length === 0) return null;
-  return (
-    <p data-mine-hidden="" className="px-4 pt-3 text-body text-text-secondary">
-      {hidden.map((entry) => `${entry.count} assigned to ${entry.name}`).join(", ")} hidden ·{" "}
-      <button type="button" className="focus-ring relative rounded-sm text-foreground underline underline-offset-2 before:absolute before:-inset-x-2 before:-inset-y-3 before:content-['']" onClick={() => onChange(false)}>
-        show
-      </button>
-    </p>
   );
 }

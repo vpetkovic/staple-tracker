@@ -76,9 +76,14 @@ function WorkspaceMilestones({ workspace, onAuthError, lens }: { workspace: stri
     const groups = outlineGroups(sorted);
     return { open: groups.open.length, shipped: groups.finished.length };
   }, [list.data, sorted]);
-  // On a phone the lens sits beside the page name; on a desk it leads the toolbar line, beside the page's actions.
-  const control = lens ? <MilestonesLensControl lens={lens.lens} onLens={lens.onLens} counts={counts} inToolbar /> : null;
-  const toolbarLens = lens && desk ? <MilestonesLensTabs lens={lens.lens} onLens={lens.onLens} counts={counts} className="" /> : undefined;
+  /*
+    On a phone the lens sits beside the page name; on a desk it leads the toolbar line, beside the
+    page's actions, while there is one: loading (the skeleton's row) and a list with milestones in
+    it. A page with none, or whose read failed, has no toolbar line, so there it stays in the top bar.
+  */
+  const toolbarLine = list.data ? sorted.length > 0 : !list.error;
+  const control = lens ? <MilestonesLensControl lens={lens.lens} onLens={lens.onLens} counts={counts} inToolbar={toolbarLine} /> : null;
+  const toolbarLens = lens && desk && toolbarLine ? <MilestonesLensTabs lens={lens.lens} onLens={lens.onLens} counts={counts} className="" /> : undefined;
 
   // The workspace has no milestone kind: the whole page says so, in words, with the fix. Asked
   // before the read's state, so turning milestones off under a loaded list still says it.

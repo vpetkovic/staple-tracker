@@ -9,7 +9,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FilterChipStrip } from "@/components/filters/FilterChips";
-import { MineHiddenNote, MineSwitch } from "@/components/members/MineToggle";
+import { MineSwitch } from "@/components/members/MineToggle";
 import { Tabs } from "@/components/ui/tabs";
 import type { HorizonData, PlanData } from "@/lib/plan-types";
 import { SessionContext, type StapleSession } from "@/lib/session";
@@ -79,14 +79,17 @@ describe("the quick-filter strip's lead", () => {
     expect(strip()).toBe(draw(<FilterChipStrip rows={[]} state={emptyFilters()} onChange={noop} />));
   });
 
-  it("draws Mine | All as a 28px segmented control with 44px reach, and says what Mine hides in the list", () => {
-    const html = draw(<MineSwitch mine onChange={noop} />);
+  it("draws Mine | All as a 28px segmented control with 44px reach, All saying what Mine hides", () => {
+    const hidden = [{ memberId: "m", name: "jo", count: 2 }];
+    const html = draw(<MineSwitch mine onChange={noop} hidden={hidden} />);
     expect(html).toMatch(/role="group" aria-label="Whose work" data-mine-toggle="mine" data-mine-switch=""/);
     expect(html).toContain("h-7");
     expect(html).toContain("before:-inset-y-[11px]");
     expect(html).toMatch(/aria-pressed="true" data-mine-option="mine"/);
-    expect(draw(<MineHiddenNote mine onChange={noop} hidden={[{ memberId: "m", name: "jo", count: 2 }]} />)).toContain("2 assigned to jo hidden");
-    expect(draw(<MineHiddenNote mine={false} onChange={noop} hidden={[{ memberId: "m", name: "jo", count: 2 }]} />)).toBe("");
+    expect(html).toMatch(/aria-pressed="false" aria-label="All, 2 assigned to jo hidden" title="2 assigned to jo hidden · show all" data-mine-option="all" data-mine-hidden="2"/);
+    expect(html).toContain('<span class="text-caption tabular-nums text-text-tertiary">2</span>');
+    // Under All nothing is hidden, so nothing is said.
+    expect(draw(<MineSwitch mine={false} onChange={noop} hidden={hidden} />)).not.toContain("data-mine-hidden");
   });
 });
 

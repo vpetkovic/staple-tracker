@@ -128,7 +128,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
   return (
     <div className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={ALL_WORKSPACES} data-plan-all="" data-touch-reach="">
       {/* Features' one controls line: the lens on the left, the filter on the right (an open filter takes the line over on a phone). */}
-      <div className="relative flex min-h-[49px] flex-nowrap items-center gap-x-2 border-b px-gutter py-2 @max-[620px]/plan:min-h-0 @max-[620px]/plan:gap-x-1.5 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px]" data-plan-bar data-plan-bar-line="">
+      <div className="relative flex min-h-[49px] flex-nowrap items-center gap-x-2 border-b px-gutter py-2 @max-[620px]/plan:min-h-0 @max-[620px]/plan:gap-x-1 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @max-[620px]/plan:[&:has(>[data-plan-search-field][data-open])>:not([data-plan-search-field])]:invisible" data-plan-bar data-plan-bar-line="">
         <FeaturesLensControl lens={lens} onLens={setLens} ideas={ideas} />
         <span aria-hidden className="ms-auto" />
         <PlanSearch text={text} onText={setText} label="Filter features" overlay />

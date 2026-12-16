@@ -447,7 +447,8 @@ function FeaturesBar({ lens, plan, focus, onFocus, text, onText, onCapture, onIm
   // A pill with nothing to show is left out, unless it is the one on: it stays so it can be turned off.
   const pills = PILLS.filter((pill) => counts[pill.id] > 0 || focus === pill.id);
   return (
-    <div className="relative flex min-w-0 flex-nowrap items-center gap-x-2 border-b px-gutter py-2 @max-[620px]/plan:gap-x-1.5 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px]" data-plan-bar data-plan-bar-line="">
+    // Under 620px an open filter lies over the line; what it covers is hidden, so Tab and a screen reader skip it too.
+    <div className="relative flex min-w-0 flex-nowrap items-center gap-x-2 border-b px-gutter py-2 @max-[620px]/plan:gap-x-1 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @max-[620px]/plan:[&:has(>[data-plan-search-field][data-open])>:not([data-plan-search-field])]:invisible" data-plan-bar data-plan-bar-line="">
       <FeaturesLensControl lens={lens} onLens={onLens} ideas={ideas} />
       {pills.length > 0 ? (
         <div role="group" aria-label="Show only" className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[620px]/plan:hidden">
@@ -660,7 +661,8 @@ function PlanSkeleton({ lens, unified = false }: { lens: Lens; unified?: boolean
       </span>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @min-[620px]/plan:flex-nowrap">
         {slot ? createPortal(tabs, slot) : tabs}
-        <div className={cn("flex min-w-0 items-center gap-1.5 overflow-hidden @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3", unified && "@max-[620px]/plan:hidden")}>
+        {/* Features (unified workflow) shows its pills in More under 620px: no pill skeletons there. */}
+        <div className={`flex min-w-0 items-center gap-1.5 overflow-hidden @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3${unified ? " @max-[620px]/plan:hidden" : ""}`}>
           {[92, 64, 100].map((width) => (
             <Skeleton key={width} className="h-[26px] shrink-0 rounded-full @max-[620px]/plan:h-[30px]" style={{ width }} />
           ))}

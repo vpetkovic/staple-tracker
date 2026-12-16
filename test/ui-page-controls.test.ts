@@ -76,6 +76,8 @@ beforeAll(async () => {
     ],
   });
   store.db.close();
+  // A workspace with no milestones: its Milestones page has no toolbar line.
+  initWorkspace({ global: true, slug: "globex" }).store.db.close();
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   browser = await chromium.launch();
@@ -198,19 +200,53 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
       const line = oneLine(await measure(page), "Tasks");
       expect(line.controls.slice(0, 2)).toEqual(["Tasks views", "Whose work"]);
       expect(line.controls).toContain("My tasks");
-      // Nothing is left in the header's second row, and the list keeps only the sentence.
+      // Nothing is left in the header's second row or in the list: All says what Mine hides.
       expect(await page.locator("[data-phone-header-slot] [data-lens-control]").count()).toBe(0);
       expect(await page.locator("[data-mine-toggle]").count()).toBe(1);
-      await page.locator("[data-mine-hidden]").waitFor();
-      expect(await page.locator("[data-mine-hidden]").textContent()).toContain("1 assigned to jon hidden");
+      const all = page.locator('[data-mine-switch] [data-mine-option="all"]');
+      await expect.poll(() => all.getAttribute("data-mine-hidden")).toBe("1");
+      expect(await all.getAttribute("aria-label")).toBe("All, 1 assigned to jon hidden");
       // Mine | All still switches the list.
-      await page.locator('[data-mine-switch] [data-mine-option="all"]').tap();
+      await all.tap();
       await expect.poll(() => page.locator("[data-mine-toggle]").getAttribute("data-mine-toggle")).toBe("all");
-      await page.locator("[data-mine-hidden]").waitFor({ state: "detached" });
+      expect(await all.getAttribute("data-mine-hidden")).toBeNull();
     } finally {
       await close();
     }
   }, 30_000);
+
+  for (const width of [390, 360]) {
+    it(`keeps a lit quick filter and Clear all in view after the lead, ${width}px`, async () => {
+      setUnified(true);
+      const { page, close } = await open("?ws=acme&view=tree", { ...PHONE, viewport: { width, height: 844 } });
+      try {
+        await page.locator("[data-filter-chips] [data-mine-switch]").waitFor();
+        for (const preset of ["blocked", "bugs"]) {
+          await page.locator(`[data-filter-preset="${preset}"]`).tap();
+          await expect.poll(() => page.locator(`[data-filter-preset="${preset}"]`).getAttribute("aria-pressed")).toBe("true");
+        }
+        await page.waitForTimeout(100);
+        const seen = await page.evaluate(() => {
+          const strip = document.querySelector("[data-filter-chips]")!.getBoundingClientRect();
+          return [...document.querySelectorAll<HTMLElement>('[data-filter-preset][aria-pressed="true"], [data-filter-clear]')].map((el) => {
+            const box = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            return { id: el.dataset.filterPreset ?? "clear", inside: box.left >= strip.left - 0.5 && box.right <= strip.right + 0.5, top: el.contains(hit) };
+          });
+        });
+        expect(seen).toEqual([
+          { id: "blocked", inside: true, top: true },
+          { id: "bugs", inside: true, top: true },
+          { id: "clear", inside: true, top: true },
+        ]);
+        // With nothing on, the strip goes back to its start: the lens leads it again.
+        await page.locator("[data-filter-clear]").tap();
+        await expect.poll(() => page.locator("[data-filter-chips]").evaluate((el) => el.scrollLeft)).toBe(0);
+      } finally {
+        await close();
+      }
+    }, 30_000);
+  }
 
   it("keeps the lens on the quick-filter line on Tasks › Graph, and the canvas's own controls on one line", async () => {
     setUnified(true);
@@ -221,6 +257,15 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
       expect(line.controls[0]).toBe("Tasks views");
       const tops = await page.locator("[data-graph-controls-line] button").evaluateAll((all) => [...new Set(all.filter((el) => el.getBoundingClientRect().width > 0).map((el) => Math.round(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2)))]);
       expect(tops.length, `the canvas's controls on ${tops.length} lines`).toBe(1);
+      // Drawn at desk size, reaching 44px.
+      const sizes = await page.locator("[data-graph-controls-line] button").evaluateAll((all) =>
+        all.filter((el) => el.getBoundingClientRect().width > 0).map((el) => ({ drawn: el.getBoundingClientRect().height, reach: parseFloat(getComputedStyle(el, "::before").height) || 0 })),
+      );
+      expect(sizes.length).toBeGreaterThan(3);
+      for (const size of sizes) {
+        expect(size.drawn).toBeLessThanOrEqual(40);
+        expect(size.reach).toBeGreaterThanOrEqual(43.5);
+      }
     } finally {
       await close();
     }
@@ -263,15 +308,41 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
         const close = await page.locator("[data-plan-search-close]").boundingBox();
         expect(close!.x).toBeGreaterThanOrEqual(box!.x + box!.width);
         expect(close!.x + close!.width).toBeLessThanOrEqual(390);
-        // Its close button is inside the field, and puts the line back.
+        // What the field covers is hidden, so Tab and a screen reader skip it.
+        expect(await page.locator("[data-plan-bar] [data-lens-control]").evaluate((el) => getComputedStyle(el).visibility)).toBe("hidden");
+        expect(await page.locator("[data-plan-more]").evaluate((el) => getComputedStyle(el).visibility)).toBe("hidden");
+        // Its close button is inside the field, puts the line back and gives focus to the line's button.
         await page.locator("[data-plan-search-close]").tap();
         await field.waitFor({ state: "hidden" });
-        await page.locator("[data-plan-search-toggle]").waitFor();
+        await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("data-plan-search-toggle"))).toBe(true);
+        expect(await page.locator("[data-plan-more]").evaluate((el) => getComputedStyle(el).visibility)).toBe("visible");
+        // Escape clears the text, and with none left closes the field.
+        await page.locator("[data-plan-search-toggle]").tap();
+        await field.fill("gift");
+        await field.press("Escape");
+        expect(await field.inputValue()).toBe("");
+        await field.press("Escape");
+        await field.waitFor({ state: "hidden" });
       } finally {
         await close();
       }
     }, 30_000);
   }
+
+  it("fits Features' Roadmap line on a 360px phone, More inside the screen", async () => {
+    setUnified(true);
+    const { page, close } = await open("?ws=acme&view=plan&plan-lens=horizons", { ...PHONE, viewport: { width: 360, height: 780 } });
+    try {
+      await page.locator("[data-plan-more]").waitFor();
+      oneLine(await measure(page), "Features › Roadmap at 360px");
+      const more = await page.locator("[data-plan-more]").boundingBox();
+      expect(more!.x + more!.width).toBeLessThanOrEqual(360);
+      const lens = await page.locator("[data-plan-bar] [data-lens-control]").boundingBox();
+      expect(lens!.x).toBeGreaterThanOrEqual(0);
+    } finally {
+      await close();
+    }
+  }, 30_000);
 
   it("keeps Milestones' Open | Shipped, its fold and Done beside the page name", async () => {
     setUnified(true);
@@ -330,6 +401,18 @@ describe.skipIf(reason)("with the unified workflow on, on a desk", () => {
       }
     }, 30_000);
   }
+
+  it("keeps Open | Shipped in the top bar on a Milestones page with no toolbar line", async () => {
+    setUnified(true);
+    const { page, close } = await open("?ws=globex&view=milestones", { viewport: { width: 1440, height: 900 } });
+    try {
+      await page.locator("[data-create-milestone]").waitFor();
+      await page.locator('[data-top-bar-lens-slot] [aria-label="Milestones views"]').waitFor();
+      expect(await page.locator("[data-milestones-toolbar]").count()).toBe(0);
+    } finally {
+      await close();
+    }
+  }, 30_000);
 });
 
 describe.skipIf(reason)("with the unified workflow off", () => {

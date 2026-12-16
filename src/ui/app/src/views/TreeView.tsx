@@ -75,7 +75,7 @@ import { ViewState } from "./ViewChrome";
 import { tasksState } from "./tree/tasks-state";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { hasRecordPage, openRecordPage } from "@/lib/record-page";
-import { MineHiddenNote, MineSwitch, MineToggle } from "@/components/members/MineToggle";
+import { MineSwitch, MineToggle } from "@/components/members/MineToggle";
 import { usePhoneChipsSlot } from "@/lib/phone-chips-slot";
 import { otherMembersRule, partitionMine, useMembersCache, useMineToggle } from "@/lib/members";
 
@@ -656,10 +656,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           from may have been filtered away by the time the answer lands.
         */}
         {!members ? null : mineSlot ? (
-          <>
-            {createPortal(<MineSwitch mine={mine} onChange={setMine} />, mineSlot)}
-            <MineHiddenNote mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />
-          </>
+          createPortal(<MineSwitch mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />, mineSlot)
         ) : (
           <MineToggle mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />
         )}

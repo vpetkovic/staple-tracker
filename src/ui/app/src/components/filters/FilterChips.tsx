@@ -117,6 +117,28 @@ export interface FilterChipStripProps {
   lead?: ReactNode;
 }
 
+/*
+  WITH A LEAD (the page's lens and Mine | All, unified workflow) the chips that are on start after
+  it, and on a phone the lead and one lit chip with Clear all are wider than the screen. What is on
+  still never scrolls out of sight: the strip moves just far enough to show the chips that are on
+  and Clear all, and no further than the first of them, so as much of the lead stays in view as
+  fits. With nothing on it goes back to its start.
+*/
+function keepOnInView(el: HTMLElement, scrolled: { current: boolean }): void {
+  const on = el.querySelectorAll<HTMLElement>('[data-filter-preset][aria-pressed="true"], [data-filter-not-me], [data-filter-chip]');
+  let target = 0;
+  if (on.length > 0) {
+    const frame = el.getBoundingClientRect();
+    const at = (x: number) => x - frame.left + el.scrollLeft;
+    const clear = el.querySelector<HTMLElement>("[data-filter-clear]");
+    const clearWidth = clear ? clear.getBoundingClientRect().width : 0;
+    const end = at(on[on.length - 1]!.getBoundingClientRect().right) + clearWidth + 12;
+    target = Math.max(0, Math.min(end - el.clientWidth, at(on[0]!.getBoundingClientRect().left) - 12));
+  }
+  if (Math.abs(el.scrollLeft - target) > 1) el.scrollLeft = target;
+  scrolled.current = target !== 0;
+}
+
 /** "Which of these is you?" — asked once, the first time "My tasks" is tapped. */
 function WhoAmI({
   rows,
@@ -230,11 +252,23 @@ export function FilterChipStrip({
    * whole page, and the text chip changes on every keystroke of a search.
    */
   const scrolled = useRef(false);
+  const led = lead !== undefined;
   useLayoutEffect(() => {
-    if (!strip.current || !scrolled.current) return;
-    strip.current.scrollLeft = 0;
-    scrolled.current = false;
-  }, [onSignature]);
+    const el = strip.current;
+    if (!el) return;
+    if (!led) {
+      if (!scrolled.current) return;
+      el.scrollLeft = 0;
+      scrolled.current = false;
+      return;
+    }
+    keepOnInView(el, scrolled);
+    // The list portals Mine | All into the lead after this strip has drawn: it moves the chips, so look again.
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => keepOnInView(el, scrolled));
+    observer.observe(el, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [onSignature, led]);
 
   /** One quick filter. "My tasks" with nobody known as "me" asks first, once, then filters. */
   const renderPreset = (preset: FilterPreset) => {
@@ -268,7 +302,7 @@ export function FilterChipStrip({
       onScroll={(event) => (scrolled.current = event.currentTarget.scrollLeft !== 0)}
       data-filter-chips
       role="toolbar"
-      aria-label="Quick filters"
+      aria-label={led ? "Views and quick filters" : "Quick filters"}
       data-variant={variant}
       className={cn(
         "staple-momentum staple-no-scrollbar flex items-center gap-1.5",
