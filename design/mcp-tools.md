@@ -34,7 +34,7 @@ Every tool, by area:
 | Execution telemetry and budget | `list_attempts`, `get_attempt`, `get_budget`, `list_budget_samples`, `record_budget_sample`, `forget_budget_samples` |
 | [Cloud sync](../docs/cloud-sync.md) | `cloud_status`, `conflict_list`, `conflict_resolve` |
 | Workspaces and the hub | `init`, `hub_overview`, `cross_link`, `cross_unlink`, `hub_unregister`, `hub_prune` |
-| [MCP Apps views](#mcp-apps-views) | `show_about`, `show_ticket`, `show_progress`, `show_queue` |
+| [MCP Apps views](#mcp-apps-views) | `show_about`, `show_ticket`, `show_progress`, `show_queue`, `show_thread` |
 
 ## Changing an estimate
 
@@ -571,6 +571,37 @@ asOf}`. Its text lists the lanes as prose.
   A Sent mark lasts until the lanes are read again: a ticket nobody took offers Take again.
 - Only `show_queue` declares the queue view. `inbox` and `list_queue` are the agent's
   reads and declare none.
+
+`show_thread {thread? | refs?, after?, limit?, ws?}` answers `{thread}`, built by `threadCard`
+in `src/mcp-thread-snapshot.ts`: the `thread_snapshot` page (`{asOf, workspace, kind,
+collection, page, counts, items, unresolved}`, `src/core/thread-snapshot.ts`) plus `url` and
+`destinations`, the workspace's web UI page (`<base>?ws=<workspace>`) on every configured
+destination, token-free, as the other cards carry them. Its text is the snapshot's text, the
+Open in Staple lines and how to inspect an item.
+
+- The read is `thread_snapshot`'s: one bounded page, a saved item's first read records its
+  write-once baseline in this machine's hub, nothing else is written and no provider is
+  called. `readOnlyHint: true`, like `thread_snapshot`.
+- The view groups the page as Decisions and blockers (`needs_you`, `blocked`), Changed,
+  Unchanged (Other items on a one-off list) and Not readable (`missing`), folding a group
+  past six rows over rows it already holds. Load more calls `show_thread` with `after:
+  page.next` and appends.
+- Everything else goes through the host on a click: Refresh (`show_thread`, first page), the
+  + field (`follow_items {thread, refs: [ref]}`, then a refresh when it added), Stop tracking
+  (`unfollow_items {thread: {collection}, refs: [id]}`; the row leaves the list, nothing
+  else changes), Mark read (`mark_thread_read` with each shown item's `position`). Writes
+  name the saved selection by its key; an unbound conversation's first Track names its
+  `binding` and the card carries the key it returns.
+- A row opens its item inside the card from the loaded facts; a ticket then reads
+  `show_ticket {ref}` once for its criteria, gate and figures (reused on Back and reopen; the
+  item's snapshot time reads it again), and an item with unacknowledged changes is marked
+  read (`mark_thread_read`). Back restores the selected row, its focus, and the groups and
+  disclosures the person opened. A refused read shows Try again, Stop tracking and Back.
+- Without `serverTools` the card is read-only (rows still open from what was loaded); after
+  `ui/resource-teardown` its buttons go and it says to ask for a fresh card. A failed
+  refresh keeps the snapshot on screen with its unread changes.
+- Only `show_thread` declares the thread view. `thread_snapshot` and `list_thread` are the
+  agent's reads and declare none.
 
 ### A person's decision from a view
 

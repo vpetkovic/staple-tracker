@@ -286,8 +286,9 @@ own. After it, the agent calls `follow_items` with the same `thread` and the ref
 `thread_snapshot` answers "where are we here?" for one page of what a conversation
 follows (named by `thread` as above): what needs you (a pending gate, a review, an idea's open
 questions), what is blocked, what changed since you last read it, then the rest, and
-last anything that has gone. It has no view of its own yet; any client gets it as
-text. On a fictional demo workspace, after a gate, a status change, a late comment and
+last anything that has gone. `show_thread` draws the same page as the
+[In this thread card](#the-in-this-thread-card); `thread_snapshot` is the agent's
+read and any client gets it as text. On a fictional demo workspace, after a gate, a status change, a late comment and
 new pull request checks:
 
 ```text
@@ -323,6 +324,36 @@ Changed since the last read:
 
 The read positions stay on this machine with the list; they never sync, and the
 tracker is not written.
+
+## The In this thread card
+
+`show_thread` shows what this conversation follows as a card of its own, separate
+from the queue: **Decisions and blockers** first (a pending gate, a review, an idea's
+open questions, blocked work), then **Changed** since your last read with a count of
+what is new on each row, then **Unchanged**, then anything **Not readable**. It takes
+the same `thread` (or `refs` for a one-off list) as `thread_snapshot`.
+
+- **+** opens a field: type a ticket, an idea number or a linked pull request's
+  link and press **Track**. The client asks first; the card then reads the list
+  again with the new row. Tracking something already tracked says so and adds
+  nothing.
+- **Open a row** to see the item inside the card: its status, gate, blockers, open
+  questions, milestone figures, pull requests with their checks and age, and what
+  changed. A ticket is then read once more for its criteria and time figures.
+  **Back** returns to the list on the same row, with the keyboard on it and the
+  sections you opened still open. Rows keep their place until you refresh.
+- **Stop tracking** (on an item, or on a row that can no longer be read) removes it
+  from this conversation only. The ticket, its gate, the queue and other
+  conversations are untouched.
+- **Mark read** clears the changes the card shows; opening a changed item does
+  too. A refresh never does.
+- A long list folds each group after six rows (opening them asks nothing) and
+  loads the next page with **Load more**, one read.
+- If a ticket can't be read when you open it, the card says why and offers
+  **Try again**, **Stop tracking** and **Back to the list**. A failed refresh keeps
+  the card as it was, unread changes included. A client that lets cards call no
+  tools shows the list read-only; a card the client closed turns its buttons off
+  and tells you to ask for a fresh one.
 
 ## What a view can reach
 

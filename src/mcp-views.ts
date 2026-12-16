@@ -54,6 +54,12 @@ export const VIEWS: readonly ViewDefinition[] = [
     description:
       "The pickup queue in lanes: Ready in pickup order, Gated with the gate's owner, In progress with each holder and its attempt. Take posts \"Work <REF>\" into the thread; Approve on a gated row calls the app-only approve_gate_from_view through the host, recorded under the person. Shows the one row checkout accepts under a strict queue.",
   },
+  {
+    name: "thread",
+    title: "In this thread",
+    description:
+      "What one conversation follows: decisions and blockers, then what changed since the last read, then the rest. Track and stop tracking items, refresh, mark changes read, and open a row inside the card with Back to the same row; every write goes through the host.",
+  },
 ];
 
 export function viewUri(name: string): string {

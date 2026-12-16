@@ -197,6 +197,7 @@ an agent calls them.
 | `show_ticket` | One ticket as a card: status, criteria, gate, attempt, branch, time, its own pull requests, a parent's subtree pull requests, and a link to it | `ui://staple/ticket` | no |
 | `show_progress` | One ticket's current attempt: its milestones, time against the estimate, last activity | `ui://staple/progress` | no |
 | `show_queue` | The pickup queue in lanes: Ready in pickup order, Gated with the owner, In progress with who holds what | `ui://staple/queue` | no |
+| `show_thread` | What this conversation follows as the In this thread card: decisions and blockers, what changed since the last read, the rest; track, stop tracking, mark read and open items inside the card | `ui://staple/thread` | no (an item's first read records its baseline on this machine) |
 
 `checkout_task` draws the same ticket card (its answer carries it as `ticket`), so the
 ticket an agent claims shows in the thread without an extra call. A view never calls a

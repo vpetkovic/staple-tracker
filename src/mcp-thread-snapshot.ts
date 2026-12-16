@@ -20,6 +20,9 @@ import {
 } from "./core/thread-selections.js";
 import { StapleError } from "./core/types.js";
 import { assertThreadInput, threadInputSchema, type ThreadInput } from "./mcp-threads.js";
+import { destinationLinks, destinationLines, preferredLink, type OpenDestinationLinks } from "./core/ui-destinations.js";
+import { asUiDestinations, uiDestinations } from "./mcp-ticket-card.js";
+import { viewToolMeta } from "./mcp-views.js";
 
 type Fail = (error: unknown) => { content: Array<{ type: "text"; text: string }>; isError: true };
 
@@ -56,11 +59,53 @@ function selectionFor(selections: ThreadSelections, thread: ThreadInput): Thread
   return binding ? selections.findByBinding(binding) : selections.require(thread.collection!.trim());
 }
 
+/** `<base>?ws=<slug>`: the web UI's page for one workspace. */
+export function workspaceUrl(base: string, workspace: string): string {
+  const url = new URL(base);
+  url.searchParams.set("ws", workspace);
+  return url.href;
+}
+
+/** What the thread card shows: the snapshot, and where Open in Staple takes the workspace. */
+export type ThreadCard = ThreadSnapshot & { url: string | null; destinations: OpenDestinationLinks };
+
+export function threadCard(snapshot: ThreadSnapshot, ui = uiDestinations()): ThreadCard {
+  const destinations = destinationLinks(asUiDestinations(ui), (base) => workspaceUrl(base, snapshot.workspace));
+  return { ...snapshot, url: preferredLink(destinations), destinations };
+}
+
+/** The card as prose, for a host without views: the snapshot's facts, the links, and how to act on them. */
+export function threadCardText(card: ThreadCard): string {
+  const lines = [threadSnapshotText(card), ...destinationLines(card.destinations)];
+  const first = card.items.find((item) => item.issue !== null)?.issue?.identifier;
+  if (first) lines.push(`To inspect an item, ask for it ("show ${first}"); to stop following one, unfollow_items.`);
+  return lines.join("\n");
+}
+
+/** Read the snapshot a thread or refs input names: the read thread_snapshot and show_thread share. */
+function readSnapshot(store: WorkspaceStore, input: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number }): ThreadSnapshot {
+  const { thread, refs, after, limit } = input;
+  if ((thread === undefined) === (refs === undefined)) throw new StapleError("validation", "Pass exactly one of thread or refs.");
+  if (refs !== undefined) {
+    const { items, missing } = resolveReferences(store, refs);
+    return threadSnapshot(store, { kind: "list", items, unresolved: missing }, { after, limit });
+  }
+  const selections = ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
+  try {
+    const collection = selectionFor(selections, thread!);
+    return collection
+      ? threadSnapshot(store, { kind: "selection", selections, key: collection.key, bound: collection.bound }, { after, limit })
+      : threadSnapshot(store, { kind: "list", items: [] }, { after, limit, unbound: true });
+  } finally {
+    selections.close();
+  }
+}
+
 export function registerThreadSnapshotTools(
   server: McpServer,
-  helpers: { storeFor: (ws?: string) => WorkspaceStore; wsSchema: z.ZodTypeAny; fail: Fail },
+  helpers: { storeFor: (ws?: string) => WorkspaceStore; wsSchema: z.ZodTypeAny; fail: Fail; destinationsShape: z.ZodTypeAny },
 ): void {
-  const { storeFor, wsSchema, fail } = helpers;
+  const { storeFor, wsSchema, fail, destinationsShape } = helpers;
 
   server.registerTool(
     "thread_snapshot",
@@ -85,24 +130,45 @@ export function registerThreadSnapshotTools(
     },
     ({ thread, refs, after, limit, ws }: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number; ws?: string }) => {
       try {
-        if ((thread === undefined) === (refs === undefined)) throw new StapleError("validation", "Pass exactly one of thread or refs.");
-        const store = storeFor(ws);
-        let snapshot: ThreadSnapshot;
-        if (refs !== undefined) {
-          const { items, missing } = resolveReferences(store, refs);
-          snapshot = threadSnapshot(store, { kind: "list", items, unresolved: missing }, { after, limit });
-        } else {
-          const selections = ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
-          try {
-            const collection = selectionFor(selections, thread!);
-            snapshot = collection
-              ? threadSnapshot(store, { kind: "selection", selections, key: collection.key, bound: collection.bound }, { after, limit })
-              : threadSnapshot(store, { kind: "list", items: [] }, { after, limit, unbound: true });
-          } finally {
-            selections.close();
-          }
-        }
+        const snapshot = readSnapshot(storeFor(ws), { thread, refs, after, limit });
         return { content: [{ type: "text" as const, text: threadSnapshotText(snapshot) }], structuredContent: { snapshot } };
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "show_thread",
+    {
+      description:
+        "Show the person what this conversation follows, as the In this thread card: decisions and blockers first (a pending gate, a review, an idea's open questions, blocked work), then what changed since their last read, then the rest; distinct from the workspace queue (show_queue). The same page thread_snapshot reads, with the workspace's Open in Staple link. In a host with MCP Apps the person can track another item, stop tracking one, refresh, mark changes read, and open a row inside the card (Back returns to the same row); every write goes through the host, which may ask them first. Any other host gets the same facts as text. Name the selection with thread (binding or collection), or pass refs for a one-off list that keeps no read history. Display only: call it when a person asks what this conversation is tracking, what changed or what needs them here. Do not call it in a loop to keep a card current: the card refreshes on a click.",
+      inputSchema: {
+        thread: threadInputSchema.optional(),
+        refs: z
+          .array(z.string())
+          .max(MAX_EXPLICIT_REFERENCES)
+          .optional()
+          .describe("A one-off list instead of a saved selection: identifiers, ids, idea numbers or linked pull request URLs"),
+        after: z.number().optional().describe("The page.next of the previous page"),
+        limit: z.number().optional().describe(`Page size, default 50, at most ${THREAD_PAGE_MAX}`),
+        ws: wsSchema,
+      },
+      outputSchema: {
+        thread: snapshotShape.extend({
+          url: z.string().nullable().describe("The web UI's workspace page on the preferred destination; null when STAPLE_UI_URL=off or the reader chooses"),
+          destinations: destinationsShape,
+        }),
+      },
+      // As thread_snapshot: the tracker is never written; a saved item's first read records its
+      // write-once baseline on this machine.
+      annotations: { title: "Show thread", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: viewToolMeta("thread"),
+    },
+    ({ thread, refs, after, limit, ws }: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number; ws?: string }) => {
+      try {
+        const card = threadCard(readSnapshot(storeFor(ws), { thread, refs, after, limit }));
+        return { content: [{ type: "text" as const, text: threadCardText(card) }], structuredContent: { thread: card } };
       } catch (error) {
         return fail(error);
       }

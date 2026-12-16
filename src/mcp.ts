@@ -5134,7 +5134,7 @@ server.registerTool(
 
 registerBudgetTools(server, { run });
 registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
-registerThreadSnapshotTools(server, { storeFor, wsSchema, fail });
+registerThreadSnapshotTools(server, { storeFor, wsSchema, fail, destinationsShape: openDestinationsShape });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
