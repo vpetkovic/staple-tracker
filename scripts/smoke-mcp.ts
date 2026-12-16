@@ -111,8 +111,9 @@ try {
   const tools = await rpc("tools/list", {});
   // Following work in a conversation added follow_items, unfollow_items and list_thread: 95, and
   // what changed since the last read added thread_snapshot and mark_thread_read: 97, and the In
-  // this thread card added show_thread: 98.
-  assert(tools.tools.length === 98, `tools/list exposes ${tools.tools.length} tools`);
+  // this thread card added show_thread: 98, and planning from the card added the app-only
+  // capture_idea_from_view, ask_question_from_view and answer_question_from_view: 101.
+  assert(tools.tools.length === 101, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -999,7 +1000,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 98,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 101,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1039,8 +1040,9 @@ try {
   // ticket's worklog and branch, 80, and convert_to_idea turns one workspace's ticket into an idea, 81, and import_idea creates one in a workspace from a file, 82.
   // follow_items, unfollow_items and list_thread follow work in one workspace's conversation, 85,
   // and thread_snapshot and mark_thread_read read and acknowledge its followed items, 87.
-  // show_thread draws one workspace's conversation as the In this thread card, 88.
-  assert(wsTargetable.length === 88, `88 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // show_thread draws one workspace's conversation as the In this thread card, 88. The card's
+  // capture_idea_from_view, ask_question_from_view and answer_question_from_view plan in one, 91.
+  assert(wsTargetable.length === 91, `91 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these two
   // away from the model: both declare MCP Apps visibility ["app"] and take no actor.
   for (const name of ["approve_gate_from_view", "request_changes_from_view"]) {
