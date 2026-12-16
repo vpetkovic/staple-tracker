@@ -21,9 +21,7 @@ import {
   disclosure,
   duration,
   h,
-  icon,
   mark,
-  openInStaple,
   replaceKeepingFocus,
   resultText,
   snapshotControl,
@@ -32,7 +30,7 @@ import {
   type IconName,
   type ViewHost,
 } from "../shared/runtime.js";
-import { openInStapleButtons } from "../shared/open-in-staple.js";
+import { openInStaple } from "../shared/open-in-staple.js";
 
 type Kind = "started" | "milestone" | "paused" | "resumed" | "interrupted" | "ended" | "comment";
 
@@ -99,8 +97,6 @@ const reading = {
   open: new Set<string>(),
   /** Which read is current: a read that answers after another ticket arrived changes nothing. */
   token: 0,
-  /** Why the host did not open Open in Staple's link; null otherwise. */
-  openRefused: null as string | null,
 };
 
 /** How many entries the activity shows before the rest fold away. */
@@ -393,40 +389,11 @@ function activitySection(progress: Progress, lead: Entry | null, view: ViewHost)
   );
 }
 
-function openButtons(progress: Progress, view: ViewHost): HTMLElement[] {
-  // Both a local and a tailnet address and no preference: one button per destination.
-  if (!progress.url) {
-    return openInStapleButtons(progress, progress.identifier, (url) => {
-      view.openLink(url).then(
-        (opened) => {
-          if (!opened) {
-            reading.openRefused = "The host did not open the link.";
-            rerender();
-          }
-        },
-        (error: unknown) => {
-          reading.openRefused = `The host did not open the link: ${error instanceof Error ? error.message : String(error)}`;
-          rerender();
-        },
-      );
-    }, "view-button view-open");
-  }
-  return [openInStaple({
-    url: progress.url,
-    host: view,
-    what: "this ticket",
-    refused: (why) => {
-      reading.openRefused = why;
-      rerender();
-    },
-  })];
-}
-
 function render(progress: Progress, view: ViewHost): void {
   host = view;
   if (progress.identifier !== reading.identifier) {
     // A read out for the ticket before stops counting: this one has its own Refresh.
-    Object.assign(reading, { identifier: progress.identifier, failed: null, open: new Set<string>(), inFlight: false, openRefused: null, token: reading.token + 1 });
+    Object.assign(reading, { identifier: progress.identifier, failed: null, open: new Set<string>(), inFlight: false, token: reading.token + 1 });
   }
   shown = progress;
   const lead = newestMilestone(progress);
@@ -437,7 +404,7 @@ function render(progress: Progress, view: ViewHost): void {
     canRead: view.canCallTools !== false && !reading.tornDown,
     onRefresh: () => void refresh(),
   });
-  const open = openButtons(progress, view);
+  const open = openInStaple({ links: progress, what: progress.identifier, host: view, live: !reading.tornDown, rerender });
   replaceKeepingFocus(
     root,
     h(
@@ -453,8 +420,9 @@ function render(progress: Progress, view: ViewHost): void {
         "header",
         { class: "card-bar" },
         h("div", { class: "card-bar-lead" }, h("span", { class: "view-ref progress-id" }, progress.identifier)),
-        h("div", { class: "card-tools" }, snapshot, ...open),
+        h("div", { class: "card-tools" }, snapshot, open.control),
       ),
+      open.chooser,
       h("h1", { class: "card-title progress-title" }, progress.title),
       attemptLine(progress, view),
       leadSection(progress, lead, view),
@@ -464,9 +432,7 @@ function render(progress: Progress, view: ViewHost): void {
         "footer",
         { class: "card-foot" },
         liveLine(progress, view),
-        reading.openRefused
-          ? h("p", { class: "view-note progress-open-note", role: "status", "data-tone": "error", "data-action-note": "" }, icon("alert"), h("span", {}, reading.openRefused))
-          : null,
+        open.note,
       ),
     ),
   );

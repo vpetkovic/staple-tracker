@@ -113,8 +113,9 @@ try {
   // what changed since the last read added thread_snapshot and mark_thread_read: 97, and the In
   // this thread card added show_thread: 98, planning from the card added the app-only
   // capture_idea_from_view, ask_question_from_view and answer_question_from_view: 101, and its
-  // app-only comment_from_view and edit_from_view: 103.
-  assert(tools.tools.length === 103, `tools/list exposes ${tools.tools.length} tools`);
+  // app-only comment_from_view and edit_from_view: 103. Open in Staple's Remember on this machine
+  // added the app-only set_open_destination_from_view: 104.
+  assert(tools.tools.length === 104, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -1001,7 +1002,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 103,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 104,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1055,6 +1056,7 @@ try {
     "capture_idea_from_view",
     "ask_question_from_view",
     "answer_question_from_view",
+    "set_open_destination_from_view",
   ]) {
     const tool = coldTools.tools.find((t: any) => t.name === name);
     assert(

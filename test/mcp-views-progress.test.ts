@@ -334,7 +334,7 @@ describe.skipIf(Boolean(reason))("the progress view in a host", () => {
     });
   }
 
-  it("offers the local and tailnet destinations as two buttons when nobody chose, and opens the one clicked", async () => {
+  it("asks where when both destinations are configured and nobody chose, and opens the one picked", async () => {
     const tailnet = "https://studio.example.ts.net/";
     updateConfig(process.env.STAPLE_HOME!, { port: 4998, tailnetUrl: tailnet });
     try {
@@ -342,8 +342,10 @@ describe.skipIf(Boolean(reason))("the progress view in a host", () => {
       const view = await renderView(browser!, client, await loadView(client, "show_progress", { ref: refs.worked }), { theme: "light", width: WIDTH });
       try {
         expectPainted(await measurePaint(view), "light", WIDTH);
-        expect(await view.frame.locator('[data-action="open"]').allInnerTexts()).toEqual(["Open on tailnet ↗", "Open locally ↗"]);
-        await view.frame.locator('[data-destination="local"]').click();
+        expect(await view.frame.locator('[data-action="open"]').count()).toBe(0);
+        await view.frame.locator('[data-action="open-choose"]').click();
+        await view.frame.locator('[data-action="open-remember"]').uncheck();
+        await view.frame.locator('[data-action="open-choice"][data-destination="local"]').click();
         await expect.poll(async () => (await view.record()).links).toEqual([`http://127.0.0.1:4998/?ws=${slug}&issue=${refs.worked}`]);
       } finally {
         await view.context.close();

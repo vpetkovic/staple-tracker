@@ -411,7 +411,8 @@ describe("the installed binary, run from outside this repository", () => {
     // The In this thread card added show_thread (98).
     // Planning from the card added capture_idea_from_view, ask_question_from_view and answer_question_from_view (101).
     // Comment and edit from the card added comment_from_view and edit_from_view (103).
-      expect(tools).toHaveLength(103);
+    // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
+      expect(tools).toHaveLength(104);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

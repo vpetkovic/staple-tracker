@@ -18,7 +18,7 @@
  * Only the newest {@link TIMELINE_LIMIT} entries are sent; `earlier` counts the rest, so a
  * long attempt never grows the payload a view polls for.
  */
-import { destinationLines, formatDuration, ticketDestinations, uiDestinations } from "./mcp-ticket-card.js";
+import { destinationLines, formatDuration, opensInPlan, ticketDestinations, uiDestinations } from "./mcp-ticket-card.js";
 import { preferredLink, type OpenDestinationLinks, type UiDestinations } from "./core/ui-destinations.js";
 import type { WorkspaceStore } from "./core/store.js";
 import { nowIso, type IssueComment } from "./core/types.js";
@@ -99,7 +99,7 @@ const words = (value: string): string => value.replace(/_/g, " ");
 /** Everything the progress view shows, for one ticket. */
 export function ticketProgress(store: WorkspaceStore, ref: string, ui: UiDestinations | string | null = uiDestinations(), now: string = nowIso()): TicketProgress {
   const issue = store.getIssue(ref);
-  const destinations = ticketDestinations(ui, store.slug, issue.identifier);
+  const destinations = ticketDestinations(ui, store.slug, issue.identifier, opensInPlan(issue));
   const status = store.getStatuses().find((candidate) => candidate.id === issue.status);
   const summary = store.attemptSummary(issue.id);
   const shown = summary.current ?? summary.last;
