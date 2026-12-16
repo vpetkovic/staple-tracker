@@ -24,6 +24,7 @@ import { PACE_TONE, PACE_WORDS, paceText, shownPace, unplannedText } from "@/lib
 import { statusCategory, statusLabel } from "@/lib/settings";
 import type { EffectiveQueueRow, IssueDetail, MilestoneListRow, MilestoneState, MilestoneSummary, MilestoneView } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useFieldText } from "@/lib/unified-workflow";
 import { ProgressStrip } from "@/views/ProgressStrip";
 import { Flag } from "@/views/plan/plan-parts";
 import { cancelledSentence, dueText, nextSentence, progressSegments, progressSentence, riskSentence, shownState, waitBreakdown } from "./milestone-plain";
@@ -251,6 +252,7 @@ export function AddWorkForm({
   const [ref, setRef] = useState("");
   const [note, setNote] = useState("");
   const [sent, setSent] = useState(false);
+  const fieldText = useFieldText("text-label");
   useEffect(() => {
     if (!sent || busy) return;
     setSent(false);
@@ -274,7 +276,7 @@ export function AddWorkForm({
         readOnly={busy}
         aria-busy={busy || undefined}
         onChange={(event) => setRef(event.target.value)}
-        className="h-8 min-h-0 text-label"
+        className={cn("h-8 min-h-0", fieldText)}
       />
       <Input
         value={note}
@@ -282,7 +284,7 @@ export function AddWorkForm({
         placeholder="Why it is here (optional)"
         readOnly={busy}
         onChange={(event) => setNote(event.target.value)}
-        className="h-8 min-h-0 text-label"
+        className={cn("h-8 min-h-0", fieldText)}
       />
       {failure && !busy ? (
         <p role="alert" className="m-0 text-label text-[var(--plain-risk-fg)]" data-milestone-add-error="">

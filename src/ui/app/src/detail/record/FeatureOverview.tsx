@@ -35,6 +35,7 @@ import { featureFacts, stateGlyphModel } from "./record-model";
 import { plannedTotal, type WorkSection } from "./feature-work-model";
 import { goalAndAcceptance, latestDecisions, NEXT_UP_SHOWN, openQuestions, overviewLayout, startedLists, whatShipped, type WaitingOn } from "./feature-overview-model";
 import { startScaffold, useFeatureWork } from "./use-feature-work";
+import { BUTTON_TAP } from "./record-taps";
 
 export function FeatureOverview({ detail, workspace, onAuthError, refresh }: TabProps) {
   const session = useSession();
@@ -162,7 +163,7 @@ function StartedOverview({
                   <p className="m-0 text-body">{question}</p>
                   <p className="m-0 text-label text-text-tertiary">Open question on the plan</p>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => openDetailTab("plan")}>
+                <Button size="sm" variant="outline" className={BUTTON_TAP} onClick={() => openDetailTab("plan")}>
                   Answer
                 </Button>
               </div>
@@ -350,6 +351,7 @@ function PlanButton({ item, onRun, primary = false, label }: { item: PlanItem | 
       disabled={Boolean(item.disabledReason) || !item.call}
       title={item.disabledReason}
       data-overview-action={item.id}
+      className={BUTTON_TAP}
       onClick={() => onRun(item)}
     >
       {label ?? item.label}
@@ -431,7 +433,7 @@ function ReadyToScaffold({
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           {scaffold ? (
-            <Button size="sm" disabled={Boolean(held)} title={held ?? undefined} onClick={onScaffold} data-overview-action="scaffold">
+            <Button size="sm" className={BUTTON_TAP} disabled={Boolean(held)} title={held ?? undefined} onClick={onScaffold} data-overview-action="scaffold">
               Scaffold
             </Button>
           ) : null}

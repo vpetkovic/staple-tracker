@@ -3,9 +3,10 @@
  * header are drawn, the same in every lens, the drawer and the Milestones view. Presentation
  * only: every count, unit, percent, state and flag is the server's.
  */
-import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
 import { Input } from "@/components/ui/input";
 import { holdChip, holdNames, type HorizonData, type IdeaData, type IdeaState, type PlanUnits } from "@/lib/plan-types";
+import { useFieldText } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
 import { STATE_WORDS } from "@/detail/plan-record";
 import { ShippedCheck, ShippedMark } from "@/detail/ShippedMark";
@@ -337,4 +338,13 @@ export function Progress({ percent, complete = true, className }: { percent: num
       </span>
     </div>
   );
+}
+
+/**
+ * A horizon's native date field, at the page's 12px; 16px below `md` while the unified workflow is
+ * on, so focusing it never zooms a phone. `after`: classes that follow the size, in the order the
+ * field always had them.
+ */
+export function DateField({ className, after, ...props }: Omit<ComponentProps<"input">, "type"> & { after?: string }) {
+  return <input type="date" {...props} className={cn(className, useFieldText("text-label"), after)} />;
 }

@@ -126,7 +126,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
       }),
   };
   return (
-    <div className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={ALL_WORKSPACES} data-plan-all="">
+    <div className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={ALL_WORKSPACES} data-plan-all="" data-touch-reach="">
       <div className="flex min-h-[49px] flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @min-[620px]/plan:flex-nowrap" data-plan-bar>
         <FeaturesLensControl lens={lens} onLens={setLens} ideas={ideas} />
         <span aria-hidden className="ms-auto" />

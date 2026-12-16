@@ -21,3 +21,26 @@
     animation: none;
   }
 }
+
+/*
+ * The tab strip under a finger. The app's touch floor (44px on every button) would stretch each
+ * tab past the 32px strip, which scrolls sideways and so clips it, frame and reach alike. Here a
+ * tab keeps its desk size and the strip is 46px tall, room for each tab's 44px invisible area
+ * (centred, inside the strip's 3px top and 5px underline padding) without clipping it.
+ */
+@media (pointer: coarse) {
+  .staple-record-scroll [data-record-tabs] [role="tablist"] {
+    height: 46px;
+  }
+  .staple-record-scroll [data-record-tabs] [role="tab"] {
+    min-height: 0;
+  }
+  .staple-record-scroll [data-record-tabs] [role="tab"]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(50% - 22px);
+    height: 44px;
+  }
+}
