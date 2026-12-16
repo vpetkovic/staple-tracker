@@ -336,8 +336,9 @@ describe("tool inventory", () => {
   // set_branch: 88 -> 89. The one-call handoff added checkpoint: 89 -> 90. Creating an idea from a
   // file added import_idea: 91 -> 92. Following work in a conversation added follow_items,
   // unfollow_items and list_thread: 92 -> 95. What changed since the last read added
-  // thread_snapshot and mark_thread_read: 95 -> 97. The In this thread card added show_thread: 97 -> 98.
-  it("exposes exactly these 98 tools with these annotations and output schemas", async () => {
+  // thread_snapshot and mark_thread_read: 95 -> 97. The In this thread card added show_thread: 97 -> 98. Planning from the card added the app-only
+  // capture_idea_from_view, ask_question_from_view and answer_question_from_view: 98 -> 101.
+  it("exposes exactly these 101 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -1173,6 +1174,26 @@ describe("tool inventory", () => {
         name: "mark_thread_read",
         annotations: { title: "Mark thread read", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
+      },
+      /**
+       * A person planning from the In this thread card: app-only, recorded under the machine's
+       * humanName, never STAPLE_AGENT. Capture and Ask are idempotent (a draft key, an open
+       * question); an answer names the question it answers and is refused once it is answered.
+       */
+      {
+        name: "capture_idea_from_view",
+        annotations: { title: "Capture idea (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+        hasOutputSchema: false,
+      },
+      {
+        name: "ask_question_from_view",
+        annotations: { title: "Ask a question (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+        hasOutputSchema: false,
+      },
+      {
+        name: "answer_question_from_view",
+        annotations: { title: "Answer a question (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
+        hasOutputSchema: false,
       },
     ]);
   });
@@ -2187,6 +2208,11 @@ describe("tool response shapes (31/31)", () => {
       "mark_thread_read",
       // The In this thread card: pinned in test/mcp-views-thread.test.ts, shape, text and view.
       "show_thread",
+      // Planning from the card: pinned in test/mcp-plan-view-actions.test.ts (person, visibility,
+      // idempotence, refusals) and through the view in test/mcp-views-thread.test.ts.
+      "capture_idea_from_view",
+      "ask_question_from_view",
+      "answer_question_from_view",
     ]);
     expect([...covered].sort()).toEqual([...tools].sort());
   });

@@ -23,6 +23,16 @@ import { assertThreadInput, threadInputSchema, type ThreadInput } from "./mcp-th
 import { destinationLinks, destinationLines, preferredLink, type OpenDestinationLinks } from "./core/ui-destinations.js";
 import { asUiDestinations, uiDestinations } from "./mcp-ticket-card.js";
 import { viewToolMeta } from "./mcp-views.js";
+import { configuredHumanName } from "./mcp-view-actions.js";
+
+/** This machine's person, or null when unset or unreadable: a read never fails on it. */
+function personName(): string | null {
+  try {
+    return configuredHumanName();
+  } catch {
+    return null;
+  }
+}
 
 type Fail = (error: unknown) => { content: Array<{ type: "text"; text: string }>; isError: true };
 
@@ -66,17 +76,58 @@ export function workspaceUrl(base: string, workspace: string): string {
   return url.href;
 }
 
-/** What the thread card shows: the snapshot, and where Open in Staple takes the workspace. */
-export type ThreadCard = ThreadSnapshot & { url: string | null; destinations: OpenDestinationLinks };
+/** `<base>?ws=<slug>&view=plan`: the web UI's Plan, where a person's planning decisions are made. */
+export function planUrl(base: string, workspace: string): string {
+  const url = new URL(workspaceUrl(base, workspace));
+  url.searchParams.set("view", "plan");
+  return url.href;
+}
 
-export function threadCard(snapshot: ThreadSnapshot, ui = uiDestinations()): ThreadCard {
-  const destinations = destinationLinks(asUiDestinations(ui), (base) => workspaceUrl(base, snapshot.workspace));
-  return { ...snapshot, url: preferredLink(destinations), destinations };
+/**
+ * What the thread card shows: the snapshot, where Open in Staple takes the workspace and its
+ * Plan, how many queue rows are ready (null when the queue could not be read), and the person
+ * a plan write from the card is recorded under (null when this machine names nobody).
+ */
+export type ThreadCard = ThreadSnapshot & {
+  url: string | null;
+  destinations: OpenDestinationLinks;
+  plan: { url: string | null; destinations: OpenDestinationLinks };
+  queue: { ready: number } | null;
+  person: { name: string | null };
+};
+
+export function threadCard(
+  snapshot: ThreadSnapshot,
+  ui = uiDestinations(),
+  extra: { queueReady?: number | null; person?: string | null } = {},
+): ThreadCard {
+  const resolved = asUiDestinations(ui);
+  const destinations = destinationLinks(resolved, (base) => workspaceUrl(base, snapshot.workspace));
+  const plan = destinationLinks(resolved, (base) => planUrl(base, snapshot.workspace));
+  return {
+    ...snapshot,
+    url: preferredLink(destinations),
+    destinations,
+    plan: { url: preferredLink(plan), destinations: plan },
+    queue: typeof extra.queueReady === "number" ? { ready: extra.queueReady } : null,
+    person: { name: extra.person ?? null },
+  };
+}
+
+/** How many queue rows are ready to pick up, or null when the queue cannot be read here. One read. */
+export function readyCount(store: WorkspaceStore): number | null {
+  try {
+    return store.queue().effectiveQueue({}).rows.filter((row) => row.eligibility === "eligible").length;
+  } catch {
+    return null;
+  }
 }
 
 /** The card as prose, for a host without views: the snapshot's facts, the links, and how to act on them. */
 export function threadCardText(card: ThreadCard): string {
-  const lines = [threadSnapshotText(card), ...destinationLines(card.destinations)];
+  const lines = [threadSnapshotText(card)];
+  if (card.queue) lines.push(`Workspace queue: ${card.queue.ready} ready (show_queue shows it).`);
+  lines.push(...destinationLines(card.destinations));
   const first = card.items.find((item) => item.issue !== null)?.issue?.identifier;
   if (first) lines.push(`To inspect an item, ask for it ("show ${first}"); to stop following one, unfollow_items.`);
   return lines.join("\n");
@@ -111,7 +162,7 @@ export function registerThreadSnapshotTools(
     "thread_snapshot",
     {
       description:
-        "What a conversation follows and what changed on it since the reader last looked: one page of its tickets, epics, milestones, ideas and linked pull requests, ordered needs you (a pending gate, a review, an idea's open questions), blocked, changed, unchanged, then missing. Each item carries its status, gate, blockers, a milestone's progress, its pull requests' last-read checks with their age, and its changes since the last read: new comments (including ones synced in late), events, status, gate, progress and check changes. Name the selection with thread (binding or collection, as follow_items saved it), or pass refs for a one-off list that keeps no read history. list_thread lists what is followed; this adds what changed and what needs the person. The first read of a saved item records where its history starts (a baseline on this machine); later reads never move it, so a refresh or an older card cannot clear a change: only mark_thread_read does. Reads the cached provider copy and makes no provider call. Paged: pass page.next back as after.",
+        "What a conversation follows and what changed on it since the reader last looked: one page of its tickets, epics, milestones, ideas and linked pull requests, ordered needs you (a pending gate, a review, an idea's open questions), blocked, changed, unchanged, then missing. Each item carries its status, gate, blockers (named), an epic's children (counted, the first few named), a milestone's progress and criteria, an idea's number (kept once promoted), its pull requests' last-read checks with their age (a followed one with its records' review state in Staple), and its changes since the last read: new comments (including ones synced in late), events, status, gate, progress and check changes. Name the selection with thread (binding or collection, as follow_items saved it), or pass refs for a one-off list that keeps no read history. list_thread lists what is followed; this adds what changed and what needs the person. The first read of a saved item records where its history starts (a baseline on this machine); later reads never move it, so a refresh or an older card cannot clear a change: only mark_thread_read does. Reads the cached provider copy and makes no provider call. Paged: pass page.next back as after.",
       inputSchema: {
         thread: threadInputSchema.optional(),
         refs: z
@@ -142,7 +193,7 @@ export function registerThreadSnapshotTools(
     "show_thread",
     {
       description:
-        "Show the person what this conversation follows, as the In this thread card: decisions and blockers first (a pending gate, a review, an idea's open questions, blocked work), then what changed since their last read, then the rest; distinct from the workspace queue (show_queue). The same page thread_snapshot reads, with the workspace's Open in Staple link. In a host with MCP Apps the person can track another item, stop tracking one, refresh, mark changes read, and open a row inside the card (Back returns to the same row); every write goes through the host, which may ask them first. Any other host gets the same facts as text. Name the selection with thread (binding or collection), or pass refs for a one-off list that keeps no read history. Display only: call it when a person asks what this conversation is tracking, what changed or what needs them here. Do not call it in a loop to keep a card current: the card refreshes on a click.",
+        "Show the person what this conversation follows, as the In this thread card: decisions and blockers first (a pending gate, a review, an idea's open questions, blocked work), then what changed since their last read, then the rest; distinct from the workspace queue (show_queue). The same page thread_snapshot reads, with the workspace's Open in Staple link. In a host with MCP Apps the person can track another item, stop tracking one, refresh, mark changes read, and open a row inside the card (Back returns to the same row): an epic's children, a ticket's blockers, a milestone's criteria and a pull request's records open there too, and an idea shows its plan with Answer on each open question and Ask; New idea captures one and tracks it here. Plan writes are recorded under the machine's humanName. Every write goes through the host, which may ask them first. Any other host gets the same facts as text. Name the selection with thread (binding or collection), or pass refs for a one-off list that keeps no read history. Display only: call it when a person asks what this conversation is tracking, what changed or what needs them here. Do not call it in a loop to keep a card current: the card refreshes on a click.",
       inputSchema: {
         thread: threadInputSchema.optional(),
         refs: z
@@ -158,6 +209,11 @@ export function registerThreadSnapshotTools(
         thread: snapshotShape.extend({
           url: z.string().nullable().describe("The web UI's workspace page on the preferred destination; null when STAPLE_UI_URL=off or the reader chooses"),
           destinations: destinationsShape,
+          plan: z
+            .object({ url: z.string().nullable(), destinations: destinationsShape })
+            .describe("The workspace's Plan view (url on the preferred destination, and on each one), where planning decisions that are the person's are made"),
+          queue: z.object({ ready: z.number() }).nullable().describe("How many workspace queue rows are ready; null when the queue could not be read"),
+          person: z.object({ name: z.string().nullable() }).describe("Who a plan write from the card is recorded under: this machine's humanName, or null when unset"),
         }),
       },
       // As thread_snapshot: the tracker is never written; a saved item's first read records its
@@ -167,7 +223,8 @@ export function registerThreadSnapshotTools(
     },
     ({ thread, refs, after, limit, ws }: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number; ws?: string }) => {
       try {
-        const card = threadCard(readSnapshot(storeFor(ws), { thread, refs, after, limit }));
+        const store = storeFor(ws);
+        const card = threadCard(readSnapshot(store, { thread, refs, after, limit }), uiDestinations(), { queueReady: readyCount(store), person: personName() });
         return { content: [{ type: "text" as const, text: threadCardText(card) }], structuredContent: { thread: card } };
       } catch (error) {
         return fail(error);

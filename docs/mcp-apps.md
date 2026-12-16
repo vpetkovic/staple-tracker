@@ -146,6 +146,12 @@ answers and `events_since` all show it.
 An agent you ask to approve calls `approve_task` or `request_changes`, and that
 decision is recorded under the agent, as before.
 
+What you capture, ask and answer in the In this thread card goes through three
+more view-only tools, `capture_idea_from_view`, `ask_question_from_view` and
+`answer_question_from_view`. They record the write under your `humanName` and,
+with no gate owner to fall back on, refuse while it is unset; the card says so
+and shows the command. An agent plans with `capture_idea` and `update_idea`.
+
 **Where the line is.** Both tools declare MCP Apps `visibility: ["app"]`. A client
 that follows the standard lets the view call them and leaves them out of the
 agent's tool list, so the agent cannot click for you. The client enforces this,
@@ -342,6 +348,28 @@ the same `thread` (or `refs` for a one-off list) as `thread_snapshot`.
   changed. A ticket is then read once more for its criteria and time figures.
   **Back** returns to the list on the same row, with the keyboard on it and the
   sections you opened still open. Rows keep their place until you refresh.
+- **Related records open in the card too.** An epic lists its children (how many,
+  how many are resolved, and the first eight), a blocked ticket its blockers, a
+  milestone its criteria with whether each is met, not met or not known yet (and
+  why), and a followed pull request the records it is linked to with where each
+  stands in review. Open one and **Back** returns to the page you came from, on
+  that row, then to the list.
+- **Ideas.** Opening an idea reads its plan once: its stage, brief, goal, open
+  questions, decisions, breakdown and acceptance (the last three folded). Each open
+  question has **Answer**, also on the idea's row in the list: your answer is
+  recorded as a decision ("Answered by Mira Lane from the thread card: …") and the
+  question is resolved, in one write. **Ask** adds a question. Marking an idea
+  shaped, scheduling it and its dates stay yours in Staple's Plan, which the
+  idea's **Open** button takes you to. An idea that became an epic keeps its idea
+  number on its page, with **Review the plan** a click away.
+- **New idea**, in the **+** field, captures a raw idea and tracks it in this
+  conversation. A second click, or a retry of the same draft, adds nothing.
+- **Pull requests** show their state, checks and when this machine last read them,
+  each labelled unknown when the saved copy has none. A provider's own review
+  decision is not in that copy, so it reads unknown; the card makes no provider
+  call.
+- **Workspace queue · N ready**, in the footer, asks the agent to show the queue
+  card (`show_queue`).
 - **Stop tracking** (on an item, or on a row that can no longer be read) removes it
   from this conversation only. The ticket, its gate, the queue and other
   conversations are untouched.

@@ -665,6 +665,8 @@ export interface CaptureInput {
   plannedTarget?: string | null;
   /** The ticket whose work sparked it: kept on the idea and listed on the ticket (`plan-provenance.ts`). */
   sparkedBy?: string | null;
+  /** A retry with the same key answers the idea the first capture made instead of a second one. */
+  idempotencyKey?: string | null;
 }
 
 export interface IdeaPatch {
@@ -2353,11 +2355,14 @@ export class PlanStore {
           parent: input.parent ?? null,
           createdBy: actor,
           allowDuplicate: true,
+          idempotencyKey: input.idempotencyKey ?? null,
           // The ticket that sparked it rides in its own create, as a finding's origin does.
           ...(sparkedBy ? { originKind: SPARKED_ORIGIN_KIND, originId: sparkedOriginId(sparkedBy.id, ideaId) } : {}),
         },
         { plan: true, id: ideaId },
       );
+      // A retry of a committed capture (the same idempotency key) is answered with that idea, as it stands.
+      if (issue.id !== ideaId) return issue.id;
       const columns: Record<string, unknown> = { plan_maturity: maturity, plan_rank: this.nextRecordRank() };
       if (input.horizon) columns.plan_horizon_id = this.horizonRow(input.horizon).id;
       const window = {
