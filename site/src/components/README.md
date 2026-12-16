@@ -150,7 +150,7 @@ edges and the rules between its columns itself. Its pieces:
   band above the copy and one below.
 - The three steps are the spine of the page: the strip under the hero (`Steps`), the
   groups of the index, and the first line of every feature's kicker.
-- `Tour` is the walk-through. Its markup is nine sections in reading order, which is
+- `Tour` is the walk-through. Its markup is ten sections in reading order, which is
   what a phone shows: kicker, headline, scene, copy. Where the `PINNED` query matches (a
   landscape screen at least 1024 px wide and between 40 and 100 em tall; the heights are
   in `em` because the content grows with the reader's font size), the root element
@@ -218,7 +218,7 @@ restyle the part's classes (the minified CSS can reorder rules of equal weight).
 | `Install` | blend | The install command in a small terminal window with its copy button. |
 | `PlanFolder` | bento, blend | The folder of plans that point at each other, as a scene. |
 | `CompareTable`, `Planned` | bento, blend | The team's tracker beside staple (`--compare-label` is the width of the label column, a length), and the chip on what is planned. |
-| `content.tsx` | all three | The page title, the three steps, the nine features in three chapters, the comparison, the figures and the FAQ. |
+| `content.tsx` | all three | The page title, the three steps, the ten features in three chapters, the comparison, the figures and the FAQ. |
 
 ## Rules
 

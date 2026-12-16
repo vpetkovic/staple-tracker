@@ -119,7 +119,8 @@ export function tourProgress(stage: TourStage): string {
 /** The address each mission opens: the unified workflow's pages, by their view ids. */
 export function tourLocation(stage: TourStage, refs: TourRefs & {idea: string}, store: WorkspaceStore): URLSearchParams {
   const id = (ref: string) => store.getIssue(ref).identifier;
-  const page = (view: string, ref: string, tab: string) => new URLSearchParams({view, issue: id(ref), page: 'full', tab});
+  // A feature's page keeps Roadmap behind it, so its Features crumb returns where the tour came from.
+  const page = (view: string, ref: string, tab: string) => new URLSearchParams({view, ...(view === 'plan' ? {'plan-lens': 'horizons'} : {}), issue: id(ref), page: 'full', tab});
   switch (stage) {
     case 'tour-idea': return new URLSearchParams({view: 'plan', 'plan-lens': 'ideas', issue: refs.idea});
     case 'tour-roadmap': return new URLSearchParams({view: 'plan', 'plan-lens': 'horizons'});
@@ -150,7 +151,7 @@ export function tourStep(id: string, store: WorkspaceStore, refs: (TourRefs & {i
   const milestone = store.getIssue(refs!.milestone);
   const steps: Record<string, TourResult> = {
     'tour-roadmap': {stage: 'tour-roadmap', changed: 'Features › Roadmap shows the features by horizon: when they are planned.', messages: [
-      {role: 'agent', text: 'Mission 2: Features. Roadmap places each feature on a horizon, Now or Next, which says when. Each feature leads with a five-step track from idea to shipped: Usage-based billing is started, with a planned sub-feature under it, and Audit log is shaped and waiting on Next. Single sign-on has shipped and is folded away. Onboarding checklist was created as an epic without a plan: it reads No plan, under Not scheduled.'},
+      {role: 'agent', text: 'Mission 2: Features. Roadmap places each feature on a horizon, Now or Next, which says when. Each feature leads with a five-step track from idea to shipped: Usage-based billing is started, with a planned sub-feature under it, and Audit log is shaped and waiting on Next. Single sign-on has shipped and is folded away. Open Not scheduled at the end to find Onboarding checklist, an epic created without a plan: it reads No plan.'},
     ]},
     'tour-feature': {stage: 'tour-feature', changed: `${feature.identifier} opens as a page: its state, figures and Overview.`, messages: [
       {role: 'staple', text: `open → ${feature.identifier} · ${feature.title}\npage → Overview`},
@@ -160,17 +161,17 @@ export function tourStep(id: string, store: WorkspaceStore, refs: (TourRefs & {i
       {role: 'agent', text: 'Work lists the live tasks, done, in progress and waiting, and below them the planned work that is not tickets yet: Sales tax on invoices is a sub-feature in the plan. When you shape it, Scaffold turns it into tasks under this feature.'},
     ]},
     'tour-tasks': {stage: 'tour-tasks', changed: 'Tasks lists every task. Rows show their horizon and milestone as two separate cues.', messages: [
-      {role: 'agent', text: 'Mission 3: Tasks. Every task is here, with the filters, grouping and sorting you know. A row can be on a horizon and in a milestone at once: ◇ Now says when it is planned, and the signpost chip names the release it ships in.'},
+      {role: 'agent', text: 'Mission 3: Tasks. The open tasks are here, with the filters, grouping and sorting you know. A row can be on a horizon and in a milestone at once: the ◇ cue says when it is planned (point at it to read Now), and the signpost chip names the release it ships in.'},
     ]},
     'tour-graph': {stage: 'tour-graph', changed: 'The Graph lens draws the same tasks with what each one waits on.', messages: [
-      {role: 'agent', text: 'Graph is a lens of Tasks, not a page of its own: the same tasks, filters and selection, drawn with what each one waits on. The invoice email waits on the invoice, and finished work is hidden until you show it. List and Graph switch in place beside the page name.'},
+      {role: 'agent', text: 'Graph is a lens of Tasks, not a page of its own: the same filters and selection, with the tasks that wait on each other drawn as a graph. The invoice email waits on the invoice, and finished work is hidden until you show it. List and Graph switch in place beside the page name.'},
     ]},
     'tour-milestones': {stage: 'tour-milestones', changed: 'Milestones lists the release milestones. Horizons stay on Features › Roadmap.', messages: [
       {role: 'agent', text: 'Mission 4: Milestones. A milestone is a promise: a date, work from anywhere and what must be true. The Spring release gathers work from two features without moving it. Horizons are not listed here; they say when, on the roadmap.'},
     ]},
     'tour-milestone': {stage: 'tour-milestone', changed: `${milestone.identifier} opens on its page: target, progress and goal.`, messages: [
       {role: 'staple', text: `open → ${milestone.identifier} · ${milestone.title}\npage → Overview`},
-      {role: 'agent', text: 'The milestone page shares the feature page’s layout. Overview has the target date, progress across its members and the goal criteria a person judges with evidence. A simple milestone shows just Overview, Work and Map. Streams, sources and readiness appear only when a milestone coordinates more than one stream.'},
+      {role: 'agent', text: 'The milestone page shares the feature page’s layout. Overview has the target date, progress across its members and the checkpoints a person judges with evidence. This milestone is simple, so there is no stream, source or readiness chrome: those appear only when a milestone spans streams or workspaces, tracks a source or targets a checkpoint.'},
     ]},
     'tour-milestone-map': {stage: 'tour-milestone-map', changed: 'Map draws the release’s work from both features and what it waits on.', messages: [
       {role: 'agent', text: 'Map draws everything the release coordinates: the billing feature’s tasks and its planned sub-feature, and the onboarding task, each with what it waits on. That is the tour: an idea, a feature’s page, Tasks in List and Graph, and a milestone. Inspect anything behind me, or start over to try another path.'},

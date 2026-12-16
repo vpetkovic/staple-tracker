@@ -217,8 +217,8 @@ describe('conversation-driven real workspace demo', () => {
     const written = store.listEvents(0, 10_000).length;
     const addresses: Record<string, Record<string, string>> = {
       'tour-roadmap': {view: 'plan', 'plan-lens': 'horizons'},
-      'tour-feature': {view: 'plan', issue: byTitle('Usage-based billing').identifier, page: 'full', tab: 'overview'},
-      'tour-work': {view: 'plan', issue: byTitle('Usage-based billing').identifier, page: 'full', tab: 'work'},
+      'tour-feature': {view: 'plan', 'plan-lens': 'horizons', issue: byTitle('Usage-based billing').identifier, page: 'full', tab: 'overview'},
+      'tour-work': {view: 'plan', 'plan-lens': 'horizons', issue: byTitle('Usage-based billing').identifier, page: 'full', tab: 'work'},
       'tour-tasks': {view: 'tasks'},
       'tour-graph': {view: 'tasks', lens: 'graph'},
       'tour-milestones': {view: 'milestones'},

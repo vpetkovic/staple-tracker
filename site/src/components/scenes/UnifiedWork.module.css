@@ -234,7 +234,7 @@
   font-weight: var(--st-weight-medium);
 }
 
-@container scene (min-width: 24.5rem) {
+@container scene (min-width: 24.51rem) {
   .rungName {
     display: block;
   }

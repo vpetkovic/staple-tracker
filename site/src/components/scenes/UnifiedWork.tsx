@@ -10,7 +10,7 @@ const TASKS: {id: string; title: string; status: Status}[] = [
   {id: 'APP-3', title: 'Scope queries by tenant', status: 'active'},
   {id: 'APP-4', title: 'Tenant-aware billing', status: 'backlog'},
 ];
-const TRACK = ['Idea', 'Exploring', 'Shaped', 'Started', 'Shipped'];
+const TRACK = ['Raw', 'Exploring', 'Shaped', 'Started', 'Shipped'];
 
 /** The milestone's signpost chip, as a task row shows it beside its horizon. */
 function Signpost(): ReactNode {
@@ -33,7 +33,7 @@ function Pane({on, children}: {on: boolean; children: ReactNode}): ReactNode {
 export default function UnifiedWork(options: SceneOptions): ReactNode {
   return (
     <Scene
-      label="Three kinds of work in the rail: Tasks, Features and Milestones. Tasks lists APP-2, APP-3 and APP-4, each on the horizon Now and in the milestone Multi-tenant beta, then switches to its Graph lens, where APP-3 waits on APP-2 and APP-4 waits on APP-3. The feature Multi-tenancy is started on its track from idea to shipped. The milestone Multi-tenant beta gathers the feature and a task from elsewhere, one of three tasks done."
+      label="Three kinds of work in the rail: Tasks, Features and Milestones. Tasks lists APP-2, APP-3 and APP-4, each on the horizon Now and in the milestone Multi-tenant beta, then switches to its Graph lens, where APP-3 waits on APP-2 and APP-4 waits on APP-3. The feature Multi-tenancy is started on its track from raw to shipped. The milestone Multi-tenant beta gathers the feature and a task from elsewhere, one of four tasks done."
       title="staple"
       meta="Labs"
       timeline={[500, 1250, 2050, 2850]}

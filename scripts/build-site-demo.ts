@@ -70,7 +70,8 @@ try {
           // Include every fictional record, including the rows opened from Analytics.
           const records = session.store.listIssues({includeResolved: true});
           const refs = new Set(records.flatMap(issue => [issue.id, ...(issue.identifier ? [issue.identifier] : [])]));
-          for (const idea of session.store.plan().view().ideas) refs.add(idea.id);
+          // Ideas are opened by id and by number (a Roadmap row, a Map node).
+          for (const idea of session.store.plan().view().ideas) { refs.add(idea.id); if (idea.number) refs.add(idea.number); }
           if (snapshot.idea) refs.add(snapshot.idea);
           for (const ref of refs) {
             const query = `ref=${encodeURIComponent(ref)}`;

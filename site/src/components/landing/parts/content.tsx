@@ -85,8 +85,8 @@ export const CHAPTERS: ChapterSpec[] = [
         accent: 'One page',
         points: [
           'Tasks are the work, in a list or as a graph of what waits on what.',
-          'A feature follows an idea to shipped on one page: its state, its plan, its tasks.',
-          'A milestone gathers work from anywhere for a date, and says what must be true.',
+          'A feature follows an idea to shipped on one page; a milestone gathers work from anywhere for a date.',
+          'A Labs experiment for the web UI, off until you turn it on. The CLI and MCP tools stay as they are.',
         ],
         link: {to: '/docs/unified-workflow', label: 'Tasks, Features and Milestones (Labs)'},
         scene: <UnifiedWork fade="none" />,
