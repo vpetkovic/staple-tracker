@@ -144,7 +144,7 @@ export function featureTrack(detail: IssueDetail, categoryOf: (status: string) =
   const record = planRecordOf(detail);
   const work = featureWork(detail, categoryOf);
   const at = state === "dropped" ? -1 : RUNGS.indexOf(state as RungId);
-  const planTab = record ? (isIdeaDetail(detail) ? "overview" : "plan") : null;
+  const planTab = record ? "plan" : null;
   const maturity = idea?.maturity ?? null;
 
   const captionNow = (id: RungId): string | null => {
@@ -230,6 +230,29 @@ export function featureTrack(detail: IssueDetail, categoryOf: (status: string) =
   };
 }
 
+/**
+ * The track of a record known only by its state (a sub-feature's row, a Work section's header):
+ * enough for the five-bar glyph and its words, nothing a popover would need.
+ */
+export function stateGlyphModel(state: IdeaState, noPlan: boolean, standing: string | null = null): FeatureTrackModel {
+  const at = state === "dropped" ? -1 : RUNGS.indexOf(state as RungId);
+  const rungs: Rung[] = RUNGS.map((id, index) => ({
+    id,
+    name: RUNG_NAMES[id],
+    status: at < 0 || index > at ? "ahead" : index < at ? "passed" : "current",
+    caption: null,
+    about: "",
+    tab: null,
+  }));
+  const words = state === "dropped" ? "Dropped" : RUNG_NAMES[state as RungId];
+  return {
+    rungs,
+    noPlan: noPlan ? { about: "" } : null,
+    dropped: state === "dropped" ? { on: null } : null,
+    summary: `State: ${words}${noPlan ? ", no plan" : ""}${standing ? `, ${standing}` : ""}`,
+  };
+}
+
 // ---------------------------------------------------------------- a milestone's checkpoints
 
 export type CheckpointStatus = "met" | "reverify" | "unmet";
@@ -287,7 +310,16 @@ export interface BandCell {
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-export function featureBand(detail: IssueDetail, categoryOf: (status: string) => StatusCategory, today: string): BandCell[] {
+/**
+ * The feature's live work as the Overview reads it (every ticket under it, from the page's rows):
+ * when given, Needs you, Waiting and In flight count it, so the band and the Overview agree.
+ */
+export interface BandWork {
+  tickets: ReadonlyArray<{ issue: { status: string; kind: string }; deps?: { blockedBy: string[] } }>;
+  openQuestions: number;
+}
+
+export function featureBand(detail: IssueDetail, categoryOf: (status: string) => StatusCategory, today: string, live?: BandWork): BandCell[] {
   const { state, idea } = featureFacts(detail, categoryOf);
   const record = planRecordOf(detail);
   const questions = record?.questions ?? [];
@@ -335,6 +367,20 @@ export function featureBand(detail: IssueDetail, categoryOf: (status: string) =>
 
   // Started.
   const counts = categoryCounts(detail, categoryOf);
+  let waitingCount = counts.blocked;
+  let asked = 0;
+  if (live) {
+    for (const key of Object.keys(counts) as StatusCategory[]) counts[key] = 0;
+    waitingCount = 0;
+    for (const ticket of live.tickets) {
+      if (ticket.issue.kind === "epic" || ticket.issue.kind === "idea") continue;
+      const category = categoryOf(ticket.issue.status);
+      counts[category] += 1;
+      const open = category !== "done" && category !== "cancelled";
+      if (open && (category === "blocked" || (ticket.deps?.blockedBy.length ?? 0) > 0)) waitingCount += 1;
+    }
+    asked = live.openQuestions;
+  }
   const cells: BandCell[] = [
     { id: "progress", figure: percent === null ? "0%" : `${percent}%`, label: "Progress", line: work.total > 0 ? `${work.done} of ${work.total} tasks done` : "No tasks yet", bar: percent ?? 0 },
   ];
@@ -352,8 +398,11 @@ export function featureBand(detail: IssueDetail, categoryOf: (status: string) =>
   } else if (target) {
     cells.push({ id: "forecast", figure: dayLabel(target, false), label: "Planned", line: today > target ? "past its planned day" : null });
   }
-  cells.push({ id: "needs-you", figure: String(counts.review + counts.gated), label: "Needs you", line: counts.review + counts.gated > 0 ? `${plural(counts.review + counts.gated, "task")} in review` : null, tone: counts.review + counts.gated > 0 ? "accent" : undefined });
-  cells.push({ id: "waiting", figure: String(counts.blocked), label: "Waiting", line: counts.blocked > 0 ? "blocked tasks" : null });
+  const reviews = counts.review + counts.gated;
+  const needs = reviews + asked;
+  const needsLine = [...(reviews > 0 ? [`${plural(reviews, "task")} in review`] : []), ...(asked > 0 ? [plural(asked, "question")] : [])].join(", ");
+  cells.push({ id: "needs-you", figure: String(needs), label: "Needs you", line: needsLine || null, tone: needs > 0 ? "accent" : undefined });
+  cells.push({ id: "waiting", figure: String(waitingCount), label: "Waiting", line: waitingCount > 0 ? (live ? "waiting on other work" : "blocked tasks") : null });
   cells.push({ id: "in-flight", figure: String(counts.active), label: "In flight", line: null });
   // Nothing spent and nothing planned: no Effort cell rather than a bare "0s".
   const spent = detail.timing?.activeSeconds || null;
@@ -439,8 +488,9 @@ export function milestoneBand(detail: IssueDetail): BandCell[] {
 /**
  * The page's tabs, in the page's order (Overview, Plan, Work, Map, Timeline, Activity,
  * Documents, Files, For agents for a feature; Overview, Work, Map, Readiness, Activity,
- * Documents, Files for a milestone), drawn from the tabs the drawer has (detail/tabs/registry.ts
- * `PAGE_TABS` says which, and why).
+ * Documents, Files for a milestone): drawer tabs shown on the page, and the page's own
+ * (detail/tabs/registry.ts `PAGE_TABS` says which, and why). Work's count is the page's: the
+ * tickets under the feature among the rows it holds (`withWorkCount`).
  */
 export interface RecordTab {
   id: string;
@@ -453,10 +503,16 @@ export interface RecordTab {
 export function recordTabs(detail: IssueDetail, kind: RecordKind): RecordTab[] {
   const record: PageRecord = kind === "milestone" ? "milestone" : isIdeaDetail(detail) ? "idea" : "feature";
   return PAGE_TABS.filter((definition) => definition.records.includes(record) && (definition.available?.(detail) ?? true)).map((definition) => {
-    const shown = [...TABS, ...UNIFIED_TABS].find((candidate) => candidate.id === definition.from);
-    if (!shown) throw new Error(`no detail tab ${definition.from}`);
-    return { id: definition.id, label: definition.label, component: shown.component, count: definition.count?.(detail) ?? null };
+    const component = definition.component ?? [...TABS, ...UNIFIED_TABS].find((candidate) => candidate.id === definition.from)?.component;
+    if (!component) throw new Error(`no detail tab ${definition.from}`);
+    return { id: definition.id, label: definition.label, component, count: definition.count?.(detail) ?? null };
   });
+}
+
+/** Work counts the feature's live tickets, the same ones its sections and summary list (sub-features and cancelled ones left out). */
+export function withWorkCount(tabs: readonly RecordTab[], tickets: ReadonlyArray<{ issue: { status: string; kind: string } }>, categoryOf: (status: string) => StatusCategory): RecordTab[] {
+  const count = tickets.filter((ticket) => ticket.issue.kind !== "epic" && ticket.issue.kind !== "idea" && categoryOf(ticket.issue.status) !== "cancelled").length;
+  return tabs.map((tab) => (tab.id === "work" ? { ...tab, count: count || null } : tab));
 }
 
 /** The page's tab for a tab asked by id (the address, the drawer): the asked one when the page has it, else Overview. */
@@ -468,7 +524,7 @@ export function pageTabFor(tabs: readonly RecordTab[], asked: string | null): st
 
 /** The drawer's tab for the page's: the same tab when the drawer has it, else the drawer's first. */
 export function drawerTabFor(drawerTabs: readonly { id: string }[], pageTab: string, idea: boolean): string | null {
-  const asked = idea && pageTab === "overview" ? "plan" : pageTab;
+  const asked = idea && pageTab === "overview" ? "plan" : pageTab === "timeline" ? (idea ? "plan-time" : "analytics") : pageTab;
   if (drawerTabs.some((entry) => entry.id === asked)) return asked;
   return drawerTabs[0]?.id ?? null;
 }

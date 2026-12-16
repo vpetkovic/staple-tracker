@@ -297,14 +297,18 @@ export function PrimaryAction({
   onReview,
   className,
   size = "sm",
+  reopenLabel,
 }: {
   detail: IssueDetail;
   controller: IssueActionsController;
   onReview: () => void;
   className?: string;
   size?: "sm" | "lg";
+  /** What Reopen is called where the page has its own word for it (a dropped feature's Restore). */
+  reopenLabel?: string;
 }) {
-  const item = primaryEntry(primaryItem(contextOf(detail, controller)), controller.run, onReview);
+  const chosen = primaryItem(contextOf(detail, controller));
+  const item = primaryEntry(reopenLabel && chosen.id === "reopen" ? { ...chosen, label: reopenLabel } : chosen, controller.run, onReview);
   const Icon = ICON[item.id];
   return (
     <Button

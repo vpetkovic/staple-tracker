@@ -65,6 +65,7 @@ import { IdeaAgentViewTab } from "./IdeaAgentViewTab";
 import { PlanTimeTab } from "./PlanTimeTab";
 import { MapTab } from "./MapTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
+import { lazyNamed } from "@/lib/lazy";
 
 /**
  * AN IDEA HAS ITS OWN STRIP. An unpromoted idea is a plan, not work: Plan replaces Details, and
@@ -165,9 +166,10 @@ export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): Tab
  *   Feature:   Overview, Plan, Work, Map, Timeline, Activity, Documents, Files, For agents
  *   Milestone: Overview, Work, Map, Readiness, Activity, Documents, Files
  *
- * Map is the scoped graph (MapTab.tsx). Until a feature's Work and Timeline and a milestone's Work
- * and Readiness exist, Time stands where the Timeline goes, under its own name. External links
- * stay a tab while there are any, until the Details panel carries them.
+ * Map is the scoped graph (MapTab.tsx). A feature's Overview, Work and Timeline are the page's own
+ * (detail/record/): they load with the page, never with the drawer. External links stay a tab
+ * while there are any, until the Details panel carries them. A milestone's Work and Readiness
+ * come with its own page.
  */
 export type PageRecord = "feature" | "idea" | "milestone";
 
@@ -175,22 +177,28 @@ export interface PageTabDefinition {
   /** The page's id: what `tab=` says. Stable; never rename. */
   id: string;
   label: string;
-  /** The drawer tab it shows. */
-  from: string;
+  /** The drawer tab it shows, for a page tab that is a drawer tab shown on the page. */
+  from?: string;
+  /** The page's own tab, loaded with the page (lazily), instead of a drawer tab. */
+  component?: ComponentType<TabProps>;
   /** Which records have it: a promoted or plain epic is a `feature`, an unpromoted idea an `idea`. */
   records: readonly PageRecord[];
   available?: (detail: IssueDetail) => boolean;
   count?: (detail: IssueDetail) => number | null;
 }
 
+const FeatureOverview = lazyNamed(() => import("../record/FeatureOverview"), "FeatureOverview").Component;
+const FeatureWork = lazyNamed(() => import("../record/FeatureWork"), "FeatureWork").Component;
+const FeatureTimeline = lazyNamed(() => import("../record/FeatureTimeline"), "FeatureTimeline").Component;
+
 export const PAGE_TABS: readonly PageTabDefinition[] = [
-  { id: "overview", label: "Overview", from: "overview", records: ["feature", "milestone"] },
-  // An idea's plan is its overview until it is promoted: the brief, the questions, the decisions.
-  { id: "overview", label: "Overview", from: "plan", records: ["idea"] },
-  { id: "plan", label: "Plan", from: "plan", records: ["feature"], available: (detail) => planRecordOf(detail) !== null },
+  { id: "overview", label: "Overview", from: "overview", records: ["milestone"] },
+  // A feature's Overview follows its state, before work starts and after (FeatureOverview.tsx).
+  { id: "overview", label: "Overview", component: FeatureOverview, records: ["feature", "idea"] },
+  { id: "plan", label: "Plan", from: "plan", records: ["feature", "idea"], available: (detail) => planRecordOf(detail) !== null },
+  { id: "work", label: "Work", component: FeatureWork, records: ["feature", "idea"] },
   { id: "map", label: "Map", from: "map", records: ["feature", "idea", "milestone"] },
-  { id: "analytics", label: "Time", from: "analytics", records: ["feature"] },
-  { id: "plan-time", label: "Time", from: "plan-time", records: ["idea"] },
+  { id: "timeline", label: "Timeline", component: FeatureTimeline, records: ["feature", "idea"] },
   { id: "activity", label: "Activity", from: "activity", records: ["feature", "idea", "milestone"] },
   { id: "documents", label: "Documents", from: "documents", records: ["feature", "idea", "milestone"], count: (detail) => detail.documents.length || null },
   { id: "files", label: "Files", from: "files", records: ["feature", "idea", "milestone"], count: (detail) => detail.attachments.length || null },
@@ -198,6 +206,24 @@ export const PAGE_TABS: readonly PageTabDefinition[] = [
   { id: "agent", label: "For agents", from: "agent", records: ["feature"] },
   { id: "idea-agent", label: "For agents", from: "idea-agent", records: ["idea"] },
 ];
+
+/** The page's tab a drawer tab is shown as (an `openDetailTab` asked on the page), or null when the page has none. */
+export const PAGE_TAB_OF_DRAWER: Readonly<Record<string, string>> = {
+  overview: "overview",
+  plan: "plan",
+  map: "map",
+  analytics: "timeline",
+  "plan-time": "timeline",
+  activity: "activity",
+  documents: "documents",
+  files: "files",
+  "external-links": "external-links",
+  agent: "agent",
+  "idea-agent": "idea-agent",
+  // The page's own, asked by the page's own blocks (Overview's "more in Work", "Open map").
+  work: "work",
+  timeline: "timeline",
+};
 
 /*
  * Asking the panel to open a tab lives in ./open-tab.ts, which imports no tab: a row or a
