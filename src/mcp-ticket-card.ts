@@ -330,11 +330,16 @@ export function ticketCardText(card: TicketCard): string {
       ].join(", ") + ".",
     );
   }
-  if (card.description) lines.push(`Description: ${oneLine(card.description, 300)}`);
+  if (card.description) {
+    lines.push("Description:", ...card.description.split("\n").map((line) => `  ${line}`));
+  }
   if (card.comments.total > 0) {
-    const latest = card.comments.latest[card.comments.latest.length - 1];
+    const shown = card.comments.latest.length;
     lines.push(
-      `${card.comments.total} comment${card.comments.total === 1 ? "" : "s"}${latest ? `; latest from ${latest.author} at ${latest.at.slice(0, 16).replace("T", " ")}: “${oneLine(latest.body, 200)}”` : "."}`,
+      `${card.comments.total} comment${card.comments.total === 1 ? "" : "s"}${shown < card.comments.total ? `, the newest ${shown}` : ""}:`,
+      ...card.comments.latest.map(
+        (comment) => `  ${comment.author} at ${comment.at.slice(0, 16).replace("T", " ")}: “${oneLine(comment.body, 300)}”${comment.truncated ? " (cut; list_comments has it all)" : ""}`,
+      ),
     );
   }
   if (card.criteria.length > 0) {

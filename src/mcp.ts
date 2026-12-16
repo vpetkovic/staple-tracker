@@ -2502,6 +2502,10 @@ const expectedGateSchema = z
   .enum(["pending", "changes_requested"])
   .optional()
   .describe("The gate state the view showed. When the gate stands otherwise (decided since, a second click, a retry after a lost answer) the call is refused with conflict and nothing is written");
+const expectedGateRequestedAtSchema = z
+  .string()
+  .optional()
+  .describe("With expected_gate_state: when the gate the view showed was requested. A gate requested again since (decided, then re-gated) is another gate: refused with conflict, nothing written");
 
 server.registerTool(
   "approve_gate_from_view",
@@ -2513,6 +2517,7 @@ server.registerTool(
       view: viewSchema,
       scope: z.string().optional().describe("The queue view's scope, so the lanes it gets back match the ones on screen"),
       expected_gate_state: expectedGateSchema,
+      expected_gate_requested_at: expectedGateRequestedAtSchema,
       ws: wsSchema,
     },
     outputSchema: {
@@ -2531,13 +2536,13 @@ server.registerTool(
     },
     _meta: appOnly,
   },
-  ({ ref, view, scope, expected_gate_state, ws }) =>
+  ({ ref, view, scope, expected_gate_state, expected_gate_requested_at, ws }) =>
     run(() => {
       const store = storeFor(ws);
       const person = personFor(store, ref);
       const issue = store.approveGate(
         ref,
-        { comment: approvalComment(person.name, view), person: { via: view }, expectGateState: expected_gate_state },
+        { comment: approvalComment(person.name, view), person: { via: view }, expectGateState: expected_gate_state, expectGateRequestedAt: expected_gate_requested_at },
         person.name,
       );
       return {
@@ -2560,6 +2565,7 @@ server.registerTool(
       comment: z.string().describe("The person's note to the next agent. Required."),
       view: viewSchema,
       expected_gate_state: expectedGateSchema,
+      expected_gate_requested_at: expectedGateRequestedAtSchema,
       ws: wsSchema,
     },
     outputSchema: decisionShape,
@@ -2572,7 +2578,7 @@ server.registerTool(
     },
     _meta: appOnly,
   },
-  ({ ref, comment, view, expected_gate_state, ws }) =>
+  ({ ref, comment, view, expected_gate_state, expected_gate_requested_at, ws }) =>
     run(() => {
       const store = storeFor(ws);
       if (!comment?.trim()) {
@@ -2581,7 +2587,7 @@ server.registerTool(
       const person = personFor(store, ref);
       const issue = store.requestChanges(
         ref,
-        { comment: sendBackComment(comment, person.name, view), person: { via: view }, expectGateState: expected_gate_state },
+        { comment: sendBackComment(comment, person.name, view), person: { via: view }, expectGateState: expected_gate_state, expectGateRequestedAt: expected_gate_requested_at },
         person.name,
       );
       return {
@@ -2633,11 +2639,13 @@ server.registerTool(
       const store = storeFor(ws);
       if (!body?.trim()) throw new StapleError("validation", "A comment needs some text. Nothing was written.");
       const person = personForWrite();
-      const { comment, replayed } = store.addCommentResult(ref, body.trim(), person, "user", {
+      // The person's words as they wrote them: a leading indent may be a code block.
+      const { comment, replayed } = store.addCommentResult(ref, body, person, "user", {
         idempotencyKey: idempotency_key,
         person: { via: view },
       });
-      return { comment, replayed, by: person, via: view, ticket: ticketCard(store, ref) };
+      // A replay answers with whoever the first comment is recorded under.
+      return { comment, replayed, by: comment.author, via: view, ticket: ticketCard(store, ref) };
     }),
 );
 
@@ -2683,7 +2691,7 @@ server.registerTool(
         const text = (value: string | null | undefined) => (value ?? "").trim();
         const fields = [
           title === undefined ? null : { name: "title" as const, now: text(current.title), next: text(title), base: base.title },
-          description === undefined ? null : { name: "description" as const, now: text(current.description), next: text(description), base: base.description },
+          description === undefined ? null : { name: "description" as const, now: text(current.description), next: text(description), base: base.description, raw: description },
         ].filter((field) => field !== null);
         const stale = fields.filter((field) => field.now !== field.next && (field.base === undefined || field.now !== text(field.base)));
         if (stale.length > 0) {
@@ -2695,8 +2703,9 @@ server.registerTool(
         }
         const write = fields.filter((field) => field.now !== field.next);
         if (write.length > 0) {
-          const patch: { title?: string; description?: string } = {};
-          for (const field of write) patch[field.name] = field.next;
+          // Compared trimmed; a description is stored as the person wrote it.
+          const patch: { title?: string; description?: string; person: { via: string } } = { person: { via: view } };
+          for (const field of write) patch[field.name] = field.name === "description" && "raw" in field ? field.raw : field.next;
           store.updateIssue(ref, patch, person);
         }
         return write.map((field) => field.name);

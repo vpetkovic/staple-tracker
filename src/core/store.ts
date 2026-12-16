@@ -248,6 +248,11 @@ export interface CreateIssueInput {
 
 export interface UpdateIssueInput {
   /**
+   * A person's edit from a view (`via` names it): a title or description it changes is recorded
+   * as an `issue_edited` event under the person, as a gate event carries the view a person decided in.
+   */
+  person?: PersonDecision;
+  /**
    * Move the issue: a ref puts it under that parent, null makes it top-level, absent leaves it.
    * Its subtree comes with it (`planMove`, `afterMove`).
    */
@@ -685,7 +690,15 @@ const GATE_STATE_WORDS: Record<string, string> = { pending: "pending", approved:
  * refused, with nothing written, once the gate stands otherwise. A second click, a stale card or a
  * retry after a lost answer lands here instead of deciding twice.
  */
-function assertExpectedGate(row: IssueRow, expected: string | undefined): void {
+function assertExpectedGate(row: IssueRow, expected: string | undefined, requestedAt?: string): void {
+  if (expected !== undefined && requestedAt !== undefined && row.gate_state === expected && row.gate_requested_at !== requestedAt) {
+    // The same state, but another gate: decided and requested again since the caller read it.
+    throw new StapleError(
+      "conflict",
+      `${row.identifier}'s gate was requested again${row.gate_requested_by ? ` by ${row.gate_requested_by}` : ""} since the card read it. Nothing was written; read it again before you decide.`,
+      { gateState: row.gate_state, expectedGateRequestedAt: requestedAt, gateRequestedAt: row.gate_requested_at },
+    );
+  }
   if (expected === undefined || row.gate_state === expected) return;
   const now = row.gate_state ? GATE_STATE_WORDS[row.gate_state] ?? row.gate_state.replace(/_/g, " ") : null;
   throw new StapleError(
@@ -5237,14 +5250,14 @@ export class WorkspaceStore {
    */
   approveGate(
     ref: string,
-    opts: { children?: readonly string[]; comment?: string; person?: PersonDecision; expectGateState?: string } = {},
+    opts: { children?: readonly string[]; comment?: string; person?: PersonDecision; expectGateState?: string; expectGateRequestedAt?: string } = {},
     actor?: string | null,
   ): Issue {
     const via = opts.person ? { via: opts.person.via } : {};
     const commentAuthorType = opts.person ? "user" : actor ? "agent" : "system";
     return this.journaled(() => {
       const row = this.requireTarget(ref);
-      assertExpectedGate(row, opts.expectGateState);
+      assertExpectedGate(row, opts.expectGateState, opts.expectGateRequestedAt);
       if (!isActiveGate(row.gate_state)) {
         throw new StapleError(
           "conflict",
@@ -5415,7 +5428,7 @@ export class WorkspaceStore {
    * requested" is not "released", and draining the queue on an objection is the
    * opposite of what the reviewer asked for.
    */
-  requestChanges(ref: string, opts: { comment: string; person?: PersonDecision; expectGateState?: string }, actor?: string | null): Issue {
+  requestChanges(ref: string, opts: { comment: string; person?: PersonDecision; expectGateState?: string; expectGateRequestedAt?: string }, actor?: string | null): Issue {
     const comment = opts.comment?.trim();
     if (!comment) {
       throw new StapleError(
@@ -5425,7 +5438,7 @@ export class WorkspaceStore {
     }
     return this.journaled(() => {
       const row = this.requireTarget(ref);
-      assertExpectedGate(row, opts.expectGateState);
+      assertExpectedGate(row, opts.expectGateState, opts.expectGateRequestedAt);
       if (!isActiveGate(row.gate_state)) {
         throw new StapleError(
           "conflict",
@@ -5804,6 +5817,18 @@ export class WorkspaceStore {
         });
         this.moveParentEdge(updated, move.from, move.to, actor ?? null);
         reportInstructions?.();
+      }
+      const edited = [
+        next.title !== undefined && next.title !== row.title ? "title" : null,
+        next.description !== undefined && next.description !== row.description ? "description" : null,
+      ].filter((field): field is string => field !== null);
+      if (patch.person && edited.length > 0) {
+        this.emitEvent({
+          kind: "issue_edited",
+          issueId: row.id,
+          actor,
+          payload: { identifier: row.identifier, fields: edited, via: patch.person.via },
+        });
       }
       if (patch.estimatedSeconds !== undefined && (next.estimated_seconds ?? null) !== (row.estimated_seconds ?? null)) {
         this.emitEvent({

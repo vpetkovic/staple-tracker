@@ -27,7 +27,7 @@ let home: string;
 let staple: string;
 let dbPath: string;
 let client: Client;
-const refs = { approve: "", sendBack: "", stale: "", plain: "", edit: "", long: "" };
+const refs = { approve: "", sendBack: "", stale: "", regated: "", plain: "", edit: "", long: "" };
 
 function text(result: CallToolResult): string {
   return result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
@@ -54,7 +54,7 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = staple;
   const ws = initWorkspace({ global: true, slug: "relay" });
   dbPath = ws.dbPath;
-  for (const key of ["approve", "sendBack", "stale"] as const) {
+  for (const key of ["approve", "sendBack", "stale", "regated"] as const) {
     const epic = ws.store.createIssue({ title: `Gate ${key}`, kind: "epic" });
     ws.store.createIssue({ title: `${key}: first step`, parent: epic.identifier, status: "todo" });
     ws.store.gateIssue(epic.identifier, { owner: "reviewer" }, "pat");
@@ -139,6 +139,29 @@ describe("a gate decision from the thread card", () => {
   });
 });
 
+describe("a gate requested again since the card read it", () => {
+  it("is another gate: a decision naming the first one's request time is refused and writes nothing", async () => {
+    setHumanName("Mira Lane");
+    const seen = withStore((store) => store.gate(refs.regated)!.requestedAt);
+    // Sent back elsewhere, then gated again: pending once more, but not the gate the card showed.
+    withStore((store) => store.requestChanges(refs.regated, { comment: "Split it." }, "pat"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    withStore((store) => store.gateIssue(refs.regated, { owner: "reviewer" }, "claude"));
+    const before = withStore((store) => store.commentCount(refs.regated));
+    const stale = await call("approve_gate_from_view", { ref: refs.regated, view: "thread", expected_gate_state: "pending", expected_gate_requested_at: seen });
+    expect(stale.isError).toBe(true);
+    expect(text(stale)).toMatch(/^ERROR\(conflict\): .*'s gate was requested again by claude since the card read it\. Nothing was written/);
+    withStore((store) => {
+      expect(store.gate(refs.regated)?.state).toBe("pending");
+      expect(store.commentCount(refs.regated)).toBe(before);
+    });
+    // Naming the gate as it stands now decides it.
+    const current = withStore((store) => store.gate(refs.regated)!.requestedAt);
+    const fresh = await call("approve_gate_from_view", { ref: refs.regated, view: "thread", expected_gate_state: "pending", expected_gate_requested_at: current });
+    expect(fresh.isError).toBeFalsy();
+  });
+});
+
 describe("comment_from_view", () => {
   it("is refused while humanName is unset, and writes nothing", async () => {
     setHumanName("");
@@ -157,8 +180,8 @@ describe("comment_from_view", () => {
       replayed: false,
       by: "Mira Lane",
       via: "thread",
-      comment: { author: "Mira Lane", authorType: "user", body: "Looks right; ship it." },
-      ticket: { identifier: refs.plain, comments: { total: 1, latest: [{ author: "Mira Lane", body: "Looks right; ship it.", truncated: false }] } },
+      comment: { author: "Mira Lane", authorType: "user", body: "  Looks right; ship it.  " },
+      ticket: { identifier: refs.plain, comments: { total: 1, latest: [{ author: "Mira Lane", body: "  Looks right; ship it.  ", truncated: false }] } },
     });
     const retry = await call("comment_from_view", args);
     expect(retry.structuredContent).toMatchObject({ replayed: true, comment: { id: (first.structuredContent as { comment: { id: string } }).comment.id } });
@@ -180,6 +203,17 @@ describe("comment_from_view", () => {
     expect(keyless.isError).toBe(true);
     withStore((store) => expect(store.commentCount(refs.plain)).toBe(1));
   });
+
+  it("keeps the person's words as written, and a replay names who the first comment is under", async () => {
+    setHumanName("Mira Lane");
+    const args = { ref: refs.edit, body: "    indented code\n\nmore\n", idempotency_key: "thread-key-0004", view: "thread" };
+    const first = await call("comment_from_view", args);
+    expect(first.structuredContent).toMatchObject({ comment: { body: "    indented code\n\nmore\n" } });
+    setHumanName("Pat Doe");
+    const replay = await call("comment_from_view", args);
+    expect(replay.structuredContent).toMatchObject({ replayed: true, by: "Mira Lane", comment: { author: "Mira Lane" } });
+    setHumanName("Mira Lane");
+  });
 });
 
 describe("edit_from_view", () => {
@@ -194,6 +228,25 @@ describe("edit_from_view", () => {
     expect(retry.isError).toBeFalsy();
     expect(retry.structuredContent).toMatchObject({ changed: [] });
     withStore((store) => expect(store.getIssue(refs.edit).updatedAt).toBe(updatedAt));
+  });
+
+  it("records the edit under the person, from the thread, and keeps the description as written", async () => {
+    setHumanName("Mira Lane");
+    const result = await call("edit_from_view", { ref: refs.plain, description: "    step one\n    step two\n", base: { description: "Back off 1s, 2s, 4s." }, view: "thread" });
+    expect(result.structuredContent).toMatchObject({ changed: ["description"] });
+    withStore((store) => {
+      expect(store.getIssue(refs.plain).description).toBe("    step one\n    step two\n");
+      const id = store.getIssue(refs.plain).id;
+      const edits = store.listEvents(0, 10_000).filter((event) => event.issueId === id && event.kind === "issue_edited");
+      expect(edits).toHaveLength(1);
+      expect(edits[0]).toMatchObject({ actor: "Mira Lane", payload: { fields: ["description"], via: "thread" } });
+    });
+    // An agent's update_task still emits no such event.
+    await call("update_task", { ref: refs.plain, description: "Back off 1s, 2s, 4s.", actor: "codex" });
+    withStore((store) => {
+      const id = store.getIssue(refs.plain).id;
+      expect(store.listEvents(0, 10_000).filter((event) => event.issueId === id && event.kind === "issue_edited")).toHaveLength(1);
+    });
   });
 
   it("refuses a field somebody changed since the card read it, and writes nothing", async () => {
@@ -227,8 +280,17 @@ describe("the ticket card's comments, description and person", () => {
     expect(ticket.comments.latest.at(-1)!.body).toHaveLength(2000);
     expect(ticket.person).toBe("Mira Lane");
     expect(ticket.description).toBeNull();
-    expect(text(result)).toMatch(/7 comments; latest from codex at .*: “x+…”$/m);
+    const lines = text(result).split("\n");
+    const head = lines.indexOf("7 comments, the newest 5:");
+    expect(head).toBeGreaterThan(0);
+    expect(lines.slice(head + 1, head + 6).map((line) => line.replace(/ at [^:]+:\d\d:/, ":"))).toEqual([
+      "  codex: “note 3”",
+      "  codex: “note 4”",
+      "  codex: “note 5”",
+      "  codex: “note 6”",
+      `  codex: “${"x".repeat(299)}…” (cut; list_comments has it all)`,
+    ]);
     const plain = await call("show_ticket", { ref: refs.plain });
-    expect(text(plain)).toContain("Description: Back off 1s, 2s, 4s.");
+    expect(text(plain)).toContain("Description:\n  Back off 1s, 2s, 4s.");
   });
 });

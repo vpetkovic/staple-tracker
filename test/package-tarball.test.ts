@@ -408,8 +408,9 @@ describe("the installed binary, run from outside this repository", () => {
     // The one-call handoff added checkpoint (90). Converting a misfiled ticket added convert_to_idea (91). Importing an idea from a file added import_idea (92).
     // Following work in a conversation added follow_items, unfollow_items and list_thread (95).
     // What changed since the last read added thread_snapshot and mark_thread_read (97).
-    // The In this thread card added show_thread (98).
-      expect(tools).toHaveLength(98);
+    // The In this thread card added show_thread (98), and its comment and edit comment_from_view
+    // and edit_from_view (100).
+      expect(tools).toHaveLength(100);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

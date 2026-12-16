@@ -108,7 +108,8 @@ interface Item {
     statusCategory: string | null;
     assignee: string | null;
     holder: string | null;
-    gate: { state: string; owner: string | null; requestedBy: string | null; resolvedBy: string | null } | null;
+    /** `requestedAt` is absent from an older server's snapshot. */
+    gate: { state: string; owner: string | null; requestedBy: string | null; requestedAt?: string | null; resolvedBy: string | null } | null;
     unblockOwner: string | null;
   } | null;
   ideaNumber?: string | null;
@@ -229,6 +230,8 @@ const state = {
   uncertain: new Set<string>(),
   /** Items whose gate on screen a refusal said was already decided: no gate buttons until a fresh read. */
   staleGate: new Set<string>(),
+  /** Edits refused as stale: the next read of the item becomes what the edit starts from. */
+  rebase: new Set<string>(),
 };
 
 interface Compose {
@@ -241,8 +244,10 @@ interface Compose {
 interface Draft {
   note: string;
   comment: string;
-  /** The retry key of the comment being sent: kept until it is confirmed, dropped when the text changes. */
+  /** The retry key of the comment being sent: kept until it is confirmed; dropped when the text changes, unless an answer was lost. */
   commentKey: string | null;
+  /** The words sent with `commentKey` when its answer was lost: until a send settles it, the key stays. */
+  unconfirmed: string | null;
   title: string;
   description: string;
   /** The title and description the edit started from: what `edit_from_view` compares against. */
@@ -575,7 +580,7 @@ const SEND_BACK_TOOL = "request_changes_from_view";
 function draftFor(key: string): Draft {
   let draft = state.drafts.get(key);
   if (!draft) {
-    draft = { note: "", comment: "", commentKey: null, title: "", description: "", base: null };
+    draft = { note: "", comment: "", commentKey: null, unconfirmed: null, title: "", description: "", base: null };
     state.drafts.set(key, draft);
   }
   return draft;
@@ -603,8 +608,11 @@ const nowTime = (host: ViewHost): string => clockTime(new Date().toISOString(), 
 function adopt(key: string, ticket: TicketRead): void {
   state.details.set(key, { state: "read", ticket, at: ticket.asOf ?? new Date().toISOString() });
   state.staleGate.delete(key);
-  if (state.compose?.key === key && state.compose.mode === "edit") {
-    // A fresh read under an open edit: the edit now starts from what is there; the typing stays.
+  if (state.rebase.has(key) && state.compose?.key === key && state.compose.mode === "edit") {
+    // The person refreshed after their edit was refused as stale: it now starts from what is
+    // there, which the page shows them; the typing stays. Any other answer (an approval, a
+    // comment) leaves the starting point alone, so it can never hide somebody's change.
+    state.rebase.delete(key);
     draftFor(key).base = { title: ticket.title, description: ticket.description ?? "" };
   }
   const index = state.items.findIndex((candidate) => keyOf(candidate) === key);
@@ -618,7 +626,7 @@ function adopt(key: string, ticket: TicketRead): void {
       title: ticket.title,
       status: ticket.status.id ?? item.issue.status,
       statusCategory: ticket.status.category,
-      gate: gate ? { state: gate.state, owner: gate.owner, requestedBy: gate.requestedBy, resolvedBy: gate.resolvedBy ?? null } : null,
+      gate: gate ? { state: gate.state, owner: gate.owner, requestedBy: gate.requestedBy, requestedAt: gate.requestedAt, resolvedBy: gate.resolvedBy ?? null } : null,
     },
     needsYou: gate?.state === "pending" ? item.needsYou : item.needsYou.filter((need) => need !== "gate"),
   };
@@ -642,6 +650,9 @@ async function decide(host: ViewHost, item: Item, tool: typeof APPROVE_TOOL | ty
   const note = draft.note.trim();
   if (!approve && note === "") return;
   const kept = approve ? "" : " Your note is kept.";
+  // The gate cycle the card showed: one requested again since is another gate, refused.
+  const shown = state.details.get(key);
+  const requestedAt = (shown?.state === "read" ? shown.ticket.gate?.requestedAt : item.issue?.gate?.requestedAt) || undefined;
   state.pending.add(pendingKey);
   say(host, approve ? `Asking the host to approve the gate on ${identifier}…` : `Asking the host to send ${identifier} back…`);
   try {
@@ -667,7 +678,8 @@ async function decide(host: ViewHost, item: Item, tool: typeof APPROVE_TOOL | ty
       ref: identifier,
       view: "thread",
       expected_gate_state: "pending",
-      ...(approve ? {} : { comment: note }),
+      ...(requestedAt ? { expected_gate_requested_at: requestedAt } : {}),
+      ...(approve ? {} : { comment: draft.note }),
       ...ws(host),
     });
     state.pending.delete(pendingKey);
@@ -704,13 +716,16 @@ async function postComment(host: ViewHost, item: Item): Promise<void> {
   const identifier = item.issue?.identifier;
   const pendingKey = `comment:${key}`;
   const draft = draftFor(key);
-  const body = draft.comment.trim();
-  if (!identifier || body === "" || state.pending.has(pendingKey) || !canCall(host)) return;
+  const body = draft.comment;
+  if (!identifier || body.trim() === "" || state.pending.has(pendingKey) || !canCall(host)) return;
   draft.commentKey ??= retryKey();
+  // After a lost answer the key goes out with the words it was first sent with, whatever is in
+  // the field now: if they landed, the server replays them and nothing is posted twice.
+  const sent = draft.unconfirmed ?? body;
   state.pending.add(pendingKey);
   say(host, `Asking the host to post your comment on ${identifier}…`);
   try {
-    const result = await host.callTool("comment_from_view", { ref: identifier, body, idempotency_key: draft.commentKey, view: "thread", ...ws(host) });
+    const result = await host.callTool("comment_from_view", { ref: identifier, body: sent, idempotency_key: draft.commentKey, view: "thread", ...ws(host) });
     state.pending.delete(pendingKey);
     if (result.isError) {
       say(host, `${sentence(refusal(result))} Your comment is kept.`, "error");
@@ -718,14 +733,23 @@ async function postComment(host: ViewHost, item: Item): Promise<void> {
     }
     const answer = isRecord(result.structuredContent) ? result.structuredContent : {};
     const by = typeof answer.by === "string" && answer.by !== "" ? answer.by : null;
-    Object.assign(draft, { comment: "", commentKey: null });
-    if (state.compose?.key === key && state.compose.mode === "comment") state.compose = null;
     const ticket = readTicket(result);
+    if (answer.replayed === true && sent.trim() !== body.trim()) {
+      // The lost comment had landed; the changed words were not sent. They stay in the field,
+      // and the next Comment posts them as a comment of their own.
+      Object.assign(draft, { commentKey: null, unconfirmed: null });
+      if (ticket) adopt(key, ticket);
+      say(host, `Your earlier comment on ${identifier} had already been posted, so it was not posted twice. Your changed words were not sent; Comment again to add them.`);
+      return;
+    }
+    Object.assign(draft, { comment: "", commentKey: null, unconfirmed: null });
+    if (state.compose?.key === key && state.compose.mode === "comment") state.compose = null;
     if (ticket) adopt(key, ticket);
     state.outcomes.set(key, { kind: "comment", text: `Commented${by ? ` as ${by}` : ""} · ${nowTime(host)}` });
     say(host, answer.replayed === true ? `Your comment on ${identifier} had already been posted; it was not posted twice.` : `Commented on ${identifier}${by ? ` as ${by}` : ""}.`);
   } catch (error) {
     state.pending.delete(pendingKey);
+    draft.unconfirmed = sent;
     say(host, `Your comment was not confirmed: ${sentence(errorText(error))} It is kept; Comment again sends it once, never twice.`, "error");
   }
 }
@@ -740,7 +764,7 @@ async function saveEdit(host: ViewHost, item: Item): Promise<void> {
   if (!identifier || base === null || state.pending.has(pendingKey) || !canCall(host)) return;
   const patch: Record<string, string> = {};
   if (draft.title.trim() !== base.title.trim()) patch.title = draft.title.trim();
-  if (draft.description.trim() !== base.description.trim()) patch.description = draft.description.trim();
+  if (draft.description.trim() !== base.description.trim()) patch.description = draft.description;
   if (draft.title.trim() === "") {
     say(host, "A title cannot be empty.", "error");
     return;
@@ -757,6 +781,7 @@ async function saveEdit(host: ViewHost, item: Item): Promise<void> {
     state.pending.delete(pendingKey);
     if (result.isError) {
       const stale = refusalCode(result) === "conflict";
+      if (stale) state.rebase.add(key);
       say(host, `${sentence(refusal(result))}${stale ? " Your edit is kept: refresh this item (the time above) to see theirs, then save again." : " Your edit is kept."}`, "error");
       return;
     }
@@ -1457,8 +1482,9 @@ function commentForm(host: ViewHost, item: Item, ticket: TicketRead): HTMLElemen
   post.disabled = busy || draft.comment.trim() === "";
   cancel.disabled = busy;
   field.addEventListener("input", () => {
-    // Other words are another comment: the retry key belongs to the text it was sent with.
-    if (field.value.trim() !== draft.comment.trim()) draft.commentKey = null;
+    // Other words are another comment: the retry key belongs to the text it was sent with, unless
+    // that send's answer was lost, when the key must go out once more to settle it.
+    if (field.value.trim() !== draft.comment.trim() && draft.unconfirmed === null) draft.commentKey = null;
     draft.comment = field.value;
     post.disabled = state.pending.has(`comment:${key}`) || field.value.trim() === "";
   });

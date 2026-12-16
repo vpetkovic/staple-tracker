@@ -39,7 +39,7 @@ let browser: Browser | undefined;
 const clients: Client[] = [];
 
 /** One gated epic per case, and plain tickets with a description and comments. */
-const refs = { approveRow: "", approveLost: "", sendBack: "", unnamed: "", talk: "", stale: "", dup: "" };
+const refs = { approveRow: "", approveLost: "", sendBack: "", unnamed: "", talk: "", stale: "", dup: "", editGate: "", changedWords: "" };
 
 async function connect(): Promise<Client> {
   const { STAPLE_DB: _db, STAPLE_WS: _ws, STAPLE_UI_URL: _ui, ...inherited } = process.env as Record<string, string>;
@@ -80,7 +80,7 @@ beforeAll(async () => {
   const ws = initWorkspace({ global: true, slug: SLUG });
   dbPath = ws.dbPath;
   const s = ws.store;
-  for (const key of ["approveRow", "approveLost", "sendBack", "unnamed", "dup"] as const) {
+  for (const key of ["approveRow", "approveLost", "sendBack", "unnamed", "dup", "editGate"] as const) {
     const epic = s.createIssue({ title: `Resolve edit conflicts (${key})`, kind: "epic", acceptanceCriteria: ["Different fields merge silently"] });
     s.createIssue({ title: `${key}: merge field edits`, parent: epic.identifier });
     s.gateIssue(epic.identifier, { owner: "mira", comment: "Ready for a look." }, "claude");
@@ -90,6 +90,7 @@ beforeAll(async () => {
   s.addComment(refs.talk, "Profiling shows 250 ms is enough.", "codex", "agent");
   s.addComment(refs.talk, "Burst test passes at 500 files.", "rio", "agent");
   refs.stale = s.createIssue({ title: "Show sync status in the tray", description: "Three states." }).identifier;
+  refs.changedWords = s.createIssue({ title: "Pause sync on metered networks" }).identifier;
   ws.store.db.close();
   setHumanName(PERSON);
   if (!reason) browser = await chromium.launch();
@@ -307,6 +308,46 @@ describe.skipIf(Boolean(reason))("decisions and everyday updates in the In this 
     expect(await view.frame.evaluate(() => document.activeElement?.getAttribute("data-action"))).toBe("edit");
     await view.frame.locator('[data-action="back"]').click();
     expect(await row(view, refs.stale).locator(".view-row-title").textContent()).toBe("Show sync status in the tray icon");
+  });
+
+  it("an approval while an edit is open never moves what the edit started from, so somebody's change is not overwritten", async () => {
+    const view = await open("conv-edit-gate", [refs.editGate], { width: 720 });
+    await openItem(view, refs.editGate);
+    await view.frame.locator('[data-action="edit"]').click();
+    await view.frame.locator('[data-compose="edit"] textarea').fill("My words.");
+    withStore((store) => store.updateIssue(refs.editGate, { description: "Their words." }, "codex"));
+    await view.frame.locator('[data-needs] [data-action="approve"]').click();
+    await waitNote(view, new RegExp(`Approved ${refs.editGate}\\.`));
+    await view.frame.locator('[data-action="save-edit"]').click();
+    await waitNote(view, /description changed since the card read it\. Nothing was written/);
+    expect(withStore((store) => store.getIssue(refs.editGate).description)).toBe("Their words.");
+    // Refreshing the item is how the person sees theirs; saving then writes the person's words.
+    await view.frame.locator('[data-action="refresh"]').click();
+    await expect.poll(() => view.frame.locator("[data-description]").count()).toBe(1);
+    await view.frame.locator('[data-action="save-edit"]').click();
+    await waitNote(view, new RegExp(`Saved the description of ${refs.editGate}`));
+    expect(withStore((store) => store.getIssue(refs.editGate).description)).toBe("My words.");
+  });
+
+  it("a lost comment then changed words: the retry settles the first, posts nothing twice and keeps the new words", async () => {
+    const view = await open("conv-changed-words", [refs.changedWords]);
+    await openItem(view, refs.changedWords);
+    await view.frame.locator('[data-action="comment"]').click();
+    const field = view.frame.locator('[data-compose="comment"] textarea');
+    await field.fill("Looks good to me");
+    await hostAnswers(view, "comment_from_view", "lose");
+    await view.frame.locator('[data-action="post-comment"]').click();
+    await waitNote(view, /Your comment was not confirmed/);
+    await hostAnswers(view, "comment_from_view", "pass");
+    await field.fill("Looks good to me.");
+    await view.frame.locator('[data-action="post-comment"]').click();
+    await waitNote(view, /had already been posted, so it was not posted twice\. Your changed words were not sent; Comment again to add them\./);
+    expect(withStore((store) => store.listComments(refs.changedWords).map((comment) => comment.body))).toEqual(["Looks good to me"]);
+    expect(await field.inputValue()).toBe("Looks good to me.");
+    // Sending again posts the new words, once.
+    await view.frame.locator('[data-action="post-comment"]').click();
+    await waitNote(view, new RegExp(`Commented on ${refs.changedWords} as ${PERSON}\\.`));
+    expect(withStore((store) => store.listComments(refs.changedWords).map((comment) => comment.body))).toEqual(["Looks good to me", "Looks good to me."]);
   });
 
   it("without a name on this machine a comment or edit is not offered, and the page says how; Approve names the gate's owner", async () => {
