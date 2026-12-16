@@ -15,6 +15,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import "../shared/base.css";
 import "./progress.css";
 import { h, resultText, startView, type ViewHost } from "../shared/runtime.js";
+import { openInStapleButtons } from "../shared/open-in-staple.js";
 
 type Kind = "started" | "milestone" | "paused" | "resumed" | "interrupted" | "ended" | "comment";
 
@@ -51,6 +52,8 @@ interface Progress {
   live: boolean;
   asOf: string;
   url: string | null;
+  /** Every Open in Staple destination, for when `url` is null; read defensively (shared/open-in-staple.ts). */
+  destinations?: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -315,13 +318,10 @@ function timelineSection(progress: Progress, view: ViewHost): HTMLElement | null
 }
 
 function openButton(progress: Progress, view: ViewHost): HTMLElement | null {
-  if (!progress.url) return null;
-  const url = progress.url;
-  const button = h("button", { class: "view-button", type: "button", "data-action": "open", title: "Open this ticket in the Staple web UI" }, "Open in Staple ↗");
-  button.addEventListener("click", () => {
+  const buttons = openInStapleButtons(progress, progress.identifier, (url) => {
     void view.openLink(url).catch(() => false);
   });
-  return h("footer", { class: "progress-foot" }, button);
+  return buttons.length > 0 ? h("footer", { class: "progress-foot" }, ...buttons) : null;
 }
 
 function render(progress: Progress, view: ViewHost): void {

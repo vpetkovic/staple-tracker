@@ -1335,6 +1335,29 @@ const subtreePullRequestShape = linkedPullRequestShape.extend({
 const subtreePullRequestsDescription =
   "A parent's pull requests and every descendant's, done and cancelled ones included: its own first, then its descendants' in tree order, each once with the tickets it is linked on";
 
+/** Where Open in Staple may go for one item (core/ui-destinations.ts): every destination's link and the one used without asking. */
+const openDestinationsShape = z
+  .object({
+    preferred: z
+      .enum(["configured", "local", "tailnet"])
+      .nullable()
+      .describe("The option url carries: configured (STAPLE_UI_URL), local or tailnet; null when the reader chooses or there is none"),
+    reason: z
+      .enum(["off", "invalid", "choose", "unconfigured"])
+      .nullable()
+      .describe("Why nothing is preferred: off (STAPLE_UI_URL=off), invalid (an unusable STAPLE_UI_URL or config.json), choose (local and tailnet, no preference), unconfigured (tailnet preferred, no tailnet address); null when one is"),
+    options: z
+      .array(
+        z.object({
+          id: z.enum(["configured", "local", "tailnet"]),
+          url: z.string().describe("This item's deep link there. Never carries a credential, token, signed query or fragment"),
+          loopback: z.boolean().describe("True for a loopback address, which opens only on the computer running Staple"),
+        }),
+      )
+      .describe("Every destination, tailnet before local; [] when the link is off or unusable"),
+  })
+  .describe("This item's link on every Open in Staple destination this machine is configured with");
+
 /** The ticket card. show_ticket answers with it; checkout_task and the from-view gate tools carry it too, so the view never reads it back. */
 const ticketCardShape = {
   workspace: z.string().describe("The workspace slug: the web UI's ws parameter"),
@@ -1380,7 +1403,10 @@ const ticketCardShape = {
   url: z
     .string()
     .nullable()
-    .describe("The web UI deep link, <base>?ws=<slug>&issue=<REF>. The base is STAPLE_UI_URL, else the configured UI port on 127.0.0.1; null when STAPLE_UI_URL=off"),
+    .describe(
+      "The web UI deep link on the preferred destination, <base>?ws=<slug>&issue=<REF>. The base is STAPLE_UI_URL, else the configured UI port on 127.0.0.1 or the tailnet address (config tailnetUrl) as config openDestination picks; null when STAPLE_UI_URL=off or unusable, or when both are configured and the reader chooses",
+    ),
+  destinations: openDestinationsShape,
   actions: z.object({ approve: z.boolean(), requestChanges: z.boolean() }),
   pullRequests: z.array(linkedPullRequestShape).describe("The ticket's own linked pull requests, newest link last; [] when none"),
   subtreePullRequests: z.array(subtreePullRequestShape).nullable().describe(`${subtreePullRequestsDescription}; null on a ticket with no children`),
@@ -4939,7 +4965,8 @@ const progressShape = {
   lastActivityAt: z.string().nullable(),
   live: z.boolean().describe("True while an attempt is open (running or paused)"),
   asOf: z.string(),
-  url: z.string().nullable().describe("The web UI deep link, as on show_ticket; null when STAPLE_UI_URL=off"),
+  url: z.string().nullable().describe("The web UI deep link on the preferred destination, as on show_ticket; null when STAPLE_UI_URL=off or the reader chooses"),
+  destinations: openDestinationsShape,
 };
 type _ProgressShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<typeof progressShape>>, TicketProgress>>;
 
