@@ -23,14 +23,14 @@
  * below `<main>`, not an overlay, so every view's own scroll container ends above it.
  */
 import { Cog, FolderKanban, Moon, MoreHorizontal, Plug, Plus, Settings, Sun } from "lucide-react";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useInboxBadge } from "@/lib/attention";
 import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { useRuns } from "@/lib/runs";
 import { useConnection } from "@/lib/useStaple";
 import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, isAllWorkspaces, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
-import { featureSubRows, SHEET_FEATURE_LIMIT, startedFeatures, type StartedFeature } from "@/lib/started-features";
+import { SHEET_FEATURE_LIMIT, useStartedFeatures, type RailFeature } from "@/lib/started-features";
 import { navOwnerOf, viewLabelFor } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useLabs } from "@/lib/labs";
@@ -251,11 +251,11 @@ export function MoreSheetRows({
   /** The unified workflow is on, and whether the page is on All workspaces. */
   unified?: { allWorkspaces: boolean } | null;
   /** The features in progress, listed under Features while the unified workflow is on. */
-  features?: readonly StartedFeature[];
-  onOpenFeature?: (feature: StartedFeature) => void;
+  features?: readonly RailFeature[];
+  onOpenFeature?: (feature: RailFeature) => void;
 }) {
   const { views } = moreSheetViews(planningEnabled, hidden, unified);
-  const { shown } = featureSubRows(features, SHEET_FEATURE_LIMIT);
+  const shown = features.slice(0, SHEET_FEATURE_LIMIT);
   return (
     <ul role="list" data-more-views className="flex flex-col">
       {views.map((entry) =>
@@ -264,7 +264,7 @@ export function MoreSheetRows({
             <ul role="list" className="flex flex-col">
               <ViewRow entry={entry} view={view} onChoose={onChoose} unified />
               {shown.map((feature) => (
-                <FeatureSheetRow key={`${feature.workspace}/${feature.identifier}`} feature={feature} showWorkspace={unified.allWorkspaces} onOpen={onOpenFeature} />
+                <FeatureSheetRow key={`${feature.workspace}/${feature.ref}`} feature={feature} showWorkspace={unified.allWorkspaces} onOpen={onOpenFeature} />
               ))}
             </ul>
           </li>
@@ -277,14 +277,14 @@ export function MoreSheetRows({
 }
 
 /** A feature in progress under Features in the More sheet: an indented 44px row, its short title, its workspace on All workspaces, and the percent done. */
-function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: StartedFeature; showWorkspace: boolean; onOpen?: (feature: StartedFeature) => void }) {
+function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: RailFeature; showWorkspace: boolean; onOpen?: (feature: RailFeature) => void }) {
   return (
     <li>
       <button
         type="button"
-        data-more-feature={feature.identifier}
+        data-more-feature={feature.ref}
         title={feature.title}
-        aria-label={[feature.title, feature.percent === null ? null : `${feature.percent}% done`, showWorkspace ? feature.workspace : null].filter(Boolean).join(", ")}
+        aria-label={[feature.title, `${feature.percent}% done`, showWorkspace ? feature.workspace : null].filter(Boolean).join(", ")}
         onClick={() => onOpen?.(feature)}
         className={cn(SHEET_ROW_CLASS, "h-11 pl-11 text-body")}
       >
@@ -293,11 +293,9 @@ function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: StartedF
           <span className="truncate">{feature.shortTitle}</span>
           {showWorkspace ? <span className="truncate text-label font-normal text-text-tertiary">{feature.workspace}</span> : null}
         </span>
-        {feature.percent === null ? null : (
-          <span aria-hidden className={MARK_CLASS}>
-            {feature.percent}%
-          </span>
-        )}
+        <span aria-hidden className={MARK_CLASS}>
+          {feature.percent}%
+        </span>
       </button>
     </li>
   );
@@ -459,8 +457,7 @@ export function MoreSheetBody({
   const hidden = useLabs().hiddenViews;
   const on = useUnifiedWorkflow();
   const unified = on ? { allWorkspaces: isAllWorkspaces(session) } : null;
-  const rows = session.issues.data;
-  const features = useMemo(() => (on && rows ? startedFeatures(rows) : []), [on, rows]);
+  const features = useStartedFeatures().features;
   const { machine, foot } = moreSheetViews(session.planningEnabled, hidden, unified);
   return (
     <>
@@ -473,7 +470,7 @@ export function MoreSheetBody({
         features={features}
         onOpenFeature={(feature) => {
           onClose();
-          session.open(feature.workspace, feature.identifier);
+          session.open(feature.workspace, feature.ref);
         }}
       />
       {/* While the unified workflow is on, projects are a filter of Tasks: the sheet lists none. */}

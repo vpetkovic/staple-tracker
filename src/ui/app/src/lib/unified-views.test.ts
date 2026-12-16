@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 import { emptyFilters } from "./filters";
 import { VIEWS, VIEW_LABELS } from "./session";
 import { readShellUrl, withShellState, type ShellUrlState } from "./session-url";
-import { featureSubRows, featuresInProgressWords, shortFeatureTitle, startedFeatures } from "./started-features";
-import type { Issue, IssueRow } from "./types";
+import { featuresInProgressWords, railFeatures, shortFeatureTitle } from "./started-features";
+import type { StartedFeatureData, StartedFeaturesData } from "./plan-types";
 import { asksForGraphLens, featuresOffered, navOwnerOf, pageTitle, tasksLensOf, viewLabelFor } from "./unified-views";
 
 describe("the view registry", () => {
@@ -76,70 +76,28 @@ describe("the address of Tasks › Graph", () => {
   });
 });
 
-let n = 0;
-function row(over: Partial<Issue> & { workspace?: string } = {}): IssueRow {
-  const { workspace = "acme", ...issue } = over;
-  n += 1;
-  return {
-    workspace,
-    claim: null,
-    issue: {
-      id: `id-${n}`,
-      identifier: `APP-${n}`,
-      title: `Task ${n}`,
-      kind: "task",
-      parentId: null,
-      startedAt: null,
-      completedAt: null,
-      cancelledAt: null,
-      updatedAt: "2026-12-01T00:00:00.000Z",
-      ...issue,
-    } as Issue,
-  };
-}
-const epic = (over: Partial<Issue> & { workspace?: string } = {}) => row({ kind: "epic", startedAt: "2026-12-01T00:00:00.000Z", ...over });
-
 describe("the features in progress", () => {
-  it("are started epics that are neither done nor cancelled, plain or promoted alike", () => {
-    const rows = [
-      epic({ identifier: "APP-1", title: "Plain epic" }),
-      epic({ identifier: "APP-2", title: "Promoted idea", ideaNumber: "I-APP-4" }),
-      epic({ identifier: "APP-3", completedAt: "2026-12-05T00:00:00.000Z" }),
-      epic({ identifier: "APP-4", cancelledAt: "2026-12-05T00:00:00.000Z" }),
-      row({ identifier: "APP-5", kind: "epic" }),
-      row({ identifier: "APP-6", kind: "idea", startedAt: "2026-12-01T00:00:00.000Z" }),
-      row({ identifier: "APP-7", startedAt: "2026-12-01T00:00:00.000Z" }),
-    ];
-    expect(startedFeatures(rows).map((feature) => feature.identifier).sort()).toEqual(["APP-1", "APP-2"]);
-    expect(startedFeatures([row()])).toEqual([]);
+  const data = (features: Array<Partial<StartedFeatureData>>, more = 0): StartedFeaturesData => ({
+    features: features.map((over, i) => ({ id: `id-${i}`, identifier: `APP-${i}`, number: null, title: `Feature ${i}`, percent: 0, lastActivityAt: "2026-12-01T00:00:00.000Z", ...over })),
+    more,
   });
 
-  it("count every descendant's work, not cancelled work, and order by the latest activity anywhere under them", () => {
-    const quiet = epic({ identifier: "APP-10", updatedAt: "2026-12-09T00:00:00.000Z" });
-    const busy = epic({ identifier: "APP-11", updatedAt: "2026-12-01T00:00:00.000Z" });
-    const child = row({ parentId: busy.issue.id, completedAt: "2026-12-02T00:00:00.000Z" });
-    const grandchild = row({ parentId: child.issue.id, updatedAt: "2026-12-10T00:00:00.000Z" });
-    const dropped = row({ parentId: busy.issue.id, cancelledAt: "2026-12-03T00:00:00.000Z" });
-    // Same parent id in another workspace is not under it.
-    const elsewhere = row({ workspace: "globex", parentId: busy.issue.id });
-    const features = startedFeatures([quiet, busy, child, grandchild, dropped, elsewhere]);
-    expect(features.map((feature) => feature.identifier)).toEqual(["APP-11", "APP-10"]);
-    expect(features[0]).toMatchObject({ percent: 50, lastActivity: "2026-12-10T00:00:00.000Z" });
-    expect(features[1]!.percent).toBeNull();
+  it("are the server's rows in its order, titled up to the first colon, with its percent and how many more", () => {
+    const rows = railFeatures(data([{ title: "Billing: invoices and refunds", percent: 58 }, { title: "Search", percent: 100 }], 3), "acme");
+    expect(rows.more).toBe(3);
+    expect(rows.features).toEqual([
+      { workspace: "acme", ref: "APP-0", title: "Billing: invoices and refunds", shortTitle: "Billing", percent: 58 },
+      { workspace: "acme", ref: "APP-1", title: "Search", shortTitle: "Search", percent: 100 },
+    ]);
   });
 
-  it("round the percent down from the exact product, as the server does", () => {
-    const parent = epic();
-    const tasks = Array.from({ length: 50 }, (_, i) => row({ parentId: parent.issue.id, completedAt: i < 29 ? "2026-12-02T00:00:00.000Z" : null }));
-    expect(startedFeatures([parent, ...tasks])[0]!.percent).toBe(58);
+  it("name each feature's own workspace on a read of every workspace, and open an idea by its number", () => {
+    const rows = railFeatures(data([{ workspace: "globex", identifier: null, number: "I-GLX-4" }, { identifier: null, number: null }]), "");
+    expect(rows.features).toEqual([{ workspace: "globex", ref: "I-GLX-4", title: "Feature 0", shortTitle: "Feature 0", percent: 0 }]);
   });
 
-  it("fold past the limit into n more, and say how many are in progress", () => {
-    const rows = Array.from({ length: 6 }, (_, i) => epic({ updatedAt: `2026-12-0${i + 1}T00:00:00.000Z` }));
-    const { shown, more } = featureSubRows(startedFeatures(rows), 4);
-    expect(shown).toHaveLength(4);
-    expect(more).toBe(2);
-    expect(featureSubRows(startedFeatures(rows.slice(0, 2)), 4).more).toBe(0);
+  it("are none before the server answers, and say how many are in progress", () => {
+    expect(railFeatures(undefined, "acme")).toEqual({ features: [], more: 0 });
     expect(featuresInProgressWords(3)).toBe("3 in progress");
     expect(featuresInProgressWords(0)).toBeNull();
   });

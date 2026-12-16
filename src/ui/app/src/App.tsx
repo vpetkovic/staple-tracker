@@ -45,6 +45,7 @@ import {
   getMilestones,
   getProjects,
   getAttention,
+  getStartedFeatures,
   getRuns,
   hasToken,
   searchIssues,
@@ -63,6 +64,7 @@ import {
 } from "@/lib/filters";
 import { readMilestoneList } from "@/lib/milestone-list";
 import { asksForGraphLens, featuresOffered } from "@/lib/unified-views";
+import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { projectsForWorkspace } from "@/lib/projects";
 import {
@@ -579,6 +581,23 @@ export function App() {
    */
   const loadAttention = useCallback((signal?: AbortSignal) => getAttention({}, signal), []);
   const attention = useResource(loadAttention, [version], onAuthError);
+
+  /**
+   * THE FEATURES IN PROGRESS the rail and the More sheet list under Features (lib/started-features.ts):
+   * the server's `summary=started` read, for the workspace in scope or, on All workspaces, every one.
+   * Asked only while the unified workflow is on and Features is offered; off, nothing is asked.
+   */
+  const startedScope = bootstrap.data?.mode === "hub" && ws === "" ? "all" : ws;
+  const loadStarted = useCallback(
+    () => getStartedFeatures(startedScope === "all" ? { scope: "all" } : startedScope ? { ws: startedScope } : {}),
+    [startedScope],
+  );
+  const started = useResource(loadStarted, [startedScope, version], onAuthError, startedScope, !unified || !featuresOk || !startupResolved);
+  const startedReadWorkspace = startedScope === "all" ? "" : startedScope || (bootstrap.data?.workspaces[0]?.slug ?? "");
+  const startedFeatures = useMemo(
+    () => (unified && featuresOk ? railFeatures(started.data, startedReadWorkspace) : railFeatures(undefined, "")),
+    [unified, featuresOk, started.data, startedReadWorkspace],
+  );
   useEffect(() => {
     if (attention.data) reconcileInboxSeen(attention.data);
   }, [attention.data]);
@@ -1114,8 +1133,10 @@ export function App() {
       <SessionNavContext value={sessionNav}>
       <RunsContext value={runsState}>
       <AttentionContext value={attention}>
+      <StartedFeaturesContext value={startedFeatures}>
         {overlays}
         {shell}
+      </StartedFeaturesContext>
       </AttentionContext>
       </RunsContext>
       </SessionNavContext>

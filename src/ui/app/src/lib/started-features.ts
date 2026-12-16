@@ -2,32 +2,45 @@
  * THE FEATURES IN PROGRESS, as the rail and the phone's More sheet list them under Features while
  * the unified workflow is on.
  *
- * A feature is an idea or an epic: one row whose kind flips from `idea` to `epic` when it is
- * promoted. A STARTED feature is an epic that work has begun on and that is not finished: it was
- * stamped started (directly, or when its first task started and lit it up) and is neither done
- * nor cancelled. Plain epics count as much as promoted ideas; a feature needs no plan.
+ * Which features are started, in what order and how far along, is the server's answer
+ * (`/api/plan?summary=started`, `PlanStore.startedFeatures`): plan records and plain epics alike,
+ * newest activity first, a feature beneath a started one left to it, at most four and how many
+ * more. The Features page prints the same rollup, so the two never disagree. App reads it once per
+ * data change, only while the experiment is on and Features is offered, and hands it to the rail
+ * and the sheet through `StartedFeaturesContext`; with the experiment off nothing is asked.
  *
- * Read from the issues the page already holds (`session.issues`, every issue in scope, finished
- * ones included), so the list costs no request of its own and nothing on the poll. Pure: rows in,
- * rows out, tested without a DOM.
+ * This file only words the rows: the short title, the address a row opens, the count in words.
  */
-import type { IssueRow } from "./types";
+import { createContext, use } from "react";
+import type { StartedFeaturesData } from "./plan-types";
 
-/** How many started features the rail lists before the rest fold into "n more". */
-export const RAIL_FEATURE_LIMIT = 4;
-/** How many the phone's More sheet lists. */
+/** How many started features the phone's More sheet lists (the rail lists what the server sends, at most four). */
 export const SHEET_FEATURE_LIMIT = 3;
 
-export interface StartedFeature {
+export interface RailFeature {
   workspace: string;
-  identifier: string;
+  /** What a row opens: its ticket number, else (an idea started through linked work) its idea number. */
+  ref: string;
   title: string;
   /** The title up to its first colon: what a 28px row has room for. */
   shortTitle: string;
-  /** Whole percent of its work that is done, rounded down; null while it has no work under it. */
-  percent: number | null;
-  /** The latest change to it or anything under it (ISO): the order the list is in. */
-  lastActivity: string;
+  /** Whole percent done, as the server rounds it. */
+  percent: number;
+}
+
+export interface RailFeatures {
+  features: readonly RailFeature[];
+  /** How many more started features there are than are listed. */
+  more: number;
+}
+
+export const NO_RAIL_FEATURES: RailFeatures = { features: [], more: 0 };
+
+/** Provided by App: the features in progress in scope, or none (experiment off, not offered, not answered). */
+export const StartedFeaturesContext = createContext<RailFeatures>(NO_RAIL_FEATURES);
+
+export function useStartedFeatures(): RailFeatures {
+  return use(StartedFeaturesContext);
 }
 
 /** The title up to its first colon, trimmed; the whole title when that would leave nothing. */
@@ -37,61 +50,20 @@ export function shortFeatureTitle(title: string): string {
   return head.trim() || title.trim();
 }
 
-const isStarted = (row: IssueRow): boolean =>
-  row.issue.kind === "epic" && row.issue.startedAt !== null && row.issue.completedAt === null && row.issue.cancelledAt === null;
-
 /**
- * Every started feature in scope, most recent activity first (then by identifier, so the order is
- * stable), with how many of its tasks are done. Work under it is every descendant, at any depth,
- * in the same workspace; a cancelled one is not work.
+ * The server's answer as rows. `workspace` is the one the read was for; a read of every workspace
+ * names each feature's own. A feature with neither a ticket nor an idea number is left out: there
+ * is nothing a row could open.
  */
-export function startedFeatures(rows: readonly IssueRow[]): StartedFeature[] {
-  if (!rows.some(isStarted)) return [];
-  const children = new Map<string, IssueRow[]>();
-  for (const row of rows) {
-    const parent = row.issue.parentId;
-    if (parent === null) continue;
-    const key = `${row.workspace}\u0000${parent}`;
-    const list = children.get(key);
-    if (list) list.push(row);
-    else children.set(key, [row]);
+export function railFeatures(data: StartedFeaturesData | undefined, workspace: string): RailFeatures {
+  if (!data) return NO_RAIL_FEATURES;
+  const features: RailFeature[] = [];
+  for (const feature of data.features) {
+    const ref = feature.identifier ?? feature.number;
+    if (!ref) continue;
+    features.push({ workspace: feature.workspace ?? workspace, ref, title: feature.title, shortTitle: shortFeatureTitle(feature.title), percent: feature.percent });
   }
-  const features: StartedFeature[] = [];
-  for (const row of rows) {
-    if (!isStarted(row)) continue;
-    let total = 0;
-    let done = 0;
-    let lastActivity = row.issue.updatedAt;
-    const seen = new Set<string>([row.issue.id]);
-    const stack = [...(children.get(`${row.workspace}\u0000${row.issue.id}`) ?? [])];
-    while (stack.length > 0) {
-      const next = stack.pop()!;
-      if (seen.has(next.issue.id)) continue;
-      seen.add(next.issue.id);
-      if (next.issue.updatedAt > lastActivity) lastActivity = next.issue.updatedAt;
-      if (next.issue.cancelledAt === null) {
-        total += 1;
-        if (next.issue.completedAt !== null) done += 1;
-      }
-      stack.push(...(children.get(`${next.workspace}\u0000${next.issue.id}`) ?? []));
-    }
-    features.push({
-      workspace: row.workspace,
-      identifier: row.issue.identifier,
-      title: row.issue.title,
-      shortTitle: shortFeatureTitle(row.issue.title),
-      // Rounded down from the exact product, as the server words a percent (29 of 50 is 58, not 57).
-      percent: total === 0 ? null : Math.floor((done * 100) / total),
-      lastActivity,
-    });
-  }
-  features.sort((a, b) => (a.lastActivity < b.lastActivity ? 1 : a.lastActivity > b.lastActivity ? -1 : a.identifier.localeCompare(b.identifier)));
-  return features;
-}
-
-/** The first `limit` and how many fold into "n more". */
-export function featureSubRows(features: readonly StartedFeature[], limit: number): { shown: StartedFeature[]; more: number } {
-  return { shown: features.slice(0, limit), more: Math.max(0, features.length - limit) };
+  return { features, more: data.more };
 }
 
 /** "3 in progress", for the narrow rail's tooltip and the row's spoken name; null with none. */

@@ -54,7 +54,7 @@
  */
 import { ChevronDown, Cog, FolderKanban, Moon, Plus, Plug, Settings, Sun } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
@@ -64,7 +64,7 @@ import { useConnection, type Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
 import { openFeaturesLens } from "@/lib/features-lens";
-import { featureSubRows, featuresInProgressWords, RAIL_FEATURE_LIMIT, startedFeatures, type StartedFeature } from "@/lib/started-features";
+import { featuresInProgressWords, useStartedFeatures, type RailFeatures } from "@/lib/started-features";
 import { featuresOffered, navOwnerOf } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useTheme } from "@/lib/theme";
@@ -266,11 +266,7 @@ function useZoneScope(): ZoneScope {
   return { planningEnabled: session.planningEnabled, hidden, unified, allWorkspaces: isAllWorkspaces(session) };
 }
 
-/** The features in progress in scope, from the issues the page already holds (no request of its own). */
-function useStartedFeatures(unified: boolean): readonly StartedFeature[] {
-  const rows = useSessionNav().issues.data;
-  return useMemo(() => (unified && rows ? startedFeatures(rows) : []), [unified, rows]);
-}
+
 
 export function NavRail({ mode }: { mode: RailMode }) {
   const reads = useRailReads();
@@ -325,7 +321,8 @@ export function NavRail({ mode }: { mode: RailMode }) {
 
 function FullRail({ reads }: { reads: RailReads }) {
   const scope = useZoneScope();
-  const features = useStartedFeatures(scope.unified);
+  // The features in progress, read once by App while the unified workflow is on (lib/started-features.ts).
+  const features = useStartedFeatures();
   return (
     <>
       {/* The head is level with the top bar: the content card starts one gutter down, so this row does too. */}
@@ -443,14 +440,14 @@ function ProjectSubItems({ projects }: { projects: ScopeProjects }) {
   );
 }
 
-function NavItemRow({ entry, projects, features = [] }: { entry: NavItem; projects: ScopeProjects; features?: readonly StartedFeature[] }) {
+function NavItemRow({ entry, projects, features }: { entry: NavItem; projects: ScopeProjects; features?: RailFeatures }) {
   const session = useSessionNav();
   const unified = useUnifiedWorkflow();
   const Icon = entry.icon;
   // The Graph lens of Tasks is Tasks while the unified workflow is on (lib/unified-views.ts).
   const active = entry.view === navOwnerOf(session.view, unified);
   const hostsProjects = entry.subItems === "projects";
-  const hostsFeatures = entry.subItems === "features" && features.length > 0;
+  const hostsFeatures = entry.subItems === "features" && features !== undefined && features.features.length > 0;
   const [folded, setFolded] = useState(loadFeaturesFolded);
   const fold = () => {
     setFolded(!folded);
@@ -500,7 +497,7 @@ function NavItemRow({ entry, projects, features = [] }: { entry: NavItem; projec
         ) : null}
       </div>
       {hostsProjects ? <ProjectSubItems projects={projects} /> : null}
-      {hostsFeatures && !folded ? <FeatureSubItems features={features} /> : null}
+      {hostsFeatures && !folded ? <FeatureSubItems features={features!} /> : null}
     </li>
   );
 }
@@ -520,22 +517,22 @@ function SubRowTile({ workspace }: { workspace: { slug: string; prefix: string }
  * title and the percent done as its mark; a fifth row says how many more and opens Features on its
  * Roadmap. A row opens the feature.
  */
-function FeatureSubItems({ features }: { features: readonly StartedFeature[] }) {
+function FeatureSubItems({ features }: { features: RailFeatures }) {
   const session = useSessionNav();
   const all = isAllWorkspaces(session);
-  const { shown, more } = featureSubRows(features, RAIL_FEATURE_LIMIT);
+  const { features: shown, more } = features;
   return (
     <ul role="list" id="nav-features-in-progress" data-nav-features aria-label="Features in progress" className={SPINE_CLASS}>
       {shown.map((feature) => {
         const workspace = session.workspaces.find((entry) => entry.slug === feature.workspace) ?? { slug: feature.workspace, prefix: "" };
         return (
-          <li key={`${feature.workspace}/${feature.identifier}`}>
+          <li key={`${feature.workspace}/${feature.ref}`}>
             <button
               type="button"
-              data-nav-feature={feature.identifier}
+              data-nav-feature={feature.ref}
               title={all ? `${feature.title} · ${feature.workspace}` : feature.title}
-              aria-label={[feature.title, feature.percent === null ? null : `${feature.percent}% done`, all ? feature.workspace : null].filter(Boolean).join(", ")}
-              onClick={() => session.open(feature.workspace, feature.identifier)}
+              aria-label={[feature.title, `${feature.percent}% done`, all ? feature.workspace : null].filter(Boolean).join(", ")}
+              onClick={() => session.open(feature.workspace, feature.ref)}
               className={cn(SUBROW_CLASS, "text-label")}
             >
               <LeadSlot mark={!all}>
@@ -546,11 +543,9 @@ function FeatureSubItems({ features }: { features: readonly StartedFeature[] }) 
                 )}
               </LeadSlot>
               <span className="min-w-0 flex-1 truncate">{feature.shortTitle}</span>
-              {feature.percent === null ? null : (
-                <span aria-hidden data-nav-mark data-nav-feature-percent className={cn(MARK_CLASS, "ml-0")}>
-                  {feature.percent}%
-                </span>
-              )}
+              <span aria-hidden data-nav-mark data-nav-feature-percent className={cn(MARK_CLASS, "ml-0")}>
+                {feature.percent}%
+              </span>
             </button>
           </li>
         );
@@ -849,7 +844,7 @@ function IconRow({
 function NarrowRail({ reads }: { reads: RailReads }) {
   const session = useSessionNav();
   const scope = useZoneScope();
-  const features = useStartedFeatures(scope.unified);
+  const features = useStartedFeatures();
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
   const badgeText = tabBadgeText(reads.badge.waiting);
   const liveText = autopilotLiveText(groupRuns(reads.live).groups.length);
@@ -865,7 +860,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       label={entry.label}
       // Workspaces: "Workspaces · 2 need attention", and the amber dot on the icon's corner.
       // Features (unified workflow): "Features · 3 in progress".
-      hint={entry.view === "workspaces" ? workspaces.words : entry.subItems === "features" ? featuresInProgressWords(features.length) : undefined}
+      hint={entry.view === "workspaces" ? workspaces.words : entry.subItems === "features" ? featuresInProgressWords(features.features.length + features.more) : undefined}
       corner={entry.view === "workspaces" && workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined}
       current={navOwnerOf(session.view, scope.unified) === entry.view}
       onClick={() => navigateTo(session, entry.view)}

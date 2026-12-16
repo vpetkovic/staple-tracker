@@ -15,7 +15,8 @@ import { emptyFilters } from "@/lib/filters";
 import { AttentionContext } from "@/lib/attention";
 import { SessionContext, navigateTo, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
-import type { Issue, IssueRow, Project, ProjectRow } from "@/lib/types";
+import type { Project, ProjectRow } from "@/lib/types";
+import { NO_RAIL_FEATURES, shortFeatureTitle, StartedFeaturesContext, type RailFeature, type RailFeatures } from "@/lib/started-features";
 import { NavRail } from "./NavRail";
 import { MoreSheetBody, ViewTabs } from "./ViewTabBar";
 
@@ -24,45 +25,11 @@ const ON: StapleSession["labs"] = { computer: { unifiedWorkflow: true }, workspa
 const OFF: StapleSession["labs"] = { computer: { unifiedWorkflow: false }, workspaces: {} };
 
 let n = 0;
-function row(over: Partial<Issue> & { workspace?: string } = {}): IssueRow {
-  const { workspace = "acme", ...issue } = over;
+/** A feature in progress as App hands it to the rail (the server's `summary=started` read, worded). */
+const feature = (title: string, percent: number, workspace = "acme"): RailFeature => {
   n += 1;
-  return {
-    workspace,
-    claim: null,
-    issue: {
-      id: `id-${n}`,
-      identifier: `APP-${n}`,
-      title: `Task ${n}`,
-      description: null,
-      status: "todo",
-      statusVersion: 1,
-      kind: "task",
-      priority: "medium",
-      parentId: null,
-      depth: 0,
-      assignee: null,
-      createdBy: null,
-      labels: [],
-      acceptanceCriteria: null,
-      startedAt: null,
-      completedAt: null,
-      cancelledAt: null,
-      createdAt: "2026-12-01T00:00:00.000Z",
-      updatedAt: "2026-12-01T00:00:00.000Z",
-      ...issue,
-    } as Issue,
-  };
-}
-
-/** A started epic with `done` of `total` tasks finished, last touched on `day`. */
-function feature(title: string, day: string, done: number, total: number, workspace = "acme"): IssueRow[] {
-  const epic = row({ workspace, kind: "epic", title, status: "in_progress", startedAt: "2026-12-01T00:00:00.000Z", updatedAt: `2026-12-${day}T00:00:00.000Z` });
-  const tasks = Array.from({ length: total }, (_, i) =>
-    row({ workspace, parentId: epic.issue.id, completedAt: i < done ? "2026-12-02T00:00:00.000Z" : null, status: i < done ? "done" : "todo" }),
-  );
-  return [epic, ...tasks];
-}
+  return { workspace, ref: `APP-${n}`, title, shortTitle: shortFeatureTitle(title), percent };
+};
 
 const project: Project = {
   id: "p-1",
@@ -118,15 +85,16 @@ function session(over: Partial<StapleSession> = {}): StapleSession {
 }
 
 const NO_ATTENTION = { data: { rows: [], workspaces: [], failed: [], now: "2026-12-10T12:00:00.000Z" }, error: undefined, loading: false, reload: noop };
-const render = (node: ReactElement, over: Partial<StapleSession> = {}) =>
+const render = (node: ReactElement, over: Partial<StapleSession> = {}, started: RailFeatures = NO_RAIL_FEATURES) =>
   renderToStaticMarkup(
     <SessionContext.Provider value={session(over)}>
-      <AttentionContext value={NO_ATTENTION}>{node}</AttentionContext>
+      <AttentionContext value={NO_ATTENTION}>
+        <StartedFeaturesContext value={started}>{node}</StartedFeaturesContext>
+      </AttentionContext>
     </SessionContext.Provider>,
   );
-const rail = (over: Partial<StapleSession> = {}) => render(<NavRail mode="full" />, over);
-const narrow = (over: Partial<StapleSession> = {}) => render(<NavRail mode="narrow" />, over);
-const issues = (data: IssueRow[]): Partial<StapleSession> => ({ issues: { data, error: undefined, loading: false, reload: noop } });
+const rail = (over: Partial<StapleSession> = {}, started?: RailFeatures) => render(<NavRail mode="full" />, over, started);
+const narrow = (over: Partial<StapleSession> = {}, started?: RailFeatures) => render(<NavRail mode="narrow" />, over, started);
 
 const HUB: Partial<StapleSession> = {
   mode: "hub",
@@ -178,19 +146,9 @@ describe("the full rail with the unified workflow on", () => {
     expect(rail({ view: "plan" })).toMatch(/data-nav-item="view:plan"[^>]*aria-current="page"/);
   });
 
-  it("lists at most four started features under Features, most recent first, with the percent done, then n more", () => {
-    const data = [
-      ...feature("Billing: invoices and refunds", "05", 1, 4),
-      ...feature("Search", "09", 3, 4),
-      ...feature("Onboarding tour", "07", 0, 2),
-      ...feature("Exports", "08", 2, 2),
-      ...feature("Audit log", "03", 0, 0),
-      // Not features in progress: a finished epic, an epic nobody started, and a task.
-      ...feature("Shipped thing", "10", 1, 1).map((entry, i) => (i === 0 ? { ...entry, issue: { ...entry.issue, completedAt: "2026-12-10T00:00:00.000Z" } } : entry)),
-      row({ kind: "epic", title: "Not started", updatedAt: "2026-12-11T00:00:00.000Z" }),
-      row({ title: "Loose task", status: "in_progress", startedAt: "2026-12-01T00:00:00.000Z" }),
-    ];
-    const markup = rail(issues(data));
+  it("lists the started features under Features in the server's order, with the percent done, then n more", () => {
+    const started = { features: [feature("Search", 75), feature("Exports", 100), feature("Onboarding tour", 0), feature("Billing: invoices and refunds", 25)], more: 1 };
+    const markup = rail({}, started);
     const list = /<ul[^>]*data-nav-features[\s\S]*?<\/ul>/.exec(markup)?.[0] ?? "";
     const titles = [...list.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]+)<\/span>/g)].map((match) => match[1]);
     expect(titles).toEqual(["Search", "Exports", "Onboarding tour", "Billing"]);
@@ -203,7 +161,7 @@ describe("the full rail with the unified workflow on", () => {
   });
 
   it("shows each feature's workspace tile on All workspaces, and nothing under Features with none started", () => {
-    const markup = rail({ ...HUB, ...issues([...feature("Search", "09", 1, 2, "globex")]) });
+    const markup = rail(HUB, { features: [feature("Search", 50, "globex")], more: 0 });
     expect(markup).toContain('data-nav-feature-tile="globex"');
     expect(markup).toContain('title="Search · globex"');
     const none = rail();
@@ -214,9 +172,10 @@ describe("the full rail with the unified workflow on", () => {
 
 describe("the narrow rail with the unified workflow on", () => {
   it("has the same three icons and names how many features are in progress", () => {
-    const markup = narrow(issues([...feature("Search", "09", 1, 2), ...feature("Exports", "08", 0, 1)]));
+    const markup = narrow({}, { features: [feature("Search", 50), feature("Exports", 0)], more: 3 });
     expect(records(markup)).toEqual(["view:tree", "view:plan", "view:milestones"]);
-    expect(markup).toContain('aria-label="Features, 2 in progress"');
+    // Every started feature counts, the listed ones and the ones folded into "n more".
+    expect(markup).toContain('aria-label="Features, 5 in progress"');
     expect(markup).not.toContain("data-nav-features");
     expect(narrow({ view: "graph" })).toMatch(/data-nav-item="view:tree"[^>]*aria-current="page"|aria-current="page"[^>]*data-nav-item="view:tree"/);
   });
@@ -244,7 +203,7 @@ describe("the top bar with the unified workflow on", () => {
 describe("the phone with the unified workflow on", () => {
   const tabs = (view: StapleSession["view"], unified: boolean) =>
     renderToStaticMarkup(<ViewTabs view={view} waiting={0} live={0} liveTone={null} moreOpen={false} onSelect={noop} onMore={noop} unified={unified} />);
-  const sheet = (over: Partial<StapleSession> = {}) => render(<MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} />, over);
+  const sheet = (over: Partial<StapleSession> = {}, started?: RailFeatures) => render(<MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} />, over, started);
 
   it("keeps the tab bar, with Tasks the tab on the Graph lens", () => {
     expect(tabs("graph", true)).toMatch(/data-view-tab="tree"[^>]*aria-current="page"/);
@@ -254,8 +213,8 @@ describe("the phone with the unified workflow on", () => {
   });
 
   it("lists Features (with up to three in progress) and Milestones, then This computer, and no Projects", () => {
-    const data = ["01", "02", "03", "04"].flatMap((day, i) => feature(`Feature ${i}`, day, 0, 1));
-    const markup = sheet(issues(data));
+    const started = { features: [0, 1, 2, 3].map((i) => feature(`Feature ${i}`, 10)), more: 0 };
+    const markup = sheet({}, started);
     const views = [...markup.matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1]);
     // One workspace's page: Workspaces is the page for every workspace's (`ALL_WORKSPACES_VIEWS`).
     expect(views).toEqual(["plan", "milestones", "budget", "analytics"]);
@@ -268,14 +227,14 @@ describe("the phone with the unified workflow on", () => {
     expect(markup).not.toContain('data-more-view="graph"');
     expect(markup).toContain('data-more-section="machine"');
     // Off, the same session lists Graph, Plan and the projects.
-    const off = sheet({ ...issues(data), labs: OFF });
+    const off = sheet({ labs: OFF }, started);
     expect(off).toContain('data-more-view="graph"');
     expect(off).toContain('data-more-section="projects"');
     expect(off).not.toContain("data-more-feature");
   });
 
   it("lists Features on All workspaces too, with each feature's workspace", () => {
-    const markup = sheet({ ...HUB, ...issues(feature("Search", "09", 0, 1, "globex")) });
+    const markup = sheet(HUB, { features: [feature("Search", 0, "globex")], more: 0 });
     expect(markup).toContain('data-more-view="plan"');
     expect(markup).toMatch(/data-more-feature="[^"]+"[\s\S]*?>globex<\/span>/);
   });

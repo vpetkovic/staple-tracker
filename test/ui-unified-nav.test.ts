@@ -144,6 +144,16 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     expect(param(lens.page, "lens")).toBe("graph");
     expect(await lens.page.locator('[data-nav-item="view:plan"]').innerText()).toBe("Plan");
     await lens.close();
+    // Off, the page never asks for the features in progress.
+    const asked: string[] = [];
+    const quiet = await open(single, "/?view=tasks");
+    quiet.page.on("request", (request) => asked.push(request.url()));
+    await quiet.page.reload();
+    await quiet.page.locator("[data-nav-item]").first().waitFor();
+    await quiet.page.waitForTimeout(800);
+    expect(asked.some((url) => url.includes("/api/plan"))).toBe(false);
+    expect(await quiet.page.locator("[data-nav-features]").count()).toBe(0);
+    await quiet.close();
   }, 60_000);
 
   it("offers Features on All workspaces, lists the feature in progress, and finds old names in the palette", async () => {
