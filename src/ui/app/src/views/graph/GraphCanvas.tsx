@@ -36,6 +36,7 @@ import {
   Controls,
   MiniMap,
   ReactFlow,
+  useNodesInitialized,
   useReactFlow,
   type Edge,
   type Node,
@@ -257,13 +258,35 @@ export function canvasSelection(scope: GraphScope, picked: string | null, nodes:
   return nodes.some((candidate) => candidate.id === picked && !candidate.planned) ? picked : null;
 }
 
-/** Fit a read-only canvas round its nodes whenever its shape changes (the ticket scope). */
-function FitOnShape({ signature }: { signature: string }) {
+/**
+ * Frame a canvas inside another page whenever its shape changes. Connections, a small canvas,
+ * fits everything round its ticket. A record's Map frames like Tasks › Graph on a narrow screen,
+ * by the width it has rather than the window's: below 1024px it opens at a readable zoom on the
+ * leftmost nodes (phone-fit.ts), and wider it fits the whole map.
+ */
+function FitOnShape({ signature, readable, nodes, box }: { signature: string; readable: boolean; nodes: { current: readonly GraphFlowNode[] }; box: { current: HTMLElement | null } }) {
   const flow = useReactFlow();
+  // After React Flow has measured the nodes, so the bounds are real.
+  const ready = useNodesInitialized();
   useEffect(() => {
-    const frame = requestAnimationFrame(() => void flow.fitView({ padding: 0.16, maxZoom: 1 }));
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => {
+      const width = box.current?.clientWidth ?? window.innerWidth;
+      const height = box.current?.clientHeight ?? window.innerHeight;
+      const fit = readable ? initialFit(nodes.current, width, width) : null;
+      if (!fit || fit.nodes === undefined || fit.minZoom === undefined) {
+        void flow.fitView(fit ?? { padding: 0.16, maxZoom: 1 });
+        return;
+      }
+      // Narrow: the readable zoom, with the work's left edge at the canvas's left, so it reads from the start.
+      const zoom = fit.minZoom;
+      const bounds = flow.getNodesBounds(nodes.current.filter((node) => !node.parentId).map((node) => node.id));
+      const pad = 16;
+      const y = bounds.height * zoom + 2 * pad <= height ? (height - bounds.height * zoom) / 2 - bounds.y * zoom : pad - bounds.y * zoom;
+      void flow.setViewport({ x: pad - bounds.x * zoom, y, zoom });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [flow, signature]);
+  }, [flow, signature, readable, nodes, box, ready]);
   return null;
 }
 
@@ -1073,6 +1096,8 @@ export function GraphCanvas({
   // sees the laid-out positions rather than the placeholders before layout. Keyed on the
   // layout, not on the nodes: a hover re-emphasises nodes and moves none of them.
   const layoutNodes = useRef(flowNodes);
+  /** The canvas's box: a Map inside another page frames by the width it has (FitOnShape). */
+  const canvasBox = useRef<HTMLDivElement | null>(null);
   layoutNodes.current = flowNodes;
   const fitOptions = useMemo(
     () => initialFit(layoutNodes.current, window.innerWidth, Math.max(window.innerWidth - 32, 200)),
@@ -1187,7 +1212,7 @@ export function GraphCanvas({
       {asList ? (
         <GraphEdgeList nodes={nodes} links={links} resolved={(status) => isResolved(status as IssueStatus)} onOpen={openFromList} />
       ) : (
-      <div className={CANVAS_CLASS} data-testid="graph-canvas">
+      <div ref={canvasBox} className={CANVAS_CLASS} data-testid="graph-canvas">
         <ReactFlow<GraphFlowNode>
           nodes={flowNodes}
           edges={flowEdges}
@@ -1206,14 +1231,15 @@ export function GraphCanvas({
           maxZoom={2}
           // Only on the first arrangement: re-fitting after every poll would yank the
           // viewport out from under someone who had zoomed in on a corner.
-          fitView
+          // A canvas inside another page frames itself (FitOnShape).
+          fitView={tasks}
           // A phone frames the first screen of the graph at a readable zoom — phone-fit.ts.
           fitViewOptions={fitOptions}
         >
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />
           {/* A read-only canvas, and a Map inside another page, frame what they draw whenever its shape changes. */}
-          {!tasks ? <FitOnShape signature={signature} /> : null}
+          {!tasks ? <FitOnShape signature={signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} /> : null}
           {ticket ? null : (
           <MiniMap
             pannable
