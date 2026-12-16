@@ -210,6 +210,7 @@ not buried in cards:
 | after it records a milestone (`staple attempt milestone`, `record_attempt_event`) | `show_progress` | its progress, which then follows every later milestone |
 | you ask what is next, what is queued, or what waits on you | `show_queue` | the lanes |
 | it hands a ticket on for review, or gates a parent | `show_ticket` | the card, with Approve and Request changes while the gate is pending |
+| you ask what this conversation is tracking, what changed, or what needs you here | `show_thread` with this conversation's `thread` | the [In this thread card](#the-in-this-thread-card) |
 
 And when not to:
 
@@ -220,6 +221,11 @@ And when not to:
   you last wrote. It never calls it to refresh.
 - **The queue answers you, not the agent.** To choose its own work, an agent asks
   `next_task` (`staple queue next`).
+- **The conversation rides on every create and claim.** An agent passes the same
+  `thread` to `create_task`, `capture_idea`, `import_idea`, `create_milestone` and
+  `checkout_task`, so
+  what it makes or takes here is followed here. It does not show the In this thread card
+  after each one: the card answers you when you ask, and it is never called to refresh.
 
 Asked to "pick up the next ticket and start it", an agent that claimed DEM-1 with
 `staple checkout` shows its card on its own:
@@ -438,6 +444,55 @@ the same `thread` (or `refs` for a one-off list) as `thread_snapshot`.
   the card as it was, unread changes included. A client that lets cards call no
   tools shows the list read-only; a card the client closed turns its buttons off
   and tells you to ask for a fresh one.
+
+## Set up, resume and clear
+
+### Set it up once per computer
+
+1. [Connect your agent](connect-your-agent.md) so it runs `staple mcp`.
+2. Tell staple who you are, so what you click in a card is recorded as you:
+   `staple config set humanName "Mira Lane"`.
+3. Say where Open in Staple goes. Reading on the computer that runs `staple ui` needs
+   nothing more: the card opens `http://127.0.0.1:<port>/`. To read on another device
+   of your tailnet, add the address it reaches, and say which one to use without asking
+   if you want:
+
+   ```bash
+   staple config set tailnetUrl https://studio.example.ts.net/
+   staple config set openDestination tailnet    # local, tailnet, or ask (the default)
+   ```
+
+   `STAPLE_UI_URL` in the agent's MCP configuration pins one address instead, and
+   `STAPLE_UI_URL=off` hides the button ([Where Open in Staple
+   goes](configuration.md#where-open-in-staple-goes)).
+4. Ask the agent to call `show_about`. A card means your client draws views; text means
+   it does not, and every answer comes as text instead. Then ask "where are we here?".
+
+### Resume a conversation
+
+- **A host with a stable conversation identifier.** The agent passes it as
+  `thread.binding` on every call, and the same list comes back on any new connection on
+  this computer, with what you have read.
+- **A host without one.** The first `follow_items` without `thread` answers with a key
+  (`thr_…`). The agent keeps it in the conversation and passes it as
+  `thread.collection`. The key is random, so it cannot be guessed or rebuilt: if the
+  conversation loses it, the agent follows the items again and gets a new key.
+- **On another computer.** The list and its read positions stay on the computer that
+  made them, so the binding names nothing there and the key resolves nothing. The agent
+  opens the same items from their references (`show_thread` with `refs`), a one-off list
+  with no read history; `follow_items` with the same references saves it on that
+  computer, under a key of its own.
+
+### Clear tracking
+
+- **One item:** **Stop tracking** on its page in the card, or `unfollow_items` with
+  `refs`.
+- **Everything:** `unfollow_items` with `all: true` empties the list and keeps its key,
+  so what the agent creates or claims next is followed into it again.
+- **Only the list changes.** The ticket, its gate, the queue and every other
+  conversation's list stay as they are.
+- **What changed** clears with **Mark read** in the card (`mark_thread_read`), or by
+  opening the item. A refresh never clears it.
 
 ## What a view can reach
 
