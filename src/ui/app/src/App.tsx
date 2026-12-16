@@ -857,11 +857,11 @@ export function App() {
         });
         return;
       }
-      const read = readShellUrl(window.location.search);
-      if (!read) return;
+      const address = readShellUrl(window.location.search);
+      if (!address) return;
       // Tasks › Graph (`?view=tasks&lens=graph`) is the graph while the unified workflow is on.
-      const asked = unified && read.view === "tree" && asksForGraphLens(window.location.search) ? "graph" : read.view;
-      const landing = viewLanding(asked, read.ws, (landingSeq.current += 1));
+      const read = unified && address.view === "tree" && asksForGraphLens(window.location.search) ? { ...address, view: "graph" as const } : address;
+      const landing = viewLanding(read.view, read.ws, (landingSeq.current += 1));
       const next = { ...read, view: landing.view };
       setAnalyticsLanding(landing.analytics);
       lastSynced.current = next;
