@@ -1015,6 +1015,12 @@ export interface IssueRow {
    */
   milestones?: RowMilestone[];
   /**
+   * Reserved for Flows, like `pickupState` below: the stage of the flow this row is in, when a
+   * workspace has a flow of its own. `/api/issues` does not send it today, so no row draws the
+   * stage cue; a row that carries one draws it beside its horizon and milestone.
+   */
+  flowStage?: RowFlowStage | null;
+  /**
    * Linked pull requests, the ones still moving first (open, draft, unknown, merged, closed),
    * newest first within a state. Absent when the row has none — see `PullRequestRef`.
    *
@@ -1152,6 +1158,19 @@ export interface RowHorizon {
   name: string;
   date: string | null;
   rank: number;
+}
+
+/** Where a row stands in its flow (`IssueRow.flowStage`): `Review 3/4`, yours when the stage is a person's. */
+export interface RowFlowStage {
+  /** The stage's name: `Review`. */
+  name: string;
+  /** Its place in the flow, from 1, and how many stages the flow has. */
+  position: number;
+  count: number;
+  /** The flow's name, for the sentence: "in Build and review". */
+  flow: string;
+  /** The stage waits on the person reading the page. */
+  yours?: boolean;
 }
 
 /** One of a row's plain milestones (`IssueRow.milestones`). */

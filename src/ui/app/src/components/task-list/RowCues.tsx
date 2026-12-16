@@ -25,13 +25,16 @@
  * both the `title` and an `sr-only` span, so a pointer and a screen reader get the same
  * sentence rather than two different abridgements of it.
  */
-import { Milestone } from "lucide-react";
-import { useState } from "react";
+import { Milestone, UserRound, Workflow } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import type { RowMilestoneCue, RowPickupCue } from "@/lib/types";
+import type { RowFlowStage, RowMilestone, RowMilestoneCue, RowPickupCue } from "@/lib/types";
 import {
   MILESTONE_CUE_GLYPH,
   ROW_CUE_PRESENTATION,
+  flowStageLabel,
+  horizonCueLabel,
+  milestoneChipLabel,
   milestoneCueSentence,
   rowCuePill,
   rowCueShort,
@@ -214,5 +217,153 @@ export function MilestoneCue({
     >
       <span aria-hidden="true">{MILESTONE_CUE_GLYPH}</span>
     </button>
+  );
+}
+
+// ---------------------------------------------------------------- the unified workflow's two axes
+
+/**
+ * THE HORIZON, ON ITS OWN AXIS (unified workflow): `◇ Now`, plain text in the tertiary colour,
+ * no border, so it can never be mistaken for the milestone chip beside it. A button, because it
+ * goes to the horizon. `glyph` is the 480 to 767px row, where only the ◇ is drawn before the title.
+ */
+export function HorizonCue({ cue, onOpen, glyph = false }: { cue: RowMilestoneCue; onOpen?: (identifier: string) => void; glyph?: boolean }) {
+  const name = cue.title ?? cue.identifier;
+  return (
+    <button
+      type="button"
+      className={glyph ? "staple-row-milestone" : "staple-row-horizon-cue"}
+      data-testid="row-horizon-cue"
+      data-horizon-chip={cue.identifier}
+      title={milestoneCueSentence(cue.identifier, cue.title, true)}
+      aria-label={horizonCueLabel(cue)}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen?.(cue.identifier);
+      }}
+    >
+      <span aria-hidden="true" className="staple-row-horizon-glyph">
+        {MILESTONE_CUE_GLYPH}
+      </span>
+      {glyph ? null : <span className="staple-row-milestone-name">{name}</span>}
+    </button>
+  );
+}
+
+/**
+ * THE MILESTONE, ON ITS OWN AXIS (unified workflow): the signpost in a bordered chip, naming the
+ * nearest milestone, `+1` when the row is in more. `glyph` is the 480 to 767px row: the signpost
+ * alone before the title, the names in the tooltip and the accessible name.
+ */
+export function MilestoneChip({
+  cue,
+  others = [],
+  onOpen,
+  glyph = false,
+}: {
+  cue: RowMilestoneCue;
+  others?: readonly RowMilestone[];
+  onOpen?: (identifier: string) => void;
+  glyph?: boolean;
+}) {
+  const label = milestoneChipLabel(cue, others);
+  return (
+    <button
+      type="button"
+      className={glyph ? "staple-row-milestone" : "staple-row-signpost-chip"}
+      data-testid="row-milestone-cue"
+      data-milestone={cue.identifier}
+      data-milestone-more={others.length > 0 ? others.length : undefined}
+      title={label}
+      aria-label={label}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen?.(cue.identifier);
+      }}
+    >
+      <Milestone aria-hidden="true" focusable="false" className="staple-row-signpost-icon" />
+      {glyph ? null : <span className="staple-row-milestone-name">{cue.title ?? cue.identifier}</span>}
+      {!glyph && others.length > 0 ? <span aria-hidden="true" className="staple-row-milestone-more">+{others.length}</span> : null}
+    </button>
+  );
+}
+
+/**
+ * The phone's two axes in ONE slot: the ◇ and the signpost side by side in the 28px indicator the
+ * horizon alone had, so the row keeps its width for the title. A tap names each, with its own Open.
+ */
+export function AxesCompactChip({
+  horizon,
+  milestone,
+  others = [],
+  onOpenHorizon,
+  onOpenMilestone,
+}: {
+  horizon: RowMilestoneCue | null;
+  milestone: RowMilestoneCue | null;
+  others?: readonly RowMilestone[];
+  onOpenHorizon?: (identifier: string) => void;
+  onOpenMilestone?: (identifier: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!horizon && !milestone) return null;
+  const said = [horizon ? horizonCueLabel(horizon) : null, milestone ? milestoneChipLabel(milestone, others) : null].filter(Boolean).join("; ");
+  const line = (glyph: ReactNode, name: string, go: (() => void) | undefined) => (
+    <div className="flex items-center gap-2">
+      <span className="flex min-w-0 items-center gap-1">
+        {glyph}
+        <span className="min-w-0">{name}</span>
+      </span>
+      {go ? (
+        <button type="button" className="text-caption text-primary underline-offset-2 hover:underline" onClick={go}>
+          Open
+        </button>
+      ) : null}
+    </div>
+  );
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="staple-row-horizon-indicator staple-row-axes-indicator"
+          data-horizon-indicator={horizon?.identifier}
+          data-milestone-indicator={milestone?.identifier}
+          aria-label={`${said} — tap for the full name`}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {horizon ? <span aria-hidden="true">{MILESTONE_CUE_GLYPH}</span> : null}
+          {milestone ? <Milestone aria-hidden="true" focusable="false" className="staple-row-signpost-icon" /> : null}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="flex w-auto max-w-[calc(100vw-2rem)] flex-col gap-1.5 p-2 text-label" onClick={(event) => event.stopPropagation()}>
+        {horizon ? line(<span aria-hidden="true">{MILESTONE_CUE_GLYPH}</span>, horizon.title ?? horizon.identifier, onOpenHorizon ? () => onOpenHorizon(horizon.identifier) : undefined) : null}
+        {milestone
+          ? line(
+              <Milestone aria-hidden="true" focusable="false" className="size-3 shrink-0" />,
+              [milestone.title ?? milestone.identifier, ...others.map((other) => other.title || other.identifier)].join(", "),
+              onOpenMilestone ? () => onOpenMilestone(milestone.identifier) : undefined,
+            )
+          : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * Where the row stands in its flow: the workflow icon, the stage, its place (`Review 3/4`), the
+ * person's icon and the accent colour when the stage is yours. Drawn only for a row that carries a
+ * stage, which no row does until Flows sends one; a reading, so a span.
+ */
+export function FlowStageCue({ stage }: { stage: RowFlowStage }) {
+  const label = flowStageLabel(stage);
+  return (
+    <span className="staple-row-flow-stage" data-testid="row-flow-stage" data-flow-stage={stage.name} data-flow-yours={stage.yours ? "" : undefined} title={label}>
+      {stage.yours ? <UserRound aria-hidden="true" focusable="false" /> : <Workflow aria-hidden="true" focusable="false" />}
+      <span aria-hidden="true" className="staple-row-milestone-name">
+        {stage.name} <span className="staple-row-flow-position">{stage.position}/{stage.count}</span>
+      </span>
+      <span className="sr-only">{label}</span>
+    </span>
   );
 }

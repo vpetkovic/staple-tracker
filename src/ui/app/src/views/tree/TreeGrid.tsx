@@ -286,6 +286,7 @@ export function TreeGrid({
   allRows,
   mode,
   groupBy,
+  projectLabel,
   sort = DEFAULT_SORT,
   pickup = EMPTY_PICKUP_INDEX,
   captions,
@@ -325,6 +326,8 @@ export function TreeGrid({
   mode: UiMode;
   /** R1 (STA-100). `"none"` is the default and renders no headers at all. */
   groupBy: GroupBy;
+  /** Group: Project's section names. Passed only on that axis. */
+  projectLabel?: (projectId: string) => string;
   /**
    * R4a (STA-186). WHICH ORDER, of the eight in `lib/sort-modes.ts`. Defaulted to
    * `DEFAULT_SORT` — the activity order this view had before the control existed — so a
@@ -456,8 +459,9 @@ export function TreeGrid({
        * have to be remembered when a fourth preset arrives.
        */
       ghostParents: config.columns.disclosure,
+      ...(projectLabel ? { projectLabel } : {}),
     }),
-    [expansion.explicit, showResolved, hiddenParents, allRows, sort, config.columns.disclosure],
+    [expansion.explicit, showResolved, hiddenParents, allRows, sort, config.columns.disclosure, projectLabel],
   );
 
   /**

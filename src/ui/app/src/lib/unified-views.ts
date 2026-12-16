@@ -79,6 +79,20 @@ export function shellLensesFor(view: ViewName, unified: boolean): { label: strin
   return { label: `${VIEW_LABELS.tree} views`, lenses: TASKS_LENSES, active: view === "graph" ? "graph" : "list" };
 }
 
+/**
+ * The view whose filters a page shows: while the experiment is on, the Graph lens of Tasks shows
+ * Tasks' own (they are the page's filters, not the lens's), so List and Graph keep one set. Off,
+ * the graph keeps a set of its own, as it always did.
+ */
+export function filterScopeView(view: ViewName, unified: boolean): ViewName {
+  return tasksLensOf(view, unified) === "graph" ? "tree" : view;
+}
+
+/** Is going from one view to the other only a change of Tasks' lens (List and Graph, experiment on)? */
+export function isTasksLensSwitch(from: ViewName, to: ViewName, unified: boolean): boolean {
+  return unified && from !== to && navOwnerOf(from, unified) === "tree" && navOwnerOf(to, unified) === "tree";
+}
+
 /** The view a lens of Tasks is: the graph for Graph, else the list. */
 export function viewForTasksLens(lens: string): ViewName {
   return lens === "graph" ? "graph" : "tree";
