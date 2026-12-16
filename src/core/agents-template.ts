@@ -660,8 +660,9 @@ person turns one on or off**, in Settings → Labs or with
 The person may turn on the web UI's **unified workflow** (\`unifiedWorkflow\`, on their
 computer). It changes only how their web UI is organised: there, *Features* are ideas
 and epics (an epic created directly reads *No plan*), *Milestones* are milestones that
-are not horizons, and Graph is a lens of Tasks. Kinds, commands, tools and their
-answers are the same either way, so keep using \`idea\`, \`epic\` and \`milestone\`
+are not horizons, and Graph is a lens of Tasks. Kinds, commands and tools are
+the same either way (with it on, a person may also schedule a plain epic on a horizon,
+which agents are refused), so keep using \`idea\`, \`epic\` and \`milestone\`
 on the CLI and over MCP, and read *feature* in a person's request as an idea or an epic.
 
 ## Continuity — resuming someone else's interrupted task

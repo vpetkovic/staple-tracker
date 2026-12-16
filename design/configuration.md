@@ -483,7 +483,9 @@ scope, `experimental`, surfaces `ui` and `http`, `schemaImpact: none`, taking ef
 immediately. It gates the web UI's Tasks, Features and Milestones workflow
 ([design/web-ui.md, "The unified workflow"](web-ui.md#the-unified-workflow)) and the
 route fields and parameters that serve it; the server reads it once per request and
-the page once per bootstrap. The CLI and MCP surfaces are not gated by it and answer
+the page once per bootstrap. No CLI command or MCP tool belongs to it; inside shared
+paths, `staple idea set` and MCP `update_idea` read it to accept a plain epic for the
+person's `--horizon` (agents are still refused), and every other CLI and MCP answer is
 the same either way. Graduating it follows the [flag lifecycle playbook](#flag-lifecycle-playbook): `graduated`
 with `graduatedIn`, after which a stored `labs.unifiedWorkflow` in `config.json` is
 kept as an unknown key and never read, and the code paths for the flag-off UI are

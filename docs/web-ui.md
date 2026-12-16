@@ -202,7 +202,7 @@ feature's or milestone's page draws its own part of it on its **Map** tab.
 
 ## 6. Milestones: dated plans
 
-![The Milestones view: one milestone as a section with its due date, progress bar and what is next, a Goal line, and its work in order with the first epic unfolded into its tickets](../site/static/img/screens/milestones-light.webp)
+![The Milestones view: Public beta as a section with its due date, progress bar and what is next, a Goal line and its work in order, then Billing audit below it](../site/static/img/screens/milestones-light.webp)
 
 Each open [milestone](milestones.md) is a section, in plan order. With the [unified
 workflow](unified-workflow.md#milestones-open-and-shipped) on, the page has **Open**

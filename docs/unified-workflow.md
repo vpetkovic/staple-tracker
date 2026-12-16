@@ -16,8 +16,10 @@ feature or a milestone gets one page that follows it from idea to shipped.
 - A milestone is a promise: a date, work from anywhere, and what must be true.
 - A horizon says when.
 
-It changes the web UI on this computer and nothing else. The CLI, the MCP tools, what
-agents read and every ticket, idea, epic, milestone and horizon stay as they are.
+It changes the web UI on this computer. The CLI, the MCP tools, what agents read and
+every ticket, idea, epic, milestone and horizon stay as they are, with one addition: a
+person can put an epic created without a plan on a horizon (see
+[Features](#features-ideas-roadmap-and-timeline)).
 
 ![Features › Roadmap: the Now and Next horizons with their features, each led by a five-step track, and Not scheduled folded at the end](../site/static/img/screens/features-light.webp)
 
@@ -42,8 +44,7 @@ Only a person turns it on or off. An agent reads it (`staple labs --json`, or
 `show_about`'s `labs`) and is refused if it tries. `STAPLE_LABS=unifiedWorkflow`
 forces it for one process while you develop staple; it is never saved.
 
-**Turning it off** brings back the rail, pages and drawer you had before, on the next
-refresh. The experiment stores nothing of its own, so nothing is lost. The one thing
+**Turning it off** brings back the rail, pages and drawer you had before, at once. The experiment stores nothing of its own, so nothing is lost. The one thing
 you can only do while it is on is schedule an epic with no plan on a horizon (see
 [Features](#features-ideas-roadmap-and-timeline)); that epic stays on its horizon
 after you turn it off.
@@ -51,7 +52,7 @@ after you turn it off.
 ## What the words mean
 
 The app uses three words for work. Storage, the CLI and MCP keep their own names, so
-nothing you script or an agent runs changes.
+the commands you script and the tools an agent calls keep working as they did.
 
 | In the app | What it is | At the terminal and over MCP |
 | --- | --- | --- |
@@ -76,7 +77,8 @@ The work part of the rail is **Tasks**, **Features** and **Milestones**.
 
 The narrow icon rail and the phone's More sheet follow the same three kinds. The
 command palette (`⌘K`) still finds the old names: *Plan*, *Graph*, *Horizons* and
-*Initiative* each find the place they became and say what it was called.
+*Initiative* each find the place they became, and *Plan* and *Horizons* say what it was
+called (*was Horizons*).
 
 ## Tasks: List and Graph
 
@@ -158,11 +160,11 @@ The page opens inside the content card, with the rail still beside it. From the 
 | **Work** | Its live tickets and the planned rows of sub-features that are not tickets yet, grouped by sub-feature in plan order, with *Scaffold* beside each one that has planned rows |
 | **Map** | Its work as a graph: planned rows dashed with a hollow ring, work outside it dashed and dimmed. *List* shows the same edges as rows |
 | **Timeline** | Planned, actual and forecast for the feature and its sub-features, the days its tasks ran, and the estimate against actual |
-| **Activity**, **Documents**, **Files**, **For agents** | As in the drawer |
+| **Activity**, **Documents**, **Files**, **For agents** | As in the drawer, and **External links** when it has any |
 
 A milestone's page starts small: **Overview** (its work in order and its checkpoints),
 **Work** (the list you reorder and add to), **Map**, **Activity**, **Documents** and
-**Files**. More appears only when the milestone needs it. When its work spans streams
+**Files** (and **External links** when it has any). More appears only when the milestone needs it. When its work spans streams
 or workspaces, tracks a source or has a checkpoint edge, the page adds stream cards,
 its sources, a **Readiness** tab with contracts inside it, and lanes with a Checkpoints
 column on its Map.
@@ -170,7 +172,7 @@ column on its Map.
 ![A milestone's page: the Milestones crumb, its numbered checkpoints and target day, its figures, and the Overview tab with its work in order beside its checkpoints](../site/static/img/screens/milestone-page-light.webp)
 
 The address names the page: `?issue=APP-12&page=full&tab=work`. A link to an idea's
-number (`?issue=I-APP-3`) opens the epic it became. **Details** (`D`) opens a panel of
+number (`?issue=I-APP-3`) opens the epic it became once it is promoted. **Details** (`d`) opens a panel of
 properties beside the page; it is open by default from 1680 px and this browser
 remembers your choice. Back, Escape and *Back to drawer* return to the drawer the page
 was opened from. On a phone the page fills the screen under the phone's own header.
@@ -190,7 +192,7 @@ With the experiment on, these keys are added to the ones on the [tour](web-ui.md
 
 **New task** is a split button: a click (or `c`) still makes a task, and its caret
 opens a menu for a new task, epic, idea or milestone, each with a line about when to
-use it and its key.
+use it, and the keys for a task, an epic and an idea.
 
 ## Old addresses keep working
 
@@ -205,7 +207,7 @@ the experiment on:
 | `?view=milestones&focus=<horizon>` | Features › Roadmap, landed on that horizon |
 | `?view=milestones&focus=<milestone>` | Milestones, landed on that milestone |
 | `?view=tasks&project=<id>` | Tasks narrowed to that project, as before |
-| `?issue=I-APP-3` | The epic the idea became |
+| `?issue=I-APP-3` | The epic the idea became, once it is promoted (with the experiment off too) |
 
 With it off, each of these does exactly what it did before.
 

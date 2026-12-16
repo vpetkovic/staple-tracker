@@ -2601,7 +2601,7 @@ one. Tasks › Graph is the `graph` view written as `?view=tasks&lens=graph`
 | `?view=milestones&focus=<horizon>` | Corrected once, after reading the record (`GET /api/issue`, a `horizonPlan`), to `?view=plan&plan-lens=horizons&focus=<horizon>`, replacing the entry so Back does not bounce. Only the address the page opened on is read |
 | `?view=milestones&focus=<milestone>` | Lands on the milestone, switching Open/Shipped to the lens that shows it |
 | `?view=tasks&project=<id>` | The Project filter, as before |
-| `?issue=I-APP-3` | The epic the idea became, on one workspace or All workspaces |
+| `?issue=I-APP-3` | The epic a promoted idea became, on one workspace or All workspaces (the alias resolves in the store, so it holds with the experiment off too); an idea never promoted opens itself |
 
 **Row cues.** `/api/issues` names a row's horizon and its milestones as two axes
 (`horizonsOf(…, { decoupled: true })`, `milestonesOf`): `◇ <horizon>` and a bordered

@@ -30,8 +30,8 @@ The four things and their jobs:
 > and the epic it becomes are one *feature* with one page from Raw to Shipped, an epic created
 > without a plan is a feature too (tagged *No plan*), and the page works on *All workspaces*, a
 > section per workspace. A person can put such an epic on a horizon
-> (`staple idea set <epic> --horizon H --person`). The CLI, the agent tools and everything below
-> are unchanged.
+> (`staple idea set <epic> --horizon H --person`, only while it is on). Otherwise the CLI, the
+> agent tools and everything below are unchanged.
 
 One idea moves through these states. Each state offers only the actions that fit it, on every
 surface (the page, the CLI and the agent tools):
