@@ -1,0 +1,187 @@
+/*
+ * The In this thread view's own styles. The card system (bar, band, rows, disclosures, tones)
+ * is shared in ../shared/base.css; colours come from its host-themed variables.
+ */
+
+/* A row opens its item: the title is the button, and the whole row is its target. */
+.view-row-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-row-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.view-row-link:focus-visible {
+  outline: 2px solid var(--view-ring);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.view-row:has(.view-row-link:hover) {
+  background: var(--view-bg-muted);
+}
+
+/* The row Back returns to stays marked, so the eye lands where it left. */
+.view-row[data-selected] {
+  outline: 2px solid var(--view-ring);
+  outline-offset: -1px;
+}
+
+/* Buttons in a row sit above the row-wide target. */
+.view-row-act {
+  position: relative;
+  z-index: 1;
+}
+
+.view-chevron {
+  width: 12px;
+  height: 12px;
+  color: var(--view-text-muted);
+  opacity: 0.7;
+}
+
+/* What changed since the last read: a figure, in the info tone. */
+.view-new,
+.view-read {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.view-new {
+  background: color-mix(in srgb, var(--view-info) 14%, transparent);
+  color: var(--view-info);
+}
+
+.view-read {
+  border: 1px solid var(--view-border);
+  color: var(--view-text-muted);
+  font-weight: 500;
+}
+
+.view-group-head .view-push {
+  margin-left: auto;
+}
+
+.view-button-icon {
+  width: 28px;
+  padding-inline: 0;
+}
+
+.view-crumb {
+  margin-left: -8px;
+  padding-inline: 6px 9px;
+  color: var(--view-text);
+  font-weight: 500;
+  min-width: 0;
+}
+
+.view-field-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.view-field-row .view-button {
+  flex: none;
+}
+
+.view-strip {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px 7px 11px;
+  font-size: 12px;
+}
+
+.view-strip .view-button {
+  flex: none;
+}
+
+.view-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+
+.view-empty-title {
+  font-weight: 600;
+}
+
+.view-empty .view-muted {
+  font-size: 12px;
+}
+
+.thread-note {
+  flex-basis: 100%;
+}
+
+.thread-section + .thread-section,
+.view-band + .thread-section,
+.thread-section + .view-more,
+.view-stats + .thread-section,
+.thread-section + .view-stats {
+  padding-top: 10px;
+  border-top: 1px solid var(--view-border);
+}
+
+.thread-criteria,
+.thread-changes,
+.thread-questions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.thread-criteria li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.thread-changes li,
+.thread-questions li {
+  position: relative;
+  padding-left: 12px;
+  font-size: 12px;
+}
+
+.thread-changes li::before,
+.thread-questions li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.6em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--view-text-muted);
+}
+
+.thread-item > .view-more {
+  padding-top: 10px;
+  border-top: 1px solid var(--view-border);
+}
+
+/* Touch: the row-wide target and the icon button keep a 44px area. */
+@media (pointer: coarse) {
+  .view-button-icon {
+    width: 32px;
+  }
+}

@@ -59,7 +59,7 @@ export function openInStapleButtons(
     return element;
   };
   // The preferred destination: the one button cards have always drawn.
-  if (payload.url) return [button("Open in Staple ↗", payload.url, "Open this ticket in the Staple web UI", undefined, undefined)];
+  if (payload.url) return [button("Open in Staple ↗", payload.url, `Open ${what} in the Staple web UI`, undefined, undefined)];
   return options(payload.destinations).map((option) => {
     const words = WORDS[option.id];
     const title = `Opens ${what} at ${hostOf(option.url)}${option.loopback ? ", which works only on the computer running Staple" : ""}`;

@@ -57,6 +57,11 @@ export interface ViewOptions<T> {
   read(result: CallToolResult): T | null;
   /** Render the data. Called again for every result the view receives, and when the host context changes. */
   render(data: T, host: ViewHost): void;
+  /**
+   * Render a refused result (`isError`) the view can say more about than its text, with a next
+   * step. Without it the runtime shows the result's text as an error.
+   */
+  renderError?(text: string, host: ViewHost): void;
 }
 
 /** The text blocks of a tool result, joined: what a host without MCP Apps would have shown. */
@@ -152,6 +157,7 @@ export function startView<T>(options: ViewOptions<T>): ViewHost {
   const show = (result: CallToolResult): void => {
     shown = result.isError ? null : options.read(result);
     if (shown !== null) options.render(shown, host);
+    else if (result.isError && options.renderError) options.renderError(resultText(result) || "The tool call failed.", host);
     else if (result.isError) renderMessage(options.root, "error", resultText(result) || "The tool call failed.");
     else renderMessage(options.root, "error", resultText(result) || "This result has nothing to show.");
     markReady();
@@ -204,6 +210,19 @@ const ICONS = {
   dot: [["circle", { cx: "8", cy: "8", r: "3.4", fill: "currentColor", stroke: "none" }]],
   ring: [["circle", { cx: "8", cy: "8", r: "3" }]],
   clock: [["circle", { cx: "8", cy: "8", r: "5.6" }], ["path", { d: "M8 4.9V8l2.1 1.4" }]],
+  question: [["circle", { cx: "8", cy: "8", r: "5.6" }], ["path", { d: "M6.4 6.4a1.7 1.7 0 1 1 2.4 1.6c-.5.3-.8.6-.8 1.2" }], ["path", { d: "M8 11.2v.1" }]],
+  pr: [
+    ["circle", { cx: "4.5", cy: "3.8", r: "1.5" }],
+    ["circle", { cx: "4.5", cy: "12.2", r: "1.5" }],
+    ["circle", { cx: "11.5", cy: "12.2", r: "1.5" }],
+    ["path", { d: "M4.5 5.3v5.4M11.5 10.7V7a2 2 0 0 0-2-2H8.2" }],
+    ["path", { d: "M9.6 3.4 8 5l1.6 1.6" }],
+  ],
+  review: [["circle", { cx: "8", cy: "8", r: "5.6" }], ["circle", { cx: "8", cy: "8", r: "2.2", fill: "currentColor", stroke: "none" }]],
+  plus: [["path", { d: "M8 3v10M3 8h10" }]],
+  left: [["path", { d: "M10 3.5 5.5 8l4.5 4.5" }]],
+  right: [["path", { d: "m6 3.5 4.5 4.5L6 12.5" }]],
+  x: [["path", { d: "m4 4 8 8M12 4l-8 8" }]],
 } satisfies Record<string, Array<[string, Record<string, string>]>>;
 
 export type IconName = keyof typeof ICONS;
