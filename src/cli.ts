@@ -790,6 +790,8 @@ function runConfigCommand(rest: string[]): void {
       configLine("startup", effective.settings.startupWorkspace.value, effective.settings.startupWorkspace.source),
     );
     console.log(configLine("open", effective.settings.openScope.value, effective.settings.openScope.source));
+    console.log(configLine("tailnet", effective.settings.tailnetUrl.value || "(unset: links stay local)", effective.settings.tailnetUrl.source));
+    console.log(configLine("destination", effective.settings.openDestination.value, effective.settings.openDestination.source));
     // Kept off stdout so the settings table stays clean to parse.
     if (effective.unknownKeys.length > 0) {
       console.error(
@@ -1058,7 +1060,11 @@ Workspace
               workspace:<slug>; which workspace a fresh hub page opens on; last
               by default) | openScope (all | workspace; what staple open serves
               when no flag says: all workspaces, or only the current one as
-              --single does; all by default)
+              --single does; all by default) | tailnetUrl (the web UI address
+              other devices reach, for Open in Staple on an agent's card; no
+              token, query or fragment; empty by default) | openDestination
+              (ask | local | tailnet; which address that card opens without
+              asking once tailnetUrl is set; ask by default)
   config home <path> --move --yes       relocate ~/.staple, verify, then repoint the
               bootstrap locator; the old home is retained until you delete it
               --home <path> targets a home other than the resolved one

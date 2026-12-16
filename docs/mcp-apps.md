@@ -37,11 +37,19 @@ on, and time spent against the estimate.
   ([Approval gates](approval-gates.md)). Once decided, the card says who and
   where: **Gate approved** by Mira Lane · from the card.
 - **Open in Staple** opens the ticket in the [web UI](web-ui.md), at
-  `<base>?ws=<workspace>&issue=<REF>`. The server cannot see a running UI, so it
-  builds the base from `STAPLE_UI_URL` when that is set, and otherwise uses
+  `<base>?ws=<workspace>&issue=<REF>`. The server cannot see a running UI or
+  where you are reading, so it never probes or guesses: `STAPLE_UI_URL`, when set,
+  is the only address, and `STAPLE_UI_URL=off` (or a value that is not an http or
+  https address) leaves the button out. Otherwise the local address is
   `http://127.0.0.1:<port>/` with the port `staple ui` tries first
-  (`staple config set port`). `STAPLE_UI_URL=off` leaves the button out. The link
-  never carries the UI token.
+  (`staple config set port`), and `staple config set tailnetUrl <url>` adds the
+  address other devices on your tailnet reach. With both, `staple config set
+  openDestination local|tailnet` picks the one the button uses; with `ask`, the
+  default, the payload's `url` is empty and `destinations` lists both for the
+  reader to choose, as the text answer does. A preferred tailnet with no tailnet
+  address set is never replaced by the local one. Links keep only the address,
+  its path and `view`: never a user name, password, token, signed query or
+  fragment.
 - The branch is the newest branch pointer comment on the ticket (`Branch pointer:
   branch feat/x, base 3f2a1bc.`, see [How an agent works a ticket](working-a-ticket.md)).
   The criteria show as met once the ticket is done; a milestone's show its goal
