@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 /** The rungs in order; Dropped is no rung of its own. */
 const RUNGS = ["raw", "exploring", "shaped", "started", "shipped"] as const;
 
-export type BarTone = "passed" | "current" | "started" | "shipped" | "ahead";
+type BarTone = "passed" | "current" | "started" | "shipped" | "ahead";
 
 /** Each bar's tone for a state: pure, so a test can read it without a DOM. */
 export function trackBars(state: IdeaState): BarTone[] {

@@ -38,6 +38,11 @@ export interface BoardProps {
   capture?: (title: string) => Promise<boolean>;
   /** The Horizons lens as Features › Roadmap (the unified workflow): plain epics, the track glyph, the shipped shelf, Not scheduled last. */
   roadmap?: boolean;
+  /**
+   * The plain epics a horizon's header counts on the Roadmap: the whole plan's, not the ones a
+   * filter left, because the header's other figures are the server's whole counts. Left out, `plan.features`.
+   */
+  countedFeatures?: PlainEpicFeatureData[];
   /** Opens a plain epic (a Roadmap row) in the drawer. */
   onOpenFeature?: (feature: PlainEpicFeatureData) => void;
 }

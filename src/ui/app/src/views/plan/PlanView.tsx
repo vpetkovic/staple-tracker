@@ -12,7 +12,7 @@
  * The page is the person: the server records every write here as the person's, which is what
  * lets it set maturity, horizons, dates and the baseline that an agent may not.
  */
-import { Plus, Search, X } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
@@ -20,7 +20,6 @@ import { useDeferredWrite } from "@/lib/deferred-write";
 import { PlainCard } from "@/components/plain/PlainCard";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
@@ -30,7 +29,7 @@ import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
 import { personActor } from "@/detail/parts/person";
 import { getPlan, planWrite, type AuthError } from "@/lib/api";
-import { namesIdeaNumber, type IdeaData, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
+import { namesIdeaNumber, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { isAllWorkspaces, useSession } from "@/lib/session";
 import { onPlanLensRequest } from "@/lib/shell-events";
@@ -47,7 +46,8 @@ import { PlanFilesDialog } from "./PlanFiles";
 import { PlanTimeline } from "./PlanTimeline";
 import type { BoardProps, Write } from "./plan-board";
 import { focusCounts, focusing, focusPlan, type PlanFocus } from "./plan-focus";
-import { inHorizonsLens, inIdeasLens, LENSES, type Lens } from "./plan-model";
+import { inIdeasLens, LENSES, lensHolds, type Lens } from "./plan-model";
+import { PlanSearch } from "./plan-search";
 import { CaptureForm, PLAN_WIDTH, useElementWidth } from "./plan-parts";
 import { keepFolds, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
 import { AllWorkspacesPlan } from "./AllWorkspacesPlan";
@@ -263,21 +263,9 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   );
 }
 
-/** What each lens draws, so a narrowed plan with nothing for it says so instead of showing empty columns. */
-const LENS_HOLDS: Record<Lens, (idea: IdeaData, plan: PlanData) => boolean> = {
-  ideas: (idea, plan) => inIdeasLens(plan, idea) || idea.state === "dropped",
-  horizons: (idea) => idea.state !== "dropped" && (inHorizonsLens(idea) || idea.carriedBy !== null),
-  timeline: (idea) => idea.maturity !== "dropped",
-};
-
 /** The plain epic the drawer has open (Features › Roadmap), by its id; null with none, or off (no features on the plan). */
 function plainEpicSelected(plan: PlanData, selection: { ref: string; id?: string }): string | null {
   return plan.features?.find((feature) => feature.identifier === selection.ref || feature.id === selection.id)?.id ?? null;
-}
-
-/** Does the narrowed plan hold anything this lens draws? On the Roadmap a plain epic counts too. */
-export function lensHolds(lens: Lens, plan: PlanData): boolean {
-  return plan.ideas.some((idea) => LENS_HOLDS[lens](idea, plan)) || (lens === "horizons" && (plan.features ?? []).some((feature) => feature.state !== "dropped"));
 }
 
 /** The active lens, drawn from the plan narrowed to the focus and the filter text. */
@@ -306,7 +294,8 @@ export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<Bo
       <div className="empty-host h-full overflow-y-auto">{nothing}</div>
     );
   }
-  const props = { ...board, plan: shown, filtering };
+  // A horizon's header counts the whole plan's plain epics, as the server counts its ideas: a filter narrows rows, not totals.
+  const props = { ...board, plan: shown, filtering, countedFeatures: plan.features };
   return lens === "ideas" ? <IdeasBoard {...props} /> : lens === "horizons" ? <HorizonsBoard {...props} /> : <PlanTimeline {...props} />;
 }
 
@@ -417,44 +406,6 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
       {onImport ? <ImportIdea onImport={onImport} onViewIdeas={onViewIdeas} onPlanFiles={onPlanFiles} compact={lens !== "ideas"} /> : null}
       {lens === "ideas" ? null : <CapturePopover onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} />}
     </div>
-  );
-}
-
-/** The filter: a field on a wide toolbar, a button that opens it on a narrower one, its own row on a phone. */
-export function PlanSearch({ text, onText, label = "Filter the plan" }: { text: string; onText: (text: string) => void; label?: string }) {
-  const [opened, setOpened] = useState(false);
-  const input = useRef<HTMLInputElement>(null);
-  // A filter that is on is never hidden behind the button.
-  const open = opened || text !== "";
-  const toggle = () => {
-    if (open) {
-      onText("");
-      setOpened(false);
-      return;
-    }
-    setOpened(true);
-    requestAnimationFrame(() => input.current?.focus());
-  };
-  return (
-    <>
-      <div className={cn("relative w-[200px] shrink-0", open ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:order-last @max-[620px]/plan:w-full" : "@max-[1100px]/plan:hidden")}>
-        <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-tertiary" />
-        <Input
-          ref={input}
-          aria-label={label}
-          placeholder={`${label}…`}
-          className="h-8 pl-8 @max-[620px]/plan:h-[38px] @max-[620px]/plan:text-base"
-          value={text}
-          onChange={(event) => onText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && text !== "") onText("");
-          }}
-        />
-      </div>
-      <Button variant="outline" size="icon" className="relative hidden size-8 @max-[1100px]/plan:inline-flex @max-[620px]/plan:min-h-0 @max-[620px]/plan:before:absolute @max-[620px]/plan:before:-inset-[5px] @max-[620px]/plan:before:content-['']" aria-label={open ? "Close the filter" : label} aria-expanded={open} onClick={toggle} data-plan-search-toggle>
-        {open ? <X aria-hidden /> : <Search aria-hidden />}
-      </Button>
-    </>
   );
 }
 

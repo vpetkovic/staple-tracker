@@ -40,12 +40,12 @@ import { PlanTree } from "./PlanTree";
 import { RoadmapRows } from "./FeatureRows";
 import type { Write } from "./plan-board";
 import { focusPlan, focusing } from "./plan-focus";
-import { dayLabel, horizonDone, inIdeasLens, type Lens } from "./plan-model";
+import { dayLabel, horizonDone, inIdeasLens, lensHolds, type Lens } from "./plan-model";
 import { loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
 import { SegmentedBar } from "./plan-parts";
 import { percentText } from "./plan-tree";
 import { hasFeatures, sectionHolds, sectionRows, workspaceSummary } from "./roadmap-model";
-import { lensHolds, PlanSearch } from "./PlanView";
+import { PlanSearch } from "./plan-search";
 
 type Section = AllWorkspacesPlanData["workspaces"][number];
 
@@ -189,7 +189,8 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
   const openFeature = (feature: PlainEpicFeatureData) => context.open(workspace, feature.identifier);
   let body: ReactNode;
   if (!plan.enabled) body = <Quiet data-plan-workspace-off="">Planning is not set up in this workspace yet.</Quiet>;
-  else if (!hasFeatures(plan)) body = <Quiet data-plan-workspace-empty="">No features yet</Quiet>;
+  // On Ideas a workspace with nothing yet still gets Raw's capture field: that is where its first feature starts.
+  else if (!hasFeatures(plan) && !(context.lens === "ideas" && !context.filtering)) body = <Quiet data-plan-workspace-empty="">No features yet</Quiet>;
   else if (context.filtering && !lensHolds(context.lens, shown)) body = <Quiet data-plan-workspace-nothing="">Nothing here matches.</Quiet>;
   else if (context.lens === "horizons") body = <WorkspaceRoadmap workspace={workspace} plan={shown} context={context} selectedIdea={selectedIdea} selectedFeature={selectedFeature} onOpenIdea={openIdea} onOpenFeature={openFeature} />;
   else if (context.lens === "ideas") {

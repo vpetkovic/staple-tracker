@@ -57,14 +57,15 @@ export function RoadmapRows({
   return (
     <>
       {shownIdeas.length > 0 ? tree(shownIdeas) : null}
-      <FeatureRows rows={open ? features : feature.shown} onOpen={onOpenFeature} selected={selected} />
+      {/* With no ideas' outline above them, the plain epics carry its column heads themselves. */}
+      <FeatureRows rows={open ? features : feature.shown} onOpen={onOpenFeature} selected={selected} heads={shownIdeas.length === 0} />
       {filtering ? null : <ShippedShelf count={idea.shipped.length + feature.shipped.length} open={open} onToggle={onShelf} section={section} />}
     </>
   );
 }
 
 /** A section's plain epics, each with the plain epics under it indented. */
-export function FeatureRows({ rows, onOpen, selected = null }: { rows: readonly FeatureRow[]; onOpen: (feature: PlainEpicFeatureData) => void; selected?: string | null }) {
+function FeatureRows({ rows, onOpen, selected = null, heads }: { rows: readonly FeatureRow[]; onOpen: (feature: PlainEpicFeatureData) => void; selected?: string | null; heads: boolean }) {
   if (rows.length === 0) return null;
   const lines: Array<{ row: FeatureRow; depth: number }> = [];
   const walk = (row: FeatureRow, depth: number) => {
@@ -74,6 +75,15 @@ export function FeatureRows({ rows, onOpen, selected = null }: { rows: readonly 
   for (const row of rows) walk(row, 0);
   return (
     <div className="@container/tree min-w-0">
+      {heads ? (
+        <div aria-hidden className={cn(OUTLINE_GRID, "hidden border-b bg-surface-sunken py-1.5 text-caption text-text-tertiary @min-[760px]/tree:grid")}>
+          <span>Feature</span>
+          <span>Progress</span>
+          <span>Next</span>
+          <span className="hidden text-right @min-[1040px]/tree:block">Planned</span>
+          <span />
+        </div>
+      ) : null}
       <div role="list" aria-label="Features with no plan" data-plan-features="">
         {lines.map(({ row, depth }) => (
           <FeatureLine key={row.feature.id} feature={row.feature} depth={depth} selected={selected === row.feature.id || selected === row.feature.identifier} onOpen={onOpen} />
@@ -160,7 +170,7 @@ function Standing({ feature }: { feature: PlainEpicFeatureData }) {
  * A section's shipped features, out of the way: "3 shipped · show". Open, the line stays to fold
  * them away again. Nothing is drawn when the section has none.
  */
-export function ShippedShelf({ count, open, onToggle, section }: { count: number; open: boolean; onToggle: () => void; section: string }) {
+function ShippedShelf({ count, open, onToggle, section }: { count: number; open: boolean; onToggle: () => void; section: string }) {
   if (count === 0) return null;
   const Icon = open ? ChevronDown : ChevronRight;
   return (
@@ -169,7 +179,8 @@ export function ShippedShelf({ count, open, onToggle, section }: { count: number
       aria-expanded={open}
       data-plan-shipped-shelf={section}
       onClick={onToggle}
-      className="focus-ring-inset flex min-h-9 w-full items-center gap-2 border-b border-border/60 py-1.5 pr-4 pl-[42px] text-left text-label text-text-secondary hover:bg-surface-hover @max-[760px]/plan:px-3"
+      // Drawn 36px; under a finger its tap reaches 44px through an invisible area above and below.
+      className="focus-ring-inset relative flex min-h-9 w-full items-center gap-2 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-[''] border-b border-border/60 py-1.5 pr-4 pl-[42px] text-left text-label text-text-secondary hover:bg-surface-hover @max-[760px]/plan:px-3"
     >
       <Icon aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
       {count} shipped · {open ? "hide" : "show"}

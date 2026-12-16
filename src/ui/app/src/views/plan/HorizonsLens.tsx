@@ -50,6 +50,8 @@ interface LensContext {
   shelves?: ReadonlySet<string>;
   onShelf?: (key: string) => void;
   onOpenFeature?: (feature: PlainEpicFeatureData) => void;
+  /** The plain epics the headers count: the whole plan's (`BoardProps.countedFeatures`). */
+  countedFeatures?: PlainEpicFeatureData[];
 }
 
 /** How long a landed section stays marked: the Milestones outline's own. */
@@ -131,7 +133,7 @@ export function FoldAll({
 
 const NO_VISIT: ReadonlySet<string> = new Set();
 
-export function HorizonsBoard({ plan, write, onOpen, selected, filtering = false, folded = {}, onFold = () => {}, landing = null, visit = NO_VISIT, onLand = () => {}, roadmap = false, onOpenFeature = () => {} }: BoardProps) {
+export function HorizonsBoard({ plan, write, onOpen, selected, filtering = false, folded = {}, onFold = () => {}, landing = null, visit = NO_VISIT, onLand = () => {}, roadmap = false, onOpenFeature = () => {}, countedFeatures }: BoardProps) {
   const columns = lensColumns(plan);
   const [dragging, setDragging] = useState<IdeaData | null>(null);
   // A link to a horizon lands on its section: scrolled to the top, unfolded for the visit without
@@ -161,7 +163,7 @@ export function HorizonsBoard({ plan, write, onOpen, selected, filtering = false
     if (!next.delete(key)) next.add(key);
     return next;
   });
-  const lens: LensContext = { plan, columns, write, onOpen, selected, filtering, dragging, onDrag: setDragging, folded, onFold, visit, landed, roadmap, shelves, onShelf, onOpenFeature };
+  const lens: LensContext = { plan, columns, write, onOpen, selected, filtering, dragging, onDrag: setDragging, folded, onFold, visit, landed, roadmap, shelves, onShelf, onOpenFeature, countedFeatures: countedFeatures ?? plan.features };
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       {dragging ? <DropRail lens={lens} /> : null}
@@ -344,7 +346,7 @@ function HorizonSection({ lens, column }: { lens: LensContext; column: BoardColu
     >
       {lens.roadmap ? (
         // Its counts take the plain epics on it in, as features.
-        <HorizonHeader horizon={withPlainEpics(horizon, lens.plan.features ?? [])} today={lens.plan.today} write={lens.write} onOpen={lens.onOpen} done={done} folded={folded} onFold={lens.filtering ? null : fold} drop={mark} noun="feature" />
+        <HorizonHeader horizon={withPlainEpics(horizon, lens.countedFeatures ?? [])} today={lens.plan.today} write={lens.write} onOpen={lens.onOpen} done={done} folded={folded} onFold={lens.filtering ? null : fold} drop={mark} noun="feature" />
       ) : (
         <HorizonHeader horizon={horizon} today={lens.plan.today} write={lens.write} onOpen={lens.onOpen} done={done} folded={folded} onFold={lens.filtering ? null : fold} drop={mark} />
       )}

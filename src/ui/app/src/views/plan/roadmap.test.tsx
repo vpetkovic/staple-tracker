@@ -11,7 +11,8 @@ import { foldAll, HorizonsBoard } from "./HorizonsLens";
 import { focusPlan } from "./plan-focus";
 import { hasFeatures, notScheduledCount, plainEpicTree, sectionHolds, withPlainEpics, workspaceSummary } from "./roadmap-model";
 import { TrackGlyph, trackBars } from "./TrackGlyph";
-import { lensHolds } from "./PlanView";
+import { lensHolds } from "./plan-model";
+import { PlanLens } from "./PlanView";
 import { sectionWords } from "./AllWorkspacesPlan";
 import { sectionRows } from "./roadmap-model";
 
@@ -153,6 +154,12 @@ describe("Features › Roadmap", () => {
 
   it("counts the plain epics in the horizon's header, as features", () => {
     expect(text(board({ roadmap: true }))).toContain("3 features (+1 parent) · 4 members · 1 shipped · 1 started · 1 shaped");
+  });
+
+  it("keeps a horizon's counts whole while a filter narrows its rows", () => {
+    const html = renderToStaticMarkup(<PlanLens lens="horizons" plan={plan()} focus="all" text="refunds" onClear={noop} write={async () => true} onOpen={noop} selected={null} roadmap />);
+    expect(features(html)).toEqual(["ACM-CK", "ACM-RF"]);
+    expect(text(html)).toContain("3 features (+1 parent) · 4 members · 1 shipped · 1 started · 1 shaped");
   });
 
   it("shows every match while filtering, shipped ones included, with no shelf", () => {
