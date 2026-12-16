@@ -26,7 +26,7 @@ import type {
   WorkspaceLocateResult,
   WorkspaceVerdictLite,
 } from "./types";
-import type { IdeaDetailData, PlanData, PlanFilesData, PlanFilesWriteResult, PlanWriteResult } from "./plan-types";
+import type { AllWorkspacesPlanData, IdeaDetailData, PlanData, PlanFilesData, PlanFilesWriteResult, PlanWriteResult, StartedFeaturesData } from "./plan-types";
 import type {
   ActionPayload,
   AgentContext,
@@ -1471,6 +1471,13 @@ export const startLinkJoin = (target: { link: string; consent: ConsentTicket }) 
 // ---------- the plan layer (design/plan.md) ----------
 
 export const getPlan = (params: { ws?: string } = {}) => request<PlanData>(`/api/plan${qs(params)}`);
+
+/** Every workspace's plan, a section each. Answered while the unified workflow is on. */
+export const getAllWorkspacesPlan = () => request<AllWorkspacesPlanData>(`/api/plan${qs({ scope: "all" })}`);
+
+/** The rail's started features: one workspace's, or with `scope: "all"` every workspace's. Answered while the unified workflow is on. */
+export const getStartedFeatures = (params: { ws?: string; scope?: "all" } = {}) =>
+  request<StartedFeaturesData>(`/api/plan${qs({ ...params, summary: "started" })}`);
 
 export const getPlanIdea = (params: { ws?: string; ref: string }) => request<IdeaDetailData>(`/api/plan-idea${qs(params)}`);
 
