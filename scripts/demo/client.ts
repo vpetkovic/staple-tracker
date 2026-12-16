@@ -93,7 +93,7 @@ function show(next: DemoSnapshot, navigate: boolean) {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = reply.text;
     button.disabled = busy; button.onclick = () => void act(reply.id); return button;
   }));
-  status.textContent = next.stage === 'analytics-return' ? 'Walkthrough complete. Inspect the workspace, or start over to try another path.' : 'Your reply';
+  status.textContent = next.replies.length ? 'Your reply' : `${next.path === 'tour' ? 'Tour' : 'Walkthrough'} complete. Inspect the workspace, or start over to try another path.`;
   const stepLabel = `Step ${next.stepNumber}${next.totalSteps ? ` of ${next.totalSteps}` : ''}`;
   document.getElementById('demo-counter')!.textContent = stepLabel;
   document.getElementById('demo-step')!.textContent = `${stepLabel} · ${next.progress}`;

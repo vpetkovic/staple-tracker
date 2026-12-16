@@ -17,4 +17,5 @@ export {default as Budget} from './Budget';
 export {default as Analytics} from './Analytics';
 export {default as ReturnOnSpend} from './ReturnOnSpend';
 export {default as OneStore} from './OneStore';
+export {default as UnifiedWork} from './UnifiedWork';
 export {SCENES, type SceneEntry} from './catalog';

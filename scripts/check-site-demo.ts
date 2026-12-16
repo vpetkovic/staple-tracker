@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdirSync, renameSync} from 'node:fs';
 import {resolve, join} from 'node:path';
-import {chromium} from 'playwright-core';
+import {chromium, type Page} from 'playwright-core';
 
 const root = resolve(process.env.SITE_DEMO_BUILD_DIR ?? 'site/build');
 const evidence = process.env.DEMO_EVIDENCE_DIR;
@@ -168,5 +168,59 @@ try {
     await context.close();
     if (evidence && video) renameSync(await video.path(), join(evidence, `${path}-walkthrough.webm`));
     console.log(`PASS: landing → /demo, ${path}, GitHub mapping, 70 done tickets, Return, Settings, standalone reload, Back, reset, no API or cookies`);
+  }
+  // The tour: an idea, a feature's page, Tasks in List and Graph, and a milestone, on the
+  // seeded sample workspace with the unified workflow on. Each mission's page must show.
+  const missions: Array<[string, (app: ReturnType<Page['frameLocator']>) => Promise<unknown>]> = [
+    ['tour', app => app.getByText('Weekly team digest', {exact: true}).first().waitFor()],
+    ['tour-roadmap', app => app.getByText('Audit log', {exact: true}).first().waitFor()],
+    ['tour-feature', app => app.getByRole('tab', {name: /^Overview/}).first().waitFor()],
+    ['tour-work', app => app.getByText('Sales tax on invoices', {exact: true}).first().waitFor()],
+    ['tour-tasks', app => app.getByText('Generate the monthly invoice', {exact: true}).first().waitFor()],
+    ['tour-graph', app => app.locator('.react-flow').first().waitFor()],
+    ['tour-milestones', app => app.getByText('Spring release', {exact: true}).first().waitFor()],
+    ['tour-milestone', app => app.getByText('Teams are billed for their usage.', {exact: true}).first().waitFor()],
+    ['tour-milestone-map', app => app.locator('.react-flow').first().waitFor()],
+  ];
+  for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
+    const context = await browser.newContext({viewport, ...(viewport.width < 600 ? {hasTouch: true, isMobile: true} : {})});
+    const page = await context.newPage();
+    const apiRequests: string[] = [];
+    const failures: string[] = [];
+    page.on('response', response => { if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
+    page.on('pageerror', error => failures.push(error.message));
+    page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url()); });
+    await page.goto(base + 'demo');
+    const shell = page.frameLocator('iframe[title="Try Staple guided walkthrough"]');
+    const app = shell.frameLocator('#demo-app');
+    await shell.locator('#demo-replies button').first().waitFor();
+    const frame = page.frames().find(frame => /\/demo-assets\/shell\.htm$/.test(frame.url()))!;
+    for (const [action, shows] of missions) {
+      const state = await frame.evaluate(() => window.stapleDemo!.request('/demo/state'));
+      const reply = state.replies.find(reply => reply.id === action);
+      assert.ok(reply, `The tour offers ${action} after ${state.stage}`);
+      await shell.getByRole('button', {name: reply.text, exact: true}).click();
+      await shell.locator('#demo-status').filter({hasText: 'Agent is updating'}).waitFor({state: 'hidden'});
+      await shows(app).catch(async error => { throw new Error(`${String(error)}\nTour ${action}: ${await app.locator('body').innerText()}`); });
+      if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `tour-${viewport.width}-${action}.png`)});
+    }
+    const final = await frame.evaluate(async () => ({
+      state: await window.stapleDemo!.request('/demo/state'),
+      labs: (await (await window.stapleDemo!.read('/api/bootstrap')).json()).labs,
+    }));
+    assert.equal(final.state.stage, 'tour-milestone-map');
+    assert.deepEqual(final.state.replies, []);
+    assert.equal(final.labs.computer.unifiedWorkflow, true, 'The demo shows the unified workflow');
+    await shell.locator('#demo-status').filter({hasText: 'Tour complete'}).waitFor();
+    // Back returns to the milestone's Overview, and Start over to the three paths.
+    await shell.getByRole('button', {name: '← Back', exact: true}).click();
+    await app.getByText('Teams are billed for their usage.', {exact: true}).first().waitFor();
+    await shell.getByRole('button', {name: 'Start over', exact: true}).click();
+    await shell.getByRole('button', {name: 'Tour Tasks, Features and Milestones in a sample workspace.', exact: true}).waitFor();
+    assert.equal(apiRequests.length, 0, 'Static tour must not require an API server');
+    assert.deepEqual(failures, [], 'No missing reads, assets or page errors in the tour');
+    assert.equal((await context.cookies()).length, 0);
+    await context.close();
+    console.log(`PASS: tour at ${viewport.width}px, ${missions.length} missions with the unified workflow on, Back, reset, no API or cookies`);
   }
 } finally { await browser.close(); server.kill('SIGTERM'); }

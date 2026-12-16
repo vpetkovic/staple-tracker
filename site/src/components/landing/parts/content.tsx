@@ -1,9 +1,9 @@
 import type {ReactNode} from 'react';
 import Link from '@docusaurus/Link';
-import {ApprovalGate, AutopilotRun, Budget, Handoff, MilestoneGoal, OneStore, PlanToTickets, QueuePickup, TicketContext, type Status} from '@site/src/components/scenes';
+import {ApprovalGate, AutopilotRun, Budget, Handoff, MilestoneGoal, OneStore, PlanToTickets, QueuePickup, TicketContext, UnifiedWork, type Status} from '@site/src/components/scenes';
 
 // What the experiment landing pages say, in one place: the page title, the three steps,
-// the nine features of the walk-through, the comparison, the figures and the FAQ. The
+// the ten features of the walk-through, the comparison, the figures and the FAQ. The
 // story and its terms follow docs/why-staple.md and the story landing page; every
 // figure is counted from the source, as there.
 
@@ -77,6 +77,19 @@ export const CHAPTERS: ChapterSpec[] = [
         ],
         link: {to: '/docs/working-a-ticket', label: 'How an agent works a ticket'},
         scene: <TicketContext fade="none" />,
+      },
+      {
+        id: 'tasks-features-milestones',
+        pill: 'Tasks, Features, Milestones',
+        title: ['Three kinds of work.', 'One page for each.'],
+        accent: 'One page',
+        points: [
+          'Tasks are the work, in a list or as a graph of what waits on what.',
+          'A feature follows an idea to shipped on one page: its state, its plan, its tasks.',
+          'A milestone gathers work from anywhere for a date, and says what must be true.',
+        ],
+        link: {to: '/docs/unified-workflow', label: 'Tasks, Features and Milestones (Labs)'},
+        scene: <UnifiedWork fade="none" />,
       },
     ],
   },

@@ -46,6 +46,7 @@ while you check a change.
 | `PlanToTickets` | A Markdown plan becomes an epic, its tickets and their dependencies. |
 | `QueuePickup` | An agent asks what is next, gets the top ready ticket and claims it. |
 | `TicketContext` | Done-when criteria are ticked; the worklog document moves to a new version. |
+| `UnifiedWork` | The unified workflow (Labs): Tasks switch from List to Graph, a feature is started on its five-step track, a milestone gathers work from anywhere. |
 | `Handoff` | A session goes silent; another agent takes the claim over and reads the worklog. |
 | `ApprovalGate` | An epic waits on a person; Approve all is pressed; the tickets under it become ready. |
 | `AutopilotRun` | Tickets go done one after another, then the budget stops the run. |

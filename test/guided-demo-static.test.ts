@@ -64,4 +64,17 @@ describe('static site walkthrough navigation', () => {
     expect(demoReadKey('/api/analytics?from=2026-11-02&to=2026-12-01')).toBe('/api/analytics?period=30');
     expect(demoReadKey('/api/analytics?from=2026-09-03&to=2026-12-01')).toBe('/api/analytics?period=90');
   });
+
+  it('keeps the unified workflow’s plan and graph answers apart', () => {
+    // The plan answers per workspace, for every workspace, and as the rail's started features.
+    const plans = ['/api/plan?ws=launchpad', '/api/plan?scope=all', '/api/plan?ws=launchpad&summary=started', '/api/plan?scope=all&summary=started'].map(path => demoReadKey(path));
+    expect(new Set(plans).size).toBe(4);
+    expect(plans[0]).toBe('/api/plan');
+    // One record's graph, apart from the workspace's.
+    expect(demoReadKey('/api/graph?root=APP-6&ws=launchpad')).toBe('/api/graph?root=APP-6');
+    expect(demoReadKey('/api/graph?root=APP-6')).not.toBe(demoReadKey('/api/graph?root=APP-14'));
+    expect(demoReadKey('/api/graph')).toBe('/api/graph');
+    // `scope` names a plan answer only: Analytics' own scope stays a presentation filter.
+    expect(demoReadKey('/api/analytics?scope=launchpad&tz=UTC')).toBe('/api/analytics?period=all');
+  });
 });

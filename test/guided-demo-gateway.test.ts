@@ -4,7 +4,10 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createConnection} from 'node:net';
-import {startDemoGateway} from '../scripts/demo/gateway.js';
+import {demoReadAllowed, startDemoGateway} from '../scripts/demo/gateway.js';
+import {enableDemoLabs} from '../scripts/demo/labs.js';
+import {computerFlagReader} from '../src/config/labs.js';
+import {unifiedWorkflowOn} from '../src/core/unified-workflow.js';
 import type {DemoSnapshot} from '../scripts/demo/protocol.js';
 
 const cleanups: Array<() => void> = [];
@@ -40,6 +43,17 @@ const markdownFlow = ['markdown', 'brainstorm', 'everyone', 'day', 'resume', 'so
 const execution = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
 
 describe('demo-only gateway', () => {
+  it('turns the unified workflow on in the demo’s scratch home only, and lets Labs be read, not switched', () => {
+    const home = mkdtempSync(join(tmpdir(), 'staple-demo-labs-'));
+    cleanups.push(() => rmSync(home, {recursive: true, force: true}));
+    expect(unifiedWorkflowOn({computer: computerFlagReader(home), env: new Map()})).toBe(false);
+    enableDemoLabs(home);
+    expect(unifiedWorkflowOn({computer: computerFlagReader(home), env: new Map()})).toBe(true);
+    expect(() => enableDemoLabs('')).toThrow('STAPLE_HOME');
+    expect(demoReadAllowed('GET', '/api/labs')).toBe(true);
+    expect(demoReadAllowed('POST', '/api/labs')).toBe(false);
+  });
+
   it('does not consume visitor sessions for unrelated requests', async () => {
     const {base} = await fixture();
     for (let index = 0; index < 25; index++) {

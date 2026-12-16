@@ -13,6 +13,7 @@ import Budget from './Budget';
 import Analytics from './Analytics';
 import ReturnOnSpend from './ReturnOnSpend';
 import OneStore from './OneStore';
+import UnifiedWork from './UnifiedWork';
 
 export type SceneEntry = {
   /** The component's name, and the anchor on the review page. */
@@ -30,6 +31,7 @@ export const SCENES: SceneEntry[] = [
   {name: 'PlanToTickets', feature: 'Plan to tickets', story: 'A Markdown plan becomes an epic, its tickets and the dependencies between them.', Component: PlanToTickets},
   {name: 'QueuePickup', feature: 'Queue pickup', story: 'An agent asks what is next, gets the top ready ticket and claims it.', Component: QueuePickup},
   {name: 'TicketContext', feature: 'Ticket context', story: 'Done-when criteria are ticked and the worklog document moves to a new version.', Component: TicketContext},
+  {name: 'UnifiedWork', feature: 'Tasks, Features, Milestones', story: 'The rail’s three kinds of work: Tasks switch from List to Graph, a feature is started on its track, and a milestone gathers work from anywhere.', Component: UnifiedWork},
   {name: 'Handoff', feature: 'Handoff', story: 'A session goes silent; another agent takes the claim over and reads the worklog.', Component: Handoff},
   {name: 'ApprovalGate', feature: 'Approval gate', story: 'An epic waits on a person. Approve all is pressed and the tickets under it become ready.', Component: ApprovalGate},
   {name: 'AutopilotRun', feature: 'Autopilot run', story: 'Tickets go done one after another, then the budget stops the run.', Component: AutopilotRun},

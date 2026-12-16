@@ -1,0 +1,301 @@
+/* The rail beside one page. The three pages are stacked in one grid cell, so the box is the
+   tallest page's from the start and nothing moves when one replaces another. */
+.wrap {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--st-space-3);
+  align-items: start;
+}
+
+.rail {
+  display: grid;
+  gap: var(--st-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--st-text-xs);
+}
+
+.noun {
+  padding: var(--st-space-1) var(--st-space-2);
+  border-radius: var(--st-radius-sm);
+  color: var(--st-fg-muted);
+  white-space: nowrap;
+  transition:
+    background-color var(--st-duration-scene) var(--st-ease),
+    color var(--st-duration-scene) var(--st-ease);
+}
+
+.rail .noun.nounOn {
+  background: var(--st-accent-soft);
+  color: var(--st-accent-text);
+  font-weight: var(--st-weight-medium);
+}
+
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.pane {
+  grid-area: 1 / 1;
+  min-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(var(--st-space-1));
+  /* The page that leaves goes in half the time, so two pages never read on top of each other. */
+  transition:
+    opacity calc(var(--st-duration-scene) / 2) var(--st-ease),
+    transform calc(var(--st-duration-scene) / 2) var(--st-ease),
+    visibility 0s linear calc(var(--st-duration-scene) / 2);
+}
+
+.stage .pane.paneOn {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity var(--st-duration-scene) var(--st-ease) calc(var(--st-duration-scene) / 2),
+    transform var(--st-duration-scene) var(--st-ease) calc(var(--st-duration-scene) / 2),
+    visibility 0s;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--st-space-2);
+  margin-bottom: var(--st-space-2);
+}
+
+.page {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--st-text-sm);
+  font-weight: var(--st-weight-semibold);
+  color: var(--st-fg-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The lens control beside the page name. */
+.lens {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: var(--st-hairline) solid var(--st-border);
+  border-radius: var(--st-radius-sm);
+  font-size: var(--st-text-2xs);
+}
+
+.lensItem {
+  padding: 1px var(--st-space-2);
+  border-radius: var(--st-radius-sm);
+  color: var(--st-fg-subtle);
+  transition:
+    background-color var(--st-duration-scene) var(--st-ease),
+    color var(--st-duration-scene) var(--st-ease);
+}
+
+.lens .lensItem.lensOn {
+  background: var(--st-bg-muted);
+  color: var(--st-fg-strong);
+}
+
+.views {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.view {
+  grid-area: 1 / 1;
+  min-width: 0;
+  opacity: 0;
+  transition: opacity var(--st-duration-scene) var(--st-ease);
+}
+
+.views .view.viewOn {
+  opacity: 1;
+}
+
+.horizon {
+  font-size: var(--st-text-2xs);
+  color: var(--st-fg-subtle);
+  white-space: nowrap;
+}
+
+.signpost {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 var(--st-space-1);
+  border: var(--st-hairline) solid var(--st-border-strong);
+  border-radius: var(--st-radius-sm);
+  font-size: var(--st-text-2xs);
+  color: var(--st-fg-muted);
+  white-space: nowrap;
+}
+
+/* The Graph lens: the same tasks as nodes, each arrow pointing at the work that waits. */
+.graph {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  justify-content: center;
+}
+
+.graphCell {
+  display: inline-flex;
+  align-items: center;
+}
+
+.edge {
+  flex: none;
+  margin: 0 var(--st-space-1);
+  color: var(--st-fg-subtle);
+}
+
+.node {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--st-space-1);
+  padding: var(--st-space-2);
+  border: var(--st-hairline) solid var(--st-border);
+  border-radius: var(--st-radius-md);
+  background: var(--st-bg);
+}
+
+.nodeId {
+  font-family: var(--st-font-mono);
+  font-size: var(--st-text-2xs);
+  color: var(--st-fg-muted);
+  white-space: nowrap;
+}
+
+/* A feature's five-step track: reached rungs are filled, the current one is marked. */
+.track {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: var(--st-space-3) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rung {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: var(--st-space-1);
+}
+
+.rung::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 50%;
+  left: -50%;
+  height: var(--st-hairline);
+  background: var(--st-border-strong);
+}
+
+.rung:first-child::before {
+  display: none;
+}
+
+.dot {
+  position: relative;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--st-border-strong);
+  border-radius: var(--st-radius-full);
+  background: var(--st-bg);
+}
+
+.track .rung.rungReached .dot {
+  border-color: var(--st-status-done);
+  background: var(--st-status-done);
+}
+
+.track .rung.rungOn .dot {
+  border-color: var(--st-status-active);
+  background: var(--st-bg);
+  box-shadow: 0 0 0 3px var(--st-accent-soft);
+}
+
+.rungName {
+  display: none;
+  font-size: var(--st-text-2xs);
+  color: var(--st-fg-subtle);
+  white-space: nowrap;
+}
+
+.track .rung.rungOn .rungName {
+  color: var(--st-fg-strong);
+  font-weight: var(--st-weight-medium);
+}
+
+@container scene (min-width: 24.5rem) {
+  .rungName {
+    display: block;
+  }
+}
+
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--st-space-2) var(--st-space-4);
+  font-size: var(--st-text-xs);
+  color: var(--st-fg-muted);
+}
+
+.figures strong {
+  font-weight: var(--st-weight-semibold);
+  color: var(--st-fg-strong);
+}
+
+.due {
+  font-size: var(--st-text-xs);
+  color: var(--st-fg-subtle);
+  white-space: nowrap;
+}
+
+.progress {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--st-space-3);
+  margin-bottom: var(--st-space-2);
+}
+
+.figure {
+  font-size: var(--st-text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--st-fg-muted);
+  white-space: nowrap;
+}
+
+.figure strong {
+  font-weight: var(--st-weight-semibold);
+  color: var(--st-fg-strong);
+}
+
+/* A narrow cell: the rail becomes a strip above the page, and the graph draws tighter. */
+@container scene (max-width: 24.5rem) {
+  .wrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rail {
+    grid-auto-flow: column;
+    justify-content: start;
+  }
+
+  .edge {
+    width: 16px;
+    margin: 0 2px;
+  }
+
+  .node {
+    padding: var(--st-space-1) var(--st-space-2);
+  }
+}

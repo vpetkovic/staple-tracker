@@ -13,6 +13,8 @@ const output = join(repo, 'site/static/demo-assets');
 const scratch = mkdtempSync(join(tmpdir(), 'staple-site-demo-'));
 for (const key of Object.keys(process.env)) if (key.startsWith('STAPLE_')) delete process.env[key];
 process.env.STAPLE_HOME = join(scratch, 'home');
+// The demo shows the unified workflow: its Labs flag is on in this scratch home only.
+(await import('./demo/labs.js')).enableDemoLabs();
 const {createSession, dispose} = await import('./demo/gateway.js');
 const {DEMO_GITHUB_CONNECTION, DEMO_GITHUB_TARGET} = await import('./demo/fixtures.js');
 const {ExternalLinkStore} = await import('../src/core/integrations/link-store.js');
@@ -25,6 +27,7 @@ function data(value: DemoRead): string {
   return hash;
 }
 const finished = new Set<string>();
+const tour = ['tour-roadmap', 'tour-feature', 'tour-work', 'tour-tasks', 'tour-graph', 'tour-milestones', 'tour-milestone', 'tour-milestone-map'];
 const suffix = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
 try {
   execFileSync(process.execPath, [join(repo, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'src/ui/app/vite.config.ts'], {cwd: repo, stdio: 'inherit'});
@@ -42,12 +45,15 @@ try {
   const styles = [...app.matchAll(/<link[^>]+rel="stylesheet"[^>]*>/g)].map(match => match[0].replaceAll('./assets/', './app/assets/')).join('');
   writeFileSync(join(output, 'shell.htm'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Try Staple</title>${styles}<link rel="stylesheet" href="./static-client.css"></head><body><div id="demo-root"></div><script type="module" src="./static-client.js"></script></body></html>`);
 
+  const flows: string[][] = [['tour', ...tour]];
   for (const path of ['markdown', 'ideas']) for (const permission of ['owners', 'everyone']) for (const expiry of ['day', 'week']) {
+    flows.push(path === 'markdown'
+      ? ['markdown', 'brainstorm', permission, expiry, 'resume', 'source', 'skill', 'import', ...suffix]
+      : ['ideas', 'brainstorm', permission, expiry, 'skill', ...suffix]);
+  }
+  for (const flow of flows) {
     const session = await createSession(scratch);
     const prefix: string[] = [];
-    const flow = path === 'markdown'
-      ? ['markdown', 'brainstorm', permission, expiry, 'resume', 'source', 'skill', 'import', ...suffix]
-      : ['ideas', 'brainstorm', permission, expiry, 'skill', ...suffix];
     try {
       for (const action of [...flow, null]) {
         const id = nodeId(prefix);
@@ -60,7 +66,7 @@ try {
             node.reads[demoReadKey(path)] = data({status: response.status, body});
             return body;
           };
-          for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache']) await capture(route);
+          for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started']) await capture(route);
           // Include every fictional record, including the rows opened from Analytics.
           const records = session.store.listIssues({includeResolved: true});
           const refs = new Set(records.flatMap(issue => [issue.id, ...(issue.identifier ? [issue.identifier] : [])]));
@@ -75,6 +81,7 @@ try {
             await capture(`/api/agent-context?${query}`);
             await capture(`/api/agent-context?${query}&documents=1`);
             await capture(`/api/events?issue=${encodeURIComponent(ref)}`);
+            await capture(`/api/graph?root=${encodeURIComponent(ref)}`);
             for (const doc of session.store.listDocuments(ref)) {
               await capture(`/api/document?${query}&key=${encodeURIComponent(doc.key)}`);
               await capture(`/api/revisions?${query}&key=${encodeURIComponent(doc.key)}`);
