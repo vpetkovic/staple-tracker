@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a hub database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -150,4 +150,31 @@ CREATE TABLE budget_forgotten (
   sample_id TEXT NOT NULL,
   forgotten_at TEXT NOT NULL
 );
+
+CREATE TABLE thread_collections (
+  key TEXT PRIMARY KEY,
+  workspace TEXT NOT NULL,
+  local_user TEXT NOT NULL,
+  host TEXT NOT NULL,
+  binding_digest TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX thread_collections_binding_uq
+  ON thread_collections(workspace, local_user, host, binding_digest) WHERE binding_digest IS NOT NULL;
+
+CREATE TABLE thread_items (
+  collection_key TEXT NOT NULL REFERENCES thread_collections(key) ON DELETE CASCADE,
+  item_kind TEXT NOT NULL CHECK (item_kind IN ('issue', 'pull_request')),
+  item_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  added_at TEXT NOT NULL,
+  read_position TEXT,
+  read_at TEXT,
+  PRIMARY KEY (collection_key, item_kind, item_id)
+);
+
+CREATE INDEX thread_items_order_idx ON thread_items(collection_key, seq);
 `;

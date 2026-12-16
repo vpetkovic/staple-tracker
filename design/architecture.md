@@ -9,7 +9,7 @@
 | Packaged entrypoint | `src/package/staple.ts` | The published `staple` binary: dispatches `mcp` to the MCP server and everything else to the CLI — see [packaging.md](packaging.md) |
 | Core store | `src/core/store.ts` | Issues, statuses, kinds, guards, claims, dependencies, approval gates, comments, documents, settings — see [semantics.md](semantics.md) |
 | Workspace open | `src/core/workspace.ts`, `src/core/open.ts`, `src/core/db.ts` | Walk-up resolution, the newer-schema refusal, and the snapshot taken before a schema upgrade |
-| Schema migrations | `src/core/migrations/workspace/`, `src/core/migrations/hub/` | Numbered migrations (workspace 001–016, hub 001–008) and the runner that applies them on open — see [migration.md](migration.md#schema-upgrades-on-open) |
+| Schema migrations | `src/core/migrations/workspace/`, `src/core/migrations/hub/` | Numbered migrations (workspace 001–016, hub 001–009) and the runner that applies them on open — see [migration.md](migration.md#schema-upgrades-on-open) |
 | Path migration | `src/core/path-migration.ts` | The journalled `.tasks/tasks.db` → `.staple/staple.db` move behind `staple migrate` |
 | Hub | `src/core/hub.ts`, `src/core/hub-repair.ts`, `src/core/hub-follow.ts` | Workspace registry, unique prefixes, cross-workspace links, holistic views |
 | Settings registry | `src/core/settings-registry.ts` | Every machine preference and workspace setting, typed once — see [configuration.md](configuration.md) |
