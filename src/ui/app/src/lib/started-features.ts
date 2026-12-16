@@ -53,10 +53,12 @@ export function shortFeatureTitle(title: string): string {
 /**
  * The server's answer as rows. `workspace` is the one the read was for; a read of every workspace
  * names each feature's own. A feature with neither a ticket nor an idea number is left out: there
- * is nothing a row could open.
+ * is nothing a row could open. An answer with no `features` list is none: a server where the
+ * experiment was just turned off answers the plan itself, and the page still on its last bootstrap
+ * asked for the summary (it switches at the next one).
  */
 export function railFeatures(data: StartedFeaturesData | undefined, workspace: string): RailFeatures {
-  if (!data) return NO_RAIL_FEATURES;
+  if (!data || !Array.isArray(data.features)) return NO_RAIL_FEATURES;
   const features: RailFeature[] = [];
   for (const feature of data.features) {
     const ref = feature.identifier ?? feature.number;

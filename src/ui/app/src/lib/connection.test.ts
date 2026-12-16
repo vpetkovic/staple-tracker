@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthError } from "./api";
-import { RECONNECTING_AFTER_MS, createConnectionTracker, currentConnection, refreshAfterWrite, startPolling } from "./useStaple";
+import { BASELINE_TIMEOUT_MS, RECONNECTING_AFTER_MS, createConnectionTracker, currentConnection, refreshAfterWrite, startPolling, takeBaseline } from "./useStaple";
 
 describe("whether the server is answering", () => {
   it("is live while polls are answered, however far apart they are", () => {
@@ -153,5 +153,78 @@ describe("a write's refresh", () => {
     await refreshAfterWrite(fingerprint, async () => Promise.reject(new Error("down")), advance);
     expect(fingerprint.current).toBe("f1");
     expect(advance).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the baseline before the first bootstrap", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("is read before the bootstrap, so a change after the bootstrap's read refetches at the first poll", async () => {
+    // The server's fingerprint: config.json moves it when a Labs flag is turned on.
+    let server = "flag-off";
+    const fingerprint = { current: null as string | null };
+    const order: string[] = [];
+    await takeBaseline(fingerprint, async () => (order.push("poll"), { fingerprint: server }));
+    order.push("bootstrap");
+    // Turned on after the bootstrap was read, before the first poll.
+    server = "flag-on";
+    const onChange = vi.fn();
+    const stop = startPolling({ poll: async () => ({ fingerprint: server }), fingerprint, onChange, onAuthError: () => {} });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(order).toEqual(["poll", "bootstrap"]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(fingerprint.current).toBe("flag-on");
+    stop();
+  });
+
+  it("reads nothing once there is a baseline, so a later bootstrap costs no extra round trip", async () => {
+    const fingerprint = { current: "f1" as string | null };
+    const read = vi.fn(async () => ({ fingerprint: "f2" }));
+    await takeBaseline(fingerprint, read);
+    expect(read).not.toHaveBeenCalled();
+    expect(fingerprint.current).toBe("f1");
+  });
+
+  it("keeps a baseline the poll set while it was reading", async () => {
+    const fingerprint = { current: null as string | null };
+    await takeBaseline(fingerprint, async () => {
+      fingerprint.current = "from-poll";
+      return { fingerprint: "from-baseline" };
+    });
+    expect(fingerprint.current).toBe("from-poll");
+  });
+
+  it("passes a refused token on, so the token screen shows as the bootstrap's own refusal would", async () => {
+    const refused = new AuthError(401, "unauthorized", "token expired");
+    await expect(takeBaseline({ current: null }, () => Promise.reject(refused))).rejects.toBe(refused);
+  });
+
+  it("lets the bootstrap go ahead when the read does not answer in time, and gives the read up", async () => {
+    const fingerprint = { current: null as string | null };
+    let asked: AbortSignal | undefined;
+    const done = vi.fn();
+    void takeBaseline(fingerprint, (signal) => ((asked = signal), new Promise(() => {}))).then(done);
+    await vi.advanceTimersByTimeAsync(BASELINE_TIMEOUT_MS - 1);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(asked?.aborted).toBe(true);
+    expect(fingerprint.current).toBeNull();
+  });
+
+  it("gives the read up when the bootstrap that waits on it is", async () => {
+    const page = new AbortController();
+    let asked: AbortSignal | undefined;
+    const waiting = takeBaseline({ current: null }, (signal) => new Promise((_, reject) => ((asked = signal), signal?.addEventListener("abort", () => reject(signal.reason)))), page.signal);
+    page.abort();
+    await expect(waiting).resolves.toBeUndefined();
+    expect(asked?.aborted).toBe(true);
+  });
+
+  it("lets the bootstrap go ahead when the read fails otherwise, leaving the baseline to the first poll", async () => {
+    const fingerprint = { current: null as string | null };
+    await expect(takeBaseline(fingerprint, () => Promise.reject(new Error("busy")))).resolves.toBeUndefined();
+    expect(fingerprint.current).toBeNull();
   });
 });

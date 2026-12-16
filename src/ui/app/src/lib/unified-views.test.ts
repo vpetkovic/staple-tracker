@@ -98,6 +98,8 @@ describe("the features in progress", () => {
 
   it("are none before the server answers, and say how many are in progress", () => {
     expect(railFeatures(undefined, "acme")).toEqual({ features: [], more: 0 });
+    // A server where the experiment was just turned off answers the plan, with no summary in it.
+    expect(railFeatures({ enabled: true, horizons: [] } as unknown as StartedFeaturesData, "acme")).toEqual({ features: [], more: 0 });
     expect(featuresInProgressWords(3)).toBe("3 in progress");
     expect(featuresInProgressWords(0)).toBeNull();
   });
