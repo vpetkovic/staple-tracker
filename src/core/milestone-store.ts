@@ -246,6 +246,17 @@ interface QueueFacts {
 }
 
 /**
+ * A plain milestone a task-list row belongs to, beside its horizon: its own membership or an
+ * ancestor's. `via` names the ancestor that is the member, null when the row is one itself.
+ */
+export interface RowMilestone {
+  id: string;
+  identifier: string;
+  title: string;
+  via: string | null;
+}
+
+/**
  * Which milestone an issue belongs to, for a detail view: its own direct membership,
  * else the nearest ancestor's. `via` names that ancestor, so a view can say why an
  * issue that was never added still counts toward the plan; null for a direct member.
@@ -756,6 +767,43 @@ export class MilestoneStore {
   }
 
   /**
+   * The milestone axis of each issue, apart from its horizon: every plain milestone the issue or
+   * one of its ancestors is a member of (put there or derived), nearest first, each once. A
+   * milestone in `horizonIds` is a horizon and is the other axis, so it is never listed, and it
+   * never hides a plain milestone further up. Two reads for any number of ids.
+   */
+  milestonesOf(ids: readonly string[], horizonIds: ReadonlySet<string>): Map<string, RowMilestone[]> {
+    const out = new Map<string, RowMilestone[]>();
+    if (ids.length === 0) return out;
+    const memberOf = new Map(
+      (this.store.stmt(`SELECT issue_id, milestone_id FROM ${MILESTONE_MEMBERSHIP}`).all() as Array<{ issue_id: string; milestone_id: string }>)
+        .filter((row) => !horizonIds.has(row.milestone_id))
+        .map((row) => [row.issue_id, row.milestone_id]),
+    );
+    if (memberOf.size === 0) return out;
+    const issues = new Map(
+      (this.store.stmt("SELECT id, parent_id, identifier, title FROM issues").all() as Array<{ id: string; parent_id: string | null; identifier: string; title: string }>)
+        .map((row) => [row.id, row]),
+    );
+    for (const id of ids) {
+      const found: RowMilestone[] = [];
+      const seen = new Set<string>();
+      let cursor: string | null = id;
+      for (let depth = 0; cursor !== null && depth < MAX_TREE_DEPTH && !seen.has(cursor); depth += 1) {
+        seen.add(cursor);
+        const milestoneId = memberOf.get(cursor);
+        const milestone = milestoneId === undefined ? undefined : issues.get(milestoneId);
+        if (milestone && !found.some((entry) => entry.id === milestone.id)) {
+          found.push({ id: milestone.id, identifier: milestone.identifier, title: milestone.title, via: cursor === id ? null : (issues.get(cursor)?.identifier ?? null) });
+        }
+        cursor = issues.get(cursor)?.parent_id ?? null;
+      }
+      if (found.length > 0) out.set(id, found);
+    }
+    return out;
+  }
+
+  /**
    * The queue's half of the view (R3d). One `queue().view()` read answers both
    * numbers for every milestone at once, which is why `list` builds it once and
    * hands it to each row rather than resolving the queue per milestone.
@@ -922,20 +970,23 @@ export class MilestoneStore {
   /**
    * Every milestone, open ones unless `all`, sorted by plan position (null last —
    * an unqueued milestone follows every queued one), then target date (null
-   * last), then identifier.
+   * last), then identifier. With planning on, a horizon is listed only when it has a date, and
+   * `horizons: false` leaves out every horizon the plan lists, dated or not.
    */
-  list(options: { all?: boolean } = {}): MilestoneListRow[] {
+  list(options: { all?: boolean; horizons?: boolean } = {}): MilestoneListRow[] {
     this.assertKindConfigured();
     return this.store.readScope(() => this.listInScope(options));
   }
 
-  private listInScope(options: { all?: boolean }): MilestoneListRow[] {
+  private listInScope(options: { all?: boolean; horizons?: boolean }): MilestoneListRow[] {
+    const planningOn = this.store.planningOn();
     const rows = this.store.stmt(`SELECT id, status FROM issues WHERE kind = ? AND
         (? = 0 OR plan_rank IS NULL OR EXISTS (SELECT 1 FROM milestone_meta m WHERE m.issue_id = issues.id AND m.target_date IS NOT NULL))`)
-      .all(MILESTONE_KIND, this.store.planningOn() ? 1 : 0) as Array<{ id: string; status: string }>;
+      .all(MILESTONE_KIND, planningOn ? 1 : 0) as Array<{ id: string; status: string }>;
     // One resolver read for the whole list, not one per milestone.
     const facts = this.queueFacts();
-    const listed = rows.filter((row) => options.all === true || !this.store.isResolvedStatus(row.status));
+    const horizonIds = options.horizons === false && planningOn ? this.store.plan().horizonIds() : null;
+    const listed = rows.filter((row) => (options.all === true || !this.store.isResolvedStatus(row.status)) && !horizonIds?.has(row.id));
     // Each milestone's walk once, then one forecast read for every open leaf of every one.
     const bases = listed.map((row) => this.baseView(row.id, facts, { members: false }));
     const forecasts = this.store.remainingForecasts([...new Set(bases.flatMap((b) => b.openIds))]);

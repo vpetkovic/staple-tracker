@@ -1196,8 +1196,14 @@ export class PlanStore {
    * The horizon each issue's work belongs to: the milestone it is a member of (put there or
    * derived from the plan), else its nearest ancestor's, when that milestone is a horizon.
    * What the task list reads for its ◇ chip, its Horizon grouping and its horizon filter.
+   *
+   * By default the walk ends at the first membership it meets, so an issue put in a plain
+   * milestone reports no horizon even when the epic above it is on one. `decoupled` reads the
+   * horizon on its own axis: a plain milestone's membership is passed over and the walk goes on
+   * to the ancestors, so the same issue reports the epic's horizon and keeps its milestone. The
+   * horizon's progress already counts it, through the epic it is under.
    */
-  horizonsOf(ids: readonly string[]): Map<string, RowHorizon> {
+  horizonsOf(ids: readonly string[], options: { decoupled?: boolean } = {}): Map<string, RowHorizon> {
     const out = new Map<string, RowHorizon>();
     if (ids.length === 0 || !this.enabled()) return out;
     const horizons = new Map(this.horizonRows().map((row) => [row.id, { id: row.id, identifier: row.identifier, name: row.title, date: row.target_date, rank: row.plan_rank ?? 0 }]));
@@ -1216,8 +1222,11 @@ export class PlanStore {
         const milestone = memberOf.get(cursor);
         if (milestone !== undefined) {
           const horizon = horizons.get(milestone);
-          if (horizon) out.set(id, horizon);
-          break;
+          if (horizon) {
+            out.set(id, horizon);
+            break;
+          }
+          if (options.decoupled !== true) break;
         }
         cursor = parentOf.get(cursor) ?? null;
       }
