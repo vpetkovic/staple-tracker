@@ -235,6 +235,44 @@ describe("the ticket card over MCP", () => {
     expect(missing.isError).toBe(true);
     expect(text(missing)).toMatch(/^ERROR\(not_found\)/);
   });
+
+  it("offers this machine's local and tailnet destinations, and carries no secret from any of them", async () => {
+    const tailnet = "https://studio.example.ts.net/";
+    updateConfig(process.env.STAPLE_HOME!, { port: 4998, tailnetUrl: tailnet });
+    try {
+      // A blank STAPLE_UI_URL is unset: the destinations come from config.json.
+      const client = await connect({ apps: false, uiUrl: "" });
+      for (const name of ["show_ticket", "show_progress"]) {
+        const result = (await client.callTool({ name, arguments: { ref: refs.worked } })) as CallToolResult;
+        const payload = (result.structuredContent as Record<string, { url: unknown; destinations: unknown }>)[name === "show_ticket" ? "ticket" : "progress"]!;
+        expect(payload.url, name).toBeNull();
+        expect(payload.destinations, name).toEqual({
+          preferred: null,
+          reason: "choose",
+          options: [
+            { id: "tailnet", url: `${tailnet}?ws=${slug}&issue=${refs.worked}`, loopback: false },
+            { id: "local", url: `http://127.0.0.1:4998/?ws=${slug}&issue=${refs.worked}`, loopback: true },
+          ],
+        });
+        expect(text(result), name).toContain(`Open in Staple, tailnet: ${tailnet}?ws=${slug}&issue=${refs.worked}`);
+        expect(text(result), name).toContain(`Open in Staple, local (only on the computer running Staple): http://127.0.0.1:4998/?ws=${slug}&issue=${refs.worked}`);
+      }
+      updateConfig(process.env.STAPLE_HOME!, { openDestination: "tailnet" });
+      const preferred = (await client.callTool({ name: "show_ticket", arguments: { ref: refs.worked } })) as CallToolResult;
+      expect((preferred.structuredContent as { ticket: { url: unknown } }).ticket.url).toBe(`${tailnet}?ws=${slug}&issue=${refs.worked}`);
+
+      // The override wins over both, and nothing secret in it reaches any part of the result.
+      const override = await connect({ apps: true, uiUrl: "https://admin:hunter2@ui.example.test/s/?token=t0k&X-Amz-Signature=s1g&view=tasks#frag" });
+      for (const name of ["show_ticket", "show_progress"]) {
+        const result = (await override.callTool({ name, arguments: { ref: refs.worked } })) as CallToolResult;
+        const whole = JSON.stringify(result);
+        for (const secret of ["admin", "hunter2", "t0k", "Signature", "s1g", "frag", tailnet]) expect(whole, `${name}: ${secret}`).not.toContain(secret);
+        expect(whole, name).toContain(`https://ui.example.test/s/?view=tasks&ws=${slug}&issue=${refs.worked}`);
+      }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { port: 4400, tailnetUrl: "", openDestination: "ask" });
+    }
+  });
 });
 
 describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
@@ -382,6 +420,27 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
       await expect.poll(async () => (await view.record()).links).toEqual([`${UI_BASE}?ws=${slug}&issue=${refs.worked}`]);
     } finally {
       await view.context.close();
+    }
+  });
+
+  it("offers each destination as its own button when nobody chose, as the text answer does", async () => {
+    const tailnet = "https://studio.example.ts.net/";
+    updateConfig(process.env.STAPLE_HOME!, { port: 4998, tailnetUrl: tailnet });
+    try {
+      const client = await connect({ apps: true, uiUrl: "" });
+      const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.worked }), { theme: "dark", width: WIDTH });
+      try {
+        expectPainted(await measurePaint(view), "dark", WIDTH);
+        const buttons = view.frame.locator('[data-action="open"]');
+        expect(await buttons.allInnerTexts()).toEqual(["Open on tailnet ↗", "Open locally ↗"]);
+        expect(await buttons.nth(1).getAttribute("title")).toBe(`Opens ${refs.worked} at 127.0.0.1:4998, which works only on the computer running Staple`);
+        await view.frame.locator('[data-destination="tailnet"]').click();
+        await expect.poll(async () => (await view.record()).links).toEqual([`${tailnet}?ws=${slug}&issue=${refs.worked}`]);
+      } finally {
+        await view.context.close();
+      }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { port: 4400, tailnetUrl: "", openDestination: "ask" });
     }
   });
 

@@ -32,6 +32,7 @@ import {
   type IconName,
   type ViewHost,
 } from "../shared/runtime.js";
+import { openInStapleButtons } from "../shared/open-in-staple.js";
 
 type Kind = "started" | "milestone" | "paused" | "resumed" | "interrupted" | "ended" | "comment";
 
@@ -70,6 +71,8 @@ interface Progress {
   live: boolean;
   asOf: string;
   url: string | null;
+  /** Every Open in Staple destination, for when `url` is null; read defensively (shared/open-in-staple.ts). */
+  destinations?: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -390,9 +393,25 @@ function activitySection(progress: Progress, lead: Entry | null, view: ViewHost)
   );
 }
 
-function openButton(progress: Progress, view: ViewHost): HTMLElement | null {
-  if (!progress.url) return null;
-  return openInStaple({
+function openButtons(progress: Progress, view: ViewHost): HTMLElement[] {
+  // Both a local and a tailnet address and no preference: one button per destination.
+  if (!progress.url) {
+    return openInStapleButtons(progress, progress.identifier, (url) => {
+      view.openLink(url).then(
+        (opened) => {
+          if (!opened) {
+            reading.openRefused = "The host did not open the link.";
+            rerender();
+          }
+        },
+        (error: unknown) => {
+          reading.openRefused = `The host did not open the link: ${error instanceof Error ? error.message : String(error)}`;
+          rerender();
+        },
+      );
+    }, "view-button view-open");
+  }
+  return [openInStaple({
     url: progress.url,
     host: view,
     what: "this ticket",
@@ -400,7 +419,7 @@ function openButton(progress: Progress, view: ViewHost): HTMLElement | null {
       reading.openRefused = why;
       rerender();
     },
-  });
+  })];
 }
 
 function render(progress: Progress, view: ViewHost): void {
@@ -418,7 +437,7 @@ function render(progress: Progress, view: ViewHost): void {
     canRead: view.canCallTools !== false && !reading.tornDown,
     onRefresh: () => void refresh(),
   });
-  const open = openButton(progress, view);
+  const open = openButtons(progress, view);
   replaceKeepingFocus(
     root,
     h(
@@ -434,7 +453,7 @@ function render(progress: Progress, view: ViewHost): void {
         "header",
         { class: "card-bar" },
         h("div", { class: "card-bar-lead" }, h("span", { class: "view-ref progress-id" }, progress.identifier)),
-        h("div", { class: "card-tools" }, snapshot, open),
+        h("div", { class: "card-tools" }, snapshot, ...open),
       ),
       h("h1", { class: "card-title progress-title" }, progress.title),
       attemptLine(progress, view),

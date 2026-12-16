@@ -27,6 +27,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
+import { updateConfig } from "../src/config/file.js";
 import { setClock } from "../src/core/types.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
 import { MCP_APPS_EXTENSION, expectPainted, keyboardSweep, loadView, measurePaint, renderView, type RenderedView, type ViewSource } from "./fixtures/mcp-apps-harness.js";
@@ -332,6 +333,25 @@ describe.skipIf(Boolean(reason))("the progress view in a host", () => {
       }
     });
   }
+
+  it("offers the local and tailnet destinations as two buttons when nobody chose, and opens the one clicked", async () => {
+    const tailnet = "https://studio.example.ts.net/";
+    updateConfig(process.env.STAPLE_HOME!, { port: 4998, tailnetUrl: tailnet });
+    try {
+      const client = await connect({ apps: true, uiUrl: "" });
+      const view = await renderView(browser!, client, await loadView(client, "show_progress", { ref: refs.worked }), { theme: "light", width: WIDTH });
+      try {
+        expectPainted(await measurePaint(view), "light", WIDTH);
+        expect(await view.frame.locator('[data-action="open"]').allInnerTexts()).toEqual(["Open on tailnet ↗", "Open locally ↗"]);
+        await view.frame.locator('[data-destination="local"]').click();
+        await expect.poll(async () => (await view.record()).links).toEqual([`http://127.0.0.1:4998/?ws=${slug}&issue=${refs.worked}`]);
+      } finally {
+        await view.context.close();
+      }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { port: 4400, tailnetUrl: "", openDestination: "ask" });
+    }
+  });
 
   it("reads nothing on its own, and Refresh shows a milestone recorded outside the thread through show_progress alone", async () => {
     const view = await show(refs.live);

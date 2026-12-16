@@ -32,6 +32,7 @@ import {
 import { isActiveLabFlag, labFlag, labFlagKey, LAB_ID_PATTERN } from "../core/labs-registry.js";
 import { writeFileAtomic } from "./atomic.js";
 import { DEFAULT_TELEMETRY, validateTelemetryConfig, type TelemetryConfig } from "../core/telemetry/config.js";
+import type { OpenDestinationPreference } from "../core/ui-destinations.js";
 
 export const CONFIG_SCHEMA_VERSION = 1;
 export const CONFIG_FILENAME = "config.json";
@@ -66,6 +67,10 @@ export interface StapleConfig {
   startupWorkspace: StartupWorkspacePreference;
   /** What `staple open` serves when no flag says (`machine.openScope`). */
   openScope: OpenScope;
+  /** The web UI address other devices reach, for Open in Staple on an MCP card (`machine.tailnetUrl`); empty when none. */
+  tailnetUrl: string;
+  /** Which Open in Staple destination is used without asking (`machine.openDestination`). */
+  openDestination: OpenDestinationPreference;
   connectors: Record<string, ConnectorReceipt>;
   /**
    * Budget capture and its source bindings (design/execution-telemetry.md). A structured
@@ -105,6 +110,8 @@ export const SETTING_KEYS = GLOBAL_SETTINGS.map((definition) => definition.confi
   "attentionNotifications",
   "startupWorkspace",
   "openScope",
+  "tailnetUrl",
+  "openDestination",
 ];
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
@@ -338,6 +345,8 @@ export interface ConfigPatch {
   attentionNotifications?: boolean;
   startupWorkspace?: StartupWorkspacePreference;
   openScope?: OpenScope;
+  tailnetUrl?: string;
+  openDestination?: OpenDestinationPreference;
   /** Merged key-by-key into the existing receipts rather than replacing them. */
   connectors?: Record<string, ConnectorReceipt>;
   /** Replaces the whole `telemetry` value; callers read, change and write it back. */

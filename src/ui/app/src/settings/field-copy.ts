@@ -90,6 +90,10 @@ export const FIELD_COPY: Readonly<Record<string, FieldCopy>> = {
   // Read by the command line only: it decides what the next `staple open` serves, and a page
   // is already being served by then.
   "machine.openScope": { hidden: true },
+  // Read by the MCP server only, for the Open in Staple links on an agent's card; set with
+  // `staple config set`, and chosen from the card itself once it offers the choice.
+  "machine.tailnetUrl": { hidden: true },
+  "machine.openDestination": { hidden: true },
 };
 
 /** Each category's group for a key that names none. */

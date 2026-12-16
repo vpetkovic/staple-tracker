@@ -41,6 +41,7 @@ import {
   type IconName,
   type ViewHost,
 } from "../shared/runtime.js";
+import { openInStapleButtons } from "../shared/open-in-staple.js";
 import { pullRequestsSection } from "./pull-requests.js";
 
 type Mark = "met" | "unmet" | "open";
@@ -79,6 +80,8 @@ interface Card {
   branch: { name: string; base: string | null; author: string; at: string } | null;
   timing: { estimatedSeconds: number | null; elapsedSeconds: number | null };
   url: string | null;
+  /** Every Open in Staple destination, for when `url` is null; read defensively (shared/open-in-staple.ts). */
+  destinations?: unknown;
   actions: { approve: boolean; requestChanges: boolean };
   /** A parent's pull requests and its descendants'; null on a ticket with no children. Read defensively. */
   subtreePullRequests?: unknown;
@@ -417,9 +420,10 @@ function detailsSection(card: Card, host: ViewHost): HTMLElement | null {
   });
 }
 
-function openButton(card: Card, host: ViewHost): HTMLElement | null {
-  if (!card.url) return null;
-  return openInStaple({
+function openButtons(card: Card, host: ViewHost): HTMLElement[] {
+  // Both a local and a tailnet address and no preference: one button per destination.
+  if (!card.url) return openInStapleButtons(card, card.identifier, (url) => void openLink(host, url), "view-button view-open");
+  return [openInStaple({
     url: card.url,
     host,
     what: "this ticket",
@@ -428,7 +432,7 @@ function openButton(card: Card, host: ViewHost): HTMLElement | null {
       state.noteTone = "error";
       rerender(host);
     },
-  });
+  })];
 }
 
 /** Ask the host to open a link; a refusal or a failure becomes the card's note. */
@@ -460,7 +464,7 @@ function renderCard(card: Card, host: ViewHost): void {
         onRefresh: () => void refresh(host, card),
       })
     : null;
-  const tools = [snapshot, openButton(card, host)].filter((tool): tool is HTMLElement => tool !== null);
+  const tools = [snapshot, ...openButtons(card, host)].filter((tool): tool is HTMLElement => tool !== null);
   replaceKeepingFocus(
     root,
     h(
