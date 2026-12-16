@@ -82,8 +82,8 @@ const itemOf = (snapshot: ThreadSnapshot, id: string): ThreadSnapshotItem => {
   return found;
 };
 const changeTypes = (item: ThreadSnapshotItem) => item.changes.map((change) => change.type);
-const ack = (sel: ThreadSelections, key: string, items: ThreadSnapshotItem[], now?: () => string) =>
-  acknowledgeReads(sel, key, items.map((item) => ({ ref: item.ref, position: item.position! })), now);
+const ack = (store: WorkspaceStore, sel: ThreadSelections, key: string, items: ThreadSnapshotItem[], now?: () => string) =>
+  acknowledgeReads(store, sel, key, items.map((item) => ({ ref: item.ref, position: item.position! })), now);
 
 function pr(id: number, state: string, checks: { state: "passing" | "failing" | "pending"; failing?: string[] } | null, fetchedAt: string, headSha = "abc1234"): ExternalItem {
   return {
@@ -185,6 +185,53 @@ describe("later reads", () => {
     const item = itemOf(snap(store, sel, key, t.now), a.id);
     expect(item.changes).toEqual([{ type: "comments", count: 1, latest: { author: "far-device", preview: "written offline yesterday", at: "2026-12-15T08:00:00.000Z" } }]);
     expect(item.group).toBe("changed");
+  });
+
+  it("counts a new comment written under the row number of a removed one", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const a = store.createIssue({ title: "Alpha" });
+    store.addComment(a.identifier, "will be removed", "ada");
+    const { key } = sel.create([issue(a.id)]);
+    const t = clock();
+    snap(store, sel, key, t.now);
+    // A restore removes comments outright (cloud/rewind.ts); SQLite then hands the top row number out again.
+    const removed = store.db.prepare("SELECT rowid AS r FROM comments WHERE issue_id = ?").get(a.id) as { r: number };
+    store.db.prepare("DELETE FROM comments WHERE issue_id = ?").run(a.id);
+    store.addComment(a.identifier, "written after the restore", "bo");
+    expect((store.db.prepare("SELECT rowid AS r FROM comments WHERE issue_id = ?").get(a.id) as { r: number }).r).toBe(removed.r);
+    t.tick();
+    expect(itemOf(snap(store, sel, key, t.now), a.id).changes).toEqual([
+      { type: "comments", count: 1, latest: expect.objectContaining({ preview: "written after the restore" }) },
+    ]);
+  });
+
+  it("fits the longest status and a long non-ASCII provider state into a position, and still tells their change", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const status = "awaiting_final_quality_assurance";
+    store.addStatus({ id: status, label: "Long review", category: "review" }, null);
+    const a = store.createIssue({ title: "Alpha" });
+    const links = store.externalLinks();
+    links.link(a.id, pr(5, "検証中・".repeat(60), { state: "pending" }, "2026-12-16T09:00:00.000Z"), "ada");
+    const resource = (store.db.prepare("SELECT id FROM external_resources").get() as { id: string }).id;
+    const { key } = sel.create([issue(a.id), { kind: "pull_request", id: resource }]);
+    const t = clock();
+    const first = snap(store, sel, key, t.now);
+    for (const item of first.items) {
+      expect(item.position!.length).toBeLessThanOrEqual(256);
+      expect(item.read.state).toBe("baseline");
+    }
+    store.updateIssue(a.identifier, { status }, "agent-a");
+    links.remember(pr(5, "マージ済み・".repeat(60), { state: "passing" }, "2026-12-16T09:30:00.000Z"));
+    t.tick();
+    const later = snap(store, sel, key, t.now);
+    expect(itemOf(later, a.id).changes).toEqual(expect.arrayContaining([{ type: "status", from: "backlog", to: status }]));
+    expect(itemOf(later, resource).changes).toEqual([
+      { type: "pull_requests", checks: { from: "pending", to: "passing" }, state: { from: null, to: "マージ済み・".repeat(60) }, keys: ["team/repo#5"] },
+    ]);
+    for (const item of later.items) expect(item.position!.length).toBeLessThanOrEqual(256);
+    expect(ack(store, sel, key, later.items, t.now).map((r) => r.outcome)).toEqual(["advanced", "advanced"]);
   });
 
   it("reports a gate decision", () => {
@@ -295,7 +342,7 @@ describe("acknowledging", () => {
     // Something lands after the card was drawn, before the person marks it read.
     store.addComment(a.identifier, "arrived after the card", "bo");
     t.tick();
-    expect(ack(sel, key, [itemOf(card, a.id)], t.now).map((r) => r.outcome)).toEqual(["advanced"]);
+    expect(ack(store, sel, key, [itemOf(card, a.id)], t.now).map((r) => r.outcome)).toEqual(["advanced"]);
     t.tick();
     const after = itemOf(snap(store, sel, key, t.now), a.id);
     expect(after.changes).toEqual([{ type: "comments", count: 1, latest: expect.objectContaining({ preview: "arrived after the card" }) }]);
@@ -315,12 +362,12 @@ describe("acknowledging", () => {
     t.tick();
     const newer = snap(store, sel, key, t.now);
     t.tick();
-    expect(ack(sel, key, [itemOf(newer, a.id)], t.now)[0]!.outcome).toBe("advanced");
+    expect(ack(store, sel, key, [itemOf(newer, a.id)], t.now)[0]!.outcome).toBe("advanced");
     const recorded = sel.item(key, issue(a.id))!.readPosition;
-    expect(ack(sel, key, [itemOf(older, a.id)], t.now)[0]!.outcome).toBe("stale");
+    expect(ack(store, sel, key, [itemOf(older, a.id)], t.now)[0]!.outcome).toBe("stale");
     expect(sel.item(key, issue(a.id))!.readPosition).toBe(recorded);
     // The same card twice changes nothing more.
-    expect(ack(sel, key, [itemOf(newer, a.id)], t.now)[0]!.outcome).toBe("unchanged");
+    expect(ack(store, sel, key, [itemOf(newer, a.id)], t.now)[0]!.outcome).toBe("unchanged");
   });
 
   it("an older card acknowledged first still leaves the newer changes unseen", () => {
@@ -336,7 +383,7 @@ describe("acknowledging", () => {
     store.gateIssue(a.identifier, { owner: "VP" }, "agent-a");
     t.tick();
     snap(store, sel, key, t.now);
-    expect(ack(sel, key, [itemOf(older, a.id)], t.now)[0]!.outcome).toBe("advanced");
+    expect(ack(store, sel, key, [itemOf(older, a.id)], t.now)[0]!.outcome).toBe("advanced");
     t.tick();
     const item = itemOf(snap(store, sel, key, t.now), a.id);
     expect(changeTypes(item)).toEqual(expect.arrayContaining(["gate", "status", "events"]));
@@ -353,15 +400,65 @@ describe("acknowledging", () => {
     const card = snap(store, sel, key, t.now);
     const before = [sel.item(key, issue(a.id)), sel.item(key, issue(b.id))];
     const ofB = itemOf(card, b.id).position!;
-    expect(() => acknowledgeReads(sel, key, [{ ref: issue(a.id), position: ofB }], t.now)).toThrow(/different item/);
-    expect(() => acknowledgeReads(sel, key, [{ ref: issue(a.id), position: "anything" }], t.now)).toThrow(/position/);
+    expect(() => acknowledgeReads(store, sel, key, [{ ref: issue(a.id), position: ofB }], t.now)).toThrow(/different item/);
+    expect(() => acknowledgeReads(store, sel, key, [{ ref: issue(a.id), position: "anything" }], t.now)).toThrow(/position/);
     const future = itemOf(card, a.id).position!.replace(/\|t=\d+/, `|t=${Date.parse(t.now()) + 3_600_000}`);
-    expect(() => acknowledgeReads(sel, key, [{ ref: issue(a.id), position: future }], t.now)).toThrow(/future/);
+    expect(() => acknowledgeReads(store, sel, key, [{ ref: issue(a.id), position: future }], t.now)).toThrow(/future/);
     // A bad entry refuses the whole call: the good one beside it is not recorded either.
     expect(() =>
-      acknowledgeReads(sel, key, [{ ref: issue(b.id), position: ofB }, { ref: issue(a.id), position: "x" }], t.now),
+      acknowledgeReads(store, sel, key, [{ ref: issue(b.id), position: ofB }, { ref: issue(a.id), position: "x" }], t.now),
     ).toThrow();
     expect([sel.item(key, issue(a.id)), sel.item(key, issue(b.id))]).toEqual(before);
+  });
+
+  it("refuses a made-up position that counts from activity the item does not have, so it cannot hide changes to come", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const a = store.createIssue({ title: "Alpha" });
+    const { key } = sel.create([issue(a.id)]);
+    const t = clock();
+    const real = itemOf(snap(store, sel, key, t.now), a.id).position!;
+    const before = sel.item(key, issue(a.id));
+    for (const forged of [real.replace(/\|e=\d+/, "|e=9999999999"), real.replace(/\|c=\d+/, "|c=9999999999")]) {
+      expect(() => acknowledgeReads(store, sel, key, [{ ref: issue(a.id), position: forged }], t.now)).toThrow(/activity the item does not have/);
+    }
+    expect(sel.item(key, issue(a.id))).toEqual(before);
+    store.addComment(a.identifier, "still news", "ada");
+    t.tick();
+    expect(changeTypes(itemOf(snap(store, sel, key, t.now), a.id))).toContain("comments");
+  });
+
+  it("refuses a position shown in another conversation", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const a = store.createIssue({ title: "Alpha" });
+    const one = sel.create([issue(a.id)]).key;
+    const two = sel.create([issue(a.id)]).key;
+    const t = clock();
+    snap(store, sel, two, t.now);
+    store.addComment(a.identifier, "not yet seen in two", "ada");
+    t.tick();
+    const shownInOne = itemOf(snap(store, sel, one, t.now), a.id).position!;
+    expect(() => acknowledgeReads(store, sel, two, [{ ref: issue(a.id), position: shownInOne }], t.now)).toThrow(/different item or conversation/);
+    t.tick();
+    expect(changeTypes(itemOf(snap(store, sel, two, t.now), a.id))).toEqual(["comments"]);
+  });
+
+  it("judges an older card by its activity, not the clock alone", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const a = store.createIssue({ title: "Alpha" });
+    const { key } = sel.create([issue(a.id)]);
+    const t = clock();
+    snap(store, sel, key, t.now);
+    const earlier = itemOf(snap(store, sel, key, t.now), a.id);
+    store.addComment(a.identifier, "later", "ada");
+    // The clock steps back between the two cards: the newer one is still newer by its comment.
+    t.tick(-60_000);
+    const newer = itemOf(snap(store, sel, key, t.now), a.id);
+    t.tick(120_000);
+    expect(ack(store, sel, key, [newer], t.now)[0]!.outcome).toBe("advanced");
+    expect(ack(store, sel, key, [earlier], t.now)[0]!.outcome).toBe("stale");
   });
 
   it("answers not_held for an item the selection no longer holds", () => {
@@ -372,7 +469,7 @@ describe("acknowledging", () => {
     const t = clock();
     const card = snap(store, sel, key, t.now);
     sel.remove(key, issue(a.id));
-    expect(ack(sel, key, [itemOf(card, a.id)], t.now)[0]!.outcome).toBe("not_held");
+    expect(ack(store, sel, key, [itemOf(card, a.id)], t.now)[0]!.outcome).toBe("not_held");
   });
 });
 
@@ -406,7 +503,10 @@ describe("missing and unreadable items", () => {
     links.link(other.id, pr(8, "open", null, "2026-12-16T09:00:00.000Z"), "ada");
     links.link(other.id, pr(9, "open", null, "2026-12-16T09:00:00.000Z"), "ada");
     const [unlinked, corrupt] = (store.db.prepare("SELECT id FROM external_resources ORDER BY display_key").all() as Array<{ id: string }>).map((r) => r.id) as [string, string];
-    const { key } = sel.create([issue(gone.id), { kind: "pull_request", id: unlinked! }, { kind: "pull_request", id: corrupt! }, issue(kept.id), issue("no-such-issue")]);
+    const created = store.milestones().create({ title: "Broken" }, "vp");
+    if (created.preview) throw new Error("unreachable");
+    const broken = created.milestone;
+    const { key } = sel.create([issue(gone.id), { kind: "pull_request", id: unlinked! }, { kind: "pull_request", id: corrupt! }, issue(kept.id), issue("no-such-issue"), issue(broken.id)]);
     // A restore removed one issue; one pull request was unlinked; one saved copy is not readable.
     store.db.prepare("DELETE FROM issues WHERE id = ?").run(gone.id);
     store.db.prepare("DELETE FROM external_links WHERE resource_id = ?").run(unlinked);
@@ -416,16 +516,26 @@ describe("missing and unreadable items", () => {
     store.db
       .prepare("INSERT INTO external_links (id, issue_id, resource_id, created_by, created_at, updated_at) VALUES ('l-kept', ?, ?, 'ada', '2026-12-16T09:00:00.000Z', '2026-12-16T09:00:00.000Z')")
       .run(kept.id, corrupt);
+    // One item's facts fail to read: that item reports it, the page does not fail.
+    const milestones = store.milestones();
+    const leafProgress = milestones.leafProgress.bind(milestones);
+    milestones.leafProgress = (id: string) => {
+      if (id === broken.id) throw new Error("tree unreadable");
+      return leafProgress(id);
+    };
     const t = clock();
     const snapshot = snap(store, sel, key, t.now);
     expect(snapshot.items.map((item) => [item.ref.id, item.group, item.missing?.reason ?? null])).toEqual([
+      [corrupt, "unchanged", null],
       [kept.id, "unchanged", null],
       [gone.id, "missing", "removed"],
       [unlinked, "missing", "unlinked"],
-      [corrupt, "missing", "unreadable"],
       ["no-such-issue", "missing", "removed"],
+      [broken.id, "missing", "unreadable"],
     ]);
-    expect(snapshot.counts).toMatchObject({ missing: 4, unchanged: 1 });
+    expect(itemOf(snapshot, corrupt).pullRequest).toMatchObject({ key: "team/repo#9", state: null, checks: null });
+    expect(itemOf(snapshot, broken.id).missing!.message).toContain("tree unreadable");
+    expect(snapshot.counts).toMatchObject({ missing: 4, unchanged: 2 });
     expect(itemOf(snapshot, gone.id).position).toBeNull();
     expect(itemOf(snapshot, kept.id).pullRequests.items).toEqual([expect.objectContaining({ key: "team/repo#9", state: null, checks: null })]);
     expect(threadSnapshotText(snapshot)).toContain("Missing:");
@@ -476,7 +586,7 @@ describe("the workspace", () => {
     const t = clock();
     snap(store, sel, key, t.now);
     t.tick();
-    ack(sel, key, snap(store, sel, key, t.now).items, t.now);
+    ack(store, sel, key, snap(store, sel, key, t.now).items, t.now);
     expect(workspaceFacts(store)).toEqual(before);
   });
 });

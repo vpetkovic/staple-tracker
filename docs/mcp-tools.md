@@ -190,7 +190,7 @@ lives on this machine.
 
 | Tool | What it does | CLI | Writes |
 |---|---|---|---|
-| `thread_snapshot` | One page of what a conversation follows: what needs you, what is blocked, and what changed since the last read. `refs` opens a one-off list with no read history | none | no |
+| `thread_snapshot` | One page of what a conversation follows: what needs you, what is blocked, and what changed since the last read. `refs` opens a one-off list with no read history | none | this machine only: an item's first read records its baseline |
 | `mark_thread_read` | Acknowledge items as a snapshot showed them, so their changes clear; an older card's position is refused as stale | none | this machine only |
 
 ## Views in the thread

@@ -119,7 +119,7 @@ export function registerThreadSnapshotTools(
     "mark_thread_read",
     {
       description:
-        "Acknowledge that the reader saw these followed items as a thread_snapshot showed them: pass each item's ref and the position that snapshot returned. Clears their changes from later snapshots. A position only moves forward: one older than the recorded read (an older card) answers stale and changes nothing, the same position again answers unchanged, and an item the selection no longer holds answers not_held. A position from another item or one no snapshot wrote is refused. Writes only this machine's read positions; the tracker is untouched.",
+        "Acknowledge that the reader saw these followed items as a thread_snapshot showed them: pass each item's ref and the position that snapshot returned. Clears their changes from later snapshots. A position only moves forward: one older than the recorded read (an older card) answers stale and changes nothing, the same position again answers unchanged, and an item the selection no longer holds answers not_held. A position from another item or conversation, one dated ahead of this machine's clock, or one counting from activity the item does not have is refused, and the call records nothing. Writes only this machine's read positions; the tracker is untouched.",
       inputSchema: {
         thread: threadSchema,
         items: z
@@ -149,6 +149,7 @@ export function registerThreadSnapshotTools(
           const collection = selectionFor(selections, thread);
           if (!collection) throw new StapleError("not_found", "Nothing is followed in this conversation yet.");
           const results = acknowledgeReads(
+            store,
             selections,
             collection.key,
             items.map(({ kind, id, position }) => ({ ref: { kind, id }, position })),

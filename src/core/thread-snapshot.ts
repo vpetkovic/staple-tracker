@@ -5,9 +5,10 @@
  * explicit references, and answers for each item: what it is now, whether it needs the person
  * (a pending gate, a review, an idea's open questions), what holds it back, and what is new
  * since the reader's last acknowledged read. It is a timestamped, bounded read: a page of the
- * selection with its total and a continuation, a fixed number of batched queries per page
- * whatever its size, and no provider call (a linked pull request's status is the copy this
- * machine last read, with its age).
+ * selection (at most {@link THREAD_PAGE_MAX} items) with its total and a continuation, a fixed
+ * number of batched queries per page whatever its size plus a milestone's own progress read for
+ * each milestone on it, one hub write for every first-read baseline, and no provider call (a
+ * linked pull request's status is the copy this machine last read, with its age).
  *
  * ## Read positions
  *
@@ -87,7 +88,7 @@ export interface ThreadMilestoneProgress {
 export type ThreadChange =
   | { type: "comments"; count: number; latest: { author: string; preview: string; at: string } | null }
   | { type: "events"; count: number; kinds: Record<string, number> }
-  | { type: "status"; from: string; to: string }
+  | { type: "status"; from: string | null; to: string }
   | { type: "gate"; from: string | null; to: string | null }
   | { type: "milestone_progress"; from: ThreadMilestoneProgress; to: ThreadMilestoneProgress }
   | { type: "pull_requests"; checks: { from: CheckState | null; to: CheckState | null }; state: { from: string | null; to: string | null } | null; keys: string[] };
@@ -147,7 +148,7 @@ const BLOCKERS_SHOWN = 5;
 const QUESTIONS_SHOWN = 3;
 const POSITION_PREFIX = "rp1";
 /** How far ahead of this machine's clock an acknowledged token may claim to be. */
-const FUTURE_SKEW_MS = 5 * 60_000;
+const FUTURE_SKEW_MS = 1000;
 const RESOLVED: ReadonlySet<StatusCategory> = new Set(["done", "cancelled"]);
 const CHECK_RANK: Record<CheckState, number> = { passing: 1, pending: 2, failing: 3 };
 
@@ -174,9 +175,15 @@ interface Position {
 }
 
 const digest = (value: string, length = 8): string => createHash("sha256").update(value).digest("hex").slice(0, length);
-const refDigest = (ref: ThreadItemRef): string => digest(`${ref.kind}:${ref.id}`);
-const field = (value: string): string => encodeURIComponent(value.slice(0, 64));
-const unfield = (value: string): string => decodeURIComponent(value);
+/** The item a token is for, within one selection (or within no selection, for a one-off list). */
+const refDigest = (scope: string, ref: ThreadItemRef): string => digest(`${scope}\0${ref.kind}:${ref.id}`);
+/**
+ * A state word as a token holds it: itself when it is short and plain, otherwise a digest marked
+ * with `~`, so a token always fits its 256 characters whatever a status or provider state is
+ * called. A digest still tells a change; it only cannot name what the state was.
+ */
+const short = (value: string): string => (/^[A-Za-z0-9_.-]{0,32}$/.test(value) ? value : `~${digest(value, 10)}`);
+const named = (value: string): string | null => (value === "" || value.startsWith("~") ? null : value);
 
 export function encodePosition(position: Position): string {
   return [
@@ -185,12 +192,12 @@ export function encodePosition(position: Position): string {
     `t=${position.t}`,
     `e=${position.e}`,
     `c=${position.c}`,
-    `s=${field(position.s)}`,
-    `g=${field(position.g)}`,
+    `s=${position.s}`,
+    `g=${position.g}`,
     `gd=${position.gd}`,
     `m=${position.m ? position.m.join(".") : ""}`,
     `pc=${position.pc}`,
-    `px=${field(position.px)}`,
+    `px=${position.px}`,
     `pd=${position.pd}`,
   ].join("|");
 }
@@ -215,7 +222,7 @@ export function decodePosition(token: string | null | undefined): Position | nul
     const raw = fields.get(name);
     return raw !== undefined && /^[0-9a-f]{0,16}$/.test(raw) ? raw : null;
   };
-  try {
+  {
     const i = hex("i"), t = int("t"), e = int("e"), c = int("c"), gd = hex("gd"), pd = hex("pd");
     const s = fields.get("s"), g = fields.get("g"), m = fields.get("m"), pc = fields.get("pc"), px = fields.get("px");
     if (i === null || !i || t === null || e === null || c === null || gd === null || pd === null) return null;
@@ -227,9 +234,9 @@ export function decodePosition(token: string | null | undefined): Position | nul
       if (numbers.length !== 4 || numbers.some((n) => !/^\d{1,9}$/.test(n))) return null;
       progress = numbers.map(Number) as [number, number, number, number];
     }
-    return { i, t, e, c, s: unfield(s), g: unfield(g), gd, m: progress, pc, px: unfield(px), pd };
-  } catch {
-    return null; // a malformed escape
+    const word = /^(~[0-9a-f]{10}|[A-Za-z0-9_.-]{0,32})$/;
+    if (!word.test(s) || !word.test(g) || !word.test(px)) return null;
+    return { i, t, e, c, s, g, gd, m: progress, pc, px, pd };
   }
 }
 
@@ -301,7 +308,7 @@ export function threadSnapshot(store: WorkspaceStore, source: ThreadSnapshotSour
     const facts = readFacts(store, held);
     const described = held.map((item): Described => {
       try {
-        return describe(store, item, facts, asOf);
+        return describe(store, source.kind === "selection" ? source.key : "", item, facts, asOf);
       } catch (error) {
         return missingItem(item, "unreadable", `Its facts could not be read: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -451,7 +458,7 @@ interface Described {
 }
 
 /** One item's facts as they stand, and its position at this snapshot. Changes come later, batched. */
-function describe(store: WorkspaceStore, item: Held, facts: PageFacts, asOf: string): Described {
+function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageFacts, asOf: string): Described {
   const ref: ThreadItemRef = { kind: item.kind, id: item.id };
   const at = Date.parse(asOf);
   let issue: ThreadIssueFacts | null = null;
@@ -501,12 +508,12 @@ function describe(store: WorkspaceStore, item: Held, facts: PageFacts, asOf: str
     const linked = facts.linked.get(ref.id) ?? [];
     pullRequests = { count: linked.length, items: linked.slice(-PULL_REQUESTS_SHOWN).map((pr) => linkedPullRequest(pr, at)) };
     current = {
-      i: refDigest(ref),
+      i: refDigest(scope, ref),
       t: at,
       e: facts.lastEvent.get(ref.id) ?? 0,
       c: facts.lastComment.get(ref.id) ?? 0,
-      s: row.status,
-      g: row.gate_state ?? "",
+      s: short(row.status),
+      g: short(row.gate_state ?? ""),
       gd: digest(JSON.stringify([row.gate_state, row.gate_owner, row.gate_requested_at, row.gate_resolved_by, row.gate_resolved_at])),
       m: milestone ? [milestone.done, milestone.countable, milestone.criteriaMet, milestone.criteriaTotal] : null,
       pc: worstChecks(linked.map((pr) => pr.checks?.state ?? null)) ?? "",
@@ -517,7 +524,12 @@ function describe(store: WorkspaceStore, item: Held, facts: PageFacts, asOf: str
     const row = facts.pullRequests.get(ref.id);
     if (!row) return missingItem(item, "removed", "That pull request is no longer known here.");
     if (row.linkedTo.length === 0) return missingItem(item, "unlinked", "That pull request is no longer linked to any record here.");
-    const status = parseStatus(row.status_json);
+    let status: ReturnType<typeof parseStatus>;
+    try {
+      status = parseStatus(row.status_json);
+    } catch {
+      status = { state: null, checks: null, headSha: null }; // a saved copy this build cannot read: state unknown
+    }
     pullRequest = {
       resourceId: row.id,
       key: row.display_key,
@@ -530,7 +542,7 @@ function describe(store: WorkspaceStore, item: Held, facts: PageFacts, asOf: str
       linkedTo: row.linkedTo,
     };
     current = {
-      i: refDigest(ref),
+      i: refDigest(scope, ref),
       t: at,
       e: 0,
       c: 0,
@@ -539,7 +551,7 @@ function describe(store: WorkspaceStore, item: Held, facts: PageFacts, asOf: str
       gd: "",
       m: null,
       pc: status.checks?.state ?? "",
-      px: status.state ?? "",
+      px: short(status.state ?? ""),
       pd: digest(JSON.stringify([status.state, status.checks, status.headSha])),
     };
   }
@@ -592,7 +604,9 @@ function withChanges(store: WorkspaceStore, source: ThreadSnapshotSource, held: 
     }
   }
 
-  // What each issue's stored position counts from, for the batched reads below.
+  // What each issue's stored position counts from, for the batched reads below. A comment is new
+  // when its row is newer than the position's (a comment synced in late writes a row and no event)
+  // or its own event is (a comment written here, even under a row number a removed one had).
   const cursors: Array<[string, number, number]> = [];
   const decoded = new Map<string, Position | null>();
   for (const d of described) {
@@ -611,7 +625,11 @@ function withChanges(store: WorkspaceStore, source: ThreadSnapshotSource, held: 
     const pairs = JSON.stringify(cursors);
     const cursorTable = "WITH b(id, c, e) AS (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?))";
     for (const row of store.db
-      .prepare(`${cursorTable} SELECT b.id AS issue_id, COUNT(*) AS n, MAX(c.rowid) AS last FROM b JOIN comments c ON c.issue_id = b.id AND c.rowid > b.c AND c.deleted_at IS NULL GROUP BY b.id`)
+      .prepare(
+        `${cursorTable} SELECT b.id AS issue_id, COUNT(*) AS n, MAX(c.rowid) AS last FROM b JOIN comments c ON c.issue_id = b.id AND c.deleted_at IS NULL
+           AND (c.rowid > b.c OR c.id IN (SELECT json_extract(v.payload, '$.commentId') FROM events v WHERE v.issue_id = b.id AND v.kind = 'comment_added' AND v.seq > b.e))
+         GROUP BY b.id`,
+      )
       .all(pairs) as Array<{ issue_id: string; n: number; last: number }>) {
       newComments.set(row.issue_id, { n: Number(row.n), last: Number(row.last) });
     }
@@ -669,15 +687,15 @@ function diff(
       changes.push({
         type: "pull_requests",
         checks,
-        state: stored.px !== current.px ? { from: stored.px || null, to: current.px || null } : null,
+        state: stored.px !== current.px ? { from: named(stored.px), to: out.pullRequest?.state ?? null } : null,
         keys: out.pullRequest ? [out.pullRequest.key] : [],
       });
     }
     return changes;
   }
   if (comments) changes.push({ type: "comments", count: comments.n, latest: latestComment.get(comments.last) ?? null });
-  if (current.s !== stored.s) changes.push({ type: "status", from: stored.s, to: current.s });
-  if (current.gd !== stored.gd) changes.push({ type: "gate", from: stored.g || null, to: current.g || null });
+  if (current.s !== stored.s) changes.push({ type: "status", from: named(stored.s), to: out.issue!.status });
+  if (current.gd !== stored.gd) changes.push({ type: "gate", from: named(stored.g), to: out.issue!.gate?.state ?? null });
   if (current.m && (stored.m === null || current.m.join(".") !== stored.m.join("."))) {
     changes.push({ type: "milestone_progress", from: progressOf(stored.m ?? [0, 0, 0, 0]), to: progressOf(current.m) });
   }
@@ -772,13 +790,25 @@ export interface AcknowledgeResult {
 }
 
 /**
+ * Whether `token` is from an older read than `stored`: it counts from an earlier event or
+ * comment, or from the same ones at an earlier time. Event seqs and comment rows only grow, so
+ * this does not rest on the clock alone.
+ */
+function older(token: Position, stored: Position): boolean {
+  return token.e < stored.e || token.c < stored.c || (token.e === stored.e && token.c === stored.c && token.t < stored.t);
+}
+
+/**
  * Record that the reader saw these items as the snapshot that issued each `position` showed
- * them. A position only moves forward: a token older than the stored one (an older card) is
- * `stale` and changes nothing, and the same token again is `unchanged`. An item this selection
- * no longer holds is `not_held`. A token this build did not write, or one issued for another
- * item, is refused before anything is recorded.
+ * them. A position only moves forward: a token from an older read than the stored one (an older
+ * card) is `stale` and changes nothing, and the same token again is `unchanged`. An item this
+ * selection no longer holds is `not_held`. Refused before anything is recorded: a token this
+ * build did not write, one issued for another item or another selection, one dated ahead of this
+ * machine's clock, and one counting from events or comments the item does not have, which only a
+ * made-up token could, and which would hide changes nobody saw yet.
  */
 export function acknowledgeReads(
+  store: WorkspaceStore,
   selections: ThreadSelections,
   key: string,
   entries: ReadonlyArray<{ ref: ThreadItemRef; position: string }>,
@@ -787,11 +817,18 @@ export function acknowledgeReads(
   if (entries.length === 0) throw new StapleError("validation", "Name at least one item to mark read.");
   if (entries.length > THREAD_PAGE_MAX) throw new StapleError("validation", `At most ${THREAD_PAGE_MAX} items at a time.`);
   const limit = Date.parse(now()) + FUTURE_SKEW_MS;
+  const ids = JSON.stringify(entries.filter((entry) => entry.ref.kind === "issue").map((entry) => entry.ref.id));
+  const ceiling = (sql: string) => new Map((store.db.prepare(sql).all(ids) as Array<{ issue_id: string; n: number }>).map((row) => [row.issue_id, Number(row.n)]));
+  const lastEvent = ceiling("SELECT issue_id, MAX(seq) AS n FROM events WHERE issue_id IN (SELECT value FROM json_each(?)) GROUP BY issue_id");
+  const lastComment = ceiling("SELECT issue_id, MAX(rowid) AS n FROM comments WHERE issue_id IN (SELECT value FROM json_each(?)) GROUP BY issue_id");
   const decoded = entries.map(({ ref, position }) => {
     const token = decodePosition(position);
     if (!token) throw new StapleError("validation", "A read position is the `position` a thread snapshot returned for the item.");
-    if (token.i !== refDigest(ref)) throw new StapleError("validation", "That read position was issued for a different item.");
+    if (token.i !== refDigest(key, ref)) throw new StapleError("validation", "That read position was issued for a different item or conversation.");
     if (token.t > limit) throw new StapleError("validation", "That read position is dated in the future.");
+    const events = ref.kind === "issue" ? (lastEvent.get(ref.id) ?? 0) : 0;
+    const comments = ref.kind === "issue" ? (lastComment.get(ref.id) ?? 0) : 0;
+    if (token.e > events || token.c > comments) throw new StapleError("validation", "That read position counts from activity the item does not have.");
     return { ref, position, token };
   });
   return tx(selections.db, () => {
@@ -801,7 +838,7 @@ export function acknowledgeReads(
       if (!held) return { ref, outcome: "not_held" as const, readAt: null };
       if (held.readPosition === position) return { ref, outcome: "unchanged" as const, readAt: held.readAt };
       const stored = decodePosition(held.readPosition);
-      if (stored && stored.i === token.i && stored.t > token.t) return { ref, outcome: "stale" as const, readAt: held.readAt };
+      if (stored && stored.i === token.i && older(token, stored)) return { ref, outcome: "stale" as const, readAt: held.readAt };
       const { item } = selections.markRead(key, ref, position);
       return { ref, outcome: "advanced" as const, readAt: item.readAt };
     });
@@ -841,7 +878,7 @@ function changeWords(change: ThreadChange): string {
     case "comments":
       return `${change.count} new comment${change.count === 1 ? "" : "s"}${change.latest ? ` (latest from ${change.latest.author}: "${change.latest.preview.replace(/\s+/g, " ").trim()}")` : ""}`;
     case "status":
-      return `status ${change.from} → ${change.to}`;
+      return `status ${change.from ?? "(a status with a long name)"} → ${change.to}`;
     case "gate":
       return `gate ${change.from ?? "none"} → ${change.to ?? "none"}`;
     case "milestone_progress": {
@@ -875,6 +912,7 @@ function itemLine(item: ThreadSnapshotItem): string[] {
     const facts = [i.status];
     if (i.gate) facts.push(`gate ${i.gate.state}${i.gate.owner ? `, owner ${i.gate.owner}` : ""}`);
     if (i.holder) facts.push(`held by ${i.holder}`);
+    else if (i.assignee) facts.push(`assigned to ${i.assignee}`);
     if (item.needsYou.length > 0) facts.push(`needs ${item.needsYou.map((need) => NEED_WORDS[need]).join(" and ")}`);
     if (item.blockedBy.count > 0) facts.push(`blocked by ${item.blockedBy.identifiers.join(", ")}${item.blockedBy.count > item.blockedBy.identifiers.length ? ` and ${item.blockedBy.count - item.blockedBy.identifiers.length} more` : ""}`);
     else if (i.statusCategory === "blocked" && i.unblockOwner) facts.push(`waiting on ${i.unblockOwner}`);
@@ -907,7 +945,7 @@ export function threadSnapshotText(snapshot: ThreadSnapshot): string {
     [
       `In this conversation, workspace ${snapshot.workspace}, as of ${snapshot.asOf}`,
       range,
-      `${counts.needs_you} need you`,
+      `${counts.needs_you} need you${page.shown < page.total ? " on this page" : ""}`,
       `${counts.blocked} blocked`,
       ...(snapshot.kind === "selection" ? [`${counts.changed} changed since the last read`] : []),
       ...(counts.missing > 0 ? [`${counts.missing} missing`] : []),
