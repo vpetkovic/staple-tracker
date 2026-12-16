@@ -1387,6 +1387,37 @@ sections the list by horizon in plan order, then *No horizon*, without nesting m
 milestone again (`placeForAxis`), and a **Horizon** filter keeps the work of the horizons asked for
 ([web-ui.md](web-ui.md)).
 
+### The unified workflow: Features
+
+With the `unifiedWorkflow` Labs experiment on ([web-ui.md](web-ui.md#the-unified-workflow)), the
+Plan view is labelled **Features** (the view id stays `plan`, the lens ids `ideas`, `horizons`,
+`timeline`; Horizons is labelled **Roadmap**). Three reads are added, each answered only while it
+is on, and pinned flag-off by `test/unified-workflow-flag.test.ts`:
+
+- **Plain epics are features.** `/api/plan` lists every epic with no idea behind it as a feature
+  with `plan: null` and a state derived from the epic, never stored: `started` while it is open,
+  `shipped` once done, `dropped` once cancelled. Its horizon, parent, progress and last activity
+  come from the tracker. The Roadmap tags it *No plan*; the record page's state track draws Raw, Exploring
+  and Shaped as one dashed span captioned *No plan*.
+- **Every workspace at once.** `?scope=all` answers one section per workspace, with or without a
+  workspace selected, so Features on *All workspaces* is never a "pick a workspace" card.
+- **The rail's features in progress.** `?summary=started` answers at most four started features,
+  newest activity first, with a count of the rest, each naming its workspace across workspaces.
+
+**Scheduling a plain epic** is the person's: `staple idea set <epic> --horizon H|none --person`
+or the epic's Horizon property. The epic becomes a member of the horizon (its tasks carry the
+`◇`, its work counts toward the horizon's progress); agents are refused on every surface,
+`update_idea` included, and a horizon still holding the epic's open work cannot be removed. An
+epic an idea later adopts follows the idea's horizon.
+
+**The two axes on a row.** `/api/issues` reads a row's horizon with
+`horizonsOf(ids, { decoupled: true })`: the horizon it is in by hand, else the one the plan puts it
+on, passing over a plain milestone it was also put in, so a task under an epic on H put in M
+reports H. `milestonesOf` lists the plain milestones on their own axis. Nothing stored changes:
+membership, progress and status derivation read `MILESTONE_MEMBERSHIP` as before.
+`/api/milestones` leaves horizons out, so a horizon is on Features › Roadmap only; an old
+`?view=milestones&focus=<horizon>` address is corrected to Roadmap on that horizon.
+
 ### Returning to Plan
 
 Plan reuses the detail drawer's `DetailTabStrip`, Radix keys and accessibility; under 620px of

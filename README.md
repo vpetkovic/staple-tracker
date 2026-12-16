@@ -67,6 +67,9 @@ works with Claude Code and Codex. Keep `.staple/AGENTS.md` as the repository's p
   every workspace on this computer, on localhost; add, find and locate workspaces
   from the page ([web UI tour](https://github.com/vpetkovic/staple-tracker/blob/master/docs/web-ui.md),
   [budget and estimates](https://github.com/vpetkovic/staple-tracker/blob/master/docs/budget-and-estimates.md)).
+  A Labs experiment, the unified workflow, organises it as Tasks, Features and
+  Milestones with a page for each feature and milestone
+  ([Tasks, Features and Milestones](https://github.com/vpetkovic/staple-tracker/blob/master/docs/unified-workflow.md)).
 - **Across machines and repositories.** Optional cloud sync between two machines,
   and one list of every repository on this one, which the web UI opens by default
   ([cloud sync](https://github.com/vpetkovic/staple-tracker/blob/master/docs/cloud-sync.md), [several repositories](https://github.com/vpetkovic/staple-tracker/blob/master/docs/hub.md)).
@@ -123,6 +126,7 @@ The [documentation](https://github.com/vpetkovic/staple-tracker/blob/master/docs
 - **Across machines and repositories:** [Cloud sync](https://github.com/vpetkovic/staple-tracker/blob/master/docs/cloud-sync.md),
   [Several repositories](https://github.com/vpetkovic/staple-tracker/blob/master/docs/hub.md)
 - **The web UI:** [Tour](https://github.com/vpetkovic/staple-tracker/blob/master/docs/web-ui.md),
+  [Tasks, Features and Milestones](https://github.com/vpetkovic/staple-tracker/blob/master/docs/unified-workflow.md),
   [Budget and estimates](https://github.com/vpetkovic/staple-tracker/blob/master/docs/budget-and-estimates.md)
 - **Reference:** [CLI](https://github.com/vpetkovic/staple-tracker/blob/master/docs/cli.md), [MCP tools](https://github.com/vpetkovic/staple-tracker/blob/master/docs/mcp-tools.md),
   [Configuration](https://github.com/vpetkovic/staple-tracker/blob/master/docs/configuration.md), [Errors and exit codes](https://github.com/vpetkovic/staple-tracker/blob/master/docs/errors.md)

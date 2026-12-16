@@ -81,7 +81,9 @@ BLOCKED:
 ```
 
 Every blocked row says what it waits on. `staple tree` shows the same tickets as a
-tree, and the web UI's Graph view draws the dependencies.
+tree, and the web UI's Graph view draws the dependencies (with the
+[unified workflow](unified-workflow.md) on, *Tasks › Graph*, and an epic's own **Map**
+tab on its page).
 
 ## 5. Park work on a person
 

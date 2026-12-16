@@ -40,6 +40,7 @@ import { announceWorkspaceLeftScreen, onOpenWorkspacesPage } from "@/lib/shell-e
 import {
   AuthError,
   getBootstrap,
+  getIssue,
   getIssues,
   getMilestone,
   getMilestones,
@@ -868,6 +869,39 @@ export function App() {
     if (!unified || initialUrl?.view !== "graph") return;
     setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(initialUrl.ws, "tree"), initialUrl.filters));
   }, [bootstrap.data, unified, initialUrl]);
+  /**
+   * AN OLD MILESTONES LINK TO A HORIZON (`?view=milestones&focus=<horizon>`): before the unified
+   * workflow the Milestones page listed horizons, and Show in Milestones on a horizon wrote that
+   * address. With it on a horizon lives on Features › Roadmap only, so the link would land on
+   * nothing. Once, for the address the page opened on: the record is read, and a horizon moves the
+   * page to Features › Roadmap landed on it, a correction rather than a navigation, so Back does not
+   * step onto a page that sends it forward again. Off, nothing is read and the link lands as it did.
+   */
+  const horizonAddressRead = useRef(false);
+  const landingHorizon = useRef(false);
+  // Where the page is now, for the read's answer: a person who has already left the link is not moved.
+  const horizonLinkNow = useRef({ view, focus: milestoneFocus });
+  useEffect(() => {
+    horizonLinkNow.current = { view, focus: milestoneFocus };
+  }, [view, milestoneFocus]);
+  useEffect(() => {
+    if (horizonAddressRead.current || !bootstrap.data || !startupResolved) return;
+    horizonAddressRead.current = true;
+    if (!unified || initialUrl?.view !== "milestones" || !initialUrl.focus) return;
+    const home = initialUrl.ws || featureWorkspace || "";
+    const focus = initialUrl.focus;
+    if (home === "" || bootstrap.data.features?.[home]?.planning !== true) return;
+    void getIssue({ ws: home, ref: focus })
+      .then((detail) => {
+        const now = horizonLinkNow.current;
+        if (!detail.horizonPlan || now.view !== "milestones" || now.focus !== focus) return;
+        savePlanMemory(home, { ...loadPlanMemory(home), lens: "horizons" });
+        correcting.current = true;
+        landingHorizon.current = true;
+        setView("plan");
+      })
+      .catch(() => {});
+  }, [bootstrap.data, startupResolved, unified, initialUrl, featureWorkspace]);
   useEffect(() => {
     if (startupResolved || !bootstrap.data) return;
     const openingWs = resolveStartupWorkspace({
@@ -935,7 +969,9 @@ export function App() {
       // page (whose entry was stepped past): Back returns to the page, not to the ticket.
       if (navigating && from !== window.location.href) replaceUrl(from);
       const shellHref = withShellState(from, shellState, shellOptions);
-      const href = navigating && shellState.view === "plan" && planningEnabled ? withPlanLens(shellHref, loadPlanMemory(planWorkspace).lens) : shellHref;
+      const horizonLanding = landingHorizon.current;
+      landingHorizon.current = false;
+      const href = (navigating || horizonLanding) && shellState.view === "plan" && planningEnabled ? withPlanLens(shellHref, loadPlanMemory(planWorkspace).lens) : shellHref;
       if (href !== window.location.href) {
         if (navigating) pushPage(href);
         else replaceUrl(href);

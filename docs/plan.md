@@ -24,6 +24,15 @@ The four things and their jobs:
 | Epic and tasks | The executable work, made from the idea's plan. Agents pick them up like any other tickets. |
 | Milestone | Delivery tracking. A horizon's milestone counts its work, the planned work in its ideas too, and reads shipped when all of it is done. |
 
+> [!TIP]
+> **Features, in the unified workflow.** With the [unified workflow](unified-workflow.md) Labs
+> experiment on, the web UI calls this page **Features** and its Horizons lens **Roadmap**. An idea
+> and the epic it becomes are one *feature* with one page from Raw to Shipped, an epic created
+> without a plan is a feature too (tagged *No plan*), and the page works on *All workspaces*, a
+> section per workspace. A person can put such an epic on a horizon
+> (`staple idea set <epic> --horizon H --person`, only while it is on). Otherwise the CLI, the
+> agent tools and everything below are unchanged.
+
 One idea moves through these states. Each state offers only the actions that fit it, on every
 surface (the page, the CLI and the agent tools):
 

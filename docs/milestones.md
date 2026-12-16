@@ -128,6 +128,14 @@ remove members. Finished ones wait on its **Finished** line
 goal with its evidence, and **Show in Milestones** opens its section there. A link
 names the milestone: `?view=milestones&focus=APP-11`.
 
+With the [unified workflow](unified-workflow.md#milestones-open-and-shipped) Labs
+experiment on, the page has **Open** and **Shipped** lenses and lists milestones only
+(horizons are on Features › Roadmap). A milestone's name opens its own page: Overview
+with its work in order and its checkpoints, Work and Map. A milestone whose work spans
+workspaces, tracks a source or has a checkpoint edge also shows its streams, sources
+and a Readiness tab. A task's row shows its horizon (`◇ Now`) beside its milestone chip,
+so putting it in a milestone no longer hides the horizon its epic is on.
+
 ## 7. Sign it off
 
 A milestone closes itself when the last of its work is done, the way an epic does. To

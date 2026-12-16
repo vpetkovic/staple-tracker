@@ -181,6 +181,13 @@ them on or off: that is the person's, in Settings → Labs or with
   turns the experiment on (see [When a tool refuses](#when-a-tool-refuses)).
 - Never set `STAPLE_LABS` for the server. It forces experiments for that one process
   only, and the person's setting stays what it was for everyone else.
+- This version's one experiment, `unifiedWorkflow`, changes how the person's web UI
+  is organised on their computer ([Tasks, Features and Milestones](unified-workflow.md)).
+  No tool belongs to it. With it on, `update_idea` also accepts an epic with no plan,
+  for the person's horizon only, so it still refuses an agent; every other answer is
+  the same with it on or off. When the
+  person says *feature*, they mean an idea or an epic; a *milestone* is a milestone
+  that is not a horizon.
 
 ## Views in the thread
 

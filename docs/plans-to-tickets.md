@@ -91,7 +91,10 @@ BLOCKED:
 
 Apart from the epic itself, only the tokens ticket can start. The rest wait, and each
 says on what. Agents take the tickets, not the epic: `queue next` never hands it out. The web UI
-shows the same thing as a tree and as a dependency graph.
+shows the same thing as a tree and as a dependency graph. With the
+[unified workflow](unified-workflow.md) on, the epic is a feature with its own page: its
+Overview says what needs you, what is in flight and what is next, and its Work and Map tabs
+list and draw these tickets.
 
 ## 5. Let agents work through it
 

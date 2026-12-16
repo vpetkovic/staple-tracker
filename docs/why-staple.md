@@ -86,7 +86,8 @@ machines.
 **A person stays in the loop without babysitting.** You set the order agents take
 work in with the [pickup queue](queue.md), make work wait for your sign-off with an
 [approval gate](approval-gates.md), and follow everything in the local
-[web UI](web-ui.md) that `staple open` starts. Two agents cannot hold the same ticket:
+[web UI](web-ui.md) that `staple open` starts (or try it organised as
+[Tasks, Features and Milestones](unified-workflow.md), a Labs experiment). Two agents cannot hold the same ticket:
 the claim is atomic, and the second agent is told to pick a different one.
 
 ## Where it came from
