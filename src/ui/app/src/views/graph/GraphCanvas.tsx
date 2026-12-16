@@ -50,7 +50,7 @@ import { Button } from "@/components/ui/button";
 import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
 import { buildLineageIndex, lineageFrom, type Lineage } from "@/lib/graph-lineage";
 import { useSession } from "@/lib/session";
-import type { Graph, IssueStatus } from "@/lib/types";
+import type { Graph, GraphNode, IssueStatus } from "@/lib/types";
 import {
   absorption,
   clusterId,
@@ -244,6 +244,18 @@ export type GraphScope =
   | { kind: "ticket"; focus: string };
 
 const TASKS_SCOPE: GraphScope = { kind: "tasks" };
+
+/**
+ * The ticket a canvas traces from. Connections is about its ticket, whatever else is selected.
+ * A record's Map is open on the record, which is the page's selection: tracing from it would dim
+ * everything it holds, so a Map traces only a selection that is one of its own tickets.
+ */
+export function canvasSelection(scope: GraphScope, picked: string | null, nodes: readonly GraphNode[]): string | null {
+  if (scope.kind === "ticket") return scope.focus;
+  if (scope.kind === "tasks" || picked === null) return picked;
+  if (picked === scope.root) return null;
+  return nodes.some((candidate) => candidate.id === picked && !candidate.planned) ? picked : null;
+}
 
 /** Fit a read-only canvas round its nodes whenever its shape changes (the ticket scope). */
 function FitOnShape({ signature }: { signature: string }) {
@@ -708,8 +720,7 @@ export function GraphCanvas({
    * dimming would be total, which reads as a bug rather than as "it is in there".
    */
   const absorbed = useMemo(() => absorption(epics, collapsed), [epics, collapsed]);
-  // Connections is about its ticket, whatever else is selected.
-  const selected = ticket ? scope.focus : (session.selection?.ref ?? null);
+  const selected = canvasSelection(scope, session.selection?.ref ?? null, graph.nodes);
   /**
    * O4c added the second half of the same question; O4d moved both into `selectionTarget`
    * so that the answer has a signature.
@@ -1201,7 +1212,8 @@ export function GraphCanvas({
         >
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />
-          {ticket ? <FitOnShape signature={signature} /> : null}
+          {/* A read-only canvas, and a Map inside another page, frame what they draw whenever its shape changes. */}
+          {!tasks ? <FitOnShape signature={signature} /> : null}
           {ticket ? null : (
           <MiniMap
             pannable

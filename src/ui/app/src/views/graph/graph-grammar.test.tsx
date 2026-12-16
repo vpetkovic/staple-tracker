@@ -15,7 +15,7 @@ import { canvasFlowEdges, expandedCanvasShape, edgePill, type CanvasLink } from 
 import { collapseGraph, type CanvasNode } from "./graph-clusters";
 import { EdgeLegend, legendFacts } from "./EdgeLegend";
 import { GraphEdgeList, edgeRows } from "./GraphEdgeList";
-import { GraphCanvas, type GraphScope } from "./GraphCanvas";
+import { GraphCanvas, canvasSelection, type GraphScope } from "./GraphCanvas";
 import { TaskNode, plannedKey } from "./TaskNode";
 import { visibleTabs } from "@/detail/tabs/registry";
 
@@ -259,6 +259,18 @@ describe("one component, four scopes", () => {
     expect(html).toContain("Planned");
     expect(html).not.toContain("data-graph-copy");
     expect(html).toContain("data-graph-list-toggle");
+  });
+
+  it("does not trace a record's Map from the record itself, the page's open selection", () => {
+    const nodes = [node("APP-1", { kind: "epic" }), node("APP-2", { parent: "APP-1" }), node("APP-1/U1", { parent: "APP-1", planned: true })];
+    const map: GraphScope = { kind: "feature", root: "APP-1" };
+    expect(canvasSelection(map, "APP-1", nodes)).toBeNull();
+    expect(canvasSelection(map, "APP-2", nodes)).toBe("APP-2");
+    expect(canvasSelection(map, "APP-1/U1", nodes)).toBeNull();
+    expect(canvasSelection(map, "ELSE-9", nodes)).toBeNull();
+    // Tasks › Graph keeps the selection as it was; Connections traces its ticket.
+    expect(canvasSelection({ kind: "tasks" }, "APP-1", nodes)).toBe("APP-1");
+    expect(canvasSelection({ kind: "ticket", focus: "APP-2" }, "APP-1", nodes)).toBe("APP-2");
   });
 
   it("says a record's Map with no work has none yet, rather than the Tasks graph's empty words", () => {
