@@ -22,3 +22,14 @@ export function unifiedWorkflowOn(labs: LabsMap | undefined): boolean {
 export function useUnifiedWorkflow(): boolean {
   return unifiedWorkflowOn(useLabs().labs);
 }
+
+/** A field's text at each width, while the unified workflow is on: 16px under `md`, so focusing never zooms a phone. */
+const FIELD_TEXT = { "text-label": "text-base md:text-label", "text-body": "text-base md:text-body" } as const;
+
+/**
+ * A field's text size on a page the unified workflow shares (Milestones, Features): the page's
+ * own size while it is off, exactly as before; with it on, 16px under `md` and the page's size above.
+ */
+export function useFieldText(desk: keyof typeof FIELD_TEXT): string {
+  return useUnifiedWorkflow() ? FIELD_TEXT[desk] : desk;
+}

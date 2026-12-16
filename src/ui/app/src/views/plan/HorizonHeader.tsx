@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 import { horizonActionItems, offers, type PlanItem } from "@/detail/plain-actions";
 import { RunSettingDialog, runSettingLabel } from "./RunSetting";
 import type { Write } from "./plan-board";
-import { HorizonSummary, HorizonWhen } from "./plan-parts";
+import { DateField, HorizonSummary, HorizonWhen } from "./plan-parts";
 import { percentText } from "./plan-tree";
 
 /** Under 760px the header is two boxes, so a drop target's ring is drawn as one: open below the line, open above the block. */
@@ -145,12 +145,11 @@ export function HorizonHeader({
         {/* Under 760px the date gives way before the name: it shrinks a hundred times faster and truncates. */}
         <span className={cn("flex items-center gap-2 text-caption text-text-tertiary", !dating && "@max-[760px]/plan:block @max-[760px]/plan:min-w-0 @max-[760px]/plan:shrink-[100] @max-[760px]/plan:truncate")}>
           {dating ? (
-            <input
+            <DateField
               ref={dateRef}
-              type="date"
               defaultValue={horizon.date ?? ""}
               aria-label={`${horizon.name} date`}
-              className="h-8 rounded-md border bg-field px-2 text-label text-foreground"
+              className="h-8 rounded-md border bg-field px-2 text-foreground"
               onChange={(event) => {
                 if (event.target.value) {
                   setDating(false);

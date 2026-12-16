@@ -1,0 +1,46 @@
+/*
+ * THE UNIFIED WORKFLOW'S 44PX REACH ON SHARED PAGES. Milestones and Features keep the controls
+ * their pages had, drawn at desk size; while the unified workflow is on, the page's frame carries
+ * `data-touch-reach` and under a finger each small control reaches 44px high through an invisible
+ * `::before` area, so no row grows. With the workflow off nothing carries the marker and these
+ * pages are as they were.
+ */
+@media (pointer: coarse) {
+  [data-touch-reach]
+    :is(
+      [data-milestone-fold],
+      [data-milestone-open],
+      [data-milestone-menu],
+      [data-add-milestone-row],
+      [data-plan-search-toggle],
+      [data-plan-import-open]
+    ),
+  [data-touch-reach][data-milestones-fold-all] {
+    position: relative;
+  }
+
+  [data-touch-reach]
+    :is(
+      [data-milestone-fold],
+      [data-milestone-open],
+      [data-milestone-menu],
+      [data-add-milestone-row],
+      [data-plan-search-toggle],
+      [data-plan-import-open]
+    )::before,
+  [data-touch-reach][data-milestones-fold-all]::before {
+    content: "";
+    position: absolute;
+    top: calc(50% - 22px);
+    bottom: auto;
+    height: 44px;
+    left: 0;
+    right: 0;
+  }
+
+  /* The 20px fold chevron keeps the 32px width its page gives it. */
+  [data-touch-reach] [data-milestone-fold]::before {
+    left: -6px;
+    right: -6px;
+  }
+}

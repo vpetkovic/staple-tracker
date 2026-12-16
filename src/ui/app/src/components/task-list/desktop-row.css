@@ -635,6 +635,21 @@
   gap: 2px;
 }
 
+/*
+ * The two cues' button (unified workflow) is drawn 28px; under a finger it reaches 44px through
+ * an invisible area above and below it, so the row keeps its height.
+ */
+@media (pointer: coarse) {
+  .staple-row-horizon-indicator.staple-row-axes-indicator {
+    position: relative;
+  }
+  .staple-row-horizon-indicator.staple-row-axes-indicator::before {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+}
+
 /* The phone's horizon is secondary metadata, revealed on tap without a badge. */
 .staple-row-horizon-indicator {
   display: inline-flex;

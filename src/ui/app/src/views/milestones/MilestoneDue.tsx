@@ -21,6 +21,7 @@ import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import type { MilestoneState } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useFieldText } from "@/lib/unified-workflow";
 import { dueText, localIso, projectionNote, shownState, type ProjectedDue } from "./milestone-plain";
 
 export interface DueMilestone {
@@ -103,6 +104,7 @@ export function MilestoneDueControl({
 }) {
   const [ownOpen, setOwnOpen] = useState(defaultOpen);
   const open = openProp ?? ownOpen;
+  const fieldText = useFieldText("text-body");
   const setOpen = (next: boolean) => {
     setOwnOpen(next);
     onOpenChange?.(next);
@@ -187,7 +189,7 @@ export function MilestoneDueControl({
                 aria-label="Due date"
                 disabled={busy}
                 onChange={(event) => setDraft(event.target.value)}
-                className="h-9 min-h-0 text-body"
+                className={cn("h-9 min-h-0", fieldText)}
               />
             </label>
             <p className="m-0 text-label text-text-secondary">

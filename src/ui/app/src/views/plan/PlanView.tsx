@@ -52,6 +52,7 @@ import { CaptureForm, PLAN_WIDTH, useElementWidth } from "./plan-parts";
 import { keepFolds, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
 import { AllWorkspacesPlan } from "./AllWorkspacesPlan";
 import { FeaturesLensControl } from "./FeaturesLensControl";
+import "@/styles/touch-reach.css";
 
 export function PlanView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
   const session = useSession();
@@ -205,7 +206,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   // Capture never moves the page: the idea lands in Raw, and the toolbar offers a way there.
   const capture = (title: string) => write("capture", { title });
   return (
-    <div ref={frame} className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={workspace} onScrollCapture={event => rememberScroll(event.target as HTMLElement)}>
+    <div ref={frame} className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={workspace} data-touch-reach={unified ? "" : undefined} onScrollCapture={event => rememberScroll(event.target as HTMLElement)}>
       <Tabs value={lens} onValueChange={value => chooseLens(value as Lens)} className="min-h-0 flex-1 gap-0">
       <PlanBar
         lens={lens}

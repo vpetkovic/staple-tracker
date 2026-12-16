@@ -31,6 +31,7 @@ import { ErrorState } from "@/views/ViewChrome";
 import { projectedDue, shownState } from "./milestone-plain";
 import { FINISHED_LINE, FINISHED_NAME, FinishedFacts, FinishedShelfButton, MilestoneGlyph, NoOpenMilestones, NothingShipped, QueuedMark } from "./milestone-parts";
 import type { MilestonesLens } from "./milestones-lens";
+import "@/styles/touch-reach.css";
 import { MilestonesLensControl } from "./MilestonesLensControl";
 import type { IndexLens } from "./MilestonesView";
 import { MilestoneDueControl } from "./MilestoneDue";
@@ -182,7 +183,7 @@ export function AllWorkspacesOutline({
   const narrow = width === null ? !desk : width < MILESTONES_NARROW;
   const empty = all.groups.length === 0 && all.failed.length === 0;
   return (
-    <div ref={frame} className={cn("@container/ms empty-host h-full min-h-0 overflow-y-auto overscroll-contain", !empty && "pb-6")} data-all-milestones="">
+    <div ref={frame} className={cn("@container/ms empty-host h-full min-h-0 overflow-y-auto overscroll-contain", !empty && "pb-6")} data-all-milestones="" data-touch-reach={lens === null ? undefined : ""}>
       {stale ? <StaleLine message={stale.message} /> : null}
       {empty ? (
         // The outline's own empty state, without "+ Milestone": creating one needs a workspace.
