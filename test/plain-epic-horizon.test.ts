@@ -295,6 +295,12 @@ describe("HTTP", () => {
       expect((await http(`/api/issue?ws=${WS}&ref=${epic}`)).body.epicHorizon.horizon).toMatchObject({ identifier: ref.next });
       const rows = (await http(`/api/issues?ws=${WS}`)).body as any[];
       expect(rows.find((r) => r.issue.identifier === task)?.horizon?.identifier).toBe(ref.next);
+      // The Features read lists it as a plain epic on that horizon, where the Roadmap draws it.
+      const features = (await http(`/api/plan?ws=${WS}`)).body.features as Array<{ identifier: string; horizonId: string | null; plan: null }>;
+      expect(features.find((f) => f.identifier === epic)).toMatchObject({ horizonId: ids.next, plan: null });
+      // The rest of the horizon's tasks and those of All workspaces read it the same.
+      const all = (await http("/api/issues")).body as any[];
+      expect(all.find((r) => r.issue.identifier === task && r.workspace === WS)?.horizon?.identifier).toBe(ref.next);
       // A finished epic or a plan record's work reads its reason, and the route refuses it.
       expect((await http(`/api/issue?ws=${WS}&ref=${ref.L}`)).body.epicHorizon.refusal).toMatch(/is the work of the idea "Payments"/);
       expect((await http("/api/plan/epic-horizon", { ref: ref.D, horizon: ids.H })).status).toBe(409);
