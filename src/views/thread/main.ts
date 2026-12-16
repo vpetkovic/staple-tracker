@@ -1416,11 +1416,12 @@ function pullRequestRows(host: ViewHost, prs: PullRequest[]): HTMLElement {
   );
 }
 
-function ticketSections(detail: Detail | undefined): Array<HTMLElement | null> {
+/** A ticket's own read: its criteria (unless the page lists a milestone's already) and its details. */
+function ticketSections(detail: Detail | undefined, criteriaShown = false): Array<HTMLElement | null> {
   if (detail?.state !== "read") return [];
   const ticket = detail.ticket;
   const out: Array<HTMLElement | null> = [];
-  if (ticket.criteria.length > 0) {
+  if (ticket.criteria.length > 0 && !criteriaShown) {
     const open = ticket.criteria.filter((criterion) => criterion.mark !== "met").length;
     out.push(
       h(
@@ -1905,7 +1906,7 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
     blocks.push(h("p", { class: "view-note", "data-from-idea": number }, h("span", {}, `From idea ${number}.`), review));
     if (ideaDetail) blocks.push(...ideaSections(host, card, item, ideaDetail));
   }
-  blocks.push(...ticketSections(detail));
+  blocks.push(...ticketSections(detail, (item.milestoneCriteria?.length ?? 0) > 0));
 
   return h(
     "article",

@@ -477,6 +477,10 @@ describe.skipIf(Boolean(reason))("the In this thread view in an MCP Apps host", 
     expect(await criteria.evaluateAll((items) => items.map((item) => item.getAttribute("data-verdict")))).toEqual(["met", "unknown"]);
     expect(await criteria.nth(1).textContent()).toContain("not marked yet");
     expect(await view.frame.locator('[data-milestone-criteria] .view-count').textContent()).toBe("1 of 2 met");
+    // Its ticket read adds the details, not the same criteria a second time.
+    await waitCalls(view, "show_ticket", 1);
+    await view.frame.waitForSelector("summary:has-text('Details')");
+    expect(await view.frame.locator('section[aria-label="Done when"]').count()).toBe(0);
   });
 
   it("the footer names the workspace queue's ready count and asks the agent to show it", async () => {
