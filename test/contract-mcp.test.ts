@@ -1323,6 +1323,8 @@ describe("tool response shapes (31/31)", () => {
           // CON-3 has no pull request of its own, and none in its subtree.
           pullRequests: [],
           subtreePullRequests: [],
+          // When the card was read: the snapshot time its Refresh reads again.
+          asOf: ISO,
         },
       }),
     );

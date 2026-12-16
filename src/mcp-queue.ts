@@ -27,7 +27,7 @@
  * `expected` is that row (the one `checkout_task` would accept now), and each ready row
  * says whether it can be taken now (`takeable`). Under `advisory` every ready row can.
  */
-import { formatDuration } from "./mcp-ticket-card.js";
+import { formatDuration, stapleUiBase } from "./mcp-ticket-card.js";
 import { viaWords } from "./mcp-view-actions.js";
 import type { WorkspaceStore } from "./core/store.js";
 import type { EffectiveQueueRow } from "./core/queue-store.js";
@@ -116,6 +116,8 @@ export interface QueueLanes {
    */
   totals: { ready: number; gated: number; gates: number; inProgress: number; blocked: number; unavailable: number };
   asOf: string;
+  /** The web UI's queue page for this workspace (`<base>?ws=<slug>&view=queue`); null when no UI base is known. */
+  url: string | null;
 }
 
 /** How many rows (or gate groups) one lane carries at most. */
@@ -131,8 +133,20 @@ function laneRow(row: EffectiveQueueRow): QueueLaneRow {
   };
 }
 
+/** `<base>?ws=<slug>&view=queue`: the web UI's queue page for one workspace. */
+export function queueUrl(base: string, workspace: string): string {
+  const url = new URL(base);
+  url.searchParams.set("ws", workspace);
+  url.searchParams.set("view", "queue");
+  return url.href;
+}
+
 /** Everything the queue view shows, for one workspace or one container in it. */
-export function queueLanes(store: WorkspaceStore, options: { scope?: string; actor?: string } = {}, now: string = nowIso()): QueueLanes {
+export function queueLanes(
+  store: WorkspaceStore,
+  options: { scope?: string; actor?: string; uiBase?: string | null } = {},
+  now: string = nowIso(),
+): QueueLanes {
   const queue = store.queue();
   const answer = queue.effectiveQueue({ actor: options.actor, scope: options.scope });
   const policy = store.getSetting("queue.policy") as QueuePolicy;
@@ -236,6 +250,10 @@ export function queueLanes(store: WorkspaceStore, options: { scope?: string; act
       unavailable: unavailableRows.length,
     },
     asOf: now,
+    url: (() => {
+      const base = options.uiBase === undefined ? stapleUiBase() : options.uiBase;
+      return base === null ? null : queueUrl(base, store.slug);
+    })(),
   };
 }
 
@@ -321,6 +339,7 @@ export function queueText(lanes: QueueLanes): string {
   if (lanes.unavailable.length > 0) {
     lines.push(`Not takeable now: ${lanes.unavailable.map((row) => `${row.identifier} (${row.status.replace(/_/g, " ")})`).join(", ")}.`);
   }
+  if (lanes.url) lines.push(`Open in Staple: ${lanes.url}`);
   const takeable = lanes.ready.find((row) => row.takeable);
   if (takeable) lines.push(`To take one, say "${takeMessage(takeable.identifier)}".`);
   else if (lanes.expected && head) lines.push(`Take ${lanes.expected.identifier} first: say "${takeMessage(lanes.expected.identifier)}".`);
