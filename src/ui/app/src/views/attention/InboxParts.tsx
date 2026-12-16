@@ -30,7 +30,7 @@ import { formatAgo } from "@/lib/claim";
 import type { AttentionRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { type AttentionSection, ageText, attentionGo, rowSubject } from "./attention-model";
-import { type AttentionVerb, actionWord, conflictValue, oldestAge, subjectCell, unblockTodo } from "./inbox-model";
+import { type AttentionVerb, actionWord, conflictValue, oldestAge, stageWords, subjectCell, unblockTodo } from "./inbox-model";
 import type { AttentionHandlers } from "./use-attention";
 
 const SECTION_GLYPH: Record<AttentionVerb, LucideIcon> = {
@@ -185,6 +185,13 @@ export function InboxRow({
           <>
             <span className="font-medium text-foreground">{row.conflict.field}</span> differs between two devices
           </>
+        ) : row.stage ? (
+          // A ticket that reached a person's stage (reserved for Flows): it reads like a gate row.
+          <span data-attention-stage={row.stage.name}>
+            {stageWords(row.stage).lead}
+            <span className="font-medium text-foreground">{row.stage.name}</span>
+            {stageWords(row.stage).rest}
+          </span>
         ) : todo ? (
           <>
             {row.detail} · <span className="font-medium text-foreground">{todo}</span>

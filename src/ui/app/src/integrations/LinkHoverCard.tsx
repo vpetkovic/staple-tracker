@@ -21,6 +21,7 @@ export function LinkHoverCard({
   align = "start",
   card,
   className,
+  contentClassName,
   children,
   ...button
 }: Omit<ComponentProps<"button">, "ref" | "onClick" | "onFocus" | "onBlur" | "onKeyDown" | "onPointerDown" | "onPointerEnter" | "onPointerLeave"> & {
@@ -28,6 +29,8 @@ export function LinkHoverCard({
   cardLabel: string;
   align?: "start" | "end";
   card: (close: () => void) => ReactNode;
+  /** The card's own width, where it is not the link card's 340px. */
+  contentClassName?: string;
 }) {
   const { open, setOpen, triggerProps, contentProps } = useHoverCard();
   return (
@@ -41,7 +44,7 @@ export function LinkHoverCard({
         aria-label={cardLabel}
         align={align}
         collisionPadding={8}
-        className="w-[340px] max-w-[calc(100vw-16px)] p-3"
+        className={cn("w-[340px] max-w-[calc(100vw-16px)] p-3", contentClassName)}
         {...contentProps}
       >
         {card(() => setOpen(false))}

@@ -233,6 +233,46 @@ export function flowStageLabel(stage: RowFlowStage): string {
   return `Stage ${stage.name}, ${stage.position} of ${stage.count}, in ${stage.flow}${stage.yours ? ", your stage" : ""}`;
 }
 
+/** The stage's hover card, as words (DESIGN-SPEC §10 C6): only what Flows sent. */
+export interface FlowStageCardWords {
+  /** "Build and review · v3". */
+  title: string;
+  /** "Stage 3 of 4, Review". */
+  position: string;
+  stages: readonly string[];
+  /** "To leave: a review recorded in a new session", or null. */
+  gate: string | null;
+  /** "Round 1 of 3 · 2h 10m in this stage", or null. */
+  foot: string | null;
+}
+
+export function flowStageCard(stage: RowFlowStage, now: number): FlowStageCardWords {
+  const version = stage.version === null || stage.version === undefined || stage.version === "" ? null : String(stage.version);
+  const entered = stage.enteredAt ? Date.parse(stage.enteredAt) : Number.NaN;
+  const foot = [
+    stage.round ? `Round ${stage.round.at} of ${stage.round.of}` : null,
+    Number.isFinite(entered) ? `${stageDuration(Math.max(0, now - entered))} in this stage` : null,
+  ].filter(Boolean);
+  return {
+    title: version ? `${stage.flow} · ${/^v/i.test(version) ? version : `v${version}`}` : stage.flow,
+    position: `Stage ${stage.position} of ${stage.count}, ${stage.name}`,
+    stages: stage.stages ?? [],
+    gate: stage.gate ? `To leave: ${stage.gate}` : null,
+    foot: foot.length > 0 ? foot.join(" · ") : null,
+  };
+}
+
+/** "2h 10m", "45m", "3d 4h", "under a minute". */
+export function stageDuration(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 === 0 ? `${days}d` : `${days}d ${hours % 24}h`;
+}
+
 /**
  * The join, built once per fetch.
  *

@@ -338,6 +338,15 @@ export function primaryItem(ctx: ActionContext): ActionItem {
   return doneItem(ctx) ?? startItem(ctx);
 }
 
+/**
+ * Mark done, when a page shows its own primary in its place (a started feature's page shows
+ * Queue): the ⋯ menu lists it, since `overflowItems` never repeats the primary.
+ */
+export function displacedDone(ctx: ActionContext): ActionItem[] {
+  const primary = primaryItem(ctx);
+  return primary.id === "done" ? [primary] : [];
+}
+
 /** Every other verb that applies right now, for the ⋯ menu. Never repeats the primary. */
 export function overflowItems(ctx: ActionContext): ActionItem[] {
   const category = ctx.categoryOf(ctx.issue.status);
