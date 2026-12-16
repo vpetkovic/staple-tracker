@@ -204,6 +204,11 @@
   color: var(--view-text-muted);
 }
 
+.thread-label .view-field {
+  font-weight: 400;
+  color: var(--view-text);
+}
+
 /* Words a person wrote, as they wrote them. */
 .thread-text {
   white-space: pre-wrap;
