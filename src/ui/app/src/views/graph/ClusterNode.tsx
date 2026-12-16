@@ -39,6 +39,9 @@ export interface ClusterNodeData extends Record<string, unknown> {
   focused: boolean;
   /** Expand this cluster. Wired by GraphView; the node does not own the collapse set. */
   onExpand: (epic: string) => void;
+  /** Drawn in the unified workflow's grammar; `home` is the page's workspace (null: All workspaces). */
+  unified?: true;
+  home?: string | null;
 }
 
 export type ClusterFlowNode = Node<ClusterNodeData, "cluster">;

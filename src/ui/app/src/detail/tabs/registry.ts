@@ -33,6 +33,12 @@ export interface TabProps {
   holdScroll?: () => void;
 }
 
+/** What the page knows that a tab's availability may depend on, read once per page. */
+export interface TabContext {
+  /** The unified workflow experiment (`lib/unified-workflow.ts`): its tabs are on the strip only while it is on. */
+  unified: boolean;
+}
+
 export interface TabDefinition {
   /** Stable: code, tests and the open-tab event key off it. Never rename. */
   id: string;
@@ -40,7 +46,7 @@ export interface TabDefinition {
   label: string;
   component: ComponentType<TabProps>;
   /** Hide the tab entirely when it has nothing to show, or does not apply to this kind. Documents and Files leave this unset: an empty tab is the answer. */
-  available?: (detail: IssueDetail) => boolean;
+  available?: (detail: IssueDetail, context: TabContext) => boolean;
   /** A number drawn after the label, when the tab holds a countable set; null draws none. */
   count?: (detail: IssueDetail) => number | null;
 }
@@ -57,6 +63,7 @@ import { PlanTab } from "./PlanTab";
 import { IdeaConnectionsTab } from "./IdeaConnectionsTab";
 import { IdeaAgentViewTab } from "./IdeaAgentViewTab";
 import { PlanTimeTab } from "./PlanTimeTab";
+import { MapTab } from "./MapTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
 
 /**
@@ -67,6 +74,14 @@ import { isIdeaDetail, planRecordOf } from "../plan-record";
  * and keeps the Plan tab for the plan actions its state still offers.
  */
 const task = (detail: Parameters<NonNullable<TabDefinition["available"]>>[0]) => !isIdeaDetail(detail);
+
+/**
+ * A feature (an idea or an epic) or a milestone that is not a horizon: what has a Map, while the
+ * unified workflow is on. Off, no detail has one and the strip is what it always was.
+ */
+const hasMap = (detail: IssueDetail, context: TabContext) =>
+  context.unified &&
+  (isIdeaDetail(detail) || detail.issue.kind === "epic" || planRecordOf(detail) !== null || (detail.issue.kind === "milestone" && !detail.horizonPlan));
 
 /** What the External links tab lists: the ticket's own links and, on a parent, the pull requests only its descendants carry. */
 const externalLinkCount = (detail: IssueDetail) =>
@@ -91,6 +106,8 @@ export const TABS: readonly TabDefinition[] = [
   { id: "external-links", label: "External links", component: ExternalLinksTab, available: task, count: externalLinkCount },
   { id: "relations", label: "Connections", component: RelationsTab, available: task },
   { id: "idea-connections", label: "Connections", component: IdeaConnectionsTab, available: isIdeaDetail },
+  /** A feature's or a milestone's Map, the unified workflow's (MapTab.tsx); after Connections, the rows it draws. */
+  { id: "map", label: "Map", component: MapTab, available: hasMap },
   /**
    * Always on the strip, including when nothing has been written. An empty
    * Documents tab is how a reader learns that a plan lives here and that
@@ -121,8 +138,11 @@ export const TABS: readonly TabDefinition[] = [
   { id: "plan-time", label: "Time", component: PlanTimeTab, available: isIdeaDetail },
 ];
 
-export function visibleTabs(detail: IssueDetail): TabDefinition[] {
-  return TABS.filter((tab) => tab.available?.(detail) ?? true);
+const OFF: TabContext = { unified: false };
+
+/** The strip for this detail; without a context, as it is with every experiment off. */
+export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): TabDefinition[] {
+  return TABS.filter((tab) => tab.available?.(detail, context) ?? true);
 }
 
 /*
