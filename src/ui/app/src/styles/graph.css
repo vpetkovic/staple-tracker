@@ -189,3 +189,78 @@
   stroke-dasharray: 5 4;
   opacity: 1;
 }
+
+/*
+ * THE UNIFIED WORKFLOW'S GRAMMAR (design/web-ui.md, Graph), on edges classed `grammar` only, so
+ * the canvas above is unchanged while the experiment is off.
+ *
+ * The line style says what an edge holds: solid Blocks and Contract, dashed Verified with, dotted
+ * May affect. Colour stays neutral (gray 700 on a light card, 600 on a dark one, both past 3:1);
+ * the lit chain is the foreground at 2px, the rest dims; amber is only an edge behind its source.
+ */
+.react-flow__edge.staple-rf-edge.grammar .react-flow__edge-path {
+  stroke: var(--ds-gray-700);
+  stroke-width: 1.5;
+  opacity: 1;
+}
+.dark .react-flow__edge.staple-rf-edge.grammar .react-flow__edge-path {
+  stroke: var(--ds-gray-600);
+}
+.react-flow__edge.staple-rf-edge.grammar.kind-verified .react-flow__edge-path {
+  stroke-dasharray: 5 4;
+}
+.react-flow__edge.staple-rf-edge.grammar.kind-affects .react-flow__edge-path {
+  stroke-dasharray: 1.5 4;
+  stroke-linecap: round;
+}
+.react-flow__edge.staple-rf-edge.grammar.behind .react-flow__edge-path {
+  stroke: var(--plain-tight-fg);
+}
+.react-flow__edge.staple-rf-edge.grammar.lineage .react-flow__edge-path {
+  stroke: var(--foreground);
+  stroke-width: 2;
+}
+.react-flow__edge.staple-rf-edge.grammar.dim {
+  opacity: 0.6;
+}
+
+/* The legend's swatches draw the same strokes. */
+.staple-graph-swatch {
+  fill: none;
+  stroke: var(--ds-gray-700);
+  stroke-width: 1.5;
+}
+.dark .staple-graph-swatch {
+  stroke: var(--ds-gray-600);
+}
+.staple-graph-swatch.kind-verified {
+  stroke-dasharray: 5 4;
+}
+.staple-graph-swatch.kind-affects {
+  stroke-dasharray: 1.5 4;
+  stroke-linecap: round;
+}
+.staple-graph-swatch.behind {
+  stroke: var(--plain-tight-fg);
+}
+
+/*
+ * Nodes in the grammar: a planned row is a dashed card with a hollow ring; a node outside the
+ * page's scope is a dashed card at 45%. Neither is told apart by colour.
+ */
+.staple-rf-node[data-planned] {
+  border-style: dashed;
+  background: transparent;
+}
+.staple-rf-node[data-outside] {
+  border-style: dashed;
+  opacity: 0.45;
+}
+.staple-rf-node[data-outside][data-dim] {
+  opacity: 0.16;
+}
+@media (forced-colors: active) {
+  .staple-rf-node[data-grammar].border-ring {
+    outline: 2px solid Highlight;
+  }
+}
