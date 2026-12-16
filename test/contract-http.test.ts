@@ -888,6 +888,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/plan/blocker",
       "/api/plan/capture",
       "/api/plan/decision",
+      // The unified workflow's: the person schedules a plain epic (test/plain-epic-horizon.test.ts); 404 while it is off.
+      "/api/plan/epic-horizon",
       "/api/plan/files-ignore",
       "/api/plan/files-import",
       "/api/plan/horizon-create",

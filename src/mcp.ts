@@ -74,6 +74,7 @@ import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOME
 import { INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
+import { unifiedWorkflowOn } from "./core/unified-workflow.js";
 import {
   COMMENT_AUTHOR_TYPES,
   COMMENT_PAGE_LIMITS,
@@ -3647,7 +3648,7 @@ server.registerTool(
   "update_idea",
   {
     description:
-      "Edit an idea as an agent may: title, brief, its plan sections (plan: goal, context, breakdown rows {key, title, estimate, dependsOn, acceptance, owner, notes}, acceptance, dependencies, outOfScope, risks, sources; each section given replaces that section whole), add_question, resolve_question (1-based; reopen with resolved: false), defer_question (left open on purpose, it no longer holds shaping back), add_decision, add_blockers and remove_blockers (the plan records it waits on: until each has shipped or been dropped, its Scaffold and Promote are refused and its plan step waits; refused for itself, an idea above or beneath it, or a loop; text in plan.dependencies keeps naming records it waits on, and only these edges hold Scaffold back), as its lifecycle state offers them (a shipped or dropped idea offers no edits; see the record's actions). A plan section, breakdown row, question or decision written on a raw idea moves it to exploring (so does research linked with start_idea); a capture and title or brief edits do not. propose_shaped proposes a raw or exploring idea shaped, held to the shaped gate as the plan stands after this call: the idea shows it as shapeProposal {by, at, note} under the person's Needs you until they accept it (Mark shaped) or dismiss it; it never shapes the idea. classified: true settles the classify step of an idea imported from a file (import_idea): you read the file and it stays raw on purpose; filling its plan (it moves to exploring) or proposing it shaped settles that step too. maturity, horizon, parent, planned_start and planned_target are accepted only to be refused with validation: they are the person's, set in the Plan view. So are delivered_on, delivered_note and undelivered: marking an idea delivered outside the tracker (it then reads shipped with no ticket) is the person's; to record work that landed in the tracker, adopt its ticket with start_idea. Answers the idea's detail.",
+      "Edit an idea as an agent may: title, brief, its plan sections (plan: goal, context, breakdown rows {key, title, estimate, dependsOn, acceptance, owner, notes}, acceptance, dependencies, outOfScope, risks, sources; each section given replaces that section whole), add_question, resolve_question (1-based; reopen with resolved: false), defer_question (left open on purpose, it no longer holds shaping back), add_decision, add_blockers and remove_blockers (the plan records it waits on: until each has shipped or been dropped, its Scaffold and Promote are refused and its plan step waits; refused for itself, an idea above or beneath it, or a loop; text in plan.dependencies keeps naming records it waits on, and only these edges hold Scaffold back), as its lifecycle state offers them (a shipped or dropped idea offers no edits; see the record's actions). A plan section, breakdown row, question or decision written on a raw idea moves it to exploring (so does research linked with start_idea); a capture and title or brief edits do not. propose_shaped proposes a raw or exploring idea shaped, held to the shaped gate as the plan stands after this call: the idea shows it as shapeProposal {by, at, note} under the person's Needs you until they accept it (Mark shaped) or dismiss it; it never shapes the idea. classified: true settles the classify step of an idea imported from a file (import_idea): you read the file and it stays raw on purpose; filling its plan (it moves to exploring) or proposing it shaped settles that step too. maturity, horizon, parent, planned_start and planned_target are accepted only to be refused with validation: they are the person's, set in the Plan view. So are delivered_on, delivered_note and undelivered: marking an idea delivered outside the tracker (it then reads shipped with no ticket) is the person's; to record work that landed in the tracker, adopt its ticket with start_idea. With the unifiedWorkflow experiment on, ref may be a plain epic (an epic with no idea behind it): its horizon is the person's too (set in the app or with staple idea set --horizon --person), so horizon is refused like an idea's, and any other field is refused: edit the epic with update_task. Answers the idea's detail.",
     inputSchema: {
       ref: ideaRefSchema,
       title: z.string().optional(),
@@ -3715,6 +3716,17 @@ server.registerTool(
       const store = storeFor(input.ws);
       const plan = store.plan();
       const actor = requireActor(input.actor);
+      // The unified workflow lists a plain epic as a feature; its horizon is the person's, as an idea's is.
+      if (plan.isPlainEpic(input.ref) && unifiedWorkflowOn()) {
+        const given = Object.entries(input).filter(([key, value]) => value !== undefined && !["ref", "actor", "ws", "horizon"].includes(key)).map(([key]) => key);
+        if (given.length > 0 || input.horizon === undefined) {
+          throw new StapleError(
+            "validation",
+            `${input.ref} is a plain epic (no idea behind it): update_idea sets only its horizon, which is the person's${given.length > 0 ? `, not ${given.join(", ")}` : ""}. Edit the epic itself with update_task.`,
+          );
+        }
+        return plan.scheduleEpic(input.ref, input.horizon, actor);
+      }
       // One write: a refusal anywhere (a blocker that would close a loop, say) leaves the idea as it was.
       store.journaled(() => {
         const fields = {

@@ -114,7 +114,7 @@ import {
   type PlanPatch,
   type PlanSections,
 } from "./plan-sections.js";
-import { LISTED_HORIZON, rebuildPlanMembers } from "./plan-members.js";
+import { LISTED_HORIZON, SCHEDULED_ON_HORIZON, rebuildPlanMembers } from "./plan-members.js";
 import { readImportFile } from "./plan-import.js";
 import { DISCOVERY_LIMITS, discoverPlanFiles, planHashOf, type DiscoveredPlan, type DiscoveryLimits } from "./plan-discovery.js";
 import { discoveryPaths, normalizeDiscoveryPath } from "./plan-discovery-paths.js";
@@ -239,6 +239,18 @@ export interface RowHorizon {
   name: string;
   date: string | null;
   rank: number;
+}
+
+/**
+ * A plain epic's horizon: an epic created directly, with no plan record behind it, scheduled on a
+ * horizon by a person (`PlanStore.scheduleEpic`). `horizon` is the one it is scheduled on, null
+ * when it is on none.
+ */
+export interface EpicHorizonView {
+  id: string;
+  identifier: string;
+  title: string;
+  horizon: { id: string; identifier: string; name: string; date: string | null } | null;
 }
 
 export interface PlanWindow {
@@ -2270,6 +2282,105 @@ export class PlanStore {
   }
 
   /**
+   * Whether `ref` is a plain epic: an epic with no plan record behind it (never an idea, never a
+   * promoted one). False for a ref that names nothing, so the caller's own write refuses it as before.
+   */
+  isPlainEpic(ref: string): boolean {
+    try {
+      const row = this.row(ref, false);
+      return row.kind === PROMOTED_KIND && row.plan_maturity === null;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Schedule a plain epic on a horizon, or take it off (`horizon` null). The person's, as an idea's
+   * horizon is: an agent is refused. The epic's work then belongs to the horizon the way a promoted
+   * record's does (`derivePlanMembers`): its tasks carry the horizon's ◇ and count toward its
+   * progress. Refused for anything but an open plain epic, and for one that is already a plan
+   * record's work (linked to an idea, or beneath one), whose horizon is that record's.
+   */
+  scheduleEpic(ref: string, horizon: string | null, actor: string | null, options: PlanWriteOptions = {}): EpicHorizonView {
+    this.assertEnabled();
+    const row = this.row(ref);
+    const refusal = this.epicRefusal(row);
+    if (refusal !== null) throw refusal;
+    const target = horizon === null ? null : this.horizonRow(horizon);
+    this.steer("horizon", row.identifier, options);
+    if ((target?.id ?? null) !== row.plan_horizon_id) {
+      this.store.journaled(() => {
+        this.write(row.id, { plan_horizon_id: target?.id ?? null }, actor, "epic_scheduled", { fields: ["plan_horizon_id"] });
+        this.settleMembership(actor);
+      });
+    }
+    return this.epicHorizon(row.id);
+  }
+
+  /** Why `scheduleEpic` refuses this issue whoever asks, as its sentence; null when a person may schedule it. */
+  epicScheduleRefusal(ref: string): string | null {
+    return this.epicRefusal(this.row(ref, false))?.message ?? null;
+  }
+
+  private epicRefusal(row: PlanRow): StapleError | null {
+    if (row.kind !== PROMOTED_KIND || row.plan_maturity !== null) {
+      return new StapleError(
+        "validation",
+        row.plan_maturity !== null
+          ? `${capitalized(displayRef(row))} is part of the plan: set its horizon as an idea's (staple idea set ${row.identifier} --horizon H --person, or the Plan view).`
+          : `${row.identifier} is ${aKind(row.kind)}: only an epic is scheduled on a horizon. Its work follows the epic it is under.`,
+      );
+    }
+    const owner = this.planOwnerOf(row);
+    if (owner !== null) return new StapleError("validation", `${row.identifier} is the work of ${owner}: its horizon is that record's. Schedule ${owner} instead.`, { record: owner });
+    const category = this.store.categoryOf(row.status);
+    if (category === "done" || category === "cancelled") {
+      return new StapleError("validation", `${row.identifier} is ${row.status}: a finished epic keeps the horizon it finished on.`, { status: row.status });
+    }
+    return null;
+  }
+
+  /** The horizons in the plan's order, as a picker lists them. */
+  horizonChoices(): Array<{ id: string; identifier: string; name: string; date: string | null }> {
+    return this.horizonRows().map((h) => ({ id: h.id, identifier: h.identifier, name: h.title, date: h.target_date }));
+  }
+
+  /** A plain epic's horizon as `scheduleEpic` answers it; a horizon the plan no longer lists reads as none. */
+  epicHorizon(ref: string): EpicHorizonView {
+    const row = this.row(ref, false);
+    const on = row.plan_horizon_id === null ? undefined : this.horizonRows().find((h) => h.id === row.plan_horizon_id);
+    return {
+      id: row.id,
+      identifier: row.identifier,
+      title: row.title,
+      horizon: on ? { id: on.id, identifier: on.identifier, name: on.title, date: on.target_date } : null,
+    };
+  }
+
+  /**
+   * The plan record whose work an issue already is, named for a sentence: one that links it, or it
+   * or an ancestor's, for delivery, or an ancestor that is a record itself. Null when none is.
+   */
+  private planOwnerOf(row: PlanRow): string | null {
+    const linker = this.store.stmt(
+      "SELECT i.identifier, i.title, i.plan_idea_number FROM plan_links l JOIN issues i ON i.id = l.idea_id WHERE l.issue_id = ? AND l.purpose = 'delivery' ORDER BY l.linked_at LIMIT 1",
+    );
+    const seen = new Set<string>();
+    for (let cursor: string | null = row.id; cursor !== null && !seen.has(cursor); ) {
+      seen.add(cursor);
+      const at = this.store.stmt("SELECT identifier, title, plan_maturity, plan_idea_number, parent_id FROM issues WHERE id = ?").get(cursor) as
+        | { identifier: string; title: string; plan_maturity: string | null; plan_idea_number: string | null; parent_id: string | null }
+        | undefined;
+      if (at === undefined) break;
+      if (cursor !== row.id && at.plan_maturity !== null) return displayRef(at);
+      const link = linker.get(cursor) as { identifier: string; title: string; plan_idea_number: string | null } | undefined;
+      if (link) return displayRef(link);
+      cursor = at.parent_id;
+    }
+    return null;
+  }
+
+  /**
    * Each document section that changed, as its own revisioned document (an emptied one keeps an
    * empty revision); and the breakdown, when the patch names it, one row field at a time.
    */
@@ -3254,7 +3365,7 @@ export class PlanStore {
     // open work, and this refuses exactly that, and a queued one; planned and done ones may go.
     this.assertRemovable(row);
     this.store.journaled(() => {
-      const on = this.store.stmt("SELECT id FROM issues WHERE plan_maturity IS NOT NULL AND plan_horizon_id = ?").all(row.id) as Array<{ id: string }>;
+      const on = this.store.stmt(`SELECT id FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ?`).all(row.id) as Array<{ id: string }>;
       for (const idea of on) this.write(idea.id, { plan_horizon_id: null }, actor, "idea_updated", { fields: ["plan_horizon_id"] });
       this.settleMembership(actor);
       this.store.updateIssue(row.id, { status: this.store.primaryStatusFor("cancelled") }, actor, undefined, { plan: true });
@@ -3278,7 +3389,7 @@ export class PlanStore {
       .filter((member) => !resolved.has(member.status))
       .map((member) => member.identifier);
     const placedBy = new Map<string, string>();
-    for (const record of this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE plan_maturity IS NOT NULL AND plan_horizon_id = ?`).all(row.id) as unknown as PlanRow[]) {
+    for (const record of this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ?`).all(row.id) as unknown as PlanRow[]) {
       const work = [...(record.kind === IDEA_KIND ? [] : [record.id]), ...planLinksOf(this.db, record.id)];
       const open = work.some((id) => {
         const status = (this.store.stmt("SELECT status FROM issues WHERE id = ?").get(id) as { status: string } | undefined)?.status;

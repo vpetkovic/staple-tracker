@@ -3,7 +3,8 @@
  *
  * A horizon is a milestone. Its members come from its plan records without anyone typing them:
  * a promoted record on the horizon is a member, and so is every issue a record on it links for
- * delivery (an exploration link is not the horizon's work).
+ * delivery (an exploration link is not the horizon's work), and so is a plain epic a person
+ * scheduled on it.
  * Moving a record moves its work; unscheduling removes it; a member a person put in a
  * milestone by hand (`milestone_members`) stays where it was put and wins over the plan.
  *
@@ -16,7 +17,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { MILESTONE_KIND } from "./milestones.js";
-import { IDEA_KIND } from "./plan.js";
+import { IDEA_KIND, PROMOTED_KIND } from "./plan.js";
 import { stmt } from "./db.js";
 
 interface RecordRow {
@@ -37,12 +38,19 @@ export const LISTED_HORIZON = `kind = '${MILESTONE_KIND}' AND plan_rank IS NOT N
   AND NOT (status IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled')
            AND (derived_status IS NULL OR derived_status <> status))`;
 
+/**
+ * What a horizon can be set on, as a condition on `issues`: a plan record, and a plain epic (an
+ * epic with no plan record behind it) a person scheduled there (`PlanStore.scheduleEpic`). A plain
+ * epic has no plan rank, so it follows the records, and a record that links it places it first.
+ */
+export const SCHEDULED_ON_HORIZON = `(plan_maturity IS NOT NULL OR kind = '${PROMOTED_KIND}')`;
+
 /** The membership the plan's facts imply: issue id to horizon id, in the plan's order. */
 export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; milestoneId: string }> {
   const horizons = new Set((db.prepare(`SELECT id FROM issues WHERE ${LISTED_HORIZON}`).all() as Array<{ id: string }>).map((row) => row.id));
   if (horizons.size === 0) return [];
   const records = (
-    stmt(db, "SELECT id, kind, plan_horizon_id, plan_rank FROM issues WHERE plan_maturity IS NOT NULL AND plan_horizon_id IS NOT NULL")
+    stmt(db, `SELECT id, kind, plan_horizon_id, plan_rank FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id IS NOT NULL`)
       .all() as unknown as RecordRow[]
   )
     .filter((row) => horizons.has(row.plan_horizon_id))

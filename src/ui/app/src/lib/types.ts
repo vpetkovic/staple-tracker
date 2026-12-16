@@ -1284,6 +1284,27 @@ export interface IssueDetail {
   /** On a horizon's own detail: the horizon as the plan reads it, and the records on it. Else null. */
   /** A horizon's plan: its view, the records its tree draws, and every horizon's name (where a sub-idea carried elsewhere is). */
   horizonPlan?: { horizon: HorizonData; ideas: IdeaData[]; horizons: Array<{ id: string; name: string }> } | null;
+  /** With the unified workflow on, on a plain epic (no idea behind it): its horizon and what the person may pick. Else absent. */
+  epicHorizon?: EpicHorizonDetail;
+}
+
+/** A horizon as the epic's picker lists it. */
+export interface EpicHorizonChoice {
+  id: string;
+  identifier: string;
+  name: string;
+  date: string | null;
+}
+
+/**
+ * A plain epic's horizon on its detail (`epicHorizonDetail` in src/ui/server.ts): the horizon it is
+ * scheduled on, the horizons in the plan's order, and why it cannot be scheduled (a plan record's
+ * work, or finished), null when the person may.
+ */
+export interface EpicHorizonDetail {
+  horizon: EpicHorizonChoice | null;
+  horizons: EpicHorizonChoice[];
+  refusal: string | null;
 }
 
 /** Mirror of `EffectiveMilestone` in src/core/milestone-store.ts. */

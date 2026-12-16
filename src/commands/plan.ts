@@ -21,6 +21,7 @@ import { StapleError } from "../core/types.js";
 import { aKind } from "../core/plan.js";
 import { percentText } from "../core/plan-accounting.js";
 import { sparkedIdeaWords } from "../core/plan-provenance-words.js";
+import { unifiedWorkflowOn } from "../core/unified-workflow.js";
 
 const COMMON = {
   db: { type: "string" },
@@ -279,6 +280,20 @@ export function runIdeaCommand(rest: string[]): void {
       return show(need(first, "an idea reference"));
     case "set": {
       const ref = need(first, "an idea reference");
+      // The unified workflow lists a plain epic as a feature, and a person schedules it on a horizon here.
+      if (plan.isPlainEpic(ref) && unifiedWorkflowOn()) {
+        const other = (["title", "brief", "maturity", "parent", "start", "target", "before", "delivered", "note", "undelivered", "dismiss-proposal", "classified"] as const).filter((name) => values[name] !== undefined);
+        if (other.length > 0 || values.horizon === undefined) {
+          throw new StapleError(
+            "validation",
+            `${ref} is a plain epic (no idea behind it): staple idea set takes only --horizon H|none --person for it${other.length > 0 ? `, not ${other.map((name) => `--${name}`).join(", ")}` : ""}. Its other fields are a ticket's, edited as any ticket's are.`,
+          );
+        }
+        const epic = plan.scheduleEpic(ref, clearable(values.horizon) ?? null, actor, options);
+        if (values.json) return console.log(JSON.stringify(epic));
+        console.log(`${epic.identifier} ${epic.title}: ${epic.horizon ? `on ◇ ${epic.horizon.name}${epic.horizon.date ? ` (${epic.horizon.date})` : ""}` : "on no horizon"}`);
+        return;
+      }
       if (values.delivered !== undefined && values.undelivered) throw new StapleError("validation", "staple idea set takes --delivered D or --undelivered, not both.");
       if (values.note !== undefined && values.delivered === undefined) throw new StapleError("validation", "--note goes with --delivered D: it is the note kept with the mark (or with staple idea propose, its reason).");
       plan.update(

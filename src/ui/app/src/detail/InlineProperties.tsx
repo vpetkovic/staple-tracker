@@ -24,14 +24,14 @@ import { KindGlyph, PrioritySignal } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
-import { action, assignProject, getMilestone } from "@/lib/api";
+import { action, assignProject, getMilestone, planWrite } from "@/lib/api";
 import { useResource } from "@/lib/useStaple";
 import { projectsForWorkspace } from "@/lib/projects";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { configuredKindOrder, kindLabel } from "@/lib/settings";
 import { cn } from "./parts/cn";
-import { ISSUE_PRIORITIES, type ActionPayload, type Issue, type IssueKind, type IssuePriority, type UiMembersCache } from "@/lib/types";
+import { ISSUE_PRIORITIES, type ActionPayload, type EpicHorizonChoice, type EpicHorizonDetail, type Issue, type IssueKind, type IssuePriority, type UiMembersCache } from "@/lib/types";
 import { assignableMembers, memberNamed } from "@/lib/members";
 import { MemberChip } from "./parts/MemberChip";
 import { RefusalNotice } from "./IssueActions";
@@ -44,6 +44,7 @@ export function fieldTarget(ws: string, ref: string): { ws: string; ref: string;
 }
 import { MILESTONE_KIND, rekindReason } from "./plain-actions";
 import { PRIORITY_WORDS } from "./properties";
+import { dayLabel } from "@/views/plan/plan-model";
 
 /** lib/api broadcasts an auth failure on its own channel; the page handles it there. */
 const ignoreAuthError = () => {};
@@ -376,6 +377,65 @@ export function InlineProject({ issue, workspace, refresh, variant = "row", repo
           {rows.map((row) => (
             <SelectItem key={row.project.id} value={row.project.id} className="pointer-coarse:min-h-11">
               {row.project.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <RefusalSlot refusal={refusal} onDismiss={() => setRefusal(null)} report={report} />
+    </>
+  );
+}
+
+// ------------------------------------------------------------- horizon
+
+const NO_HORIZON = "__no_horizon__";
+
+/** A horizon in a sentence: its name, and its date when it has one. */
+const horizonLabel = (horizon: EpicHorizonChoice) => `◇ ${horizon.name}${horizon.date ? ` · ${dayLabel(horizon.date)}` : ""}`;
+
+/**
+ * A plain epic's horizon (the unified workflow): the person schedules it on one, or takes it off,
+ * and its tasks carry that horizon's ◇. Read only, with the reason, where the plan says who decides
+ * (a plan record's work) or the epic is finished.
+ */
+export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row", report }: EditorProps & { epic: EpicHorizonDetail }) {
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [busy, setBusy] = useState(false);
+  const current = epic.horizon;
+
+  if (epic.refusal !== null) {
+    return (
+      <span data-epic-horizon="" title={epic.refusal} className={cn(!current && "text-text-tertiary")}>
+        {current ? horizonLabel(current) : "Not scheduled"}
+      </span>
+    );
+  }
+
+  const schedule = async (horizon: string | null) => {
+    if (busy) return;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      await planWrite("epic-horizon", { ...fieldTarget(workspace, issue.id), horizon });
+      refresh();
+    } catch (caught) {
+      setRefusal(describeRefusal(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Select value={current?.id ?? NO_HORIZON} disabled={busy} onValueChange={(value) => void schedule(value === NO_HORIZON ? null : value)}>
+        <SelectTrigger size="sm" data-edit-horizon aria-label="Horizon" className={triggerClass(variant)}>
+          <span className={cn("truncate", !current && "text-text-tertiary")}>{current ? horizonLabel(current) : "Not scheduled"}</span>
+        </SelectTrigger>
+        <SelectContent position="popper" align="start">
+          <SelectItem value={NO_HORIZON} className="pointer-coarse:min-h-11">Not scheduled</SelectItem>
+          {epic.horizons.map((horizon) => (
+            <SelectItem key={horizon.id} value={horizon.id} className="pointer-coarse:min-h-11">
+              {horizonLabel(horizon)}
             </SelectItem>
           ))}
         </SelectContent>

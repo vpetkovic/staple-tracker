@@ -1341,7 +1341,9 @@ Next, which are milestones, are set up when a workspace is first opened)
               tracker on day D: it reads shipped with no ticket) or --undelivered;
               --maturity shaped --person accepts a proposal, --dismiss-proposal --person
               sets it aside; --classified (anyone's) settles an import's classify step:
-              the file was read and it stays raw on purpose
+              the file was read and it stays raw on purpose. With the unifiedWorkflow
+              experiment on, <ref> may be a plain epic (one with no idea behind it):
+              --horizon H|none --person schedules it, and nothing else is set on it here
   idea propose <ref> [--note T]         propose a raw or exploring idea shaped (anyone's, held
               to the shaped gate): shown under Needs you until the person accepts or
               dismisses it; it never shapes the idea
