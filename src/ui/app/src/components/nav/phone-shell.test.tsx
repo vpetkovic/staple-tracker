@@ -313,3 +313,35 @@ describe("quick filters", () => {
     expect(tag).not.toMatch(/(?<!md:)flex-wrap/);
   });
 });
+
+describe("on a phone with the unified workflow on", () => {
+  const ON: StapleSession["labs"] = { computer: { unifiedWorkflow: true }, workspaces: {} };
+  const slot = (markup: string) => {
+    const at = markup.indexOf("data-phone-header-slot");
+    return markup.slice(at, markup.indexOf("data-the-view"));
+  };
+  const heading = (markup: string) => /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(markup.slice(markup.indexOf("data-phone-header-slot") - 800))?.[1];
+
+  it("puts Tasks' lens control in the header slot beside the page name, at desk size", () => {
+    const list = shell(390, { labs: ON, view: "tree" });
+    expect(slot(list)).toContain('aria-label="Tasks views"');
+    expect(slot(list)).toMatch(/data-lens="list"[^>]*>List/);
+    expect(heading(list)).toBe("Tasks");
+    const graph = shell(390, { labs: ON, view: "graph" });
+    expect(slot(graph)).toMatch(/aria-selected="true"[^>]*data-lens="graph"/);
+    // The control names the lens; the heading names the page, with the lens for a screen reader.
+    expect(heading(graph)).toBe('Tasks<span class="sr-only"> › Graph</span>');
+    // Drawn 24px under a finger, its 44px an invisible area.
+    expect(slot(list)).toContain("pointer-coarse:min-h-0");
+    expect(slot(list)).toContain("pointer-coarse:before:-inset-y-[11px]");
+    // The desk's slot is not drawn on a phone.
+    expect(list).not.toContain("data-top-bar-lens-slot");
+  });
+
+  it("leaves the slot empty with the experiment off, and the heading the view's name", () => {
+    const graph = shell(390, { view: "graph" });
+    expect(graph).toMatch(/<div data-phone-header-slot="true" class="[^"]*"><\/div>/);
+    expect(heading(graph)).toBe("Graph");
+    expect(shell(390, { view: "tree" })).toMatch(/<div data-phone-header-slot="true" class="[^"]*"><\/div>/);
+  });
+});

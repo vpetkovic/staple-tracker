@@ -66,7 +66,7 @@ import {
 import { currentWorkspace, navigateTo, useSession, viewLabel, type Selection } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
 import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
-import { openAllWorkspacesDoor, openLinkExternal, openProjectDialog, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
+import { openAllWorkspacesDoor, openCreateIssue, openLinkExternal, openProjectDialog, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
 import { openFeaturesLens } from "@/lib/features-lens";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { pageName } from "@/lib/unified-views";
@@ -383,6 +383,11 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           // Closed first, as for Settings: the dialog that opens owns the focus.
           close();
           openProjectDialog(next.request);
+          return;
+        case "create":
+          // Closed first: the create dialog that opens owns the focus.
+          close();
+          openCreateIssue(next.request);
           return;
         case "workspace":
           session.setWs(next.ws);

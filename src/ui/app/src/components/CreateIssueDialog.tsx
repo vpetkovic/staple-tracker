@@ -49,6 +49,7 @@ import { action, getIssues } from "@/lib/api";
 import { projectsForWorkspace } from "@/lib/projects";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import {
   asksForWorkspace,
   defaultTargetWorkspace,
@@ -114,6 +115,7 @@ export function CreateIssueDialog({
   initialKind?: string;
 }) {
   const session = useSession();
+  const unified = useUnifiedWorkflow();
   /**
    * The workspace's kind vocabulary, read at render — O1b (STA-125). A plain accessor
    * and not a hook: `App.tsx` holds the single `/api/settings` subscription and
@@ -268,7 +270,8 @@ export function CreateIssueDialog({
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent data-create-dialog className={`sm:max-w-xl ${PHONE_SHEET_CLASS}`}>
         <DialogHeader>
-          <DialogTitle>New task</DialogTitle>
+          {/* Unified workflow: the create menu offers an epic and a milestone, so the form names what it makes. */}
+          <DialogTitle>{unified ? `New ${labelOfKind(form.kind).toLowerCase()}` : "New task"}</DialogTitle>
           <DialogDescription>
             {asksWhere && ws === ""
               ? "Choose a workspace and give it a title — everything else is optional."
@@ -532,7 +535,7 @@ export function CreateIssueDialog({
               Cancel
             </Button>
             <Button type="submit" data-create-submit disabled={busy}>
-              {busy ? "Creating…" : "Create task"}
+              {busy ? "Creating…" : unified ? `Create ${labelOfKind(form.kind).toLowerCase()}` : "Create task"}
             </Button>
           </DialogFooter>
         </form>
