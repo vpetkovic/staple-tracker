@@ -18,7 +18,7 @@ import { emptyFilters } from "@/lib/filters";
 import type { IssueRow, RowHorizon, RowMilestone } from "@/lib/types";
 import { effectiveGroupBy, groupByOptions } from "@/lib/view-prefs";
 import { filterScopeView, isTasksLensSwitch } from "@/lib/unified-views";
-import { forgetCheckedRows, keepCheckedRows, takeCheckedRows } from "@/lib/tasks-lens-memory";
+import { forgetCheckedRows, keepCheckedRows, peekCheckedRows, takeCheckedRows } from "@/lib/tasks-lens-memory";
 import { withShellCategories } from "@/settings/settings-shell";
 import { settingsIcon } from "@/settings/settings-icons";
 import type { SettingCategoryView } from "@/lib/settings";
@@ -158,12 +158,25 @@ describe("a saved Milestone filter that names a horizon", () => {
     expect(applyFilterDimensions(rows, { ...filters, dims: { milestone: ["LAR-20"] } }, context).map((r) => r.issue.identifier)).toEqual(["LAR-41"]);
   });
 
+  it("keeps the rows a milestone's chip is drawn on, an ancestor's membership included, and counts them", () => {
+    const viaEpic = unified(row({ id: "c", identifier: "LAR-60" }), null, [demo]);
+    const outside = unified(row({ id: "d", identifier: "LAR-61" }), null, []);
+    const page = [both, viaEpic, outside];
+    const partner: MilestoneFacts = { identifier: "LAR-21", title: "Partner demo", memberCount: 1, members: ["LAR-99"] };
+    const context = buildFilterContext(page, [plain, partner]);
+    const pick = (value: string) => applyFilterDimensions(page, { ...emptyFilters(), dims: { milestone: [value] } }, context).map((r) => r.issue.identifier);
+    expect(pick("LAR-21")).toEqual(["LAR-41", "LAR-60"]);
+    expect(pick("LAR-20")).toEqual(["LAR-41"]);
+    expect(findFilterDimension("milestone")!.options(page, context).map((o) => [o.value, o.count])).toEqual([["LAR-20", 1], ["LAR-21", 2]]);
+  });
+
   it("is read as before with the experiment off: from the milestones list, and nothing without it", () => {
     const off = rows.map((r) => classic({ ...r, milestones: undefined } as IssueRow, r.horizon ?? null));
     const context = buildFilterContext(off, [plain]);
     expect(context.horizons).toBeUndefined();
     expect(applyFilterDimensions(off, filters, context)).toEqual([]);
     expect(findFilterDimension("milestone")!.format("LAR-3", context)).toBe("LAR-3");
+    expect(findFilterDimension("milestone")!.options(off, buildFilterContext(off, [plain])).map((o) => o.count)).toEqual([1]);
     const horizon: MilestoneFacts = { identifier: "LAR-3", title: "Now · Beta", memberCount: 1, members: ["LAR-50"] };
     expect(applyFilterDimensions(off, filters, buildFilterContext(off, [plain, horizon])).map((r) => r.issue.identifier)).toEqual(["LAR-50"]);
   });
@@ -218,6 +231,14 @@ describe("List and Graph are one page", () => {
     expect(isTasksLensSwitch("tree", "graph", false)).toBe(false);
     expect(isTasksLensSwitch("tree", "tree", true)).toBe(false);
     expect(isTasksLensSwitch("tree", "attention", true)).toBe(false);
+  });
+
+  it("let the Graph lens read the checked rows without taking them", () => {
+    keepCheckedRows("acme", new Set(["a"]));
+    expect([...peekCheckedRows("acme")]).toEqual(["a"]);
+    expect([...peekCheckedRows("beta")]).toEqual([]);
+    expect([...takeCheckedRows("acme")]).toEqual(["a"]);
+    expect([...peekCheckedRows("acme")]).toEqual([]);
   });
 
   it("keep the list's checked rows for its own workspace, once", () => {

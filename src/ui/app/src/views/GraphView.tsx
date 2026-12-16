@@ -47,7 +47,9 @@ import type { AuthError } from "@/lib/api";
 import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
 import { applyFilterDimensions } from "@/lib/filter-dimensions";
 import { buildLineageIndex, lineageFrom, type Lineage } from "@/lib/graph-lineage";
-import { useSession } from "@/lib/session";
+import { useSession, type StapleSession } from "@/lib/session";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { peekCheckedRows } from "@/lib/tasks-lens-memory";
 import type { Graph, IssueStatus } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import {
@@ -221,6 +223,26 @@ function minimapColor(node: Node): string {
 }
 
 const NO_IDS: ReadonlySet<string> = new Set();
+
+/**
+ * The one row checked in Tasks' List, as the identifier the canvas lights, while the unified
+ * workflow is on; null with none, several, or the experiment off. Read after mount: the list
+ * leaves its checked rows when it unmounts, in the same commit this view mounts in.
+ */
+function useCheckedRowRef(session: StapleSession): string | null {
+  const unified = unifiedWorkflowOn(session.labs);
+  const [ids, setIds] = useState<ReadonlySet<string>>(() => new Set());
+  const ws = session.ws;
+  useEffect(() => {
+    setIds(unified ? peekCheckedRows(ws) : new Set());
+  }, [unified, ws]);
+  const rows = session.issues.data;
+  return useMemo(() => {
+    if (ids.size !== 1) return null;
+    const [id] = ids;
+    return rows?.find((row) => row.issue.id === id)?.issue.identifier ?? null;
+  }, [ids, rows]);
+}
 
 function GraphCanvas({
   graph,
@@ -647,7 +669,12 @@ function GraphCanvas({
    * dimming would be total, which reads as a bug rather than as "it is in there".
    */
   const absorbed = useMemo(() => absorption(epics, collapsed), [epics, collapsed]);
-  const selected = session.selection?.ref ?? null;
+  /**
+   * With the unified workflow on, a row checked in Tasks' List is the selected node here when no
+   * ticket is open (lib/tasks-lens-memory.ts): read once the list has left it, after mount.
+   */
+  const checkedRef = useCheckedRowRef(session);
+  const selected = session.selection?.ref ?? checkedRef;
   /**
    * O4c added the second half of the same question; O4d moved both into `selectionTarget`
    * so that the answer has a signature.

@@ -100,6 +100,8 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
     const desk = await open("/?view=tasks");
     const row = rowOf(desk.page, "Card form");
     await row.locator('[data-testid="row-horizon-cue"]').waitFor();
+    // Only the milestone's member wears its chip.
+    expect(await desk.page.locator(".staple-row-signpost-chip").count()).toBe(1);
     expect(await row.locator('[data-testid="row-horizon-cue"]').innerText()).toContain("Beta");
     const chip = row.locator(".staple-row-signpost-chip");
     expect(await chip.innerText()).toContain("Spring launch");
@@ -112,6 +114,14 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
     expect(await rowOf(desk.page, "Receipt email").locator('[data-testid="row-horizon-cue"]').count()).toBe(1);
     expect(desk.errors).toEqual([]);
     await desk.close();
+
+    // Below the roomy desk the horizon keeps its ◇ and gives its name to the title.
+    const mid = await open("/?view=tasks", { viewport: { width: 1024, height: 800 } });
+    const cue = rowOf(mid.page, "Card form").locator('[data-testid="row-horizon-cue"]');
+    await cue.waitFor();
+    expect((await cue.innerText()).trim()).toBe("◇");
+    expect(await cue.getAttribute("aria-label")).toBe("Horizon Beta");
+    await mid.close();
 
     const phone = await open("/?view=tasks", PHONE);
     const slot = rowOf(phone.page, "Card form").locator(".staple-row-axes-indicator");
@@ -139,6 +149,8 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
     await expect.poll(() => param(page, "lens")).toBe("graph");
     expect(param(page, "status")).toBe("in_progress");
     expect(await filterCount(page)).toBe(1);
+    // The row checked in List is the graph's selected node (its address names it).
+    await expect.poll(() => param(page, "graph")?.endsWith(ref.task) ?? false).toBe(true);
 
     await page.locator('[data-top-bar-lens-slot] [data-lens="list"]').click();
     await expect.poll(() => param(page, "lens")).toBeNull();

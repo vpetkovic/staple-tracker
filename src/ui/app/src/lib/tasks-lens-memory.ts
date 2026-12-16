@@ -21,6 +21,11 @@ export function takeCheckedRows(workspace: string): ReadonlySet<string> {
   return found;
 }
 
+/** What the Graph lens reads, without taking it: the rows the list left checked in this workspace. */
+export function peekCheckedRows(workspace: string): ReadonlySet<string> {
+  return kept && kept.workspace === workspace ? kept.ids : new Set<string>();
+}
+
 /** A navigation that is not a lens switch. */
 export function forgetCheckedRows(): void {
   kept = null;

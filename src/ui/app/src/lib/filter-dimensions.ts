@@ -299,6 +299,9 @@ const savedHorizon = (context: FilterContext, value: string) =>
 
 const matchMilestone = (row: IssueRow, value: string, context: FilterContext) => {
   if (savedHorizon(context, value) !== undefined) return row.milestones !== undefined && row.horizon?.identifier === value;
+  // The unified workflow's row names its milestones, its ancestors' included, as its chip does:
+  // the filter keeps the rows the chip is drawn on.
+  if (row.milestones !== undefined) return row.milestones.some((milestone) => milestone.identifier === value);
   const members = milestoneFor(context, value)?.members;
   // Not loaded is NOT "not a member" — but it is not a match either. See `MilestoneFacts`.
   return members ? memberSet(members).has(row.issue.identifier) : false;
@@ -323,6 +326,15 @@ export function projectLabel(context: FilterContext, id: string): string {
   if (!project) return "Removed project";
   const workspaces = new Set(context.projects.map((entry) => entry.workspace));
   return workspaces.size > 1 ? `${project.name} · ${project.workspace}` : project.name;
+}
+
+/** Rows per milestone, from the milestones each row names (`IssueRow.milestones`). */
+function countNamed(rows: readonly IssueRow[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    for (const milestone of row.milestones ?? []) counts.set(milestone.identifier, (counts.get(milestone.identifier) ?? 0) + 1);
+  }
+  return counts;
 }
 
 function countMembers(rows: readonly IssueRow[], members: ReadonlySet<string>): number {
@@ -364,14 +376,19 @@ export const CONTEXT_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
      * loaded, and the milestone's own `memberCount` until then — a served number either way,
      * and never a zero that would read as "this milestone is empty".
      */
-    options: (rows, context) =>
-      context.milestones.map((milestone) => ({
+    options: (rows, context) => {
+      // Rows the unified workflow drew carry their milestones: the count is theirs, as the match is.
+      const named = rows.some((row) => row.milestones !== undefined) ? countNamed(rows) : null;
+      return context.milestones.map((milestone) => ({
         value: milestone.identifier,
         label: milestone.title,
-        count: milestone.members
-          ? countMembers(rows, memberSet(milestone.members))
-          : milestone.memberCount,
-      })),
+        count: named
+          ? (named.get(milestone.identifier) ?? 0)
+          : milestone.members
+            ? countMembers(rows, memberSet(milestone.members))
+            : milestone.memberCount,
+      }));
+    },
     matches: matchMilestone,
     format: (value, context) => {
       const horizon = savedHorizon(context, value);
