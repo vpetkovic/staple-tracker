@@ -20,6 +20,7 @@
 import { memo } from "react";
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import { StaleClaimBadge } from "@/components/StaleClaimBadge";
+import { StatusIcon } from "@/components/task-list/StatusIcon";
 import { isStaleClaim } from "@/lib/claim";
 import type { GraphNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -33,6 +34,14 @@ export interface TaskNodeData extends Record<string, unknown> {
   dim: boolean;
   /** The node the lineage is being traced FROM. */
   focused: boolean;
+  /**
+   * Drawn in the unified workflow's grammar (design/web-ui.md, Graph): a status icon, the
+   * workspace as a tile when the node is not the page's (`home`; null on All workspaces, where
+   * every node wears one), a planned row as a dashed card with a hollow ring and its estimate, and
+   * a node outside the page's scope dashed at 45%. Absent, the card is drawn as it always was.
+   */
+  unified?: true;
+  home?: string | null;
 }
 
 export type TaskFlowNode = Node<TaskNodeData, "task">;
@@ -46,6 +55,7 @@ export type TaskFlowNode = Node<TaskNodeData, "task">;
  * cards that actually changed state re-render.
  */
 export const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskFlowNode>) {
+  if (data.unified) return <GrammarTaskNode data={data} />;
   const { node, showWorkspace, dim, focused } = data;
   const stale = isStaleClaim(node.claim);
 
@@ -102,6 +112,70 @@ export const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskFlowNode>
     </div>
   );
 });
+
+/** A planned row's label: the row's key, not the record's identifier it is filed under (`APP-3/U4` reads `U4`). */
+export function plannedKey(node: Pick<GraphNode, "id" | "parent">): string {
+  return node.parent && node.id.startsWith(`${node.parent}/`) ? node.id.slice(node.parent.length + 1) : node.id;
+}
+
+/** A workspace's tile on a card: the first letter of its identifiers' prefix, as the switcher draws it. */
+export function NodeWorkspaceTile({ node }: { node: Pick<GraphNode, "id" | "workspace"> }) {
+  const letter = (node.id.match(/^[A-Za-z]/)?.[0] ?? node.workspace.slice(0, 1)).toUpperCase();
+  return (
+    <span
+      title={node.workspace}
+      aria-label={`in ${node.workspace}`}
+      data-node-tile={node.workspace}
+      className="ml-auto flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-foreground font-sans text-[9px] leading-none font-semibold text-background"
+    >
+      {letter}
+    </span>
+  );
+}
+
+function GrammarTaskNode({ data }: { data: TaskNodeData }) {
+  const { node, dim, focused, home } = data;
+  const stale = isStaleClaim(node.claim);
+  const planned = node.planned === true;
+  const tile = home === null || home === undefined ? true : node.workspace !== home;
+  return (
+    <div
+      data-status={node.status}
+      data-issue={node.id}
+      data-dim={dim ? "" : undefined}
+      data-grammar=""
+      data-planned={planned ? "" : undefined}
+      data-outside={node.outside ? "" : undefined}
+      style={{ width: NODE_W, height: NODE_H }}
+      className={cn(
+        "staple-rf-node overflow-hidden rounded-lg border bg-surface-raised px-2.5 py-1.5 text-left",
+        focused && "border-ring ring-1 ring-ring",
+      )}
+    >
+      <Handle type="target" position={Position.Left} isConnectable={false} className="!opacity-0" />
+      <Handle type="source" position={Position.Right} isConnectable={false} className="!opacity-0" />
+      <div className="flex items-center gap-1.5 font-mono text-[11px] text-text-tertiary">
+        {planned ? (
+          <span aria-hidden data-planned-ring className="size-3 shrink-0 rounded-full border border-dashed border-text-tertiary" />
+        ) : (
+          <StatusIcon status={node.status} className="size-3 shrink-0" />
+        )}
+        <span className="truncate">{planned ? plannedKey(node) : node.id}</span>
+        {planned ? (
+          <span className="ml-auto shrink-0 font-sans text-[10px] text-text-tertiary">
+            planned{node.estimate ? ` · ${node.estimate}` : ""}
+          </span>
+        ) : tile ? (
+          <NodeWorkspaceTile node={node} />
+        ) : null}
+      </div>
+      <div className={cn("mt-0.5 line-clamp-2 text-[12px] leading-snug wrap-anywhere", planned ? "text-text-secondary" : "text-card-foreground")}>
+        {node.title}
+      </div>
+      {stale && node.claim ? <StaleClaimBadge claim={node.claim} className="mt-0.5" /> : null}
+    </div>
+  );
+}
 
 /** The map React Flow wants. Defined once, module-level, so it is referentially stable. */
 export const nodeTypes = { task: TaskNode };

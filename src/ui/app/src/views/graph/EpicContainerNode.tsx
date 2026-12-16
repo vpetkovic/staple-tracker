@@ -60,6 +60,9 @@ export interface EpicContainerNodeData extends Record<string, unknown> {
   height: number;
   /** Collapse this epic back to a super-node. The mirror of ClusterNode's `onExpand`. */
   onCollapse: (epic: string) => void;
+  /** Drawn in the unified workflow's grammar; `home` is the page's workspace (null: All workspaces). */
+  unified?: true;
+  home?: string | null;
 }
 
 export type EpicContainerFlowNode = Node<EpicContainerNodeData, "container">;

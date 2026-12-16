@@ -195,6 +195,7 @@ import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, type HealthRe
 import { configuredHumanName } from "../mcp-view-actions.js";
 import { flagStates, labFlag, type FlagState } from "../core/labs-registry.js";
 import { unifiedWorkflowOn } from "../core/unified-workflow.js";
+import { scopeFactsOf, scopeGraph } from "../core/scoped-graph.js";
 import { computerFlagReader } from "../config/labs.js";
 
 interface UiOptions {
@@ -1041,6 +1042,43 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (!known) stampRegistryVersion();
       return { problem };
     }
+  }
+
+  /** One workspace's whole dependency graph, as `/api/graph` answers it off the hub. */
+  function workspaceGraph(handle: StoreHandle) {
+    const issues = handle.store.listIssues({ includeResolved: true });
+    /**
+     * `parent`, for the graph's epic clusters (G3).
+     *
+     * IT IS THE PARENT'S IDENTIFIER, NOT `issue.parentId`. Every id in this
+     * payload — node ids, both ends of every edge — is an identifier (`STA-12`),
+     * while `parentId` is the internal uuid. Sending the uuid would give the
+     * client a foreign key that joins to nothing in the document it arrived in.
+     *
+     * The map is built from the rows this route already read, so grouping the
+     * whole graph by epic costs one extra pass over a list we have in hand and
+     * no second query. A parent outside the list cannot happen (the list is
+     * unfiltered), but `?? null` keeps a missing one as "no parent" — an
+     * ungrouped node — rather than a dangling cluster key.
+     *
+     * Additive: every field that was here is still here, unchanged. On All
+     * workspaces the route answers `Hub.graph()` instead, which builds the same
+     * shape, parents included, workspace by workspace.
+     */
+    const identifierOf = new Map(issues.map((issue) => [issue.id, issue.identifier]));
+    return {
+      nodes: issues.map((issue) => ({
+        id: issue.identifier,
+        workspace: handle.slug,
+        title: issue.title,
+        status: issue.status,
+        // Both graph producers send this one (STA-124) — see the note in
+        // Hub.graph(). Unlike `parent`, there is no degraded branch.
+        kind: issue.kind,
+        parent: issue.parentId ? (identifierOf.get(issue.parentId) ?? null) : null,
+      })),
+      edges: handle.store.edges().map((edge) => ({ from: edge.blocker, to: edge.blocked, cross: false })),
+    };
   }
 
   /**
@@ -5470,46 +5508,25 @@ export function startUiServer(options: UiOptions): UiHandle {
       }
 
       if (url.pathname === "/api/graph") {
+        /**
+         * The graph of one record (`?root=<ref>`, with `ws` on All workspaces): a feature's or a
+         * milestone's Map and a ticket's neighbourhood (src/core/scoped-graph.ts), built over the
+         * same full graph this route answers below. The unified workflow's read; off, `root` is
+         * ignored and the route answers as it always has.
+         */
+        const root = url.searchParams.get("root");
+        if (root && unifiedWorkflowOn()) {
+          const handle = handleFor(url.searchParams.get("ws") ?? undefined);
+          const facts = scopeFactsOf(handle.store, handle.slug, root);
+          const full = options.hub ? (allHandles(), sharedHub().graph(openStoreMap())) : workspaceGraph(handle);
+          json(res, 200, scopeGraph(full, facts));
+          return;
+        }
         if (options.hub) {
           allHandles();
           json(res, 200, sharedHub().graph(openStoreMap()));
         } else {
-          const handle = handleFor();
-          const issues = handle.store.listIssues({ includeResolved: true });
-          /**
-           * `parent`, for the graph's epic clusters (G3).
-           *
-           * IT IS THE PARENT'S IDENTIFIER, NOT `issue.parentId`. Every id in this
-           * payload — node ids, both ends of every edge — is an identifier (`STA-12`),
-           * while `parentId` is the internal uuid. Sending the uuid would give the
-           * client a foreign key that joins to nothing in the document it arrived in.
-           *
-           * The map is built from the rows this route already read, so grouping the
-           * whole graph by epic costs one extra pass over a list we have in hand and
-           * no second query. A parent outside the list cannot happen (the list is
-           * unfiltered), but `?? null` keeps a missing one as "no parent" — an
-           * ungrouped node — rather than a dangling cluster key.
-           *
-           * Additive: every field that was here is still here, unchanged. The hub
-           * branch above does NOT carry `parent` — that payload is built by
-           * `Hub.graph()` in src/core — so hub mode derives no epics and draws the
-           * flat graph exactly as before. The client treats `parent` as optional for
-           * precisely this reason.
-           */
-          const identifierOf = new Map(issues.map((issue) => [issue.id, issue.identifier]));
-          json(res, 200, {
-            nodes: issues.map((issue) => ({
-              id: issue.identifier,
-              workspace: handle.slug,
-              title: issue.title,
-              status: issue.status,
-              // Both graph producers send this one (STA-124) — see the note in
-              // Hub.graph(). Unlike `parent`, there is no degraded branch.
-              kind: issue.kind,
-              parent: issue.parentId ? (identifierOf.get(issue.parentId) ?? null) : null,
-            })),
-            edges: handle.store.edges().map((edge) => ({ from: edge.blocker, to: edge.blocked, cross: false })),
-          });
+          json(res, 200, workspaceGraph(handleFor()));
         }
         return;
       }
