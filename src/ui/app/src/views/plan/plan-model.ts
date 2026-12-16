@@ -367,3 +367,15 @@ export function dependencyEdges(plan: PlanData, shown: ReadonlySet<string>): Dep
   }
   return edges;
 }
+
+/** What each lens draws, so a narrowed plan with nothing for it says so instead of showing empty columns. */
+const LENS_HOLDS: Record<Lens, (idea: IdeaData, plan: PlanData) => boolean> = {
+  ideas: (idea, plan) => inIdeasLens(plan, idea) || idea.state === "dropped",
+  horizons: (idea) => idea.state !== "dropped" && (inHorizonsLens(idea) || idea.carriedBy !== null),
+  timeline: (idea) => idea.maturity !== "dropped",
+};
+
+/** Does the narrowed plan hold anything this lens draws? On the Roadmap a plain epic counts too. */
+export function lensHolds(lens: Lens, plan: PlanData): boolean {
+  return plan.ideas.some((idea) => LENS_HOLDS[lens](idea, plan)) || (lens === "horizons" && (plan.features ?? []).some((feature) => feature.state !== "dropped"));
+}

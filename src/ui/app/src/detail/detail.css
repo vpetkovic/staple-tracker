@@ -723,6 +723,11 @@
   height: clamp(18rem, 46vh, 34rem);
 }
 
+/* A feature's or a milestone's Map (unified workflow): the record's graph, taller than Connections. */
+.staple-map-canvas {
+  height: clamp(22rem, 62vh, 44rem);
+}
+
 /*
  * An unresolved blocker — a DIRECT blocker that is not done or cancelled, i.e. one of the
  * things actually stopping this ticket from starting.

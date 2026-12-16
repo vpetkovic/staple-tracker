@@ -52,6 +52,9 @@ import { useSession } from "@/lib/session";
 import { isResolvedStatus, statusLabel } from "@/lib/settings";
 import type { CrossBlocker, Graph, IssueDetail } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
+import { GraphCanvas } from "@/views/graph/GraphCanvas";
+import type { CanvasNode } from "@/views/graph/graph-clusters";
 import {
   canvasDimmed,
   canvasFlowEdges,
@@ -115,7 +118,8 @@ function RelationCanvas({
     () =>
       expandedCanvasShape(
         context.graph.nodes,
-        context.graph.edges.filter((edge) => edge.kind === "blocks"),
+        // The payload's three fields only: a relation's kind is not the graph grammar's.
+        context.graph.edges.filter((edge) => edge.kind === "blocks").map(({ from, to, cross }) => ({ from, to, cross })),
       ),
     [context],
   );
@@ -419,10 +423,12 @@ function Summary({ detail, graph }: { detail: IssueDetail; graph: Graph | undefi
 
 function RelationMap({ graph, focus }: { graph: Graph; focus: string }) {
   const session = useSession();
+  const unified = useUnifiedWorkflow();
   const context = useMemo(() => relationContext(graph, focus), [graph, focus]);
   if (!context.found || !context.hasRelations) {
     return <p className="px-1 py-4 text-body text-text-secondary">There is nothing to draw on the map for this task.</p>;
   }
+  if (unified) return <UnifiedRelationMap context={context} focus={focus} />;
   return (
     <div className="staple-relations-canvas tab-fade-in w-full overflow-hidden rounded-xl border border-border bg-card">
       {/*
@@ -432,6 +438,36 @@ function RelationMap({ graph, focus }: { graph: Graph; focus: string }) {
       */}
       <ReactFlowProvider key={focus}>
         <RelationCanvas context={context} showWorkspace={session.mode === "hub"} />
+      </ReactFlowProvider>
+    </div>
+  );
+}
+
+const NO_HIDDEN: ReadonlySet<string> = new Set();
+
+/**
+ * Connections in the unified workflow: the ticket's neighbourhood drawn by the one graph
+ * component (views/graph/GraphCanvas.tsx) in its grammar, with its legend and List alternative,
+ * fitted round the ticket and never dragged. Its open blockers keep their tint.
+ */
+function UnifiedRelationMap({ context, focus }: { context: RelationContext; focus: string }) {
+  const graph = useMemo<Graph>(
+    () => ({
+      nodes: context.graph.nodes,
+      edges: context.graph.edges.filter((edge) => edge.kind === "blocks").map(({ from, to, cross }) => ({ from, to, cross, kind: "blocks" as const })),
+    }),
+    [context],
+  );
+  const unresolved = useMemo(() => new Set(context.unresolvedBlockers), [context]);
+  const scope = useMemo(() => ({ kind: "ticket" as const, focus }), [focus]);
+  const classNameFor = useCallback(
+    (node: CanvasNode) => (unresolved.has(node.id) ? "staple-relation-unresolved" : undefined),
+    [unresolved],
+  );
+  return (
+    <div className="staple-relations-canvas tab-fade-in flex w-full flex-col gap-1" data-graph-scope="ticket">
+      <ReactFlowProvider key={focus}>
+        <GraphCanvas graph={graph} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" classNameFor={classNameFor} />
       </ReactFlowProvider>
     </div>
   );

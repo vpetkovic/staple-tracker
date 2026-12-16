@@ -26,7 +26,7 @@
  */
 import { MarkerType, type Edge } from "@xyflow/react";
 import { edgeKey } from "@/lib/graph-lineage";
-import type { GraphEdge, GraphNode } from "@/lib/types";
+import type { GraphEdge, GraphEdgeKind, GraphNode } from "@/lib/types";
 import {
   boundaryEdges,
   collapseGraph,
@@ -79,6 +79,12 @@ export interface CanvasLink {
   derived: boolean;
   cross: boolean;
   count: number;
+  /** What the arrow holds, when the payload named it (a scoped graph); see `CanvasEdge.kind`. */
+  kind?: GraphEdgeKind;
+  /** Every edge it stands for is a planned row's depends-on. */
+  planned?: true;
+  /** One edge it stands for is behind its source. */
+  behind?: { at: string; source: string };
 }
 
 /** The canvas, derived once. Every field is a pure function of the same four inputs. */
@@ -98,6 +104,23 @@ export interface CanvasShape {
    * a ticket moving to in_progress must re-tint WITHOUT relocating.
    */
   signature: string;
+}
+
+/**
+ * The grammar fields of an arrow, from the edges it stands for: a kind they share (else Blocks),
+ * planned when all are, behind when one is. Nothing when none of them carried a kind, so the
+ * whole graph's arrows stay exactly what they were.
+ */
+function linkGrammar(edges: readonly CanvasEdge[]): Pick<CanvasLink, "kind" | "planned" | "behind"> {
+  const kinds = new Set(edges.map((edge) => edge.kind));
+  if (kinds.size === 1 && kinds.has(undefined)) return {};
+  const kind = kinds.size === 1 ? [...kinds][0] : "blocks";
+  const behind = edges.find((edge) => edge.behind)?.behind;
+  return {
+    kind: kind ?? "blocks",
+    ...(edges.every((edge) => edge.planned) ? { planned: true as const } : {}),
+    ...(behind ? { behind } : {}),
+  };
 }
 
 /**
@@ -126,6 +149,7 @@ export function canvasShape(
       derived: sources.every((source) => source.derived),
       cross: sources.every((source) => !source.derived && source.edge.cross),
       count: sources.reduce((total, source) => total + (source.derived ? 0 : source.edge.count), 0),
+      ...linkGrammar(sources.map((source) => source.edge)),
     };
   });
 
@@ -217,6 +241,13 @@ export interface CanvasFlowNodeOptions {
   draggable?: boolean;
   /** An extra class on React Flow's node wrapper. The Relations tab tints blockers with it. */
   classNameFor?: (node: CanvasNode) => string | undefined;
+  /**
+   * The unified workflow's grammar (design/web-ui.md, Graph): a card names its workspace with a
+   * tile rather than a prefix, and a planned or outside node is drawn as one. `home` is the
+   * workspace the page is on, whose nodes wear no tile; null on All workspaces, where every node
+   * wears one. Absent, the cards are drawn as they always were.
+   */
+  unified?: { home: string | null };
 }
 
 /**
@@ -252,6 +283,7 @@ export function canvasFlowNodes(options: CanvasFlowNodeOptions): GraphFlowNode[]
     onCollapse,
     draggable,
     classNameFor,
+    unified,
   } = options;
 
   return nodes.map((node): GraphFlowNode => {
@@ -280,14 +312,16 @@ export function canvasFlowNodes(options: CanvasFlowNodeOptions): GraphFlowNode[]
      * dimmed, and the two are applied to different elements (this wrapper vs. the card
      * inside), so they multiply instead of fighting.
      */
-    const style = faded?.has(node.id) && !dim ? { opacity: 0.32 } : undefined;
+    // The grammar fades a done node to 55%; the old canvas to 32%.
+    const style = faded?.has(node.id) && !dim ? { opacity: unified ? 0.55 : 0.32 } : undefined;
+    const grammar = unified ? { unified: true as const, home: unified.home } : {};
 
     if (node.kind === "cluster") {
       return {
         ...box,
         style,
         type: "cluster" as const,
-        data: { epic: node.epic, showWorkspace, dim, focused, onExpand },
+        data: { epic: node.epic, showWorkspace, dim, focused, onExpand, ...grammar },
       };
     }
     if (node.kind === "container") {
@@ -303,6 +337,7 @@ export function canvasFlowNodes(options: CanvasFlowNodeOptions): GraphFlowNode[]
           width: measured.width,
           height: measured.height,
           onCollapse,
+          ...grammar,
         },
       };
     }
@@ -310,7 +345,7 @@ export function canvasFlowNodes(options: CanvasFlowNodeOptions): GraphFlowNode[]
       ...box,
       style,
       type: "task" as const,
-      data: { node: node.task, showWorkspace, dim, focused },
+      data: { node: node.task, showWorkspace, dim, focused, ...grammar },
     };
   });
 }
@@ -326,7 +361,9 @@ export function canvasFlowNodes(options: CanvasFlowNodeOptions): GraphFlowNode[]
 export function canvasFlowEdges(
   links: readonly CanvasLink[],
   emphasis: Emphasis | null,
+  grammar: "legacy" | "unified" = "legacy",
 ): Edge[] {
+  if (grammar === "unified") return unifiedFlowEdges(links, emphasis);
   return links.map((link, index) => {
     const { from, to, derived, cross, count } = link;
     const lit = emphasis?.edges.has(edgeKey(from, to)) ?? false;
@@ -370,6 +407,47 @@ export function canvasFlowEdges(
   });
 }
 
+/** The pill on an arrow, in the grammar: `r1 → r2` behind, `×3` several, `hidden` through hidden work. */
+export function edgePill(link: Pick<CanvasLink, "derived" | "count" | "behind">): string | undefined {
+  if (link.behind) return `${link.behind.at} → ${link.behind.source}`;
+  if (link.derived) return "hidden";
+  return link.count > 1 ? `×${link.count}` : undefined;
+}
+
+/**
+ * The arrows in the unified workflow's grammar (design/web-ui.md, Graph). The LINE STYLE says
+ * what an edge holds: solid Blocks and Contract, dashed Verified with, dotted May affect. A
+ * cross-workspace edge is not a line style (the node at its far end wears its workspace's tile),
+ * and an arrow through hidden work is solid with a `hidden` pill rather than dotted, because
+ * dotted is May affect here. Colour stays neutral, the lit chain is the foreground at 2px, and
+ * amber is kept for an edge behind its source.
+ */
+function unifiedFlowEdges(links: readonly CanvasLink[], emphasis: Emphasis | null): Edge[] {
+  return links.map((link, index) => {
+    const { from, to } = link;
+    const lit = emphasis?.edges.has(edgeKey(from, to)) ?? false;
+    const kind = link.kind ?? "blocks";
+    return {
+      id: `${from}->${to}#${index}`,
+      source: from,
+      target: to,
+      type: "smoothstep",
+      className: ["staple-rf-edge", "grammar", `kind-${kind}`, link.behind ? "behind" : "", link.planned ? "planned" : "", emphasis ? (lit ? "lineage" : "dim") : ""]
+        .filter(Boolean)
+        .join(" "),
+      data: { kind },
+      label: edgePill(link),
+      labelShowBg: true,
+      labelBgPadding: [4, 1] as [number, number],
+      labelBgBorderRadius: 4,
+      labelBgStyle: { fill: "var(--surface-raised, var(--card))", stroke: "var(--border)" },
+      labelStyle: { fill: link.behind ? "var(--plain-tight-fg)" : "var(--text-secondary, var(--muted-foreground))", fontSize: 10 },
+      markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
+      zIndex: 1,
+    };
+  });
+}
+
 /**
  * The ticket a box stands for — including a super-node or a container, which stand for a
  * real epic ticket with a real detail panel.
@@ -380,6 +458,8 @@ export function canvasFlowEdges(
  * that "click a node, read the node" survives collapsing.
  */
 export function canvasTicket(node: GraphFlowNode): { workspace: string; id: string } {
+  // A planned row is not a ticket yet: it opens the plan record it belongs to.
+  if (node.type === "task" && node.data.node.planned) return { workspace: node.data.node.workspace, id: node.data.node.parent ?? node.id };
   return node.type === "task"
     ? { workspace: node.data.node.workspace, id: node.id }
     : { workspace: node.data.epic.workspace, id: node.data.epic.id };

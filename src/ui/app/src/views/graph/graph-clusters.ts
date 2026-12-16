@@ -26,7 +26,7 @@
  * repo root, so the app's `@` alias does not exist at test time). graph-positions.ts
  * established that trick; this file follows it.
  */
-import type { GraphEdge, GraphNode, IssueKind, IssueStatus } from "@/lib/types";
+import type { GraphEdge, GraphEdgeKind, GraphNode, IssueKind, IssueStatus } from "@/lib/types";
 
 /**
  * Resolved = finished, one way or the other.
@@ -360,6 +360,15 @@ export interface CanvasEdge {
   cross: boolean;
   /** How many real dependencies this arrow represents. 1 for an ordinary edge. */
   count: number;
+  /**
+   * What the edge holds (the graph grammar), carried only when the payload named it (a scoped
+   * graph): a bundle keeps a kind its edges share and is a Blocks edge otherwise.
+   */
+  kind?: GraphEdgeKind;
+  /** Every bundled edge is a planned row's depends-on. */
+  planned?: true;
+  /** One bundled edge is behind its source. */
+  behind?: { at: string; source: string };
 }
 
 /**
@@ -452,8 +461,20 @@ export function collapseGraph(
     if (existing) {
       existing.count += 1;
       existing.cross = existing.cross && edge.cross;
+      if (existing.kind !== undefined && existing.kind !== (edge.kind ?? "blocks")) existing.kind = "blocks";
+      if (existing.planned && !edge.planned) delete existing.planned;
+      if (!existing.behind && edge.behind) existing.behind = edge.behind;
     } else {
-      bundled.set(key, { from, to, cross: edge.cross, count: 1 });
+      // The grammar's fields only when the payload carried them: the whole graph's edges stay as they were.
+      bundled.set(key, {
+        from,
+        to,
+        cross: edge.cross,
+        count: 1,
+        ...(edge.kind ? { kind: edge.kind } : {}),
+        ...(edge.planned ? { planned: true as const } : {}),
+        ...(edge.behind ? { behind: edge.behind } : {}),
+      });
     }
   }
 
