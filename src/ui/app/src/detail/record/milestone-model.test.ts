@@ -88,6 +88,7 @@ describe("what a milestone's page shows", () => {
 
   it("does not call one named stream, or a stream per workspace in one workspace, streams", () => {
     const one = view({ members: [member({ identifier: "APP-1" })], coordination: { streams: [{ id: "s", name: "Only", workspace: "acme-api", from: "workspace acme-api", members: ["APP-1"] }] } });
+    expect(milestoneDisclosure(one, "acme-api").streams).toEqual([]);
     expect(milestoneDisclosure(one, "acme-api").shows.streams).toBe(false);
     expect(milestoneDisclosure(one, "acme-api").shows.readiness).toBe(false);
   });
