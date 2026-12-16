@@ -109,8 +109,9 @@ try {
   await pinned.handshake();
 
   const tools = await rpc("tools/list", {});
-  // Following work in a conversation added follow_items, unfollow_items and list_thread: 95.
-  assert(tools.tools.length === 95, `tools/list exposes ${tools.tools.length} tools`);
+  // Following work in a conversation added follow_items, unfollow_items and list_thread: 95, and
+  // what changed since the last read added thread_snapshot and mark_thread_read: 97.
+  assert(tools.tools.length === 97, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -119,7 +120,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 36 &&
+    readOnly.length === 37 &&
       [
         "integration_read",
         "inbox",
@@ -178,8 +179,10 @@ try {
         "list_ideas",
         "get_idea",
         "list_horizons",
+        // What changed on a conversation's followed items: the tracker is never written.
+        "thread_snapshot",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 36 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 37 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -986,7 +989,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 95,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 97,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1024,8 +1027,9 @@ try {
   // Integration read/write/configure add three workspace-targetable tools, 77, and attention, 78.
   // set_branch records a ticket's branch in one workspace, 79, and checkpoint writes one
   // ticket's worklog and branch, 80, and convert_to_idea turns one workspace's ticket into an idea, 81, and import_idea creates one in a workspace from a file, 82.
-  // follow_items, unfollow_items and list_thread follow work in one workspace's conversation, 85.
-  assert(wsTargetable.length === 85, `85 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // follow_items, unfollow_items and list_thread follow work in one workspace's conversation, 85,
+  // and thread_snapshot and mark_thread_read read and acknowledge its followed items, 87.
+  assert(wsTargetable.length === 87, `87 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these two
   // away from the model: both declare MCP Apps visibility ["app"] and take no actor.
   for (const name of ["approve_gate_from_view", "request_changes_from_view"]) {

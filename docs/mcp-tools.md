@@ -250,6 +250,8 @@ says how a host identifies the conversation.
 | `follow_items` | Follow tickets, epics, milestones, ideas (by idea number) and linked pull requests (by URL) in a conversation. Without `thread` the items are saved as a new list whose key comes back | none | this machine only |
 | `unfollow_items` | Stop following items (`refs`), or clear the list (`all: true`). Tickets, gates, the queue and other conversations stay as they are | none | this machine only |
 | `list_thread` | One page of what a conversation follows, with each item's identifier, title, kind and status; or a one-off list from `refs`, saved nowhere | none | no |
+| `thread_snapshot` | One page of what a conversation follows: what needs you, what is blocked, and what changed since the last read. `refs` opens a one-off list with no read history | none | this machine only: an item's first read records its baseline |
+| `mark_thread_read` | Acknowledge items as a snapshot showed them, so their changes clear; an older card's position is refused as stale | none | this machine only |
 
 `create_task`, `capture_idea`, `import_idea`, `create_milestone` and `checkout_task` take
 the same `thread`, and follow the item they made or claimed. Their answer says what
