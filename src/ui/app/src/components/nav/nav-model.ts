@@ -16,8 +16,9 @@
  * without a DOM. The width itself is `rail-mode.ts`'s.
  */
 import type { LucideIcon } from "lucide-react";
-import { BatteryMedium, Bot, ChartNoAxesColumn, Gauge, GitFork, Inbox, LayoutGrid, Layers, Lightbulb, ListOrdered, Milestone } from "lucide-react";
+import { BatteryMedium, Bot, Box, ChartNoAxesColumn, Gauge, GitFork, Inbox, LayoutGrid, Layers, Lightbulb, ListOrdered, Milestone } from "lucide-react";
 import { FOOT_VIEWS, TOP_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, isMachineView, isTopView, type ViewName } from "@/lib/session";
+import { WORK_VIEWS, viewLabelFor } from "@/lib/unified-views";
 
 export interface NavItem {
   /** Stable id; the DOM key and the test hook. */
@@ -33,10 +34,11 @@ export interface NavItem {
    */
   action?: { id: "new-project"; label: string };
   /**
-   * What the row lists beneath itself. Only `projects` exists today: the tracked
-   * projects, each a sub-row with its own settings gear.
+   * What the row lists beneath itself: `projects`, the tracked projects, each a sub-row with its
+   * own settings gear; or, while the unified workflow is on, `features`, the features in progress
+   * under Features (`lib/started-features.ts`).
    */
-  subItems?: "projects";
+  subItems?: "projects" | "features";
 }
 
 export interface NavGroup {
@@ -61,9 +63,9 @@ const ICONS: Record<ViewName, LucideIcon> = {
   workspaces: LayoutGrid,
 };
 
-/** The icon a view wears everywhere it is listed — the rail row and the phone's tab bar. */
-export function viewIcon(view: ViewName): LucideIcon {
-  return ICONS[view];
+/** The icon a view wears everywhere it is listed — the rail row and the phone's tab bar. Features is a box. */
+export function viewIcon(view: ViewName, unified = false): LucideIcon {
+  return unified && view === "plan" ? Box : ICONS[view];
 }
 
 function item(view: ViewName): NavItem {
@@ -104,9 +106,33 @@ export const NAV_GROUPS: readonly NavGroup[] = [
   { id: "foot", label: "", items: FOOT_VIEWS.map(item) },
 ];
 
-/** A group of `NAV_GROUPS` by its id. */
-export function navGroup(id: "top" | "views" | "machine" | "foot"): NavGroup {
-  return NAV_GROUPS.find((group) => group.id === id)!;
+/**
+ * THE RAIL WHILE THE UNIFIED WORKFLOW IS ON: the same zones, with the records zone the three kinds
+ * of work (`WORK_VIEWS`): Tasks, Features and Milestones. Graph is a lens of Tasks and Plan is
+ * Features, so neither has a row; projects are a filter of Tasks (and its grouping, and Settings),
+ * so Tasks carries no `+` and no project sub-rows. Features lists the features in progress under it.
+ * Now and the foot are the very same rows.
+ */
+export const UNIFIED_NAV_GROUPS: readonly NavGroup[] = NAV_GROUPS.map((group) =>
+  group.id !== "views"
+    ? group
+    : {
+        ...group,
+        items: WORK_VIEWS.map((view): NavItem => {
+          const base: NavItem = { id: `view:${view}`, label: viewLabelFor(view, true), view, icon: viewIcon(view, true) };
+          return view === "plan" ? { ...base, subItems: "features" } : base;
+        }),
+      },
+);
+
+/** The rail's zones: `NAV_GROUPS`, or `UNIFIED_NAV_GROUPS` while the unified workflow is on. */
+export function navGroups(unified = false): readonly NavGroup[] {
+  return unified ? UNIFIED_NAV_GROUPS : NAV_GROUPS;
+}
+
+/** A group of `NAV_GROUPS` (or, with `unified`, of `UNIFIED_NAV_GROUPS`) by its id. */
+export function navGroup(id: "top" | "views" | "machine" | "foot", unified = false): NavGroup {
+  return navGroups(unified).find((group) => group.id === id)!;
 }
 
 /**
@@ -186,4 +212,27 @@ export const RAIL_STORAGE_KEY = "staple:rail:v1";
 /** The old value: `"collapsed"`, or anything else, which was the rail shown. */
 export function decodeRailCollapsed(raw: string | null): boolean {
   return raw === "collapsed";
+}
+
+// ---------------------------------------------------------------- the Features fold
+
+/** Where this browser keeps whether the features in progress are folded under Features (unified workflow). */
+export const FEATURES_FOLD_KEY = "staple:rail:features-folded:v1";
+
+/** Folded only when this browser said so; storage that cannot be read is unfolded. */
+export function loadFeaturesFolded(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(FEATURES_FOLD_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveFeaturesFolded(folded: boolean): void {
+  try {
+    if (folded) window.localStorage.setItem(FEATURES_FOLD_KEY, "1");
+    else window.localStorage.removeItem(FEATURES_FOLD_KEY);
+  } catch {
+    /* A per-browser preference, best effort. */
+  }
 }

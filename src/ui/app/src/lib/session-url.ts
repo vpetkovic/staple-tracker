@@ -28,6 +28,7 @@
 import { ALL_FILTER_DIMENSIONS } from "./filter-dimensions";
 import { emptyFilters, type FilterState } from "./filters";
 import { DEFAULT_VIEW, VIEWS, isMachineView, type ViewName } from "./session";
+import { LENS_PARAM } from "./unified-views";
 
 /** The address word for each view. `tree` and `calibration` are internal ids a reader never sees. */
 export const VIEW_SLUGS: Record<ViewName, string> = {
@@ -111,12 +112,21 @@ export function readShellUrl(search: string): ShellUrlState | null {
  * order is fixed (ws, view, then the filters in registry order) so the same state always
  * produces the same string, which is what lets the caller skip a no-op `replaceState`.
  */
-export function withShellState(href: string, state: ShellUrlState, options: { planningEnabled?: boolean } = {}): string {
+export function withShellState(href: string, state: ShellUrlState, options: { planningEnabled?: boolean; unifiedWorkflow?: boolean } = {}): string {
   // Only a resolved OFF flag rewrites a deep link; preserve it while bootstrap is loading.
   const view = state.view === "plan" && options.planningEnabled === false ? "tree" : state.view;
   const url = new URL(href);
   const params = url.searchParams;
   for (const key of [...Object.values(URL_PARAMS), ...dimensionIds()]) params.delete(key);
+  /*
+   * THE GRAPH IS TASKS › GRAPH while the unified workflow is on (resolved on, and only then): the
+   * address says `view=tasks&lens=graph`, which is what `?view=graph` is rewritten to. Off, or not
+   * known yet, the `lens` parameter is left exactly as it is, as every parameter not ours is. On,
+   * it is ours only on Tasks (and as the Graph lens wherever it rode along); another page's own
+   * `lens` (Analytics keeps its lens there) is that page's and is left alone.
+   */
+  const graphLens = options.unifiedWorkflow === true && view === "graph";
+  if (options.unifiedWorkflow === true && (view === "tree" || view === "graph" || params.get(LENS_PARAM) === "graph")) params.delete(LENS_PARAM);
   // The graph's layout belongs to the Graph: on any other page it would ride along, unread,
   // into every link and bookmark — and re-appear on the Graph from a stale address.
   if (view !== "graph") params.delete(GRAPH_PARAM);
@@ -124,7 +134,8 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   const extra = [...params.entries()];
   const next = new URLSearchParams();
   if (state.ws) next.set(URL_PARAMS.ws, state.ws);
-  next.set(URL_PARAMS.view, VIEW_SLUGS[view]);
+  next.set(URL_PARAMS.view, graphLens ? VIEW_SLUGS.tree : VIEW_SLUGS[view]);
+  if (graphLens) next.set(LENS_PARAM, "graph");
   for (const id of dimensionIds()) {
     for (const value of state.filters.dims[id] ?? []) next.append(id, value);
   }

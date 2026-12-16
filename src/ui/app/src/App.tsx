@@ -45,6 +45,7 @@ import {
   getMilestones,
   getProjects,
   getAttention,
+  getStartedFeatures,
   getRuns,
   hasToken,
   searchIssues,
@@ -62,6 +63,9 @@ import {
   type FilterState,
 } from "@/lib/filters";
 import { readMilestoneList } from "@/lib/milestone-list";
+import { asksForGraphLens, featuresOffered } from "@/lib/unified-views";
+import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { projectsForWorkspace } from "@/lib/projects";
 import {
   DEFAULT_VIEW,
@@ -227,6 +231,13 @@ export function App() {
     const landing = viewLanding(url.view, url.ws, 1);
     return { initialUrl: { ...url, view: landing.view }, initialLanding: landing.analytics };
   });
+  /**
+   * `?view=tasks&lens=graph`, the Graph lens of Tasks: the page opens on the graph once the
+   * bootstrap says the unified workflow is on (below), and on Tasks, as it always did, when it is off.
+   */
+  const [graphLensAsked, setGraphLensAsked] = useState(
+    () => typeof window !== "undefined" && initialUrl?.view === "tree" && asksForGraphLens(window.location.search),
+  );
   const [view, setView] = useState<ViewName>(() => {
     const first = initialUrl?.view ?? DEFAULT_VIEW;
     void VIEW_CHUNKS[first]?.().catch(() => {});
@@ -359,6 +370,9 @@ export function App() {
   const featureWorkspace = ws || (bootstrap.data?.mode === "workspace" ? bootstrap.data.workspaces[0]?.slug : "");
   const planningEnabled = bootstrap.data?.features?.[featureWorkspace ?? ""]?.planning === true;
   const planningResolved = bootstrap.data !== undefined;
+  // The unified workflow (a computer experiment, read once per bootstrap) and whether it offers Features here.
+  const unified = unifiedWorkflowOn(bootstrap.data?.labs);
+  const featuresOk = featuresOffered({ planningEnabled, allWorkspaces: bootstrap.data?.mode === "hub" && ws === "" }, unified);
 
   /**
    * The page's one issue fetch. Scoped by workspace only — every other dimension is
@@ -567,6 +581,23 @@ export function App() {
    */
   const loadAttention = useCallback((signal?: AbortSignal) => getAttention({}, signal), []);
   const attention = useResource(loadAttention, [version], onAuthError);
+
+  /**
+   * THE FEATURES IN PROGRESS the rail and the More sheet list under Features (lib/started-features.ts):
+   * the server's `summary=started` read, for the workspace in scope or, on All workspaces, every one.
+   * Asked only while the unified workflow is on and Features is offered; off, nothing is asked.
+   */
+  const startedScope = bootstrap.data?.mode === "hub" && ws === "" ? "all" : ws;
+  const loadStarted = useCallback(
+    () => getStartedFeatures(startedScope === "all" ? { scope: "all" } : startedScope ? { ws: startedScope } : {}),
+    [startedScope],
+  );
+  const started = useResource(loadStarted, [startedScope, version], onAuthError, startedScope, !unified || !featuresOk || !startupResolved);
+  const startedReadWorkspace = startedScope === "all" ? "" : startedScope || (bootstrap.data?.workspaces[0]?.slug ?? "");
+  const startedFeatures = useMemo(
+    () => (unified && featuresOk ? railFeatures(started.data, startedReadWorkspace) : railFeatures(undefined, "")),
+    [unified, featuresOk, started.data, startedReadWorkspace],
+  );
   useEffect(() => {
     if (attention.data) reconcileInboxSeen(attention.data);
   }, [attention.data]);
@@ -732,6 +763,30 @@ export function App() {
     [ws, view, filters, milestoneFocus, run],
   );
   const planWorkspace = ws || (bootstrap.data?.workspaces.length === 1 || bootstrap.data?.mode === "workspace" ? bootstrap.data?.workspaces[0]?.slug : "") || "";
+  /**
+   * What the address writer needs from the bootstrap, once it has answered: whether Plan (Features)
+   * is offered, and whether the unified workflow is on (the graph's address is then Tasks › Graph).
+   * Before the bootstrap answers neither is known, and a deep link is kept as it is.
+   */
+  const shellOptions = useMemo(
+    () => (planningResolved ? { planningEnabled: featuresOk, unifiedWorkflow: unified } : { planningEnabled: undefined, unifiedWorkflow: undefined }),
+    [planningResolved, featuresOk, unified],
+  );
+
+  /**
+   * THE GRAPH LENS OF TASKS, once the bootstrap has answered (`graphLensAsked` above): with the
+   * unified workflow on the page moves to the graph, a correction rather than a navigation, and the
+   * address's filters are the graph's; off, it stays on Tasks. The shell waits for this answer, so
+   * neither page flashes before the other.
+   */
+  useEffect(() => {
+    if (!graphLensAsked || !bootstrap.data) return;
+    setGraphLensAsked(false);
+    if (!unified || view !== "tree" || !initialUrl) return;
+    correcting.current = true;
+    setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, "graph"), initialUrl.filters));
+    setView("graph");
+  }, [graphLensAsked, bootstrap.data, unified, view, ws, initialUrl]);
   useEffect(() => {
     if (startupResolved || !bootstrap.data) return;
     const openingWs = resolveStartupWorkspace({
@@ -769,7 +824,9 @@ export function App() {
   }, [bootstrap.data, startupResolved, initialUrl, initialExplicitWs]);
 
   useEffect(() => {
-    if (!startupResolved) return;
+    // While the Graph lens of Tasks waits on the bootstrap, the address is left as it arrived: the
+    // page it describes is not known yet (`graphLensAsked`), and the one write after is a correction.
+    if (!startupResolved || graphLensAsked) return;
     const navigating = !correcting.current && isNavigation(lastSynced.current, shellState);
     correcting.current = false;
     lastSynced.current = shellState;
@@ -786,7 +843,7 @@ export function App() {
       // The page being left forgets the ticket too, the way it does for one opened from the
       // page (whose entry was stepped past): Back returns to the page, not to the ticket.
       if (navigating && from !== window.location.href) replaceUrl(from);
-      const shellHref = withShellState(from, shellState, { planningEnabled: planningResolved ? planningEnabled : undefined });
+      const shellHref = withShellState(from, shellState, shellOptions);
       const href = navigating && shellState.view === "plan" && planningEnabled ? withPlanLens(shellHref, loadPlanMemory(planWorkspace).lens) : shellHref;
       if (href === window.location.href) return;
       if (navigating) pushPage(href);
@@ -796,7 +853,7 @@ export function App() {
     // returns to the old page and not to a stale overlay entry of it.
     if (navigating) leaveOverlays(write);
     else afterHistorySettles(write);
-  }, [startupResolved, shellState, planWorkspace, planningResolved, planningEnabled]);
+  }, [startupResolved, graphLensAsked, shellState, planWorkspace, planningEnabled, shellOptions]);
 
   useEffect(() => {
     const onPop = () => {
@@ -815,12 +872,14 @@ export function App() {
         // whose new page is about to be pushed — and with the state as it is then.
         whenHistoryIsFree(() => {
           const keep = lastSynced.current;
-          if (keep) replaceUrl(withShellState(window.location.href, keep, { planningEnabled: planningResolved ? planningEnabled : undefined }));
+          if (keep) replaceUrl(withShellState(window.location.href, keep, shellOptions));
         });
         return;
       }
-      const read = readShellUrl(window.location.search);
-      if (!read) return;
+      const address = readShellUrl(window.location.search);
+      if (!address) return;
+      // Tasks › Graph (`?view=tasks&lens=graph`) is the graph while the unified workflow is on.
+      const read = unified && address.view === "tree" && asksForGraphLens(window.location.search) ? { ...address, view: "graph" as const } : address;
       const landing = viewLanding(read.view, read.ws, (landingSeq.current += 1));
       const next = { ...read, view: landing.view };
       setAnalyticsLanding(landing.analytics);
@@ -836,7 +895,7 @@ export function App() {
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [planningResolved, planningEnabled, hubMode, knownWorkspaces]);
+  }, [shellOptions, unified, hubMode, knownWorkspaces]);
 
   /**
    * A workspace this hub does not have (named by a link from another machine, or unregistered
@@ -895,7 +954,7 @@ export function App() {
 
   /** The session without its fast-moving half (lib/session.ts `SessionNav`). */
   const sessionNav = useMemo<SessionNav | null>(() => {
-    if (!bootstrap.data || !startupResolved) return null;
+    if (!bootstrap.data || !startupResolved || graphLensAsked) return null;
     return {
       planningEnabled,
       labs: bootstrap.data.labs,
@@ -904,8 +963,8 @@ export function App() {
       host: bootstrap.data.host,
       allWorkspaces: bootstrap.data.allWorkspaces ?? null,
       registryVersion: bootstrap.data.registryVersion ?? null,
-      // Plan without planning, or a view only a page for every workspace has (Workspaces) on a page for one: Tasks.
-      view: (view === "plan" && !planningEnabled) || !viewOffered(view, bootstrap.data.mode) ? "tree" : view,
+      // Plan without planning (Features, with the unified workflow, on All workspaces too), or a view only a page for every workspace has (Workspaces) on a page for one: Tasks.
+      view: (view === "plan" && !featuresOk) || !viewOffered(view, bootstrap.data.mode) ? "tree" : view,
       setView: goToView,
       analyticsLanding,
       milestoneFocus,
@@ -934,6 +993,8 @@ export function App() {
     };
   }, [
     planningEnabled,
+    featuresOk,
+    graphLensAsked,
     bootstrap.data,
     startupResolved,
     // A vocabulary change re-renders the chrome against the new statuses too. See above.
@@ -1072,8 +1133,10 @@ export function App() {
       <SessionNavContext value={sessionNav}>
       <RunsContext value={runsState}>
       <AttentionContext value={attention}>
+      <StartedFeaturesContext value={startedFeatures}>
         {overlays}
         {shell}
+      </StartedFeaturesContext>
       </AttentionContext>
       </RunsContext>
       </SessionNavContext>
