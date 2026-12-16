@@ -30,7 +30,6 @@ import {
   h,
   icon,
   mark,
-  openInStaple,
   replaceKeepingFocus,
   resultText,
   snapshotControl,
@@ -38,6 +37,7 @@ import {
   startView,
   type ViewHost,
 } from "../shared/runtime.js";
+import { openInStaple } from "../shared/open-in-staple.js";
 
 interface LaneRow {
   identifier: string;
@@ -92,6 +92,8 @@ interface Lanes {
   asOf: string;
   /** The web UI's queue page; null when no UI base is known (absent from an older server). */
   url?: string | null;
+  /** The queue page on every destination Open in Staple may use (absent from an older server). */
+  destinations?: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -587,6 +589,7 @@ function renderLanes(lanes: Lanes, host: ViewHost): void {
       void refresh(host, "");
     },
   });
+  const open = openInStaple({ links: { url: lanes.url ?? null, destinations: lanes.destinations }, what: "the queue", host, live: !state.tornDown, rerender: () => rerender(host) });
   replaceKeepingFocus(
     root,
     h(
@@ -616,9 +619,10 @@ function renderLanes(lanes: Lanes, host: ViewHost): void {
           "div",
           { class: "card-tools" },
           snapshot,
-          lanes.url ? openInStaple({ url: lanes.url, host, what: "the queue", refused: (why) => say(host, why, "error") }) : null,
+          open.control,
         ),
       ),
+      open.chooser,
       strictLine(lanes),
       hero(lanes, host),
       gatedGroup(lanes, host),
@@ -629,6 +633,7 @@ function renderLanes(lanes: Lanes, host: ViewHost): void {
       h(
         "footer",
         { class: "card-foot" },
+        open.note,
         state.note
           ? h("p", { class: "view-note queue-note", role: "status", "data-action-note": "", "data-focus-fallback": "", "data-focus-key": "note", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, state.noteTone === "error" ? icon("alert") : null, h("span", {}, state.note))
           : null,

@@ -426,7 +426,7 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
     }
   });
 
-  it("offers each destination as its own button when nobody chose, as the text answer does", async () => {
+  it("asks where to open when nobody chose, offering the destinations the text answer lists", async () => {
     const tailnet = "https://studio.example.ts.net/";
     updateConfig(process.env.STAPLE_HOME!, { port: 4998, tailnetUrl: tailnet });
     try {
@@ -434,10 +434,13 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
       const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.worked }), { theme: "dark", width: WIDTH });
       try {
         expectPainted(await measurePaint(view), "dark", WIDTH);
-        const buttons = view.frame.locator('[data-action="open"]');
-        expect(await buttons.allInnerTexts()).toEqual(["Open on tailnet ↗", "Open locally ↗"]);
-        expect(await buttons.nth(1).getAttribute("title")).toBe(`Opens ${refs.worked} at 127.0.0.1:4998, which works only on the computer running Staple`);
-        await view.frame.locator('[data-destination="tailnet"]').click();
+        expect(await view.frame.locator('[data-action="open"]').count()).toBe(0);
+        await view.frame.locator('[data-action="open-choose"]').click();
+        const choices = view.frame.locator('[data-action="open-choice"]');
+        expect(await choices.evaluateAll((els) => els.map((el) => el.getAttribute("data-destination")))).toEqual(["tailnet", "local"]);
+        expect(await choices.nth(1).getAttribute("title")).toBe("Works only on the computer running Staple");
+        await view.frame.locator('[data-action="open-remember"]').uncheck();
+        await view.frame.locator('[data-action="open-choice"][data-destination="tailnet"]').click();
         await expect.poll(async () => (await view.record()).links).toEqual([`${tailnet}?ws=${slug}&issue=${refs.worked}`]);
       } finally {
         await view.context.close();

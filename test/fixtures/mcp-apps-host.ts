@@ -56,6 +56,8 @@ export interface HostStart {
   toolResult: CallToolResult;
   /** False: the host does not offer `serverTools`, so the view cannot call tools. Default true. */
   serverTools?: boolean;
+  /** False: the host does not offer `openLinks`, so the view cannot ask it to open a link. Default true. */
+  openLinks?: boolean;
 }
 
 declare global {
@@ -83,7 +85,7 @@ function paintHost(theme: Theme): void {
   document.body.style.background = PALETTES[theme]["--color-background-primary"]!;
 }
 
-window.startHost = async ({ html, theme, width, tool, toolInput, toolResult, serverTools = true }) => {
+window.startHost = async ({ html, theme, width, tool, toolInput, toolResult, serverTools = true, openLinks = true }) => {
   paintHost(theme);
   const holder = document.getElementById("frame-host")!;
   holder.style.width = `${width}px`;
@@ -108,7 +110,7 @@ window.startHost = async ({ html, theme, width, tool, toolInput, toolResult, ser
   const created = new AppBridge(
     null,
     { name: "test-host", version: "0.0.0" },
-    { ...(serverTools ? { serverTools: {} } : {}), serverResources: {}, message: { text: {} }, openLinks: {}, logging: {} },
+    { ...(serverTools ? { serverTools: {} } : {}), serverResources: {}, message: { text: {} }, ...(openLinks ? { openLinks: {} } : {}), logging: {} },
     { hostContext: context },
   );
   created.oncalltool = async (params) => {

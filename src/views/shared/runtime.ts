@@ -37,6 +37,11 @@ export interface ViewHost {
   sendMessage(text: string): Promise<boolean>;
   /** Ask the host to open a link (`ui/open-link`). Resolves false when the host declines it. */
   openLink(url: string): Promise<boolean>;
+  /**
+   * Whether the host said, in the handshake, that it opens links for a view (`openLinks`).
+   * Undefined before the handshake has finished.
+   */
+  readonly canOpenLinks: boolean | undefined;
   /** Render a result the view fetched itself (say, after a button's tool call) as the current one. */
   show(result: CallToolResult): void;
   /**
@@ -147,6 +152,10 @@ export function startView<T>(options: ViewOptions<T>): ViewHost {
     get canCallTools() {
       const capabilities = app.getHostCapabilities();
       return capabilities === undefined ? undefined : capabilities.serverTools !== undefined;
+    },
+    get canOpenLinks() {
+      const capabilities = app.getHostCapabilities();
+      return capabilities === undefined ? undefined : capabilities.openLinks !== undefined;
     },
     onTeardown: (listener) => {
       teardownListeners.push(listener);
@@ -416,28 +425,4 @@ const STATUS_MARKS: Record<string, [IconName, string | null]> = {
 export function statusPill(status: { label: string; category: string }, awaiting = false): HTMLElement {
   const [name, tone] = awaiting ? (["gate", "decision"] as [IconName, string]) : (STATUS_MARKS[status.category] ?? ["todo", null]);
   return h("span", { class: "view-status", "data-category": status.category, "data-status-pill": "" }, mark(name, tone, null), status.label);
-}
-
-/**
- * Open in Staple: asks the host to open the web UI link (`ui/open-link`). "Open ↗" on a
- * narrow card, "Open in Staple ↗" on a wide one. `refused` hears why the host did not open it,
- * so the card can say so instead of implying the page loaded.
- */
-export function openInStaple(options: { url: string; host: ViewHost; what: string; refused: (why: string) => void }): HTMLButtonElement {
-  const button = h(
-    "button",
-    { class: "view-button view-open", type: "button", "data-action": "open", "aria-label": "Open in Staple", title: `Open ${options.what} in the Staple web UI` },
-    "Open",
-    h("span", { class: "wide-only" }, " in Staple"),
-    icon("external"),
-  );
-  button.addEventListener("click", () => {
-    options.host.openLink(options.url).then(
-      (opened) => {
-        if (!opened) options.refused("The host did not open the link.");
-      },
-      (error: unknown) => options.refused(`The host did not open the link: ${error instanceof Error ? error.message : String(error)}`),
-    );
-  });
-  return button;
 }

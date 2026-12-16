@@ -6,8 +6,8 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 89 tools, grouped the same way as the
-[CLI reference](cli.md); three of them only its views call
+type for the same thing. The server offers 104 tools, grouped the same way as the
+[CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
 
@@ -221,9 +221,10 @@ HTML file with nothing to download, shipped inside `staple-cli`. A tool names it
 
 ### Buttons in a view
 
-Approve and Request changes on the ticket card, Approve on the queue view, and Approve,
-Request changes, Comment and Edit in the In this thread card call tools that only a view may
-call. They declare MCP Apps `_meta.ui.visibility: ["app"]`, so a
+Approve and Request changes on the ticket card, Approve on the queue view, Approve,
+Request changes, Comment and Edit in the In this thread card, and Open in Staple's Remember on
+this machine call tools that only a view may call. They declare MCP Apps
+`_meta.ui.visibility: ["app"]`, so a
 client that follows the standard offers them to the view and leaves them out of the agent's
 tool list.
 
@@ -233,6 +234,7 @@ tool list.
 | `request_changes_from_view` | Send the gate on `ref` back with the person's note, as that person | the card's and the thread card's Request changes (`view`: `ticket_card` or `thread`) | yes |
 | `comment_from_view` | Comment on `ref` as the person; `idempotency_key` is required, so a retry replays the first comment | the thread card's Comment (`view`: `thread`) | yes |
 | `edit_from_view` | Change the title or description of `ref` as the person, against the values the card showed (`base`) | the thread card's Edit (`view`: `thread`) | yes |
+| `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
 A gate decision may name the gate it saw (`expected_gate_state`, and with it
 `expected_gate_requested_at`): a gate decided or requested again since is refused with
@@ -240,7 +242,8 @@ A gate decision may name the gate it saw (`expected_gate_state`, and with it
 answer never decides twice. An edit writes a field still at its `base`, leaves one already at
 the new value (`changed: []`), and refuses one somebody changed since (`conflict`).
 
-They take no `actor`. The decision is recorded under `humanName` from the machine's
+None of them takes an `actor`. `set_open_destination_from_view` changes only this machine's
+config.json and records no decision. The two gate tools record theirs under `humanName` from the machine's
 config (`staple config set humanName "Mira Lane"`, see
 [Configuration](configuration.md#your-name-in-the-views)), or under the gate's owner while
 that is unset, never under `STAPLE_AGENT`. The comment they write is the person's (author

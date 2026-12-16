@@ -25,7 +25,9 @@
  */
 import { readConfig } from "./config/file.js";
 import { stapleHome } from "./config/home.js";
+import { isIdeaNumber } from "./core/idea-numbers.js";
 import { MILESTONE_KIND } from "./core/milestones.js";
+import { IDEA_KIND } from "./core/plan.js";
 import type { WorkspaceStore } from "./core/store.js";
 import type { LinkedPullRequest } from "./core/integrations/link-store.js";
 import { checksPhrase, type SubtreePullRequest, subtreePullRequests } from "./core/subtree-pull-requests.js";
@@ -173,9 +175,25 @@ export function asUiDestinations(ui: UiDestinations | string | null): UiDestinat
     : { destinations: [{ id: "configured", base, loopback: isLoopbackHost(new URL(base).hostname) }], preferred: "configured", reason: null };
 }
 
-/** One ticket's links on every destination. */
-export function ticketDestinations(ui: UiDestinations | string | null, workspace: string, identifier: string): OpenDestinationLinks {
-  return destinationLinks(asUiDestinations(ui), (base) => ticketUrl(base, workspace, identifier));
+/**
+ * One ticket's links on every destination. An idea (`plan`) opens its Plan panel,
+ * `<base>?ws=<slug>&issue=<REF>&view=plan`, where its planning lives.
+ */
+export function ticketDestinations(ui: UiDestinations | string | null, workspace: string, identifier: string, plan = false): OpenDestinationLinks {
+  return destinationLinks(asUiDestinations(ui), (base) => {
+    const url = new URL(ticketUrl(base, workspace, identifier));
+    if (plan) url.searchParams.set("view", "plan");
+    return url.href;
+  });
+}
+
+/**
+ * Whether Open in Staple takes this issue to the Plan rather than to its detail: an idea that
+ * holds an idea number. A workspace where `idea` is an ordinary kind numbers its issues as
+ * tickets, so they open as tickets.
+ */
+export function opensInPlan(issue: { kind: string; identifier: string }): boolean {
+  return issue.kind === IDEA_KIND && isIdeaNumber(issue.identifier);
 }
 
 export { destinationLines };
@@ -221,7 +239,7 @@ export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestination
   const summary = store.attemptSummary(issue.id);
   const shown = summary.current ?? summary.last;
   const { timing } = store.detailTiming(issue.id);
-  const destinations = ticketDestinations(ui, store.slug, issue.identifier);
+  const destinations = ticketDestinations(ui, store.slug, issue.identifier, opensInPlan(issue));
   return {
     workspace: store.slug,
     identifier: issue.identifier,

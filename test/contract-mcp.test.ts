@@ -340,7 +340,8 @@ describe("tool inventory", () => {
   // capture_idea_from_view, ask_question_from_view and answer_question_from_view: 98 -> 101.
   // A person's comment and edit from the In this thread card added the app-only comment_from_view
   // and edit_from_view: 101 -> 103.
-  it("exposes exactly these 103 tools with these annotations and output schemas", async () => {
+  // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
+  it("exposes exactly these 104 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -590,6 +591,18 @@ describe("tool inventory", () => {
         name: "edit_from_view",
         annotations: {
           title: "Edit (from a view)",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      // Remember on this machine, in a card's Open in Staple chooser: app-only, a machine setting.
+      {
+        name: "set_open_destination_from_view",
+        annotations: {
+          title: "Remember Open in Staple destination (from a view)",
           readOnlyHint: false,
           destructiveHint: false,
           idempotentHint: true,
@@ -2158,6 +2171,8 @@ describe("tool response shapes (31/31)", () => {
       // test/mcp-view-thread-actions.test.ts (actor, retry, stale base, visibility).
       "comment_from_view",
       "edit_from_view",
+      // Remember on this machine: pinned in test/mcp-view-actions.test.ts (config write, refusals, visibility).
+      "set_open_destination_from_view",
       "list_statuses",
       "list_kinds",
       "update_statuses",

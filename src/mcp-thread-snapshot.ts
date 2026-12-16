@@ -128,6 +128,10 @@ export function threadCardText(card: ThreadCard): string {
   const lines = [threadSnapshotText(card)];
   if (card.queue) lines.push(`Workspace queue: ${card.queue.ready} ready (show_queue shows it).`);
   lines.push(...destinationLines(card.destinations));
+  // The card opens each item at the same address: say how, so the text carries the same targets.
+  if (card.destinations.options.length > 0) {
+    lines.push("An item opens at the same address with &issue=<REF> (an idea's Plan panel adds &view=plan; a pull request opens the ticket it is linked on).");
+  }
   if (card.plan.url) lines.push(`The Plan (where marking an idea shaped and scheduling it are the person's): ${card.plan.url}`);
   if (card.person.name === null && card.items.some((item) => item.issue?.kind === "idea" || item.issue?.ideaNumber)) {
     lines.push('Capturing, asking and answering from the card are recorded under the person\'s name, and this machine has none: staple config set humanName "Your Name".');
