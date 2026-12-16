@@ -666,3 +666,24 @@ describe("the Integrations row", () => {
     }
   });
 });
+
+describe("with the unified workflow off", () => {
+  // No labs map (a server from before the experiment), the map with it off, and off beside
+  // another experiment that is on: the navigation draws exactly the same in each.
+  const OFF: Array<StapleSession["labs"]> = [
+    { computer: { unifiedWorkflow: false }, workspaces: {} },
+    { computer: { unifiedWorkflow: false, otherExperiment: true }, workspaces: { staple: { workspaceExperiment: true } } },
+  ];
+
+  it("draws the full rail, the narrow rail and the shell as with no experiment at all", () => {
+    for (const over of [{}, HUB, { ...HUB, ws: "pinecone" }] as Array<Partial<StapleSession>>) {
+      const base = { ...over, labs: undefined };
+      const before = { full: rail(base), narrow: inSession(<NavRail mode="narrow" />, base), shell: shell(base) };
+      expect(before.full).toContain('data-nav-item="view:plan"');
+      for (const labs of OFF) {
+        const off = { ...over, labs };
+        expect({ full: rail(off), narrow: inSession(<NavRail mode="narrow" />, off), shell: shell(off) }).toEqual(before);
+      }
+    }
+  });
+});

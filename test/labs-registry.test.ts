@@ -62,8 +62,8 @@ function problem(flags: readonly LabFlagDefinition[], retired: readonly RetiredF
 }
 
 describe("the shipped registry", () => {
-  it("ships no flags and no retired ids in v1, and is consistent at load", () => {
-    expect(LAB_FLAGS).toEqual([]);
+  it("ships the unified workflow and no retired ids, and is consistent at load", () => {
+    expect(LAB_FLAGS.map((flag) => flag.id)).toEqual(["unifiedWorkflow"]);
     expect(RETIRED_FLAGS).toEqual([]);
     expect(() => assertLabRegistryConsistent()).not.toThrow();
     expect(() => assertSettingRegistryConsistent()).not.toThrow();
@@ -419,7 +419,7 @@ describe("flagState", () => {
   it("lists every flag in registry order, one scope at a time when asked", () => {
     const ids = flagStates().map((state) => state.id);
     expect(ids.indexOf("evOff")).toBeLessThan(ids.indexOf("evGrand"));
-    expect(flagStates({}, "computer").map((state) => state.id)).toEqual(["regComputer", "shapeFlag", "evComputer"]);
+    expect(flagStates({}, "computer").map((state) => state.id)).toEqual(["unifiedWorkflow", "regComputer", "shapeFlag", "evComputer"]);
     expect(flagEnabled("evGraduated")).toBe(true);
     expect(flagEnabled("evOff")).toBe(false);
   });

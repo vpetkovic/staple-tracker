@@ -130,8 +130,8 @@ describe("the views over MCP", () => {
     expect(result.structuredContent).toMatchObject({
       server: { name: "staple", version },
       workspace: { slug, prefix, total: 3 },
-      // This build ships no experiments: an agent reads an empty list, never a missing key.
-      labs: [],
+      // An agent reads every experiment, off on a fresh computer, and never a missing key.
+      labs: [{ id: "unifiedWorkflow", scope: "computer", stage: "experimental", title: "Unified workflow", effective: false, source: "default", stored: null }],
       views: [
         { name: "about", uri: "ui://staple/about" },
         { name: "ticket", uri: "ui://staple/ticket" },

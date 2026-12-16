@@ -150,8 +150,23 @@ export function labFlagIdFromKey(key: string): string | null {
 
 // ---------------------------------------------------------------- the registry
 
-/** Every flag this build knows, in registry order. None ship yet; adopters add theirs here. */
-const flags: LabFlagDefinition[] = [];
+/** Every flag this build knows, in registry order. */
+const flags: LabFlagDefinition[] = [
+  Object.freeze<LabFlagDefinition>({
+    id: "unifiedWorkflow",
+    scope: "computer",
+    stage: "experimental",
+    title: "Unified workflow",
+    summary: "Organises the web app's work as Tasks, Features and Milestones, with Graph, Roadmap and Timeline as ways of looking at them.",
+    whenOn: "The rail lists Tasks, Features and Milestones, Graph opens as a lens of Tasks, and a feature or milestone opens on one page from idea to shipped.",
+    whenOff: "The rail, views, ticket drawer and pages are as they were, and every idea, epic, milestone and horizon keeps its tickets and links.",
+    surfaces: Object.freeze(["ui", "http"] as const),
+    takesEffect: "immediately",
+    requires: Object.freeze([]),
+    schemaImpact: "none",
+    since: "0.5.0",
+  }),
+];
 
 /** Ids that left the registry, reserved forever. Append only. */
 const retired: RetiredFlag[] = [];

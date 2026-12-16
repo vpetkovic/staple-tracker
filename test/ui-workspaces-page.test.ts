@@ -110,7 +110,8 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
         await page.locator('[data-settings-category="cloud"]').click();
         await dialog.getByText("No workspaces on this computer yet").waitFor();
         await page.locator('[data-settings-category="labs"]').click();
-        await dialog.getByText("No experiments in this version").waitFor();
+        // This computer's experiments need no workspace: the unified workflow is listed, off.
+        await dialog.locator('[data-labs-switch="unifiedWorkflow"][aria-checked="false"]').waitFor();
         expect(await dialog.locator("[data-settings-read-problem]").count()).toBe(0);
         expect(await dialog.getByText("couldn't be loaded").count()).toBe(0);
       });

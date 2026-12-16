@@ -56,7 +56,7 @@ export interface FeatureOffDetail {
  * one, so a subcommand cannot be told apart before it parses; `start` and `ui` are read as
  * `checkout` and `open`), an HTTP route by its path (every method). Each names a real tool,
  * command or route (`test/contract-labs-gates.test.ts` checks every entry against them). None in this
- * build: v1 ships no flags. An adopter adds its flag to the registry and its surfaces here.
+ * build. An adopter adds its flag to the registry and its surfaces here.
  */
 const gatedBy: Record<GateSurface, Record<string, string>> = {
   mcp: {},

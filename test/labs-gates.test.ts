@@ -185,7 +185,7 @@ describe("the feature_off refusal", () => {
 });
 
 describe("the gate tables", () => {
-  it("ship no gates: v1 ships no flags", () => {
+  it("ship no gates: no command, tool or route belongs to an experiment yet", () => {
     // Read before any test in this file registers a fixture gate (tests in a file run in order).
     expect(featureGates()).toEqual({ mcp: {}, cli: {}, http: {} });
   });

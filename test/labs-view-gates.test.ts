@@ -36,7 +36,7 @@ describe("the web UI's view gates", () => {
     }
   });
 
-  it("are none in this build: v1 ships no flags", () => {
+  it("are none in this build: no view belongs to an experiment yet", () => {
     expect(parseViewGates(SOURCE)).toEqual([]);
   });
 });
