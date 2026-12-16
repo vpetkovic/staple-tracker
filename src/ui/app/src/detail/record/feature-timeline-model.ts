@@ -8,6 +8,7 @@ import type { IdeaData } from "@/lib/plan-types";
 import type { IssueDetail, IssueRow, StatusCategory } from "@/lib/types";
 import { dayLabel } from "@/views/plan/plan-model";
 import { planRecordOf } from "../plan-record";
+import type { WorkSection } from "./feature-work-model";
 
 export interface TimelineRow {
   id: string;
@@ -74,7 +75,11 @@ function ticketRow(id: string, ref: string, title: string, startedAt: string | n
   });
 }
 
-export function timelineRows(detail: IssueDetail, live: readonly IssueRow[], categoryOf: (status: string) => StatusCategory, today: string): TimelineRow[] {
+/**
+ * The rows in the order Work reads: the feature, its own tasks, then each sub-feature followed by
+ * its tasks (`featureWorkSections`); open tasks before finished ones within each.
+ */
+export function timelineRows(detail: IssueDetail, sections: readonly WorkSection[], live: readonly IssueRow[], categoryOf: (status: string) => StatusCategory, today: string): TimelineRow[] {
   const record = planRecordOf(detail);
   const rows: TimelineRow[] = [];
   const { issue } = detail;
@@ -83,20 +88,26 @@ export function timelineRows(detail: IssueDetail, live: readonly IssueRow[], cat
       ? ideaRow(record.idea, "feature", today)
       : ticketRow(issue.id, issue.identifier, issue.title, issue.startedAt, issue.completedAt, categoryOf(issue.status), "feature", today),
   );
-  const subIds = new Set<string>();
-  for (const child of record?.children ?? []) {
-    if (child.state === "dropped") continue;
-    subIds.add(child.id);
-    rows.push(ideaRow(child, "sub-feature", today));
-  }
-  for (const row of live) {
-    if (subIds.has(row.issue.id)) continue;
-    const category = categoryOf(row.issue.status);
-    if (category === "cancelled") continue;
-    const feature = row.issue.kind === "epic" || row.issue.kind === "idea";
-    rows.push(ticketRow(row.issue.id, row.issue.identifier, row.issue.title, row.issue.startedAt, row.issue.completedAt, category, feature ? "sub-feature" : "task", today));
+  const byId = new Map(live.map((row) => [row.issue.id, row]));
+  for (const section of sections) {
+    const sub = section.sub;
+    if (sub) {
+      const ticket = byId.get(sub.issueId);
+      if (sub.idea) rows.push(ideaRow(sub.idea, "sub-feature", today));
+      else if (ticket) rows.push(ticketRow(ticket.issue.id, ticket.issue.identifier, ticket.issue.title, ticket.issue.startedAt, ticket.issue.completedAt, categoryOf(ticket.issue.status), "sub-feature", today));
+    }
+    for (const row of [...section.open, ...section.done]) {
+      if (row.issue.kind === "epic" || row.issue.kind === "idea") continue;
+      rows.push(ticketRow(row.issue.id, row.issue.identifier, row.issue.title, row.issue.startedAt, row.issue.completedAt, categoryOf(row.issue.status), "task", today));
+    }
   }
   return rows;
+}
+
+/** Today on this computer's calendar (not UTC's), as the plan writes days. */
+export function localDay(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 /** The days the axis covers: every drawn day and today, with a day's margin each side; null when nothing is drawn. */

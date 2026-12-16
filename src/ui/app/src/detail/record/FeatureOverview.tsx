@@ -59,7 +59,7 @@ export function FeatureOverview({ detail, workspace, onAuthError, refresh }: Tab
           left={<WhatShipped sections={work.sections} />}
           right={
             <>
-              <GoalAndAcceptance detail={detail} heading="Acceptance" />
+              <GoalAndAcceptance detail={detail} heading="Acceptance" shipped />
               <LatestDecisions detail={detail} />
             </>
           }
@@ -71,7 +71,7 @@ export function FeatureOverview({ detail, workspace, onAuthError, refresh }: Tab
       ) : record ? (
         <BeforeWork detail={detail} record={record} write={write} sections={work.sections} />
       ) : (
-        <p className="m-0 text-body text-text-secondary">No work yet. Scaffold the plan, or add a task.</p>
+        <p className="m-0 text-body text-text-secondary">No work yet. Add a task to it.</p>
       )}
     </div>
   );
@@ -145,7 +145,7 @@ function StartedOverview({
   const nextShown = lists.nextUp.slice(0, NEXT_UP_SHOWN);
   const nextAfter = new Map(nextShown.map((entry) => [entry.row.issue.id, entry.after]));
   // Started before the plan was shaped: what shaping still needs comes after Needs you.
-  const unshaped = record !== null && record.idea.maturity !== "shaped" && record.missingForShaped.length > 0;
+  const unshaped = record !== null && record.idea.maturity !== "shaped";
   return (
     <>
       {needsYouCount > 0 ? (
@@ -493,7 +493,7 @@ function BreakdownPreview({ record, sections }: { record: IdeaDetailData; sectio
 
 // ---------------------------------------------------------------- shared
 
-function GoalAndAcceptance({ detail, heading }: { detail: TabProps["detail"]; heading: string }) {
+function GoalAndAcceptance({ detail, heading, shipped = false }: { detail: TabProps["detail"]; heading: string; shipped?: boolean }) {
   const { goal, criteria } = goalAndAcceptance(detail);
   if (!goal && criteria.length === 0) return null;
   return (
@@ -502,8 +502,9 @@ function GoalAndAcceptance({ detail, heading }: { detail: TabProps["detail"]; he
       {criteria.length > 0 ? (
         <ul className={cn("m-0 list-none space-y-1.5 p-0", goal && "mt-3")} aria-label="Acceptance criteria">
           {criteria.map((criterion, index) => (
-            <li key={`${index}-${criterion}`} className="flex items-start gap-2 text-body" data-overview-criterion="">
-              <CircleDashed aria-hidden className="mt-0.5 size-4 shrink-0 text-text-tertiary" />
+            <li key={`${index}-${criterion}`} className="flex items-start gap-2 text-body" data-overview-criterion={shipped ? "shipped" : ""}>
+              {/* Shipped: the feature landed with these as its bar; before, each is still to be met. */}
+              {shipped ? <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-[var(--status-task-done)]" /> : <CircleDashed aria-hidden className="mt-0.5 size-4 shrink-0 text-text-tertiary" />}
               {criterion}
             </li>
           ))}

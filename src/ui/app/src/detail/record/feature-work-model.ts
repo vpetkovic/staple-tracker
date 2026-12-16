@@ -213,7 +213,7 @@ export function featureWorkSections(
     if (child.state === "dropped") continue;
     subIds.add(child.id);
     const numbers = [child.number, child.identifier].filter((value, index, all): value is string => Boolean(value) && all.indexOf(value) === index);
-    subs.push({ issueId: child.id, ref: child.identifier ?? child.id, title: child.title, numbers, state: child.state, noPlan: false, idea: child });
+    subs.push({ issueId: child.id, ref: child.identifier ?? child.number ?? child.id, title: child.title, numbers, state: child.state, noPlan: false, idea: child });
   }
   const directChildren = live.filter((row) => row.issue.parentId === detail.issue.id);
   for (const row of directChildren) {
@@ -268,7 +268,7 @@ export function featureWorkSections(
       sub: null,
       ...own,
       planned: ownPlanned,
-      standing: [plural(own.count.total, "task"), ...(ownPlanned.length > 0 ? [`${ownPlanned.length} planned`] : [])].join(" · "),
+      standing: [...(own.count.total > 0 || ownPlanned.length === 0 ? [plural(own.count.total, "task")] : []), ...(ownPlanned.length > 0 ? [`${ownPlanned.length} planned`] : [])].join(" · "),
       scaffold: idea && ownPlanned.length > 0 && offers(idea, "scaffold") ? scaffoldOf(idea, detail.issue.identifier) : null,
     });
   }
@@ -298,5 +298,5 @@ export function workSummary(sections: readonly WorkSection[]): string {
   const done = sections.reduce((sum, section) => sum + section.count.done, 0);
   const total = sections.reduce((sum, section) => sum + section.count.total, 0);
   const planned = sections.reduce((sum, section) => sum + section.planned.length, 0);
-  return [`${done} of ${total} done`, ...(planned > 0 ? [`${planned} planned`] : [])].join(" · ");
+  return [...(total > 0 || planned === 0 ? [`${done} of ${total} done`] : []), ...(planned > 0 ? [`${planned} planned`] : [])].join(" · ");
 }

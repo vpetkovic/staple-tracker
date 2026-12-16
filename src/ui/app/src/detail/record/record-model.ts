@@ -16,7 +16,6 @@ import { dayLabel } from "@/views/plan/plan-model";
 import type { IdeaData, IdeaState } from "@/lib/plan-types";
 import type { IssueDetail, StatusCategory } from "@/lib/types";
 import { formatEffort } from "@/lib/forecast-text";
-import { statusCategory } from "@/lib/settings";
 import { horizonPlanOf, isIdeaDetail, planRecordOf } from "../plan-record";
 import { PAGE_TABS, TABS, UNIFIED_TABS, type PageRecord, type TabDefinition } from "../tabs/registry";
 import type { RecordNoun } from "@/lib/record-page";
@@ -490,7 +489,8 @@ export function milestoneBand(detail: IssueDetail): BandCell[] {
  * The page's tabs, in the page's order (Overview, Plan, Work, Map, Timeline, Activity,
  * Documents, Files, For agents for a feature; Overview, Work, Map, Readiness, Activity,
  * Documents, Files for a milestone): drawer tabs shown on the page, and the page's own
- * (detail/tabs/registry.ts `PAGE_TABS` says which, and why). Work counts the feature's tickets.
+ * (detail/tabs/registry.ts `PAGE_TABS` says which, and why). Work's count is the page's: the
+ * tickets under the feature among the rows it holds (`withWorkCount`).
  */
 export interface RecordTab {
   id: string;
@@ -505,9 +505,14 @@ export function recordTabs(detail: IssueDetail, kind: RecordKind): RecordTab[] {
   return PAGE_TABS.filter((definition) => definition.records.includes(record) && (definition.available?.(detail) ?? true)).map((definition) => {
     const component = definition.component ?? [...TABS, ...UNIFIED_TABS].find((candidate) => candidate.id === definition.from)?.component;
     if (!component) throw new Error(`no detail tab ${definition.from}`);
-    const count = definition.id === "work" ? featureWork(detail, statusCategory).total || null : (definition.count?.(detail) ?? null);
-    return { id: definition.id, label: definition.label, component, count };
+    return { id: definition.id, label: definition.label, component, count: definition.count?.(detail) ?? null };
   });
+}
+
+/** Work counts the feature's live tickets, the same ones its sections and summary list (sub-features and cancelled ones left out). */
+export function withWorkCount(tabs: readonly RecordTab[], tickets: ReadonlyArray<{ issue: { status: string; kind: string } }>, categoryOf: (status: string) => StatusCategory): RecordTab[] {
+  const count = tickets.filter((ticket) => ticket.issue.kind !== "epic" && ticket.issue.kind !== "idea" && categoryOf(ticket.issue.status) !== "cancelled").length;
+  return tabs.map((tab) => (tab.id === "work" ? { ...tab, count: count || null } : tab));
 }
 
 /** The page's tab for a tab asked by id (the address, the drawer): the asked one when the page has it, else Overview. */

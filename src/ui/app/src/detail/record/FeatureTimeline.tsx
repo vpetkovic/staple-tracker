@@ -14,14 +14,17 @@ import { AnalyticsTab } from "../tabs/AnalyticsTab";
 import { PlanTimeTab } from "../tabs/PlanTimeTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
 import type { TabProps } from "../tabs/registry";
-import { liveWorkOf } from "./feature-work-model";
-import { timelineRows, timelineSpan, type TimelineRow } from "./feature-timeline-model";
+import { featureWorkSections, liveWorkOf } from "./feature-work-model";
+import { localDay, timelineRows, timelineSpan, type TimelineRow } from "./feature-timeline-model";
 
 export function FeatureTimeline(props: TabProps) {
   const { detail } = props;
   const session = useSession();
-  const today = new Date().toISOString().slice(0, 10);
-  const rows = useMemo(() => timelineRows(detail, liveWorkOf(detail, session.issues.data), statusCategory, today), [detail, session.issues.data, today]);
+  const today = localDay();
+  const rows = useMemo(() => {
+    const issues = session.issues.data;
+    return timelineRows(detail, featureWorkSections(detail, issues, null, statusCategory), liveWorkOf(detail, issues), statusCategory, today);
+  }, [detail, session.issues.data, today]);
   const span = timelineSpan(rows, today);
   const Time = isIdeaDetail(detail) ? PlanTimeTab : AnalyticsTab;
   return (
@@ -35,7 +38,7 @@ export function FeatureTimeline(props: TabProps) {
         </div>
         {span === null ? (
           <p className="m-0 text-body text-text-secondary" data-timeline-empty="">
-            Nothing is planned or started yet. Plan dates on the Plan tab, or start a task.
+            {planRecordOf(detail) ? "Nothing is planned or started yet. Plan dates on the Plan tab, or start a task." : "Nothing has started yet."}
           </p>
         ) : (
           <div className="overflow-hidden rounded-xl border bg-surface-raised" role="list" aria-label="Timeline">

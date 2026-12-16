@@ -19,6 +19,7 @@ import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { LoadingState } from "@/views/ViewChrome";
 import type { TabProps } from "../tabs/registry";
+import { planRecordOf } from "../plan-record";
 import { stateGlyphModel } from "./record-model";
 import { workSummary, type PlannedRow, type WorkSection } from "./feature-work-model";
 import { startScaffold, useFeatureWork } from "./use-feature-work";
@@ -30,7 +31,7 @@ export function FeatureWork({ detail, workspace, onAuthError }: TabProps) {
   if (work.sections.length === 0) {
     return (
       <p className="m-0 text-body text-text-secondary" data-feature-work-empty="">
-        No work yet. Scaffold the plan, or add a task.
+        {planRecordOf(detail) ? "No work yet. Scaffold the plan, or add a task." : "No work yet. Add a task to it."}
       </p>
     );
   }

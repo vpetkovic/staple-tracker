@@ -61,11 +61,13 @@ beforeAll(async () => {
   ).id;
   const card = plan.capture({ title: "Card form", parent, maturity: "shaped", plan: { goal: "Enter a card.", breakdown: [row("F1", "Card element", "1d"), row("F2", "Inline errors", "1d", ["F1"]), row("F3", "Save the card", "1d", ["F1"])], acceptance: ["A card is saved"] } }, "vp", PERSON).id;
   const receipts = plan.capture({ title: "Receipts", parent, maturity: "shaped", plan: { goal: "Send a receipt.", breakdown: [row("R1", "Receipt template", "1d"), row("R2", "Send on payment", "4h", ["R1"])], acceptance: ["A receipt arrives"] } }, "vp", PERSON).id;
-  refs.receipts = receipts;
+  refs.receiptsId = receipts;
   plan.promote(parent, "vp", PERSON);
   plan.addQuestion(parent, "Keep the old checkout for a week?", "vp");
   plan.scaffold(card, plan.scaffoldPreview(card).fingerprint, "vp", PERSON);
   refs.parent = store.getIssue(parent).identifier;
+  // An unscaffolded idea is addressed by its idea number.
+  refs.receipts = store.getIssue(receipts).identifier;
   refs.card = store.getIssue(card).identifier;
   const tasks = store.listIssues({ parent: refs.card }) as Array<{ id: string; identifier: string; title: string }>;
   const task = (title: string) => tasks.find((candidate) => candidate.title === title)!;
@@ -197,6 +199,29 @@ describe.skipIf(Boolean(reason))("a feature page's tabs", () => {
     const drawer = page.locator("[data-detail-overlay]");
     await drawer.waitFor();
     await expect.poll(() => drawer.locator("[data-plan-primary]").first().textContent()).toBe("Accept shaped");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("with the experiment off, an idea's Scaffold in the drawer opens the preview on Plan, as it always did", async () => {
+    setUnified(false);
+    const { page, errors, close } = await open(`/?ws=acme&view=plan&issue=${refs.receipts}`);
+    const drawer = page.locator("[data-detail-overlay]");
+    await drawer.waitFor();
+    expect(await page.locator(PAGE).count()).toBe(0);
+    await drawer.locator('[role="tab"]', { hasText: "Documents" }).click();
+    await expect.poll(() => drawer.locator('[role="tab"][aria-selected="true"]').textContent()).toContain("Documents");
+    const primary = drawer.locator("[data-plan-primary]").first();
+    expect(await primary.textContent()).toBe("Scaffold epic and tasks…");
+    await primary.click();
+    await expect.poll(() => drawer.locator('[role="tab"][aria-selected="true"]').textContent()).toBe("Plan");
+    await expect.poll(() => drawer.locator("[data-plan-scaffold-confirm]").count()).toBe(1);
+    // Asked once: leaving Plan and coming back does not open it again.
+    await drawer.locator("[data-plan-scaffold-preview]").click();
+    await drawer.locator('[role="tab"]', { hasText: "Documents" }).click();
+    await drawer.locator('[role="tab"]', { hasText: "Plan" }).click();
+    await drawer.locator("[data-plan-scaffold-preview]").waitFor();
+    expect(await drawer.locator("[data-plan-scaffold-confirm]").count()).toBe(0);
     expect(errors).toEqual([]);
     await close();
   });

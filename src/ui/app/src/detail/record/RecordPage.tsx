@@ -64,11 +64,13 @@ import {
   recordKindOf,
   recordNoun,
   recordTabs,
+  withWorkCount,
   type BandCell,
   type RecordKind,
 } from "./record-model";
 import { detailsOpenByDefault, loadDetailsOpen, saveDetailsOpen } from "./details-pref";
 import { liveWorkOf } from "./feature-work-model";
+import { localDay } from "./feature-timeline-model";
 import { openQuestions } from "./feature-overview-model";
 import "./record.css";
 
@@ -184,7 +186,9 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
     });
   }, []);
 
-  const tabs = useMemo(() => recordTabs(detail, kind), [detail, kind]);
+  const rows = session.issues.data;
+  const live = useMemo(() => (kind === "feature" ? liveWorkOf(detail, rows) : null), [kind, detail, rows]);
+  const tabs = useMemo(() => (live ? withWorkCount(recordTabs(detail, kind), live, statusCategory) : recordTabs(detail, kind)), [detail, kind, live]);
   const active = pageTabFor(tabs, page.tab);
   // An address naming a tab this record does not have is corrected to the one shown.
   useEffect(() => {
@@ -279,12 +283,8 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
     return () => window.removeEventListener("keydown", onKey, true);
   }, [toggleDetails, onBackToDrawer, page.fromDrawer, tabs, selectTab]);
 
-  const today = new Date().toISOString().slice(0, 10);
-  const rows = session.issues.data;
-  const bandWork = useMemo(
-    () => (kind === "feature" ? { tickets: liveWorkOf(detail, rows), openQuestions: openQuestions(detail).length } : undefined),
-    [kind, detail, rows],
-  );
+  const today = localDay();
+  const bandWork = useMemo(() => (live ? { tickets: live, openQuestions: openQuestions(detail).length } : undefined), [live, detail]);
   const band = kind === "feature" ? featureBand(detail, statusCategory, today, bandWork) : milestoneBand(detail);
   const tabLabels = Object.fromEntries(tabs.map((entry) => [entry.id, entry.label]));
 

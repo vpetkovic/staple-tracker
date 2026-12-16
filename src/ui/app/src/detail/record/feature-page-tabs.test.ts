@@ -9,7 +9,7 @@ import type { IssueDetail, IssueRow, ScopedGraph, StatusCategory } from "@/lib/t
 import { detail, issue } from "../detail-fixture";
 import { featureWorkSections, liveWorkOf, plannedTotal, workSummary } from "./feature-work-model";
 import { goalAndAcceptance, overviewLayout, startedLists, whatShipped } from "./feature-overview-model";
-import { timelineRows, timelineSpan } from "./feature-timeline-model";
+import { localDay, timelineRows, timelineSpan } from "./feature-timeline-model";
 
 const CATEGORY: Record<string, StatusCategory> = {
   backlog: "unstarted",
@@ -164,7 +164,8 @@ describe("a feature's Work", () => {
       ["R2", "Send on payment", "4h", ["R1"]],
     ]);
     expect(receipts.standing).toBe("Shaped · 2 planned tasks · 1.5d");
-    expect(receipts.scaffold).toEqual({ ideaId: "sub-8", ref: "sub-8", held: null });
+    // It opens by its idea number.
+    expect(receipts.scaffold).toEqual({ ideaId: "sub-8", ref: "I-APP-8", held: null });
     expect(sections[1]!.scaffold).toBeNull();
     expect(workSummary(sections)).toBe("1 of 5 done · 2 planned");
   });
@@ -219,7 +220,7 @@ describe("a feature's Overview", () => {
 
 describe("a feature's Timeline", () => {
   const today = "2026-12-15";
-  const rowsOut = timelineRows(feature, liveWorkOf(feature, rows), categoryOf, today);
+  const rowsOut = timelineRows(feature, featureWorkSections(feature, rows, null, categoryOf), liveWorkOf(feature, rows), categoryOf, today);
 
   it("draws the feature and its sub-features with planned, actual and forecast, then its tasks with the days they ran", () => {
     const top = rowsOut[0]!;
@@ -234,6 +235,14 @@ describe("a feature's Timeline", () => {
     expect(notStarted.sentence).toBe("APP-7 Title APP-7, not started");
     // A cancelled task and a dropped sub-feature are not drawn.
     expect(rowsOut.some((r) => r.id === "t-12" || r.id === "sub-11")).toBe(false);
+  });
+
+  it("reads in Work's order: each sub-feature followed by its tasks", () => {
+    expect(rowsOut.map((r) => r.ref)).toEqual(["APP-1", "APP-2", "APP-3", "APP-6", "APP-7", "APP-5", "I-APP-8", "APP-9", "APP-10"]);
+  });
+
+  it("takes today from this computer's calendar", () => {
+    expect(localDay(new Date(2026, 0, 5, 23, 30))).toBe("2026-01-05");
   });
 
   it("spans every drawn day and today, and nothing when nothing is drawn", () => {

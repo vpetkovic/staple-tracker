@@ -17,6 +17,7 @@ import {
   recordIdentifiers,
   recordKindOf,
   recordTabs,
+  withWorkCount,
 } from "./record-model";
 
 const CATEGORY: Record<string, StatusCategory> = {
@@ -262,8 +263,10 @@ describe("the tabs", () => {
     expect(tabs.find((tab) => tab.id === "documents")!.count).toBe(2);
     expect(tabs.find((tab) => tab.id === "files")!.count).toBe(1);
     expect(tabs.find((tab) => tab.id === "activity")!.count).toBeNull();
-    // Work counts the feature's tickets, cancelled ones left out.
-    expect(tabs.find((tab) => tab.id === "work")!.count).toBe(4);
+    // Work counts the feature's live tickets, from the rows the page holds: sub-features and cancelled ones left out.
+    expect(tabs.find((tab) => tab.id === "work")!.count).toBeNull();
+    const counted = withWorkCount(tabs, [{ issue: { status: "done", kind: "task" } }, { issue: { status: "cancelled", kind: "task" } }, { issue: { status: "todo", kind: "epic" } }, { issue: { status: "todo", kind: "bug" } }], categoryOf);
+    expect(counted.find((tab) => tab.id === "work")!.count).toBe(2);
   });
 
   it("lands an unknown or absent tab on Overview, and maps the page's tab back to the drawer's", () => {
