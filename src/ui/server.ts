@@ -187,7 +187,7 @@ import {
 } from "../core/telemetry/budget-config.js";
 import { usagePollingStatus } from "../core/telemetry/polling/run.js";
 import { hideDraftIdentifiers } from "../core/plan.js";
-import { horizonTreeRecords } from "../core/plan-store.js";
+import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
@@ -1754,6 +1754,49 @@ export function startUiServer(options: UiOptions): UiHandle {
   async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
     const raw = await readRawBody(req);
     return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  }
+
+  /**
+   * `GET /api/plan` while the unified workflow is on. Every answer it gave before still holds, with
+   * plain epics added as features (`features`, `PlanStore.plainEpics`), and two reads beside it:
+   *
+   * - `scope=all`: the plan of every workspace this server shows, a section per workspace in the
+   *   order the server lists them, `{ scope: "all", workspaces: [{ workspace, prefix, plan }] }`.
+   *   It works with no workspace named and on a server with one workspace; a workspace where
+   *   planning is not set up is a section whose plan is not `enabled`. Never "name one with ws".
+   * - `summary=started`: the rail's started features (`PlanStore.startedFeatures`), at most four,
+   *   newest activity first, `{ features, more }`; with `scope=all` across every workspace, each
+   *   naming its `workspace`.
+   */
+  function unifiedPlan(url: URL): unknown {
+    // An empty parameter is one left out, as everywhere else the page's query strings reach.
+    const scope = url.searchParams.get("scope") || null;
+    const summary = url.searchParams.get("summary") || null;
+    const ws = url.searchParams.get("ws") || undefined;
+    if (scope !== null && scope !== "all") throw new StapleError("validation", `scope is "all" or left out; got "${scope}".`, { field: "scope" });
+    if (summary !== null && summary !== "started") throw new StapleError("validation", `summary is "started" or left out; got "${summary}".`, { field: "summary" });
+    if (scope === "all" && ws) throw new StapleError("validation", "Name a workspace with ws, or every workspace with scope=all, not both.", { field: "scope" });
+    if (scope === "all") {
+      const handles = allHandles();
+      if (summary === "started") {
+        const every: Array<StartedFeature & { workspace: string }> = handles.flatMap((h) =>
+          h.store.plan().allStartedFeatures().map((feature) => ({ ...feature, workspace: h.slug })),
+        );
+        every.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workspace.localeCompare(b.workspace) || a.id.localeCompare(b.id));
+        const rail: StartedFeatures = { features: every.slice(0, RAIL_FEATURE_LIMIT), more: Math.max(0, every.length - RAIL_FEATURE_LIMIT) };
+        return rail;
+      }
+      return { scope: "all", workspaces: handles.map((h) => ({ workspace: h.slug, prefix: h.prefix, plan: planWithFeatures(h.store.plan()) })) };
+    }
+    const plan = handleFor(ws).store.plan();
+    plan.assertEnabled();
+    return summary === "started" ? plan.startedFeatures() : planWithFeatures(plan);
+  }
+
+  /** A workspace's plan with its plain epics as features, while planning is set up there. */
+  function planWithFeatures(plan: PlanStore): PlanView | (PlanView & { features: PlainEpicFeature[] }) {
+    const view = plan.view();
+    return view.enabled ? { ...view, features: plan.plainEpics() } : view;
   }
 
   /**
@@ -6315,6 +6358,11 @@ export function startUiServer(options: UiOptions): UiHandle {
        * Each write answers the whole plan, and the idea's detail when it names one.
        */
       if (url.pathname === "/api/plan") {
+        // The unified workflow's reads (`unifiedPlan`); off, the route answers as it always has.
+        if (unifiedWorkflowOn()) {
+          json(res, 200, unifiedPlan(url));
+          return;
+        }
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         handle.store.plan().assertEnabled();
         json(res, 200, handle.store.plan().view());
@@ -6340,6 +6388,9 @@ export function startUiServer(options: UiOptions): UiHandle {
         const handle = handleFor((body.ws as string) ?? undefined);
         const plan = handle.store.plan();
         plan.assertEnabled();
+        // Every write answers the plan; with the unified workflow on it carries the plain epics too, so the page keeps them.
+        const unified = unifiedWorkflowOn();
+        const planAnswer = () => (unified ? planWithFeatures(plan) : plan.view());
         const actor = bodyActor(body);
         const person = { person: { via: "plan_view" } };
         const ref = body.ref as string;
@@ -6405,19 +6456,19 @@ export function startUiServer(options: UiOptions): UiHandle {
             // The plan files the person picked in the tray, by path: only ones discovery finds now are read.
             const paths = Array.isArray(body.paths) ? body.paths.filter((path): path is string => typeof path === "string") : [];
             const result = plan.importDiscovered(workspaceRootOf(handle.dbPath), paths, { horizon: optional<string | null>("horizon") ?? null, maturity: optional<string>("maturity") }, actor, person);
-            json(res, 200, { ...result, plan: plan.view(), idea: result.imported.length === 1 ? plan.detail(result.imported[0]!.idea.id) : null });
+            json(res, 200, { ...result, plan: planAnswer(), idea: result.imported.length === 1 ? plan.detail(result.imported[0]!.idea.id) : null });
             return;
           }
           case "/api/plan/files-ignore":
-            json(res, 200, { files: plan.ignoreDiscovered(workspaceRootOf(handle.dbPath), typeof body.path === "string" ? body.path : "", body.ignored !== false, actor, person), plan: plan.view(), idea: null });
+            json(res, 200, { files: plan.ignoreDiscovered(workspaceRootOf(handle.dbPath), typeof body.path === "string" ? body.path : "", body.ignored !== false, actor, person), plan: planAnswer(), idea: null });
             return;
           case "/api/plan/scaffold":
             // A preview writes nothing; the confirm creates what the preview showed.
             if (body.preview === true) {
-              json(res, 200, { plan: plan.view(), idea: plan.detail(ref), scaffold: plan.scaffoldPreview(ref) });
+              json(res, 200, { plan: planAnswer(), idea: plan.detail(ref), scaffold: plan.scaffoldPreview(ref) });
               return;
             }
-            json(res, 200, { scaffold: plan.scaffold(ref, typeof body.fingerprint === "string" ? body.fingerprint : null, actor, person), plan: plan.view(), idea: plan.detail(ref) });
+            json(res, 200, { scaffold: plan.scaffold(ref, typeof body.fingerprint === "string" ? body.fingerprint : null, actor, person), plan: planAnswer(), idea: plan.detail(ref) });
             return;
           case "/api/plan/decision":
             plan.addDecision(ref, (body.text as string) ?? "", actor);
@@ -6478,7 +6529,7 @@ export function startUiServer(options: UiOptions): UiHandle {
             json(res, 404, { error: "not found" });
             return;
         }
-        json(res, 200, { plan: plan.view(), idea: idea ? plan.detail(idea) : null });
+        json(res, 200, { plan: planAnswer(), idea: idea ? plan.detail(idea) : null });
         return;
       }
 

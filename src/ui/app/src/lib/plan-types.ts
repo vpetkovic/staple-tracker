@@ -182,6 +182,53 @@ export interface PlanData {
   today: string;
   horizons: HorizonData[];
   ideas: IdeaData[];
+  /** The plain epics as features; present only while the unified workflow is on. */
+  features?: PlainEpicFeatureData[];
+}
+
+/** A plain epic as a feature (`PlainEpicFeature`): an epic with no plan record, its state derived. */
+export interface PlainEpicFeatureData {
+  id: string;
+  identifier: string;
+  title: string;
+  kind: string;
+  status: string;
+  plan: null;
+  state: "started" | "shipped" | "dropped";
+  parentId: string | null;
+  horizonId: string | null;
+  leaves: number;
+  doneLeaves: number;
+  progress: number;
+  percent: number;
+  actual: { start: string | null; end: string | null };
+  lastActivityAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** `/api/plan?scope=all` while the unified workflow is on: a section per workspace. */
+export interface AllWorkspacesPlanData {
+  scope: "all";
+  workspaces: Array<{ workspace: string; prefix: string; plan: PlanData }>;
+}
+
+/** A started feature as the rail lists it (`StartedFeature`). */
+export interface StartedFeatureData {
+  id: string;
+  identifier: string | null;
+  number: string | null;
+  title: string;
+  percent: number;
+  lastActivityAt: string;
+  /** The workspace it is in, on a read of every workspace. */
+  workspace?: string;
+}
+
+/** `/api/plan?summary=started`: the rail's started features, capped, and how many more there are. */
+export interface StartedFeaturesData {
+  features: StartedFeatureData[];
+  more: number;
 }
 
 export interface LinkData {
