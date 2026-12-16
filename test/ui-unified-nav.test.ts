@@ -165,17 +165,25 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     expect(await page.locator("[data-nav-features]").innerText()).toContain("Checkout");
     expect(await page.locator("[data-nav-projects], [data-nav-action]").count()).toBe(0);
     await features.click();
-    await page.locator("[data-plan-choose]").waitFor();
+    // Not a dead end: every workspace's features on one page, a section each, and no card asking to pick one.
+    await page.locator("[data-plan-all]").waitFor();
     expect(param(page, "view")).toBe("plan");
     expect(await page.locator("h1").innerText()).toBe("Features");
-    // Not a dead end: "Features › Roadmap" asked here, then a workspace picked, opens its Roadmap.
+    expect(await page.locator("[data-plan-choose]").count()).toBe(0);
+    await expect.poll(() => page.locator("[data-plan-workspace-header]").count(), { timeout: 10_000 }).toBe(2);
+    // "Features › Roadmap" asked here switches this page to it, still on All workspaces.
     await page.locator("[data-top-search]").click();
     await page.keyboard.type("features roadmap");
     await page.keyboard.press("Enter");
-    await page.locator('[data-plan-choose-workspace="globex"]').click();
-    await expect.poll(() => param(page, "ws"), { timeout: 10_000 }).toBe("globex");
-    expect(param(page, "view")).toBe("plan");
     await expect.poll(() => param(page, "plan-lens"), { timeout: 10_000 }).toBe("horizons");
+    expect(param(page, "ws")).toBeNull();
+    expect(param(page, "view")).toBe("plan");
+    await page.locator('[data-plan-lens-on="horizons"]').waitFor();
+    // Each workspace's plain epic is a feature on its Roadmap, under Not scheduled, which starts folded.
+    expect(await page.locator("[data-plan-feature]").count()).toBe(0);
+    await page.locator('[data-plan-workspace="globex"] [data-plan-sub-horizon="none"] [data-plan-sub-fold]').click();
+    await expect.poll(() => page.locator('[data-plan-workspace="globex"] [data-plan-feature]').innerText(), { timeout: 10_000 }).toContain("Checkout: one page (globex)");
+    expect(await page.locator('[data-plan-workspace="globex"] [data-plan-no-plan]').count()).toBe(1);
     await page.goto(`${at(hub)}/?view=tasks&token=${hub.token}`);
     await page.locator("[data-nav-item]").first().waitFor();
     // ⌘K: "horizons" finds Features › Roadmap and says what it was called.

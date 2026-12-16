@@ -118,13 +118,13 @@ export interface TreeHeaderWords {
   needsYou: string | null;
 }
 
-export function treeHeader(horizon: Pick<HorizonData, "memberCount" | "records" | "needsYou">): TreeHeaderWords {
+export function treeHeader(horizon: Pick<HorizonData, "memberCount" | "records" | "needsYou">, noun = "idea"): TreeHeaderWords {
   const { records } = horizon;
   const states = (["shipped", "started", "shaped", "exploring", "raw"] as const)
     .filter((state) => records[state] > 0)
     .map((state) => `${records[state]} ${state}`);
   return {
-    records: planCounts(horizon),
+    records: planCounts(horizon, noun),
     states: states.length > 0 ? states.join(" · ") : null,
     needsYou: horizon.needsYou > 0 ? `Needs you: ${horizon.needsYou}` : null,
   };
