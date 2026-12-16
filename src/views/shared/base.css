@@ -238,13 +238,14 @@ body {
 /* The bar: what the card is on the left, its tools on the right. */
 .card-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-height: 28px;
 }
 
 .card-bar-lead {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -260,7 +261,11 @@ body {
 
 .card-tools {
   flex: none;
+  max-width: 100%;
+  margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
 }
