@@ -86,9 +86,9 @@ import {
 } from "./tab-scroll";
 import { DetailTabStrip } from "./tabs/DetailTabStrip";
 import { onOpenDetailTab, takeArrivalTab, visibleTabs } from "./tabs/registry";
-import { drawerTabOf, noteDrawerTab, openPageFromDrawer } from "@/lib/record-page";
+import { openPageFromDrawer } from "@/lib/record-page";
 import { isTyping } from "@/lib/keyboard";
-import { pageTabFor, recordKindOf, recordTabs } from "./record/record-model";
+import { recordKindOf } from "./record/record-model";
 
 export function IssueDetailPanel({
   selection,
@@ -162,7 +162,8 @@ export function IssueDetailPanel({
   }, [onRecord, detail, recordKind, selection.workspace, selection.ref]);
   const openPage = useMemo(() => {
     if (!detail || recordKind === null || sheet) return null;
-    return () => openPageFromDrawer(pageTabFor(recordTabs(detail, recordKind), drawerTabOf(detail.issue.id)));
+    // Every page opens on Overview (the epic's ruling), whichever tab the drawer was on.
+    return () => openPageFromDrawer();
   }, [detail, recordKind, sheet]);
   // Cmd or Ctrl+Enter, anywhere in the drawer but a field: the page. The drawer holds the focus
   // (Radix traps it), so a key on the window is a key in the drawer.
@@ -998,8 +999,6 @@ function DetailTabs({
   const tabs = visibleTabs(detail);
   const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
   const stuck = useStuck(sentinelRef);
-  // Open page opens on the tab the drawer is on (lib/record-page.ts).
-  useEffect(() => noteDrawerTab(detail.issue.id, active), [detail.issue.id, active]);
 
   // Before paint: a stuck strip stays stuck, and the new tab starts right under it.
   useLayoutEffect(() => {

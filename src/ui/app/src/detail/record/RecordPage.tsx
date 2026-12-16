@@ -35,6 +35,7 @@ import {
   type RecordPageState,
 } from "@/lib/record-page";
 import { selectionTarget, useSession, type Selection } from "@/lib/session";
+import { withIssue } from "@/lib/issue-url";
 import { statusCategory } from "@/lib/settings";
 import type { IssueDetail } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
@@ -42,7 +43,7 @@ import { cn } from "@/lib/utils";
 import { ErrorState } from "@/views/ViewChrome";
 import { ActionRefusal, GateSection, OverflowMenu, PrimaryAction, useIssueActions, type IssueActionsController } from "../IssueActions";
 import { Properties, useQueueAhead } from "../IssueDetailPanel";
-import { OpenPlanAction, opensPlan } from "../MilestoneParts";
+import { opensPlan } from "../MilestoneParts";
 import { PlanOverflow, PlanPrimary } from "../PlanActions";
 import { EmptyValue, PropertyList, PropertyRow } from "../PropertyGrid";
 import { RelativeTime } from "../parts";
@@ -89,11 +90,13 @@ export function RecordPage({ selection, page }: { selection: Selection; page: Re
     if (detail && kind === null) leaveRecordPage();
   }, [detail, kind]);
 
-  // The top bar's crumb names the record once it has loaded.
+  // The top bar's crumb names the record once it has loaded; when it cannot load, the crumb still returns to Features.
   const title = detail ? (planRecordOf(detail)?.idea.title ?? detail.issue.title) : null;
+  const failed = state.kind === "error";
   useEffect(() => {
     if (title !== null && kind !== null) setRecordPageCrumb({ title, noun: recordNoun(kind) });
-  }, [title, kind]);
+    else if (failed) setRecordPageCrumb({ title: selection.ref, noun: "Features" });
+  }, [title, kind, failed, selection.ref]);
 
   // The page takes focus when it opens, so the keyboard is on it and not on the list beneath.
   const frameRef = useRef<HTMLElement>(null);
@@ -229,11 +232,14 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   }, []);
 
   const idea = isIdeaDetail(detail);
+  const hub = session.mode === "hub";
+  const shown = session.selection;
   const onBackToDrawer = useCallback(() => {
     const drawerTab = drawerTabFor(visibleTabs(detail), active, idea);
     if (drawerTab) openTabOnArrival(detail.issue.identifier, drawerTab);
-    backToDrawer();
-  }, [detail, active, idea]);
+    // The address names the record the drawer opens on, whichever the page started from.
+    backToDrawer((href) => (shown ? withIssue(href, shown, hub) : href));
+  }, [detail, active, idea, shown, hub]);
 
   // The page's keys: D shows or hides Details, 1 to 9 choose a tab, Escape returns to the drawer it came from.
   useEffect(() => {
@@ -460,7 +466,8 @@ function Chips({ detail }: { detail: IssueDetail }) {
 /** The record's one primary action, where its state offers one. */
 function Primary({ detail, controller }: { detail: IssueDetail; controller: IssueActionsController }) {
   if (isIdeaDetail(detail)) return <PlanPrimary workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} />;
-  if (opensPlan(detail)) return <OpenPlanAction workspace={detail.workspace} identifier={detail.issue.identifier} />;
+  // An open milestone's drawer offers its section on Milestones; on its own page there is nowhere to go.
+  if (opensPlan(detail)) return null;
   return <PrimaryAction detail={detail} controller={controller} onReview={() => {}} />;
 }
 
@@ -533,12 +540,13 @@ function DetailsPanel({ detail, kind }: { detail: IssueDetail; kind: RecordKind 
 
 /**
  * A dialog, menu, select or popover open over the page owns the keys. Asked by open state, not by
- * presence: the drawer this page widened from is still in the DOM for its closing animation.
+ * presence: the drawer this page widened from is still in the DOM for its closing animation. A
+ * tooltip owns nothing: it opens on focus and on hover, and the keys are the page's then too.
  */
 function surfaceOpen(): boolean {
   return (
     document.querySelector(
-      "[role='dialog'][data-state='open'], [role='alertdialog'][data-state='open'], [role='menu'], [data-slot='dropdown-menu-content'], [data-slot='select-content'], [data-slot='popover-content'], [data-slot='tooltip-content']",
+      "[role='dialog'][data-state='open'], [role='alertdialog'][data-state='open'], [role='menu'], [data-slot='dropdown-menu-content'], [data-slot='select-content'], [data-slot='popover-content']",
     ) !== null
   );
 }

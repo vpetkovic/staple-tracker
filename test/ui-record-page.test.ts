@@ -48,10 +48,11 @@ beforeAll(async () => {
   // A plain epic, started: two tasks, one done.
   const checkout = store.createIssue({ title: "Checkout: one page", kind: "epic" });
   const form = store.createIssue({ title: "Card form", parent: checkout.identifier });
-  store.createIssue({ title: "Receipt email", parent: checkout.identifier });
+  refs.openTask = store.createIssue({ title: "Receipt email", parent: checkout.identifier }).identifier;
   store.updateIssue(form.id, { status: "done" }, "agent");
   refs.plain = checkout.identifier;
   refs.task = form.identifier;
+  refs.loose = store.createIssue({ title: "Refund flow" }).identifier;
   // A shaped idea promoted to an epic: it keeps its idea number.
   const plan = store.plan();
   const idea = plan.capture({ title: "Audit log", maturity: "shaped", brief: "Who changed what", plan: READY_PLAN }, "vp", { person: { via: "plan_view" } }).id;
@@ -68,6 +69,8 @@ beforeAll(async () => {
   store.updateIssue(member.id, { status: "done" }, "agent");
   store.milestones().markCriterion(milestoneId, 1, { verdict: "met", evidence: [member.identifier] }, "vp");
   refs.milestone = store.getIssue(milestoneId).identifier;
+  // The plain epic is in the milestone too: its page has the milestone chip.
+  store.milestones().addMember(milestoneId, checkout.identifier, {}, "vp");
   ws.store.db.close();
   hub = startUiServer({ port: 0, hub: true });
   await once(hub.server, "listening");
@@ -125,6 +128,11 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     expect(await page.locator(`${PAGE} [data-rung="started"]`).textContent()).toContain("1 of 2 tasks");
     expect(await page.locator(`${PAGE} [data-rung="shipped"]`).getAttribute("data-rung-status")).toBe("ahead");
     expect(await page.locator(`${PAGE} [data-rung="raw"]`).count()).toBe(0);
+    // The rungs spread across the track, and the current one's name and caption are drawn, not squeezed out.
+    const started = await page.locator(`${PAGE} [data-rung="started"] [data-track-step]`).boundingBox();
+    expect(started!.width).toBeGreaterThan(60);
+    const track = await page.locator(`${PAGE} [data-state-track] ol`).boundingBox();
+    expect(track!.width).toBeGreaterThan(600);
     // The band: every figure has its label.
     const progress = page.locator(`${PAGE} [data-band-cell="progress"]`);
     expect(await progress.locator("dd").textContent()).toBe("50%");
@@ -142,6 +150,12 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     expect(await details.textContent()).toContain("State");
     expect(await details.textContent()).toContain("Started");
     await page.reload();
+    await page.locator(`${PAGE} [data-record-details]`).waitFor();
+    // D still answers while a tooltip is open (the toggle's own, on focus).
+    await page.locator(`${PAGE} [data-record-details-toggle]`).focus();
+    await page.keyboard.press("d");
+    await expect.poll(() => page.locator(`${PAGE} [data-record-details]`).count()).toBe(0);
+    await page.keyboard.press("d");
     await page.locator(`${PAGE} [data-record-details]`).waitFor();
     await page.locator(`${PAGE} [data-record-details-toggle]`).click();
     await expect.poll(() => page.locator(`${PAGE} [data-record-details]`).count()).toBe(0);
@@ -175,7 +189,7 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     await close();
   });
 
-  it("widens from the drawer on its tab, and Back, Escape and Back to drawer return to the drawer", async () => {
+  it("widens from the drawer onto Overview, and Back, Escape and Back to drawer return to the drawer", async () => {
     setUnified(true);
     const { page, errors, close } = await open(`/?ws=acme&view=tasks`);
     await page.locator(`[data-identifier="${refs.plain}"]`).first().click();
@@ -186,13 +200,14 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     const openPage = drawer.locator("[data-detail-open-page]");
     await openPage.waitFor();
     expect(await drawer.locator('[aria-label="Expand to full screen"]').count()).toBe(0);
-    // On the drawer's tab.
+    // Whatever tab the drawer is on, the page opens on Overview (every page does).
     await drawer.getByRole("tab", { name: /Activity/ }).click();
     await openPage.click();
     await page.locator(PAGE).waitFor();
     expect(await page.locator(PAGE).getAttribute("data-enter")).toBe("drawer");
     await expect.poll(() => param(page, "page")).toBe("full");
-    expect(param(page, "tab")).toBe("activity");
+    expect(param(page, "tab")).toBe("overview");
+    expect(await activeTab(page)).toBe("Overview");
     expect(param(page, "issue")).toBe(refs.plain);
     await expect.poll(() => page.locator("[data-detail-overlay]").count()).toBe(0);
     // Browser Back: the drawer again, the list beneath.
@@ -220,7 +235,16 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     await page.locator("[data-detail-overlay]").waitFor();
     await expect.poll(() => page.locator('[data-detail-overlay] [role="tab"][aria-selected="true"]').textContent()).toContain("Files");
     expect(param(page, "page")).toBeNull();
-    // A task keeps the expand toggle and no Open page.
+    // From the page, another record (its milestone); Back to drawer shows that record and the address says so.
+    await page.keyboard.press("Control+Enter");
+    await page.locator(PAGE).waitFor();
+    await page.locator(`${PAGE} [data-record-chip="milestone"]`).click();
+    await expect.poll(() => param(page, "issue")).toBe(refs.milestone);
+    await page.locator(`${PAGE}[data-record-page="milestone"]`).waitFor();
+    await page.locator("[data-record-back-to-drawer]").click();
+    await page.locator("[data-detail-overlay][data-state='open']").waitFor();
+    await expect.poll(() => param(page, "issue")).toBe(refs.milestone);
+    expect(param(page, "page")).toBeNull();
     await page.keyboard.press("Escape");
     await expect.poll(() => page.locator("[data-detail-overlay]").count()).toBe(0);
     expect(errors).toEqual([]);
@@ -263,6 +287,45 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     await expect.poll(() => page.locator(PAGE).count()).toBe(0);
     await expect.poll(() => param(page, "issue")).toBeNull();
     expect(param(page, "page")).toBeNull();
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("says when there is no record at the address, and the crumb still returns", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(`/?ws=acme&view=tasks&issue=ACM-999&page=full`);
+    await page.locator(`${PAGE} [data-record-not-found]`).waitFor();
+    expect(await page.locator(`${PAGE} [data-record-not-found]`).textContent()).toContain("No feature at this address");
+    await page.locator("[data-record-crumb]").click();
+    await expect.poll(() => page.locator(PAGE).count()).toBe(0);
+    await expect.poll(() => param(page, "view")).toBe("plan");
+    expect(param(page, "issue")).toBeNull();
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("opens a feature row as the drawer with no flash of the stored full mode", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(`/?ws=acme&view=tasks`);
+    await page.evaluate(() => localStorage.setItem("staple:detail-mode", "full"));
+    await page.reload();
+    await page.locator("[data-shell]").waitFor();
+    await page.evaluate(() => {
+      (window as unknown as { __modes: string[] }).__modes = [];
+      new MutationObserver(() => {
+        const mode = document.querySelector("[data-detail-overlay]")?.getAttribute("data-mode");
+        if (mode) (window as unknown as { __modes: string[] }).__modes.push(mode);
+      }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mode"] });
+    });
+    await page.locator(`[data-identifier="${refs.plain}"]`).first().click();
+    await page.locator("[data-detail-open-page]").waitFor();
+    const modes = await page.evaluate(() => (window as unknown as { __modes: string[] }).__modes);
+    expect(modes.length).toBeGreaterThan(0);
+    expect(modes.every((mode) => mode === "drawer")).toBe(true);
+    // A task keeps the stored full mode.
+    await page.keyboard.press("Escape");
+    await page.locator(`[data-identifier="${refs.loose}"]`).first().click();
+    await expect.poll(() => page.locator("[data-detail-overlay]").getAttribute("data-mode")).toBe("full");
     expect(errors).toEqual([]);
     await close();
   });

@@ -17,7 +17,7 @@ import type { IdeaData, IdeaState } from "@/lib/plan-types";
 import type { IssueDetail, StatusCategory } from "@/lib/types";
 import { formatEffort } from "@/lib/forecast-text";
 import { horizonPlanOf, isIdeaDetail, planRecordOf } from "../plan-record";
-import { TABS, type TabDefinition } from "../tabs/registry";
+import { PAGE_TABS, TABS, type PageRecord, type TabDefinition } from "../tabs/registry";
 import type { RecordNoun } from "@/lib/record-page";
 
 export type RecordKind = "feature" | "milestone";
@@ -449,35 +449,14 @@ export interface RecordTab {
   count: number | null;
 }
 
-const tab = (id: string): TabDefinition => {
-  const found = TABS.find((definition) => definition.id === id);
-  if (!found) throw new Error(`no detail tab ${id}`);
-  return found;
-};
-
+/** The page's tabs for this record, from the registry's `PAGE_TABS` (detail/tabs/registry.ts). */
 export function recordTabs(detail: IssueDetail, kind: RecordKind): RecordTab[] {
-  const documents = detail.documents.length || null;
-  const files = detail.attachments.length || null;
-  const entry = (id: string, label: string, count: number | null = null, as: string = id): RecordTab => ({
-    id: as,
-    label,
-    component: tab(id).component,
-    count,
+  const record: PageRecord = kind === "milestone" ? "milestone" : isIdeaDetail(detail) ? "idea" : "feature";
+  return PAGE_TABS.filter((definition) => definition.records.includes(record) && (definition.available?.(detail) ?? true)).map((definition) => {
+    const shown = TABS.find((candidate) => candidate.id === definition.from);
+    if (!shown) throw new Error(`no detail tab ${definition.from}`);
+    return { id: definition.id, label: definition.label, component: shown.component, count: definition.count?.(detail) ?? null };
   });
-  const shared = [entry("activity", "Activity"), entry("documents", "Documents", documents), entry("files", "Files", files)];
-  if (kind === "milestone") return [entry("overview", "Overview"), entry("relations", "Connections"), ...shared];
-  if (isIdeaDetail(detail)) {
-    // An idea's plan is its overview until it is promoted: the brief, the questions, the decisions.
-    return [entry("plan", "Overview", null, "overview"), entry("idea-connections", "Connections"), entry("plan-time", "Time"), ...shared, entry("idea-agent", "For agents")];
-  }
-  return [
-    entry("overview", "Overview"),
-    ...(planRecordOf(detail) ? [entry("plan", "Plan")] : []),
-    entry("relations", "Connections"),
-    entry("analytics", "Time"),
-    ...shared,
-    entry("agent", "For agents"),
-  ];
 }
 
 /** The page's tab for a tab asked by id (the address, the drawer): the asked one when the page has it, else Overview. */

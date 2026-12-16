@@ -11,7 +11,7 @@
  * ── HISTORY ───────────────────────────────────────────────────────────────────────────────
  *
  *   Open page, from the drawer — pushes one overlay entry (lib/back-to-close.ts) that adds
- *     `page=full&tab=<the drawer's tab>`. Back, Back to drawer and Escape step back past it, so
+ *     `page=full&tab=overview`: every page opens on Overview. Back, Back to drawer and Escape step back past it, so
  *     the drawer is on screen again over the list it was opened from.
  *   A link that names the page — opens it; there is no drawer behind it to go back to.
  *   A tab — rewrites `tab=` in place.
@@ -120,11 +120,8 @@ export function syncRecordPageFromUrl(search: string): void {
   set({ tab: asked.tab, fromDrawer: entry !== null, entry, crumb: null });
 }
 
-/**
- * Open page, from the drawer: the page on the tab the drawer was on, and one Back step that
- * returns to the drawer.
- */
-export function openPageFromDrawer(tab: string): void {
+/** Open page, from the drawer: the page, on Overview, and one Back step that returns to the drawer. */
+export function openPageFromDrawer(tab: string = FIRST_TAB): void {
   set({ tab, fromDrawer: true, entry: null, crumb: null });
   afterHistorySettles(() => {
     // Closed again before the history was free: nothing to push.
@@ -144,14 +141,23 @@ export function askRecordPage(tab: string = FIRST_TAB): void {
  * Back to drawer (the button, Escape): out of the page's entry when it is still there, so
  * Forward can bring the page back; otherwise the parameters go in place.
  */
-export function backToDrawer(): void {
+export function backToDrawer(rewrite: (href: string) => string = (href) => href): void {
   const was = state;
   set(null);
   if (was?.entry && overlayEntryIsOpen(was.entry)) {
     popOverlay(was.entry);
+    /*
+     * The drawer's entry still names the record the drawer was opened on; the page may have moved
+     * to another since (its parent, its milestone). Once the step back lands, the address names
+     * the record the drawer shows.
+     */
+    afterHistorySettles(() => {
+      const href = rewrite(window.location.href);
+      if (href !== window.location.href) replaceUrl(href);
+    });
     return;
   }
-  afterHistorySettles(() => replaceUrl(withRecordPage(window.location.href, null)));
+  afterHistorySettles(() => replaceUrl(rewrite(withRecordPage(window.location.href, null))));
 }
 
 /**
@@ -186,23 +192,9 @@ export function setRecordPageCrumb(crumb: RecordPageState["crumb"]): void {
   set({ ...state, crumb });
 }
 
-// ---------------------------------------------------------------- the drawer's tab
-
-/** The tab the drawer shows now, per issue id: Open page opens on it. */
-let drawerTab: { id: string; tab: string } | null = null;
-
-export function noteDrawerTab(issueId: string, tab: string): void {
-  drawerTab = { id: issueId, tab };
-}
-
-export function drawerTabOf(issueId: string): string | null {
-  return drawerTab?.id === issueId ? drawerTab.tab : null;
-}
-
 /** For tests: forget everything. */
 export function resetRecordPageForTests(): void {
   state = null;
-  drawerTab = null;
   pageEntries.clear();
   for (const listener of listeners) listener();
 }

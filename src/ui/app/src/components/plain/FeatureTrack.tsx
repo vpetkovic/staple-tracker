@@ -14,7 +14,7 @@
  * verify again an amber ring and the words in its tooltip.
  */
 import { Check, Flag } from "lucide-react";
-import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -33,11 +33,12 @@ function onArrows(event: KeyboardEvent<HTMLElement>): void {
   next.focus();
 }
 
-function RungMark({ status }: { status: Rung["status"] }) {
+function RungMark({ status, done = false }: { status: Rung["status"]; done?: boolean }) {
   const base = "relative flex size-3.5 shrink-0 items-center justify-center rounded-full forced-color-adjust-none";
   if (status === "passed") {
+    // Shipped: all five in the done green.
     return (
-      <span aria-hidden className={cn(base, "bg-text-tertiary text-card")}>
+      <span aria-hidden className={cn(base, done ? "bg-[var(--status-task-done)] text-white" : "bg-text-tertiary text-card")}>
         <Check className="size-2.5" strokeWidth={3} />
       </span>
     );
@@ -92,39 +93,40 @@ const STEP_CLASS =
 /** A feature's state track. `onTab` opens the tab a rung's popover links to. */
 export function StateTrack({ model, onTab, tabLabels }: { model: FeatureTrackModel; onTab: (tab: string) => void; tabLabels: Record<string, string> }) {
   const rungs = model.noPlan ? model.rungs.slice(3) : model.rungs;
-  const ref = useRef<HTMLOListElement>(null);
+  const shippedNow = model.rungs[4]?.status === "current";
   const link = (tab: string | null) => (tab && tabLabels[tab] ? { label: `Open ${tabLabels[tab]}`, onClick: () => onTab(tab) } : null);
+  /** The line to the next rung: it takes the rest of the rung's share, so rungs sit evenly whatever their captions. */
+  const joiner = <span aria-hidden className="mx-2 mt-[13px] h-px min-w-4 flex-1 bg-border" />;
   const items: ReactNode[] = [];
   if (model.noPlan) {
     items.push(
-      <li key="no-plan" className="flex min-w-0 flex-[3] items-center" data-rung="no-plan">
+      <li key="no-plan" className="flex min-w-0 flex-[3] items-start" data-rung="no-plan">
         <StepPopover
           title="No plan"
           body={model.noPlan.about}
           link={null}
           trigger={
-            <button type="button" data-track-step="" className={cn(STEP_CLASS, "w-full items-center")} aria-label="Raw, Exploring and Shaped: no plan">
-              <span aria-hidden className="h-3.5 min-w-6 flex-1 rounded-full border-[1.5px] border-dashed border-text-tertiary" />
-              <span className="shrink-0 text-caption text-text-tertiary">No plan</span>
+            <button type="button" data-track-step="" className={cn(STEP_CLASS, "min-w-0 flex-1 items-center")} aria-label="Raw, Exploring and Shaped: no plan">
+              <span aria-hidden className="h-3.5 min-w-8 flex-1 rounded-full border-[1.5px] border-dashed border-text-tertiary" />
+              <span className="shrink-0 text-caption whitespace-nowrap text-text-tertiary">No plan</span>
             </button>
           }
         />
+        {joiner}
       </li>,
     );
   }
   rungs.forEach((rung, index) => {
     const current = rung.status === "current";
-    const started = current && rung.id === "started";
-    const shipped = rung.status === "current" && rung.id === "shipped";
+    const last = index === rungs.length - 1;
     items.push(
       <li
         key={rung.id}
         aria-current={current ? "step" : undefined}
         data-rung={rung.id}
         data-rung-status={rung.status}
-        className={cn("flex min-w-0 flex-1 items-start", index === rungs.length - 1 && "flex-none")}
+        className={cn("flex items-start", last ? "flex-none" : "min-w-0 flex-1")}
       >
-        {index > 0 || model.noPlan ? <span aria-hidden className="mx-1 mt-[13px] h-px min-w-3 flex-1 bg-border" /> : null}
         <StepPopover
           title={rung.name}
           body={rung.about}
@@ -133,34 +135,47 @@ export function StateTrack({ model, onTab, tabLabels }: { model: FeatureTrackMod
             <button
               type="button"
               data-track-step=""
-              className={cn(STEP_CLASS, started && "text-[var(--status-task-in_progress)]", shipped && "text-[var(--status-task-done)]")}
+              className={cn(
+                STEP_CLASS,
+                "shrink-0",
+                current && rung.id === "started" && "text-[var(--status-task-in_progress)]",
+                shippedNow && "text-[var(--status-task-done)]",
+              )}
               aria-label={[rung.name, rung.caption].filter(Boolean).join(", ")}
             >
               <span className="mt-0.5">
-                <RungMark status={rung.status} />
+                <RungMark status={shippedNow ? "passed" : rung.status} done={shippedNow} />
               </span>
-              <span className="flex min-w-0 flex-col leading-tight">
-                <span className={cn("truncate text-label", current ? "font-semibold text-foreground" : rung.status === "passed" ? "font-medium text-foreground" : "font-medium text-text-secondary")}>
+              <span className="flex flex-col leading-tight whitespace-nowrap">
+                <span className={cn("text-label", current ? "font-semibold text-foreground" : rung.status === "passed" ? "font-medium text-foreground" : "font-medium text-text-secondary")}>
                   {rung.name}
                 </span>
-                {rung.caption ? <span className="truncate text-caption text-text-tertiary">{rung.caption}</span> : null}
+                {rung.caption ? <span className="text-caption text-text-tertiary">{rung.caption}</span> : null}
               </span>
             </button>
           }
         />
+        {last ? null : joiner}
       </li>,
     );
   });
   return (
-    <div className="flex min-w-0 items-center gap-3" data-state-track="" data-no-plan={model.noPlan ? "" : undefined}>
-      <ol ref={ref} aria-label={model.summary} onKeyDown={onArrows} className="m-0 flex w-full max-w-[720px] min-w-0 list-none items-start p-0">
-        {items}
-      </ol>
-      {model.dropped ? (
-        <span className="shrink-0 text-label font-medium text-text-secondary" data-track-dropped="">
-          Dropped{model.dropped.on ? ` ${model.dropped.on}` : ""}
-        </span>
-      ) : null}
+    <div className="w-full min-w-0" data-state-track="" data-no-plan={model.noPlan ? "" : undefined}>
+      {/* On a phone the compact form: the glyph and the state in words. */}
+      <p className="m-0 flex items-center gap-2 text-label md:hidden" data-track-compact="">
+        <TrackGlyph model={model} />
+        <span className="text-text-secondary">{model.summary.replace(/^State: /, "")}</span>
+      </p>
+      <div className="flex items-center gap-3 max-md:hidden">
+        <ol aria-label={model.summary} onKeyDown={onArrows} className="m-0 flex w-full max-w-[720px] min-w-0 list-none items-start p-0">
+          {items}
+        </ol>
+        {model.dropped ? (
+          <span className="shrink-0 text-label font-medium text-text-secondary" data-track-dropped="">
+            Dropped{model.dropped.on ? ` ${model.dropped.on}` : ""}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }

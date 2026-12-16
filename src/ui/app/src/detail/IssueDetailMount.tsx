@@ -69,6 +69,9 @@ import { neighbours, type NavTarget } from "./navigation";
 import "./detail.css";
 
 /** `window.localStorage` can throw on ACCESS, not just on use, when site data is blocked. */
+/** The kinds a record page shows (a horizon is a milestone too, and the panel corrects that once it loads). */
+const RECORD_KINDS: ReadonlySet<string> = new Set(["idea", "epic", "milestone"]);
+
 function safeStorage(): Storage | undefined {
   try {
     return window.localStorage;
@@ -288,7 +291,19 @@ export function IssueDetailMount() {
   /** The panel's answer: the open ticket is a feature or a milestone (reported only while unified). */
   const [record, setRecord] = useState<{ key: string; record: boolean } | null>(null);
   const selectionKey = selection ? `${selection.workspace}:${selection.ref}` : null;
-  const isRecord = unified && record !== null && record.key === selectionKey && record.record;
+  /*
+   * Until the panel has loaded and said, the row the ticket was opened from answers: a feature or
+   * a milestone row opens straight into the drawer, never through a flash of the stored full mode.
+   */
+  const rows = session.issues.data;
+  const guessed = useMemo(() => {
+    if (!unified || selection === null || !rows) return false;
+    const row = rows.find((entry) => entry.workspace === selection.workspace && (entry.issue.identifier === selection.ref || entry.issue.id === selection.ref));
+    if (row) return RECORD_KINDS.has(row.issue.kind);
+    // Not a list row: an idea opened from the plan by its id, or a stored key.
+    return selection.ref.startsWith("~") || /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(selection.ref);
+  }, [unified, selection, rows]);
+  const isRecord = unified && (record !== null && record.key === selectionKey ? record.record : guessed);
   const presentation = presentationFor(useViewportWidth(), isRecord ? "drawer" : mode);
   /*
    * Back to the drawer from the page: the focus goes to the drawer, not with the page that held it

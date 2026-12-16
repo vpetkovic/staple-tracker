@@ -125,6 +125,50 @@ export function visibleTabs(detail: IssueDetail): TabDefinition[] {
   return TABS.filter((tab) => tab.available?.(detail) ?? true);
 }
 
+/**
+ * THE RECORD PAGE'S TABS (unified workflow, detail/record/RecordPage.tsx): a feature's and a
+ * milestone's page, in the page's order. Overview is always first and every page opens on it.
+ * A page tab is a drawer tab shown on the page (`from`), under the page's id and label, for the
+ * records it applies to; a tab of the page's own registers here the same way.
+ *
+ *   Feature:   Overview, Plan, Work, Map, Timeline, Activity, Documents, Files, For agents
+ *   Milestone: Overview, Work, Map, Readiness, Activity, Documents, Files
+ *
+ * Until a feature's Work, Map and Timeline and a milestone's Work, Map and Readiness exist,
+ * Connections stands where the Map goes and Time where the Timeline goes, under their own
+ * names. External links stay a tab while there are any, until the Details panel carries them.
+ */
+export type PageRecord = "feature" | "idea" | "milestone";
+
+export interface PageTabDefinition {
+  /** The page's id: what `tab=` says. Stable; never rename. */
+  id: string;
+  label: string;
+  /** The drawer tab it shows. */
+  from: string;
+  /** Which records have it: a promoted or plain epic is a `feature`, an unpromoted idea an `idea`. */
+  records: readonly PageRecord[];
+  available?: (detail: IssueDetail) => boolean;
+  count?: (detail: IssueDetail) => number | null;
+}
+
+export const PAGE_TABS: readonly PageTabDefinition[] = [
+  { id: "overview", label: "Overview", from: "overview", records: ["feature", "milestone"] },
+  // An idea's plan is its overview until it is promoted: the brief, the questions, the decisions.
+  { id: "overview", label: "Overview", from: "plan", records: ["idea"] },
+  { id: "plan", label: "Plan", from: "plan", records: ["feature"], available: (detail) => planRecordOf(detail) !== null },
+  { id: "relations", label: "Connections", from: "relations", records: ["feature", "milestone"] },
+  { id: "idea-connections", label: "Connections", from: "idea-connections", records: ["idea"] },
+  { id: "analytics", label: "Time", from: "analytics", records: ["feature"] },
+  { id: "plan-time", label: "Time", from: "plan-time", records: ["idea"] },
+  { id: "activity", label: "Activity", from: "activity", records: ["feature", "idea", "milestone"] },
+  { id: "documents", label: "Documents", from: "documents", records: ["feature", "idea", "milestone"], count: (detail) => detail.documents.length || null },
+  { id: "files", label: "Files", from: "files", records: ["feature", "idea", "milestone"], count: (detail) => detail.attachments.length || null },
+  { id: "external-links", label: "External links", from: "external-links", records: ["feature", "milestone"], available: (detail) => externalLinkCount(detail) !== null, count: externalLinkCount },
+  { id: "agent", label: "For agents", from: "agent", records: ["feature"] },
+  { id: "idea-agent", label: "For agents", from: "idea-agent", records: ["idea"] },
+];
+
 /*
  * Asking the panel to open a tab lives in ./open-tab.ts, which imports no tab: a row or a
  * chip that offers "open the Documents tab" must not pull every tab, the relations canvas
