@@ -32,7 +32,10 @@ import { personActor } from "@/detail/parts/person";
 import { getPlan, planWrite, type AuthError } from "@/lib/api";
 import { namesIdeaNumber, type IdeaData, type PlanData } from "@/lib/plan-types";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
-import { useSession } from "@/lib/session";
+import { isAllWorkspaces, useSession } from "@/lib/session";
+import { onPlanLensRequest } from "@/lib/shell-events";
+import { featuresOffered } from "@/lib/unified-views";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { ErrorState } from "@/views/ViewChrome";
@@ -50,13 +53,19 @@ import { keepFolds, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens }
 
 export function PlanView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
   const session = useSession();
-  if (session.planningEnabled !== true) return null;
+  const unified = useUnifiedWorkflow();
+  // Features is offered on All workspaces while the unified workflow is on (lib/unified-views.ts).
+  if (!featuresOffered({ planningEnabled: session.planningEnabled, allWorkspaces: isAllWorkspaces(session) }, unified)) return null;
   const scope = workspaceScope(session.mode, session.ws, session.workspaces);
   if (scope.kind === "choose") {
     return (
       <div className="h-full overflow-y-auto" data-plan-choose>
         <div className="mx-auto max-w-2xl px-4 py-5">
-          <PlainCard title="Plan" headline="Pick a workspace to see its plan." help={<>The plan belongs to one workspace. Choose it in the rail.</>} />
+          {unified ? (
+            <PlainCard title="Features" headline="Pick a workspace to see its features." help={<>Features belong to one workspace for now. Choose it in the rail.</>} />
+          ) : (
+            <PlainCard title="Plan" headline="Pick a workspace to see its plan." help={<>The plan belongs to one workspace. Choose it in the rail.</>} />
+          )}
         </div>
       </div>
     );
@@ -95,6 +104,8 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+  // A lens asked for from a menu (the palette's "Features › Roadmap"): lib/features-lens.ts.
+  useEffect(() => onPlanLensRequest(chooseLens), []);
   useEffect(() => {
     memory.current.lens = lens;
     savePlanMemory(workspace, memory.current);

@@ -16,11 +16,13 @@ import { HANDOFF_RISKS, handoffRiskOf, type HandoffRisk } from "../../lib/filter
 import { readPageAddress, type SavedFilter } from "../../lib/saved-filters";
 import { UNLISTED_VIEWS, selectionTarget, viewLabel, viewUsesIssueFilters, type Selection, type ViewName } from "../../lib/session";
 import { SEED_SETTINGS } from "../../lib/settings";
-import { NAV_GROUPS } from "../nav/nav-model";
-import type { WorkspaceDialogRequest } from "../../lib/shell-events";
+import { navGroups } from "../nav/nav-model";
+import type { ProjectDialogRequest, WorkspaceDialogRequest } from "../../lib/shell-events";
+import { FEATURE_LENSES, FORMER_NAMES, featuresOffered, viewLabelFor, type FormerName } from "../../lib/unified-views";
 import {
   type IssueRow,
   type IssueStatus,
+  type ProjectRow,
   type StatusCategory,
   type StatusId,
   type WorkspaceRef,
@@ -48,7 +50,8 @@ export type CommandAction =
   | { type: "release" }
   /** Opens the agent-name page; the typed text becomes the checkout actor. */
   | { type: "page"; page: PalettePage }
-  | { type: "view"; view: ViewName }
+  /** Go to a view; `lens` opens Features (the `plan` view) on that lens (unified workflow). */
+  | { type: "view"; view: ViewName; lens?: "ideas" | "horizons" | "timeline" }
   | { type: "workspace"; ws: string }
   | { type: "assignee"; assignee: string }
   /**
@@ -82,7 +85,9 @@ export type CommandAction =
   /** Add, find or locate a workspace: the dialog the switcher's "Add workspace…" opens. */
   | { type: "workspaceDialog"; request: WorkspaceDialogRequest }
   /** On a page for one workspace: go through the All workspaces door (a link, or its popover). */
-  | { type: "allWorkspaces" };
+  | { type: "allWorkspaces" }
+  /** Make or edit a project: the dialog the rail's `+` and a project's gear open (unified workflow: the rail has neither). */
+  | { type: "projectDialog"; request: ProjectDialogRequest };
 
 /**
  * The palette's sub-pages. `checkout`, `assignee`, `save-filter` and `rename-filter-to` are
@@ -105,6 +110,11 @@ export interface PaletteCommand {
   hint?: string;
   /** Extra words the fuzzy matcher should consider. Not rendered. */
   keywords: string;
+  /**
+   * The name the place had before (unified workflow: Plan, Graph, Horizons, Initiative). Matched
+   * like the keywords; when it is what the query found, the hint says so ("was Plan").
+   */
+  former?: FormerName;
   action: CommandAction;
 }
 
@@ -209,6 +219,14 @@ export function issueCommand(row: IssueRow, showWorkspace: boolean): PaletteComm
 
 export interface PaletteContext {
   planningEnabled?: boolean;
+  /**
+   * The unified workflow is on (`lib/unified-workflow.ts`): "Go to" lists Tasks, Features and
+   * Milestones with their lenses, the old names find them, and projects are made and edited from
+   * here. Absent is off, and every command is exactly what it was.
+   */
+  unified?: boolean;
+  /** The tracked projects in scope, for "Project settings: …" while the unified workflow is on. */
+  projects?: readonly ProjectRow[];
   /** Views behind a Labs experiment that is off everywhere in scope: no "Go to" for them (`lib/labs.ts`). */
   hiddenViews?: ReadonlySet<ViewName>;
   /** The issue every action command acts on. Null means the actions group is empty. */
@@ -307,7 +325,16 @@ function issueCount(count: number): string {
  * no row of its own (`UNLISTED_VIEWS`: Estimates, a lens of Analytics) keeps its command, after the
  * workspace's records.
  */
-const NAV_ORDER: readonly ViewName[] = NAV_GROUPS.flatMap((group) => [...group.items.map((entry) => entry.view), ...(group.id === "views" ? UNLISTED_VIEWS : [])]);
+function navOrder(unified: boolean): readonly ViewName[] {
+  return navGroups(unified).flatMap((group) => [...group.items.map((entry) => entry.view), ...(group.id === "views" ? UNLISTED_VIEWS : [])]);
+}
+const NAV_ORDER = navOrder(false);
+/** While the unified workflow is on, Graph is a lens of Tasks, listed after the three kinds of work. */
+const UNIFIED_NAV_ORDER: readonly ViewName[] = (() => {
+  const order = [...navOrder(true)];
+  order.splice(order.indexOf("milestones") + 1, 0, "graph");
+  return order;
+})();
 
 /** Words the pages were once called, so muscle memory still finds them in the palette. */
 const FORMER_VIEW_NAMES: Partial<Record<ViewName, string>> = {
@@ -415,6 +442,9 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
     });
   }
 
+  if (context.unified === true) {
+    pushUnifiedViews(commands, context);
+  } else
   // In the navigation's order (the rail top to bottom), so the palette lists the views where
   // the reader already finds them.
   for (const view of NAV_ORDER) {
@@ -474,8 +504,78 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
   }
 
   pushWorkspaceCommands(commands, context);
+  if (context.unified === true) pushProjectCommands(commands, context);
 
   return commands;
+}
+
+/**
+ * "Go to" while the unified workflow is on: the rail's places in its order (Inbox, Autopilot,
+ * Queue, Tasks, Features, Milestones), then the lenses as "Tasks › Graph" and "Features › Roadmap",
+ * then the rest as before. The old names find their new place: "plan" finds Features, "graph" the
+ * Graph lens, "horizons" Features › Roadmap, "initiative" Milestones (`FORMER_NAMES`).
+ */
+function pushUnifiedViews(commands: PaletteCommand[], context: PaletteContext): void {
+  const features = featuresOffered({ planningEnabled: context.planningEnabled, allWorkspaces: context.hub && context.ws === "" }, true);
+  for (const view of UNIFIED_NAV_ORDER) {
+    const skip = view === context.view || (view === "plan" && !features) || context.hiddenViews?.has(view) || view === "workspaces";
+    if (!skip) {
+      const label = view === "graph" ? `${viewLabelFor("tree", true)} › ${viewLabelFor("graph", true)}` : viewLabelFor(view, true);
+      const former = FORMER_NAMES[view];
+      commands.push({
+        id: `view:${view}`,
+        group: "view",
+        label: `Go to ${label}`,
+        keywords: `view switch ${view} ${label} lens ${FORMER_VIEW_NAMES[view] ?? ""} ${former?.words ?? ""}`,
+        ...(former ? { former } : {}),
+        action: { type: "view", view },
+      });
+    }
+    // The lenses of Features follow Tasks › Graph, listed on Features too: a lens is elsewhere on the same page.
+    if (view === "graph" && features && !context.hiddenViews?.has("plan")) pushFeatureLenses(commands);
+  }
+}
+
+/** "Features › Ideas", "› Roadmap", "› Timeline", by the plan-lens ids the Features page keys on. */
+function pushFeatureLenses(commands: PaletteCommand[]): void {
+  for (const lens of FEATURE_LENSES) {
+    commands.push({
+      id: `view:plan:${lens.lens}`,
+      group: "view",
+      label: `Go to ${viewLabelFor("plan", true)} › ${lens.label}`,
+      keywords: `view switch plan features lens ${lens.lens} ${lens.label} ${lens.former?.words ?? ""}`,
+      ...(lens.former ? { former: lens.former } : {}),
+      action: { type: "view", view: "plan", lens: lens.lens },
+    });
+  }
+}
+
+/**
+ * Projects, while the unified workflow is on: the rail no longer lists them (they are a filter of
+ * Tasks), so making one and opening one's settings are commands. A project is named with its
+ * workspace when the list spans several.
+ */
+function pushProjectCommands(commands: PaletteCommand[], context: PaletteContext): void {
+  const workspace = context.hub ? context.ws || undefined : context.workspaces[0]?.slug;
+  commands.push({
+    id: "project:new",
+    group: "actions",
+    label: "New project…",
+    keywords: "project new create add folder group tasks",
+    action: { type: "projectDialog", request: { mode: "create", workspace } },
+  });
+  const rows = context.projects ?? [];
+  const spans = new Set(rows.map((row) => row.workspace)).size > 1;
+  for (const row of rows) {
+    commands.push({
+      id: `project:edit:${row.workspace}:${row.project.id}`,
+      group: "actions",
+      label: `Project settings: ${row.project.name}`,
+      ...(spans ? { hint: row.workspace } : {}),
+      keywords: `project settings edit rename ${row.project.name} ${row.project.slug} ${row.workspace}`,
+      action: { type: "projectDialog", request: { mode: "edit", row } },
+    });
+  }
 }
 
 /**
@@ -608,8 +708,11 @@ export function filterCommands(commands: readonly PaletteCommand[], query: strin
   commands.forEach((command, index) => {
     const byLabel = fuzzyScore(trimmed, command.label);
     const byKeywords = fuzzyScore(trimmed, command.keywords);
-    if (byLabel === null && byKeywords === null) return;
-    scored.push({ command, score: Math.max(byLabel ?? 0, byKeywords ?? 0), index });
+    const byFormer = command.former ? fuzzyScore(trimmed, command.former.words) : null;
+    if (byLabel === null && byKeywords === null && byFormer === null) return;
+    // Found by the name the place used to have, and not by its own: the hint says so, once ("was Plan").
+    const foundByFormer = byFormer !== null && byLabel === null && command.former?.was;
+    scored.push({ command: foundByFormer ? { ...command, hint: `was ${command.former!.was}` } : command, score: Math.max(byLabel ?? 0, byKeywords ?? 0, byFormer ?? 0), index });
   });
   scored.sort((a, b) => b.score - a.score || a.index - b.index);
   return scored.map(({ command }) => command);
@@ -695,7 +798,7 @@ function pushSavedFilters(commands: PaletteCommand[], context: PaletteContext): 
       id: `saved:open:${saved.name.toLowerCase()}`,
       group: "filter",
       label: `Saved filter: ${saved.name}`,
-      hint: viewLabel(target.view),
+      hint: savedViewHint(target.view, context.unified === true),
       keywords: `saved filter named view open ${saved.name}`,
       action: { type: "savedFilter", name: saved.name, address: saved.address },
     });
@@ -705,7 +808,7 @@ function pushSavedFilters(commands: PaletteCommand[], context: PaletteContext): 
       id: "saved:save",
       group: "filter",
       label: "Save current filter as…",
-      hint: viewLabel(context.view),
+      hint: savedViewHint(context.view, context.unified === true),
       keywords: "save filter name view bookmark remember search",
       action: { type: "page", page: "save-filter" },
     });
@@ -726,6 +829,12 @@ function pushSavedFilters(commands: PaletteCommand[], context: PaletteContext): 
       action: { type: "page", page: "delete-filter" },
     });
   }
+}
+
+/** The page a saved filter opens, by its name: "Tasks › Graph" for the graph while the unified workflow is on. */
+function savedViewHint(view: ViewName, unified: boolean): string {
+  if (!unified) return viewLabel(view);
+  return view === "graph" ? `${viewLabelFor("tree", true)} › ${viewLabelFor("graph", true)}` : viewLabelFor(view, true);
 }
 
 /** The saved filters a pick page lists for the typed text, best match first; all of them for none. */

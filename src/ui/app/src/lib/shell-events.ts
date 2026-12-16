@@ -209,3 +209,20 @@ export function onOpenAllWorkspacesDoor(handler: () => void): () => void {
   window.addEventListener(ALL_WORKSPACES_DOOR, handler);
   return () => window.removeEventListener(ALL_WORKSPACES_DOOR, handler);
 }
+
+/**
+ * Features on one of its lenses (Ideas, Roadmap, Timeline), asked for from outside the page: the
+ * palette's "Features › Roadmap", the rail's "n more". The Features page on screen switches to it;
+ * one that is not on screen opens on it from its remembered lens (`lib/features-lens.ts`).
+ */
+const PLAN_LENS = "staple:open-plan-lens";
+
+export function requestPlanLens(lens: "ideas" | "horizons" | "timeline"): void {
+  window.dispatchEvent(new CustomEvent(PLAN_LENS, { detail: lens }));
+}
+
+export function onPlanLensRequest(handler: (lens: "ideas" | "horizons" | "timeline") => void): () => void {
+  const listener = (event: Event) => handler((event as CustomEvent<"ideas" | "horizons" | "timeline">).detail);
+  window.addEventListener(PLAN_LENS, listener);
+  return () => window.removeEventListener(PLAN_LENS, listener);
+}

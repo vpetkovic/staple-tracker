@@ -82,7 +82,9 @@ import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { onCloudStatusChanged, openCommandPalette, openCreateIssue } from "@/lib/shell-events";
-import { canCreateTask, currentWorkspace, isAllWorkspaces, isMachineView, machineName, scopeName, useSessionNav, viewLabel } from "@/lib/session";
+import { canCreateTask, currentWorkspace, isAllWorkspaces, isMachineView, machineName, scopeName, useSessionNav } from "@/lib/session";
+import { pageTitle } from "@/lib/unified-views";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useIsDesk } from "@/lib/use-media";
@@ -142,7 +144,9 @@ export function TopBar({
 }) {
   const session = useSessionNav();
   const controls = useViewControls();
-  const title = viewLabel(session.view);
+  // While the unified workflow is on, Plan is Features and the graph reads "Tasks › Graph" (lib/unified-views.ts).
+  const page = pageTitle(session.view, useUnifiedWorkflow());
+  const title = page.name;
   const machine = isMachineView(session.view);
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
   const crumb = machine || railMode === "narrow";
@@ -188,6 +192,12 @@ export function TopBar({
         )}
         {crumb ? <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" /> : null}
         <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5")}>{title}</h1>
+        {page.lens ? (
+          <span data-top-bar-lens className="flex shrink-0 items-center gap-1 text-heading text-text-secondary">
+            <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" />
+            {page.lens}
+          </span>
+        ) : null}
         {/* A view behind an experiment wears its stage tag here, and only here. */}
         <ViewStageTag className="ml-1" />
       </div>
@@ -310,7 +320,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [wide, toggleRail]);
 
-  const title = viewLabel(session.view);
+  const page = pageTitle(session.view, useUnifiedWorkflow());
+  const title = page.lens ? `${page.name} › ${page.lens}` : page.name;
   const scope = scopeName(session);
   useEffect(() => {
     document.title = `${title} · ${scope} · staple`;

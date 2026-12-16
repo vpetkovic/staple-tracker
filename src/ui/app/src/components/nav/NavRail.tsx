@@ -52,9 +52,9 @@
  * order, and are always visible on a touch screen. Every control has the one focus ring,
  * drawn inside (`focus-ring-inset`) so the rail's edge never clips it.
  */
-import { Cog, FolderKanban, Moon, Plus, Plug, Settings, Sun } from "lucide-react";
+import { ChevronDown, Cog, FolderKanban, Moon, Plus, Plug, Settings, Sun } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
@@ -63,6 +63,10 @@ import { groupRuns, useRuns } from "@/lib/runs";
 import { useConnection, type Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
+import { openFeaturesLens } from "@/lib/features-lens";
+import { featureSubRows, featuresInProgressWords, RAIL_FEATURE_LIMIT, startedFeatures, type StartedFeature } from "@/lib/started-features";
+import { featuresOffered, navOwnerOf } from "@/lib/unified-views";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useTheme } from "@/lib/theme";
 import { runHref } from "@/lib/session-url";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
@@ -70,7 +74,7 @@ import type { RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import type { ConnectionView } from "@/integrations/connection-status";
 import { needsAttention } from "@/settings/integrations/integrations-model";
-import { navGroup, projectCaption, type NavItem } from "./nav-model";
+import { loadFeaturesFolded, navGroup, projectCaption, saveFeaturesFolded, type NavItem } from "./nav-model";
 import {
   AccentDot,
   AttentionMark,
@@ -235,12 +239,37 @@ function useRailReads(): RailReads {
   };
 }
 
+/** What decides which of a zone's rows are shown: planning, the Labs experiments, the scope. */
+interface ZoneScope {
+  planningEnabled: boolean | undefined;
+  hidden: ReadonlySet<ViewName>;
+  /** The unified workflow is on: the records zone is Tasks, Features and Milestones. */
+  unified: boolean;
+  allWorkspaces: boolean;
+}
+
 /**
- * The rail's rows of a zone: Plan only while planning is on, and a view behind a Labs experiment
- * only while it is on in at least one workspace in scope (`hidden`, `lib/labs.ts`).
+ * The rail's rows of a zone: Plan only while planning is on (Features, while the unified workflow
+ * is on, on All workspaces too), and a view behind a Labs experiment only while it is on in at
+ * least one workspace in scope (`hidden`, `lib/labs.ts`).
  */
-function zoneItems(id: "views" | "machine" | "foot", planningEnabled: boolean | undefined, hidden: ReadonlySet<ViewName>): readonly NavItem[] {
-  return navGroup(id).items.filter((entry) => (entry.view !== "plan" || planningEnabled === true) && !hidden.has(entry.view));
+function zoneItems(id: "views" | "machine" | "foot", scope: ZoneScope): readonly NavItem[] {
+  const plan = featuresOffered(scope, scope.unified);
+  return navGroup(id, scope.unified).items.filter((entry) => (entry.view !== "plan" || plan) && !scope.hidden.has(entry.view));
+}
+
+/** The zone scope from the page's session and reads, once per rail. */
+function useZoneScope(): ZoneScope {
+  const session = useSessionNav();
+  const hidden = useLabs().hiddenViews;
+  const unified = useUnifiedWorkflow();
+  return { planningEnabled: session.planningEnabled, hidden, unified, allWorkspaces: isAllWorkspaces(session) };
+}
+
+/** The features in progress in scope, from the issues the page already holds (no request of its own). */
+function useStartedFeatures(unified: boolean): readonly StartedFeature[] {
+  const rows = useSessionNav().issues.data;
+  return useMemo(() => (unified && rows ? startedFeatures(rows) : []), [unified, rows]);
 }
 
 export function NavRail({ mode }: { mode: RailMode }) {
@@ -295,8 +324,8 @@ export function NavRail({ mode }: { mode: RailMode }) {
 // ---------------------------------------------------------------- the full rail
 
 function FullRail({ reads }: { reads: RailReads }) {
-  const session = useSessionNav();
-  const hidden = useLabs().hiddenViews;
+  const scope = useZoneScope();
+  const features = useStartedFeatures(scope.unified);
   return (
     <>
       {/* The head is level with the top bar: the content card starts one gutter down, so this row does too. */}
@@ -307,8 +336,8 @@ function FullRail({ reads }: { reads: RailReads }) {
       <div className="staple-momentum flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-2 pb-3">
         <TopRows badge={reads.badge} live={reads.live} />
         <ul role="list" data-nav-group="views" aria-label="Records" className="mt-3 flex flex-col gap-px">
-          {zoneItems("views", session.planningEnabled, hidden).map((entry) => (
-            <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
+          {zoneItems("views", scope).map((entry) => (
+            <NavItemRow key={entry.id} entry={entry} projects={reads.projects} features={features} />
           ))}
         </ul>
       </div>
@@ -317,14 +346,14 @@ function FullRail({ reads }: { reads: RailReads }) {
       {/* ── the foot: this computer ── */}
       <div className="shrink-0 border-t border-sidebar-border/70 px-3 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col gap-px">
-          {zoneItems("machine", session.planningEnabled, hidden).map((entry) => (
+          {zoneItems("machine", scope).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
           ))}
           <li>
             <IntegrationsRailRow connections={reads.connections} onClick={() => openSettings({ section: "integrations" })} />
           </li>
           {/* Under Integrations: what reads every workspace on this computer (`FOOT_VIEWS`). */}
-          {zoneItems("foot", session.planningEnabled, hidden).map((entry) => (
+          {zoneItems("foot", scope).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
           ))}
           {/* Under a finger the theme's hit area reaches 6px past its box: 8px apart, it never covers Settings. */}
@@ -414,11 +443,19 @@ function ProjectSubItems({ projects }: { projects: ScopeProjects }) {
   );
 }
 
-function NavItemRow({ entry, projects }: { entry: NavItem; projects: ScopeProjects }) {
+function NavItemRow({ entry, projects, features = [] }: { entry: NavItem; projects: ScopeProjects; features?: readonly StartedFeature[] }) {
   const session = useSessionNav();
+  const unified = useUnifiedWorkflow();
   const Icon = entry.icon;
-  const active = entry.view === session.view;
+  // The Graph lens of Tasks is Tasks while the unified workflow is on (lib/unified-views.ts).
+  const active = entry.view === navOwnerOf(session.view, unified);
   const hostsProjects = entry.subItems === "projects";
+  const hostsFeatures = entry.subItems === "features" && features.length > 0;
+  const [folded, setFolded] = useState(loadFeaturesFolded);
+  const fold = () => {
+    setFolded(!folded);
+    saveFeaturesFolded(!folded);
+  };
   return (
     <li>
       <div className="group/row relative">
@@ -428,12 +465,26 @@ function NavItemRow({ entry, projects }: { entry: NavItem; projects: ScopeProjec
           aria-current={active ? "page" : undefined}
           data-child-current={active && hostsProjects && projects.activeId !== null ? "" : undefined}
           onClick={() => navigateTo(session, entry.view)}
-          className={cn(RAIL_ROW_CLASS, entry.action && "pr-8 pointer-coarse:pr-12")}
+          className={cn(RAIL_ROW_CLASS, (entry.action || hostsFeatures) && "pr-8 pointer-coarse:pr-12")}
         >
           <Icon aria-hidden />
           <span className="truncate">{entry.label}</span>
           {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
         </button>
+        {hostsFeatures ? (
+          // The fold: on hover and focus, like every row action, and remembered by this browser.
+          <button
+            type="button"
+            aria-label={folded ? "Show features in progress" : "Hide features in progress"}
+            aria-expanded={!folded}
+            title={folded ? "Show features in progress" : "Hide features in progress"}
+            data-nav-features-fold
+            onClick={fold}
+            className={ROW_ACTION_CLASS}
+          >
+            <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", folded && "-rotate-90")} />
+          </button>
+        ) : null}
         {entry.action ? (
           <button
             type="button"
@@ -448,7 +499,70 @@ function NavItemRow({ entry, projects }: { entry: NavItem; projects: ScopeProjec
         ) : null}
       </div>
       {hostsProjects ? <ProjectSubItems projects={projects} /> : null}
+      {hostsFeatures && !folded ? <FeatureSubItems features={features} /> : null}
     </li>
+  );
+}
+
+/** A workspace's 14px tile on a sub-row: its letter, as the switcher's tile, for a feature on All workspaces. */
+function SubRowTile({ workspace }: { workspace: { slug: string; prefix: string } }) {
+  return (
+    <span aria-hidden data-nav-feature-tile={workspace.slug} className="flex size-3.5 items-center justify-center rounded-[4px] bg-foreground text-[9px] leading-none font-semibold text-background">
+      {(workspace.prefix || workspace.slug).slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+/**
+ * The features in progress under Features: at most four, most recent activity first, each a 28px
+ * sub-row on the spine with the in-progress dot (the workspace's tile on All workspaces), its short
+ * title and the percent done as its mark; a fifth row says how many more and opens Features on its
+ * Roadmap. A row opens the feature.
+ */
+function FeatureSubItems({ features }: { features: readonly StartedFeature[] }) {
+  const session = useSessionNav();
+  const all = isAllWorkspaces(session);
+  const { shown, more } = featureSubRows(features, RAIL_FEATURE_LIMIT);
+  return (
+    <ul role="list" data-nav-features aria-label="Features in progress" className={SPINE_CLASS}>
+      {shown.map((feature) => {
+        const workspace = session.workspaces.find((entry) => entry.slug === feature.workspace) ?? { slug: feature.workspace, prefix: "" };
+        return (
+          <li key={`${feature.workspace}/${feature.identifier}`}>
+            <button
+              type="button"
+              data-nav-feature={feature.identifier}
+              title={all ? `${feature.title} · ${feature.workspace}` : feature.title}
+              aria-label={[feature.title, feature.percent === null ? null : `${feature.percent}% done`, all ? feature.workspace : null].filter(Boolean).join(", ")}
+              onClick={() => session.open(feature.workspace, feature.identifier)}
+              className={cn(SUBROW_CLASS, "text-label")}
+            >
+              <LeadSlot mark={!all}>
+                {all ? (
+                  <SubRowTile workspace={workspace} />
+                ) : (
+                  <span aria-hidden className="size-1.5 rounded-full forced-color-adjust-none" style={{ backgroundColor: "var(--status-task-in_progress)" }} />
+                )}
+              </LeadSlot>
+              <span className="min-w-0 flex-1 truncate">{feature.shortTitle}</span>
+              {feature.percent === null ? null : (
+                <span aria-hidden data-nav-mark data-nav-feature-percent className={cn(MARK_CLASS, "ml-0")}>
+                  {feature.percent}%
+                </span>
+              )}
+            </button>
+          </li>
+        );
+      })}
+      {more > 0 ? (
+        <li>
+          <button type="button" data-nav-features-more onClick={() => openFeaturesLens(session, "horizons")} className={cn(SUBROW_CLASS, "text-label")}>
+            <LeadSlot />
+            <span className="truncate">{more} more</span>
+          </button>
+        </li>
+      ) : null}
+    </ul>
   );
 }
 
@@ -733,7 +847,8 @@ function IconRow({
 
 function NarrowRail({ reads }: { reads: RailReads }) {
   const session = useSessionNav();
-  const hidden = useLabs().hiddenViews;
+  const scope = useZoneScope();
+  const features = useStartedFeatures(scope.unified);
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
   const badgeText = tabBadgeText(reads.badge.waiting);
   const liveText = autopilotLiveText(groupRuns(reads.live).groups.length);
@@ -748,9 +863,10 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       icon={entry.icon}
       label={entry.label}
       // Workspaces: "Workspaces · 2 need attention", and the amber dot on the icon's corner.
-      hint={entry.view === "workspaces" ? workspaces.words : undefined}
+      // Features (unified workflow): "Features · 3 in progress".
+      hint={entry.view === "workspaces" ? workspaces.words : entry.subItems === "features" ? featuresInProgressWords(features.length) : undefined}
       corner={entry.view === "workspaces" && workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined}
-      current={session.view === entry.view}
+      current={navOwnerOf(session.view, scope.unified) === entry.view}
       onClick={() => navigateTo(session, entry.view)}
       data-nav-item={entry.id}
     />
@@ -784,14 +900,14 @@ function NarrowRail({ reads }: { reads: RailReads }) {
           {viewRow(queue)}
         </ul>
         <ul role="list" data-nav-group="views" aria-label="Records" className="mt-3 flex flex-col items-center gap-1 pointer-coarse:gap-2">
-          {zoneItems("views", session.planningEnabled, hidden).map(viewRow)}
+          {zoneItems("views", scope).map(viewRow)}
         </ul>
       </div>
       <ConnectionStatus connection={reads.connection} narrow />
 
       <div className="flex shrink-0 justify-center border-t border-sidebar-border/70 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
-          {zoneItems("machine", session.planningEnabled, hidden).map(viewRow)}
+          {zoneItems("machine", scope).map(viewRow)}
           <IconRow
             icon={Plug}
             label="Integrations"
@@ -800,7 +916,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
             onClick={() => openSettings({ section: "integrations" })}
             data-nav-integrations
           />
-          {zoneItems("foot", session.planningEnabled, hidden).map(viewRow)}
+          {zoneItems("foot", scope).map(viewRow)}
           <IconRow
             icon={Settings}
             label="Settings"

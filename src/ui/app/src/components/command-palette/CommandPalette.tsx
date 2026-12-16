@@ -66,7 +66,9 @@ import {
 import { currentWorkspace, navigateTo, useSession, viewLabel, type Selection } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
 import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
-import { openAllWorkspacesDoor, openLinkExternal, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
+import { openAllWorkspacesDoor, openLinkExternal, openProjectDialog, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
+import { openFeaturesLens } from "@/lib/features-lens";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useWorkspaceAttention } from "@/components/nav/nav-shared";
 import type { IssueStatus } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
@@ -118,6 +120,7 @@ function localRefusal(message: string, retryable = false): Refusal {
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const session = useSession();
   const hiddenViews = useLabs().hiddenViews;
+  const unified = useUnifiedWorkflow();
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<PalettePage | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -166,6 +169,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       orderCommands(
         buildCommands({
           planningEnabled: session.planningEnabled,
+          // Only while it is on: off, the context is exactly what it was.
+          ...(unified ? { unified, projects: session.projects.data ?? [] } : {}),
           hiddenViews,
           selection: selected,
           selectionStatus: selectedStatus,
@@ -200,6 +205,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       selectedStatus,
       planRecord,
       session.planningEnabled,
+      unified,
+      session.projects.data,
       hiddenViews,
       session.view,
       session.ws,
@@ -366,8 +373,15 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           close();
           return;
         case "view":
-          navigateTo(session, next.view);
+          // "Features › Roadmap" (unified workflow): Features, opened on that lens.
+          if (next.lens) openFeaturesLens(session, next.lens);
+          else navigateTo(session, next.view);
           close();
+          return;
+        case "projectDialog":
+          // Closed first, as for Settings: the dialog that opens owns the focus.
+          close();
+          openProjectDialog(next.request);
           return;
         case "workspace":
           session.setWs(next.ws);

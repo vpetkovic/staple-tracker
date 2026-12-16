@@ -23,13 +23,16 @@
  * below `<main>`, not an overlay, so every view's own scroll container ends above it.
  */
 import { Cog, FolderKanban, Moon, MoreHorizontal, Plug, Plus, Settings, Sun } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useInboxBadge } from "@/lib/attention";
 import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { useRuns } from "@/lib/runs";
 import { useConnection } from "@/lib/useStaple";
-import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
+import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, isAllWorkspaces, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
+import { featureSubRows, SHEET_FEATURE_LIMIT, startedFeatures, type StartedFeature } from "@/lib/started-features";
+import { navOwnerOf, viewLabelFor } from "@/lib/unified-views";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useLabs } from "@/lib/labs";
 import { useTheme } from "@/lib/theme";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
@@ -106,6 +109,7 @@ export function ViewTabs({
   moreOpen,
   onSelect,
   onMore,
+  unified = false,
 }: {
   view: ViewName;
   waiting: number;
@@ -118,9 +122,11 @@ export function ViewTabs({
   moreOpen: boolean;
   onSelect: (view: ViewName) => void;
   onMore: () => void;
+  /** The unified workflow is on: the Graph lens of Tasks is the Tasks tab. */
+  unified?: boolean;
 }) {
   const badge = tabBadgeText(waiting);
-  const more = moreIsCurrent(view);
+  const more = moreIsCurrent(view, unified);
   return (
     <nav
       aria-label="Views"
@@ -130,7 +136,7 @@ export function ViewTabs({
     >
       {TAB_VIEWS.map((tab) => {
         const Icon = viewIcon(tab);
-        const current = view === tab;
+        const current = navOwnerOf(view, unified) === tab;
         let mark: ReactNode = null;
         let label = VIEW_LABELS[tab];
         if (tab === "attention") {
@@ -203,8 +209,8 @@ function SheetSection({ id, label, children }: { id: string; label: string; chil
   );
 }
 
-function ViewRow({ entry, view, onChoose }: { entry: ViewName; view: ViewName; onChoose: (view: ViewName) => void }) {
-  const Icon = viewIcon(entry);
+function ViewRow({ entry, view, onChoose, unified = false }: { entry: ViewName; view: ViewName; onChoose: (view: ViewName) => void; unified?: boolean }) {
+  const Icon = viewIcon(entry, unified);
   return (
     <li>
       <button
@@ -215,7 +221,7 @@ function ViewRow({ entry, view, onChoose }: { entry: ViewName; view: ViewName; o
         className={SHEET_ROW_CLASS}
       >
         <Icon aria-hidden />
-        <span className="truncate">{VIEW_LABELS[entry]}</span>
+        <span className="truncate">{unified ? viewLabelFor(entry, true) : VIEW_LABELS[entry]}</span>
         {entry === "workspaces" ? <WorkspacesSheetMark /> : null}
       </button>
     </li>
@@ -233,20 +239,67 @@ export function MoreSheetRows({
   planningEnabled,
   hidden,
   onChoose,
+  unified = null,
+  features = [],
+  onOpenFeature,
 }: {
   view: ViewName;
   planningEnabled: boolean | undefined;
   /** Views behind a Labs experiment that is off everywhere in scope. */
   hidden?: ReadonlySet<ViewName>;
   onChoose: (view: ViewName) => void;
+  /** The unified workflow is on, and whether the page is on All workspaces. */
+  unified?: { allWorkspaces: boolean } | null;
+  /** The features in progress, listed under Features while the unified workflow is on. */
+  features?: readonly StartedFeature[];
+  onOpenFeature?: (feature: StartedFeature) => void;
 }) {
-  const { views } = moreSheetViews(planningEnabled, hidden);
+  const { views } = moreSheetViews(planningEnabled, hidden, unified);
+  const { shown } = featureSubRows(features, SHEET_FEATURE_LIMIT);
   return (
     <ul role="list" data-more-views className="flex flex-col">
-      {views.map((entry) => (
-        <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} />
-      ))}
+      {views.map((entry) =>
+        entry === "plan" && unified !== null && shown.length > 0 ? (
+          <li key={entry}>
+            <ul role="list" className="flex flex-col">
+              <ViewRow entry={entry} view={view} onChoose={onChoose} unified />
+              {shown.map((feature) => (
+                <FeatureSheetRow key={`${feature.workspace}/${feature.identifier}`} feature={feature} showWorkspace={unified.allWorkspaces} onOpen={onOpenFeature} />
+              ))}
+            </ul>
+          </li>
+        ) : (
+          <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} unified={unified !== null} />
+        ),
+      )}
     </ul>
+  );
+}
+
+/** A feature in progress under Features in the More sheet: an indented 44px row, its short title, its workspace on All workspaces, and the percent done. */
+function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: StartedFeature; showWorkspace: boolean; onOpen?: (feature: StartedFeature) => void }) {
+  return (
+    <li>
+      <button
+        type="button"
+        data-more-feature={feature.identifier}
+        title={feature.title}
+        aria-label={[feature.title, feature.percent === null ? null : `${feature.percent}% done`, showWorkspace ? feature.workspace : null].filter(Boolean).join(", ")}
+        onClick={() => onOpen?.(feature)}
+        className={cn(SHEET_ROW_CLASS, "h-11 pl-11 text-body")}
+      >
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full forced-color-adjust-none" style={{ backgroundColor: "var(--status-task-in_progress)" }} />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate">{feature.shortTitle}</span>
+          {showWorkspace ? <span className="truncate text-label font-normal text-text-tertiary">{feature.workspace}</span> : null}
+        </span>
+        {feature.percent === null ? null : (
+          <span aria-hidden className={MARK_CLASS}>
+            {feature.percent}%
+          </span>
+        )}
+      </button>
+    </li>
   );
 }
 
@@ -404,11 +457,27 @@ export function MoreSheetBody({
 }) {
   const session = useSessionNav();
   const hidden = useLabs().hiddenViews;
-  const { machine, foot } = moreSheetViews(session.planningEnabled, hidden);
+  const on = useUnifiedWorkflow();
+  const unified = on ? { allWorkspaces: isAllWorkspaces(session) } : null;
+  const rows = session.issues.data;
+  const features = useMemo(() => (on && rows ? startedFeatures(rows) : []), [on, rows]);
+  const { machine, foot } = moreSheetViews(session.planningEnabled, hidden, unified);
   return (
     <>
-      <MoreSheetRows view={session.view} planningEnabled={session.planningEnabled} hidden={hidden} onChoose={onChoose} />
-      <MoreSheetProjects onClose={onClose} onCloseThen={onCloseThen} />
+      <MoreSheetRows
+        view={session.view}
+        planningEnabled={session.planningEnabled}
+        hidden={hidden}
+        onChoose={onChoose}
+        unified={unified}
+        features={features}
+        onOpenFeature={(feature) => {
+          onClose();
+          session.open(feature.workspace, feature.identifier);
+        }}
+      />
+      {/* While the unified workflow is on, projects are a filter of Tasks: the sheet lists none. */}
+      {on ? null : <MoreSheetProjects onClose={onClose} onCloseThen={onCloseThen} />}
       <MoreSheetMachine machine={machine} foot={foot} view={session.view} onChoose={onChoose} onCloseThen={onCloseThen} />
     </>
   );
@@ -416,6 +485,7 @@ export function MoreSheetBody({
 
 export function ViewTabBar() {
   const session = useSessionNav();
+  const unified = useUnifiedWorkflow();
   const { waiting, unseen } = useInboxBadge();
   const connection = useConnection();
   const { live } = useRuns();
@@ -447,6 +517,7 @@ export function ViewTabBar() {
         moreOpen={moreOpen}
         onSelect={(view) => navigateTo(session, view)}
         onMore={() => setMoreOpen(true)}
+        unified={unified}
       />
       <BottomSheet open={moreOpen} onOpenChange={setMoreOpen} title="More" name="more-views">
         <MoreSheetBody onChoose={choose} onClose={closeMore} onCloseThen={closeMoreThen} />

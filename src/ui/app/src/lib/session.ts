@@ -12,6 +12,7 @@ import type { Bootstrap, IssueRow, ProjectRow, UiMode, WorkspaceRef } from "./ty
 import type { SortPref } from "./sort-modes";
 import type { GroupBy } from "./view-prefs";
 import type { Resource } from "./useStaple";
+import { unifiedWorkflowOn } from "./unified-workflow";
 
 /**
  * The views, in the order the navigation rail lists them. FIRST IS THE DEFAULT.
@@ -480,10 +481,11 @@ export interface StapleSession {
 /**
  * Every menu's way to a view: the rail, the phone's tab bar, the palette's "Go to". Tasks
  * from a menu means every task in scope, so it leaves a project the list was narrowed to
- * (`showAllTasks`); every other view is switched to as it is.
+ * (`showAllTasks`); every other view is switched to as it is. While the unified workflow is
+ * on, a project is a filter of Tasks like any other (the rail lists none), so Tasks keeps it.
  */
-export function navigateTo(session: Pick<StapleSession, "setView" | "showAllTasks">, view: ViewName): void {
-  if (view === "tree") session.showAllTasks();
+export function navigateTo(session: Pick<StapleSession, "setView" | "showAllTasks"> & Partial<Pick<StapleSession, "labs">>, view: ViewName): void {
+  if (view === "tree" && !unifiedWorkflowOn(session.labs)) session.showAllTasks();
   else session.setView(view);
 }
 
