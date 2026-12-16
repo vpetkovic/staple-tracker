@@ -106,8 +106,6 @@ export const TABS: readonly TabDefinition[] = [
   { id: "external-links", label: "External links", component: ExternalLinksTab, available: task, count: externalLinkCount },
   { id: "relations", label: "Connections", component: RelationsTab, available: task },
   { id: "idea-connections", label: "Connections", component: IdeaConnectionsTab, available: isIdeaDetail },
-  /** A feature's or a milestone's Map, the unified workflow's (MapTab.tsx); after Connections, the rows it draws. */
-  { id: "map", label: "Map", component: MapTab, available: hasMap },
   /**
    * Always on the strip, including when nothing has been written. An empty
    * Documents tab is how a reader learns that a plan lives here and that
@@ -138,11 +136,24 @@ export const TABS: readonly TabDefinition[] = [
   { id: "plan-time", label: "Time", component: PlanTimeTab, available: isIdeaDetail },
 ];
 
+/**
+ * The unified workflow's tabs, kept apart from `TABS` so the strip every experiment-off page
+ * draws is that list and nothing else. Each goes in after the tab named by `after`.
+ */
+export const UNIFIED_TABS: ReadonlyArray<TabDefinition & { after: string }> = [
+  /** A feature's or a milestone's Map (MapTab.tsx): after Connections, the rows it draws. */
+  { id: "map", label: "Map", component: MapTab, available: hasMap, after: "idea-connections" },
+];
+
 const OFF: TabContext = { unified: false };
 
 /** The strip for this detail; without a context, as it is with every experiment off. */
 export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): TabDefinition[] {
-  return TABS.filter((tab) => tab.available?.(detail, context) ?? true);
+  const all: TabDefinition[] = [...TABS];
+  if (context.unified) {
+    for (const tab of UNIFIED_TABS) all.splice(all.findIndex((other) => other.id === tab.after) + 1, 0, tab);
+  }
+  return all.filter((tab) => tab.available?.(detail, context) ?? true);
 }
 
 /*

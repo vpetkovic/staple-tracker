@@ -161,7 +161,7 @@ describe("a node in the grammar", () => {
   const draw = (n: GraphNode, home: string | null = "acme") =>
     renderToStaticMarkup(
       <ReactFlowProvider>
-        <TaskNode {...({ id: n.id, data: { node: n, showWorkspace: false, dim: false, focused: false, unified: true, home } } as never)} />
+        <TaskNode {...({ id: n.id, data: { node: n, showWorkspace: false, dim: false, focused: false, unified: true, home } } as unknown as Parameters<typeof TaskNode>[0])} />
       </ReactFlowProvider>,
     );
 
@@ -185,7 +185,7 @@ describe("a node in the grammar", () => {
   it("draws the legacy card as it was without the grammar", () => {
     const html = renderToStaticMarkup(
       <ReactFlowProvider>
-        <TaskNode {...({ id: "APP-3", data: { node: node("APP-3", { outside: true }), showWorkspace: false, dim: false, focused: false } } as never)} />
+        <TaskNode {...({ id: "APP-3", data: { node: node("APP-3", { outside: true }), showWorkspace: false, dim: false, focused: false } } as unknown as Parameters<typeof TaskNode>[0])} />
       </ReactFlowProvider>,
     );
     expect(html).toContain("staple-accent-edge");

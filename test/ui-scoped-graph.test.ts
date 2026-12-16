@@ -22,7 +22,8 @@ let hub: UiHandle;
 let single: UiHandle;
 let hubOrigin: string;
 let singleOrigin: string;
-const refs: Record<string, string> = {};
+type Ref = "feature" | "form" | "receipt" | "sub" | "wallet" | "upstream" | "downstream" | "unrelated" | "idea" | "milestone" | "betaWait" | "betaEpic" | "betaChild";
+const refs = {} as Record<Ref, string>;
 const PERSON = { person: { via: "plan_view" as const } };
 
 async function cli(...args: string[]) {
