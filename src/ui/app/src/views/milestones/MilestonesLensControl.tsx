@@ -3,20 +3,11 @@
  * on a phone in the content header's slot, as Features' lenses are. Each lens carries its count
  * on a desk.
  */
-import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { LensControl } from "@/components/nav/LensControl";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
-import { useIsDesk } from "@/lib/use-media";
+import { useTopBarLensSlot } from "@/lib/top-bar-lens-slot";
 import { MILESTONES_LENSES, type MilestonesLens } from "./milestones-lens";
-
-/** The top bar's lens slot (AppShell's `[data-top-bar-lens-slot]`), drawn only while the unified workflow is on, or null. */
-function useTopBarLensSlot(): HTMLElement | null {
-  const desk = useIsDesk();
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => setSlot(document.querySelector<HTMLElement>("[data-top-bar-lens-slot]")), [desk]);
-  return slot;
-}
 
 export function MilestonesLensControl({ lens, onLens, counts }: { lens: MilestonesLens; onLens: (lens: MilestonesLens) => void; counts: Record<MilestonesLens, number> | null }) {
   const phone = usePhoneHeaderSlot();

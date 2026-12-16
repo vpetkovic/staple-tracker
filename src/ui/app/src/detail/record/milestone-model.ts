@@ -51,6 +51,9 @@ export interface BehindPin {
   at: string;
 }
 
+/** The lane of the members no named stream lists. */
+export const UNASSIGNED_STREAM = "unassigned";
+
 /** The workspace a member's work is in. */
 export function memberWorkspace(member: Pick<MilestoneMemberRow, "workspace">, home: string): string {
   return member.workspace || home;
@@ -64,7 +67,12 @@ export function milestoneDisclosure(view: MilestoneView, home: string): Disclosu
     if (ws && !workspaces.includes(ws)) workspaces.push(ws);
   }
   let streams: MilestoneStream[] = [];
-  if (named.length >= 2) streams = named;
+  if (named.length >= 2) {
+    // Members no named stream lists are still the milestone's work: their own lane, after the named ones.
+    const claimed = new Set(named.flatMap((stream) => stream.members.map((identifier) => `${stream.workspace}\n${identifier}`)));
+    const rest = view.members.filter((member) => !claimed.has(`${memberWorkspace(member, home)}\n${member.identifier}`));
+    streams = rest.length > 0 ? [...named, { id: UNASSIGNED_STREAM, name: "Other work", workspace: home, from: "not in a stream", members: rest.map((member) => member.identifier) }] : named;
+  }
   else if (workspaces.length >= 2) {
     streams = workspaces
       .map((ws) => ({
@@ -261,7 +269,7 @@ function summarise(tickets: readonly { facts: TicketFacts; cells: Record<Dimensi
           ? verdict("Running", "neutral", `${done} of ${n} done, ${running} in flight`)
           : stopped > 0 && done + stopped === n
             ? verdict("Stopped", "bad", `${stopped} stopped`)
-            : verdict(done > 0 ? "Running" : "Not started", "neutral", `${done} of ${n} done`);
+            : verdict("Not started", "neutral", done > 0 ? `${done} of ${n} done, none in flight` : `${done} of ${n} done`);
   const blocked = count("dependencies", "Blocked");
   const waitingTickets = tickets.filter((ticket) => ticket.cells.dependencies.word === "Waiting");
   const on = [...new Set(waitingTickets.flatMap((ticket) => ticket.facts.member.waitsOn))];
@@ -358,11 +366,17 @@ export interface CheckpointLine {
 
 export function checkpointLines(view: MilestoneView, disclosure: Disclosure, members: readonly MemberFacts[], dayOf: (iso: string) => string): CheckpointLine[] {
   return view.goal.criteria.map((criterion) => {
-    const status = criterion.verdict === "met" ? "met" : criterion.marked === "met" ? "reverify" : "unmet";
+    // A checkpoint verified with a ticket that is behind its source is to verify again (§7.4).
+    const behind = disclosure.checkpointEdges
+      .filter((edge) => edge.checkpoint === criterion.position)
+      .map((edge) => disclosure.behind.find((pin) => pin.ref === edge.from))
+      .find((pin): pin is BehindPin => pin !== undefined);
+    const status = behind ? "reverify" : criterion.verdict === "met" ? "met" : criterion.marked === "met" ? "reverify" : "unmet";
     const refs = criterion.evidence.filter((item) => item.ref).map((item) => item.ref!);
     const who = [criterion.markedBy, criterion.markedAt ? dayOf(criterion.markedAt) : null].filter(Boolean).join(", ");
     let evidence: string;
-    if (status === "met") evidence = ["Met", ...refs.slice(0, 2), who || null].filter(Boolean).join(" · ");
+    if (behind) evidence = `Verified at ${behind.at}. Source is at ${behind.source.revision}`;
+    else if (status === "met") evidence = ["Met", ...refs.slice(0, 2), who || null].filter(Boolean).join(" · ");
     else if (status === "reverify") evidence = criterion.why ?? criterion.evidence.find((item) => item.problem)?.problem ?? "Marked met; its evidence no longer holds";
     else {
       const open = disclosure.checkpointEdges
@@ -434,7 +448,7 @@ export function behindNotice(disclosure: Disclosure): string | null {
   const sources = [...new Map(disclosure.behind.map((pin) => [pin.source.id, pin.source])).values()];
   const source = sources[0]!;
   const count = disclosure.behind.length;
-  return `${sources.length === 1 ? `${source.name} moved to ${source.revision}` : `${sources.length} sources moved`}. ${count} ${count === 1 ? "ticket is" : "tickets are"} behind.`;
+  return `${sources.length === 1 ? `${source.name} moved to ${source.revision}` : `${sources.length} sources moved`}. ${count} ${count === 1 ? "ticket is" : "tickets are"} behind it.`;
 }
 
 /** A lookup over the task list's rows, by workspace and identifier; a row without a workspace (one workspace's page) matches any. */

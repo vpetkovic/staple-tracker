@@ -82,7 +82,7 @@ export function MilestonesOutline({
    * finished ones on their shelf, as the page always did.
    */
   lens?: MilestonesLens | null;
-  /** Switch the lens: a link to a milestone the lens does not show lands on the other one. */
+  /** Switch the lens for the visit: a link to a milestone the lens does not show lands on the other one. */
   onLens?: (lens: MilestonesLens) => void;
 }) {
   const session = useSession();

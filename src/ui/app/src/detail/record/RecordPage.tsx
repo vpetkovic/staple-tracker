@@ -334,7 +334,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
         <div role="status" className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] px-3 py-1.5 text-label md:mx-6" data-record-notice="behind-source">
           <AlertTriangle aria-hidden className="size-4 shrink-0 text-[var(--plain-tight-fg)]" />
           <span className="min-w-0 flex-1 truncate">{notice}</span>
-          <Button variant="outline" size="sm" className="h-7 min-h-0 px-2 text-label" onClick={() => selectTab("readiness")} data-record-notice-review="">
+          <Button variant="outline" size="sm" className={cn("h-7 min-h-0 px-2 text-label", NOTICE_TAP)} onClick={() => selectTab("readiness")} data-record-notice-review="">
             Review
           </Button>
         </div>
@@ -381,13 +381,18 @@ function RecordTabStrip({ label, tabs }: { label: string; tabs: ReturnType<typeo
   return <DetailTabStrip sheet={false} label={label} items={tabs.map((entry) => ({ id: entry.id, label: entry.label, count: entry.count }))} />;
 }
 
-/** A milestone whose work is in two or more workspaces: "across", then each workspace's tile and name. */
+/** "acme-api and fds", "a, b and c". */
+function andList(words: readonly string[]): string {
+  return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+/** A milestone whose work is in two or more workspaces: each workspace's tile and name, "acme-api and fds". */
 function WorkspacesLine({ disclosure }: { disclosure: Disclosure }) {
   return (
-    <span className="flex shrink-0 items-center gap-1.5 text-label text-text-tertiary" data-record-workspaces="">
-      across
-      {disclosure.workspaces.map((ws) => (
+    <span className="flex shrink-0 items-center gap-1.5 text-label text-text-tertiary" data-record-workspaces="" aria-label={`Work in ${andList(disclosure.workspaces)}`}>
+      {disclosure.workspaces.map((ws, index) => (
         <span key={ws} className="flex items-center gap-1 text-text-secondary">
+          {index > 0 ? <span className="text-text-tertiary">{index === disclosure.workspaces.length - 1 ? "and" : ","}</span> : null}
           <span aria-hidden className="flex size-4 items-center justify-center rounded-[4px] bg-foreground text-[10px] leading-none font-semibold text-background">
             {(ws || "?").slice(0, 1).toUpperCase()}
           </span>
@@ -442,6 +447,9 @@ function CopyId({ value }: { value: string }) {
     </Tooltip>
   );
 }
+
+/** A 28px button's 44px reach under a finger, drawn at desk size. */
+const NOTICE_TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
 const CHIP_TAP = "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 

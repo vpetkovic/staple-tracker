@@ -22,7 +22,7 @@ import { action } from "@/lib/api";
 import { formatEffort } from "@/lib/forecast-text";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
-import { statusCategory } from "@/lib/settings";
+import { statusCategory, statusLabel } from "@/lib/settings";
 import type { MilestoneView } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { dayLabel } from "@/views/plan/plan-model";
@@ -80,6 +80,9 @@ function Tile({ name }: { name: string }) {
   );
 }
 
+/** A 28 or 32px button's 44px reach under a finger, drawn at desk size (settings/page/blocks.tsx `TAP`). */
+const TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
+
 const ROW_BUTTON = "focus-ring-inset flex w-full min-w-0 items-center gap-2.5 px-3 text-left hover:bg-surface-hover";
 
 // ---------------------------------------------------------------- Overview
@@ -118,13 +121,13 @@ function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; vi
       <SectionTitle count={members.length > 0 ? `${done} of ${counted.length} done` : undefined}>Work, in order</SectionTitle>
       {members.length === 0 ? (
         <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-tertiary" data-milestone-no-work="">
-          No work yet. Add tasks or features on the Work tab.
+          No work yet. Add tasks or features from any workspace on Work.
         </p>
       ) : (
         <ol className="m-0 list-none overflow-hidden rounded-lg border p-0">
           {members.map((member, index) => (
             <li key={`${member.workspace}:${member.identifier}`} className="border-b last:border-b-0" data-milestone-overview-member={member.identifier}>
-              <button type="button" className={cn(ROW_BUTTON, "min-h-9 py-1.5")} onClick={() => session.open(member.workspace || detail.workspace, member.identifier)}>
+              <button type="button" className={cn(ROW_BUTTON, "min-h-9 py-1.5 pointer-coarse:min-h-11")} onClick={() => session.open(member.workspace || detail.workspace, member.identifier)}>
                 <span className="w-5 shrink-0 text-right text-caption text-text-tertiary tabular-nums">{index + 1}</span>
                 <StatusIcon status={member.status} category={member.category} className="shrink-0" />
                 <span className="shrink-0 font-mono text-caption text-text-tertiary">{member.identifier}</span>
@@ -245,7 +248,7 @@ function Checkpoints({ lines, met }: { lines: CheckpointLine[]; met: number }) {
       <SectionTitle count={lines.length > 0 ? `${met} of ${lines.length} met` : undefined}>Checkpoints</SectionTitle>
       {lines.length === 0 ? (
         <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-tertiary" data-milestone-no-checkpoints="">
-          No checkpoints. Add what must be true to the milestone's acceptance criteria.
+          No checkpoints. Add what must be true as the milestone's acceptance criteria.
         </p>
       ) : (
         <ol className="m-0 list-none overflow-hidden rounded-lg border p-0">
@@ -314,8 +317,8 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
                 <span className="text-body font-semibold">{stream.name}</span>
                 <span className="text-caption text-text-tertiary">{stream.from}</span>
               </header>
-              {/* Grouped, the order is read here and changed in the whole list, so a stream's rows do not move. */}
-              <WorkTree work={{ ...work, members, view: { ...work.view!, milestone: { ...work.view!.milestone, state: "done" } } }} />
+              {/* A stream's part of the work list: moves act on the milestone's order, so a row keeps its place within its stream. */}
+              <WorkTree work={{ ...work, members, hiddenDone: 0 }} items={stream.members.length} />
             </section>
           );
         })
@@ -405,7 +408,7 @@ function StreamRows({ row, open, onToggle }: { row: ReadinessRow; open: boolean;
     <>
       <tr className="border-b" data-readiness-row={row.id}>
         <th scope="row" className="px-3 py-2 align-top font-normal">
-          <button type="button" aria-expanded={open} onClick={onToggle} className="focus-ring flex items-center gap-1.5 rounded-sm text-left text-label font-semibold">
+          <button type="button" aria-expanded={open} onClick={onToggle} className="focus-ring relative flex items-center gap-1.5 rounded-sm text-left text-label font-semibold pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[14px] pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']">
             <Chevron aria-hidden className="size-3.5 text-text-tertiary" />
             <Tile name={row.workspace} />
             {row.label}
@@ -473,16 +476,18 @@ function Contracts({ disclosure }: { disclosure: Disclosure }) {
 type PinAction = "verify" | "follow-up" | "not-affected";
 
 const PIN_ACTION_WORDS: Record<PinAction, { button: string; field: string; submit: string }> = {
-  verify: { button: "Verify at", field: "Evidence: a CI run, a ticket or a note", submit: "Record verification" },
+  verify: { button: "Verify at", field: "Evidence: a CI run, a ticket or a note", submit: "Add as a comment" },
   "follow-up": { button: "File follow-up", field: "Title of the follow-up", submit: "File it" },
-  "not-affected": { button: "Not affected", field: "Why the change does not touch what it uses", submit: "Record reason" },
+  "not-affected": { button: "Not affected", field: "Why the change does not touch what it uses", submit: "Add as a comment" },
 };
 
 /**
  * The behind-source card (§7.4): the source, both revisions, and every ticket behind it, each with
  * Verify at r2 (evidence required), File follow-up (a new ticket in the consumer's workspace) and
- * Not affected (a reason required). Nothing is reopened. Verify and Not affected are recorded on
- * the consumer ticket as a comment with what was given; the follow-up is a new ticket naming both.
+ * Not affected (a reason required). Nothing is reopened. Verify and Not affected are added to the
+ * consumer ticket as a comment with what was given, and say so: they do not move the pin, which
+ * belongs to the source's tracking. The follow-up is a new ticket in the consumer's workspace,
+ * found in the consumer, naming the source and both revisions.
  */
 function BehindSourceCard({ pins, refresh }: { pins: BehindPin[]; refresh: () => void }) {
   const sources = [...new Map(pins.map((pin) => [pin.source.id, pin.source])).values()];
@@ -497,8 +502,8 @@ function BehindSourceCard({ pins, refresh }: { pins: BehindPin[]; refresh: () =>
               {source.name} moved to {source.revision}
             </p>
             <p className="m-0 text-label text-text-secondary">
-              {behind.map((pin) => `${pin.ref} was verified at ${pin.at}`).join("; ")}. {source.revision}
-              {source.revisedAt ? ` was made on ${day(source.revisedAt)}` : ""}. Nothing was reopened.
+              {behind.map((pin) => `${pin.ref} is ${statusLabel(pin.status).toLowerCase()} and was verified at ${pin.at}`).join(". ")}. {source.revision}
+              {source.revisedAt ? ` was made on ${day(source.revisedAt)}` : " is the source now"}. Nothing was reopened.
             </p>
             {behind.map((pin) => (
               <BehindRow key={`${pin.workspace}:${pin.ref}`} pin={pin} refresh={refresh} />
@@ -531,16 +536,17 @@ function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
       if (asking === "follow-up") {
         await action(
           { ws: pin.workspace, actor: personActor() },
-          { type: "create", title: text.trim(), description: `${pin.source.name} moved from ${pin.at} to ${revision} (produced by ${pin.source.producer.ref}). Found in ${pin.ref}.` },
+          { type: "create", title: text.trim(), foundIn: pin.ref, description: `${pin.source.name} moved from ${pin.at} to ${revision} (produced by ${pin.source.producer.ref}). Found in ${pin.ref}.` },
         );
-        setDone("Follow-up filed");
+        setDone(`Follow-up filed, found in ${pin.ref}`);
       } else {
         const body =
           asking === "verify"
             ? `Verified at ${revision} against ${pin.source.name} (was ${pin.at}): ${text.trim()}`
             : `Not affected by ${pin.source.name} ${revision} (verified at ${pin.at}): ${text.trim()}`;
         await action({ ws: pin.workspace, ref: pin.ref, actor: personActor() }, { type: "comment", body });
-        setDone(asking === "verify" ? "Verification recorded" : "Reason recorded");
+        // A comment on the ticket, in words: it does not move the pin, which the source's own tracking does.
+        setDone(`Added as a comment on ${pin.ref}`);
       }
       setAsking(null);
       refresh();
@@ -561,7 +567,7 @@ function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
         </span>
         {done ? <span className="text-caption text-text-secondary">{done}</span> : null}
         {(["verify", "follow-up", "not-affected"] as const).map((kind) => (
-          <Button key={kind} variant="outline" size="sm" className="h-7 min-h-0 px-2 text-label" aria-pressed={asking === kind} onClick={() => start(kind)} data-pin-action={kind}>
+          <Button key={kind} variant="outline" size="sm" className={cn("h-7 min-h-0 px-2 text-label", TAP)} aria-pressed={asking === kind} onClick={() => start(kind)} data-pin-action={kind}>
             {kind === "verify" ? `Verify at ${revision}` : PIN_ACTION_WORDS[kind].button}
           </Button>
         ))}
@@ -576,10 +582,10 @@ function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
             className="h-8 min-w-64 flex-1 rounded-md border bg-transparent px-2 text-base focus-ring md:text-body"
             autoFocus
           />
-          <Button type="submit" size="sm" className="h-8 min-h-0" disabled={busy || !text.trim()}>
+          <Button type="submit" size="sm" className={cn("h-8 min-h-0", TAP)} disabled={busy || !text.trim()}>
             {PIN_ACTION_WORDS[asking].submit}
           </Button>
-          <Button type="button" variant="ghost" size="sm" className="h-8 min-h-0" onClick={() => setAsking(null)}>
+          <Button type="button" variant="ghost" size="sm" className={cn("h-8 min-h-0", TAP)} onClick={() => setAsking(null)}>
             Cancel
           </Button>
           {error ? <p className="m-0 w-full text-caption text-[var(--status-task-blocked)]">{error}</p> : null}

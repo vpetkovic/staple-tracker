@@ -127,12 +127,7 @@ import type { CanvasNode } from "./graph-clusters";
 import { EpicPicker } from "./EpicPicker";
 import { initialFit } from "./phone-fit";
 import { nodeTypes, type GraphFlowNode } from "./node-types";
-import { arrangeInLanes, checkpointFlowEdges, type CanvasLanes } from "./graph-lanes";
-
-/** A lane band or a checkpoint pill: drawn on a coordinated milestone's Map, never a ticket. */
-function isLaneLayer(node: { type?: string }): boolean {
-  return node.type === "lane" || node.type === "checkpoint";
-}
+import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, type CanvasLanes } from "./graph-lanes";
 import { graphState } from "./graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
 import "@/styles/graph.css";
@@ -231,11 +226,35 @@ const MINIMAP_COLORS: Record<IssueStatus, string> = {
 
 /** The minimap's colour for a box: one function for the page, so the minimap is not re-handed one per render. */
 function minimapColor(node: Node): string {
+  // A lane band or a checkpoint pill (a coordinated milestone's Map) is no ticket and no epic.
+  if (isLaneLayer(node)) return "transparent";
   const box = node as GraphFlowNode;
   return MINIMAP_COLORS[box.type === "task" ? box.data.node.status : box.data.epic.status];
 }
 
 const NO_IDS: ReadonlySet<string> = new Set();
+
+/** The List alternative's "Verified with" rows on a coordinated milestone's Map: each ticket and the checkpoint it is checked with. */
+function VerifiedWithList({ lanes, present }: { lanes: CanvasLanes; present: ReadonlySet<string> }) {
+  const edges = lanes.checkpointEdges.filter((edge) => present.has(edge.from));
+  if (edges.length === 0) return null;
+  return (
+    <section aria-label="Verified with" className="mt-3" data-graph-verified-list="">
+      <h3 className="m-0 mb-1 text-caption font-medium text-text-tertiary">Verified with</h3>
+      <ul className="m-0 list-none rounded-lg border p-0">
+        {edges.map((edge) => {
+          const checkpoint = lanes.checkpoints.find((candidate) => candidate.position === edge.checkpoint);
+          return (
+            <li key={`${edge.from}:${edge.checkpoint}`} className="border-b px-3 py-1.5 text-label last:border-b-0">
+              <span className="font-mono text-caption text-text-tertiary">{edge.from}</span> is verified with checkpoint {edge.checkpoint}
+              {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
 
 /**
  * WHAT A CANVAS IS DRAWING, and so how it behaves (design/web-ui.md, Graph):
@@ -305,7 +324,7 @@ export function canvasSelection(scope: GraphScope, picked: string | null, nodes:
  * by the width it has rather than the window's: below 1024px it opens at a readable zoom on the
  * leftmost nodes (phone-fit.ts), and wider it fits the whole map.
  */
-function FitOnShape({ signature, readable, nodes, box }: { signature: string; readable: boolean; nodes: { current: readonly GraphFlowNode[] }; box: { current: HTMLElement | null } }) {
+function FitOnShape({ signature, readable, nodes, box, whole = false }: { signature: string; readable: boolean; nodes: { current: readonly GraphFlowNode[] }; box: { current: HTMLElement | null }; whole?: boolean }) {
   const flow = useReactFlow();
   // After React Flow has measured the nodes, so the bounds are real.
   const ready = useNodesInitialized();
@@ -314,7 +333,8 @@ function FitOnShape({ signature, readable, nodes, box }: { signature: string; re
     const frame = requestAnimationFrame(() => {
       const width = box.current?.clientWidth ?? window.innerWidth;
       const height = box.current?.clientHeight ?? window.innerHeight;
-      const fit = readable ? initialFit(nodes.current, width, width) : null;
+      // In lanes the label column and the Checkpoints column are part of the picture: the whole of it is framed.
+      const fit = readable && !whole ? initialFit(nodes.current, width, width) : null;
       if (!fit || fit.nodes === undefined || fit.minZoom === undefined) {
         void flow.fitView(fit ?? { padding: 0.16, maxZoom: 1 });
         return;
@@ -327,7 +347,7 @@ function FitOnShape({ signature, readable, nodes, box }: { signature: string; re
       void flow.setViewport({ x: pad - bounds.x * zoom, y, zoom });
     });
     return () => cancelAnimationFrame(frame);
-  }, [flow, signature, readable, nodes, box, ready]);
+  }, [flow, signature, readable, nodes, box, ready, whole]);
   return null;
 }
 
@@ -1173,7 +1193,12 @@ export function GraphCanvas({
   // Same distinction the tree makes: a graph with nothing in it, one with only hidden finished
   // work, and one the filter emptied are different facts (views/graph/graph-state.ts).
   /** What the legend lists: the kinds on the canvas, and planned or outside nodes. */
-  const facts = useMemo(() => legendFacts(nodes, links), [nodes, links]);
+  const facts = useMemo(() => {
+    const found = legendFacts(nodes, links);
+    // A "verified with" edge ending on a checkpoint (a coordinated milestone's Map) is on the canvas too.
+    if (lanes && checkpointFlowEdges(lanes, new Set(nodes.map((node) => node.id))).length > 0) return { ...found, kinds: new Set([...found.kinds, "verified" as const]) };
+    return found;
+  }, [nodes, links, lanes]);
   /** The List alternative opens what a row names, as a click on its box does. */
   const openFromList = useCallback(
     (id: string) => {
@@ -1269,15 +1294,21 @@ export function GraphCanvas({
             left this button alone. Sentence case matches every other word in this row —
             View, Copy link, Export — and the picker's Collapse all / Expand all.
           */}
-          <Button type="button" variant="outline" size="sm" onClick={autoArrange}>
-            Auto-arrange
-          </Button>
+          {/* In lanes nothing is dragged, so there is nothing to put back. */}
+          {lanes ? null : (
+            <Button type="button" variant="outline" size="sm" onClick={autoArrange}>
+              Auto-arrange
+            </Button>
+          )}
           {listToggle}
         </div>
         )}
       </div>
       {asList ? (
-        <GraphEdgeList nodes={nodes} links={links} resolved={(status) => isResolved(status as IssueStatus)} onOpen={openFromList} />
+        <>
+          <GraphEdgeList nodes={nodes} links={links} resolved={(status) => isResolved(status as IssueStatus)} onOpen={openFromList} />
+          {lanes ? <VerifiedWithList lanes={lanes} present={new Set(nodes.map((node) => node.id))} /> : null}
+        </>
       ) : (
       <div ref={canvasBox} className={CANVAS_CLASS} data-testid="graph-canvas">
         <ReactFlow<GraphFlowNode>
@@ -1306,7 +1337,7 @@ export function GraphCanvas({
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />
           {/* A read-only canvas, and a Map inside another page, frame what they draw whenever its shape changes. */}
-          {!tasks ? <FitOnShape signature={lanes ? `${signature}|lanes:${lanes.lanes.length}:${lanes.checkpointEdges.length}` : signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} /> : null}
+          {!tasks ? <FitOnShape signature={lanes ? `${signature}|lanes:${lanes.lanes.length}:${lanes.checkpointEdges.length}` : signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} whole={lanes !== null} /> : null}
           {ticket ? null : (
           <MiniMap
             pannable

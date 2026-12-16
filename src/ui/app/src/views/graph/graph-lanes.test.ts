@@ -46,14 +46,16 @@ describe("lanes", () => {
     expect(fdsTop).toBe(0);
     expect(apiTop).toBeGreaterThan(at("FDS-41").y);
     expect(at("APP-1").y).toBeGreaterThan(apiTop);
-    expect([at("FDS-41").x, at("APP-1").x, at("epic:FDS-40").x]).toEqual([0, 300, 600]);
+    // Each node keeps its place left to right; the whole picture starts with the label column at x 0.
+    expect(at(laneNodeId("s-fds")).x).toBe(0);
+    expect([at("FDS-41").x, at("APP-1").x, at("epic:FDS-40").x]).toEqual([136, 436, 736]);
     // A child sits inside its box, relative to it: untouched.
     expect(at("FDS-42")).toEqual({ x: 10, y: 10 });
     // Outside work has its own last lane.
     expect(at(laneNodeId("lane:other")).y).toBeGreaterThan(apiTop);
     const pill = laid.find((entry) => entry.id === checkpointNodeId(2))!;
     expect(pill.type).toBe("checkpoint");
-    expect(pill.position.x).toBeGreaterThan(900 + 208);
+    expect(pill.position.x).toBeGreaterThan(136 + 900 + 208);
     expect(laid.filter((entry) => entry.type === "lane").map((entry) => (entry.data as { label: string }).label)).toEqual(["FDS", "Exercise API", "Outside"]);
   });
 

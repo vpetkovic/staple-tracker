@@ -26,7 +26,10 @@ import { MilestonesOutline, MilestonesSkeleton, outlineGroups } from "./Mileston
  */
 export interface IndexLens {
   lens: MilestonesLens;
+  /** A person chose it: shown and remembered. */
   onLens: (lens: MilestonesLens) => void;
+  /** A link landed on a milestone the lens does not show: shown for this visit, nothing remembered. */
+  onVisit: (lens: MilestonesLens) => void;
 }
 
 function useIndexLens(): IndexLens | null {
@@ -36,7 +39,7 @@ function useIndexLens(): IndexLens | null {
     setLens(next);
     saveMilestonesLens(browserStorage(), next);
   }, []);
-  return unified ? { lens, onLens } : null;
+  return unified ? { lens, onLens, onVisit: setLens } : null;
 }
 
 export function MilestonesView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
@@ -112,6 +115,6 @@ function WorkspaceMilestonesBody({
   }
   if (state.kind === "loading") return <MilestonesSkeleton />;
   return (
-    <MilestonesOutline workspace={workspace} rows={sorted} effective={effective} queueRevision={queueRevision} stale={state.stale} onAuthError={onAuthError} lens={lens?.lens ?? null} onLens={lens?.onLens} />
+    <MilestonesOutline workspace={workspace} rows={sorted} effective={effective} queueRevision={queueRevision} stale={state.stale} onAuthError={onAuthError} lens={lens?.lens ?? null} onLens={lens?.onVisit} />
   );
 }

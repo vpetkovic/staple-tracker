@@ -1547,6 +1547,8 @@ export type ActionPayload =
       blocking?: string[];
       /** The project to file it under — an id or a slug (migration 009). Absent is none. */
       project?: string;
+      /** The ticket it was found in (a follow-up), as the server's create already reads it. Absent is none. */
+      foundIn?: string;
     }
   /**
    * Inline property editing (U5). A partial patch: a key that is absent is left

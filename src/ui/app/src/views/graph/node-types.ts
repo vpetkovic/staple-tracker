@@ -14,13 +14,13 @@
 import { ClusterNode, type ClusterFlowNode } from "./ClusterNode";
 import { EpicContainerNode, type EpicContainerFlowNode } from "./EpicContainerNode";
 import { TaskNode, type TaskFlowNode } from "./TaskNode";
-import { CheckpointNode, LaneNode, type CheckpointFlowNode, type LaneFlowNode } from "./LaneNodes";
+import { CheckpointNode, ColumnNode, LaneNode, type CheckpointFlowNode, type ColumnFlowNode, type LaneFlowNode } from "./LaneNodes";
 
 /** Every box the canvas can draw. React Flow needs the union to type its handlers. */
 export type GraphFlowNode = TaskFlowNode | ClusterFlowNode | EpicContainerFlowNode;
 
 /** The coordinated Map's own boxes (graph-lanes.ts), outside the ticket union: none of them is a ticket. */
-export type LaneLayerNode = LaneFlowNode | CheckpointFlowNode;
+export type LaneLayerNode = LaneFlowNode | CheckpointFlowNode | ColumnFlowNode;
 
 /**
  * O4c added `container`: the expanded state of the same epic `cluster` draws collapsed.
@@ -35,4 +35,5 @@ export const nodeTypes = {
   /** A coordinated milestone's Map only (graph-lanes.ts): a stream's lane and a checkpoint pill. */
   lane: LaneNode,
   checkpoint: CheckpointNode,
+  column: ColumnNode,
 };

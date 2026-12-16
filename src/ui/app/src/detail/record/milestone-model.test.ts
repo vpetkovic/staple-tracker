@@ -86,6 +86,17 @@ describe("what a milestone's page shows", () => {
     expect(disclosure.shows).toMatchObject({ workspacesLine: true, streams: true, readiness: true, sources: false, checkpointsColumn: false });
   });
 
+  it("gives members no named stream lists a lane of their own, after the named ones", () => {
+    const loose = view({ members: [...coordinated.members, member({ identifier: "APP-9" })], coordination });
+    const disclosure = milestoneDisclosure(loose, "acme-api");
+    expect(disclosure.streams.map((stream) => [stream.name, stream.members])).toEqual([
+      ["FDS", ["FDS-41", "FDS-44"]],
+      ["Exercise API", ["APP-418", "APP-523"]],
+      ["Other work", ["APP-9"]],
+    ]);
+    expect(milestoneDisclosure(coordinated, "acme-api").streams).toHaveLength(2);
+  });
+
   it("does not call one named stream, or a stream per workspace in one workspace, streams", () => {
     const one = view({ members: [member({ identifier: "APP-1" })], coordination: { streams: [{ id: "s", name: "Only", workspace: "acme-api", from: "workspace acme-api", members: ["APP-1"] }] } });
     expect(milestoneDisclosure(one, "acme-api").streams).toEqual([]);
@@ -108,7 +119,7 @@ describe("what a milestone's page shows", () => {
     expect(disclosure.shows).toMatchObject({ workspacesLine: true, streams: true, sources: true, readiness: true, checkpointsColumn: true, behind: true });
     expect(disclosure.checkpointEdges).toEqual([{ from: "APP-418", checkpoint: 2 }]);
     expect(disclosure.behind.map((pin) => [pin.ref, pin.at])).toEqual([["APP-418", "r1"]]);
-    expect(behindNotice(disclosure)).toBe("Equipment vocabulary moved to r2. 1 ticket is behind.");
+    expect(behindNotice(disclosure)).toBe("Equipment vocabulary moved to r2. 1 ticket is behind it.");
   });
 });
 
@@ -151,8 +162,8 @@ describe("the members, the band and the cards", () => {
       { position: 2, text: "Attempts are rate limited", status: "unmet", evidence: "Not marked yet" },
     ]);
     const edged = checkpointLines(coordinated, disclosure, members, day);
-    // APP-418 is done: the checkpoint waits on nothing open, and was never marked.
-    expect(edged[1]!.evidence).toBe("Not marked yet");
+    // APP-418 is verified with it and behind its source: the checkpoint is to verify again.
+    expect(edged[1]).toMatchObject({ status: "reverify", evidence: "Verified at r1. Source is at r2" });
   });
 });
 

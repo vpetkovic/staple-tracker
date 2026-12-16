@@ -81,7 +81,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
               type="button"
               aria-pressed={(choice === "streams") === byStream}
               onClick={() => setByStream(choice === "streams")}
-              className={cn("focus-ring h-6 rounded-md border px-2 text-label", (choice === "streams") === byStream ? "bg-segment-thumb text-foreground" : "border-transparent text-text-secondary")}
+              className={cn("focus-ring relative h-6 rounded-md border px-2 text-label pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[10px] pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']", (choice === "streams") === byStream ? "bg-segment-thumb text-foreground" : "border-transparent text-text-secondary")}
             >
               {choice === "streams" ? "Streams" : "None"}
             </button>

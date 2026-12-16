@@ -57,6 +57,17 @@ export const PILL_H = 36;
 const PILL_GAP = 16;
 
 export const laneNodeId = (lane: string) => `lane:${lane}`;
+export const CHECKPOINTS_HEADING = "column:checkpoints";
+const HEADING_H = 28;
+
+export interface ColumnHeadingData extends Record<string, unknown> {
+  label: string;
+}
+
+/** A lane band, the Checkpoints heading or a checkpoint pill: drawn on a coordinated milestone's Map, never a ticket. */
+export function isLaneLayer(node: { type?: string }): boolean {
+  return node.type === "lane" || node.type === "checkpoint" || node.type === "column";
+}
 export const checkpointNodeId = (position: number) => `checkpoint:${position}`;
 
 /** The identifier a flow node stands for: a ticket's own, or an epic box's. */
@@ -87,7 +98,7 @@ export function laneOf(lanes: readonly CanvasLane[], parentOf: ReadonlyMap<strin
 const OTHER = "lane:other";
 
 /** The canvas's nodes in lanes, with a label per lane and the Checkpoints column. Children of a box move with their box. */
-export function arrangeInLanes<N extends Node>(nodes: readonly N[], spec: CanvasLanes, parentOf: ReadonlyMap<string, string | null>): Array<N | Node<LaneLabelData, "lane"> | Node<CheckpointPillData, "checkpoint">> {
+export function arrangeInLanes<N extends Node>(nodes: readonly N[], spec: CanvasLanes, parentOf: ReadonlyMap<string, string | null>): Array<N | Node<LaneLabelData, "lane"> | Node<CheckpointPillData, "checkpoint"> | Node<ColumnHeadingData, "column">> {
   const top = nodes.filter((node) => !node.parentId);
   if (top.length === 0) return [...nodes];
   const find = laneOf(spec.lanes, parentOf);
@@ -99,7 +110,9 @@ export function arrangeInLanes<N extends Node>(nodes: readonly N[], spec: Canvas
   const width = (node: Node) => (typeof node.width === "number" ? node.width : 208);
   const minX = Math.min(...top.map((node) => node.position.x));
   const maxX = Math.max(...top.map((node) => node.position.x + width(node)));
-  const left = minX - LANE_LABEL_W - LANE_PAD;
+  // Banded, the label column starts at x 0, so it is on the canvas at its first, unfitted view.
+  const shift = spec.lanes.length > 0 ? LANE_LABEL_W + LANE_PAD - minX : 0;
+  const left = minX + shift - LANE_LABEL_W - LANE_PAD;
 
   const moved = new Map<string, { x: number; y: number }>();
   const labels: Array<Node<LaneLabelData, "lane">> = [];
@@ -111,14 +124,14 @@ export function arrangeInLanes<N extends Node>(nodes: readonly N[], spec: Canvas
     const lane = spec.lanes.find((candidate) => candidate.id === id);
     const top0 = Math.min(...members.map((node) => node.position.y));
     const bottom = Math.max(...members.map((node) => node.position.y + height(node)));
-    for (const node of members) moved.set(node.id, { x: node.position.x, y: y + LANE_PAD + (node.position.y - top0) });
+    for (const node of members) moved.set(node.id, { x: node.position.x + shift, y: y + LANE_PAD + (node.position.y - top0) });
     const laneHeight = bottom - top0 + 2 * LANE_PAD;
     labels.push({
       id: laneNodeId(id),
       type: "lane",
       position: { x: left, y },
       data: { label: lane?.label ?? "Outside", sub: lane?.sub ?? "outside this milestone", count: members.length, height: laneHeight },
-      width: maxX - left + LANE_PAD,
+      width: maxX + shift - left + LANE_PAD,
       height: laneHeight,
       draggable: false,
       selectable: false,
@@ -128,13 +141,25 @@ export function arrangeInLanes<N extends Node>(nodes: readonly N[], spec: Canvas
     y += laneHeight + LANE_GAP;
   }
 
-  const pills: Array<Node<CheckpointPillData, "checkpoint">> = [];
+  const pills: Array<Node<CheckpointPillData, "checkpoint"> | Node<ColumnHeadingData, "column">> = [];
   if (spec.checkpointEdges.length > 0) {
+    const start = spec.lanes.length > 0 ? 0 : Math.min(...top.map((node) => node.position.y));
+    pills.push({
+      id: CHECKPOINTS_HEADING,
+      type: "column",
+      position: { x: maxX + shift + COLUMN_GAP, y: start },
+      data: { label: "Checkpoints" },
+      width: PILL_W,
+      height: HEADING_H,
+      draggable: false,
+      selectable: false,
+      focusable: false,
+    });
     spec.checkpoints.forEach((checkpoint, index) => {
       pills.push({
         id: checkpointNodeId(checkpoint.position),
         type: "checkpoint",
-        position: { x: maxX + COLUMN_GAP, y: (spec.lanes.length > 0 ? LANE_PAD : Math.min(...top.map((node) => node.position.y))) + index * (PILL_H + PILL_GAP) },
+        position: { x: maxX + shift + COLUMN_GAP, y: start + HEADING_H + index * (PILL_H + PILL_GAP) },
         data: { position: checkpoint.position, text: checkpoint.text, status: checkpoint.status },
         width: PILL_W,
         height: PILL_H,
