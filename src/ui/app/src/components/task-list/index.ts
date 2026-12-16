@@ -57,6 +57,7 @@ export {
   type TaskListPreset,
 } from "./config";
 export {
+  decoupledAxes,
   flatRow,
   forEachAncestor,
   guideX,
