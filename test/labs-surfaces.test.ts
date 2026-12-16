@@ -4,8 +4,8 @@
  * its flag's own store, and every write a person's.
  *
  * The flags are test-only fixtures (`fixtures/labs-surface-flags.ts`), registered in this
- * process for the in-process UI server and preloaded into the CLI and MCP children: v1 ships
- * no flags.
+ * process for the in-process UI server and preloaded into the CLI and MCP children. The one
+ * shipped experiment, the unified workflow, is listed beside them (`unified-workflow-flag.test.ts`).
  */
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -95,7 +95,7 @@ afterAll(async () => {
 describe("staple labs", () => {
   it("lists both scopes with each experiment's words, and graduated ones apart", async () => {
     const report = await cliJson("labs", "--ws", WS);
-    expect(report.computer.flags.map((flag: { id: string }) => flag.id)).toEqual([RESTART_FLAG, COMPUTER_DEPENDENT]);
+    expect(report.computer.flags.map((flag: { id: string }) => flag.id)).toEqual(["unifiedWorkflow", RESTART_FLAG, COMPUTER_DEPENDENT]);
     expect(report.workspaces).toHaveLength(1);
     const ws = report.workspaces[0];
     expect(ws).toMatchObject({ slug: WS, members: { shared: false, names: [], count: 0, devices: null } });
@@ -383,7 +383,7 @@ describe("the bootstrap and show_about", () => {
       const boot = await http("/api/bootstrap");
       expect(boot.body.features).toEqual({ [WS]: { planning: true } });
       expect(boot.body.labs).toEqual({
-        computer: { [RESTART_FLAG]: false, [COMPUTER_DEPENDENT]: false },
+        computer: { unifiedWorkflow: false, [RESTART_FLAG]: false, [COMPUTER_DEPENDENT]: false },
         workspaces: { [WS]: { [FLOWS_FLAG]: true, [ESCALATE_FLAG]: false, [WS_RESTART_FLAG]: false, [GRADUATED_FLAG]: true } },
       });
     } finally {
@@ -398,6 +398,7 @@ describe("the bootstrap and show_about", () => {
       expect(about.isError).toBeFalsy();
       const payload = (about as unknown as { structuredContent: { labs: unknown[] } }).structuredContent;
       expect(payload.labs).toEqual([
+        { id: "unifiedWorkflow", scope: "computer", stage: "experimental", title: "Unified workflow", effective: false, source: "default", stored: null },
         { id: RESTART_FLAG, scope: "computer", stage: "experimental", title: "Fixture restart", effective: false, source: "default", stored: null },
         { id: COMPUTER_DEPENDENT, scope: "computer", stage: "experimental", title: "Fixture computer dependent", effective: false, source: "default", stored: null, lockedBy: "requires" },
         { id: FLOWS_FLAG, scope: "workspace", stage: "experimental", title: "Fixture flows", effective: true, source: "workspace", stored: true, ws: WS },
@@ -405,7 +406,7 @@ describe("the bootstrap and show_about", () => {
         { id: WS_RESTART_FLAG, scope: "workspace", stage: "experimental", title: "Fixture workspace restart", effective: false, source: "default", stored: null, ws: WS },
       ]);
       const text = JSON.stringify(about.content);
-      expect(text).toContain(`Labs: ${RESTART_FLAG} off (this computer), ${COMPUTER_DEPENDENT} off (this computer), ${FLOWS_FLAG} on (${WS}), ${ESCALATE_FLAG} off (${WS}), ${WS_RESTART_FLAG} off (${WS}). Only a person turns these on or off.`);
+      expect(text).toContain(`Labs: unifiedWorkflow off (this computer), ${RESTART_FLAG} off (this computer), ${COMPUTER_DEPENDENT} off (this computer), ${FLOWS_FLAG} on (${WS}), ${ESCALATE_FLAG} off (${WS}), ${WS_RESTART_FLAG} off (${WS}). Only a person turns these on or off.`);
       // An agent still cannot switch one.
       expect((await mcp.call("set_setting", { ws: WS, key: `labs.${FLOWS_FLAG}`, value: false })).isError).toBe(true);
     } finally {

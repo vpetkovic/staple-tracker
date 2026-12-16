@@ -5,7 +5,7 @@
  *
  * The flags and gates are test-only fixtures (`fixtures/labs-gate-fixture.ts`), registered in
  * this process for the in-process HTTP server and in the CLI and MCP children through
- * `fixtures/labs-gate-entry.ts`: v1 ships no flags, so nothing real is gated.
+ * `fixtures/labs-gate-entry.ts`: nothing real is gated in this build.
  */
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
