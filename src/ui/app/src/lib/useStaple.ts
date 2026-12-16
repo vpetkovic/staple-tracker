@@ -196,6 +196,28 @@ export function refreshAfterWrite(
 }
 
 /**
+ * THE BASELINE COMES BEFORE THE FIRST BOOTSTRAP. The poll's first answer is only a baseline, so
+ * a change that lands between a read and the baseline is never seen: a Labs flag turned on just
+ * after the page's first bootstrap was read kept the page on the old layout until a reload. Read
+ * the fingerprint first, when there is none yet, and anything that moves after it moves the next
+ * poll and refetches. A refused token is the bootstrap's refusal too, so it is passed on; any
+ * other failure leaves the baseline to the first poll, as before. Once there is one, nothing is read.
+ */
+export async function takeBaseline(
+  fingerprint: { current: string | null },
+  read: (signal?: AbortSignal) => Promise<{ fingerprint: string }>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (fingerprint.current !== null) return;
+  try {
+    const { fingerprint: first } = await read(signal);
+    fingerprint.current ??= first;
+  } catch (error) {
+    if (error instanceof AuthError) throw error;
+  }
+}
+
+/**
  * Ticks whenever the workspace data changed under us. Also exposes a manual bump, so a
  * write can refresh immediately instead of waiting up to a poll interval for its own
  * change to come back around.
@@ -203,6 +225,8 @@ export function refreshAfterWrite(
 export function useDataVersion(onAuthError: (error: AuthError) => void): {
   version: number;
   bump: () => void;
+  /** Read the poll's baseline if there is none yet (`takeBaseline`): the page's first bootstrap waits on it. */
+  baseline: (signal?: AbortSignal) => Promise<void>;
 } {
   const [version, setVersion] = useState(0);
   const fingerprint = useRef<string | null>(null);
@@ -222,7 +246,9 @@ export function useDataVersion(onAuthError: (error: AuthError) => void): {
     [advance],
   );
 
-  return { version, bump };
+  const baseline = useCallback((signal?: AbortSignal) => takeBaseline(fingerprint, getPoll, signal), []);
+
+  return { version, bump, baseline };
 }
 
 export interface Resource<T> {
