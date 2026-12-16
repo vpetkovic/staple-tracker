@@ -238,3 +238,68 @@ export function decodePng(png: Buffer): { width: number; height: number; pixels:
   }
   return { width, height, pixels: out };
 }
+
+/** What a keyboard sweep of a view found: every control on screen, and the ones Tab reached. */
+export interface KeyboardSweep {
+  /** Every visible, enabled control (button, summary, field, link), by a readable name. */
+  controls: string[];
+  /** The controls Tab focused, in order. */
+  reached: string[];
+  /** Controls Tab never reached. */
+  missed: string[];
+  /** Focused controls that showed no focus outline (`outline-style: none`). */
+  unringed: string[];
+}
+
+/**
+ * Open every disclosure in the view from the keyboard (Enter on its summary), then press
+ * Tab from the top of the frame until focus leaves it, and report what it reached. A view is
+ * keyboard-usable when `missed` is empty: every action a pointer can take, Tab can reach.
+ */
+export async function keyboardSweep(view: RenderedView, maxStops = 120): Promise<KeyboardSweep> {
+  const { frame, page } = view;
+  for (let round = 0; round < 10; round++) {
+    const closed = frame.locator("details:not([open]) > summary");
+    if ((await closed.count()) === 0) break;
+    await closed.first().focus();
+    await page.keyboard.press("Enter");
+  }
+  const controls = await frame.evaluate(() => {
+    const start = document.createElement("span");
+    start.id = "kb-start";
+    start.tabIndex = -1;
+    document.body.prepend(start);
+    const name = (element: Element): string =>
+      element.getAttribute("data-action") ??
+      element.getAttribute("data-pr") ??
+      element.getAttribute("aria-label") ??
+      (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const found: string[] = [];
+    let index = 0;
+    for (const element of document.querySelectorAll<HTMLElement>("button, summary, textarea, input, select, a[href]")) {
+      if ((element as HTMLButtonElement).disabled || element.getClientRects().length === 0) continue;
+      const style = getComputedStyle(element);
+      if (style.visibility === "hidden") continue;
+      const id = `${index++}:${name(element)}`;
+      element.dataset.kbId = id;
+      found.push(id);
+    }
+    return found;
+  });
+  await frame.locator("#kb-start").focus();
+  const reached: string[] = [];
+  const unringed: string[] = [];
+  for (let stop = 0; stop < maxStops; stop++) {
+    await page.keyboard.press("Tab");
+    const at = await frame.evaluate(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || active === document.body) return null;
+      const style = getComputedStyle(active);
+      return { id: active.dataset.kbId ?? `?${active.tagName}`, ring: style.outlineStyle !== "none" && style.outlineWidth !== "0px" };
+    });
+    if (at === null || reached.includes(at.id)) break;
+    reached.push(at.id);
+    if (!at.ring) unringed.push(at.id);
+  }
+  return { controls, reached, missed: controls.filter((id) => !reached.includes(id)), unringed };
+}

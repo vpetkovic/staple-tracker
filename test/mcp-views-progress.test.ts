@@ -9,7 +9,11 @@
  * on its own: hosts such as T3 Code ask the person before every call a view makes, so a view
  * that polled would ask on every tick. Refresh reads `show_progress` once on a click; a
  * refused read says why, and a torn-down view or a host that lets views call no tools has
- * no Refresh.
+ * no Refresh. The card leads with the newest milestone and how long before the snapshot it
+ * was recorded; time spent and the estimate are figures (an overrun in red, never a bar); the
+ * activity reads newest first, older entries the result holds fold away and open without a
+ * call; the snapshot time is Refresh; Tab reaches every control at 360px and 720px in both
+ * themes.
  *
  * The browser half is skipped, saying why, when this machine has no Chromium for
  * playwright-core (and fails in CI instead). The protocol half always runs.
@@ -24,8 +28,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { updateConfig } from "../src/config/file.js";
+import { setClock } from "../src/core/types.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
-import { MCP_APPS_EXTENSION, expectPainted, loadView, measurePaint, renderView, type RenderedView, type ViewSource } from "./fixtures/mcp-apps-harness.js";
+import { MCP_APPS_EXTENSION, expectPainted, keyboardSweep, loadView, measurePaint, renderView, type RenderedView, type ViewSource } from "./fixtures/mcp-apps-harness.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
 const reason = browserSkipReason("mcp-views-progress", { requireUiBundle: false });
@@ -60,6 +65,10 @@ const refs = {
   orphaned: "",
   /** Another in-progress ticket, for a view handed a new ticket mid-read. */
   next: "",
+  /** Claimed two hours ago against a one-hour estimate: an overrun. */
+  over: "",
+  /** One milestone, then more comments than the timeline carries: the milestone falls out of it. */
+  buried: "",
 };
 
 async function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
@@ -130,6 +139,27 @@ beforeAll(async () => {
   s.checkoutIssue(long.identifier, "pat");
   for (let i = 1; i <= 40; i++) s.recordAttemptEvent(long.identifier, "milestone", "pat", { label: `Step ${i}` });
   refs.long = long.identifier;
+
+  const buried = s.createIssue({ title: "Gift card refunds" });
+  s.checkoutIssue(buried.identifier, "pat");
+  s.recordAttemptEvent(buried.identifier, "milestone", "pat", { label: "Refund rules agreed" });
+  for (let i = 1; i <= 23; i++) s.addComment(buried.identifier, `Refund note ${i}.`, "pat", "agent");
+  refs.buried = buried.identifier;
+
+  // Claimed two hours back on the write clock, against a one-hour estimate.
+  const over = s.createIssue({ title: "Store credit refunds", estimatedSeconds: 3600 });
+  const twoHoursAgo = Date.now() - 2 * 3_600_000;
+  setClock(() => twoHoursAgo);
+  try {
+    s.checkoutIssue(over.identifier, "pat");
+    // Active time runs to the attempt's last activity: a milestone a minute ago.
+    const aMinuteAgo = Date.now() - 60_000;
+    setClock(() => aMinuteAgo);
+    s.recordAttemptEvent(over.identifier, "milestone", "pat", { label: "Refund path drafted" });
+  } finally {
+    setClock(null);
+  }
+  refs.over = over.identifier;
 
   const orphaned = s.createIssue({ title: "Partial refunds" });
   s.checkoutIssue(orphaned.identifier, "pat");
@@ -273,10 +303,27 @@ describe.skipIf(Boolean(reason))("the progress view in a host", () => {
         const shown = await article.innerText();
         expect(shown).toContain("Retry failed card payments");
         expect(shown).toContain("Attempt #1 · pat · running");
-        expect(shown).toContain("of 3h estimate");
+        // The newest milestone leads, with how long before this snapshot it was recorded.
+        const lead = view.frame.locator('[data-lead="milestone"]');
+        expect(await lead.innerText()).toContain("Retries visible in the order log");
+        expect(await lead.innerText()).toContain("Order log shows each retry with its outcome.");
+        expect(await lead.innerText()).toMatch(/before this snapshot/);
+        expect(await view.frame.evaluate(() => document.querySelector("[data-lead]")!.compareDocumentPosition(document.querySelector(".view-stats")!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
+        // Figures, never a bar: time spent beside the estimate.
+        const stats = await view.frame.locator(".view-stats").innerText();
+        expect(stats).toMatch(/Time spent\s+\d+s/);
+        expect(stats).toMatch(/Estimate\s+3h/);
+        expect(await view.frame.locator('[role="meter"], .progress-bar').count()).toBe(0);
+        expect(await view.frame.locator('[data-time="within"]').count()).toBe(1);
+        // Newest first: the lead, then the older milestone below the comment that came after it.
         expect(await view.frame.locator('[data-entry="milestone"]').allInnerTexts()).toEqual([
+          expect.stringContaining("Retries visible in the order log"),
           expect.stringContaining("Retry scheduler wired"),
-          expect.stringContaining("Order log shows each retry with its outcome."),
+        ]);
+        expect(await view.frame.locator("[data-timeline] [data-entry]").evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-entry")))).toEqual([
+          "comment",
+          "milestone",
+          "started",
         ]);
         expect(await view.frame.locator('[data-entry="comment"]').innerText()).toContain("comment by pat");
         expect(await view.frame.locator('[data-live="open"]').innerText()).toMatch(/^Attempt open · read /);
@@ -442,6 +489,94 @@ describe.skipIf(Boolean(reason))("the progress view in a host", () => {
       expectPainted(await measurePaint(view), "light", WIDTH);
       expect(await view.frame.locator('[data-live="idle"]').innerText()).toContain("No attempt yet");
       expect(await view.frame.locator("[data-timeline]").count()).toBe(0);
+    } finally {
+      await view.context.close();
+    }
+  });
+  it("draws time past the estimate in red, as figures", async () => {
+    const view = await show(refs.over, { theme: "dark" });
+    try {
+      expectPainted(await measurePaint(view), "dark", WIDTH);
+      const spent = view.frame.locator('[data-time="over"]');
+      expect(await spent.innerText()).toMatch(/^1h 5\dm 5\dm over$|^2h( \d\dm)? \d+[hm]( \d\dm)? over$/);
+      const [over, plain] = await view.frame.evaluate(() => [
+        getComputedStyle(document.querySelector('[data-time="over"]')!).color,
+        getComputedStyle(document.querySelector('[data-estimate]')!).color,
+      ]);
+      expect(over).not.toBe(plain);
+    } finally {
+      await view.context.close();
+    }
+  });
+
+  it("folds older entries it holds and opens them without a call, and says how many it left out", async () => {
+    const view = await show(refs.long);
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      expect(await view.frame.locator('[data-lead="milestone"]').innerText()).toContain("Step 40");
+      expect(await view.frame.locator("[data-timeline] > [data-entry]").count()).toBe(3);
+      const earlier = view.frame.locator('details[data-key="earlier"]');
+      expect(await earlier.locator("summary").innerText()).toBe("16 earlier entries");
+      await earlier.locator("summary").focus();
+      await view.page.keyboard.press("Enter");
+      await expect.poll(() => earlier.evaluate((details) => (details as HTMLDetailsElement).open)).toBe(true);
+      expect(await earlier.locator("[data-entry]").count()).toBe(16);
+      expect(await earlier.locator("[data-entry]").last().innerText()).toContain("Step 21");
+      expect(await view.frame.locator(".progress-earlier").innerText()).toContain("21 older entries are not in this card");
+      await view.page.waitForTimeout(QUIET_MS);
+      expect((await view.record()).toolCalls).toEqual([]);
+    } finally {
+      await view.context.close();
+    }
+  });
+
+  for (const width of [360, 720]) {
+    for (const theme of ["light", "dark"] as const) {
+      it(`reaches every control by keyboard at ${width}px in the ${theme} theme, with a visible focus ring, and reads nothing`, async () => {
+        const client = await connect({ apps: true });
+        const view = await renderView(browser!, client, await loadView(client, "show_progress", { ref: refs.long }), { theme, width });
+        try {
+          expectPainted(await measurePaint(view), theme, width);
+          const sweep = await keyboardSweep(view);
+          expect(sweep.missed).toEqual([]);
+          expect(sweep.unringed).toEqual([]);
+          for (const action of ["refresh", "open"]) expect(sweep.reached.some((id) => id.endsWith(`:${action}`)), action).toBe(true);
+          expect(sweep.reached.some((id) => id.includes("earlier entries"))).toBe(true);
+          expect((await view.record()).toolCalls).toEqual([]);
+        } finally {
+          await view.context.close();
+        }
+      });
+    }
+  }
+  it("still leads with the newest milestone when later comments pushed it out of the timeline", async () => {
+    const client = await connect({ apps: false });
+    const answer = (await client.callTool({ name: "show_progress", arguments: { ref: refs.buried } })) as CallToolResult;
+    const progress = (answer.structuredContent as { progress: { timeline: Array<{ kind: string }>; latestMilestone: { text: string } | null; milestoneCount: number } }).progress;
+    expect(progress.timeline.some((entry) => entry.kind === "milestone")).toBe(false);
+    expect(progress.latestMilestone).toMatchObject({ kind: "milestone", text: "Refund rules agreed" });
+    expect(progress.milestoneCount).toBe(1);
+    // The text answer names it too.
+    expect(text(answer)).toMatch(/Milestones \(1\):\n {2}- .* UTC Refund rules agreed/);
+    const view = await show(refs.buried);
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      expect(await view.frame.locator('[data-lead="milestone"]').innerText()).toContain("Refund rules agreed");
+      expect(await view.frame.locator('[data-lead="none"]').count()).toBe(0);
+    } finally {
+      await view.context.close();
+    }
+  });
+
+  it("says so when the host does not open Open in Staple's link", async () => {
+    const view = await show(refs.worked);
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      await view.page.evaluate(() => {
+        (window as unknown as { hostOpenLinkRefused: boolean }).hostOpenLinkRefused = true;
+      });
+      await view.frame.locator('[data-action="open"]').click();
+      await view.frame.getByText("The host did not open the link", { exact: false }).waitFor();
     } finally {
       await view.context.close();
     }
