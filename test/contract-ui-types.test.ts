@@ -58,9 +58,10 @@ import type { MilestoneGoal } from "../src/core/milestone-store.js";
 import type { LabsReport } from "../src/core/labs-report.js";
 import type { LabsReport as UiLabsReport } from "../src/ui/app/src/lib/types.js";
 import type { WorkspaceInventoryRow } from "../src/ui/workspace-routes.js";
-import type { PlainEpicFeature, StartedFeature, StartedFeatures } from "../src/core/plan-store.js";
+import type { PlainEpicFeature, PlainEpicState, StartedFeature, StartedFeatures } from "../src/core/plan-store.js";
 import type {
   PlainEpicFeatureData as UiPlainEpicFeatureData,
+  PlainEpicState as UiPlainEpicState,
   StartedFeatureData as UiStartedFeatureData,
   StartedFeaturesData as UiStartedFeaturesData,
 } from "../src/ui/app/src/lib/plan-types.js";
@@ -296,6 +297,7 @@ type _DiscoverJobViewMatches = Expect<Equals<DiscoverJobView, UiDiscoverJobView>
  * dropped from the mirror is a plain epic's state or a rail percent the page silently stops showing.
  */
 type _PlainEpicFeatureMatches = Expect<Equals<PlainEpicFeature, UiPlainEpicFeatureData>>;
+type _PlainEpicStateMatches = Expect<Equals<PlainEpicState, UiPlainEpicState>>;
 type _StartedFeatureMatches = Expect<Equals<StartedFeature, UiStartedFeatureData>>;
 type _StartedFeaturesMatches = Expect<Equals<StartedFeatures, UiStartedFeaturesData>>;
 
@@ -339,6 +341,7 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _WorkspaceVerdictMatches,
       true satisfies _DiscoverJobViewMatches,
       true satisfies _PlainEpicFeatureMatches,
+      true satisfies _PlainEpicStateMatches,
       true satisfies _StartedFeatureMatches,
       true satisfies _StartedFeaturesMatches,
     ];
@@ -369,7 +372,8 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by Autopilot initiative progress: 20 -> 21. The current ticket counts for a scope.
     // GOLDEN, moved by the Add workspace dialog: 21 -> 24. The folder listing, the verdict and the Find job; see the comment above them.
     // GOLDEN, moved by the unified workflow's feature reads: 24 -> 27. A plain epic as a feature, a rail row and the rail's read; see the comment above them.
-    expect(proofs).toHaveLength(27);
+    // GOLDEN, moved by a plain epic's not-started state: 27 -> 28. The plain epic's derived state; see the comment above it.
+    expect(proofs).toHaveLength(28);
   });
 
   it("names the same seventeen workspace verdicts as core, in the same order", () => {

@@ -186,6 +186,12 @@ export interface PlanData {
   features?: PlainEpicFeatureData[];
 }
 
+/** A plain epic's derived state (`PlainEpicState`): not started or started while open, shipped once done, dropped once cancelled. */
+export type PlainEpicState = "not_started" | "started" | "shipped" | "dropped";
+
+/** A feature's state as the feature surfaces draw it: a plan record's lifecycle, or a plain epic's. */
+export type FeatureState = IdeaState | PlainEpicState;
+
 /** A plain epic as a feature (`PlainEpicFeature`): an epic with no plan record, its state derived. */
 export interface PlainEpicFeatureData {
   id: string;
@@ -194,7 +200,7 @@ export interface PlainEpicFeatureData {
   kind: string;
   status: string;
   plan: null;
-  state: "started" | "shipped" | "dropped";
+  state: PlainEpicState;
   parentId: string | null;
   horizonId: string | null;
   leaves: number;

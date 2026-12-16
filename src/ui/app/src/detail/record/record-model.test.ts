@@ -6,10 +6,14 @@ import { describe, expect, it } from "vitest";
 import type { IdeaDetailData, IdeaData } from "@/lib/plan-types";
 import type { IssueDetail, MilestoneView, StatusCategory } from "@/lib/types";
 import { detail, issue, timing } from "../detail-fixture";
+import { featureWorkSections } from "./feature-work-model";
+import { overviewLayout } from "./feature-overview-model";
 import {
   checkpointTrack,
+  compactTrackWords,
   drawerTabFor,
   featureBand,
+  featureFacts,
   featureTrack,
   milestoneBand,
   pageTabFor,
@@ -17,6 +21,7 @@ import {
   recordIdentifiers,
   recordKindOf,
   recordTabs,
+  stateGlyphModel,
   withWorkCount,
 } from "./record-model";
 
@@ -163,6 +168,55 @@ describe("the State track", () => {
     expect(plainEpicState("active")).toBe("started");
     expect(plainEpicState("done")).toBe("shipped");
     expect(plainEpicState("cancelled")).toBe("dropped");
+  });
+
+  it("reads a plain epic's state from the plan's epicState when the detail carries it, else from its status alone", () => {
+    // The unified workflow's detail: nothing under it has begun, so it is not started whatever its open status.
+    expect(featureFacts(plainEpic({ epicState: "not_started" }, "backlog"), categoryOf)).toMatchObject({ state: "not_started", noPlan: true });
+    expect(featureFacts(plainEpic({ epicState: "started" }, "backlog"), categoryOf).state).toBe("started");
+    // Without it (the experiment off, an older server), the status alone says, as before.
+    expect(featureFacts(plainEpic({}, "backlog"), categoryOf).state).toBe("started");
+    expect(featureFacts(plainEpic({ epicState: null }, "backlog"), categoryOf).state).toBe("started");
+  });
+
+  it("draws a plain epic not started as the No plan span with nothing lit past it, and says No plan · not started", () => {
+    const track = featureTrack(plainEpic({ epicState: "not_started", timing: { ...timing(), childCount: 3, childStatusCounts: counts({ backlog: 3 }) } }, "backlog"), categoryOf);
+    expect(track.noPlan).not.toBeNull();
+    expect(track.rungs.map((rung) => rung.status)).toEqual(["ahead", "ahead", "ahead", "ahead", "ahead"]);
+    expect(track.rungs[3]!.about).toBe("Not started yet.");
+    expect(track.summary).toBe("State: No plan · not started, 3 tasks");
+    expect(compactTrackWords(track)).toEqual({ state: "No plan · not started", figure: "3 tasks" });
+    expect(featureTrack(plainEpic({ epicState: "not_started", timing: { ...timing(), childCount: 0, childStatusCounts: counts({}) } }, "backlog"), categoryOf).summary).toBe("State: No plan · not started");
+    expect(stateGlyphModel("not_started", true).summary).toBe("State: Not started, no plan");
+    expect(stateGlyphModel("not_started", true).rungs.every((rung) => rung.status === "ahead")).toBe(true);
+    expect(overviewLayout("not_started")).toBe("not-started");
+    expect(overviewLayout("started")).toBe("started");
+  });
+
+  it("calls a plain sub-epic not started while nothing under it among the page's rows has begun", () => {
+    const top = plainEpic({}, "backlog");
+    const row = (id: string, parentId: string, status: IssueDetail["issue"]["status"], kind = "task") => ({ workspace: top.workspace, issue: issue({ id, identifier: id.toUpperCase(), parentId, status, kind }), claim: null });
+    const rows = [
+      { workspace: top.workspace, issue: top.issue, claim: null },
+      row("sub-a", top.issue.id, "backlog", "epic"),
+      row("a-1", "sub-a", "backlog"),
+      row("a-2", "sub-a", "cancelled"),
+      row("sub-b", top.issue.id, "backlog", "epic"),
+      row("b-1", "sub-b", "done"),
+      row("b-2", "sub-b", "backlog"),
+      row("sub-c", top.issue.id, "blocked", "epic"),
+      { ...row("c-1", "sub-c", "blocked"), issue: issue({ id: "c-1", identifier: "C-1", parentId: "sub-c", status: "blocked", startedAt: "2026-12-10T09:00:00Z" }) },
+    ];
+    const sections = featureWorkSections(top, rows, null, categoryOf);
+    const sub = (id: string) => sections.find((section) => section.id === id)!;
+    expect(sub("sub-a").sub?.state).toBe("not_started");
+    expect(sub("sub-a").standing).toBe("Not started · 1 task");
+    expect(sub("sub-b").sub?.state).toBe("started");
+    // Started and then blocked has begun.
+    expect(sub("sub-c").sub?.state).toBe("started");
+    // Rows that do not hold the feature cannot see beneath a sub-epic: its status alone says.
+    const shallow = featureWorkSections({ ...top, children: [rows[1]!.issue] }, undefined, null, categoryOf);
+    expect(shallow.find((section) => section.id === "sub-a")?.sub?.state).toBe("started");
   });
 
   it("draws a plain epic's first three rungs as one No plan span, Started current with its tasks", () => {

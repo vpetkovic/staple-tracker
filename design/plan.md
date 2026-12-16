@@ -1395,14 +1395,17 @@ Plan view is labelled **Features** (the view id stays `plan`, the lens ids `idea
 is on, and pinned flag-off by `test/unified-workflow-flag.test.ts`:
 
 - **Plain epics are features.** `/api/plan` lists every epic with no idea behind it as a feature
-  with `plan: null` and a state derived from the epic, never stored: `started` while it is open,
-  `shipped` once done, `dropped` once cancelled. Its horizon, parent, progress and last activity
+  with `plan: null` and a state derived from the epic, never stored: while it is open,
+  `not_started` until work under it has begun (a descendant done, underway or ever started, or the
+  epic itself in an active status) and `started` after; `shipped` once done, `dropped` once cancelled. Its horizon, parent, progress and last activity
   come from the tracker. The Roadmap tags it *No plan*; the record page's state track draws Raw, Exploring
   and Shaped as one dashed span captioned *No plan*.
 - **Every workspace at once.** `?scope=all` answers one section per workspace, with or without a
   workspace selected, so Features on *All workspaces* is never a "pick a workspace" card.
-- **The rail's features in progress.** `?summary=started` answers at most four started features,
-  newest activity first, with a count of the rest, each naming its workspace across workspaces.
+- **The rail's features with work moving.** `?summary=started` answers at most four started
+  features whose work is moving (a leaf in progress, in review or checked out, or a change beneath
+  it in the last `RAIL_ACTIVITY_DAYS` = 7 days), newest activity first, with a count of the rest,
+  each naming its workspace across workspaces. Rows show the whole title, cut by CSS.
 
 **Scheduling a plain epic** is the person's: `staple idea set <epic> --horizon H|none --person`
 or the epic's Horizon property. The epic becomes a member of the horizon (its tasks carry the
