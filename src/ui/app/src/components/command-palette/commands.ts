@@ -18,7 +18,7 @@ import { UNLISTED_VIEWS, selectionTarget, viewLabel, viewUsesIssueFilters, type 
 import { SEED_SETTINGS } from "../../lib/settings";
 import { navGroups } from "../nav/nav-model";
 import type { ProjectDialogRequest, WorkspaceDialogRequest } from "../../lib/shell-events";
-import { FEATURE_LENSES, FORMER_NAMES, featuresOffered, viewLabelFor, type FormerName } from "../../lib/unified-views";
+import { FEATURE_LENSES, FORMER_NAMES, featuresOffered, pageName, viewLabelFor, type FormerName } from "../../lib/unified-views";
 import {
   type IssueRow,
   type IssueStatus,
@@ -833,8 +833,7 @@ function pushSavedFilters(commands: PaletteCommand[], context: PaletteContext): 
 
 /** The page a saved filter opens, by its name: "Tasks › Graph" for the graph while the unified workflow is on. */
 function savedViewHint(view: ViewName, unified: boolean): string {
-  if (!unified) return viewLabel(view);
-  return view === "graph" ? `${viewLabelFor("tree", true)} › ${viewLabelFor("graph", true)}` : viewLabelFor(view, true);
+  return unified ? pageName(view, true) : viewLabel(view);
 }
 
 /** The saved filters a pick page lists for the typed text, best match first; all of them for none. */

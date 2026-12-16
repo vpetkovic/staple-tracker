@@ -83,7 +83,7 @@ import { Button } from "@/components/ui/button";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { onCloudStatusChanged, openCommandPalette, openCreateIssue } from "@/lib/shell-events";
 import { canCreateTask, currentWorkspace, isAllWorkspaces, isMachineView, machineName, scopeName, useSessionNav } from "@/lib/session";
-import { pageTitle } from "@/lib/unified-views";
+import { pageName, pageTitle } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -191,9 +191,13 @@ export function TopBar({
           </span>
         )}
         {crumb ? <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" /> : null}
-        <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5")}>{title}</h1>
+        <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5")}>
+          {title}
+          {/* The lens is part of the page's name for a screen reader; drawn beside it, quieter. */}
+          {page.lens ? <span className="sr-only"> › {page.lens}</span> : null}
+        </h1>
         {page.lens ? (
-          <span data-top-bar-lens className="flex shrink-0 items-center gap-1 text-heading text-text-secondary">
+          <span aria-hidden data-top-bar-lens className="flex shrink-0 items-center gap-1 text-heading text-text-secondary">
             <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" />
             {page.lens}
           </span>
@@ -320,8 +324,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [wide, toggleRail]);
 
-  const page = pageTitle(session.view, useUnifiedWorkflow());
-  const title = page.lens ? `${page.name} › ${page.lens}` : page.name;
+  const title = pageName(session.view, useUnifiedWorkflow());
   const scope = scopeName(session);
   useEffect(() => {
     document.title = `${title} · ${scope} · staple`;

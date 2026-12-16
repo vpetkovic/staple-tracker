@@ -34,6 +34,7 @@ import { namesIdeaNumber, type IdeaData, type PlanData } from "@/lib/plan-types"
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { isAllWorkspaces, useSession } from "@/lib/session";
 import { onPlanLensRequest } from "@/lib/shell-events";
+import { chooseFeaturesWorkspace } from "@/lib/features-lens";
 import { featuresOffered } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useResource } from "@/lib/useStaple";
@@ -62,7 +63,18 @@ export function PlanView({ onAuthError }: { onAuthError: (error: AuthError) => v
       <div className="h-full overflow-y-auto" data-plan-choose>
         <div className="mx-auto max-w-2xl px-4 py-5">
           {unified ? (
-            <PlainCard title="Features" headline="Pick a workspace to see its features." help={<>Features belong to one workspace for now. Choose it in the rail.</>} />
+            <PlainCard title="Features" headline="Pick a workspace to see its features." help={<>Features belong to one workspace for now.</>}>
+              {/* Not a dead end: each workspace is one click, and a lens asked for on the way here goes with it. */}
+              <ul role="list" data-plan-choose-workspaces className="mt-3 flex flex-wrap gap-2">
+                {session.workspaces.map((workspace) => (
+                  <li key={workspace.slug}>
+                    <Button variant="outline" size="sm" data-plan-choose-workspace={workspace.slug} onClick={() => chooseFeaturesWorkspace(session, workspace.slug)}>
+                      {workspace.slug}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </PlainCard>
           ) : (
             <PlainCard title="Plan" headline="Pick a workspace to see its plan." help={<>The plan belongs to one workspace. Choose it in the rail.</>} />
           )}

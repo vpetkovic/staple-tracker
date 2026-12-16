@@ -80,7 +80,8 @@ export function startedFeatures(rows: readonly IssueRow[]): StartedFeature[] {
       identifier: row.issue.identifier,
       title: row.issue.title,
       shortTitle: shortFeatureTitle(row.issue.title),
-      percent: total === 0 ? null : Math.floor((done / total) * 100),
+      // Rounded down from the exact product, as the server words a percent (29 of 50 is 58, not 57).
+      percent: total === 0 ? null : Math.floor((done * 100) / total),
       lastActivity,
     });
   }

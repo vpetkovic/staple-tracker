@@ -69,6 +69,7 @@ import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, w
 import { openAllWorkspacesDoor, openLinkExternal, openProjectDialog, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
 import { openFeaturesLens } from "@/lib/features-lens";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
+import { pageName } from "@/lib/unified-views";
 import { useWorkspaceAttention } from "@/components/nav/nav-shared";
 import type { IssueStatus } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
@@ -604,7 +605,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                         >
                           <span className="truncate">{saved.name}</span>
                           {target ? (
-                            <CommandShortcut className="text-caption tracking-normal text-text-tertiary normal-case">{viewLabel(target.view)}</CommandShortcut>
+                            <CommandShortcut className="text-caption tracking-normal text-text-tertiary normal-case">{unified ? pageName(target.view, true) : viewLabel(target.view)}</CommandShortcut>
                           ) : null}
                         </CommandItem>
                       );
@@ -624,7 +625,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                   {page === "checkout"
                     ? `Type who is working on ${selected?.ref ?? "this task"}, then press Enter.`
                     : page === "save-filter"
-                      ? `Type a name and press Enter. It saves ${viewLabel(session.view)} with the filters and search on screen, for every device of this workspace.`
+                      ? `Type a name and press Enter. It saves ${unified ? pageName(session.view, true) : viewLabel(session.view)} with the filters and search on screen, for every device of this workspace.`
                       : page === "rename-filter-to"
                         ? `Type the new name for “${renaming ?? ""}” and press Enter.`
                         : "Type a name and press Enter. Leave it empty to show everyone again."}

@@ -121,10 +121,12 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   /*
    * THE GRAPH IS TASKS › GRAPH while the unified workflow is on (resolved on, and only then): the
    * address says `view=tasks&lens=graph`, which is what `?view=graph` is rewritten to. Off, or not
-   * known yet, the `lens` parameter is left exactly as it is, as every parameter not ours is.
+   * known yet, the `lens` parameter is left exactly as it is, as every parameter not ours is. On,
+   * it is ours only on Tasks (and as the Graph lens wherever it rode along); another page's own
+   * `lens` (Analytics keeps its lens there) is that page's and is left alone.
    */
   const graphLens = options.unifiedWorkflow === true && view === "graph";
-  if (options.unifiedWorkflow === true) params.delete(LENS_PARAM);
+  if (options.unifiedWorkflow === true && (view === "tree" || view === "graph" || params.get(LENS_PARAM) === "graph")) params.delete(LENS_PARAM);
   // The graph's layout belongs to the Graph: on any other page it would ride along, unread,
   // into every link and bookmark — and re-appear on the Graph from a stale address.
   if (view !== "graph") params.delete(GRAPH_PARAM);

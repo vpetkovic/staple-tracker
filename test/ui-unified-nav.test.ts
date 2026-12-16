@@ -104,6 +104,28 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await close();
   }, 60_000);
 
+  it("opens a Tasks › Graph link as one page: its layout, its open ticket and Back are kept", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(single, "/?ws=acme&view=inbox");
+    const before = await page.evaluate(() => history.length);
+    await page.goto(`${at(single)}/?ws=acme&view=tasks&lens=graph&graph=fh___&issue=ACM-2&token=${single.token}`);
+    await page.locator("[data-top-bar-lens]").waitFor();
+    await page.locator("[data-detail-overlay]").waitFor();
+    await page.waitForTimeout(600);
+    // The layout as given (the graph adds the open ticket to it, as it does on its own address).
+    expect(param(page, "graph")).toMatch(/^fh___/);
+    expect(param(page, "issue")).toBe("ACM-2");
+    // One entry for the link, none for the correction to the graph.
+    expect(await page.evaluate(() => history.length)).toBe(before + 1);
+    // Off, the same link is Tasks with the ticket open, as before.
+    setUnified(false);
+    await page.goto(`${at(single)}/?ws=acme&view=tasks&lens=graph&issue=ACM-2&token=${single.token}`);
+    await page.locator("[data-detail-overlay]").waitFor();
+    expect(await page.locator("[data-top-bar-lens]").count()).toBe(0);
+    expect(errors).toEqual([]);
+    await close();
+  }, 60_000);
+
   it("leaves every address as it was with the experiment off", async () => {
     setUnified(false);
     const graph = await open(single, "/?view=graph");
@@ -136,6 +158,16 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await page.locator("[data-plan-choose]").waitFor();
     expect(param(page, "view")).toBe("plan");
     expect(await page.locator("h1").innerText()).toBe("Features");
+    // Not a dead end: "Features › Roadmap" asked here, then a workspace picked, opens its Roadmap.
+    await page.locator("[data-top-search]").click();
+    await page.keyboard.type("features roadmap");
+    await page.keyboard.press("Enter");
+    await page.locator('[data-plan-choose-workspace="globex"]').click();
+    await expect.poll(() => param(page, "ws"), { timeout: 10_000 }).toBe("globex");
+    expect(param(page, "view")).toBe("plan");
+    await expect.poll(() => param(page, "plan-lens"), { timeout: 10_000 }).toBe("horizons");
+    await page.goto(`${at(hub)}/?view=tasks&token=${hub.token}`);
+    await page.locator("[data-nav-item]").first().waitFor();
     // ⌘K: "horizons" finds Features › Roadmap and says what it was called.
     await page.locator("[data-top-search]").click();
     await page.keyboard.type("horizons");

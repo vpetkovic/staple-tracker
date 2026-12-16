@@ -51,6 +51,13 @@ describe("the address of Tasks › Graph", () => {
     expect(search(withShellState(`${BASE}?view=tasks&lens=graph&graph=abc`, state({ ws: "acme" }), { unifiedWorkflow: true }))).toBe("?ws=acme&view=tasks");
   });
 
+  it("leaves another page's own lens alone while the workflow is on (Analytics keeps its lens there)", () => {
+    const analytics = state({ ws: "acme", view: "analytics" });
+    expect(search(withShellState(`${BASE}?ws=acme&view=analytics&lens=return`, analytics, { unifiedWorkflow: true }))).toBe("?ws=acme&view=analytics&lens=return");
+    // The Graph lens does not ride along onto another page.
+    expect(search(withShellState(`${BASE}?ws=acme&view=tasks&lens=graph`, analytics, { unifiedWorkflow: true }))).toBe("?ws=acme&view=analytics");
+  });
+
   it("leaves every address as it was while the workflow is off or not known yet", () => {
     for (const unifiedWorkflow of [false, undefined]) {
       expect(search(withShellState(`${BASE}?view=graph&graph=abc`, state({ view: "graph" }), { unifiedWorkflow }))).toBe("?view=graph&graph=abc");
@@ -119,6 +126,12 @@ describe("the features in progress", () => {
     expect(features.map((feature) => feature.identifier)).toEqual(["APP-11", "APP-10"]);
     expect(features[0]).toMatchObject({ percent: 50, lastActivity: "2026-12-10T00:00:00.000Z" });
     expect(features[1]!.percent).toBeNull();
+  });
+
+  it("round the percent down from the exact product, as the server does", () => {
+    const parent = epic();
+    const tasks = Array.from({ length: 50 }, (_, i) => row({ parentId: parent.issue.id, completedAt: i < 29 ? "2026-12-02T00:00:00.000Z" : null }));
+    expect(startedFeatures([parent, ...tasks])[0]!.percent).toBe(58);
   });
 
   it("fold past the limit into n more, and say how many are in progress", () => {

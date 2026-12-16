@@ -477,6 +477,7 @@ function NavItemRow({ entry, projects, features = [] }: { entry: NavItem; projec
             type="button"
             aria-label={folded ? "Show features in progress" : "Hide features in progress"}
             aria-expanded={!folded}
+            aria-controls="nav-features-in-progress"
             title={folded ? "Show features in progress" : "Hide features in progress"}
             data-nav-features-fold
             onClick={fold}
@@ -524,7 +525,7 @@ function FeatureSubItems({ features }: { features: readonly StartedFeature[] }) 
   const all = isAllWorkspaces(session);
   const { shown, more } = featureSubRows(features, RAIL_FEATURE_LIMIT);
   return (
-    <ul role="list" data-nav-features aria-label="Features in progress" className={SPINE_CLASS}>
+    <ul role="list" id="nav-features-in-progress" data-nav-features aria-label="Features in progress" className={SPINE_CLASS}>
       {shown.map((feature) => {
         const workspace = session.workspaces.find((entry) => entry.slug === feature.workspace) ?? { slug: feature.workspace, prefix: "" };
         return (

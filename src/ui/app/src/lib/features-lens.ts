@@ -14,9 +14,23 @@ export function featuresWorkspace(scope: Pick<SessionNav, "ws" | "mode" | "works
   return scope.ws || (scope.workspaces.length === 1 || scope.mode === "workspace" ? scope.workspaces[0]?.slug : "") || "";
 }
 
+/** A lens asked for on All workspaces, where Features shows no one workspace yet: it goes with the workspace picked next. */
+let pendingLens: Lens | null = null;
+
 export function openFeaturesLens(session: Pick<SessionNav, "ws" | "mode" | "workspaces" | "setView">, lens: Lens): void {
   const workspace = featuresWorkspace(session);
-  savePlanMemory(workspace, { ...loadPlanMemory(workspace), lens });
+  pendingLens = workspace === "" ? lens : null;
+  if (workspace !== "") savePlanMemory(workspace, { ...loadPlanMemory(workspace), lens });
   requestPlanLens(lens);
   session.setView("plan");
+}
+
+/**
+ * Features on All workspaces, a workspace picked: that workspace's Features, on the lens asked for
+ * on the way (if one was), else its remembered one. Switching keeps the page (`afterWorkspaceSwitch`).
+ */
+export function chooseFeaturesWorkspace(session: Pick<SessionNav, "setWs">, slug: string): void {
+  if (pendingLens) savePlanMemory(slug, { ...loadPlanMemory(slug), lens: pendingLens });
+  pendingLens = null;
+  session.setWs(slug);
 }

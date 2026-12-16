@@ -230,7 +230,9 @@ describe("the top bar with the unified workflow on", () => {
   it("names Plan Features and the graph Tasks › Graph", () => {
     expect(bar({ view: "plan" })).toContain(">Features</h1>");
     const graph = bar({ view: "graph" });
-    expect(graph).toContain(">Tasks</h1>");
+    // The heading's name carries the lens for a screen reader; the drawn one beside it is hidden from it.
+    expect(graph).toMatch(/>Tasks<span class="sr-only"> › Graph<\/span><\/h1>/);
+    expect(graph).toMatch(/aria-hidden="true" data-top-bar-lens/);
     expect(graph).toMatch(/data-top-bar-lens[^>]*>[\s\S]*?Graph<\/span>/);
     // Off: the very words of before.
     expect(bar({ view: "plan", labs: OFF })).toContain(">Plan</h1>");

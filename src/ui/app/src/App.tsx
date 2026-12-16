@@ -805,7 +805,9 @@ export function App() {
   }, [bootstrap.data, startupResolved, initialUrl, initialExplicitWs]);
 
   useEffect(() => {
-    if (!startupResolved) return;
+    // While the Graph lens of Tasks waits on the bootstrap, the address is left as it arrived: the
+    // page it describes is not known yet (`graphLensAsked`), and the one write after is a correction.
+    if (!startupResolved || graphLensAsked) return;
     const navigating = !correcting.current && isNavigation(lastSynced.current, shellState);
     correcting.current = false;
     lastSynced.current = shellState;
@@ -832,7 +834,7 @@ export function App() {
     // returns to the old page and not to a stale overlay entry of it.
     if (navigating) leaveOverlays(write);
     else afterHistorySettles(write);
-  }, [startupResolved, shellState, planWorkspace, planningEnabled, shellOptions]);
+  }, [startupResolved, graphLensAsked, shellState, planWorkspace, planningEnabled, shellOptions]);
 
   useEffect(() => {
     const onPop = () => {

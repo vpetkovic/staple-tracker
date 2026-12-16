@@ -35,6 +35,12 @@ export function pageTitle(view: ViewName, unified: boolean): { name: string; len
   return { name: viewLabelFor(view, unified), lens: null };
 }
 
+/** The page's name as one string: "Tasks › Graph" on the graph while the experiment is on, else the view's name. */
+export function pageName(view: ViewName, unified: boolean): string {
+  const title = pageTitle(view, unified);
+  return title.lens ? `${title.name} › ${title.lens}` : title.name;
+}
+
 /** The view whose rail row and phone tab is the place while `view` is on screen: Tasks for its Graph lens. */
 export function navOwnerOf(view: ViewName, unified: boolean): ViewName {
   return tasksLensOf(view, unified) === "graph" ? "tree" : view;
