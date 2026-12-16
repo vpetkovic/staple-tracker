@@ -155,10 +155,16 @@ function FeatureLine({ feature, depth, selected, onOpen }: { feature: PlainEpicF
   );
 }
 
-/** Where a plain epic stands: shipped and when, the server's percent with how many of its tasks are done, or its state alone while it has none. */
+/**
+ * Where a plain epic stands: shipped and when, not started yet (its open count is beside), the
+ * server's percent with how many of its tasks are done, or its state alone while it has none.
+ */
 function Standing({ feature }: { feature: PlainEpicFeatureData }) {
   if (feature.state === "shipped") {
     return <span className="truncate">{feature.actual.end ? `Shipped ${day(feature.actual.end)}` : "Shipped"}</span>;
+  }
+  if (feature.state === "not_started") {
+    return <span className="truncate" data-plan-feature-not-started="">{feature.leaves === 0 ? "Not started · no tasks yet" : "Not started"}</span>;
   }
   if (feature.leaves === 0) return <span className="truncate">{STATE_WORDS[feature.state] ?? feature.state} · no tasks yet</span>;
   return (

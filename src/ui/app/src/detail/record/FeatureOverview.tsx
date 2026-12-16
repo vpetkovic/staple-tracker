@@ -6,6 +6,7 @@
  *     ready to scaffold; its questions; and on the right what done means and the breakdown.
  *   Started — Needs you across the top, then In flight, Next up, Waiting on and Sub-features;
  *     on the right Goal and acceptance, and Process once a flow applies.
+ *   Not started (a plain epic nothing under has begun) — says so first, then Started's blocks.
  *   Shipped — what shipped, by sub-feature; the acceptance; the latest decisions.
  *   Dropped — why, from its latest decisions; Restore is the header's.
  *
@@ -55,6 +56,13 @@ export function FeatureOverview({ detail, workspace, onAuthError, refresh }: Tab
       {refusal ? <GuardRefusal refusal={refusal} /> : null}
       {layout === "started" ? (
         <StartedOverview detail={detail} record={record} live={work.live} subs={subs} write={write} onOpenSub={openSub} />
+      ) : layout === "not-started" ? (
+        <>
+          <p className="m-0 text-body text-text-secondary" data-feature-not-started="">
+            Not started. Nothing under it has begun yet.
+          </p>
+          <StartedOverview detail={detail} record={record} live={work.live} subs={subs} write={write} onOpenSub={openSub} />
+        </>
       ) : layout === "shipped" ? (
         <TwoColumns
           left={<WhatShipped sections={work.sections} />}

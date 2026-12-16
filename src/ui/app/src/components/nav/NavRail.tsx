@@ -529,8 +529,8 @@ function SubRowTile({ workspace }: { workspace: { slug: string; prefix: string }
 
 /**
  * The features in progress under Features: at most four, most recent activity first, each a 28px
- * sub-row on the spine with the in-progress dot (the workspace's tile on All workspaces), its short
- * title and the percent done as its mark; a fifth row says how many more and opens Features on its
+ * sub-row on the spine with the in-progress dot (the workspace's tile on All workspaces), its whole
+ * title (cut with an ellipsis where the row ends) and the percent done as its mark; a fifth row says how many more and opens Features on its
  * Roadmap. A row opens the feature.
  */
 function FeatureSubItems({ features }: { features: RailFeatures }) {
@@ -561,7 +561,7 @@ function FeatureSubItems({ features }: { features: RailFeatures }) {
                   <span aria-hidden className="size-1.5 rounded-full forced-color-adjust-none" style={{ backgroundColor: "var(--status-task-in_progress)" }} />
                 )}
               </LeadSlot>
-              <span className="min-w-0 flex-1 truncate">{feature.shortTitle}</span>
+              <span className="min-w-0 flex-1 truncate">{feature.title}</span>
               <span aria-hidden data-nav-mark data-nav-feature-percent className={cn(MARK_CLASS, "ml-0")}>
                 {feature.percent}%
               </span>

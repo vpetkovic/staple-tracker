@@ -63,6 +63,9 @@ beforeAll(async () => {
     refs.raw = plan.capture({ title: "Dark mode" }, "vp", { person: { via: "plan_view" } }).id;
     refs.shaped = plan.capture({ title: "Billing", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", { person: { via: "plan_view" } }).id;
     refs.exportEpic = beta.createIssue({ title: "Data export", kind: "epic" }).identifier;
+    // Work under way: the epic is started, and its work is moving, so the rail lists it.
+    beta.updateIssue(beta.createIssue({ title: "CSV writer", parent: refs.exportEpic }).identifier, { status: "in_progress", assignee: "agent" }, "agent");
+    beta.createIssue({ title: "JSON writer", parent: refs.exportEpic });
   } finally {
     acme.db.close();
     beta.db.close();

@@ -59,6 +59,7 @@ import {
   featureFacts,
   featureTrack,
   milestoneBand,
+  NOT_STARTED_WORDS,
   pageTabFor,
   recordIdentifiers,
   recordKindOf,
@@ -543,9 +544,11 @@ export function Primary({ detail, kind, controller }: { detail: IssueDetail; kin
   return <PrimaryAction detail={detail} controller={controller} onReview={() => {}} reopenLabel={state === "dropped" ? "Restore" : undefined} className={BUTTON_TAP} />;
 }
 
-/** A started feature's page shows Queue as its one action, and Mark done moves into ⋯. */
+/** A started feature's page shows Queue as its one action, and Mark done moves into ⋯; so does a plain epic not started yet, whose Queue starts it. */
 export function showsQueue(detail: IssueDetail, kind: RecordKind): boolean {
-  return kind === "feature" && !isIdeaDetail(detail) && featureFacts(detail, statusCategory).state === "started";
+  if (kind !== "feature" || isIdeaDetail(detail)) return false;
+  const { state } = featureFacts(detail, statusCategory);
+  return state === "started" || state === "not_started";
 }
 
 /**
@@ -623,6 +626,17 @@ function Band({ cells }: { cells: BandCell[] }) {
   );
 }
 
+/** A feature's State property: its state, then "No plan" for a plain epic; "No plan · not started" before work under it begins. */
+function FeatureStateValue({ facts }: { facts: ReturnType<typeof featureFacts> }) {
+  if (facts.state === "not_started") return <span data-record-state="">{NOT_STARTED_WORDS}</span>;
+  return (
+    <>
+      <span data-record-state="">{STATE_WORDS[facts.state]}</span>
+      {facts.noPlan ? <span className="text-text-tertiary"> · No plan</span> : null}
+    </>
+  );
+}
+
 /** The Details panel: State first for a feature, then the record's properties, edited in place. */
 function DetailsPanel({ detail, kind }: { detail: IssueDetail; kind: RecordKind }) {
   const session = useSession();
@@ -630,8 +644,7 @@ function DetailsPanel({ detail, kind }: { detail: IssueDetail; kind: RecordKind 
   const state =
     kind === "feature" ? (
       <PropertyRow label="State">
-        <span data-record-state="">{STATE_WORDS[featureFacts(detail, statusCategory).state]}</span>
-        {featureFacts(detail, statusCategory).noPlan ? <span className="text-text-tertiary"> · No plan</span> : null}
+        <FeatureStateValue facts={featureFacts(detail, statusCategory)} />
       </PropertyRow>
     ) : null;
   if (isIdeaDetail(detail) && record) {

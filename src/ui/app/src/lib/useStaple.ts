@@ -196,6 +196,50 @@ export function refreshAfterWrite(
 }
 
 /**
+ * How long the first bootstrap waits for the baseline. A read lost to a network change (a phone on
+ * the tailnet) must not hold the page on its loading screen: past this, the bootstrap goes ahead
+ * and the first poll sets the baseline, as it did before.
+ */
+export const BASELINE_TIMEOUT_MS = 2000;
+
+/**
+ * THE BASELINE COMES BEFORE THE FIRST BOOTSTRAP. The poll's first answer is only a baseline, so
+ * a change that lands between a read and the baseline is never seen: a Labs flag turned on just
+ * after the page's first bootstrap was read kept the page on the old layout until a reload. Read
+ * the fingerprint first, when there is none yet, and anything that moves after it moves the next
+ * poll and refetches. A refused token is the bootstrap's refusal too, so it is passed on; any
+ * other failure, or no answer within `BASELINE_TIMEOUT_MS`, leaves the baseline to the first poll,
+ * as before. Once there is one, nothing is read.
+ */
+export async function takeBaseline(
+  fingerprint: { current: string | null },
+  read: (signal?: AbortSignal) => Promise<{ fingerprint: string }>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (fingerprint.current !== null) return;
+  const controller = new AbortController();
+  const stop = () => controller.abort(signal?.reason);
+  if (signal?.aborted) stop();
+  signal?.addEventListener("abort", stop, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, BASELINE_TIMEOUT_MS);
+  });
+  try {
+    const answer = await Promise.race([read(controller.signal), timedOut]);
+    if (answer) fingerprint.current ??= answer.fingerprint;
+  } catch (error) {
+    if (error instanceof AuthError) throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+/**
  * Ticks whenever the workspace data changed under us. Also exposes a manual bump, so a
  * write can refresh immediately instead of waiting up to a poll interval for its own
  * change to come back around.
@@ -203,6 +247,8 @@ export function refreshAfterWrite(
 export function useDataVersion(onAuthError: (error: AuthError) => void): {
   version: number;
   bump: () => void;
+  /** Read the poll's baseline if there is none yet (`takeBaseline`): the page's first bootstrap waits on it. */
+  baseline: (signal?: AbortSignal) => Promise<void>;
 } {
   const [version, setVersion] = useState(0);
   const fingerprint = useRef<string | null>(null);
@@ -222,7 +268,9 @@ export function useDataVersion(onAuthError: (error: AuthError) => void): {
     [advance],
   );
 
-  return { version, bump };
+  const baseline = useCallback((signal?: AbortSignal) => takeBaseline(fingerprint, getPoll, signal), []);
+
+  return { version, bump, baseline };
 }
 
 export interface Resource<T> {

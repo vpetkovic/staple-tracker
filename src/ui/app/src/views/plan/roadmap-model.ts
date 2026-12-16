@@ -4,7 +4,7 @@
  * kept on a shelf until asked for, and the counts a section and a workspace print with the plain
  * epics in them. Pure, and it computes no percent: every one is the server's.
  */
-import type { HorizonData, IdeaData, IdeaState, PlainEpicFeatureData, PlanData } from "../../lib/plan-types.js";
+import type { FeatureState, HorizonData, IdeaData, PlainEpicFeatureData, PlanData } from "../../lib/plan-types.js";
 import { planTree, type TreeRow } from "./plan-tree";
 
 /** A plain epic as a Roadmap row, with the plain epics under it on the same section. */
@@ -33,15 +33,15 @@ export function plainEpicTree(features: readonly PlainEpicFeatureData[], horizon
 }
 
 /** A section's top rows split in two: what it lists, and the shipped ones its shelf holds until shown. */
-export function shelveShipped<T>(rows: readonly T[], stateOf: (row: T) => IdeaState): { shown: T[]; shipped: T[] } {
+export function shelveShipped<T>(rows: readonly T[], stateOf: (row: T) => FeatureState): { shown: T[]; shipped: T[] } {
   const shown: T[] = [];
   const shipped: T[] = [];
   for (const row of rows) (stateOf(row) === "shipped" ? shipped : shown).push(row);
   return { shown, shipped };
 }
 
-export const ideaRowState = (row: TreeRow): IdeaState => row.idea.state;
-export const featureRowState = (row: FeatureRow): IdeaState => row.feature.state;
+export const ideaRowState = (row: TreeRow): FeatureState => row.idea.state;
+export const featureRowState = (row: FeatureRow): FeatureState => row.feature.state;
 
 /** Everything a section of the Roadmap lists: its ideas' tree and its plain epics, before the shelf. */
 export function sectionRows(plan: Pick<PlanData, "ideas" | "horizons" | "features">, horizonId: string | null): { ideas: TreeRow[]; features: FeatureRow[] } {
@@ -51,6 +51,9 @@ export function sectionRows(plan: Pick<PlanData, "ideas" | "horizons" | "feature
   };
 }
 
+/** A horizon's records as the Roadmap counts them: the server's, and the plain epics on it not started yet. */
+export type RoadmapRecords = HorizonData["records"] & { notStarted?: number };
+
 /** Every row of a plain-epic tree, top rows and the rows under them. */
 function flatten(rows: readonly FeatureRow[]): FeatureRow[] {
   return rows.flatMap((row) => [row, ...flatten(row.children)]);
@@ -59,19 +62,21 @@ function flatten(rows: readonly FeatureRow[]): FeatureRow[] {
 /**
  * A horizon as its header counts it on the Roadmap: the server's horizon with the plain epics on it
  * added to its records, by state, and to what has shipped. A plain epic with plain epics under it on
- * the horizon is a parent, as a parent idea is. Members, units and the percent are the server's
- * already (a plain epic on a horizon is its member), so they are left as they are.
+ * the horizon is a parent, as a parent idea is. One nothing under has begun is counted not started,
+ * never started (`records.notStarted`, a count only the Roadmap adds). Members, units and the percent
+ * are the server's already (a plain epic on a horizon is its member), so they are left as they are.
  */
-export function withPlainEpics(horizon: HorizonData, features: readonly PlainEpicFeatureData[]): HorizonData {
+export function withPlainEpics(horizon: HorizonData, features: readonly PlainEpicFeatureData[]): HorizonData & { records: RoadmapRecords } {
   const rows = flatten(plainEpicTree(features, horizon.id));
   if (rows.length === 0) return horizon;
-  const records = { ...horizon.records };
+  const records: RoadmapRecords = { ...horizon.records };
   let shipped = 0;
   for (const { feature, children } of rows) {
     if (children.length > 0) records.parentCount += 1;
     else {
       records.leaves += 1;
       if (feature.state === "shipped" || feature.state === "started") records[feature.state] += 1;
+      else if (feature.state === "not_started") records.notStarted = (records.notStarted ?? 0) + 1;
     }
     if (feature.state === "shipped") shipped += 1;
   }
@@ -85,15 +90,18 @@ export function notScheduledCount(plan: Pick<PlanData, "ideas" | "horizons" | "f
 }
 
 /** The states a workspace's summary counts, in the order a feature lives backwards: what is moving first. */
-const SUMMARY_STATES = ["started", "shaped", "exploring", "raw"] as const;
+const SUMMARY_STATES = ["started", "not_started", "shaped", "exploring", "raw"] as const;
 
-/** What a workspace holds, for its header on All workspaces: "2 started · 3 shaped · 2 exploring"; null with none. */
+/** A state as a count says it: "2 not started". */
+export const COUNT_WORDS: Partial<Record<FeatureState, string>> = { not_started: "not started" };
+
+/** What a workspace holds, for its header on All workspaces: "2 started · 1 not started · 3 shaped · 2 exploring"; null with none. */
 export function workspaceSummary(plan: Pick<PlanData, "ideas" | "features">): string | null {
   const counts: Record<string, number> = {};
-  const add = (state: IdeaState) => (counts[state] = (counts[state] ?? 0) + 1);
+  const add = (state: FeatureState) => (counts[state] = (counts[state] ?? 0) + 1);
   for (const idea of plan.ideas) if (idea.state !== "dropped") add(idea.state);
   for (const feature of plan.features ?? []) if (feature.state !== "dropped") add(feature.state);
-  const parts = SUMMARY_STATES.filter((state) => (counts[state] ?? 0) > 0).map((state) => `${counts[state]} ${state}`);
+  const parts = SUMMARY_STATES.filter((state) => (counts[state] ?? 0) > 0).map((state) => `${counts[state]} ${COUNT_WORDS[state] ?? state}`);
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -108,8 +116,9 @@ export function sectionHolds(plan: Pick<PlanData, "ideas" | "horizons" | "featur
   return rows.ideas.length > 0 || rows.features.length > 0;
 }
 
-/** "Dec 1 → Jan 9", "from Dec 1": a plain epic's window as its work ran; empty before any started. */
+/** "Dec 1 → Jan 9", "from Dec 1": a plain epic's window as its work ran; empty before any started, and while it is not started. */
 export function featureWindow(feature: Pick<PlainEpicFeatureData, "actual" | "state">, day: (iso: string) => string): string {
+  if (feature.state === "not_started") return "";
   const { start, end } = feature.actual;
   if (start && end && feature.state === "shipped") return `${day(start)} → ${day(end)}`;
   if (start) return `from ${day(start)}`;

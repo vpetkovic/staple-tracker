@@ -13,7 +13,7 @@
  * DESIGN-SPEC §6.3 and §7.1 are the source for the words.
  */
 import { dayLabel } from "@/views/plan/plan-model";
-import type { IdeaData, IdeaState } from "@/lib/plan-types";
+import type { FeatureState, IdeaData, PlainEpicState } from "@/lib/plan-types";
 import type { IssueDetail, StatusCategory } from "@/lib/types";
 import { formatEffort } from "@/lib/forecast-text";
 import { horizonPlanOf, isIdeaDetail, planRecordOf } from "../plan-record";
@@ -55,13 +55,16 @@ export function recordIdentifiers(detail: IssueDetail): string[] {
 
 // ---------------------------------------------------------------- a feature's state
 
-/** A plain epic's state, as the plan derives it (core/plan-store.ts): done ships, cancelled drops. */
-export function plainEpicState(category: StatusCategory): Extract<IdeaState, "started" | "shipped" | "dropped"> {
+/**
+ * A plain epic's state from its status alone: done ships, cancelled drops, open is started. What a
+ * detail without the plan's derived `epicState` (the unified workflow off, an older server) reads.
+ */
+export function plainEpicState(category: StatusCategory): Extract<PlainEpicState, "started" | "shipped" | "dropped"> {
   return category === "done" ? "shipped" : category === "cancelled" ? "dropped" : "started";
 }
 
 export interface FeatureFacts {
-  state: IdeaState;
+  state: FeatureState;
   /** No plan record: a plain epic. */
   noPlan: boolean;
   idea: IdeaData | null;
@@ -70,8 +73,12 @@ export interface FeatureFacts {
 export function featureFacts(detail: IssueDetail, categoryOf: (status: string) => StatusCategory): FeatureFacts {
   const record = planRecordOf(detail);
   if (record) return { state: record.idea.state, noPlan: false, idea: record.idea };
-  return { state: plainEpicState(categoryOf(detail.issue.status)), noPlan: true, idea: null };
+  // The plan's own derivation (core/plan-store.ts `plainEpicState`): not started until work under it begins.
+  return { state: detail.epicState ?? plainEpicState(categoryOf(detail.issue.status)), noPlan: true, idea: null };
 }
+
+/** A plain epic nothing under has begun, in words: "No plan · not started". */
+export const NOT_STARTED_WORDS = "No plan · not started";
 
 export const RUNGS = ["raw", "exploring", "shaped", "started", "shipped"] as const;
 export type RungId = (typeof RUNGS)[number];
@@ -218,7 +225,9 @@ export function featureTrack(detail: IssueDetail, categoryOf: (status: string) =
   const summary =
     state === "dropped"
       ? "State: Dropped"
-      : `State: ${current?.name ?? ""}${state === "started" && work.total > 0 ? `, ${work.done} of ${work.total} tasks done` : current?.caption ? `, ${current.caption}` : ""}`;
+      : state === "not_started"
+        ? `State: ${NOT_STARTED_WORDS}${work.total > 0 ? `, ${plural(work.total, "task")}` : ""}`
+        : `State: ${current?.name ?? ""}${state === "started" && work.total > 0 ? `, ${work.done} of ${work.total} tasks done` : current?.caption ? `, ${current.caption}` : ""}`;
 
   return {
     rungs,
@@ -246,8 +255,8 @@ export function compactCheckpointWords(model: CheckpointTrackModel): string {
  * The track of a record known only by its state (a sub-feature's row, a Work section's header):
  * enough for the five-bar glyph and its words, nothing a popover would need.
  */
-export function stateGlyphModel(state: IdeaState, noPlan: boolean, standing: string | null = null): FeatureTrackModel {
-  const at = state === "dropped" ? -1 : RUNGS.indexOf(state as RungId);
+export function stateGlyphModel(state: FeatureState, noPlan: boolean, standing: string | null = null): FeatureTrackModel {
+  const at = state === "dropped" || state === "not_started" ? -1 : RUNGS.indexOf(state as RungId);
   const rungs: Rung[] = RUNGS.map((id, index) => ({
     id,
     name: RUNG_NAMES[id],
@@ -256,7 +265,7 @@ export function stateGlyphModel(state: IdeaState, noPlan: boolean, standing: str
     about: "",
     tab: null,
   }));
-  const words = state === "dropped" ? "Dropped" : RUNG_NAMES[state as RungId];
+  const words = state === "dropped" ? "Dropped" : state === "not_started" ? "Not started" : RUNG_NAMES[state as RungId];
   return {
     rungs,
     noPlan: noPlan ? { about: "" } : null,

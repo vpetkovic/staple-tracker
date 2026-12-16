@@ -277,7 +277,7 @@ export function MoreSheetRows({
   );
 }
 
-/** A feature in progress under Features in the More sheet: an indented 44px row, its short title, its workspace on All workspaces, and the percent done. */
+/** A feature in progress under Features in the More sheet: an indented 44px row, its whole title (cut with an ellipsis where the row ends), its workspace on All workspaces, and the percent done. */
 function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: RailFeature; showWorkspace: boolean; onOpen?: (feature: RailFeature) => void }) {
   return (
     <li>
@@ -291,7 +291,7 @@ function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: RailFeat
       >
         <span aria-hidden className="size-1.5 shrink-0 rounded-full forced-color-adjust-none" style={{ backgroundColor: "var(--status-task-in_progress)" }} />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate">{feature.shortTitle}</span>
+          <span className="truncate">{feature.title}</span>
           {showWorkspace ? <span className="truncate text-label font-normal text-text-tertiary">{feature.workspace}</span> : null}
         </span>
         <span aria-hidden className={MARK_CLASS}>

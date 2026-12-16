@@ -358,8 +358,9 @@ export function App() {
     setVisibleOrder((prev) => (sameOrder(prev, next) ? prev : next));
   }, []);
 
-  const { version, bump } = useDataVersion(onAuthError);
-  const bootstrap = useResource((signal) => getBootstrap(signal), [version], onAuthError);
+  const { version, bump, baseline } = useDataVersion(onAuthError);
+  // The poll's baseline first, so a Labs flag (or anything else) changed after this read is seen by the next poll.
+  const bootstrap = useResource((signal) => baseline(signal).then(() => getBootstrap(signal)), [version], onAuthError);
   const featureWorkspace = ws || (bootstrap.data?.mode === "workspace" ? bootstrap.data.workspaces[0]?.slug : "");
   const planningEnabled = bootstrap.data?.features?.[featureWorkspace ?? ""]?.planning === true;
   const planningResolved = bootstrap.data !== undefined;

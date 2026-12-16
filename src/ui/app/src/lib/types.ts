@@ -2,7 +2,7 @@ import type { ExternalLink, ExternalRowSummary } from "../../../../core/integrat
 import type { BranchDiscoveryNotice, RowPullRequestCounts } from "../../../../core/integrations/pr-discovery.js";
 import type { SubtreePullRequest } from "../../../../core/subtree-pull-requests.js";
 import type { TicketBranch } from "../../../../core/ticket-branch.js";
-import type { HorizonData, IdeaData, IdeaDetailData, PlanStepData } from "./plan-types.js";
+import type { HorizonData, IdeaData, IdeaDetailData, PlainEpicState, PlanStepData } from "./plan-types.js";
 /**
  * The wire vocabulary — one mirror of src/core/types.ts plus the envelopes
  * src/ui/server.ts actually returns.
@@ -1340,6 +1340,8 @@ export interface IssueDetail {
   horizonPlan?: { horizon: HorizonData; ideas: IdeaData[]; horizons: Array<{ id: string; name: string }> } | null;
   /** With the unified workflow on, on a plain epic (no idea behind it): its horizon and what the person may pick. Else absent. */
   epicHorizon?: EpicHorizonDetail;
+  /** With the unified workflow on, on a plain epic: its state as the Roadmap lists it (not started until work under it begins). Else absent. */
+  epicState?: PlainEpicState | null;
   /** Reserved for Flows (`FeatureProcess`): the flow a feature's tickets follow. Not sent today. */
   process?: FeatureProcess | null;
 }

@@ -1,9 +1,10 @@
 /**
  * Plain epics as features: an epic created directly, with no plan record, is listed beside the
- * plan's records with `plan: null` and a state derived from the epic alone. Nothing is written
- * for it, and the read is derived once per state of the database like the rest of the plan. The
- * rail's started features read the same facts: started plan records and started plain epics at
- * the top of the plan, newest activity first, capped.
+ * plan's records with `plan: null` and a state derived from the epic and the work under it: not
+ * started until any of it is done or underway. Nothing is written for it, and the read is derived
+ * once per state of the database like the rest of the plan. The rail's started features read the
+ * same facts: started plan records and started plain epics whose work is moving (underway,
+ * claimed, or changed in the last week), newest activity first, capped.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/core/db.js";
@@ -27,6 +28,11 @@ beforeEach(() => {
   plan.upgradeRecords();
   tick = 0;
 });
+
+/** Every issue's last change set long before the plan's day: nothing has moved this week. */
+function stale(): void {
+  store.db.prepare("UPDATE issues SET updated_at = '2026-09-01T00:00:00.000Z'").run();
+}
 
 /** Pin an issue's last change, so the activity order does not hang on the clock's resolution. */
 function touch(identifier: string): void {
@@ -58,7 +64,7 @@ describe("a plain epic as a feature", () => {
     });
   });
 
-  it("is shipped once done and dropped once cancelled; a backlog epic with no work is started at 0%", () => {
+  it("is shipped once done and dropped once cancelled; a backlog epic with no work is not started at 0%", () => {
     const shipped = epic("Shipped thing");
     task("Only task", shipped);
     store.updateIssue(shipped, { status: "done" }, "agent");
@@ -67,7 +73,60 @@ describe("a plain epic as a feature", () => {
     epic("Empty thing");
     expect(byTitle("Shipped thing")).toMatchObject({ state: "shipped" });
     expect(byTitle("Cancelled thing")).toMatchObject({ state: "dropped" });
-    expect(byTitle("Empty thing")).toMatchObject({ state: "started", leaves: 1, doneLeaves: 0, percent: 0 });
+    expect(byTitle("Empty thing")).toMatchObject({ state: "not_started", leaves: 1, doneLeaves: 0, percent: 0 });
+  });
+
+  it("is not started while nothing under it has begun, and started once anything under it is done or underway", () => {
+    const untouched = epic("Untouched");
+    task("Backlog one", untouched);
+    task("Backlog two", untouched);
+    const dropped = epic("Cancelled and backlog work");
+    store.updateIssue(task("Dropped task", dropped), { status: "cancelled" }, "agent");
+    task("Still to do", dropped);
+    const blocked = epic("Blocked epic");
+    task("Waiting task", blocked);
+    store.updateIssue(blocked, { status: "blocked" }, "agent");
+    const partly = epic("Partly done");
+    store.updateIssue(task("Done task", partly), { status: "done" }, "agent");
+    task("Open task", partly);
+    const moving = epic("In progress below");
+    store.updateIssue(task("Active task", moving), { status: "in_progress", assignee: "agent" }, "agent");
+    const reviewed = epic("In review below");
+    const between = task("Between", reviewed);
+    store.updateIssue(task("Deep review", between), { status: "in_review", assignee: "agent" }, "agent");
+    const self = epic("Itself in progress");
+    task("Backlog under it", self);
+    store.updateIssue(self, { status: "in_progress", assignee: "agent" }, "agent");
+    // A task started and then blocked has begun: its epic is started, as its "from" day says.
+    const stuck = epic("Started then blocked");
+    const stuckTask = task("Stuck task", stuck);
+    task("Next task", stuck);
+    store.updateIssue(stuckTask, { status: "in_progress", assignee: "agent" }, "agent");
+    store.updateIssue(stuckTask, { status: "blocked" }, "agent");
+    for (const title of ["Untouched", "Cancelled and backlog work", "Blocked epic"]) expect(byTitle(title)?.state, title).toBe("not_started");
+    for (const title of ["Partly done", "In progress below", "In review below", "Itself in progress", "Started then blocked"]) expect(byTitle(title)?.state, title).toBe("started");
+    expect(byTitle("Started then blocked")?.actual.start).not.toBeNull();
+    // The detail's one-epic read agrees with the list for every epic.
+    for (const feature of plan.plainEpics()) expect(plan.plainEpicState(feature.id), feature.title).toBe(feature.state);
+    // The detail's read is the same derivation, one epic at a time.
+    expect(plan.plainEpicState(store.getIssue(untouched)!.id)).toBe("not_started");
+    expect(plan.plainEpicState(store.getIssue(partly)!.id)).toBe("started");
+  });
+
+  it("answers a single epic's state for its detail, and null for anything that is not an epic without a plan record", () => {
+    const top = epic("Payments");
+    const leaf = task("Card form", top);
+    task("Receipt email", top);
+    const idea = plan.capture({ title: "Audit log", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", PERSON).id;
+    const promoted = plan.promote(idea, "vp", PERSON).identifier!;
+    const work = epic("Export audit", promoted);
+    expect(plan.plainEpicState(store.getIssue(top)!.id)).toBe("not_started");
+    expect(plan.plainEpicState(store.getIssue(leaf)!.id)).toBeNull();
+    expect(plan.plainEpicState(store.getIssue(promoted)!.id)).toBeNull();
+    // An epic that is a record's work is not a listed feature, but its page still reads its own state.
+    expect(plan.plainEpicState(store.getIssue(work)!.id)).toBe("not_started");
+    store.updateIssue(leaf, { status: "done" }, "agent");
+    expect(plan.plainEpicState(store.getIssue(top)!.id)).toBe("started");
   });
 
   it("names the plain epic above it, through a task between, as its parent", () => {
@@ -142,11 +201,20 @@ describe("a plain epic as a feature", () => {
 });
 
 describe("the rail's started features", () => {
+  /** A plain epic with work begun under it: one task done, one open. */
+  const begun = (title: string, parent?: string) => {
+    const id = epic(title, parent);
+    store.updateIssue(task(`${title} done`, id), { status: "done" }, "agent");
+    task(`${title} open`, id);
+    return id;
+  };
+
   it("lists started plan records and plain epics at the top, newest activity first, at most four, and counts the rest", () => {
     const idea = plan.capture({ title: "Audit log", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", PERSON).id;
     const promoted = plan.promote(idea, "vp", PERSON).identifier!;
     const titles = ["Alpha", "Bravo", "Charlie", "Delta"];
-    const epics = titles.map((title) => epic(title));
+    const epics = titles.map((title) => begun(title));
+    stale();
     const sub = epic("Sub feature", epics[0]);
     const shipped = epic("Shipped");
     store.updateIssue(shipped, { status: "done" }, "agent");
@@ -162,7 +230,7 @@ describe("the rail's started features", () => {
     expect(read.features.map((feature) => feature.title)).toEqual(["Delta", "Charlie", "Audit log", "Bravo"]);
     expect(read.more).toBe(1);
     expect(read.features.find((feature) => feature.title === "Audit log")).toMatchObject({ identifier: promoted, number: expect.stringMatching(/^I-TST-\d+$/) });
-    expect(read.features.find((feature) => feature.title === "Delta")).toMatchObject({ identifier: epics[3], number: null, percent: 0 });
+    expect(read.features.find((feature) => feature.title === "Delta")).toMatchObject({ identifier: epics[3], number: null, percent: 50 });
     const all = plan.allStartedFeatures().map((feature) => feature.title);
     expect(all).not.toContain("Sub feature");
     expect(all).not.toContain("Shipped");
@@ -185,7 +253,7 @@ describe("the rail's started features", () => {
   it("lists a started feature beneath one that is not started, and leaves one beneath a started feature to it", () => {
     // A started plain sub-epic under a shipped plain epic is listed itself.
     const old = epic("Old payments");
-    const open = epic("Refund follow-up", old);
+    const open = begun("Refund follow-up", old);
     store.updateIssue(old, { status: "done" }, "agent");
     store.updateIssue(open, { status: "todo" }, "agent");
     // A started sub-record under a shaped parent idea is listed itself.
@@ -193,7 +261,7 @@ describe("the rail's started features", () => {
     const child = plan.capture({ title: "Child idea", maturity: "shaped", brief: "b", plan: READY_PLAN, parent }, "vp", PERSON).id;
     plan.promote(child, "vp", PERSON);
     // A promoted record placed under a started plain epic is that epic's work, listed once.
-    const outer = epic("Outer plain");
+    const outer = begun("Outer plain");
     const inner = plan.capture({ title: "Inner record", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", PERSON).id;
     plan.promote(inner, "vp", PERSON);
     store.db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(store.getIssue(outer)!.id, inner);
@@ -209,5 +277,65 @@ describe("the rail's started features", () => {
   it("is empty with nothing started", () => {
     plan.capture({ title: "Raw idea" }, "vp", PERSON);
     expect(plan.startedFeatures()).toEqual({ features: [], more: 0 });
+  });
+
+  it("lists no plain epic nothing under has begun, however recent", () => {
+    const fresh = epic("Fresh plan");
+    task("First task", fresh);
+    expect(byTitle("Fresh plan")?.state).toBe("not_started");
+    expect(plan.allStartedFeatures()).toEqual([]);
+  });
+
+  it("lists only features with work moving: underway or claimed work, or a change in the last seven days", () => {
+    const stalled = begun("Stalled");
+    const recent = begun("Changed this week");
+    const underway = begun("Underway");
+    const claimed = begun("Claimed");
+    const reviewing = begun("In review");
+    const idea = plan.capture({ title: "Stalled record", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", PERSON).id;
+    const record = plan.promote(idea, "vp", PERSON).identifier!;
+    store.updateIssue(task("Record done", record), { status: "done" }, "agent");
+    task("Record open", record);
+    const active = task("Active", underway);
+    store.updateIssue(active, { status: "in_progress", assignee: "agent" }, "agent");
+    store.updateIssue(task("Reviewed", reviewing), { status: "in_review", assignee: "agent" }, "agent");
+    const held = task("Claimed task", claimed);
+    stale();
+    // A claimed backlog ticket is work moving, whatever its status says.
+    store.db.prepare("UPDATE issues SET checkout_agent = 'agent' WHERE identifier = ?").run(held);
+    // Six days before the plan's day: inside the week. Eight days: outside it.
+    store.db.prepare("UPDATE issues SET updated_at = '2026-11-02T12:00:00.000Z' WHERE identifier = ?").run(recent);
+    store.db.prepare("UPDATE issues SET updated_at = '2026-10-31T12:00:00.000Z' WHERE identifier = ?").run(stalled);
+    const titles = plan.allStartedFeatures().map((feature) => feature.title);
+    expect(titles.sort()).toEqual(["Changed this week", "Claimed", "In review", "Underway"]);
+    expect(titles).not.toContain("Stalled");
+    expect(plan.view().ideas.find((view) => view.id === idea)?.state).toBe("started");
+    expect(titles).not.toContain("Stalled record");
+    // Newest activity first: the week's change leads the ones moving on old changes.
+    expect(plan.allStartedFeatures()[0]?.title).toBe("Changed this week");
+    expect(plan.startedFeatures()).toMatchObject({ more: 0 });
+    // A done ticket left checked out is not work moving.
+    store.updateIssue(active, { status: "done" }, "agent");
+    store.db.prepare("UPDATE issues SET checkout_agent = 'agent' WHERE identifier = ?").run(active);
+    stale();
+    expect(plan.allStartedFeatures().map((feature) => feature.title)).not.toContain("Underway");
+  });
+
+  it("does not count an epic's own status as work moving: only a leaf being worked or claimed is", () => {
+    const set = begun("Set by hand");
+    stale();
+    // A person moves the epic itself to in progress; nothing under it is being worked.
+    store.db.prepare("UPDATE issues SET status = 'in_progress', updated_at = '2026-09-01T00:00:00.000Z' WHERE identifier = ?").run(set);
+    expect(byTitle("Set by hand")?.state).toBe("started");
+    expect(plan.allStartedFeatures()).toEqual([]);
+  });
+
+  it("leaves a moving sub-feature to a started feature above it, which its work moves too", () => {
+    const outer = begun("Outer");
+    const inner = begun("Inner", outer);
+    stale();
+    store.updateIssue(task("Inner active", inner), { status: "in_progress", assignee: "agent" }, "agent");
+    stale();
+    expect(plan.allStartedFeatures().map((feature) => feature.title)).toEqual(["Outer"]);
   });
 });

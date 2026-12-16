@@ -9,7 +9,7 @@ import type { ReactElement } from "react";
 import { AttentionContext } from "@/lib/attention";
 import { openRecordPage, resetRecordPageForTests, setRecordPageCrumb } from "@/lib/record-page";
 import { SessionContext, type StapleSession } from "@/lib/session";
-import { shortFeatureTitle, StartedFeaturesContext, type RailFeatures } from "@/lib/started-features";
+import { StartedFeaturesContext, type RailFeatures } from "@/lib/started-features";
 import { fakeSession } from "@/views/fake-session";
 import { NavRail } from "./NavRail";
 import { ViewTabs } from "./ViewTabBar";
@@ -19,8 +19,8 @@ const OFF: StapleSession["labs"] = { computer: { unifiedWorkflow: false }, works
 const NO_ATTENTION = { data: { rows: [], workspaces: [], failed: [], now: "2026-12-10T12:00:00.000Z" }, error: undefined, loading: false, reload: () => {} };
 const STARTED: RailFeatures = {
   features: [
-    { workspace: "acme", ref: "APP-9", title: "Checkout flow: card payments", shortTitle: shortFeatureTitle("Checkout flow: card payments"), percent: 40 },
-    { workspace: "acme", ref: "APP-12", title: "Search", shortTitle: "Search", percent: 10 },
+    { workspace: "acme", ref: "APP-9", title: "Checkout flow: card payments", percent: 40 },
+    { workspace: "acme", ref: "APP-12", title: "Search", percent: 10 },
   ],
   more: 0,
 };
