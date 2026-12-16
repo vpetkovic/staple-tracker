@@ -20,7 +20,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { action, approveGate, planWrite, requestGate, requestGateChanges } from "@/lib/api";
 import { isStaleClaim } from "@/lib/claim";
-import { useOptionalSession } from "@/lib/session";
+import { useOptionalSession, type StapleSession } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { isActiveGate } from "@/lib/derived-queued";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
@@ -34,6 +34,7 @@ import { createActionController, gateHandlers, overflowEntries, primaryEntry, st
 import {
   ACTION_WORDS,
   MILESTONE_KIND,
+  displacedDone,
   overflowItems,
   plainRefusal,
   primaryItem,
@@ -336,12 +337,22 @@ export function PrimaryAction({
  * so the primary is never repeated and nothing contradicts it. "Copy task ID" says "Copied"
  * before the menu closes.
  */
+/**
+ * Show on map in a ticket's ⋯ menu: Tasks › Graph with the ticket open and framed (unified
+ * workflow only). A milestone is not a node on the map (its work is), so it has no Show on map.
+ */
+export function showOnMapFor(session: Pick<StapleSession, "labs" | "showOnMap"> | null, detail: Pick<IssueDetail, "issue">): StapleSession["showOnMap"] {
+  if (!session || !unifiedWorkflowOn(session.labs) || detail.issue.kind === "milestone") return undefined;
+  return session.showOnMap;
+}
+
 export function OverflowMenu({
   detail,
   controller,
   onRequestApproval,
   triggerClassName,
   align = "end",
+  keepDone = false,
 }: {
   detail: IssueDetail;
   controller: IssueActionsController;
@@ -349,19 +360,24 @@ export function OverflowMenu({
   onRequestApproval: () => void;
   triggerClassName?: string;
   align?: "start" | "end";
+  /** The page shows its own primary instead of Mark done (a started feature's Queue): list Mark done here. */
+  keepDone?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const handingFocus = useRef(false);
   // Tasks › Graph with this ticket open and framed (unified workflow only; lib/map-reveal.ts).
   const session = useOptionalSession();
-  const showOnMap = session && unifiedWorkflowOn(session.labs) ? session.showOnMap : undefined;
-  const items = overflowEntries(overflowItems(contextOf(detail, controller)), controller.run, {
+  const showOnMap = showOnMapFor(session, detail);
+  const handlers = {
     requestApproval: () => {
       handingFocus.current = true;
       onRequestApproval();
     },
-  });
+  };
+  const listed = overflowEntries(overflowItems(contextOf(detail, controller)), controller.run, handlers);
+  // The page shows Queue where Mark done would be: Mark done is listed here instead.
+  const items = keepDone ? [...overflowEntries(displacedDone(contextOf(detail, controller)), controller.run, handlers), ...listed] : listed;
 
   useEffect(() => {
     if (!copied) return;

@@ -1204,7 +1204,7 @@ export interface FeatureProcess {
 export interface AttentionStage {
   name: string;
   flow: string;
-  /** What passed before it: "Review passed in round 1, by codex". */
+  /** What passed before it: "Review passed in round 1, by agent-a". */
   passed?: string | null;
 }
 

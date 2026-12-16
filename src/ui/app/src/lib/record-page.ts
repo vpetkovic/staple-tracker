@@ -211,6 +211,17 @@ export function notePageKey(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrl
   }, 0);
 }
 
+/**
+ * Cmd/Ctrl+Enter on a row whose open is a `<button>` (the Milestones page's names): a browser fires
+ * no click for Enter with a modifier, so the button is clicked here, and the open it causes is the
+ * page (`notePageKey`). Only while the unified workflow is on; off, the key does what it always did.
+ */
+export function clickOnPageKey(event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; currentTarget: HTMLElement; preventDefault: () => void }, unified: boolean): void {
+  if (!unified || event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+  event.preventDefault();
+  event.currentTarget.click();
+}
+
 /** The open happening now was asked with Cmd/Ctrl+Enter. Consumed: true once. */
 export function takePageKey(): boolean {
   const asked = pageKey;

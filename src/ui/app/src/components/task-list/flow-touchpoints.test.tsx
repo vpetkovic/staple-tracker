@@ -131,11 +131,11 @@ describe("an Inbox row for a ticket that reached a person's stage", () => {
     renderToStaticMarkup(<InboxRow row={row} allWorkspaces={false} isNew={false} selected={false} busy={false} expanded={false} active handlers={{ act: () => {}, resolve: () => {}, dismiss: () => {} }} onExpand={() => {}} />);
 
   it("reads like a gate row: reached the stage, your stage in the flow, and what passed before it", () => {
-    const stage = { name: "Approval", flow: "Build and review", passed: "Review passed in round 1, by codex" };
-    expect(stageWords(stage)).toEqual({ lead: "reached ", rest: ", your stage in Build and review · Review passed in round 1, by codex" });
+    const stage = { name: "Approval", flow: "Build and review", passed: "Review passed in round 1, by agent-a" };
+    expect(stageWords(stage)).toEqual({ lead: "reached ", rest: ", your stage in Build and review · Review passed in round 1, by agent-a" });
     const html = draw({ ...base, stage });
     expect(html).toContain('data-attention-stage="Approval"');
-    expect(html).toContain('reached <span class="font-medium text-foreground">Approval</span>, your stage in Build and review · Review passed in round 1, by codex');
+    expect(html).toContain('reached <span class="font-medium text-foreground">Approval</span>, your stage in Build and review · Review passed in round 1, by agent-a');
     expect(html).toContain('data-attention-action="review"');
   });
 

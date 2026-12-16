@@ -321,31 +321,33 @@ export function canvasSelection(scope: GraphScope, picked: string | null, nodes:
 
 /**
  * Show on map (lib/map-reveal.ts): once the canvas has drawn the ticket asked for, frame it, after
- * the canvas's own first fit. `target` is the node the selection lights (the ticket, or the folded
- * epic that holds it); the ticket arrives open, so the selection is the one asked for.
+ * the canvas's own first fit. `target` is the node that ticket is drawn as (itself, or the folded
+ * epic that holds it). On a desk the ticket arrives open in the drawer beside the canvas; on a phone,
+ * where the ticket would be a sheet over the canvas, it arrives closed and is only framed.
  */
 function RevealOnMap({ asked, selected, target }: { asked: string | null; selected: string | null; target: string | null }) {
   const flow = useReactFlow();
-  const ready = useNodesInitialized();
   // The person opened another ticket before this one was drawn: its framing is no longer asked for.
   useEffect(() => {
     if (asked !== null && selected !== null && selected !== asked) clearMapReveal();
   }, [asked, selected]);
   useEffect(() => {
-    if (!ready || asked === null || target === null || selected !== asked) return;
-    let second = 0;
-    // Two frames: after React Flow's own fit on its first arrangement.
-    const first = requestAnimationFrame(() => {
-      second = requestAnimationFrame(() => {
-        void flow.fitView({ nodes: [{ id: target }], padding: 0.6, maxZoom: 1, duration: prefersReducedMotionNow() ? 0 : 240 });
-        clearMapReveal();
-      });
-    });
-    return () => {
-      cancelAnimationFrame(first);
-      cancelAnimationFrame(second);
+    if (asked === null || target === null || (selected !== null && selected !== asked)) return;
+    // Once the node has been measured (its box is what the frame is fitted to), a frame at a time, for about a second at most.
+    let frame = 0;
+    let tries = 0;
+    const attempt = () => {
+      if (!flow.getInternalNode(target)?.measured?.width && tries < 60) {
+        tries += 1;
+        frame = requestAnimationFrame(attempt);
+        return;
+      }
+      void flow.fitView({ nodes: [{ id: target }], padding: 0.6, maxZoom: 1, duration: prefersReducedMotionNow() ? 0 : 240 });
+      clearMapReveal();
     };
-  }, [ready, asked, selected, target, flow]);
+    frame = requestAnimationFrame(attempt);
+    return () => cancelAnimationFrame(frame);
+  }, [asked, selected, target, flow]);
   return null;
 }
 
@@ -868,8 +870,12 @@ export function GraphCanvas({
 
   /** Path-to-target has nothing to answer about a target that is not on the canvas. */
   const hasTarget = target !== null && nodes.some((node) => node.id === target);
-  /** A ticket's Show on map, waiting for this canvas to frame it (Tasks › Graph only). */
+  /** A ticket's Show on map, waiting for this canvas to frame it (Tasks › Graph only), and the node it is drawn as. */
   const revealAsked = useMapReveal();
+  const revealNode = revealAsked === null ? null : selectionTarget(revealAsked, absorbed, containment.headers);
+  const revealTarget = revealNode !== null && nodes.some((node) => node.id === revealNode) ? revealNode : null;
+  /** A canvas that opens to frame a ticket does not frame the whole graph first: that fit would land after, and win. */
+  const fitOnArrival = useRef(revealAsked === null).current;
 
   const hoverLineage = useMemo<Lineage | null>(
     () => (hovered ? lineageFrom(index, hovered) : null),
@@ -1367,14 +1373,14 @@ export function GraphCanvas({
           // Only on the first arrangement: re-fitting after every poll would yank the
           // viewport out from under someone who had zoomed in on a corner.
           // A canvas inside another page frames itself (FitOnShape).
-          fitView={tasks}
+          fitView={tasks && fitOnArrival}
           // A phone frames the first screen of the graph at a readable zoom — phone-fit.ts.
           fitViewOptions={fitOptions}
         >
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />
           {/* A read-only canvas, and a Map inside another page, frame what they draw whenever its shape changes. */}
-          {tasks ? <RevealOnMap asked={revealAsked} selected={session.selection?.ref ?? null} target={hasTarget ? target : null} /> : null}
+          {tasks ? <RevealOnMap asked={revealAsked} selected={session.selection?.ref ?? null} target={revealTarget} /> : null}
           {!tasks ? <FitOnShape signature={lanes ? `${signature}|lanes:${lanes.lanes.length}:${lanes.checkpointEdges.length}` : signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} whole={lanes !== null} /> : null}
           {ticket ? null : (
           <MiniMap

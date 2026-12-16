@@ -8,7 +8,9 @@
  */
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
+import { openRecordPage } from "@/lib/record-page";
 import { useSession } from "@/lib/session";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { Chip } from "@/views/plan/PlanBoards";
 import { dayLabel } from "@/views/plan/plan-model";
 import { STATE_WORDS, planRecordOf } from "../plan-record";
@@ -19,6 +21,14 @@ export function IdeaConnectionsTab({ detail, workspace }: TabProps) {
   const record = planRecordOf(detail);
   if (!record) return null;
   const open = (ref: string) => session.open(workspace, ref);
+  // The unified workflow: a feature link opens the feature's page, the horizon opens Features › Roadmap at it.
+  const unified = unifiedWorkflowOn(session.labs);
+  const openFeature = (ref: string) => (unified ? openRecordPage(session, workspace, ref) : open(ref));
+  const openHorizon = (ref: string) => {
+    if (!unified) return open(ref);
+    session.close();
+    session.openHorizon(workspace, ref);
+  };
   const exploration = record.exploration ?? [];
   const empty = !record.parent && record.children.length === 0 && !record.horizon && record.linked.length === 0 && exploration.length === 0;
   return (
@@ -26,14 +36,14 @@ export function IdeaConnectionsTab({ detail, workspace }: TabProps) {
       {empty ? <p className="m-0 text-body text-text-secondary">Nothing is attached yet: no parent idea, no sub-ideas, no horizon and no linked work.</p> : null}
       {record.parent ? (
         <Group label="Part of">
-          <Row onOpen={() => open(record.parent!.identifier ?? record.parent!.id)} testId="parent">
+          <Row onOpen={() => openFeature(record.parent!.identifier ?? record.parent!.id)} testId="parent">
             {record.parent.title}
           </Row>
         </Group>
       ) : null}
       {record.horizon ? (
         <Group label="Horizon">
-          <Row onOpen={() => open(record.horizon!.identifier)} testId="horizon" trailing={<Chip>{STATE_WORDS[record.horizon.state]?.toLowerCase()}</Chip>}>
+          <Row onOpen={() => openHorizon(record.horizon!.identifier)} testId="horizon" trailing={<Chip>{STATE_WORDS[record.horizon.state]?.toLowerCase()}</Chip>}>
             {record.horizon.name}
             {record.horizon.date ? <span className="text-text-tertiary"> · {dayLabel(record.horizon.date)}</span> : null}
           </Row>
@@ -42,7 +52,7 @@ export function IdeaConnectionsTab({ detail, workspace }: TabProps) {
       {record.children.length > 0 ? (
         <Group label={`Sub-ideas (${record.children.length})`}>
           {record.children.map((child) => (
-            <Row key={child.id} onOpen={() => open(child.identifier ?? child.id)} testId="child" trailing={<Chip>{STATE_WORDS[child.state]?.toLowerCase()}</Chip>}>
+            <Row key={child.id} onOpen={() => openFeature(child.identifier ?? child.id)} testId="child" trailing={<Chip>{STATE_WORDS[child.state]?.toLowerCase()}</Chip>}>
               {child.title}
             </Row>
           ))}

@@ -13,9 +13,11 @@ import type { IssueRow, IssueStatus } from "@/lib/types";
 import { fakeSession } from "@/views/fake-session";
 import { openMilestoneMarker } from "@/views/tree/milestone-marker";
 import { detail, issue } from "../detail-fixture";
-import { useIssueActions } from "../IssueActions";
+import { actionContextOf, showOnMapFor, useIssueActions } from "../IssueActions";
+import { displacedDone, overflowItems, primaryItem } from "../plain-actions";
+import { clickOnPageKey } from "@/lib/record-page";
 import { CompactTrack } from "./CompactTrack";
-import { Primary } from "./RecordPage";
+import { Primary, showsQueue } from "./RecordPage";
 import { compactCheckpointWords, compactTrackWords, featureTrack } from "./record-model";
 
 const ON: StapleSession["labs"] = { computer: { unifiedWorkflow: true }, workspaces: {} };
@@ -142,4 +144,55 @@ describe("a feature page's one action", () => {
   it("is Restore on a dropped one, as before", () => {
     expect(draw("cancelled")).toContain("Restore");
   });
+});
+
+describe("review round", () => {
+  it("a milestone chip asks for the page, not just the drawer, with the experiment on only", async () => {
+    const { recordPageState, resetRecordPageForTests } = await import("@/lib/record-page");
+    resetRecordPageForTests();
+    openMilestoneMarker(recorder(ON).session, "acme", "APP-20", false);
+    expect(recordPageState()).toMatchObject({ tab: "overview", fromDrawer: false });
+    resetRecordPageForTests();
+    openMilestoneMarker(recorder(OFF).session, "acme", "APP-20", false);
+    expect(recordPageState()).toBeNull();
+  });
+
+  it("Show on map is in a ticket's menu with the experiment on, never for a milestone, never off", () => {
+    const show = () => {};
+    const task = { issue: issue({ kind: "task" }) };
+    expect(showOnMapFor({ labs: ON, showOnMap: show }, task)).toBe(show);
+    expect(showOnMapFor({ labs: ON, showOnMap: show }, { issue: issue({ kind: "epic" }) })).toBe(show);
+    expect(showOnMapFor({ labs: ON, showOnMap: show }, { issue: issue({ kind: "milestone" }) })).toBeUndefined();
+    expect(showOnMapFor({ labs: OFF, showOnMap: show }, task)).toBeUndefined();
+    expect(showOnMapFor(null, task)).toBeUndefined();
+  });
+
+  it("a started feature's page keeps Mark done in its menu while Queue is its one action", () => {
+    const started = detail({ workspace: "acme", issue: issue({ identifier: "APP-9", kind: "epic", status: "in_progress", assignee: "agent-a" }) });
+    expect(showsQueue(started, "feature")).toBe(true);
+    expect(showsQueue(detail({ issue: issue({ kind: "epic", status: "done" }) }), "feature")).toBe(false);
+    expect(showsQueue(started, "milestone")).toBe(false);
+    const context = { ...actionContextOf(started, { worker: null, person: null }), order: ["todo", "in_progress", "done"], categoryOf: statusCategory, labelOf: (s: string) => s };
+    expect(primaryItem(context).id).toBe("done");
+    expect(overflowItems(context).some((item) => item.id === "done")).toBe(false);
+    expect(displacedDone(context).map((item) => item.id)).toEqual(["done"]);
+    // Where the primary is not Mark done, nothing is added.
+    const todo = { ...context, issue: { ...context.issue, status: "todo" as const } };
+    expect(primaryItem(todo).id).not.toBe("done");
+    expect(displacedDone(todo)).toEqual([]);
+  });
+
+  it("Cmd/Ctrl+Enter on a milestone's name clicks it, with the experiment on only", () => {
+    let clicks = 0;
+    let prevented = false;
+    const event = (over: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean } = {}) => ({ key: "Enter", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, currentTarget: { click: () => (clicks += 1) } as unknown as HTMLElement, preventDefault: () => (prevented = true), ...over });
+    clickOnPageKey(event({ metaKey: true }), true);
+    clickOnPageKey(event({ ctrlKey: true }), true);
+    expect([clicks, prevented]).toEqual([2, true]);
+    clickOnPageKey(event({ metaKey: true }), false);
+    clickOnPageKey(event(), true);
+    clickOnPageKey(event({ ctrlKey: true, shiftKey: true }), true);
+    expect(clicks).toBe(2);
+  });
+
 });

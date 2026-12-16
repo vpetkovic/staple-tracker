@@ -314,7 +314,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
             {idea ? (
               <PlanOverflow workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} />
             ) : (
-              <OverflowMenu detail={detail} controller={controller} onRequestApproval={() => setRequestOpen(true)} />
+              <OverflowMenu detail={detail} controller={controller} onRequestApproval={() => setRequestOpen(true)} keepDone={showsQueue(detail, kind)} />
             )}
             <Tooltip>
               <TooltipTrigger asChild>
@@ -539,8 +539,13 @@ export function Primary({ detail, kind, controller }: { detail: IssueDetail; kin
   // A dropped feature comes back with Restore, not Reopen.
   const state = kind === "feature" ? featureFacts(detail, statusCategory).state : null;
   // A started feature's one action is Queue: its next work goes into the pickup plan (DESIGN-SPEC §6.3).
-  if (state === "started") return <QueueFeature detail={detail} controller={controller} />;
+  if (showsQueue(detail, kind)) return <QueueFeature detail={detail} controller={controller} />;
   return <PrimaryAction detail={detail} controller={controller} onReview={() => {}} reopenLabel={state === "dropped" ? "Restore" : undefined} />;
+}
+
+/** A started feature's page shows Queue as its one action, and Mark done moves into ⋯. */
+export function showsQueue(detail: IssueDetail, kind: RecordKind): boolean {
+  return kind === "feature" && !isIdeaDetail(detail) && featureFacts(detail, statusCategory).state === "started";
 }
 
 /**

@@ -69,6 +69,7 @@ import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { askRecordPage, forgetRecordPage, hasRecordPage, leaveRecordPage, notePageKey, recordPageState, takePageKey, withRecordPage } from "@/lib/record-page";
 import { requestMapReveal } from "@/lib/map-reveal";
+import { DESK_QUERY } from "@/lib/use-media";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { createGoChord } from "@/lib/go-keys";
 import { projectsForWorkspace } from "@/lib/projects";
@@ -705,13 +706,15 @@ export function App() {
     (workspace: string, ref: string) => {
       const target = { workspace, ref };
       requestMapReveal(ref);
+      // On a phone the ticket would be a sheet over the canvas: it is closed, and the canvas frames it.
+      const phone = typeof window !== "undefined" && typeof window.matchMedia === "function" && !window.matchMedia(DESK_QUERY).matches;
       if (view === "graph") {
         leaveRecordPage();
-        setSelection(target);
+        setSelection(phone ? null : target);
         return;
       }
       forgetRecordPage();
-      revealOnMap.current = target;
+      revealOnMap.current = phone ? null : target;
       // Closed here too: from Tasks › List the trip is a lens switch, which would keep it open.
       setSelection(null);
       setMilestoneFocus(null);

@@ -30,7 +30,7 @@ export function unblockTodo(row: Pick<AttentionRow, "action">): string | null {
 
 /**
  * A ticket that reached a person's stage (DESIGN-SPEC §10 C6), around the stage's name: "reached ",
- * "Approval", ", your stage in Build and review · Review passed in round 1, by codex".
+ * "Approval", ", your stage in Build and review · Review passed in round 1, by agent-a".
  */
 export function stageWords(stage: AttentionStage): { lead: string; rest: string } {
   return { lead: "reached ", rest: `, your stage in ${stage.flow}${stage.passed ? ` · ${stage.passed}` : ""}` };
