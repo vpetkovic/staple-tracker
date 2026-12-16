@@ -68,8 +68,11 @@ as `◇ Now` and the milestone as a bordered signpost chip.
 
 The work part of the rail is **Tasks**, **Features** and **Milestones**.
 
-- **Features** lists up to four features in progress under it, newest activity first,
-  each with its percent done, then how many more there are.
+- **Features** lists up to four features with work moving under it, newest activity
+  first, each with its whole title and its percent done, then how many more there are.
+  Work is moving when a task under the feature is in progress, in review or checked out,
+  or something under it changed in the last seven days. A started feature that has gone
+  quiet stays on the Roadmap but leaves the rail. The phone's *More* sheet lists three.
 - **Graph** has no row: it is a lens of Tasks. **Plan** is Features.
 - **Projects** leave the rail. They stay a Filter on Tasks, Tasks can be grouped by
   Project, *Settings → Projects* creates and edits them, and *New project* is in the
@@ -113,7 +116,8 @@ page name: **Ideas**, **Roadmap** (Plan's Horizons) and **Timeline**.
 
 - **Roadmap** lists ideas, epics promoted from ideas and epics created directly, which
   are tagged *No plan*. Every row leads with a five-step track glyph for its state:
-  Raw, Exploring, Shaped, Started, Shipped. Shipped features wait on a *shipped · show*
+  Raw, Exploring, Shaped, Started, Shipped. An epic with no plan reads *Not started*
+  until work under it begins (a task done, underway or ever started), then *Started*. Shipped features wait on a *shipped · show*
   line in each horizon, and *Not scheduled* comes last and starts folded.
 - **On All workspaces** it shows every workspace's features on one page, a section per
   workspace, on all three lenses. You no longer have to pick a workspace first.
