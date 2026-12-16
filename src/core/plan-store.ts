@@ -665,6 +665,10 @@ export interface CaptureInput {
   plannedTarget?: string | null;
   /** The ticket whose work sparked it: kept on the idea and listed on the ticket (`plan-provenance.ts`). */
   sparkedBy?: string | null;
+  /** A retry with the same key answers the idea the first capture made instead of a second one. */
+  idempotencyKey?: string | null;
+  /** The view a person captured it from (`thread_card`), kept on its capture event. */
+  via?: string | null;
 }
 
 export interface IdeaPatch {
@@ -2353,11 +2357,14 @@ export class PlanStore {
           parent: input.parent ?? null,
           createdBy: actor,
           allowDuplicate: true,
+          idempotencyKey: input.idempotencyKey ?? null,
           // The ticket that sparked it rides in its own create, as a finding's origin does.
           ...(sparkedBy ? { originKind: SPARKED_ORIGIN_KIND, originId: sparkedOriginId(sparkedBy.id, ideaId) } : {}),
         },
         { plan: true, id: ideaId },
       );
+      // A retry of a committed capture (the same idempotency key) is answered with that idea, as it stands.
+      if (issue.id !== ideaId) return issue.id;
       const columns: Record<string, unknown> = { plan_maturity: maturity, plan_rank: this.nextRecordRank() };
       if (input.horizon) columns.plan_horizon_id = this.horizonRow(input.horizon).id;
       const window = {
@@ -2367,7 +2374,7 @@ export class PlanStore {
       assertPlanWindow(window);
       if (window.start) columns.plan_start = window.start;
       if (window.target) columns.plan_target = window.target;
-      this.write(issue.id, columns, actor, "idea_captured", { maturity });
+      this.write(issue.id, columns, actor, "idea_captured", { maturity, ...(input.via ? { via: input.via } : {}) });
       if (input.brief?.trim()) this.store.putDocument(issue.id, BRIEF_KEY, input.brief, { author: actor }, { plan: true });
       if (input.plan) this.writeSections(issue.id, emptySections(), sections, patch, actor);
       if (extra.questions.length > 0) {
@@ -2678,20 +2685,21 @@ export class PlanStore {
     walk(row.id, depth + 1);
   }
 
-  addQuestion(ref: string, text: string, actor: string | null): IdeaDetail {
+  /** Add an open question. `via` names the view a person asked it from, kept in the revision's summary. */
+  addQuestion(ref: string, text: string, actor: string | null, via?: string): IdeaDetail {
     const row = this.recordRow(ref);
     this.allowIdea(row, "ask", {});
     const questions = parseQuestions(this.documentBody(row.id, QUESTIONS_KEY));
     questions.push({ text: oneLine(text, "A question"), resolved: false });
     this.store.journaled(() => {
-      this.store.putDocument(row.id, QUESTIONS_KEY, renderQuestions(questions), { author: actor, changeSummary: "question added" }, { plan: true });
+      this.store.putDocument(row.id, QUESTIONS_KEY, renderQuestions(questions), { author: actor, changeSummary: via ? `question added from ${via}` : "question added" }, { plan: true });
       this.explore(row.id, actor, "question");
     });
     return this.detail(row.id);
   }
 
-  /** Resolve (or reopen) the question at a 1-based position. */
-  resolveQuestion(ref: string, position: number, actor: string | null, resolved = true): IdeaDetail {
+  /** Resolve (or reopen) the question at a 1-based position; `via` as {@link addQuestion}'s. */
+  resolveQuestion(ref: string, position: number, actor: string | null, resolved = true, via?: string): IdeaDetail {
     const row = this.recordRow(ref);
     this.allowIdea(row, "ask", {});
     const questions = parseQuestions(this.documentBody(row.id, QUESTIONS_KEY));
@@ -2701,7 +2709,7 @@ export class PlanStore {
     }
     question.resolved = resolved;
     this.store.journaled(() => {
-      this.store.putDocument(row.id, QUESTIONS_KEY, renderQuestions(questions), { author: actor, changeSummary: resolved ? "question resolved" : "question reopened" }, { plan: true });
+      this.store.putDocument(row.id, QUESTIONS_KEY, renderQuestions(questions), { author: actor, changeSummary: `${resolved ? "question resolved" : "question reopened"}${via ? ` from ${via}` : ""}` }, { plan: true });
       this.explore(row.id, actor, "question");
     });
     return this.detail(row.id);
