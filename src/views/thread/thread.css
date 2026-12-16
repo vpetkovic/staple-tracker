@@ -240,6 +240,95 @@
   flex-basis: 100%;
 }
 
+/* An idea's open questions: each with its Answer, and the answer form under it when open. */
+.thread-question-list {
+  gap: 6px;
+}
+
+.thread-question-list li {
+  padding-left: 0;
+  font-size: 13px;
+}
+
+.thread-question-list li::before {
+  content: none;
+}
+
+.thread-question {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.thread-question > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-question .view-button {
+  flex: none;
+}
+
+.thread-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 4px 24px;
+}
+
+.thread-answer .view-buttons {
+  justify-content: flex-end;
+}
+
+.thread-section [data-ask] {
+  margin-top: 8px;
+}
+
+.thread-brief {
+  font-size: 13px;
+  white-space: pre-line;
+}
+
+.thread-decisions,
+.thread-breakdown,
+.thread-acceptance {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.thread-capture {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.thread-capture p {
+  font-size: 12px;
+}
+
+.view-note[data-person-only] {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.view-note[data-person-only] > span {
+  flex: 1 1 200px;
+}
+
+.thread-queue {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.thread-queue .view-icon {
+  width: 12px;
+  height: 12px;
+}
+
 /* Touch: the row-wide target and the icon button keep a 44px area. */
 @media (pointer: coarse) {
   .view-button-icon {

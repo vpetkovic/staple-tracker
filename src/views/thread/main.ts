@@ -95,6 +95,26 @@ type Change =
   | { type: "milestone_progress"; from: Progress; to: Progress }
   | { type: "pull_requests"; checks: { from: CheckState | null; to: CheckState | null }; state: { from: string | null; to: string | null } | null; keys: string[] };
 
+/** A record another names (a child, a blocker, a pull request's record): enough for its row. */
+interface Related {
+  id: string;
+  identifier: string;
+  ideaNumber?: string | null;
+  title: string;
+  kind: string;
+  status: string;
+  statusCategory: string | null;
+}
+
+type Review = "pending" | "approved" | "changes_requested" | "in_review";
+
+interface Criterion {
+  position: number;
+  text: string;
+  verdict: "met" | "unmet" | "unknown";
+  why: string | null;
+}
+
 interface Item {
   ref: { kind: "issue" | "pull_request"; id: string };
   seq: number;
@@ -111,17 +131,21 @@ interface Item {
     /** `requestedAt` is absent from an older server's snapshot. */
     gate: { state: string; owner: string | null; requestedBy: string | null; requestedAt?: string | null; resolvedBy: string | null } | null;
     unblockOwner: string | null;
+    ideaNumber?: string | null;
   } | null;
-  ideaNumber?: string | null;
-  pullRequest: (PullRequest & { linkedTo: string[] }) | null;
+  pullRequest: (PullRequest & { linkedTo: string[]; linked?: Array<Related & { review: Review | null }> }) | null;
   needsYou: Need[];
-  blockedBy: { count: number; identifiers: string[] };
+  blockedBy: { count: number; identifiers: string[]; items?: Related[] };
   openQuestions: { count: number; first: string[] } | null;
+  children?: { count: number; resolved: number; items: Related[] } | null;
   milestone: Progress | null;
+  milestoneCriteria?: Criterion[] | null;
   pullRequests: { count: number; items: PullRequest[] };
   read: { state: "baseline" | "read" | "unsaved" | "unknown"; at: string | null };
   changes: Change[];
   position: string | null;
+  /** Opened from another item's page, not tracked here: no Stop tracking, nothing to mark read. */
+  related?: true;
 }
 
 interface Card {
@@ -134,6 +158,21 @@ interface Card {
   unresolved: string[];
   url: string | null;
   destinations?: unknown;
+  /** The workspace's Plan, where the person's planning decisions are made. */
+  plan?: { url: string | null; destinations?: unknown };
+  queue?: { ready: number } | null;
+  /** Who a plan write from the card is recorded under; a null name means this machine names nobody. */
+  person?: { name: string | null };
+}
+
+/** What `get_idea` answers, as far as this card draws it. Read defensively. */
+interface IdeaRead {
+  idea: { number: string | null; identifier: string | null; title: string; maturity: string; stage: string; actions?: Array<{ id: string; disabledReason?: string }> };
+  brief: string | null;
+  questions: Array<{ text: string; resolved: boolean; deferred?: boolean }>;
+  decisions: string[];
+  plan: { goal: string | null; acceptance: string[]; breakdown: Array<{ key: string; title: string; estimate: string | null }> };
+  missingForShaped: string[];
 }
 
 /** What `show_ticket` answers, as far as this card draws it. Read defensively. */
@@ -171,6 +210,22 @@ function read(result: CallToolResult): Card | null {
   return isRecord(thread) && Array.isArray(thread.items) && isRecord(thread.page) && typeof thread.asOf === "string" ? (thread as unknown as Card) : null;
 }
 
+function readIdea(result: CallToolResult): IdeaRead | null {
+  const answer = result.structuredContent;
+  if (!isRecord(answer) || !isRecord(answer.idea) || !Array.isArray(answer.questions) || !isRecord(answer.plan)) return null;
+  const plan = answer.plan as Record<string, unknown>;
+  return {
+    ...(answer as unknown as IdeaRead),
+    decisions: Array.isArray(answer.decisions) ? (answer.decisions as string[]) : [],
+    missingForShaped: Array.isArray(answer.missingForShaped) ? (answer.missingForShaped as string[]) : [],
+    plan: {
+      goal: typeof plan.goal === "string" ? plan.goal : null,
+      acceptance: Array.isArray(plan.acceptance) ? (plan.acceptance as string[]) : [],
+      breakdown: Array.isArray(plan.breakdown) ? (plan.breakdown as IdeaRead["plan"]["breakdown"]) : [],
+    },
+  };
+}
+
 function readTicket(result: CallToolResult): TicketRead | null {
   const ticket = isRecord(result.structuredContent) ? result.structuredContent.ticket : undefined;
   return isRecord(ticket) && typeof ticket.identifier === "string" && Array.isArray(ticket.criteria) ? (ticket as unknown as TicketRead) : null;
@@ -186,6 +241,11 @@ const STALE_MS = 30 * 60 * 1000;
 type Detail =
   | { state: "reading" }
   | { state: "read"; ticket: TicketRead; at: string }
+  | { state: "denied"; why: string };
+
+type IdeaDetail =
+  | { state: "reading" }
+  | { state: "read"; idea: IdeaRead; at: string }
   | { state: "denied"; why: string };
 
 /** What survives a re-render (a theme change, a note, an action) and in-card navigation. */
@@ -209,6 +269,20 @@ const state = {
   acked: new Set<string>(),
   /** Each opened ticket's own read. */
   details: new Map<string, Detail>(),
+  /** Each opened idea's plan, read through `get_idea` (an idea on open, a promoted epic on Review the plan). */
+  ideas: new Map<string, IdeaDetail>(),
+  /** Records opened from another item's page (children, blockers, a pull request's records), by row key. */
+  related: new Map<string, Item>(),
+  /** The pages Back returns through before the list: the page each related record was opened from. */
+  trail: [] as string[],
+  /** The open answer form (an idea's row key and the question's 1-based position), and drafts. */
+  answering: null as { key: string; position: number | null } | null,
+  answers: new Map<string, string>(),
+  /** Ask a question drafts, by idea row key. */
+  asking: new Map<string, string>(),
+  /** The + field captures a new idea instead of tracking a reference; its draft key makes a retry add nothing. */
+  capturing: false,
+  captureKey: null as string | null,
   /** The Track field is open, and what is typed in it. */
   tracking: false,
   draft: "",
@@ -452,9 +526,12 @@ async function stopTracking(host: ViewHost, item: Item): Promise<void> {
     state.items = state.items.filter((candidate) => keyOf(candidate) !== key);
     if (typeof answer.total === "number") state.page.total = answer.total;
     else if (removed) state.page.total = Math.max(0, state.page.total - 1);
-    if (state.viewing === key) state.viewing = null;
+    // Stopped from its page: back one page (the page it was opened from, else the list).
+    if (state.viewing === key) state.viewing = state.trail.pop() ?? null;
+    state.trail = state.trail.filter((page) => page !== key);
     if (state.selected === key) state.selected = null;
     state.details.delete(key);
+    state.ideas.delete(key);
     say(host, removed ? `Stopped tracking ${nameOf(item)}. The item itself is untouched.` : `${nameOf(item)} was no longer tracked here; nothing changed.`);
   } catch (error) {
     state.pending.delete(`stop:${key}`);
@@ -532,34 +609,241 @@ async function readDetail(host: ViewHost, item: Item): Promise<void> {
   rerender(host);
 }
 
+const isIdea = (item: Item): boolean => item.issue?.kind === "idea";
+
+/** Whether an item's page opened: its own read came back (an idea's plan, a ticket's card). */
+function opened(item: Item): boolean {
+  const key = keyOf(item);
+  return isIdea(item) ? state.ideas.get(key)?.state === "read" : state.details.get(key)?.state === "read";
+}
+
+/** Read one idea's plan through the host (`get_idea`), for its page. A refusal is kept and shown. */
+async function readIdeaDetail(host: ViewHost, item: Item): Promise<void> {
+  const key = keyOf(item);
+  if (!item.issue || state.pending.has(`idea:${key}`)) return;
+  state.pending.add(`idea:${key}`);
+  state.ideas.set(key, { state: "reading" });
+  rerender(host);
+  try {
+    const result = await host.callTool("get_idea", { ref: item.issue.ideaNumber ?? item.issue.identifier, ...ws(host) });
+    state.pending.delete(`idea:${key}`);
+    const idea = result.isError ? null : readIdea(result);
+    state.ideas.set(key, idea ? { state: "read", idea, at: new Date().toISOString() } : { state: "denied", why: refusal(result) });
+  } catch (error) {
+    state.pending.delete(`idea:${key}`);
+    state.ideas.set(key, { state: "denied", why: errorText(error) });
+  }
+  rerender(host);
+  focusAnswer();
+}
+
 /** Open a row's item in this card: drawn from what is loaded, then read fresh once, and marked read. */
-function inspect(host: ViewHost, item: Item): void {
+function inspect(host: ViewHost, item: Item, fromPage = false): void {
   const key = keyOf(item);
   state.viewing = key;
-  state.selected = key;
+  // The list's row Back lands on, and the pages it returns through, are the list's: a record
+  // opened from a page keeps both.
+  if (!fromPage) {
+    state.selected = key;
+    state.trail = [];
+  }
   state.note = "";
   draw(host);
-  root.querySelector<HTMLElement>('[data-action="back"]')?.focus();
+  if (!focusAnswer()) root.querySelector<HTMLElement>('[data-action="back"]')?.focus();
   if (!canCall(host)) return;
   void (async () => {
-    if (item.issue && state.details.get(key)?.state !== "read") await readDetail(host, item);
+    if (item.issue && !opened(item)) await (isIdea(item) ? readIdeaDetail(host, item) : readDetail(host, item));
+    // Answer on a promoted epic's row: its questions are in its plan, so read that too.
+    if (!isIdea(item) && item.issue?.ideaNumber && state.answering?.key === key && state.ideas.get(key)?.state !== "read" && state.viewing === key) await readIdeaDetail(host, item);
     // Opening an item is one of the two acknowledgements (Mark read is the other), but only once
     // it opened: a read the person declined or the server refused shows them nothing new, so it
     // marks nothing and asks the host nothing more.
-    if (item.issue && state.details.get(key)?.state !== "read") return;
+    if (item.issue && !opened(item)) return;
     if (state.viewing !== key || state.tornDown) return;
     if (savedThread() && unread([item]).length > 0) await markRead(host, [item], true);
   })();
 }
 
-/** Back to the list, on the same row, with the same sections open. */
+/** The answer form Answer asked for, once its idea's plan is on screen: focus its field. */
+function focusAnswer(): boolean {
+  const field = state.answering ? root.querySelector<HTMLElement>('[data-answer-form] textarea') : null;
+  field?.focus();
+  return field !== null && field !== undefined;
+}
+
+/** A record another page names, as an item of its own: the one tracked here if it is, else a related page. */
+function relatedItem(record: Related): Item {
+  const tracked = state.items.find((item) => item.ref.kind === "issue" && item.ref.id === record.id);
+  if (tracked) return tracked;
+  const key = `issue:${record.id}`;
+  const known = state.related.get(key);
+  if (known) return known;
+  const item: Item = {
+    ref: { kind: "issue", id: record.id },
+    seq: -1,
+    group: "unchanged",
+    missing: null,
+    issue: {
+      identifier: record.identifier,
+      title: record.title,
+      kind: record.kind,
+      status: record.status,
+      statusCategory: record.statusCategory,
+      assignee: null,
+      holder: null,
+      gate: null,
+      unblockOwner: null,
+      ideaNumber: record.ideaNumber ?? null,
+    },
+    pullRequest: null,
+    needsYou: [],
+    blockedBy: { count: 0, identifiers: [] },
+    openQuestions: null,
+    milestone: null,
+    pullRequests: { count: 0, items: [] },
+    read: { state: "unsaved", at: null },
+    changes: [],
+    position: null,
+    related: true,
+  };
+  state.related.set(key, item);
+  return item;
+}
+
+/** Open a related record from the page on screen; Back returns to this page, on its row. */
+function openRelated(host: ViewHost, record: Related): void {
+  if (state.viewing) state.trail.push(state.viewing);
+  state.answering = null;
+  inspect(host, relatedItem(record), true);
+}
+
+/** Back one page: to the page a related record was opened from, else to the list, on the same row. */
 function back(host: ViewHost): void {
-  state.viewing = null;
+  const left = state.viewing;
+  const previous = state.trail.pop() ?? null;
+  state.answering = null;
+  state.viewing = previous;
   draw(host);
+  if (previous) {
+    const row = left ? root.querySelector<HTMLElement>(`[data-related-row="${CSS.escape(left)}"] [data-action="open-related"]`) : null;
+    (row ?? root.querySelector<HTMLElement>('[data-action="back"]'))?.focus();
+    return;
+  }
   const row = state.selected ? root.querySelector<HTMLElement>(`[data-row="${CSS.escape(state.selected)}"]`) : null;
   if (row) {
     // A row folded away behind Show more is unfolded so Back always lands on it.
     row.querySelector<HTMLElement>('[data-action="inspect"]')?.focus();
+  }
+}
+
+/** A random key for one New idea draft: a retry of the same draft adds nothing. */
+function draftKey(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Capture the typed title as a raw idea, under the person, followed in this thread. */
+async function captureIdea(host: ViewHost): Promise<void> {
+  const title = state.draft.trim();
+  const thread = trackThread(host);
+  if (title === "" || thread === null || state.pending.has("capture")) return;
+  state.captureKey ??= draftKey();
+  state.pending.add("capture");
+  say(host, "Asking the host to capture the idea…");
+  try {
+    const result = await host.callTool("capture_idea_from_view", { title, thread, key: state.captureKey, ...ws(host) });
+    state.pending.delete("capture");
+    if (result.isError) {
+      say(host, `The idea was not captured: ${refusal(result)}`, "error");
+      return;
+    }
+    const answer = (isRecord(result.structuredContent) ? result.structuredContent : {}) as {
+      idea?: { number?: unknown };
+      captured?: unknown;
+      thread?: { collection?: unknown; tracked?: unknown };
+    };
+    if (typeof answer.thread?.collection === "string" && answer.thread.collection !== "") state.thread = { collection: answer.thread.collection };
+    const number = typeof answer.idea?.number === "string" ? answer.idea.number : "the idea";
+    state.draft = "";
+    state.captureKey = null;
+    state.capturing = false;
+    state.tracking = false;
+    const tracked = answer.thread?.tracked !== false;
+    const done =
+      answer.captured === false
+        ? `${number} was already captured from this draft; nothing new was added.`
+        : `Captured ${number}${tracked ? " and tracking it here" : ", but it is not tracked here: ask the agent to follow it"}.`;
+    await refresh(host, done);
+  } catch (error) {
+    state.pending.delete("capture");
+    say(host, `The idea was not captured: ${errorText(error)}`, "error");
+  }
+}
+
+/** Ask a question on an idea, under the person. The same open question again adds nothing. */
+async function askQuestion(host: ViewHost, item: Item): Promise<void> {
+  const key = keyOf(item);
+  const question = (state.asking.get(key) ?? "").trim();
+  if (!item.issue || question === "" || state.pending.has(`ask:${key}`)) return;
+  state.pending.add(`ask:${key}`);
+  say(host, `Asking the host to add the question to ${nameOf(item)}…`);
+  try {
+    const result = await host.callTool("ask_question_from_view", { ref: item.issue.ideaNumber ?? item.issue.identifier, question, ...ws(host) });
+    state.pending.delete(`ask:${key}`);
+    const idea = result.isError ? null : readIdea(result);
+    if (!idea) {
+      say(host, `The question was not added: ${refusal(result)}`, "error");
+      return;
+    }
+    state.ideas.set(key, { state: "read", idea, at: new Date().toISOString() });
+    state.asking.delete(key);
+    const asked = isRecord(result.structuredContent) && result.structuredContent.asked !== false;
+    say(host, asked ? `Question added to ${nameOf(item)}. The list counts it when you refresh.` : `That question is already open on ${nameOf(item)}; nothing changed.`);
+  } catch (error) {
+    state.pending.delete(`ask:${key}`);
+    say(host, `The question was not added: ${errorText(error)}`, "error");
+  }
+}
+
+/** Answer one open question, under the person: a decision recorded and the question resolved, as one write. */
+async function answerQuestion(host: ViewHost, item: Item, position: number, question: string): Promise<void> {
+  const key = keyOf(item);
+  const draft = `${key}#${position}`;
+  const answer = (state.answers.get(draft) ?? "").trim();
+  if (!item.issue || answer === "" || state.pending.has(`answer:${draft}`)) return;
+  state.pending.add(`answer:${draft}`);
+  say(host, "Asking the host to record the answer…");
+  try {
+    const result = await host.callTool("answer_question_from_view", { ref: item.issue.ideaNumber ?? item.issue.identifier, position, question, answer, ...ws(host) });
+    state.pending.delete(`answer:${draft}`);
+    const idea = result.isError ? null : readIdea(result);
+    if (!idea) {
+      say(host, `The answer was not recorded: ${refusal(result)}`, "error");
+      return;
+    }
+    state.ideas.set(key, { state: "read", idea, at: new Date().toISOString() });
+    state.answers.delete(draft);
+    state.answering = null;
+    const already = isRecord(result.structuredContent) && isRecord(result.structuredContent.answered) && result.structuredContent.answered.already === true;
+    say(host, already ? `That answer was already recorded on ${nameOf(item)}; nothing more was added.` : `Answer recorded on ${nameOf(item)} and the question resolved. The list counts it when you refresh.`);
+  } catch (error) {
+    state.pending.delete(`answer:${draft}`);
+    say(host, `The answer was not recorded: ${errorText(error)}`, "error");
+  }
+}
+
+/** Ask the agent for the workspace queue: the queue is its own card (show_queue). */
+async function askForQueue(host: ViewHost, workspace: string): Promise<void> {
+  if (state.pending.has("queue")) return;
+  state.pending.add("queue");
+  try {
+    const sent = await host.sendMessage(`Show the workspace queue for ${workspace}.`);
+    state.pending.delete("queue");
+    say(host, sent ? "Asked the agent for the workspace queue." : "The host did not send the message. Ask the agent: “show the queue”.", sent ? "info" : "error");
+  } catch (error) {
+    state.pending.delete("queue");
+    say(host, `The host did not send the message (${errorText(error)}). Ask the agent: “show the queue”.`, "error");
   }
 }
 
@@ -978,6 +1262,18 @@ function rowFor(host: ViewHost, item: Item, index: number, groupKey: string): HT
   const act: Array<HTMLElement | SVGSVGElement> = [];
   if (item.missing && savedThread() && canCall(host)) act.push(stopButton(host, item));
   if (canApprove(host, item)) act.push(approveButton(host, item));
+  if (item.needsYou.includes("questions") && item.issue && (isIdea(item) || item.issue.ideaNumber) && canCall(host)) {
+    const answer = h(
+      "button",
+      { class: "view-button", type: "button", "data-action": "answer-row", "aria-label": `Answer the open question on ${nameOf(item)}`, title: "Opens the idea with the answer field ready. The host asks first before anything is recorded." },
+      "Answer",
+    );
+    answer.addEventListener("click", () => {
+      state.answering = { key, position: null };
+      inspect(host, item);
+    });
+    act.push(answer);
+  }
   act.push(icon("right", "view-icon view-chevron"));
   return h(
     "li",
@@ -1068,7 +1364,65 @@ function group(host: ViewHost, options: { key: string; label: string; items: Ite
   );
 }
 
+/** The person a card's plan write is recorded under is unknown here: say how to name them. */
+function personHint(card: Card): HTMLElement | null {
+  if (card.person?.name !== null || card.person === undefined) return null;
+  return h(
+    "p",
+    { class: "view-note", "data-person-missing": "" },
+    icon("alert"),
+    h("span", {}, "What you capture, ask or answer here is recorded under your name, and this machine has none yet. Set it, then refresh: ", h("span", { class: "view-mono" }, 'staple config set humanName "Your Name"')),
+  );
+}
+
+function captureField(host: ViewHost, focus: boolean): HTMLElement {
+  const hint = state.card ? personHint(state.card) : null;
+  const back = h("button", { class: "view-link", type: "button", "data-action": "track-mode", title: "Track an existing ticket, idea or pull request instead" }, "Track instead");
+  back.addEventListener("click", () => {
+    state.capturing = false;
+    draw(host);
+    root.querySelector<HTMLElement>('[data-focus-key="track-field"]')?.focus();
+  });
+  if (hint) return h("div", { class: "thread-capture", "data-capture": "" }, hint, h("p", {}, back));
+  const input = h("input", {
+    class: "view-field",
+    type: "text",
+    "data-focus-key": "capture-field",
+    "aria-label": "New idea, in a line",
+    placeholder: "The idea, in a line",
+    autocomplete: "off",
+  });
+  input.value = state.draft;
+  input.addEventListener("input", () => {
+    state.draft = input.value;
+    // Another draft is another idea: a retry is the same text only.
+    state.captureKey = null;
+    button.disabled = state.pending.has("capture") || input.value.trim() === "";
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void captureIdea(host);
+    } else if (event.key === "Escape") {
+      state.capturing = false;
+      state.tracking = false;
+      draw(host);
+      root.querySelector<HTMLElement>('[data-action="track-toggle"]')?.focus();
+    }
+  });
+  const button = h(
+    "button",
+    { class: "view-button view-button-primary", type: "button", "data-action": "capture", title: "Capture it as a raw idea under your name and track it here. The host asks first." },
+    "Capture",
+  );
+  button.disabled = state.pending.has("capture") || state.draft.trim() === "";
+  button.addEventListener("click", () => void captureIdea(host));
+  if (focus) requestAnimationFrame(() => input.focus());
+  return h("div", { class: "thread-capture", "data-capture": "" }, h("div", { class: "view-field-row" }, input, button), h("p", {}, back));
+}
+
 function trackField(host: ViewHost, focus: boolean): HTMLElement {
+  if (state.capturing) return captureField(host, focus);
   const input = h("input", {
     class: "view-field",
     type: "text",
@@ -1100,8 +1454,15 @@ function trackField(host: ViewHost, focus: boolean): HTMLElement {
   );
   button.disabled = state.pending.has("track") || state.draft.trim() === "";
   button.addEventListener("click", () => void track(host));
+  const capture = h("button", { class: "view-button", type: "button", "data-action": "capture-mode", title: "Capture a new idea here instead of tracking existing work" }, "New idea");
+  capture.addEventListener("click", () => {
+    state.capturing = true;
+    state.tracking = true;
+    draw(host);
+    root.querySelector<HTMLElement>('[data-focus-key="capture-field"], [data-action="track-mode"]')?.focus();
+  });
   if (focus) requestAnimationFrame(() => input.focus());
-  return h("div", { class: "view-field-row", "data-track": "" }, input, button);
+  return h("div", { class: "view-field-row", "data-track": "" }, input, button, capture);
 }
 
 function strip(tone: "warning" | "danger" | null, iconName: IconName, lead: string, rest: string, action: HTMLElement | null, attributes: Record<string, string> = {}): HTMLElement {
@@ -1300,8 +1661,23 @@ function drawList(card: Card, host: ViewHost): HTMLElement {
           : `${state.page.total} ${saved || card.kind === "unbound" ? "tracked" : "listed"} · ${card.workspace}`,
       ),
       footMore,
+      queueLink(card, host),
     ),
   );
+}
+
+/** Workspace queue · N ready: the queue is its own card, so this asks the agent to show it. */
+function queueLink(card: Card, host: ViewHost): HTMLElement | null {
+  if (!card.queue || !canCall(host)) return null;
+  const link = h(
+    "button",
+    { class: "view-link thread-queue", type: "button", "data-action": "queue", title: "Ask the agent to show the workspace queue. The host may ask first." },
+    `Workspace queue · ${card.queue.ready} ready`,
+    icon("right"),
+  );
+  (link as HTMLButtonElement).disabled = state.pending.has("queue");
+  link.addEventListener("click", () => void askForQueue(host, card.workspace));
+  return link;
 }
 
 function noteElement(): HTMLElement | null {
@@ -1346,18 +1722,19 @@ function pullRequestRows(host: ViewHost, prs: PullRequest[]): HTMLElement {
         { class: "view-row", "data-pr": pr.key },
         mark("pr", pr.checks?.state === "failing" ? "failed" : pr.state === "merged" ? "done" : null, null),
         h("p", { class: "view-row-head" }, h("span", { class: "view-ref" }, pr.key), " ", h("span", { class: "view-row-title" }, pr.title ?? "")),
-        h("p", { class: "view-row-meta" }, [pr.state ?? "state unknown", checkWords(pr), prAge(pr)].join(" · ")),
+        h("p", { class: "view-row-meta" }, [pr.state ?? "state unknown", checkWords(pr), prAge(pr), "provider review unknown"].join(" · ")),
         h("div", { class: "view-row-act" }, open),
       );
     }),
   );
 }
 
-function ticketSections(detail: Detail | undefined): Array<HTMLElement | null> {
+/** A ticket's own read: its criteria (unless the page lists a milestone's already) and its details. */
+function ticketSections(detail: Detail | undefined, criteriaShown = false): Array<HTMLElement | null> {
   if (detail?.state !== "read") return [];
   const ticket = detail.ticket;
   const out: Array<HTMLElement | null> = [];
-  if (ticket.criteria.length > 0) {
+  if (ticket.criteria.length > 0 && !criteriaShown) {
     const open = ticket.criteria.filter((criterion) => criterion.mark !== "met").length;
     out.push(
       h(
@@ -1633,6 +2010,260 @@ function writeButtons(host: ViewHost, item: Item, ticket: TicketRead): HTMLEleme
   return out;
 }
 
+const REVIEW_WORDS: Record<Review, string> = {
+  pending: "approval waiting",
+  approved: "approved",
+  changes_requested: "changes requested",
+  in_review: "in review",
+};
+
+/** Rows for records a page names; each opens inside the card, and Back comes back to it. */
+function relatedRows(host: ViewHost, records: ReadonlyArray<Related & { review?: Review | null }>): HTMLElement {
+  return h(
+    "ul",
+    { class: "view-rows" },
+    ...records.map((record) => {
+      const key = `issue:${record.id}`;
+      const link = h(
+        "button",
+        { class: "view-row-link", type: "button", "data-action": "open-related", "aria-label": `Open ${record.identifier}: ${record.title} in this card` },
+        h("span", { class: "view-ref" }, record.identifier),
+        " ",
+        h("span", { class: "view-row-title" }, record.title),
+      );
+      link.addEventListener("click", () => openRelated(host, record));
+      const [name, tone] = STATUS_MARKS[record.statusCategory ?? ""] ?? ["todo", null];
+      // A gate's state is its review; a review status already says "in review" on its own.
+      const meta = [words(record.status), ...(record.review && record.review !== "in_review" ? [REVIEW_WORDS[record.review]] : [])];
+      return h(
+        "li",
+        { class: "view-row thread-row", "data-related-row": key },
+        mark(name, tone, words(record.status)),
+        h("p", { class: "view-row-head" }, link),
+        h("p", { class: "view-row-meta" }, meta.join(" · ")),
+        h("div", { class: "view-row-act" }, icon("right", "view-icon view-chevron")),
+      );
+    }),
+  );
+}
+
+const VERDICT_MARKS: Record<Criterion["verdict"], [IconName, string | null, string]> = {
+  met: ["done", "done", "Met"],
+  unmet: ["unmet", "blocked", "Not met"],
+  unknown: ["open", null, "Not known yet"],
+};
+
+function criteriaSection(item: Item): HTMLElement | null {
+  const criteria = item.milestoneCriteria;
+  if (!criteria || criteria.length === 0) return null;
+  const total = item.milestone?.criteriaTotal ?? criteria.length;
+  return h(
+    "section",
+    { class: "view-group thread-section", "aria-label": "Criteria", "data-milestone-criteria": String(criteria.length) },
+    h("h2", { class: "view-group-head" }, "Criteria", h("span", { class: "view-count" }, `${item.milestone?.criteriaMet ?? 0} of ${total} met`)),
+    h(
+      "ul",
+      { class: "thread-criteria" },
+      ...criteria.map((criterion) => {
+        const [name, tone, label] = VERDICT_MARKS[criterion.verdict] ?? VERDICT_MARKS.unknown;
+        return h(
+          "li",
+          { "data-verdict": criterion.verdict },
+          mark(name, tone, label),
+          h("span", {}, criterion.text, criterion.why ? h("small", { class: "view-muted" }, ` · ${criterion.why}`) : null),
+        );
+      }),
+    ),
+    total > criteria.length ? h("p", { class: "view-note" }, `and ${total - criteria.length} more; Open in Staple shows them all`) : null,
+  );
+}
+
+/** A followed pull request's facts, each one named, and unknown where the saved copy has none. */
+function pullRequestFacts(pr: PullRequest & { linked?: Array<Related & { review: Review | null }> }): HTMLElement {
+  const facts: HTMLElement[] = [];
+  const fact = (term: string, value: string, unknown = false) => facts.push(h("dt", {}, term), h("dd", unknown ? { "data-unknown": "" } : {}, value));
+  fact("State", pr.state ?? "unknown", pr.state === null);
+  fact("Checks", pr.checks ? checkWords(pr).replace(/^checks /, "") : "unknown", pr.checks === null);
+  fact("Last read", pr.ageSeconds === null ? "never read here" : ago(pr.ageSeconds), pr.ageSeconds === null);
+  fact("Provider review", "unknown: not in the copy saved here", true);
+  return h("dl", { class: "view-facts", "data-pr-facts": "" }, ...facts);
+}
+
+/** An idea's plan, from its `get_idea` read: what a person reviews, asks and answers from the card. */
+function ideaSections(host: ViewHost, card: Card, item: Item, detail: IdeaDetail | undefined): Array<HTMLElement | null> {
+  const key = keyOf(item);
+  if (!detail) return [];
+  if (detail.state === "reading") return [h("p", { class: "view-note", role: "status", "data-reading": "" }, `Reading the plan of ${item.issue?.ideaNumber ?? nameOf(item)} through the host…`)];
+  if (detail.state === "denied") {
+    const retry = canCall(host) ? h("button", { class: "view-button", type: "button", "data-action": "retry-idea" }, "Try again") : null;
+    retry?.addEventListener("click", () => void readIdeaDetail(host, item));
+    return [
+      h(
+        "div",
+        { class: "view-band", "data-tone": "danger", role: "alert", "data-idea-denied": "" },
+        h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "The plan can’t be read"))),
+        h("p", { class: "view-band-detail" }, `${sentence(detail.why)} Nothing was changed.`),
+        retry ? h("div", { class: "view-buttons" }, retry) : null,
+      ),
+    ];
+  }
+  const idea = detail.idea;
+  const out: Array<HTMLElement | null> = [];
+  const offers = (id: string) => !Array.isArray(idea.idea.actions) || idea.idea.actions.some((action) => action.id === id && !action.disabledReason);
+  const person = canCall(host) && card.person?.name !== null;
+  // What its stage offers: a dropped or delivered idea takes no questions or answers.
+  const canAsk = person && offers("ask");
+  const writable = canAsk && offers("decide");
+  out.push(h("p", { class: "card-meta", "data-idea-stage": idea.idea.maturity }, h("span", {}, `Stage: ${words(idea.idea.stage)}`)));
+  if (idea.brief?.trim()) out.push(h("p", { class: "thread-brief" }, idea.brief.trim()));
+  if (idea.plan.goal?.trim()) out.push(section("Goal", { "data-goal": "" }, h("p", {}, idea.plan.goal.trim())));
+
+  // Open questions, each with its 1-based position in the whole list (what an answer names).
+  const open = idea.questions.map((question, index) => ({ ...question, position: index + 1 })).filter((question) => !question.resolved);
+  const answered = idea.questions.length - open.length;
+  const waiting = open.filter((question) => !question.deferred);
+  if (state.answering?.key === key && state.answering.position === null) state.answering.position = (waiting[0] ?? open[0])?.position ?? null;
+  const questionRows = open.map((question) => {
+    const draft = `${key}#${question.position}`;
+    const answering = state.answering?.key === key && state.answering.position === question.position;
+    const toggle = writable
+      ? h(
+          "button",
+          {
+            class: "view-button",
+            type: "button",
+            "data-focus-key": `answer-toggle:${question.position}`,
+            "aria-expanded": answering ? "true" : "false",
+            "aria-label": `Answer: ${question.text}`,
+          },
+          "Answer",
+        )
+      : null;
+    toggle?.addEventListener("click", () => {
+      state.answering = answering ? null : { key, position: question.position };
+      draw(host);
+      if (!answering) focusAnswer();
+      else root.querySelector<HTMLElement>(`[data-focus-key="answer-toggle:${question.position}"]`)?.focus();
+    });
+    let form: HTMLElement | null = null;
+    if (answering && writable) {
+      const field = h("textarea", { class: "view-field", rows: "3", "data-focus-key": `answer-field:${question.position}`, "aria-label": `Your answer to: ${question.text}` });
+      field.value = state.answers.get(draft) ?? "";
+      const record = h("button", { class: "view-button view-button-primary", type: "button", "data-focus-key": `answer-record:${question.position}`, title: "Records your answer as a decision and resolves the question. The host asks first." }, "Record answer");
+      record.disabled = state.pending.has(`answer:${draft}`) || field.value.trim() === "";
+      field.addEventListener("input", () => {
+        state.answers.set(draft, field.value);
+        record.disabled = state.pending.has(`answer:${draft}`) || field.value.trim() === "";
+      });
+      field.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          state.answering = null;
+          draw(host);
+          root.querySelector<HTMLElement>(`[data-focus-key="answer-toggle:${question.position}"]`)?.focus();
+        }
+      });
+      record.addEventListener("click", () => void answerQuestion(host, item, question.position, question.text));
+      form = h("div", { class: "thread-answer", "data-answer-form": String(question.position) }, field, h("div", { class: "view-buttons" }, record));
+    }
+    return h(
+      "li",
+      { "data-question": String(question.position), ...(question.deferred ? { "data-deferred": "" } : {}) },
+      h("div", { class: "thread-question" }, mark("question", question.deferred ? null : "decision", question.deferred ? "Deferred question" : "Open question"), h("span", {}, question.text, question.deferred ? h("small", { class: "view-muted" }, " · deferred") : null), toggle),
+      form,
+    );
+  });
+  const askDraft = state.asking.get(key) ?? "";
+  let ask: HTMLElement | null = null;
+  if (canAsk) {
+    const field = h("input", { class: "view-field", type: "text", "data-focus-key": "ask-field", "aria-label": `Ask a question on ${nameOf(item)}`, placeholder: "Ask a question", autocomplete: "off" });
+    field.value = askDraft;
+    const button = h("button", { class: "view-button", type: "button", "data-action": "ask", title: "Adds an open question under your name. The host asks first." }, "Ask");
+    button.disabled = state.pending.has(`ask:${key}`) || askDraft.trim() === "";
+    field.addEventListener("input", () => {
+      state.asking.set(key, field.value);
+      button.disabled = state.pending.has(`ask:${key}`) || field.value.trim() === "";
+    });
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void askQuestion(host, item);
+      }
+    });
+    button.addEventListener("click", () => void askQuestion(host, item));
+    ask = h("div", { class: "view-field-row", "data-ask": "" }, field, button);
+  }
+  // Open questions need the person: the page's tinted area. With none open, a plain section.
+  out.push(
+    h(
+      "section",
+      { class: waiting.length > 0 ? "view-band thread-questions-band" : "view-group thread-section", ...(waiting.length > 0 ? { "data-tone": "warning" } : {}), "aria-label": "Questions", "data-questions": String(open.length) },
+      h("h2", { class: "view-group-head" }, "Questions", h("span", { class: "view-count" }, open.length === 0 ? "none open" : `${open.length} open`), answered > 0 ? h("span", { class: "view-aside" }, `${answered} answered`) : null),
+      open.length > 0 ? h("ul", { class: "thread-questions thread-question-list" }, ...questionRows) : null,
+      ask,
+    ),
+  );
+  if (canCall(host)) out.push(personHint(card));
+  if (person && !offers("ask")) {
+    out.push(h("p", { class: "view-note", "data-no-questions": "" }, icon("alert"), h("span", {}, `At this stage (${words(idea.idea.stage)}) it takes no questions or answers. Its stage is changed in Staple’s Plan.`)));
+  }
+
+  if (idea.decisions.length > 0) {
+    out.push(
+      disclosure({
+        key: `decisions:${key}`,
+        open: state.open,
+        summary: ["Decisions", h("span", { class: "view-count" }, String(idea.decisions.length))],
+        body: h("div", { class: "view-more-body" }, h("ul", { class: "thread-decisions" }, ...idea.decisions.map((decision) => h("li", {}, decision)))),
+      }),
+    );
+  }
+  if (idea.plan.breakdown.length > 0) {
+    out.push(
+      disclosure({
+        key: `breakdown:${key}`,
+        open: state.open,
+        summary: ["Breakdown", h("span", { class: "view-count" }, String(idea.plan.breakdown.length))],
+        body: h(
+          "div",
+          { class: "view-more-body" },
+          h("ul", { class: "thread-breakdown" }, ...idea.plan.breakdown.map((row) => h("li", {}, h("span", { class: "view-ref" }, row.key), ` ${row.title}`, row.estimate ? h("small", { class: "view-muted" }, ` · ${row.estimate}`) : null))),
+        ),
+      }),
+    );
+  }
+  if (idea.plan.acceptance.length > 0) {
+    out.push(
+      disclosure({
+        key: `acceptance:${key}`,
+        open: state.open,
+        summary: ["Done when", h("span", { class: "view-count" }, String(idea.plan.acceptance.length))],
+        body: h("div", { class: "view-more-body" }, h("ul", { class: "thread-acceptance" }, ...idea.plan.acceptance.map((line) => h("li", {}, line)))),
+      }),
+    );
+  }
+  // What the person decides in the Plan, not here: a direct route there, while it is still an idea.
+  if (!isIdea(item)) return out;
+  const planOpen = state.tornDown || !card.plan ? [] : openInStapleButtons(card.plan, `the Plan of ${card.workspace}`, (url) => void openLink(host, url));
+  out.push(
+    h(
+      "p",
+      { class: "view-note", "data-person-only": "" },
+      h(
+        "span",
+        {},
+        idea.idea.maturity === "exploring" && idea.missingForShaped.length === 0
+          ? "Its plan passes the shaped gate. Marking it shaped, scheduling it and its dates are yours, in Staple’s Plan."
+          : "Marking it shaped, scheduling it and its dates are yours, in Staple’s Plan.",
+      ),
+      ...planOpen.map((button) => {
+        button.setAttribute("data-action", "open-plan");
+        return button;
+      }),
+    ),
+  );
+  return out;
+}
+
 function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
   const key = keyOf(item);
   const detail = state.details.get(key);
@@ -1644,8 +2275,17 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
   );
   backButton.addEventListener("click", () => back(host));
   const ticket = detail?.state === "read" ? detail.ticket : null;
-  // The page's own time: when the ticket was read, else when the list was.
-  const snapshot = item.issue
+  const ideaDetail = state.ideas.get(key);
+  // The page's own time: when the ticket (or the idea's plan) was read, else when the list was.
+  const snapshot = isIdea(item)
+    ? snapshotControl({
+        asOf: ideaDetail?.state === "read" ? ideaDetail.at : card.asOf,
+        host,
+        reading: ideaDetail?.state === "reading",
+        canRead: canCall(host),
+        onRefresh: () => void readIdeaDetail(host, item),
+      })
+    : item.issue
     ? snapshotControl({
         asOf: detail?.state === "read" ? detail.at : card.asOf,
         host,
@@ -1656,6 +2296,8 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
     : snapshotControl({ asOf: card.asOf, host, reading: false, canRead: false, onRefresh: () => undefined });
   const open = state.tornDown
     ? []
+    : isIdea(item) && card.plan
+    ? openInStapleButtons(card.plan, `the Plan of ${card.workspace}`, (url) => void openLink(host, url))
     : ticket
     ? openInStapleButtons({ url: ticket.url, destinations: ticket.destinations }, nameOf(item), (url) => void openLink(host, url))
     : item.pullRequest
@@ -1667,7 +2309,7 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
       : [];
 
   const blocks: Array<HTMLElement | null> = [];
-  const stop = savedThread() && canCall(host) ? stopButton(host, item) : null;
+  const stop = savedThread() && canCall(host) && !item.related ? stopButton(host, item) : null;
   const backAgain = () => {
     const button = h("button", { class: "view-button", type: "button", "data-action": "back-list" }, "Back to the list");
     button.addEventListener("click", () => back(host));
@@ -1717,7 +2359,8 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
     if (ticket) needs.push(...decisionControls(host, item, ticket));
   }
   if (item.needsYou.includes("review")) needs.push(h("p", { class: "view-band-line" }, mark("review", "decision", null), h("span", {}, h("strong", {}, "Review"), " waiting.")));
-  if (item.openQuestions && item.openQuestions.count > 0) {
+  // An idea's plan, once read, lists its open questions with Answer in its own tinted area.
+  if (item.openQuestions && item.openQuestions.count > 0 && !(isIdea(item) && ideaDetail?.state === "read")) {
     needs.push(
       h("p", { class: "view-band-line" }, mark("question", "decision", null), h("span", {}, h("strong", {}, `${item.openQuestions.count} open question${item.openQuestions.count === 1 ? "" : "s"}`))),
       h("ul", { class: "thread-questions" }, ...item.openQuestions.first.map((question) => h("li", {}, question))),
@@ -1755,15 +2398,30 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
     blocks.push(h("p", { class: "view-note" }, "First read here: changes are counted from now."));
   }
   if (item.blockedBy.count > 0) {
+    const records = item.blockedBy.items ?? [];
+    const more = item.blockedBy.count - (records.length > 0 ? records.length : item.blockedBy.identifiers.length);
     blocks.push(
       section(
         "Blocked by",
         { "data-blockers": String(item.blockedBy.count) },
-        h("p", {}, item.blockedBy.identifiers.join(", "), item.blockedBy.count > item.blockedBy.identifiers.length ? ` and ${item.blockedBy.count - item.blockedBy.identifiers.length} more` : ""),
+        records.length > 0 ? relatedRows(host, records) : h("p", {}, item.blockedBy.identifiers.join(", ")),
+        more > 0 ? h("p", { class: "view-note" }, `and ${more} more`) : null,
       ),
     );
   } else if (item.issue?.statusCategory === "blocked" && item.issue.unblockOwner) {
     blocks.push(section("Blocked", {}, h("p", {}, `Waiting on ${item.issue.unblockOwner}.`)));
+  }
+  if (item.children && item.children.count > 0) {
+    const c = item.children;
+    blocks.push(
+      h(
+        "section",
+        { class: "view-group thread-section", "aria-label": "Children", "data-children": String(c.count) },
+        h("h2", { class: "view-group-head" }, "Children", h("span", { class: "view-count" }, String(c.count)), h("span", { class: "view-aside" }, `${c.resolved} resolved`)),
+        relatedRows(host, c.items),
+        c.count > c.items.length ? h("p", { class: "view-note" }, `and ${c.count - c.items.length} more; Open in Staple shows them all`) : null,
+      ),
+    );
   }
   if (item.milestone) {
     const m = item.milestone;
@@ -1776,9 +2434,22 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
       ),
     );
   }
-  if (item.pullRequest && item.pullRequest.linkedTo.length > 0) {
-    blocks.push(section("Linked to", {}, h("p", {}, item.pullRequest.linkedTo.join(", "))));
-    blocks.push(section("Checks", {}, h("p", {}, checkWords(item.pullRequest))));
+  blocks.push(criteriaSection(item));
+  if (item.pullRequest) {
+    blocks.push(pullRequestFacts(item.pullRequest));
+    const linked = item.pullRequest.linked ?? [];
+    if (linked.length > 0) {
+      blocks.push(
+        section(
+          "Linked to",
+          { "data-linked": String(item.pullRequest.linkedTo.length) },
+          relatedRows(host, linked),
+          item.pullRequest.linkedTo.length > linked.length ? h("p", { class: "view-note" }, `and ${item.pullRequest.linkedTo.length - linked.length} more`) : null,
+        ),
+      );
+    } else if (item.pullRequest.linkedTo.length > 0) {
+      blocks.push(section("Linked to", {}, h("p", {}, item.pullRequest.linkedTo.join(", "))));
+    }
   }
   if (item.pullRequests.count > 0) {
     blocks.push(
@@ -1791,7 +2462,19 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
     );
   }
   if (detail?.state === "reading") blocks.push(h("p", { class: "view-note", role: "status", "data-reading": "" }, `Reading ${nameOf(item)} through the host…`));
-  blocks.push(...ticketSections(detail));
+  if (isIdea(item)) blocks.push(...ideaSections(host, card, item, ideaDetail));
+  else if (item.issue?.ideaNumber) {
+    // An idea that became an epic: still reachable, under its idea number, with its plan a click away.
+    const number = item.issue.ideaNumber;
+    const review =
+      canCall(host) && ideaDetail === undefined
+        ? h("button", { class: "view-button", type: "button", "data-action": "review-plan", title: `Read the plan of ${number} through the host` }, "Review the plan")
+        : null;
+    review?.addEventListener("click", () => void readIdeaDetail(host, item));
+    blocks.push(h("p", { class: "view-note", "data-from-idea": number }, h("span", {}, `From idea ${number}.`), review));
+    if (ideaDetail) blocks.push(...ideaSections(host, card, item, ideaDetail));
+  }
+  blocks.push(...ticketSections(detail, (item.milestoneCriteria?.length ?? 0) > 0));
   if (ticket) blocks.push(descriptionSection(ticket), commentsSection(host, ticket));
   if (ticket && state.compose?.key === key && state.compose.mode === "comment" && state.compose.at !== "band") blocks.push(commentForm(host, item, ticket));
   const editing = ticket !== null && state.compose?.key === key && state.compose.mode === "edit";
@@ -1819,8 +2502,11 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
 
 function draw(host: ViewHost): void {
   const card = state.card!;
-  const item = state.viewing ? state.items.find((candidate) => keyOf(candidate) === state.viewing) : undefined;
-  if (state.viewing && !item) state.viewing = null;
+  const item = state.viewing ? (state.items.find((candidate) => keyOf(candidate) === state.viewing) ?? state.related.get(state.viewing)) : undefined;
+  if (state.viewing && !item) {
+    state.viewing = null;
+    state.trail = [];
+  }
   replaceKeepingFocus(root, item ? drawItem(card, host, item) : drawList(card, host));
 }
 
@@ -1836,6 +2522,9 @@ function render(card: Card, host: ViewHost): void {
     // The snapshot now says what the person's writes did; its rows replace the patched ones.
     state.outcomes.clear();
     state.staleGate.clear();
+    // Related pages are drawn from the list they came from: a new list draws them afresh.
+    const kept = new Set([state.viewing, ...state.trail]);
+    for (const key of [...state.related.keys()]) if (!kept.has(key)) state.related.delete(key);
   }
   draw(host);
 }

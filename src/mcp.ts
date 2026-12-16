@@ -76,6 +76,7 @@ import { Hub, notifyHubResolvedSafe } from "./core/hub.js";
 import { registerBudgetTools } from "./core/telemetry/mcp-tools.js";
 import { registerTelemetryReadTools } from "./core/telemetry/mcp-read-tools.js";
 import { registerThreadSnapshotTools } from "./mcp-thread-snapshot.js";
+import { registerPlanViewActions } from "./mcp-plan-view-actions.js";
 import type { PlanComparison, PlanSummary } from "./core/plan-rollup.js";
 import { takeRenumberNotices, withRenumberAcknowledged } from "./core/identifier-moves.js";
 import { PLAN_KINDS_MISSING_MESSAGE, publicOutput, publicValue } from "./core/plan.js";
@@ -5284,6 +5285,7 @@ server.registerTool(
 registerBudgetTools(server, { run });
 registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
 registerThreadSnapshotTools(server, { storeFor, wsSchema, fail, destinationsShape: openDestinationsShape });
+registerPlanViewActions(server, { storeFor, wsSchema, refSchema, run, runTracked });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

@@ -37,6 +37,7 @@ import { tx } from "./db.js";
 import { MILESTONE_KIND } from "./milestones.js";
 import { IDEA_KIND } from "./plan.js";
 import { parseQuestions } from "./plan-store.js";
+import { isIdeaNumber } from "./idea-numbers.js";
 import type { WorkspaceStore } from "./store.js";
 import {
   THREAD_PAGE_DEFAULT,
@@ -95,6 +96,8 @@ export type ThreadChange =
 
 export interface ThreadIssueFacts {
   identifier: string;
+  /** Its idea number when it is or was an idea (an epic promoted from one keeps it); else null. */
+  ideaNumber: string | null;
   title: string;
   kind: string;
   status: string;
@@ -106,6 +109,37 @@ export interface ThreadIssueFacts {
   unblockOwner: string | null;
 }
 
+/**
+ * A record another one names (a child, a blocker, the record a pull request is linked to), as
+ * far as a card draws its row; its page is read when it is opened.
+ */
+export interface ThreadRelatedRecord {
+  id: string;
+  identifier: string;
+  /** Its idea number when it is or was an idea; null otherwise. */
+  ideaNumber: string | null;
+  title: string;
+  kind: string;
+  status: string;
+  statusCategory: StatusCategory | null;
+}
+
+/**
+ * Where a record stands in Staple's review: its gate (`pending`, `approved`,
+ * `changes_requested`), else `in_review` while its status is a review status, else null. A
+ * provider's own review decision on a pull request is not in the copy this machine keeps, so it
+ * is never claimed here.
+ */
+export type ThreadReviewState = "pending" | "approved" | "changes_requested" | "in_review";
+
+export interface ThreadMilestoneCriterion {
+  position: number;
+  text: string;
+  verdict: "met" | "unmet" | "unknown";
+  /** Why a criterion reads unknown (not marked yet, reworded, evidence no longer holds); null otherwise. */
+  why: string | null;
+}
+
 export interface ThreadSnapshotItem {
   ref: ThreadItemRef;
   /** Its place in the selection (or the one-off list); the continuation counts in these. */
@@ -114,12 +148,20 @@ export interface ThreadSnapshotItem {
   group: ThreadGroup;
   missing: { reason: "removed" | "unlinked" | "unreadable"; message: string } | null;
   issue: ThreadIssueFacts | null;
-  /** For a followed pull request: its own facts and the records it is linked to. */
-  pullRequest: (ThreadPullRequest & { linkedTo: string[] }) | null;
+  /**
+   * For a followed pull request: its own facts and the records it is linked to, `linked` naming
+   * the first {@link LINKED_SHOWN} of them with their review state in Staple.
+   */
+  pullRequest: (ThreadPullRequest & { linkedTo: string[]; linked: Array<ThreadRelatedRecord & { review: ThreadReviewState | null }> }) | null;
   needsYou: ThreadNeed[];
-  blockedBy: { count: number; identifiers: string[] };
+  /** What still holds it back; `items` names the first {@link BLOCKERS_SHOWN} so a card can open them. */
+  blockedBy: { count: number; identifiers: string[]; items: ThreadRelatedRecord[] };
   openQuestions: { count: number; first: string[] } | null;
+  /** A record with children (an epic): how many, how many are resolved, and the first {@link CHILDREN_SHOWN}. */
+  children: { count: number; resolved: number; items: ThreadRelatedRecord[] } | null;
   milestone: ThreadMilestoneProgress | null;
+  /** A milestone's criteria as its check reads them, the first {@link CRITERIA_SHOWN}; null for anything else. */
+  milestoneCriteria: ThreadMilestoneCriterion[] | null;
   /** An issue's linked pull requests, newest link last, at most {@link PULL_REQUESTS_SHOWN}. */
   pullRequests: { count: number; items: ThreadPullRequest[] };
   read: { state: ThreadReadState; at: string | null };
@@ -147,6 +189,9 @@ export interface ThreadSnapshot {
 export const PULL_REQUESTS_SHOWN = 5;
 const BLOCKERS_SHOWN = 5;
 const QUESTIONS_SHOWN = 3;
+export const CHILDREN_SHOWN = 8;
+export const CRITERIA_SHOWN = 10;
+const LINKED_SHOWN = 5;
 const POSITION_PREFIX = "rp1";
 /** How far ahead of this machine's clock an acknowledged token may claim to be. */
 const FUTURE_SKEW_MS = 1000;
@@ -271,6 +316,9 @@ interface IssueRow {
   gate_resolved_at: string | null;
   unblock_owner: string | null;
   acceptance_criteria: string | null;
+  plan_idea_number: string | null;
+  plan_maturity: string | null;
+  plan_delivered_on: string | null;
 }
 
 type LinkedPullRequestFacts = PullRequestRow & { state: string | null; checks: ThreadPullRequest["checks"]; headSha: string | null };
@@ -352,11 +400,14 @@ interface PageFacts {
   issues: Map<string, IssueRow>;
   lastEvent: Map<string, number>;
   lastComment: Map<string, number>;
-  blockers: Map<string, Array<{ identifier: string; status: string }>>;
+  blockers: Map<string, ThreadRelatedRecord[]>;
+  children: Map<string, { count: number; resolved: number; items: ThreadRelatedRecord[] }>;
   questions: Map<string, string>;
   linked: Map<string, LinkedPullRequestFacts[]>;
-  pullRequests: Map<string, PullRequestRow & { linkedTo: string[] }>;
+  pullRequests: Map<string, FollowedPullRequestRow>;
 }
+
+type FollowedPullRequestRow = PullRequestRow & { linkedTo: string[]; linked: Array<ThreadRelatedRecord & { review: ThreadReviewState | null }> };
 
 function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageFacts {
   const issueIds = held.filter((item) => item.kind === "issue").map((item) => item.id);
@@ -367,7 +418,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
       store.db
         .prepare(
           `SELECT id, identifier, title, kind, status, assignee, checkout_agent, gate_state, gate_owner, gate_requested_by, gate_requested_at,
-                  gate_resolved_by, gate_resolved_at, unblock_owner, acceptance_criteria
+                  gate_resolved_by, gate_resolved_at, unblock_owner, acceptance_criteria, plan_idea_number, plan_maturity, plan_delivered_on
              FROM issues WHERE id IN (SELECT value FROM json_each(?))`,
         )
         .all(ids) as unknown as IssueRow[]
@@ -377,16 +428,44 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
     new Map((store.db.prepare(sql).all(ids) as Array<{ issue_id: string; n: number }>).map((row) => [row.issue_id, Number(row.n)]));
   const lastEvent = maxBy("SELECT issue_id, MAX(seq) AS n FROM events WHERE issue_id IN (SELECT value FROM json_each(?)) GROUP BY issue_id");
   const lastComment = maxBy("SELECT issue_id, MAX(rowid) AS n FROM comments WHERE issue_id IN (SELECT value FROM json_each(?)) GROUP BY issue_id");
-  const blockers = new Map<string, Array<{ identifier: string; status: string }>>();
+  const related = (row: { id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null }): ThreadRelatedRecord => ({
+    id: row.id,
+    identifier: row.identifier,
+    ideaNumber: row.plan_idea_number ?? (row.kind === IDEA_KIND && isIdeaNumber(row.identifier) ? row.identifier : null),
+    title: row.title,
+    kind: row.kind,
+    status: row.status,
+    statusCategory: store.categoryOf(row.status),
+  });
+  const blockers = new Map<string, ThreadRelatedRecord[]>();
   for (const row of store.db
     .prepare(
-      `SELECT r.blocked_id, i.identifier, i.status FROM relations r JOIN issues i ON i.id = r.blocker_id
+      `SELECT r.blocked_id, i.id, i.identifier, i.title, i.kind, i.status, i.plan_idea_number FROM relations r JOIN issues i ON i.id = r.blocker_id
         WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?)) ORDER BY r.blocked_id, i.identifier`,
     )
-    .all(ids) as Array<{ blocked_id: string; identifier: string; status: string }>) {
+    .all(ids) as Array<{ blocked_id: string; id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null }>) {
     const list = blockers.get(row.blocked_id) ?? [];
-    list.push({ identifier: row.identifier, status: row.status });
+    list.push(related(row));
     blockers.set(row.blocked_id, list);
+  }
+  // Each record's children: the count and how many are resolved over all of them, and the first
+  // few in the tree's order. One windowed read for the page, however many children there are.
+  const children = new Map<string, { count: number; resolved: number; items: ThreadRelatedRecord[] }>();
+  const resolvedStatuses = JSON.stringify(store.getStatuses().filter((status) => RESOLVED.has(status.category)).map((status) => status.id));
+  for (const row of store.db
+    .prepare(
+      `SELECT parent_id, id, identifier, title, kind, status, plan_idea_number, n, total, resolved FROM (
+         SELECT c.parent_id, c.id, c.identifier, c.title, c.kind, c.status, c.plan_idea_number,
+                ROW_NUMBER() OVER (PARTITION BY c.parent_id ORDER BY c.created_at, c.identifier) AS n,
+                COUNT(*) OVER (PARTITION BY c.parent_id) AS total,
+                SUM(CASE WHEN c.status IN (SELECT value FROM json_each(?)) THEN 1 ELSE 0 END) OVER (PARTITION BY c.parent_id) AS resolved
+           FROM issues c WHERE c.parent_id IN (SELECT value FROM json_each(?)))
+        WHERE n <= ? ORDER BY parent_id, n`,
+    )
+    .all(resolvedStatuses, ids, CHILDREN_SHOWN) as Array<{ parent_id: string; id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null; total: number; resolved: number }>) {
+    const entry = children.get(row.parent_id) ?? { count: Number(row.total), resolved: Number(row.resolved), items: [] };
+    entry.items.push(related(row));
+    children.set(row.parent_id, entry);
   }
   const questions = new Map(
     (
@@ -424,7 +503,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
     list.push({ ...row, ...status });
     linked.set(row.issue_id, list);
   }
-  const pullRequests = new Map<string, PullRequestRow & { linkedTo: string[] }>();
+  const pullRequests = new Map<string, FollowedPullRequestRow>();
   if (resourceIds.length > 0) {
     // A followed pull request, from the saved copy this machine reads (its own, or a newer shared one).
     const rows = store.db
@@ -437,17 +516,23 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
           WHERE r.kind = 'pull_request' AND r.id IN (SELECT value FROM json_each(?))`,
       )
       .all(JSON.stringify(resourceIds)) as unknown as PullRequestRow[];
-    for (const row of rows) pullRequests.set(row.id, { ...row, linkedTo: [] });
+    for (const row of rows) pullRequests.set(row.id, { ...row, linkedTo: [], linked: [] });
     for (const row of store.db
       .prepare(
-        `SELECT l.resource_id, i.identifier FROM external_links l JOIN issues i ON i.id = l.issue_id
+        `SELECT l.resource_id, i.id, i.identifier, i.title, i.kind, i.status, i.gate_state, i.plan_idea_number FROM external_links l JOIN issues i ON i.id = l.issue_id
           WHERE l.resource_id IN (SELECT value FROM json_each(?)) ORDER BY l.created_at, i.identifier`,
       )
-      .all(JSON.stringify(resourceIds)) as Array<{ resource_id: string; identifier: string }>) {
-      pullRequests.get(row.resource_id)?.linkedTo.push(row.identifier);
+      .all(JSON.stringify(resourceIds)) as Array<{ resource_id: string; id: string; identifier: string; title: string; kind: string; status: string; gate_state: string | null; plan_idea_number: string | null }>) {
+      const pr = pullRequests.get(row.resource_id);
+      if (!pr) continue;
+      pr.linkedTo.push(row.identifier);
+      if (pr.linked.length < LINKED_SHOWN) {
+        const record = related(row);
+        pr.linked.push({ ...record, review: reviewState(row.gate_state, record.statusCategory) });
+      }
     }
   }
-  return { issues, lastEvent, lastComment, blockers, questions, linked, pullRequests };
+  return { issues, lastEvent, lastComment, blockers, children, questions, linked, pullRequests };
 }
 
 type Held = ThreadItem | (ThreadItemRef & { seq: number; source: null; readPosition: null; readAt: null });
@@ -465,9 +550,11 @@ function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageF
   let issue: ThreadIssueFacts | null = null;
   let pullRequest: ThreadSnapshotItem["pullRequest"] = null;
   const needsYou: ThreadNeed[] = [];
-  let blockedBy = { count: 0, identifiers: [] as string[] };
+  let blockedBy: ThreadSnapshotItem["blockedBy"] = { count: 0, identifiers: [], items: [] };
   let openQuestions: ThreadSnapshotItem["openQuestions"] = null;
+  let children: ThreadSnapshotItem["children"] = null;
   let milestone: ThreadMilestoneProgress | null = null;
+  let milestoneCriteria: ThreadMilestoneCriterion[] | null = null;
   let pullRequests: ThreadSnapshotItem["pullRequests"] = { count: 0, items: [] };
   let current: Position;
 
@@ -480,6 +567,7 @@ function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageF
       : null;
     issue = {
       identifier: row.identifier,
+      ideaNumber: row.plan_idea_number ?? (row.kind === IDEA_KIND && isIdeaNumber(row.identifier) ? row.identifier : null),
       title: row.title,
       kind: row.kind,
       status: row.status,
@@ -494,17 +582,19 @@ function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageF
     else if (category === "review") needsYou.push("review");
     const open = parseQuestions(facts.questions.get(ref.id) ?? null).filter((q) => !q.resolved && !q.deferred);
     if (open.length > 0 || row.kind === IDEA_KIND) openQuestions = { count: open.length, first: open.slice(0, QUESTIONS_SHOWN).map((q) => q.text) };
-    if (open.length > 0 && !resolved) needsYou.push("questions");
-    const holding = (facts.blockers.get(ref.id) ?? []).filter((b) => {
-      const c = store.categoryOf(b.status);
-      return !(c !== null && RESOLVED.has(c));
-    });
-    blockedBy = { count: holding.length, identifiers: holding.slice(0, BLOCKERS_SHOWN).map((b) => b.identifier) };
+    // A dropped or delivered idea takes no answers: its questions wait on nobody.
+    const settled = row.plan_maturity === "dropped" || row.plan_delivered_on !== null;
+    if (open.length > 0 && !resolved && !settled) needsYou.push("questions");
+    const holding = (facts.blockers.get(ref.id) ?? []).filter((b) => !(b.statusCategory !== null && RESOLVED.has(b.statusCategory)));
+    blockedBy = { count: holding.length, identifiers: holding.slice(0, BLOCKERS_SHOWN).map((b) => b.identifier), items: holding.slice(0, BLOCKERS_SHOWN) };
+    children = facts.children.get(ref.id) ?? null;
     if (row.kind === MILESTONE_KIND) {
       // A milestone's progress is its members' and its criteria's; a page holds few milestones.
       const progress = store.milestones().leafProgress(ref.id);
-      const criteria = store.milestones().criteriaCheck(ref.id).counts;
+      const check = store.milestones().criteriaCheck(ref.id);
+      const criteria = check.counts;
       milestone = { done: progress.counts.done, countable: progress.countable, percent: progress.percent, criteriaMet: criteria.met, criteriaTotal: criteria.total };
+      milestoneCriteria = check.criteria.slice(0, CRITERIA_SHOWN).map((c) => ({ position: c.position, text: c.text, verdict: c.verdict, why: c.why }));
     }
     const linked = facts.linked.get(ref.id) ?? [];
     pullRequests = { count: linked.length, items: linked.slice(-PULL_REQUESTS_SHOWN).map((pr) => linkedPullRequest(pr, at)) };
@@ -541,6 +631,7 @@ function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageF
       fetchedAt: row.fetched_at,
       ageSeconds: ageSeconds(row.fetched_at, at),
       linkedTo: row.linkedTo,
+      linked: row.linked,
     };
     current = {
       i: refDigest(scope, ref),
@@ -569,7 +660,9 @@ function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageF
       needsYou,
       blockedBy,
       openQuestions,
+      children,
       milestone,
+      milestoneCriteria,
       pullRequests,
       read: { state: "unsaved", at: null },
       changes: [],
@@ -731,15 +824,23 @@ function missingItem(
     issue: null,
     pullRequest: null,
     needsYou: [],
-    blockedBy: { count: 0, identifiers: [] },
+    blockedBy: { count: 0, identifiers: [], items: [] },
     openQuestions: null,
+    children: null,
     milestone: null,
+    milestoneCriteria: null,
     pullRequests: { count: 0, items: [] },
     read: { state: item.source === null ? "unsaved" : "read", at: item.readAt },
     changes: [],
     position: null,
   };
   return { out, current: null };
+}
+
+/** A record's place in Staple's review: its gate first, else a review status, else none. */
+export function reviewState(gateState: string | null, category: StatusCategory | null): ThreadReviewState | null {
+  if (gateState === "pending" || gateState === "approved" || gateState === "changes_requested") return gateState;
+  return category === "review" ? "in_review" : null;
 }
 
 function worstChecks(states: ReadonlyArray<CheckState | null>): CheckState | null {
@@ -866,11 +967,24 @@ function ago(seconds: number): string {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
+const REVIEW_WORDS: Record<ThreadReviewState | "none", string> = {
+  pending: "approval waiting",
+  approved: "approved",
+  changes_requested: "changes requested",
+  in_review: "in review",
+  none: "not in review",
+};
+
+function relatedWords(record: ThreadRelatedRecord): string {
+  return `${record.identifier} ${record.title} (${record.status})`;
+}
+
 function pullRequestWords(pr: ThreadPullRequest): string {
   const parts = [pr.key, pr.state ?? "state unknown"];
   if (pr.checks) parts.push(`checks ${pr.checks.state}${pr.checks.failing.length > 0 ? ` (${pr.checks.failing.join(", ")})` : ""}`);
   else parts.push("checks unknown");
   parts.push(pr.ageSeconds === null ? "never read here" : `read ${ago(pr.ageSeconds)} ago`);
+  parts.push("provider review unknown");
   return parts.join(", ");
 }
 
@@ -922,14 +1036,25 @@ function itemLine(item: ThreadSnapshotItem): string[] {
       facts.push(`${m.done}/${m.countable} done${m.criteriaTotal > 0 ? `, criteria ${m.criteriaMet}/${m.criteriaTotal} met` : ""}`);
     }
     lines.push(`- ${i.identifier} [${i.kind}] ${i.title} — ${facts.join(" · ")}`);
+    if (i.ideaNumber && i.ideaNumber !== i.identifier) lines.push(`    from idea ${i.ideaNumber}`);
     if (item.openQuestions && item.openQuestions.count > 0) {
       lines.push(`    open questions (${item.openQuestions.count}): ${item.openQuestions.first.join(" | ")}`);
+    }
+    if (item.blockedBy.items.length > 0) lines.push(`    blockers: ${item.blockedBy.items.map(relatedWords).join("; ")}`);
+    if (item.children) {
+      const c = item.children;
+      lines.push(`    children (${c.resolved}/${c.count} resolved): ${c.items.map(relatedWords).join("; ")}${c.count > c.items.length ? `; and ${c.count - c.items.length} more` : ""}`);
+    }
+    if (item.milestoneCriteria) {
+      for (const c of item.milestoneCriteria) lines.push(`    criterion ${c.position} ${c.verdict}${c.why ? ` (${c.why})` : ""}: ${c.text}`);
+      if (item.milestone && item.milestone.criteriaTotal > item.milestoneCriteria.length) lines.push(`    and ${item.milestone.criteriaTotal - item.milestoneCriteria.length} more criteria`);
     }
     for (const pr of item.pullRequests.items) lines.push(`    PR ${pullRequestWords(pr)}`);
     if (item.pullRequests.count > item.pullRequests.items.length) lines.push(`    and ${item.pullRequests.count - item.pullRequests.items.length} more linked pull requests`);
   } else if (item.pullRequest) {
     const pr = item.pullRequest;
     lines.push(`- PR ${pr.title ? `${pr.title} — ` : ""}${pullRequestWords(pr)}; linked to ${pr.linkedTo.join(", ")}`);
+    if (pr.linked.length > 0) lines.push(`    in Staple: ${pr.linked.map((r) => `${r.identifier} ${REVIEW_WORDS[r.review ?? "none"]}`).join("; ")}`);
   }
   if (item.read.state === "baseline") lines.push("    first read: changes are counted from now");
   else if (item.read.state === "unknown") lines.push("    the last read position is not readable; marking it read starts afresh");

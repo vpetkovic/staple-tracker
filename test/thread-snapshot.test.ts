@@ -328,6 +328,103 @@ describe("an idea", () => {
   });
 });
 
+describe("related records", () => {
+  it("names an epic's children (counted over all, the first few listed) and a ticket's blockers, so a card can open them", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const epic = store.createIssue({ title: "Offline mode", kind: "epic" });
+    const kids = Array.from({ length: 10 }, (_, n) => store.createIssue({ title: `Step ${n + 1}`, parent: epic.id, status: "todo" }));
+    store.updateIssue(kids[0]!.identifier, { status: "done" }, "agent");
+    store.updateIssue(kids[1]!.identifier, { status: "cancelled" }, "agent");
+    const blocker = store.createIssue({ title: "Storage quota API", status: "todo" });
+    const settled = store.createIssue({ title: "Old quota API", status: "todo" });
+    const blocked = store.createIssue({ title: "Queue uploads", status: "todo", blockedBy: [blocker.identifier, settled.identifier] });
+    store.updateIssue(settled.identifier, { status: "done" }, "agent");
+    const plain = store.createIssue({ title: "Plain" });
+    const { key } = sel.create([issue(epic.id), issue(blocked.id), issue(plain.id)]);
+    const t = clock();
+    const snapshot = snap(store, sel, key, t.now);
+    const e = itemOf(snapshot, epic.id);
+    expect(e.children).toMatchObject({ count: 10, resolved: 2 });
+    expect(e.children!.items).toHaveLength(8);
+    expect(e.children!.items[0]).toEqual({ id: kids[0]!.id, identifier: kids[0]!.identifier, ideaNumber: null, title: "Step 1", kind: "task", status: "done", statusCategory: "done" });
+    const b = itemOf(snapshot, blocked.id);
+    // Only what still holds it back: the resolved blocker is gone from both.
+    expect(b.blockedBy).toEqual({
+      count: 1,
+      identifiers: [blocker.identifier],
+      items: [{ id: blocker.id, identifier: blocker.identifier, ideaNumber: null, title: "Storage quota API", kind: "task", status: "todo", statusCategory: "ready" }],
+    });
+    expect(itemOf(snapshot, plain.id).children).toBeNull();
+    const text = threadSnapshotText(snapshot);
+    expect(text).toContain(`children (2/10 resolved): ${kids[0]!.identifier} Step 1 (done)`);
+    expect(text).toContain("; and 2 more");
+    expect(text).toContain(`blockers: ${blocker.identifier} Storage quota API (todo)`);
+  });
+
+  it("lists a milestone's criteria with their verdicts and why one is not known", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const created = store.milestones().create({ title: "October", acceptanceCriteria: ["Docs written", "Burst test passes"] }, "vp");
+    if (created.preview) throw new Error("unreachable");
+    const m = created.milestone;
+    const one = store.createIssue({ title: "One" });
+    store.milestones().addMember(m.identifier, one.identifier, {}, "vp");
+    store.updateIssue(one.identifier, { status: "done" }, "agent");
+    store.milestones().markCriterion(m.identifier, 1, { verdict: "met", evidence: [one.identifier] }, "vp");
+    const { key } = sel.create([issue(m.id)]);
+    const snapshot = snap(store, sel, key, clock().now);
+    expect(itemOf(snapshot, m.id).milestoneCriteria).toEqual([
+      { position: 1, text: "Docs written", verdict: "met", why: null },
+      { position: 2, text: "Burst test passes", verdict: "unknown", why: "not marked yet" },
+    ]);
+    expect(threadSnapshotText(snapshot)).toContain("criterion 2 unknown (not marked yet): Burst test passes");
+  });
+
+  it("gives a followed pull request its records' review state in Staple, and labels what the saved copy lacks unknown", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const reviewed = gateable(store, "Retry uploads");
+    store.gateIssue(reviewed.identifier, { owner: "mira" }, "claude");
+    const links = store.externalLinks();
+    links.link(reviewed.id, pr(9, "open", null, "2026-12-16T09:00:00.000Z"), "ada");
+    const other = store.createIssue({ title: "Docs", status: "in_review" });
+    links.link(other.id, pr(9, "open", null, "2026-12-16T09:00:00.000Z"), "ada");
+    const resourceId = (store.db.prepare("SELECT id FROM external_resources").get() as { id: string }).id;
+    const { key } = sel.create([{ kind: "pull_request", id: resourceId }, issue(reviewed.id)]);
+    const snapshot = snap(store, sel, key, clock().now);
+    const followed = itemOf(snapshot, resourceId).pullRequest!;
+    expect(followed.linked.map((record) => [record.identifier, record.review])).toEqual([
+      [reviewed.identifier, "pending"],
+      [other.identifier, "in_review"],
+    ]);
+    expect(followed.checks).toBeNull();
+    const text = threadSnapshotText(snapshot);
+    expect(text).toContain("team/repo#9, open, checks unknown, read 1h ago, provider review unknown");
+    expect(text).toContain(`in Staple: ${reviewed.identifier} approval waiting; ${other.identifier} in review`);
+  });
+
+  it("a dropped idea's open questions need nobody", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const idea = store.plan().capture({ title: "Gift wrap" }, "agent");
+    store.plan().addQuestion(idea.id, "Which carriers?", "agent");
+    store.plan().update(idea.id, { maturity: "dropped" }, "vp", { person: { via: "plan_view" } });
+    const { key } = sel.create([issue(idea.id)]);
+    const item = itemOf(snap(store, sel, key, clock().now), idea.id);
+    expect(item).toMatchObject({ needsYou: [], openQuestions: { count: 1 } });
+  });
+
+  it("names an idea's number, and an epic promoted from it keeps it", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const idea = store.plan().capture({ title: "Gift wrap" }, "agent");
+    const { key } = sel.create([issue(idea.id)]);
+    const item = itemOf(snap(store, sel, key, clock().now), idea.id);
+    expect(item.issue).toMatchObject({ kind: "idea", identifier: idea.number, ideaNumber: idea.number });
+  });
+});
+
 describe("acknowledging", () => {
   it("clears exactly what the reader was shown; a change after that card stays", () => {
     const store = workspace("app");
