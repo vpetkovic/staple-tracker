@@ -20,6 +20,7 @@ import { dropBody, dropChanges, horizonDone, horizonsColumns, type BoardColumn }
 import { planTree, type TreeRow } from "./plan-tree";
 import { RoadmapRows } from "./FeatureRows";
 import { notScheduledCount, sectionRows, withPlainEpics } from "./roadmap-model";
+import { DateField } from "./plan-parts";
 
 export { HorizonMenuItem } from "./HorizonHeader";
 
@@ -459,7 +460,7 @@ export function AddHorizon({ write, row = false }: { write: Write; row?: boolean
       data-plan-add-horizon-form
     >
       <Input value={name} autoFocus onChange={(event) => setName(event.target.value)} placeholder="Name, e.g. Q2" aria-label="New horizon name" className="h-9 w-40" />
-      <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label="New horizon date (optional)" className="h-9 rounded-md border bg-field px-2 text-label" />
+      <DateField value={date} onChange={(event) => setDate(event.target.value)} aria-label="New horizon date (optional)" className="h-9 rounded-md border bg-field px-2" />
       <Button type="submit" size="sm">Add</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
     </form>

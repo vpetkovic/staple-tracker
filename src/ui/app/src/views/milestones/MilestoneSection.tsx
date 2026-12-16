@@ -61,6 +61,7 @@ import { useMilestoneWork, type MilestoneWork } from "./useMilestoneWork";
 import { clickOnPageKey } from "@/lib/record-page";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { WorkFailure, WorkTree } from "./WorkTree";
+import { useTouchReach } from "@/lib/unified-workflow";
 
 /** Writing the milestone's own row in the pickup queue, and what went wrong with the last write. */
 export interface SectionQueue {
@@ -394,6 +395,7 @@ function SectionMenu({
   triggerRef: RefObject<HTMLButtonElement | null>;
 } & Omit<SectionMenuItemsProps, "handOver">) {
   const [open, setOpen] = useState(false);
+  const reach = useTouchReach();
   useBackToClose(open, () => setOpen(false));
   useEffect(() => onOpenChange(open), [open, onOpenChange]);
   // The due field, the add field and the approval form take the focus; giving it back to `⋯` would close them.
@@ -412,6 +414,7 @@ function SectionMenu({
       <DropdownMenuContent
         align="end"
         className="min-w-[13rem]"
+        data-touch-reach={reach ? "" : undefined}
         aria-label={`${title} options`}
         onCloseAutoFocus={(event) => {
           if (!handingFocus.current) return;
