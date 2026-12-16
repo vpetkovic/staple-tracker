@@ -358,6 +358,39 @@ export class ThreadSelections {
     });
   }
 
+  /** One held item, or null when this selection does not hold it. */
+  item(key: string, ref: ThreadItemRef): ThreadItem | null {
+    const item = itemRef(ref);
+    this.requireRow(key);
+    return this.itemRow(key, item);
+  }
+
+  /**
+   * Record where reading each item starts, for the held items that have no read position yet: a
+   * first read's baseline. It never replaces a position, so it can never advance past what the
+   * reader acknowledged; of two concurrent first reads, the baseline that landed first stays.
+   * Answers the references (as `kind:id`) whose baseline this call recorded.
+   */
+  startReads(key: string, entries: ReadonlyArray<{ ref: ThreadItemRef; position: string }>): Set<string> {
+    const checked = entries.map(({ ref, position }) => {
+      if (typeof position !== "string" || !position.trim()) throw new StapleError("validation", "A read position cannot be empty.");
+      if (position.length > MAX_POSITION_LENGTH) throw new StapleError("validation", `A read position is at most ${MAX_POSITION_LENGTH} characters.`);
+      return { item: itemRef(ref), position };
+    });
+    return tx(this.db, () => {
+      this.requireRow(key);
+      const at = this.now();
+      const recorded = new Set<string>();
+      const update = this.db.prepare(
+        "UPDATE thread_items SET read_position = ?, read_at = ? WHERE collection_key = ? AND item_kind = ? AND item_id = ? AND read_position IS NULL",
+      );
+      for (const { item, position } of checked) {
+        if (Number(update.run(position, at, key, item.kind, item.id).changes) > 0) recorded.add(`${item.kind}:${item.id}`);
+      }
+      return recorded;
+    });
+  }
+
   // ---------- internals ----------
 
   private readItems(key: string, after: number, limit: number): ThreadItemPage {

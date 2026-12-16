@@ -75,6 +75,7 @@ import {
 import { Hub, notifyHubResolvedSafe } from "./core/hub.js";
 import { registerBudgetTools } from "./core/telemetry/mcp-tools.js";
 import { registerTelemetryReadTools } from "./core/telemetry/mcp-read-tools.js";
+import { registerThreadSnapshotTools } from "./mcp-thread-snapshot.js";
 import type { PlanComparison, PlanSummary } from "./core/plan-rollup.js";
 import { takeRenumberNotices, withRenumberAcknowledged } from "./core/identifier-moves.js";
 import { PLAN_KINDS_MISSING_MESSAGE, publicOutput, publicValue } from "./core/plan.js";
@@ -296,8 +297,9 @@ const autoSync = new SurfaceAutoSync({
  * failure as `isError` rather than by throwing, so the check is on the value.
  */
 // `start_run` is not here: a goal run gates its milestone at start, a write that replicates.
-// Following and unfollowing write a conversation's selection in hub.db, never the workspace.
-const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sample", "stop_run", "pause_run", "resume_run", "follow_items", "unfollow_items"]);
+// Following and unfollowing write a conversation's selection in hub.db, never the workspace; so does
+// marking it read.
+const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sample", "stop_run", "pause_run", "resume_run", "follow_items", "unfollow_items", "mark_thread_read"]);
 {
   type ToolConfig = {
     description?: string;
@@ -5132,6 +5134,7 @@ server.registerTool(
 
 registerBudgetTools(server, { run });
 registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
+registerThreadSnapshotTools(server, { storeFor, wsSchema, fail });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

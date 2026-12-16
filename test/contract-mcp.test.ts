@@ -335,8 +335,9 @@ describe("tool inventory", () => {
   // approve_gate_from_view and request_changes_from_view: 73 -> 75. The ticket branch added
   // set_branch: 88 -> 89. The one-call handoff added checkpoint: 89 -> 90. Creating an idea from a
   // file added import_idea: 91 -> 92. Following work in a conversation added follow_items,
-  // unfollow_items and list_thread: 92 -> 95.
-  it("exposes exactly these 95 tools with these annotations and output schemas", async () => {
+  // unfollow_items and list_thread: 92 -> 95. What changed since the last read added
+  // thread_snapshot and mark_thread_read: 95 -> 97.
+  it("exposes exactly these 97 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -1152,6 +1153,21 @@ describe("tool inventory", () => {
         annotations: { title: "List budget samples", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
       },
+      /**
+       * What changed on a conversation's followed items since the last read. The snapshot never
+       * writes the tracker; a saved item's first read records its baseline in this machine's hub,
+       * write-once. Marking read writes only this machine's read positions, forward only.
+       */
+      {
+        name: "thread_snapshot",
+        annotations: { title: "Thread snapshot", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "mark_thread_read",
+        annotations: { title: "Mark thread read", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
     ]);
   });
 
@@ -1217,6 +1233,8 @@ describe("tool inventory", () => {
       "get_attempt",
       "get_budget",
       "list_budget_samples",
+      // What changed on a conversation's followed items: the tracker is never written.
+      "thread_snapshot",
     ]);
   });
 
@@ -2155,6 +2173,10 @@ describe("tool response shapes (31/31)", () => {
       "get_attempt",
       "get_budget",
       "list_budget_samples",
+      // What changed since the last read: pinned in test/thread-snapshot.test.ts, the core
+      // snapshot and acknowledgement, and both tools over stdio.
+      "thread_snapshot",
+      "mark_thread_read",
     ]);
     expect([...covered].sort()).toEqual([...tools].sort());
   });
