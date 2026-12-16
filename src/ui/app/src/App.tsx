@@ -879,6 +879,11 @@ export function App() {
    */
   const horizonAddressRead = useRef(false);
   const landingHorizon = useRef(false);
+  // Where the page is now, for the read's answer: a person who has already left the link is not moved.
+  const horizonLinkNow = useRef({ view, focus: milestoneFocus });
+  useEffect(() => {
+    horizonLinkNow.current = { view, focus: milestoneFocus };
+  }, [view, milestoneFocus]);
   useEffect(() => {
     if (horizonAddressRead.current || !bootstrap.data || !startupResolved) return;
     horizonAddressRead.current = true;
@@ -888,11 +893,12 @@ export function App() {
     if (home === "" || bootstrap.data.features?.[home]?.planning !== true) return;
     void getIssue({ ws: home, ref: focus })
       .then((detail) => {
-        if (!detail.horizonPlan) return;
+        const now = horizonLinkNow.current;
+        if (!detail.horizonPlan || now.view !== "milestones" || now.focus !== focus) return;
         savePlanMemory(home, { ...loadPlanMemory(home), lens: "horizons" });
         correcting.current = true;
         landingHorizon.current = true;
-        setView((current) => (current === "milestones" ? "plan" : current));
+        setView("plan");
       })
       .catch(() => {});
   }, [bootstrap.data, startupResolved, unified, initialUrl, featureWorkspace]);

@@ -198,6 +198,34 @@ describe.skipIf(Boolean(reason))("old addresses with the unified workflow on", (
     expect(errors).toEqual([]);
     await close();
   }, 60_000);
+
+  it("leaves a person who left the old horizon link before the record was read where they went", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(single, "/?ws=acme&view=inbox");
+    // The record read answers late, after the person has moved on.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/api/issue?*", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`${at(single)}/?ws=acme&view=milestones&focus=${refs.horizon}&token=${single.token}`);
+    await page.locator('[data-nav-item="view:tree"]').waitFor();
+    await page.locator('[data-nav-item="view:tree"]').click();
+    await expect.poll(() => param(page, "view"), { timeout: 10_000 }).toBe("tasks");
+    release();
+    await page.waitForTimeout(800);
+    expect(param(page, "view")).toBe("tasks");
+    // The next place is still a step of its own: Back from it returns to Tasks.
+    const before = await page.evaluate(() => history.length);
+    await page.locator('[data-nav-item="view:queue"]').click();
+    await expect.poll(() => param(page, "view"), { timeout: 10_000 }).toBe("queue");
+    expect(await page.evaluate(() => history.length)).toBe(before + 1);
+    await page.goBack();
+    await expect.poll(() => param(page, "view"), { timeout: 10_000 }).toBe("tasks");
+    expect(errors).toEqual([]);
+    await close();
+  }, 60_000);
 });
 
 describe.skipIf(Boolean(reason))("old addresses with the unified workflow off", () => {
