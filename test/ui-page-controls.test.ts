@@ -190,7 +190,8 @@ function oneLine(m: Measure, page: string): Line {
   besideName(m, page);
   const under = m.lines.filter((line) => line.top >= m.titleBottom - 4);
   expect(under, `${page}: the lines under the name: ${JSON.stringify(m.lines)}`).toHaveLength(1);
-  for (const line of m.lines) {
+  // The name's own row holds the name too, so only the line under it can be one control beside empty space.
+  for (const line of under) {
     if (line.controls.length === 1) expect(line.covered, `${page}: "${line.controls[0]}" alone on a line`).toBeGreaterThanOrEqual(0.5);
   }
   expect(m.sideways, `${page}: the page scrolls sideways`).toBe(false);
@@ -364,6 +365,15 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
       await last.dispatchEvent("click");
       await expect.poll(() => last.getAttribute("aria-pressed")).toBe("true");
       await expect.poll(async () => { const box = await last.boundingBox(); return box!.x + box!.width <= 360; }).toBe(true);
+      // It leads the pills, right after the lens, and stays in view when the lens changes.
+      await page.locator("[data-plan-bar]").evaluate((el) => (el.scrollLeft = 0));
+      await page.locator('[data-plan-bar] [data-lens="ideas"]').tap();
+      await page.locator('[data-plan-bar] [data-lens="ideas"][data-state="active"]').waitFor();
+      const order = await page.locator("[data-plan-bar] [data-plan-focus]").evaluateAll((all) => all.map((el) => el.getAttribute("data-plan-focus")));
+      expect(order[0]).toBe("notStarted");
+      const after = await last.boundingBox();
+      expect(after!.x).toBeGreaterThanOrEqual(0);
+      expect(after!.x + after!.width).toBeLessThanOrEqual(360);
     } finally {
       await close();
     }
@@ -384,6 +394,43 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
         // The shell draws its header again as the page closes; the page's controls find it.
         await page.locator(controls).waitFor();
       }
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
+  it("keeps the name's row filled while Features loads on a phone", async () => {
+    setUnified(true);
+    const context = await browser.newContext({ ...PHONE, reducedMotion: "reduce" });
+    try {
+      const page = await context.newPage();
+      await page.route("**/api/plan**", async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await route.continue();
+      });
+      const port = (ui.server.address() as AddressInfo).port;
+      await page.goto(`http://127.0.0.1:${port}/?ws=acme&view=plan&plan-lens=horizons&token=${ui.token}`);
+      await page.locator("[data-plan-loading]").waitFor();
+      expect(await page.locator("[data-phone-header-slot] [data-plan-header-controls-loading] > *").count()).toBe(4);
+      await page.locator("[data-phone-header-slot] [data-plan-header-controls]").waitFor({ timeout: 10_000 });
+      expect(await page.locator("[data-plan-header-controls-loading]").count()).toBe(0);
+    } finally {
+      await context.close();
+    }
+  }, 30_000);
+
+  it("draws the lens filling a line under the name on All workspaces' Features at 320px, where both do not fit beside it", async () => {
+    setUnified(true);
+    const { page, close } = await open("?view=plan&plan-lens=horizons", { ...PHONE, viewport: { width: 320, height: 700 } });
+    try {
+      await page.locator("[data-plan-header-controls] [data-plan-search-toggle]").waitFor();
+      const m = await measure(page);
+      const line = oneLine(m, "All workspaces › Features at 320px");
+      expect(besideName(m, "All workspaces › Features at 320px").controls).toEqual(["Filter features"]);
+      expect(line.controls).toEqual(["Features views"]);
+      expect(line.covered).toBeGreaterThan(0.85);
+      const search = await page.locator("[data-plan-search-toggle]").boundingBox();
+      expect(search!.x + search!.width).toBeLessThanOrEqual(320);
     } finally {
       await close();
     }

@@ -495,6 +495,8 @@ function FeaturesPhoneBar({ lens, focus, onFocus, text, onText, onCapture, onImp
   ideas: number;
 }) {
   const line = useRef<HTMLDivElement>(null);
+  // The pill that is on comes first, right after the lens (as Tasks' lit filters lead its strip), and the line shows it.
+  const ordered = [...pills.filter((pill) => pill.id === focus), ...pills.filter((pill) => pill.id !== focus)];
   useLayoutEffect(() => {
     const scroller = line.current;
     const lit = scroller?.querySelector<HTMLElement>('[data-plan-focus][aria-pressed="true"]');
@@ -502,7 +504,8 @@ function FeaturesPhoneBar({ lens, focus, onFocus, text, onText, onCapture, onImp
     const box = scroller.getBoundingClientRect();
     const own = lit.getBoundingClientRect();
     if (own.right > box.right - 16) scroller.scrollLeft += own.right - box.right + 16;
-  }, [focus]);
+    else if (own.left < box.left) scroller.scrollLeft = 0;
+  }, [focus, lens]);
   return (
     <>
       {createPortal(
@@ -514,7 +517,7 @@ function FeaturesPhoneBar({ lens, focus, onFocus, text, onText, onCapture, onImp
         <FeaturesLensControl lens={lens} onLens={onLens} ideas={ideas} fill={pills.length === 0} />
         {pills.length > 0 ? (
           <div role="group" aria-label="Show only" className="flex shrink-0 items-center gap-1.5">
-            {pills.map((pill) => (
+            {ordered.map((pill) => (
               <FocusPill key={pill.id} pill={pill} count={counts[pill.id]} on={focus === pill.id} onFocus={onFocus} />
             ))}
           </div>
@@ -589,7 +592,7 @@ function FeaturesMore({ onImport, onPlanFiles, onViewIdeas, horizonWrite }: {
           <MoreHorizontal aria-hidden />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72 max-w-[calc(100vw-1rem)] p-1.5" data-touch-reach="" data-plan-more-menu="">
+      <PopoverContent align="end" collisionPadding={8} className="w-72 max-w-[calc(100vw-1rem)] p-1.5" data-touch-reach="" data-plan-more-menu="">
         {importing && onImport ? (
           <div className="p-1.5">
             <ImportForm onImport={onImport} onViewIdeas={onViewIdeas} onDone={() => setOpen(false)} onPlanFiles={onPlanFiles} />
@@ -641,7 +644,7 @@ function CapturePopover({ onCapture, onImport, onPlanFiles, onViewIdeas, icon = 
           {icon ? null : <span className="@max-[900px]/plan:hidden">Idea</span>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] p-3">
+      <PopoverContent align="end" collisionPadding={icon ? 8 : undefined} className="w-80 max-w-[calc(100vw-2rem)] p-3">
         {importing && onImport ? (
           <ImportForm onImport={onImport} onViewIdeas={onViewIdeas} onDone={() => setOpen(false)} onPlanFiles={onPlanFiles} />
         ) : (
@@ -692,21 +695,33 @@ function PlanSkeleton({ lens, unified = false }: { lens: Lens; unified?: boolean
   const shellSlot = usePhoneHeaderSlot();
   // Features (unified workflow): the lens leads the bar's line at every width, as `FeaturesBar` draws it.
   const slot = unified ? null : shellSlot;
+  const phoneLine = unified && shellSlot !== null;
   const tabs = unified ? <Skeleton className="h-7 w-[202px] shrink-0 rounded-lg" /> : <Skeleton className={cn("h-8 w-[232px] shrink-0", slot ? "h-10 w-[220px] rounded-xl" : "@max-[620px]/plan:h-10 @max-[620px]/plan:w-full")} />;
   return (
     <div className="@container/plan flex h-full min-h-0 flex-col overflow-hidden" aria-busy="true" data-plan-loading={lens}>
       <span role="status" className="sr-only">
         Loading the plan
       </span>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @min-[620px]/plan:flex-nowrap">
+      {/* Features on a phone (unified workflow): its icon controls' places beside the page name, so the name never stands alone while the plan loads. */}
+      {phoneLine
+        ? createPortal(
+            <div className="flex items-center gap-2.5" aria-hidden data-plan-header-controls-loading="">
+              {Array.from({ length: lens === "horizons" ? 4 : lens === "timeline" ? 3 : 2 }, (_, index) => (
+                <Skeleton key={index} className="size-8 shrink-0" />
+              ))}
+            </div>,
+            shellSlot!,
+          )
+        : null}
+      <div className={phoneLine ? "flex items-center gap-1.5 overflow-hidden border-b px-gutter py-2" : "flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @min-[620px]/plan:flex-nowrap"}>
         {slot ? createPortal(tabs, slot) : tabs}
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3">
           {[92, 64, 100].map((width) => (
-            <Skeleton key={width} className="h-[26px] shrink-0 rounded-full @max-[620px]/plan:h-[30px]" style={{ width }} />
+            <Skeleton key={width} className={cn("h-[26px] shrink-0 rounded-full", phoneLine ? null : "@max-[620px]/plan:h-[30px]")} style={{ width }} />
           ))}
         </div>
         {/* Features on a phone (unified workflow): its icon controls sit beside the page name, not on this line. */}
-        {unified && shellSlot ? null : (
+        {phoneLine ? null : (
           <>
             <span className="ms-auto @max-[620px]/plan:hidden" />
             <Skeleton className="h-8 w-[200px] shrink-0 @max-[1100px]/plan:w-8" />
