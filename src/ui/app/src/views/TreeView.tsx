@@ -24,7 +24,7 @@
  * prev/next arrows would keep paging a list that is no longer on the page.
  */
 import { FolderPlus, Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { action, batchAction, dequeueTask, enqueueTask, getInbox, getQueue, getSettings, isRevisionConflict, type AuthError, type BatchOp } from "@/lib/api";
 import { RowStatusMenu } from "@/components/task-list/RowStatusMenu";
 import { RowNotice } from "@/components/task-list/RowNotice";
@@ -53,7 +53,7 @@ import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { FilterEmptyState } from "@/components/filters/FilterEmptyState";
 import { viewIcon } from "@/components/nav/nav-model";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
-import { applyFilterDimensions } from "@/lib/filter-dimensions";
+import { EMPTY_FILTER_CONTEXT, applyFilterDimensions, projectLabel } from "@/lib/filter-dimensions";
 import { hiddenParents, withShowDone } from "@/lib/filters";
 import { openCreateIssue, openWorkspaceDialog } from "@/lib/shell-events";
 import { placeForAxis } from "./tree/milestone-placement";
@@ -62,6 +62,8 @@ import { canCreateTask, currentWorkspace, useSession } from "@/lib/session";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
 import type { InboxRow, IssueStatus, QueueView } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { keepCheckedRows, takeCheckedRows } from "@/lib/tasks-lens-memory";
 import { buildPickupIndex, EMPTY_PICKUP_INDEX } from "./tree/pickup-model";
 import { rowQueueMenu, type RowQueue } from "./tree/row-queue";
 import { TreeGrid } from "./tree/TreeGrid";
@@ -83,7 +85,20 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
    * THE SELECTED ROWS — TreeGrid's set of issue ids (Space, Shift+Arrow, Escape), held here so
    * the selection's actions can act on it and a row's `⋯` menu can add it ("Select").
    */
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const unified = unifiedWorkflowOn(session.labs);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => (unified ? takeCheckedRows(session.ws) : new Set()));
+  /**
+   * While the unified workflow is on, the rows checked here wait for the list's return from the
+   * Graph lens (lib/tasks-lens-memory.ts); App forgets them on any other navigation.
+   */
+  const leaving = useRef({ unified, ws: session.ws, selected });
+  leaving.current = { unified, ws: session.ws, selected };
+  useEffect(
+    () => () => {
+      if (leaving.current.unified) keepCheckedRows(leaving.current.ws, leaving.current.selected);
+    },
+    [],
+  );
   const toggleSelected = useCallback((id: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -466,6 +481,12 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
    * Which folded rows hide a ticket a live autopilot run is working, over `all`: the parent
    * links as this list nests them, milestone placement included (lib/runs.ts).
    */
+  /** Group: Project names each section as the Project filter names its chip. Only on that axis. */
+  const projects = filterContext.projects;
+  const projectSection = useMemo(
+    () => (groupBy === "project" ? (id: string) => projectLabel({ ...EMPTY_FILTER_CONTEXT, projects }, id) : undefined),
+    [groupBy, projects],
+  );
   const { claimed } = useRuns();
   const autopilotTree = useMemo(() => autopilotAncestors(all, claimed), [all, claimed]);
 
@@ -703,6 +724,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
                   allRows={all}
                   mode={mode}
                   groupBy={groupBy}
+                  projectLabel={projectSection}
                   /*
                    * R4a (STA-186). The active sort for THIS workspace and view, resolved by App
                    * from `staple:view:v1`. It reaches the model as `BuildOptions.sort` and does

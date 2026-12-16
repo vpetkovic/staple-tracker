@@ -20,7 +20,9 @@ import type {
   PullRequestCounts,
   PullRequestRef,
   RowCues,
+  RowFlowStage,
   RowHorizon,
+  RowMilestone,
   WorklogSummary,
 } from "@/lib/types";
 
@@ -216,6 +218,14 @@ export interface TaskRow {
   cues?: RowCues | null;
   /** The horizon this row's work belongs to, carried from `IssueRow` unchanged: the ◇ chip reads it in every grouping. */
   horizon?: RowHorizon | null;
+  /**
+   * The row's plain milestones, nearest first, carried from `IssueRow` unchanged. Present only
+   * while the unified workflow is on (the server sends it then), and its presence is what tells
+   * the row to draw the horizon and the milestone as two cues.
+   */
+  milestones?: RowMilestone[];
+  /** The row's flow stage, carried from `IssueRow` unchanged. Not sent today. */
+  flowStage?: RowFlowStage | null;
 }
 
 /**
@@ -577,6 +587,20 @@ export interface TaskSource {
   deps?: IssueDeps;
   cues?: RowCues | null;
   horizon?: RowHorizon | null;
+  milestones?: RowMilestone[];
+  flowStage?: RowFlowStage | null;
+}
+
+/**
+ * The unified workflow's two row fields, copied only when the row has them, so a row built
+ * while the experiment is off is the same object it always was (no `milestones: undefined`).
+ */
+export function decoupledAxes(source: Pick<TaskSource, "milestones" | "flowStage">): Pick<TaskRow, "milestones" | "flowStage"> {
+  if (source.milestones === undefined && source.flowStage == null) return {};
+  return {
+    ...(source.milestones !== undefined ? { milestones: source.milestones } : {}),
+    ...(source.flowStage != null ? { flowStage: source.flowStage } : {}),
+  };
 }
 
 /**
@@ -601,6 +625,7 @@ export function flatRow(source: TaskSource, over: Partial<TaskRow> = {}): TaskRo
     // says nothing about the plan. Explicit for the same reason `rollup` and `ghost` are.
     cues: source.cues ?? null,
     horizon: source.horizon ?? null,
+    ...decoupledAxes(source),
     depth: 0,
     hasChildren: false,
     isExpanded: false,

@@ -63,7 +63,8 @@ import {
   type FilterState,
 } from "@/lib/filters";
 import { readMilestoneList } from "@/lib/milestone-list";
-import { asksForGraphLens, featuresOffered } from "@/lib/unified-views";
+import { asksForGraphLens, featuresOffered, filterScopeView, isTasksLensSwitch } from "@/lib/unified-views";
+import { forgetCheckedRows } from "@/lib/tasks-lens-memory";
 import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { projectsForWorkspace } from "@/lib/projects";
@@ -110,6 +111,7 @@ import type { SortPref } from "@/lib/sort-modes";
 import type { MilestoneListRow, MilestoneView, ProjectRow } from "@/lib/types";
 import {
   filtersForScope,
+  effectiveGroupBy,
   loadViewPrefs,
   pruneFilterScopes,
   saveViewPrefs,
@@ -269,6 +271,9 @@ export function App() {
    */
   const [startupResolved, setStartupResolved] = useState(() => initialUrl !== null || initialExplicitWs !== "");
   const [selection, setSelection] = useState<Selection | null>(null);
+  /** The open ticket as the address effect reads it (a Tasks lens switch keeps it). */
+  const selectionNow = useRef<Selection | null>(null);
+  selectionNow.current = selection;
 
   /**
    * The filter state — V4 (STA-89), SCOPED PER WORKSPACE AND VIEW by R4b (STA-187).
@@ -334,24 +339,6 @@ export function App() {
     [viewScope],
   );
 
-  const filters = filtersForScope(filterPrefs, viewScope, legacyFilters);
-  const setFilters = useCallback(
-    (next: FilterState) => setFilterPrefs((current) => withFiltersForScope(current, viewScope, next)),
-    [viewScope],
-  );
-
-  /**
-   * The old key stays written, with the set that is on screen. It costs one synchronous
-   * write per change and it is what makes this migration reversible: a build that predates
-   * R4b, or a tab still running one, reads the filter the user last used rather than the one
-   * they had before the upgrade.
-   */
-  const deferFilters = useDeferredWrite(250);
-  useEffect(() => {
-    if (!startupResolved) return;
-    deferFilters(() => saveFilters(browserStorage() as Storage, filters));
-  }, [startupResolved, filters, deferFilters]);
-
   /**
    * The visible ordered list — published by whichever view is on screen, held here.
    *
@@ -373,6 +360,31 @@ export function App() {
   // The unified workflow (a computer experiment, read once per bootstrap) and whether it offers Features here.
   const unified = unifiedWorkflowOn(bootstrap.data?.labs);
   const featuresOk = featuresOffered({ planningEnabled, allWorkspaces: bootstrap.data?.mode === "hub" && ws === "" }, unified);
+
+  /**
+   * Whose filters are on screen. While the unified workflow is on, Tasks' Graph lens shares Tasks'
+   * filters: they are the page's, not the lens's, so List and Graph show one set and change it
+   * together. Off, the graph keeps its own, as it always did.
+   */
+  const filterScope = sortScopeKey(ws, filterScopeView(view, unified));
+  const filters = filtersForScope(filterPrefs, filterScope, legacyFilters);
+  const setFilters = useCallback(
+    (next: FilterState) => setFilterPrefs((current) => withFiltersForScope(current, filterScope, next)),
+    [filterScope],
+  );
+
+  /**
+   * The old key stays written, with the set that is on screen. It costs one synchronous
+   * write per change and it is what makes this migration reversible: a build that predates
+   * R4b, or a tab still running one, reads the filter the user last used rather than the one
+   * they had before the upgrade.
+   */
+  const deferFilters = useDeferredWrite(250);
+  useEffect(() => {
+    if (!startupResolved) return;
+    deferFilters(() => saveFilters(browserStorage() as Storage, filters));
+  }, [startupResolved, filters, deferFilters]);
+
 
   /**
    * The page's one issue fetch. Scoped by workspace only — every other dimension is
@@ -689,10 +701,10 @@ export function App() {
    */
   const openAddress = useCallback(
     (target: { view: ViewName; filters: FilterState }) => {
-      setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, target.view), target.filters));
+      setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, filterScopeView(target.view, unified)), target.filters));
       goToView(target.view);
     },
-    [ws, goToView],
+    [ws, goToView, unified],
   );
 
   /**
@@ -784,9 +796,21 @@ export function App() {
     setGraphLensAsked(false);
     if (!unified || view !== "tree" || !initialUrl) return;
     correcting.current = true;
-    setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, "graph"), initialUrl.filters));
+    setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, filterScopeView("graph", unified)), initialUrl.filters));
     setView("graph");
   }, [graphLensAsked, bootstrap.data, unified, view, ws, initialUrl]);
+  /**
+   * An address that opened the graph (`?view=graph`, its filters seeded under the graph before the
+   * bootstrap answered): with the unified workflow on, Graph is a lens of Tasks and reads Tasks'
+   * filters, so the address's filters are moved there once. Off, they stay the graph's.
+   */
+  const graphAddressRead = useRef(false);
+  useEffect(() => {
+    if (graphAddressRead.current || !bootstrap.data) return;
+    graphAddressRead.current = true;
+    if (!unified || initialUrl?.view !== "graph") return;
+    setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(initialUrl.ws, "tree"), initialUrl.filters));
+  }, [bootstrap.data, unified, initialUrl]);
   useEffect(() => {
     if (startupResolved || !bootstrap.data) return;
     const openingWs = resolveStartupWorkspace({
@@ -828,6 +852,15 @@ export function App() {
     // page it describes is not known yet (`graphLensAsked`), and the one write after is a correction.
     if (!startupResolved || graphLensAsked) return;
     const navigating = !correcting.current && isNavigation(lastSynced.current, shellState);
+    /**
+     * Switching Tasks between List and Graph (unified workflow) is still a page in history, but
+     * the open ticket is the page's, not the lens's: it closes with the entry it holds and opens
+     * again on the lens landed on, so Back closes it there and then returns to the other lens.
+     * The rows checked in the list are kept for its return (`tasks-lens-memory.ts`).
+     */
+    const lensSwitch = navigating && lastSynced.current !== null && isTasksLensSwitch(lastSynced.current.view, shellState.view, shellOptions.unifiedWorkflow === true);
+    const keptSelection = lensSwitch ? selectionNow.current : null;
+    if (navigating && !lensSwitch) forgetCheckedRows();
     correcting.current = false;
     lastSynced.current = shellState;
     /*
@@ -845,9 +878,11 @@ export function App() {
       if (navigating && from !== window.location.href) replaceUrl(from);
       const shellHref = withShellState(from, shellState, shellOptions);
       const href = navigating && shellState.view === "plan" && planningEnabled ? withPlanLens(shellHref, loadPlanMemory(planWorkspace).lens) : shellHref;
-      if (href === window.location.href) return;
-      if (navigating) pushPage(href);
-      else replaceUrl(href);
+      if (href !== window.location.href) {
+        if (navigating) pushPage(href);
+        else replaceUrl(href);
+      }
+      if (keptSelection) setSelection((current) => current ?? keptSelection);
     };
     // Going somewhere closes whatever is open on top first, so Back from the new page
     // returns to the old page and not to a stale overlay entry of it.
@@ -883,6 +918,8 @@ export function App() {
       const landing = viewLanding(read.view, read.ws, (landingSeq.current += 1));
       const next = { ...read, view: landing.view };
       setAnalyticsLanding(landing.analytics);
+      // Back or Forward to a page other than Tasks' lenses forgets the rows the list kept checked.
+      if (next.view !== "tree" && next.view !== "graph") forgetCheckedRows();
       lastSynced.current = next;
       if (hubMode && (next.ws === "" || knownWorkspaces?.some((workspace) => workspace.slug === next.ws))) {
         rememberLastWorkspace(next.ws);
@@ -891,7 +928,7 @@ export function App() {
       setView(next.view);
       setMilestoneFocus(next.focus);
       setRun(next.run);
-      setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(next.ws, next.view), next.filters));
+      setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(next.ws, filterScopeView(next.view, unified)), next.filters));
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -912,8 +949,9 @@ export function App() {
     if (hubMode && known) return;
     correcting.current = true;
     setFilterPrefs((current) => {
-      const { [sortScopeKey(ws, view)]: shown, ...rest } = current;
-      return shown ? withFiltersForScope(rest, sortScopeKey("", view), shown) : current;
+      const scopeView = filterScopeView(view, unified);
+      const { [sortScopeKey(ws, scopeView)]: shown, ...rest } = current;
+      return shown ? withFiltersForScope(rest, sortScopeKey("", scopeView), shown) : current;
     });
     if (!known) {
       setMilestoneFocus(null);
@@ -980,7 +1018,7 @@ export function App() {
       setWs,
       issues,
       setFilters,
-      groupBy: groupBy === "horizon" && !planningEnabled ? "none" : groupBy,
+      groupBy: effectiveGroupBy(groupBy, planningEnabled, unified),
       setGroupBy,
       sort,
       setSort,
@@ -993,6 +1031,7 @@ export function App() {
     };
   }, [
     planningEnabled,
+    unified,
     featuresOk,
     graphLensAsked,
     bootstrap.data,

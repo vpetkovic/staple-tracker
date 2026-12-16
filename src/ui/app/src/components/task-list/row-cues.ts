@@ -65,6 +65,8 @@
 import {
   type EffectiveQueueRow,
   type IssueRow,
+  type RowFlowStage,
+  type RowMilestone,
   type QueueView,
   type RowCues,
   type RowMilestoneCue,
@@ -177,6 +179,58 @@ export function milestoneCueSentence(identifier: string, title: string | null, h
 export function rowMilestoneCue(row: Pick<IssueRow, "horizon" | "cues">): RowMilestoneCue | null {
   if (row.horizon) return { identifier: row.horizon.identifier, title: row.horizon.name, horizon: true };
   return row.cues?.milestone ?? null;
+}
+
+/**
+ * THE UNIFIED WORKFLOW'S TWO AXES ON A ROW: when a row's work happens and what it ships with.
+ *
+ * A horizon (`◇ Now`) and a milestone (the signpost chip) are separate facts once the unified
+ * workflow is on, and a row can carry both. The server says it is on by sending `milestones`
+ * (read once per request, `/api/issues`), so the answer is the row's own: null means the row
+ * came from a page without the experiment, which draws `rowMilestoneCue` exactly as before.
+ *
+ * The horizon is the row's `horizon` and nothing else; the milestone is the nearest of its plain
+ * milestones (the server sends them nearest first), with how many more there are. The queue's
+ * milestone cue is not read: `milestones` already says it, and it could name a horizon.
+ */
+export interface RowAxisCues {
+  horizon: RowMilestoneCue | null;
+  milestone: RowMilestoneCue | null;
+  /** The row's other plain milestones, after the one the chip names. */
+  others: readonly RowMilestone[];
+  flowStage: RowFlowStage | null;
+}
+
+export function rowAxisCues(row: Pick<IssueRow, "horizon" | "milestones" | "flowStage">): RowAxisCues | null {
+  if (row.milestones === undefined) return null;
+  const [nearest, ...others] = row.milestones;
+  return {
+    horizon: row.horizon ? { identifier: row.horizon.identifier, title: row.horizon.name, horizon: true } : null,
+    milestone: nearest ? { identifier: nearest.identifier, title: nearest.title } : null,
+    others,
+    flowStage: row.flowStage ?? null,
+  };
+}
+
+/** The horizon cue's accessible name: "Horizon Now · Beta". */
+export function horizonCueLabel(cue: RowMilestoneCue): string {
+  return `Horizon ${cue.title ?? cue.identifier}`;
+}
+
+/** The milestone chip's accessible name, every milestone named: "Milestone Beta launch, and 1 more: Docs refresh". */
+export function milestoneChipLabel(cue: RowMilestoneCue, others: readonly RowMilestone[] = []): string {
+  const name = `Milestone ${cue.title ?? cue.identifier}`;
+  if (others.length === 0) return name;
+  return `${name}, and ${others.length} more: ${others.map((other) => other.title || other.identifier).join(", ")}`;
+}
+
+/** The flow stage cue's words: "Review 3/4", and its sentence: "Stage Review, 3 of 4, in Build and review". */
+export function flowStageShort(stage: RowFlowStage): string {
+  return `${stage.name} ${stage.position}/${stage.count}`;
+}
+
+export function flowStageLabel(stage: RowFlowStage): string {
+  return `Stage ${stage.name}, ${stage.position} of ${stage.count}, in ${stage.flow}${stage.yours ? ", your stage" : ""}`;
 }
 
 /**

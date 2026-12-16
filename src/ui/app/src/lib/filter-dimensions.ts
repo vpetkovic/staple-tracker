@@ -97,6 +97,13 @@ export interface FilterContext {
   projects: readonly ProjectFacts[];
   /** The server's answer to the toolbar text (lib/filters.ts `TextMatches`), or null before one. */
   textMatches?: TextMatches | null;
+  /**
+   * The horizons the rows are on, identifier -> name, read only from rows the unified workflow
+   * sent (`IssueRow.milestones` present). There a horizon has left `/api/milestones`, so a saved
+   * Milestone filter that names one is answered on the horizon axis rather than matching nothing.
+   * Empty without the experiment.
+   */
+  horizons?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -136,6 +143,10 @@ export function buildFilterContext(
   const byId = new Map<string, Issue>(rows.map((row) => [row.issue.id, row.issue]));
   const epicOf = new Map<string, string>();
   const epicTitle = new Map<string, string>();
+  const horizons = new Map<string, string>();
+  for (const row of rows) {
+    if (row.milestones !== undefined && row.horizon) horizons.set(row.horizon.identifier, row.horizon.name);
+  }
   for (const { issue } of rows) {
     let top = issue;
     for (let step = 0; step < byId.size; step += 1) {
@@ -146,7 +157,7 @@ export function buildFilterContext(
     epicOf.set(issue.id, top.identifier);
     epicTitle.set(top.identifier, top.title);
   }
-  return { milestones, epicOf, epicTitle, projects, textMatches };
+  return { milestones, epicOf, epicTitle, projects, textMatches, ...(horizons.size > 0 ? { horizons } : {}) };
 }
 
 // ---------------------------------------------------------------- pickup state
@@ -279,7 +290,15 @@ function memberSet(members: readonly string[]): ReadonlySet<string> {
   return set;
 }
 
+/**
+ * A Milestone value naming a horizon, on a page the unified workflow drew: the horizon is not
+ * among the milestones there, so the row's own horizon answers. Never while it is off.
+ */
+const savedHorizon = (context: FilterContext, value: string) =>
+  milestoneFor(context, value) === undefined ? context.horizons?.get(value) : undefined;
+
 const matchMilestone = (row: IssueRow, value: string, context: FilterContext) => {
+  if (savedHorizon(context, value) !== undefined) return row.milestones !== undefined && row.horizon?.identifier === value;
   const members = milestoneFor(context, value)?.members;
   // Not loaded is NOT "not a member" — but it is not a match either. See `MilestoneFacts`.
   return members ? memberSet(members).has(row.issue.identifier) : false;
@@ -354,7 +373,10 @@ export const CONTEXT_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
           : milestone.memberCount,
       })),
     matches: matchMilestone,
-    format: (value, context) => milestoneFor(context, value)?.title ?? value,
+    format: (value, context) => {
+      const horizon = savedHorizon(context, value);
+      return horizon !== undefined ? `◇ ${horizon}` : (milestoneFor(context, value)?.title ?? value);
+    },
   },
   {
     id: "epic",
