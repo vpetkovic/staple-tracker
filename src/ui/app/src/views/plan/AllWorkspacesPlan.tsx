@@ -26,7 +26,7 @@ import { WorkspaceTile } from "@/components/workspaces/InspectPreview";
 import { personActor } from "@/detail/parts/person";
 import { getAllWorkspacesPlan, planWrite, type AuthError } from "@/lib/api";
 import { ALL_WORKSPACES } from "@/lib/features-lens";
-import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
+import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-close";
 import { namesIdeaNumber, type AllWorkspacesPlanData, type HorizonData, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
@@ -68,6 +68,9 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
   useEffect(() => onPlanLensRequest(setLens), []);
   useEffect(() => {
     const onPop = () => {
+      // An overlay closing (the palette that just asked for a lens) steps back onto the entry it
+      // opened over, whose address still names the lens before: that is no person going Back.
+      if (traversalKind() === "close") return;
       const next = readPlanLens(window.location.search);
       if (next) setLens(next);
     };

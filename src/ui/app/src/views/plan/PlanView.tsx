@@ -26,7 +26,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { DetailTabStrip } from "@/detail/tabs/DetailTabStrip";
 import { useIsDesk } from "@/lib/use-media";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
-import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
+import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-close";
 import { personActor } from "@/detail/parts/person";
 import { getPlan, planWrite, type AuthError } from "@/lib/api";
 import { namesIdeaNumber, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
@@ -100,10 +100,16 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
     setLens(next);
   };
   useEffect(() => {
-    const onPop = () => { const next = readPlanLens(window.location.search); if (next) chooseLens(next); };
+    const onPop = () => {
+      // Features (unified workflow): the palette closing after "Features › Roadmap" steps back onto
+      // an address naming the lens before; an overlay closing is no person going Back.
+      if (unified && traversalKind() === "close") return;
+      const next = readPlanLens(window.location.search);
+      if (next) chooseLens(next);
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  }, [unified]);
   // A lens asked for from a menu (the palette's "Features › Roadmap"): lib/features-lens.ts.
   useEffect(() => onPlanLensRequest(chooseLens), []);
   useEffect(() => {
