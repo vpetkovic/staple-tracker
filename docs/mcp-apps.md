@@ -128,20 +128,24 @@ The snapshot time in the bar (**Refresh**) reads the queue again.
 
 ## Your clicks are recorded as you
 
-The buttons on the card and the queue do not call the tools an agent uses. They
-call two tools only a view can call, `approve_gate_from_view` and
-`request_changes_from_view`, which record the decision under the person on this
-machine:
+The buttons on the card, the queue and the In this thread card do not call the
+tools an agent uses. They call tools only a view can call, `approve_gate_from_view`,
+`request_changes_from_view`, `comment_from_view` and `edit_from_view`, which record
+the write under the person on this machine:
 
 1. the name you set with `staple config set humanName "Mira Lane"`
    ([Configuration](configuration.md#your-name-in-the-views)), or
-2. while that is unset, the gate's owner, the person the gate was waiting on.
+2. while that is unset, for a gate decision, the gate's owner, the person the gate
+   was waiting on. A comment or an edit has nobody to fall back on, so the card
+   does not offer them until the name is set, and says how to set it.
 
 They never record the agent's name (`STAPLE_AGENT`), and they take no name from
 whoever calls them. The comment the decision leaves is yours, and says where it
 came from ("Approved by Mira Lane from the ticket card."), and the gate event
-carries the view (`via: ticket_card` or `queue`). The card, the queue, their text
-answers and `events_since` all show it.
+carries the view (`via: ticket_card`, `queue` or `thread`). The card, the queue, their text
+answers and `events_since` all show it. A comment from the In this thread card is
+your words as you wrote them, author type `user`, and its `comment_added` event
+carries `via: thread`.
 
 An agent you ask to approve calls `approve_task` or `request_changes`, and that
 decision is recorded under the agent, as before.
@@ -152,7 +156,7 @@ more view-only tools, `capture_idea_from_view`, `ask_question_from_view` and
 with no gate owner to fall back on, refuse while it is unset; the card says so
 and shows the command. An agent plans with `capture_idea` and `update_idea`.
 
-**Where the line is.** Both tools declare MCP Apps `visibility: ["app"]`. A client
+**Where the line is.** All of these tools declare MCP Apps `visibility: ["app"]`. A client
 that follows the standard lets the view call them and leaves them out of the
 agent's tool list, so the agent cannot click for you. The client enforces this,
 not staple: the server cannot tell a call the view made from one the agent made.
@@ -348,6 +352,22 @@ the same `thread` (or `refs` for a one-off list) as `thread_snapshot`.
   changed. A ticket is then read once more for its criteria and time figures.
   **Back** returns to the list on the same row, with the keyboard on it and the
   sections you opened still open. Rows keep their place until you refresh.
+- **Decide and update a ticket in the card.** A row whose gate waits on you has
+  **Approve**. A ticket's page adds **Request changes** (with a note for the next
+  agent), **Comment** and **Edit** (title and description), says who your click is
+  recorded as, and folds the description and the newest five comments (opening
+  them asks nothing). The client asks before each write. Its answer carries the
+  ticket as it now stands, so the page redraws and, after **Back**, the row shows
+  what you did ("Approved by Mira Lane · from the thread") in its place until you
+  refresh.
+- **A click lands once.** A second click while one is out does nothing. A refusal
+  or a declined prompt keeps what you typed and says nothing changed. A decision
+  that was already made elsewhere is refused and its buttons go. When the answer
+  is lost, the card says the write is not confirmed: Approve or Send back then
+  reads the ticket before trying again, a comment is sent again with the same
+  retry key (so it is posted once), and an edit names the words it started from
+  (so a save that already landed is not written twice, and one somebody else
+  changed meanwhile is refused with your typing kept).
 - **Related records open in the card too.** An epic lists its children (how many,
   how many are resolved, and the first eight), a blocked ticket its blockers, a
   milestone its criteria with whether each is met, not met or not known yet (and

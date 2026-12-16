@@ -338,7 +338,9 @@ describe("tool inventory", () => {
   // unfollow_items and list_thread: 92 -> 95. What changed since the last read added
   // thread_snapshot and mark_thread_read: 95 -> 97. The In this thread card added show_thread: 97 -> 98. Planning from the card added the app-only
   // capture_idea_from_view, ask_question_from_view and answer_question_from_view: 98 -> 101.
-  it("exposes exactly these 101 tools with these annotations and output schemas", async () => {
+  // A person's comment and edit from the In this thread card added the app-only comment_from_view
+  // and edit_from_view: 101 -> 103.
+  it("exposes exactly these 103 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -565,6 +567,32 @@ describe("tool inventory", () => {
           readOnlyHint: false,
           destructiveHint: true,
           idempotentHint: false,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      /**
+       * A person's comment and edit from the In this thread card: app-only, recorded under the
+       * person. Idempotent: a comment names its retry key, an edit the values it started from.
+       */
+      {
+        name: "comment_from_view",
+        annotations: {
+          title: "Comment (from a view)",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      {
+        name: "edit_from_view",
+        annotations: {
+          title: "Edit (from a view)",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
           openWorldHint: false,
         },
         hasOutputSchema: true,
@@ -1393,6 +1421,10 @@ describe("tool response shapes (31/31)", () => {
           // CON-3 has no pull request of its own, and none in its subtree.
           pullRequests: [],
           subtreePullRequests: [],
+          // What the In this thread card shows and edits: the description, the comments, the person.
+          description: "Root of the contract fixture tree",
+          comments: { total: 0, latest: [] },
+          person: null,
           // When the card was read: the snapshot time its Refresh reads again.
           asOf: ISO,
         },
@@ -2122,6 +2154,10 @@ describe("tool response shapes (31/31)", () => {
       // visibility) and through the views in test/mcp-views-ticket.test.ts and -queue.test.ts.
       "approve_gate_from_view",
       "request_changes_from_view",
+      // A person's comment and edit from the In this thread card: pinned in
+      // test/mcp-view-thread-actions.test.ts (actor, retry, stale base, visibility).
+      "comment_from_view",
+      "edit_from_view",
       "list_statuses",
       "list_kinds",
       "update_statuses",
