@@ -118,7 +118,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 35 &&
+    readOnly.length === 36 &&
       [
         "integration_read",
         "inbox",
@@ -175,8 +175,10 @@ try {
         "list_ideas",
         "get_idea",
         "list_horizons",
+        // What changed on a conversation's followed items: the tracker is never written.
+        "thread_snapshot",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 35 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 36 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1021,7 +1023,8 @@ try {
   // Integration read/write/configure add three workspace-targetable tools, 77, and attention, 78.
   // set_branch records a ticket's branch in one workspace, 79, and checkpoint writes one
   // ticket's worklog and branch, 80, and convert_to_idea turns one workspace's ticket into an idea, 81, and import_idea creates one in a workspace from a file, 82.
-  assert(wsTargetable.length === 82, `82 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // thread_snapshot and mark_thread_read read and acknowledge one workspace's followed items, 84.
+  assert(wsTargetable.length === 84, `84 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these two
   // away from the model: both declare MCP Apps visibility ["app"] and take no actor.
   for (const name of ["approve_gate_from_view", "request_changes_from_view"]) {
