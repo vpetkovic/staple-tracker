@@ -372,7 +372,8 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by Autopilot initiative progress: 20 -> 21. The current ticket counts for a scope.
     // GOLDEN, moved by the Add workspace dialog: 21 -> 24. The folder listing, the verdict and the Find job; see the comment above them.
     // GOLDEN, moved by the unified workflow's feature reads: 24 -> 27. A plain epic as a feature, a rail row and the rail's read; see the comment above them.
-    expect(proofs).toHaveLength(27);
+    // GOLDEN, moved by a plain epic's not-started state: 27 -> 28. The plain epic's derived state; see the comment above it.
+    expect(proofs).toHaveLength(28);
   });
 
   it("names the same seventeen workspace verdicts as core, in the same order", () => {

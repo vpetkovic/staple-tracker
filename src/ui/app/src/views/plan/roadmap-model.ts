@@ -116,8 +116,9 @@ export function sectionHolds(plan: Pick<PlanData, "ideas" | "horizons" | "featur
   return rows.ideas.length > 0 || rows.features.length > 0;
 }
 
-/** "Dec 1 → Jan 9", "from Dec 1": a plain epic's window as its work ran; empty before any started. */
+/** "Dec 1 → Jan 9", "from Dec 1": a plain epic's window as its work ran; empty before any started, and while it is not started. */
 export function featureWindow(feature: Pick<PlainEpicFeatureData, "actual" | "state">, day: (iso: string) => string): string {
+  if (feature.state === "not_started") return "";
   const { start, end } = feature.actual;
   if (start && end && feature.state === "shipped") return `${day(start)} → ${day(end)}`;
   if (start) return `from ${day(start)}`;

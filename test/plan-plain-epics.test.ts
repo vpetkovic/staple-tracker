@@ -97,8 +97,17 @@ describe("a plain epic as a feature", () => {
     const self = epic("Itself in progress");
     task("Backlog under it", self);
     store.updateIssue(self, { status: "in_progress", assignee: "agent" }, "agent");
+    // A task started and then blocked has begun: its epic is started, as its "from" day says.
+    const stuck = epic("Started then blocked");
+    const stuckTask = task("Stuck task", stuck);
+    task("Next task", stuck);
+    store.updateIssue(stuckTask, { status: "in_progress", assignee: "agent" }, "agent");
+    store.updateIssue(stuckTask, { status: "blocked" }, "agent");
     for (const title of ["Untouched", "Cancelled and backlog work", "Blocked epic"]) expect(byTitle(title)?.state, title).toBe("not_started");
-    for (const title of ["Partly done", "In progress below", "In review below", "Itself in progress"]) expect(byTitle(title)?.state, title).toBe("started");
+    for (const title of ["Partly done", "In progress below", "In review below", "Itself in progress", "Started then blocked"]) expect(byTitle(title)?.state, title).toBe("started");
+    expect(byTitle("Started then blocked")?.actual.start).not.toBeNull();
+    // The detail's one-epic read agrees with the list for every epic.
+    for (const feature of plan.plainEpics()) expect(plan.plainEpicState(feature.id), feature.title).toBe(feature.state);
     // The detail's read is the same derivation, one epic at a time.
     expect(plan.plainEpicState(store.getIssue(untouched)!.id)).toBe("not_started");
     expect(plan.plainEpicState(store.getIssue(partly)!.id)).toBe("started");
@@ -310,6 +319,15 @@ describe("the rail's started features", () => {
     store.db.prepare("UPDATE issues SET checkout_agent = 'agent' WHERE identifier = ?").run(active);
     stale();
     expect(plan.allStartedFeatures().map((feature) => feature.title)).not.toContain("Underway");
+  });
+
+  it("does not count an epic's own status as work moving: only a leaf being worked or claimed is", () => {
+    const set = begun("Set by hand");
+    stale();
+    // A person moves the epic itself to in progress; nothing under it is being worked.
+    store.db.prepare("UPDATE issues SET status = 'in_progress', updated_at = '2026-09-01T00:00:00.000Z' WHERE identifier = ?").run(set);
+    expect(byTitle("Set by hand")?.state).toBe("started");
+    expect(plan.allStartedFeatures()).toEqual([]);
   });
 
   it("leaves a moving sub-feature to a started feature above it, which its work moves too", () => {

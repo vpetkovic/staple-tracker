@@ -551,17 +551,20 @@ const UNDERWAY_CATEGORIES: ReadonlySet<StatusCategory> = new Set(["active", "rev
 
 /**
  * A plain epic's state from the epic and everything beneath it (`subtree`, the epic first): done
- * ships it and cancelled drops it; open, it is `started` once any of it is done or underway (the
- * epic itself counts, so an epic a person moved to in progress is started), else `not_started`.
- * Cancelled work beneath it never starts it.
+ * ships it and cancelled drops it; open, it is `started` once work under it has begun, else
+ * `not_started`. Begun: anything beneath it done, underway, or ever started (a task started and
+ * then blocked has begun), or the epic itself underway, as a person may move it. Cancelled work
+ * beneath it never starts it.
  */
-function plainEpicStateOf(subtree: readonly WorkRow[], categoryOf: (status: string) => StatusCategory | null): PlainEpicState {
+function plainEpicStateOf(subtree: ReadonlyArray<Pick<WorkRow, "status" | "started_at">>, categoryOf: (status: string) => StatusCategory | null): PlainEpicState {
   const own = categoryOf(subtree[0]!.status);
   if (own === "done") return "shipped";
   if (own === "cancelled") return "dropped";
-  const begun = subtree.some((row, index) => {
+  if (own !== null && UNDERWAY_CATEGORIES.has(own)) return "started";
+  const begun = subtree.slice(1).some((row) => {
     const category = categoryOf(row.status);
-    return category !== null && (UNDERWAY_CATEGORIES.has(category) || (index > 0 && category === "done"));
+    if (category === "cancelled") return false;
+    return row.started_at !== null || category === "done" || (category !== null && UNDERWAY_CATEGORIES.has(category));
   });
   return begun ? "started" : "not_started";
 }
@@ -1408,18 +1411,31 @@ export class PlanStore {
   }
 
   /**
-   * An epic's state as a feature with no plan record (`PlainEpicState`), from the plan's facts: what
-   * its detail says while the unified workflow is on, so its page and drawer read the state the
-   * Roadmap lists. Null for anything that is not an epic without a plan record, and while planning
-   * is not set up.
+   * An epic's state as a feature with no plan record (`PlainEpicState`): what its detail says while
+   * the unified workflow is on, so its page and drawer read the state the Roadmap lists. One read of
+   * the epic and the tickets beneath it (as `work()` reads them: the plan's own kinds left out, and
+   * what lies under them), never the whole plan. Null for anything that is not an epic without a
+   * plan record, and while planning is not set up.
    */
   plainEpicState(issueId: string): PlainEpicState | null {
     return this.store.readScope(() => {
       if (!this.enabled()) return null;
-      const { work, byId, categoryOf } = this.facts();
-      const row = work.rows.get(issueId);
-      if (!row || row.kind !== PROMOTED_KIND || byId.has(issueId)) return null;
-      return plainEpicStateOf(this.subtree(issueId, work.children).map((id) => work.rows.get(id)!), categoryOf);
+      const rows = this.store
+        .stmt(
+          `WITH RECURSIVE under(id) AS (SELECT id FROM issues WHERE id = ? AND kind = '${PROMOTED_KIND}' AND plan_maturity IS NULL
+             UNION SELECT issues.id FROM issues JOIN under ON issues.parent_id = under.id)
+           SELECT issues.id, issues.kind, issues.status, issues.parent_id, issues.started_at FROM issues JOIN under ON issues.id = under.id`,
+        )
+        .all(issueId) as unknown as Array<Pick<WorkRow, "id" | "kind" | "status" | "parent_id" | "started_at">>;
+      const root = rows.find((row) => row.id === issueId);
+      if (!root) return null;
+      const children = new Map<string, string[]>();
+      for (const row of rows) {
+        if (row.id === issueId || isPlanKind(row.kind) || row.parent_id === null) continue;
+        children.set(row.parent_id, [...(children.get(row.parent_id) ?? []), row.id]);
+      }
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      return plainEpicStateOf(this.subtree(issueId, children).map((id) => byId.get(id)!), (status) => this.store.categoryOf(status));
     });
   }
 
@@ -1498,7 +1514,7 @@ export class PlanStore {
 
   /**
    * Every started feature the rail lists, newest activity first; `startedFeatures` caps it. Only a
-   * feature whose work is moving is listed: open work under it in progress, in review or awaiting
+   * feature whose work is moving is listed: an open leaf under it in progress, in review or awaiting
    * approval, or checked out, or any change under it in the last `RAIL_ACTIVITY_DAYS` days. A
    * started feature with nothing moving (stalled since long ago) is left to Features. One beneath
    * another listed feature (a record or a plain epic, at any depth) is that one's work and is left
@@ -1512,11 +1528,12 @@ export class PlanStore {
       const { rolledWork, rolledPlanned, rolledDelivered } = this.rollup(facts);
       const plain = this.plainEpics();
       const since = new Date(this.clock().getTime() - RAIL_ACTIVITY_DAYS * 86_400_000).toISOString();
-      /** Open work under it underway or checked out. */
+      /** An open leaf under it underway or checked out: a ticket being worked, not a status set on a parent. */
       const underway = (roots: Iterable<string>): boolean => {
         for (const root of roots) {
           if (!work.rows.has(root)) continue;
           for (const id of this.subtree(root, work.children)) {
+            if ((work.children.get(id) ?? []).length > 0) continue;
             const row = work.rows.get(id)!;
             const category = categoryOf(row.status);
             if (category === "done" || category === "cancelled") continue;

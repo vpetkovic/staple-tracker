@@ -204,12 +204,16 @@ describe("the State track", () => {
       row("sub-b", top.issue.id, "backlog", "epic"),
       row("b-1", "sub-b", "done"),
       row("b-2", "sub-b", "backlog"),
+      row("sub-c", top.issue.id, "blocked", "epic"),
+      { ...row("c-1", "sub-c", "blocked"), issue: issue({ id: "c-1", identifier: "C-1", parentId: "sub-c", status: "blocked", startedAt: "2026-12-10T09:00:00Z" }) },
     ];
     const sections = featureWorkSections(top, rows, null, categoryOf);
     const sub = (id: string) => sections.find((section) => section.id === id)!;
     expect(sub("sub-a").sub?.state).toBe("not_started");
     expect(sub("sub-a").standing).toBe("Not started · 1 task");
     expect(sub("sub-b").sub?.state).toBe("started");
+    // Started and then blocked has begun.
+    expect(sub("sub-c").sub?.state).toBe("started");
     // Rows that do not hold the feature cannot see beneath a sub-epic: its status alone says.
     const shallow = featureWorkSections({ ...top, children: [rows[1]!.issue] }, undefined, null, categoryOf);
     expect(shallow.find((section) => section.id === "sub-a")?.sub?.state).toBe("started");

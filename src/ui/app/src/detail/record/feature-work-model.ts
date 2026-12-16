@@ -130,9 +130,9 @@ const UNDERWAY: ReadonlySet<StatusCategory> = new Set(["active", "review", "gate
 
 /**
  * A plain sub-epic's state as the plan derives it (core/plan-store.ts `plainEpicStateOf`): done
- * ships, cancelled drops; open, it is started once anything under it is done or underway, or it is
- * itself, else not started. `under` is what the page's rows hold beneath it; null when the rows do
- * not reach that far, and then only its own status says (open is started).
+ * ships, cancelled drops; open, it is started once anything under it is done, underway or ever
+ * started, or it is itself underway, else not started. `under` is what the page's rows hold beneath
+ * it; null when the rows do not reach that far, and then only its own status says (open is started).
  */
 function plainState(category: StatusCategory, under: readonly IssueRow[] | null, categoryOf: (status: string) => StatusCategory): FeatureState {
   if (category === "done") return "shipped";
@@ -140,7 +140,7 @@ function plainState(category: StatusCategory, under: readonly IssueRow[] | null,
   if (under === null || UNDERWAY.has(category)) return "started";
   return under.some((row) => {
     const at = categoryOf(row.issue.status);
-    return at === "done" || UNDERWAY.has(at);
+    return at !== "cancelled" && (row.issue.startedAt !== null || at === "done" || UNDERWAY.has(at));
   })
     ? "started"
     : "not_started";

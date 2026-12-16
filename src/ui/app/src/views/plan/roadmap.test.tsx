@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import type { HorizonData, IdeaData, PlainEpicFeatureData, PlanData } from "@/lib/plan-types";
 import { foldAll, HorizonsBoard } from "./HorizonsLens";
 import { focusPlan } from "./plan-focus";
-import { hasFeatures, notScheduledCount, plainEpicTree, sectionHolds, withPlainEpics, workspaceSummary } from "./roadmap-model";
+import { featureWindow, hasFeatures, notScheduledCount, plainEpicTree, sectionHolds, withPlainEpics, workspaceSummary } from "./roadmap-model";
 import { TrackGlyph, trackBars } from "./TrackGlyph";
 import { lensHolds } from "./plan-model";
 import { PlanLens } from "./PlanView";
@@ -134,6 +134,9 @@ describe("the roadmap model", () => {
     expect(row).toContain("data-plan-no-plan");
     expect(text(row)).toContain("Not started");
     expect(text(row)).not.toMatch(/\d+%/);
+    // An epic a person moved by hand and back keeps its start day; a row not started never shows a window.
+    expect(featureWindow({ state: "not_started", actual: { start: "2026-12-01T10:00:00.000Z", end: null } }, (iso) => iso.slice(0, 10))).toBe("");
+    expect(featureWindow({ state: "started", actual: { start: "2026-12-01T10:00:00.000Z", end: null } }, (iso) => iso.slice(0, 10))).toBe("from 2026-12-01");
   });
 
   it("sums a workspace and says when it has nothing", () => {
