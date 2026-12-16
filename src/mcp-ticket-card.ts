@@ -30,7 +30,7 @@ import type { WorkspaceStore } from "./core/store.js";
 import type { LinkedPullRequest } from "./core/integrations/link-store.js";
 import { checksPhrase, type SubtreePullRequest, subtreePullRequests } from "./core/subtree-pull-requests.js";
 import { branchPointer, ticketBranch } from "./core/ticket-branch.js";
-import type { GateDecision, IssueGate, QueuedBy } from "./core/types.js";
+import { nowIso, type GateDecision, type IssueGate, type QueuedBy } from "./core/types.js";
 import { DECISION_VIEWS } from "./mcp-view-actions.js";
 
 export { branchPointer };
@@ -75,6 +75,8 @@ export interface TicketCard {
   pullRequests: LinkedPullRequest[];
   /** A parent's pull requests and every descendant's (core/subtree-pull-requests.ts); null on a ticket with no children. */
   subtreePullRequests: SubtreePullRequest[] | null;
+  /** When this was read: the card's snapshot time, which its Refresh reads again. */
+  asOf: string;
 }
 
 /**
@@ -128,7 +130,7 @@ function cardBranch(store: WorkspaceStore, issueId: string): TicketCard["branch"
 }
 
 /** Everything the ticket card shows, for one ticket. */
-export function ticketCard(store: WorkspaceStore, ref: string, uiBase: string | null = stapleUiBase()): TicketCard {
+export function ticketCard(store: WorkspaceStore, ref: string, uiBase: string | null = stapleUiBase(), now: string = nowIso()): TicketCard {
   const issue = store.getIssue(ref);
   const status = store.getStatuses().find((candidate) => candidate.id === issue.status);
   const kind = store.getKinds().find((candidate) => candidate.id === issue.kind);
@@ -182,6 +184,7 @@ export function ticketCard(store: WorkspaceStore, ref: string, uiBase: string | 
     actions: { approve: gate?.state === "pending", requestChanges: gate?.state === "pending" },
     pullRequests: store.externalLinks().pullRequests([issue.id]).get(issue.id) ?? [],
     subtreePullRequests: subtreePullRequests(store, issue.id),
+    asOf: now,
   };
 }
 

@@ -19,16 +19,28 @@ inside `staple-cli`, and `staple mcp` serves them once your agent is
 
 ## The three views
 
-The screenshots come from separate fictional demo workspaces, so the same
-ticket number can name different tickets from one picture to the next.
+The screenshots come from fictional demo workspaces, so the same ticket number
+can name different tickets from one picture to the next.
+
+The three cards share one layout. The bar names the card and carries its tools:
+the time the card was read (**as of 14:32**, just the time on a narrow card) is
+its Refresh button, and Open in Staple sits beside it when the web UI is
+configured. Rows sit on thin dividers; only what needs you, such as a pending
+gate, gets a tinted area. Time spent and the estimate are figures, never a bar,
+and time past the estimate is red. Secondary detail folds away and opens in
+place: everything in a folded section is already in the card, so opening it
+asks your client nothing. Every button and section is reachable with Tab, Enter
+and Space, on a phone-width card and a wide one, in light and dark themes.
 
 ### Ticket card: `show_ticket`
 
-![The ticket card for DEM-5 Gift cards: awaiting approval, a pending gate waiting on mira.lane with Approve and Request changes buttons, two acceptance criteria, time against the estimate and Open in Staple](../site/static/img/screens/mcp-ticket-light.webp)
+![The ticket card for REL-7 Resolve edit conflicts on reconnect: awaiting approval, the acceptance criteria on the left and, beside them, a tinted pending gate waiting on Mira Lane with Approve and Request changes, and a folded Details line with the branch](../site/static/img/screens/mcp-ticket-light.webp)
 
-One ticket: its status, kind, priority and assignee, the acceptance criteria with
-their marks, the gate and who it waits on, the current attempt, the branch it is
-on, and time spent against the estimate.
+One ticket: its status, kind, priority and assignee, then the decision beside
+what it is about: the gate and who it waits on next to the acceptance criteria
+with their marks and the pull requests (on a narrow card the decision comes
+first). **Details** folds away the current attempt, the branch it is on, the time
+spent and the estimate.
 
 - While a gate is pending, **Approve** and **Request changes** answer it, as you.
   Your client asks you first, and the decision is recorded under your name, not
@@ -52,32 +64,37 @@ without an extra call.
 
 ### Progress: `show_progress`
 
-![The progress view for DEM-1 Retry failed card payments: Live, updated a few seconds ago, 34s of a 3h estimate, and a timeline of the attempt with three milestones and two comments](../site/static/img/screens/mcp-progress-light.webp)
+![The progress view for REL-4 Debounce the file watcher: the newest milestone, Burst test passes at 500 files, recorded 18 minutes before the snapshot, then time spent 1h 06m beside a 3h estimate, 3 milestones, the last activity, and the activity newest first with two earlier entries folded](../site/static/img/screens/mcp-progress-light.webp)
 
-How one ticket's current attempt is going: its status, the agent, a timeline of
-the milestones it recorded and the comments it posted, time against the estimate,
-and its last activity.
+How one ticket's current attempt is going. It leads with the newest milestone
+and how long before the snapshot it was recorded, then the figures: time spent
+beside the estimate, milestones recorded and the last activity. The activity
+below reads newest first; older entries the card holds fold into **N earlier
+entries**, and the card says how many older ones it left out.
 
-The view shows the attempt as it stood when the agent called it. **Refresh**
-reads it again through your client. Some clients, T3 Code among them, ask you
+The view shows the attempt as it stood when the agent called it. The snapshot
+time in the bar (**Refresh**) reads it again through your client. Some clients, T3 Code among them, ask you
 before every call a view makes, so the views never call anything on their own:
 nothing asks you unless you click.
 
 If a read fails the view says why, in your client's words, and when it last read.
-There is no Refresh once the client has closed the view, or in a client that
-does not let views call tools.
+The footer says whether the attempt is open. There is no Refresh once the client
+has closed the view, or in a client that does not let views call tools: the time
+then shows as plain text.
 
 ### The queue: `show_queue`
 
-![The queue view in lanes: Ready with DEM-5 marked next and a Take button on each row, Gated with the epic Gift cards waiting on mira.lane and an Approve button, In progress with two tickets, their agents and milestones, and one blocked ticket at the bottom](../site/static/img/screens/mcp-queue-light.webp)
+![The queue card: REL-6 marked Next with Take, Waiting on a person with the gate on REL-7 and Approve, Ready after that with numbered rows and quiet Take buttons, then folded In progress, Blocked and Not takeable lines](../site/static/img/screens/mcp-queue-light.webp)
 
-The [pickup queue](queue.md) in lanes: **Ready** in pickup order, **Gated** with
-the person each gate waits on, and **In progress** with who holds each ticket and
-how its attempt is going. Blocked work is counted at the bottom. `scope` narrows
-the lanes to one epic or milestone.
+The [pickup queue](queue.md), leading with what needs you: the **Next** ticket,
+then **Waiting on a person** with the gates and who each waits on, then **Ready
+after that** in pickup order. **In progress** (who holds each ticket, how its
+attempt is going), **Blocked** and **Not takeable now** fold away, their summary
+line naming the tickets. `scope` narrows the card to one epic or milestone.
 
-- The first ready row is what `staple queue next` and `next_task` answer, and every
-  row they step over shows in Gated, In progress or the blocked line.
+- The Next ticket is what `staple queue next` and `next_task` answer, and every
+  row they step over shows under Waiting on a person, In progress, Blocked or Not
+  takeable now.
 - **Take** on a ready row posts "Work DEM-5" into the conversation as your
   message (the client asks you first). The agent that reads it takes the ticket.
   The view claims nothing itself.
@@ -86,9 +103,11 @@ the lanes to one epic or milestone.
   the queue", and redraws the lanes from the approval's answer. A gate someone sent back from the card
   says so on its row.
 - Under `queue.policy = strict` only the row checkout accepts now has a Take
-  button; the others say which row they wait for.
+  button; the others say which row they wait for. Strict order is checked
+  against the whole plan: when `scope` hides the row checkout takes first, the
+  card names it as Next, outside this view, and offers no Take at all.
 
-**Refresh** reads the lanes again.
+The snapshot time in the bar (**Refresh**) reads the queue again.
 
 ## Your clicks are recorded as you
 

@@ -12,7 +12,10 @@
  * record the person (the machine's humanName, else the gate's owner), never the server's
  * STAPLE_AGENT, and answer with the card the view redraws from; Open in Staple asks the host
  * to open the web UI's deep link. Each write is checked in the workspace afterwards, not only
- * on screen.
+ * on screen. The decision sits beside the criteria on a wide card and before them on a narrow
+ * one; Details (attempt, branch, time spent, estimate) folds away and opens without a call;
+ * the snapshot time is Refresh, which reads show_ticket once on a click; Tab reaches every
+ * control at 360px and 720px in both themes.
  *
  * The browser half is skipped, saying why, when this machine has no Chromium for
  * playwright-core (and fails in CI instead). The protocol half always runs.
@@ -28,7 +31,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { updateConfig } from "../src/config/file.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
-import { MCP_APPS_EXTENSION, expectPainted, loadView, measurePaint, renderView, type RenderedView } from "./fixtures/mcp-apps-harness.js";
+import { MCP_APPS_EXTENSION, expectPainted, keyboardSweep, loadView, measurePaint, renderView, type RenderedView } from "./fixtures/mcp-apps-harness.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
 const reason = browserSkipReason("mcp-views-ticket", { requireUiBundle: false });
@@ -53,6 +56,8 @@ const refs = {
   sendBackGate: "",
   /** An epic with a pending gate, approved through a host that drops the card from the answer. */
   rereadFails: "",
+  /** An epic with a pending gate nobody decides: the layout and keyboard checks read it. */
+  pending: "",
   /** A todo task nobody holds, for checkout_task. */
   free: "",
   /** A done task: its criteria read as met. */
@@ -115,6 +120,7 @@ beforeAll(async () => {
     ["approveGate", "Checkout redesign"],
     ["sendBackGate", "Gift cards"],
     ["rereadFails", "Loyalty points"],
+    ["pending", "Store credit"],
   ] as const) {
     const epic = s.createIssue({ title, kind: "epic", acceptanceCriteria: ["Works on a phone"] });
     s.createIssue({ title: `${title}: first step`, parent: epic.identifier });
@@ -181,6 +187,9 @@ describe("the ticket card over MCP", () => {
         actions: { approve: false, requestChanges: false },
       },
     });
+    // The card's snapshot time, which its Refresh reads again.
+    const asOf = (result.structuredContent as { ticket: { asOf: string } }).ticket.asOf;
+    expect(Math.abs(Date.parse(asOf) - Date.now())).toBeLessThan(60_000);
   });
 
   it("marks a done ticket's criteria met, and offers the gate buttons only while a gate is pending", async () => {
@@ -229,9 +238,9 @@ describe("the ticket card over MCP", () => {
 });
 
 describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
-  async function card(ref: string, theme: "light" | "dark" = "light"): Promise<RenderedView> {
+  async function card(ref: string, theme: "light" | "dark" = "light", width = WIDTH): Promise<RenderedView> {
     const client = await connect({ apps: true });
-    return renderView(browser!, client, await loadView(client, "show_ticket", { ref }), { theme, width: WIDTH });
+    return renderView(browser!, client, await loadView(client, "show_ticket", { ref }), { theme, width });
   }
 
   for (const theme of ["light", "dark"] as const) {
@@ -241,12 +250,22 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
         expectPainted(await measurePaint(view), theme, WIDTH);
         const article = view.frame.locator('[data-view="ticket"]');
         expect(await article.getAttribute("data-ticket")).toBe(refs.worked);
+        // Details is folded; its line says what is in it, and opening it reads nothing.
+        const details = view.frame.locator('details[data-key="details"]');
+        expect(await details.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false);
+        expect(await details.locator("summary").innerText()).toContain("attempt #1 · fix/payment-retry");
+        await details.locator("summary").click();
         const shown = await article.innerText();
         expect(shown).toContain("Retry failed card payments");
         expect(shown).toContain("In Progress");
         expect(shown).toContain("fix/payment-retry");
         expect(shown).toContain("9c41d07");
         expect(shown).toContain("#1 · pat · running");
+        // Time spent and the estimate are figures, never a bar.
+        expect(shown).toMatch(/Time spent\s+\d+s/);
+        expect(shown).toMatch(/Estimate\s+3h/);
+        expect(await view.frame.locator(".ticket-bar, [role=meter]").count()).toBe(0);
+        expect((await view.record()).toolCalls).toEqual([]);
         expect(await view.frame.locator("[data-criterion]").count()).toBe(3);
         // No gate on this ticket, so no gate buttons.
         expect(await view.frame.locator('[data-action="approve"], [data-action="request-changes"]').count()).toBe(0);
@@ -374,6 +393,7 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
     try {
       await view.frame.locator('[data-view="ticket"]').waitFor();
       expectPainted(await measurePaint(view), "light", WIDTH);
+      await view.frame.locator('details[data-key="details"] > summary').click();
       expect(await view.frame.locator("[data-attempt]").innerText()).toContain(`#1 · ${AGENT} · running`);
       await view.page.waitForTimeout(1_500);
       expect((await view.record()).toolCalls).toEqual([]);
@@ -381,4 +401,69 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
       await view.context.close();
     }
   });
+  it("puts the decision beside the criteria on a wide card and before them on a narrow one", async () => {
+    for (const width of [360, 720]) {
+      const view = await card(refs.pending, "light", width);
+      try {
+        expectPainted(await measurePaint(view), "light", width);
+        const decide = (await view.frame.locator(".ticket-decide").boundingBox())!;
+        const criteria = (await view.frame.locator('[aria-label="Acceptance criteria"]').boundingBox())!;
+        expect(await view.frame.locator('.ticket-decide [data-gate="pending"] [data-action="approve"]').count()).toBe(1);
+        if (width === 720) {
+          // Side by side: the decision to the right, level with the criteria.
+          expect(decide.x).toBeGreaterThan(criteria.x + criteria.width - 1);
+          expect(Math.abs(decide.y - criteria.y)).toBeLessThan(24);
+        } else {
+          // Stacked: the decision first.
+          expect(decide.y + decide.height).toBeLessThanOrEqual(criteria.y);
+        }
+      } finally {
+        await view.context.close();
+      }
+    }
+  });
+
+  it("the snapshot time is Refresh: one show_ticket read on a click, and the card redraws from it", async () => {
+    const view = await card(refs.worked);
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      const snapshot = view.frame.locator('[data-action="refresh"]');
+      const before = await snapshot.getAttribute("data-snapshot");
+      expect(await snapshot.getAttribute("aria-label")).toMatch(/^Refresh\. Snapshot read at /);
+      await view.page.waitForTimeout(1_100);
+      expect((await view.record()).toolCalls).toEqual([]);
+      await snapshot.click();
+      await expect.poll(async () => view.frame.locator('[data-action="refresh"]').getAttribute("data-snapshot")).not.toBe(before);
+      expect((await view.record()).toolCalls).toEqual(["show_ticket"]);
+    } finally {
+      await view.context.close();
+    }
+  });
+
+  for (const width of [360, 720]) {
+    for (const theme of ["light", "dark"] as const) {
+      it(`reaches every control by keyboard at ${width}px in the ${theme} theme, with a visible focus ring, and reads nothing`, async () => {
+        const view = await card(refs.pending, theme, width);
+        try {
+          expectPainted(await measurePaint(view), theme, width);
+          const sweep = await keyboardSweep(view);
+          expect(sweep.missed).toEqual([]);
+          expect(sweep.unringed).toEqual([]);
+          for (const action of ["refresh", "open", "approve", "request-changes"]) expect(sweep.reached.some((id) => id.endsWith(`:${action}`)), action).toBe(true);
+          // The send-back form is reachable too, and Escape closes it back onto its button.
+          await view.frame.locator('[data-action="request-changes"]').focus();
+          await view.page.keyboard.press("Enter");
+          await view.frame.locator("[data-note-field]").waitFor();
+          expect(await view.frame.evaluate(() => document.activeElement?.hasAttribute("data-note-field"))).toBe(true);
+          const field = await view.frame.locator("[data-note-field]").evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+          if (width === 360) expect(field).toBeGreaterThanOrEqual(16);
+          await view.page.keyboard.press("Escape");
+          await expect.poll(() => view.frame.evaluate(() => document.activeElement?.getAttribute("data-action"))).toBe("request-changes");
+          expect((await view.record()).toolCalls).toEqual([]);
+        } finally {
+          await view.context.close();
+        }
+      });
+    }
+  }
 });

@@ -12,7 +12,10 @@
  * approve_gate_from_view through the host, which records the person (the machine's
  * humanName), never the server's STAPLE_AGENT, and answers with the lanes, so the released work
  * shows as ready without a second call (a host may ask the person before every call). Each
- * write is checked in the workspace afterwards, not only on screen.
+ * write is checked in the workspace afterwards, not only on screen. The card leads with the
+ * next ticket, then the gates waiting on a person; In progress and Blocked fold away and open
+ * without a tool call; under strict a scoped card names the row checkout takes first, outside
+ * it, and offers no Take; Tab reaches every control at 360px and 720px in both themes.
  *
  * The browser half is skipped, saying why, when this machine has no Chromium for
  * playwright-core (and fails in CI instead). The protocol half always runs.
@@ -29,7 +32,7 @@ import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { updateConfig } from "../src/config/file.js";
 import type { QueueLanes } from "../src/mcp-queue.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
-import { MCP_APPS_EXTENSION, expectPainted, loadView, measurePaint, renderView, type RenderedView } from "./fixtures/mcp-apps-harness.js";
+import { MCP_APPS_EXTENSION, expectPainted, keyboardSweep, loadView, measurePaint, renderView, type RenderedView } from "./fixtures/mcp-apps-harness.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
 const reason = browserSkipReason("mcp-views-queue", { requireUiBundle: false });
@@ -386,9 +389,9 @@ describe("gates in the lanes", () => {
 });
 
 describe.skipIf(Boolean(reason))("the queue view in a host", () => {
-  async function queueView(theme: "light" | "dark" = "light", tool = "show_queue", args: Record<string, unknown> = {}): Promise<RenderedView> {
+  async function queueView(theme: "light" | "dark" = "light", tool = "show_queue", args: Record<string, unknown> = {}, width = WIDTH): Promise<RenderedView> {
     const client = await connect({ apps: true });
-    return renderView(browser!, client, await loadView(client, tool, args), { theme, width: WIDTH });
+    return renderView(browser!, client, await loadView(client, tool, args), { theme, width });
   }
 
   for (const theme of ["light", "dark"] as const) {
@@ -410,11 +413,29 @@ describe.skipIf(Boolean(reason))("the queue view in a host", () => {
         const gate = view.frame.locator(`[data-lane="gated"] [data-gate="${refs.gate}"]`);
         expect(await gate.innerText()).toContain("waiting on reviewer");
         expect(await gate.innerText()).toContain(`holds ${refs.gateChildren.join(", ")}`);
+        // The next ticket leads, then the gates waiting on a person, then the rest of Ready.
+        const order = await view.frame.evaluate(() =>
+          [...document.querySelectorAll("[data-view=queue] > section, [data-view=queue] > details")].map((part) => part.getAttribute("aria-label") ?? part.getAttribute("data-key")),
+        );
+        expect(order).toEqual(["Next ticket", "Waiting on a person", "Ready after the next ticket", "in-progress", "blocked"]);
+        // In progress and Blocked are folded, their facts in the summary line.
+        const inProgress = view.frame.locator('details[data-lane="in-progress"]');
+        expect(await inProgress.evaluate((details) => (details as HTMLDetailsElement).open)).toBe(false);
+        expect(await inProgress.locator("summary").innerText()).toContain(`pat ${refs.working}`);
+        expect(await view.frame.locator("[data-blocked] > summary").innerText()).toContain(`${refs.blocked} (by ${refs.first})`);
+        // Opening them reads nothing: the rows are already in the result.
+        await inProgress.locator("summary").click();
+        await view.frame.locator("[data-blocked] > summary").click();
         const working = view.frame.locator(`[data-lane="in-progress"] [data-row="${refs.working}"]`);
+        await working.waitFor();
         expect(await working.getAttribute("data-held-by")).toBe("pat");
         expect(await working.innerText()).toContain("2 milestones");
-        expect(await working.innerText()).toContain("Last: One clear decline message");
-        expect(await view.frame.locator("[data-blocked]").innerText()).toContain(`${refs.blocked} (by ${refs.first})`);
+        expect(await working.innerText()).toContain("latest: One clear decline message");
+        // Time spent is a figure beside the estimate, never a bar.
+        expect(await working.innerText()).toMatch(/\d+s spent, est\. 3h/);
+        expect(await view.frame.locator('[role="meter"], .queue-bar').count()).toBe(0);
+        expect(await view.frame.locator("[data-blocked-row]").innerText()).toContain(`Blocked by ${refs.first}`);
+        expect((await view.record()).toolCalls).toEqual([]);
       } finally {
         await view.context.close();
       }
@@ -494,6 +515,78 @@ describe.skipIf(Boolean(reason))("the queue view in a host", () => {
       expectLanesMatchResolver(await lanes(client));
     } finally {
       updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
+      await view.context.close();
+    }
+  });
+  it("under strict and scoped to work the plan does not reach first, names the row checkout takes, outside the view, and offers no Take", async () => {
+    withStore((store) => store.setSetting("queue.policy", "strict", "pat"));
+    try {
+      for (const theme of ["light", "dark"] as const) {
+        // The row checkout takes first, whole plan, as the payload names it (an earlier test may have released gated work).
+        const expected = (await lanes(await connect({ apps: true }), { scope: refs.scope })).expected!;
+        expect(expected.identifier).not.toBe(refs.scopeChild);
+        const view = await queueView(theme, "show_queue", { scope: refs.scope });
+        try {
+          expectPainted(await measurePaint(view), theme, WIDTH);
+          const next = view.frame.locator("[data-expected-outside]");
+          expect(await next.getAttribute("data-expected-outside")).toBe(expected.identifier);
+          expect(await next.innerText()).toContain(expected.title);
+          expect(await next.innerText()).toContain("Outside this view");
+          expect(await view.frame.locator('[data-action="take"]').count()).toBe(0);
+          expect(await view.frame.locator(`[data-row="${refs.scopeChild}"] [data-waits-for]`).innerText()).toBe(`after ${expected.identifier}`);
+          expect(await view.frame.locator("[data-expected]").innerText()).toContain(`checkout takes ${expected.identifier} ${expected.title} first, outside this view`);
+        } finally {
+          await view.context.close();
+        }
+      }
+    } finally {
+      withStore((store) => store.setSetting("queue.policy", "advisory", "pat"));
+    }
+  });
+
+  /** A gate still pending, whatever earlier tests approved: the keyboard checks reach its Approve. */
+  let pendingGate = "";
+  function ensurePendingGate(): void {
+    if (pendingGate) return;
+    withStore((store) => {
+      const epic = store.createIssue({ title: "Referral payouts", kind: "epic" });
+      store.createIssue({ title: "Pay out a referral credit", parent: epic.identifier, status: "todo" });
+      store.gateIssue(epic.identifier, { owner: "reviewer" }, "pat");
+      store.queue().mutate("add", { ref: epic.identifier }, "pat");
+      pendingGate = epic.identifier;
+    });
+  }
+
+  for (const width of [360, 720]) {
+    for (const theme of ["light", "dark"] as const) {
+      it(`reaches every control by keyboard at ${width}px in the ${theme} theme, with a visible focus ring, and reads nothing`, async () => {
+        ensurePendingGate();
+        const view = await queueView(theme, "show_queue", {}, width);
+        try {
+          expectPainted(await measurePaint(view), theme, width);
+          const sweep = await keyboardSweep(view);
+          expect(sweep.controls.length).toBeGreaterThan(6);
+          expect(sweep.missed).toEqual([]);
+          expect(sweep.unringed).toEqual([]);
+          for (const action of ["refresh", "take", "approve"]) expect(sweep.reached.some((id) => id.endsWith(`:${action}`)), action).toBe(true);
+          // Opening the disclosures from the keyboard made no tool call.
+          expect((await view.record()).toolCalls).toEqual([]);
+        } finally {
+          await view.context.close();
+        }
+      });
+    }
+  }
+
+  it("keeps keyboard focus in the card after Take: on the note that says it was sent", async () => {
+    const view = await queueView();
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      await view.frame.locator(`[data-row="${refs.second}"] [data-action="take"]`).focus();
+      await view.page.keyboard.press("Enter");
+      await view.frame.locator(`[data-row="${refs.second}"][data-taken]`).waitFor();
+      await expect.poll(() => view.frame.evaluate(() => document.activeElement?.hasAttribute("data-action-note") ?? false)).toBe(true);
+    } finally {
       await view.context.close();
     }
   });

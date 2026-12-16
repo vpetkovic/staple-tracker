@@ -7,19 +7,36 @@
  * `show_queue` declares it: hosts such as T3 Code ask the person before every call a view
  * makes, reads included, so the view reads nothing back on its own.
  *
+ * The card leads with the ticket a checkout takes next (under a strict queue the row checkout
+ * accepts, even when it is outside the scope on view), then the gates waiting on a person,
+ * then the rest of the ready rows in pickup order. In progress, Blocked and Not takeable fold
+ * away; opening one reads nothing, the rows are already in the result. The snapshot time in
+ * the bar is the Refresh control.
+ *
  * Take on a ready row posts "Work <REF>" into the thread as the person's message
  * (`ui/message`; the host confirms it first), which hands the ticket to the agent. Under a
  * strict queue only the row checkout accepts now offers Take. Approve on a gated row calls
  * the app-only `approve_gate_from_view` through the host (hidden from the model), which asks
  * the person before it runs it; the server records the approval under that person, not the
  * agent, and the view says so ("Approved DEMO-2 by Mira Lane · from the queue"). Its answer
- * carries the lanes after the approval, so the view redraws without a second call. Refresh
- * reads them again on a click.
+ * carries the lanes after the approval, so the view redraws without a second call. The
+ * snapshot time reads them again on a click.
  */
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import "../shared/base.css";
 import "./queue.css";
-import { h, resultText, startView, type ViewHost } from "../shared/runtime.js";
+import {
+  disclosure,
+  h,
+  icon,
+  mark,
+  replaceKeepingFocus,
+  resultText,
+  snapshotControl,
+  spentWords,
+  startView,
+  type ViewHost,
+} from "../shared/runtime.js";
 
 interface LaneRow {
   identifier: string;
@@ -74,8 +91,6 @@ interface Lanes {
   asOf: string;
 }
 
-/** A result that is not lanes (inbox, list_queue): the view reads the lanes itself. */
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -90,7 +105,6 @@ function read(result: CallToolResult): Lanes | null {
 
 const root = document.getElementById("view")!;
 
-/** Stored with an approval from the view, so the ticket's history says where it came from. */
 /** The app-only tool Approve calls: the server records the person, not the agent. */
 const APPROVE_TOOL = "approve_gate_from_view";
 
@@ -112,8 +126,10 @@ const state = {
   sent: new Set<string>(),
   /** A Refresh read is in flight. */
   refreshing: false,
-  /** Lanes a person unfolded. */
+  /** Lanes a person unfolded past the first rows. */
   unfolded: new Set<string>(),
+  /** Disclosures a person opened. */
+  open: new Set<string>(),
 };
 
 /** The arguments every follow-up read passes on: the same workspace and the same scope. */
@@ -136,15 +152,6 @@ function errorText(error: unknown): string {
   return text.replace(/^MCP error -?\d+:\s*/, "").trim() || "The host gave no reason.";
 }
 
-function duration(seconds: number): string {
-  const whole = Math.max(0, Math.round(seconds));
-  if (whole < 60) return `${whole}s`;
-  const minutes = Math.floor(whole / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest === 0 ? `${hours}h` : `${hours}h ${String(rest).padStart(2, "0")}m`;
-}
 
 let lastShown: Lanes | null = null;
 function rerender(host: ViewHost): void {
@@ -232,184 +239,292 @@ async function approve(host: ViewHost, group: GateGroup): Promise<void> {
   }
 }
 
-function rowHead(row: { identifier: string; title: string }, ...extra: Array<HTMLElement | null>): HTMLElement {
-  return h(
-    "p",
-    { class: "queue-row-head" },
-    h("span", { class: "queue-id view-mono" }, row.identifier),
-    ...extra,
-    h("span", { class: "queue-title" }, row.title),
-  );
+/** A row's ref and title, as plain text: in this card a row is read, not opened. */
+function rowHead(row: { identifier: string; title: string }, titleClass = "view-row-title"): HTMLElement {
+  return h("p", { class: "view-row-head" }, h("span", { class: "view-ref" }, row.identifier), " ", h("span", { class: titleClass }, row.title));
 }
 
-/** Where a row sits: its effective position, its plan row (or the unqueued band), its path. */
+/** Where a ready row comes from: its milestone and epics, or the band outside the plan. */
 function whereLine(row: LaneRow): string {
-  const parts = [`pos ${row.position}`, row.planPosition === null ? "unqueued" : `plan ${row.planPosition}`];
-  if (row.path.length > 0) parts.push(row.path.join(" › "));
-  return parts.join(" · ");
+  if (row.path.length > 0) return row.path.join(" › ");
+  return row.planPosition === null ? "Not in the plan order" : `Plan row ${row.planPosition}`;
+}
+
+/** Rows past {@link FOLDED_ROWS}: a Show more over what the result holds, else how many it left out. */
+function moreRows(host: ViewHost, key: string, shown: number, held: number, total: number): HTMLElement | null {
+  if (held > shown) {
+    const all = h("button", { class: "view-link", type: "button", "data-action": "show-all", "data-focus-key": `show-all:${key}` }, `Show ${held - shown} more`);
+    all.addEventListener("click", () => {
+      state.unfolded.add(key);
+      rerender(host);
+      // The button is gone; keep the keyboard on the first row it revealed.
+      const first = root.querySelector<HTMLElement>(`[data-lane-key="${key}"] [data-fold-start]`);
+      (first?.querySelector<HTMLElement>("button:not(:disabled)") ?? first)?.focus({ preventScroll: true });
+    });
+    return h("p", {}, all);
+  }
+  return total > shown ? h("p", { class: "view-note" }, `${total - shown} more not shown`) : null;
+}
+
+function takeButton(host: ViewHost, row: ReadyRow, primary: boolean): HTMLButtonElement {
+  const button = h(
+    "button",
+    {
+      class: `view-button ${primary ? "view-button-primary" : "view-button-quiet"}`,
+      type: "button",
+      "data-action": "take",
+      title: `Post “Work ${row.identifier}” into the thread as your message. The host asks first.`,
+      "aria-label": `Take ${row.identifier}`,
+    },
+    "Take",
+  );
+  button.disabled = state.busy;
+  button.addEventListener("click", () => void take(host, row));
+  return button;
+}
+
+/** What a ready row offers: Take, Sent once its message went, or what it waits for under strict. */
+function readyAction(lanes: Lanes, host: ViewHost, row: ReadyRow, primary: boolean): HTMLElement {
+  if (state.sent.has(row.identifier)) return h("span", { class: "queue-sent view-note", "data-sent": "", "data-tone": "ok" }, icon("check"), "Sent");
+  if (row.takeable) return takeButton(host, row, primary);
+  return h("span", { class: "queue-wait view-muted", "data-waits-for": lanes.expected?.identifier ?? "" }, `after ${lanes.expected?.identifier ?? "the next row"}`);
 }
 
 /**
- * A lane: its heading with the count of tickets, its items (folded past {@link FOLDED_ROWS}),
- * or an empty line. `itemTotal` is how many items the lane has in all (a gate group is one
- * item holding several tickets); the payload carries at most twenty.
+ * The next ticket: what checkout takes now. Under strict that is the expected plan row, which
+ * a scoped view may not hold; then the hero names it, offers no Take, and every row here waits.
  */
-function lane(
-  host: ViewHost,
-  key: string,
-  title: string,
-  count: number,
-  itemTotal: number,
-  items: HTMLElement[],
-  empty: string,
-): HTMLElement {
-  const unfolded = state.unfolded.has(key);
-  const visible = unfolded ? items : items.slice(0, FOLDED_ROWS);
-  const section = h(
-    "section",
-    { class: "queue-lane", "data-lane": key, "aria-label": title },
-    h("h2", { class: "queue-heading" }, title, h("span", { class: "view-muted queue-count", "data-count": String(count) }, String(count))),
-    visible.length > 0 ? h("ul", { class: "queue-rows" }, ...visible) : h("p", { class: "queue-empty view-muted" }, empty),
-  );
-  const hidden = itemTotal - visible.length;
-  if (hidden > 0) {
-    if (items.length > visible.length) {
-      const all = h("button", { class: "queue-more", type: "button", "data-action": "show-all" }, `Show ${items.length - visible.length} more`);
-      all.addEventListener("click", () => {
-        state.unfolded.add(key);
-        rerender(host);
-      });
-      section.append(all);
-    } else {
-      section.append(h("p", { class: "queue-empty view-muted" }, `${hidden} more not shown`));
-    }
+function hero(lanes: Lanes, host: ViewHost): HTMLElement {
+  const expected = lanes.expected;
+  const outside = lanes.policy === "strict" && expected !== null && !lanes.ready.some((row) => row.identifier === expected.identifier);
+  if (outside) {
+    return h(
+      "section",
+      { class: "view-hero", "data-lane": "ready", "aria-label": "Next ticket", "data-expected-outside": expected.identifier },
+      h("p", { class: "view-hero-head" }, h("span", { class: "view-badge" }, "Next"), " ", h("span", { class: "view-ref" }, expected.identifier), " ", h("span", { class: "view-hero-title" }, expected.title)),
+      h("p", { class: "view-hero-meta" }, "Outside this view · checkout takes it before anything here"),
+    );
   }
-  return section;
+  const first = lanes.ready[0];
+  if (!first) {
+    return h("section", { class: "view-hero", "data-lane": "ready", "aria-label": "Next ticket" }, h("p", { class: "view-hero-meta queue-empty" }, "Nothing is ready to take."));
+  }
+  const sent = state.sent.has(first.identifier);
+  return h(
+    "section",
+    { class: "view-hero", "data-lane": "ready", "aria-label": "Next ticket" },
+    h(
+      "div",
+      { class: "queue-hero-row", "data-row": first.identifier, "data-next": "", ...(sent ? { "data-taken": "" } : {}) },
+      h("p", { class: "view-hero-head" }, h("span", { class: "view-badge" }, "Next"), " ", h("span", { class: "view-ref" }, first.identifier), " ", h("span", { class: "view-hero-title" }, first.title)),
+      h("p", { class: "view-hero-meta" }, whereLine(first)),
+      h("div", { class: "view-row-act" }, readyAction(lanes, host, first, true)),
+    ),
+  );
 }
 
-function readyLane(lanes: Lanes, host: ViewHost): HTMLElement {
-  const items = lanes.ready.map((row, index) => {
-    const sent = state.sent.has(row.identifier);
-    let action: HTMLElement;
-    if (sent) {
-      action = h("span", { class: "queue-sent", "data-sent": "" }, "Sent");
-    } else if (row.takeable) {
-      const button = h(
-        "button",
-        { class: `view-button${index === 0 ? " view-button-primary" : ""}`, type: "button", "data-action": "take", title: `Post “Work ${row.identifier}” into the thread` },
-        "Take",
-      );
-      button.disabled = state.busy;
-      button.addEventListener("click", () => void take(host, row));
-      action = button;
-    } else {
-      action = h("span", { class: "queue-wait view-muted", "data-waits-for": lanes.expected?.identifier ?? "" }, `after ${lanes.expected?.identifier ?? "the next row"}`);
-    }
-    return h(
-      "li",
-      { class: "queue-row", "data-row": row.identifier, ...(index === 0 ? { "data-next": "" } : {}), ...(sent ? { "data-taken": "" } : {}) },
-      h(
-        "div",
-        { class: "queue-row-body" },
-        rowHead(row, index === 0 ? h("span", { class: "queue-badge" }, "Next") : null),
-        h("p", { class: "queue-row-detail view-muted" }, whereLine(row)),
-      ),
-      h("div", { class: "queue-row-action" }, action),
-    );
-  });
-  return lane(host, "ready", "Ready", lanes.totals.ready, lanes.totals.ready, items, "Nothing is ready to take.");
-}
-
-function gatedLane(lanes: Lanes, host: ViewHost): HTMLElement {
-  const items = lanes.gated.map((group) => {
-    const held = group.holds.map((row) => row.identifier).filter((id) => id !== group.identifier);
-    const others = group.heldTotal - group.holds.length;
-    const detail =
-      group.state === "changes_requested"
-        ? [
-            `changes requested${group.resolvedBy ? ` by ${group.resolvedBy}` : ""}`,
-            ...(viaWords(group.resolvedVia) ? [viaWords(group.resolvedVia)!] : []),
-            ...(group.owner ? [`owner ${group.owner}`] : []),
-          ]
-        : [group.owner ? `waiting on ${group.owner}` : "awaiting approval", ...(group.requestedBy ? [`asked by ${group.requestedBy}`] : [])];
-    let action: HTMLElement | null = null;
-    if (group.approve) {
-      const button = h("button", { class: "view-button view-button-primary", type: "button", "data-action": "approve", title: `Approve the gate on ${group.identifier}` }, "Approve");
-      button.disabled = state.busy;
-      button.addEventListener("click", () => void approve(host, group));
-      action = button;
-    }
-    return h(
-      "li",
-      { class: "queue-row", "data-gate": group.identifier, "data-gate-state": group.state ?? "" },
-      h(
-        "div",
-        { class: "queue-row-body" },
-        rowHead(group),
+/** The ready rows after the next one, numbered in pickup order. */
+function readyGroup(lanes: Lanes, host: ViewHost): HTMLElement | null {
+  const outside = !lanes.ready.some((row) => row.identifier === lanes.expected?.identifier) && lanes.policy === "strict" && lanes.expected !== null;
+  const rows = outside ? lanes.ready : lanes.ready.slice(1);
+  const total = outside ? lanes.totals.ready : Math.max(0, lanes.totals.ready - 1);
+  if (total === 0) return null;
+  const unfolded = state.unfolded.has("ready");
+  const visible = unfolded ? rows : rows.slice(0, FOLDED_ROWS);
+  const offset = outside ? 1 : 2;
+  return h(
+    "section",
+    { class: "view-group", "data-lane": "ready", "data-lane-key": "ready", "aria-label": outside ? "Ready in this view" : "Ready after the next ticket" },
+    h("h2", { class: "view-group-head" }, outside ? "Ready here" : "Ready after that", h("span", { class: "view-count", "data-count": String(total) }, String(total))),
+    h(
+      "ol",
+      { class: "view-rows" },
+      ...visible.map((row, index) =>
         h(
-          "p",
-          { class: "queue-row-detail queue-owner", "data-owner": group.owner ?? "" },
-          ...detail.flatMap((part, index) => [index > 0 ? " · " : "", h("span", { class: "queue-nowrap" }, part)]),
+          "li",
+          {
+            class: "view-row",
+            "data-quiet": "",
+            "data-row": row.identifier,
+            ...(state.sent.has(row.identifier) ? { "data-taken": "" } : {}),
+            ...(unfolded && index === FOLDED_ROWS ? { "data-fold-start": "", tabindex: "-1" } : {}),
+          },
+          h("span", { class: "view-ordinal", "aria-hidden": "true" }, String(index + offset)),
+          rowHead(row),
+          h("p", { class: "view-row-meta" }, whereLine(row)),
+          h("div", { class: "view-row-act" }, readyAction(lanes, host, row, false)),
         ),
-        held.length > 0
-          ? h("p", { class: "queue-row-detail view-muted", "data-holds": held.join(",") }, `holds ${held.join(", ")}${others > 0 ? ` and ${others} more` : ""}`)
-          : null,
-        group.behind
-          ? h("p", { class: "queue-row-detail view-muted", "data-behind": group.behind.identifier }, `then waits on ${group.behind.identifier} (${group.behind.owner})`)
-          : null,
       ),
-      action ? h("div", { class: "queue-row-action" }, action) : null,
-    );
-  });
-  return lane(host, "gated", "Gated", lanes.totals.gated, lanes.totals.gates, items, "Nothing is waiting on a person.");
+    ),
+    moreRows(host, "ready", visible.length, rows.length, total),
+  );
 }
 
-function workingLane(lanes: Lanes, host: ViewHost): HTMLElement {
-  const items = lanes.inProgress.map((row) => {
-    const facts = [row.heldBy];
-    if (row.attempt) facts.push(`#${row.attempt.ordinal} ${row.attempt.state.replace(/_/g, " ")}`);
-    facts.push(`${row.milestoneCount} milestone${row.milestoneCount === 1 ? "" : "s"}`);
-    const { estimatedSeconds, elapsedSeconds } = row.timing;
-    const elapsed = elapsedSeconds ?? 0;
-    const over = estimatedSeconds !== null && elapsed > estimatedSeconds;
-    let bar: HTMLElement | null = null;
-    if (estimatedSeconds !== null && estimatedSeconds > 0) {
-      const fill = h("span", { class: "queue-bar-fill" });
-      fill.style.width = `${Math.round(Math.min(1, elapsed / estimatedSeconds) * 100)}%`;
-      bar = h(
-        "span",
-        {
-          class: "queue-bar",
-          role: "meter",
-          "aria-label": "Time spent against the estimate",
-          "aria-valuemin": "0",
-          "aria-valuemax": String(estimatedSeconds),
-          "aria-valuenow": String(Math.min(elapsed, estimatedSeconds)),
-          "data-over": over ? "true" : "false",
-        },
-        fill,
-      );
-    }
-    const time =
-      estimatedSeconds !== null
-        ? `${duration(elapsed)} of ${duration(estimatedSeconds)}`
-        : elapsed > 0
-          ? `${duration(elapsed)}, no estimate`
-          : null;
+function gateRow(group: GateGroup, host: ViewHost): HTMLElement {
+  const held = group.holds.map((row) => row.identifier).filter((id) => id !== group.identifier);
+  const others = group.heldTotal - group.holds.length;
+  const parts: Array<HTMLElement | string> = [];
+  if (group.state === "changes_requested") {
+    parts.push(h("strong", {}, `changes requested${group.resolvedBy ? ` by ${group.resolvedBy}` : ""}`));
+    if (viaWords(group.resolvedVia)) parts.push(viaWords(group.resolvedVia)!);
+    if (group.owner) parts.push(`owner ${group.owner}`);
+  } else {
+    parts.push(h("strong", {}, group.owner ? `waiting on ${group.owner}` : "awaiting approval"));
+    if (group.requestedBy) parts.push(`asked by ${group.requestedBy}`);
+  }
+  let action: HTMLElement | null = null;
+  if (group.approve) {
+    const button = h(
+      "button",
+      { class: "view-button view-button-primary", type: "button", "data-action": "approve", title: `Approve the gate on ${group.identifier}. The host asks first.`, "aria-label": `Approve ${group.identifier}` },
+      "Approve",
+    );
+    button.disabled = state.busy;
+    button.addEventListener("click", () => void approve(host, group));
+    action = button;
+  }
+  return h(
+    "li",
+    { class: "view-row", "data-gate": group.identifier, "data-gate-state": group.state ?? "" },
+    mark("gate", "decision", group.state === "changes_requested" ? "Sent back" : "Needs a decision"),
+    rowHead(group),
+    h(
+      "p",
+      { class: "view-row-meta queue-owner", "data-owner": group.owner ?? "" },
+      ...parts.flatMap((part, index) => [index > 0 ? " · " : "", typeof part === "string" ? h("span", { class: "view-nowrap" }, part) : part]),
+    ),
+    held.length > 0
+      ? h("p", { class: "view-row-meta", "data-holds": held.join(",") }, `holds ${held.join(", ")}${others > 0 ? ` and ${others} more` : ""}`)
+      : null,
+    group.behind
+      ? h("p", { class: "view-row-meta", "data-behind": group.behind.identifier }, `then waits on ${group.behind.identifier} (${group.behind.owner})`)
+      : null,
+    action ? h("div", { class: "view-row-act" }, action) : null,
+  );
+}
+
+/** The gates a person has to decide: approvals outstanding, and work sent back. */
+function gatedGroup(lanes: Lanes, host: ViewHost): HTMLElement | null {
+  if (lanes.totals.gates === 0) return null;
+  const unfolded = state.unfolded.has("gated");
+  const visible = unfolded ? lanes.gated : lanes.gated.slice(0, FOLDED_ROWS);
+  return h(
+    "section",
+    { class: "view-group", "data-lane": "gated", "data-lane-key": "gated", "aria-label": "Waiting on a person" },
+    h(
+      "h2",
+      { class: "view-group-head" },
+      "Waiting on a person",
+      h("span", { class: "view-count", "data-count": String(lanes.totals.gated), title: `${lanes.totals.gated} tickets held by ${lanes.totals.gates} gates` }, String(lanes.totals.gates)),
+    ),
+    h("ul", { class: "view-rows view-rows-stacked" }, ...visible.map((group, index) => {
+      const row = gateRow(group, host);
+      if (unfolded && index === FOLDED_ROWS) {
+        row.setAttribute("data-fold-start", "");
+        row.setAttribute("tabindex", "-1");
+      }
+      return row;
+    })),
+    moreRows(host, "gated", visible.length, lanes.gated.length, lanes.totals.gates),
+  );
+}
+
+function workingGroup(lanes: Lanes): HTMLElement | null {
+  if (lanes.totals.inProgress === 0) return null;
+  const rows = lanes.inProgress.map((row) => {
+    const meta: Array<HTMLElement | string> = [row.heldBy];
+    if (row.attempt) meta.push(`#${row.attempt.ordinal} ${row.attempt.state.replace(/_/g, " ")}`);
+    meta.push(`${row.milestoneCount} milestone${row.milestoneCount === 1 ? "" : "s"}`);
+    const spent = spentWords(row.timing);
+    if (spent) meta.push(h("span", { class: `view-nowrap${spent.over ? " view-over" : ""}`, "data-time": spent.over ? "over" : "within" }, spent.text));
+    if (row.lastMilestone) meta.push(h("span", { class: "queue-milestone" }, `latest: ${row.lastMilestone}`));
     return h(
       "li",
-      { class: "queue-row", "data-row": row.identifier, "data-held-by": row.heldBy },
-      h(
-        "div",
-        { class: "queue-row-body" },
-        rowHead(row),
-        h("p", { class: "queue-row-detail", "data-progress": String(row.milestoneCount) }, facts.join(" · ")),
-        row.lastMilestone ? h("p", { class: "queue-row-detail view-muted queue-milestone" }, `Last: ${row.lastMilestone}`) : null,
-        time ? h("p", { class: "queue-row-detail view-muted queue-time", "data-time": over ? "over" : "within" }, time, bar) : null,
-      ),
+      { class: "view-row", "data-row": row.identifier, "data-held-by": row.heldBy },
+      mark("active", "active", "In progress"),
+      rowHead(row),
+      h("p", { class: "view-row-meta", "data-progress": String(row.milestoneCount) }, ...meta.flatMap((part, index) => [index > 0 ? " · " : "", part])),
     );
   });
-  return lane(host, "in-progress", "In progress", lanes.totals.inProgress, lanes.totals.inProgress, items, "Nobody is working on anything.");
+  const more = lanes.totals.inProgress - lanes.inProgress.length;
+  return disclosure({
+    key: "in-progress",
+    open: state.open,
+    attributes: { "data-lane": "in-progress" },
+    summary: [
+      "In progress",
+      h("span", { class: "view-count" }, String(lanes.totals.inProgress)),
+      h("span", { class: "view-aside" }, lanes.inProgress.map((row) => `${row.heldBy} ${row.identifier}`).join(" · ")),
+    ],
+    body: h("div", { class: "view-more-body" }, h("ul", { class: "view-rows" }, ...rows), more > 0 ? h("p", { class: "view-note" }, `${more} more not shown`) : null),
+  });
+}
+
+function blockedGroup(lanes: Lanes): HTMLElement | null {
+  if (lanes.totals.blocked === 0) return null;
+  const named = lanes.blocked.map((row) => `${row.identifier}${row.blockers.length > 0 ? ` (by ${row.blockers.join(", ")})` : ""}`);
+  const more = lanes.totals.blocked - lanes.blocked.length;
+  return disclosure({
+    key: "blocked",
+    open: state.open,
+    attributes: { "data-blocked": String(lanes.totals.blocked) },
+    summary: [
+      "Blocked",
+      h("span", { class: "view-count" }, String(lanes.totals.blocked)),
+      h("span", { class: "view-aside" }, named.join(" · ")),
+    ],
+    body: h(
+      "div",
+      { class: "view-more-body" },
+      h(
+        "ul",
+        { class: "view-rows" },
+        ...lanes.blocked.map((row) =>
+          h(
+            "li",
+            { class: "view-row", "data-quiet": "", "data-blocked-row": row.identifier },
+            mark("blocked", "blocked", "Blocked"),
+            rowHead(row),
+            h("p", { class: "view-row-meta" }, row.blockers.length > 0 ? `Blocked by ${row.blockers.join(", ")}` : "Blocked"),
+          ),
+        ),
+      ),
+      more > 0 ? h("p", { class: "view-note" }, `${more} more not shown`) : null,
+    ),
+  });
+}
+
+function unavailableGroup(lanes: Lanes): HTMLElement | null {
+  if (lanes.totals.unavailable === 0) return null;
+  const more = lanes.totals.unavailable - lanes.unavailable.length;
+  return disclosure({
+    key: "unavailable",
+    open: state.open,
+    attributes: { "data-unavailable": String(lanes.totals.unavailable) },
+    summary: [
+      "Not takeable now",
+      h("span", { class: "view-count" }, String(lanes.totals.unavailable)),
+      h("span", { class: "view-aside" }, lanes.unavailable.map((row) => `${row.identifier} ${row.status.replace(/_/g, " ")}`).join(" · ")),
+    ],
+    body: h(
+      "div",
+      { class: "view-more-body" },
+      h(
+        "ul",
+        { class: "view-rows" },
+        ...lanes.unavailable.map((row) =>
+          h(
+            "li",
+            { class: "view-row", "data-quiet": "" },
+            mark("todo", null, row.status.replace(/_/g, " ")),
+            rowHead(row),
+            h("p", { class: "view-row-meta" }, row.status.replace(/_/g, " ")),
+          ),
+        ),
+      ),
+      more > 0 ? h("p", { class: "view-note" }, `${more} more not shown`) : null,
+    ),
+  });
 }
 
 function strictLine(lanes: Lanes): HTMLElement | null {
@@ -419,44 +534,30 @@ function strictLine(lanes: Lanes): HTMLElement | null {
       ? `Strict queue: checkout takes ${lanes.expected.identifier} now; the rest wait for it.`
       : `Strict queue: checkout takes ${lanes.expected.identifier} ${lanes.expected.title} first, outside this view.`
     : "Strict queue: no plan row is ready, so any ready row can be taken.";
-  return h("p", { class: "queue-strict", "data-expected": lanes.expected?.identifier ?? "" }, text);
-}
-
-function footer(lanes: Lanes, host: ViewHost): HTMLElement {
-  const parts: HTMLElement[] = [];
-  if (lanes.blocked.length > 0) {
-    const named = lanes.blocked.map((row) => `${row.identifier}${row.blockers.length > 0 ? ` (by ${row.blockers.join(", ")})` : ""}`);
-    const more = lanes.totals.blocked - lanes.blocked.length;
-    parts.push(h("p", { class: "queue-aside view-muted", "data-blocked": String(lanes.totals.blocked) }, `Blocked: ${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}`));
-  }
-  if (lanes.unavailable.length > 0) {
-    parts.push(
-      h(
-        "p",
-        { class: "queue-aside view-muted", "data-unavailable": String(lanes.totals.unavailable) },
-        `Not takeable now: ${lanes.unavailable.map((row) => `${row.identifier} (${row.status.replace(/_/g, " ")})`).join(", ")}`,
-      ),
-    );
-  }
-  const refreshButton = h("button", { class: "view-button", type: "button", "data-action": "refresh" }, "Refresh");
-  // Usable while a Take or an Approve waits on the host: a person who never answers the
-  // host's question can still read the queue again, which ends the wait on this side.
-  refreshButton.disabled = state.refreshing || host.canCallTools === false;
-  refreshButton.addEventListener("click", () => {
-    say(host, "Reading the queue again…");
-    void refresh(host, "");
-  });
-  return h("footer", { class: "queue-foot" }, h("div", { class: "queue-asides" }, ...parts), refreshButton);
+  return h("p", { class: "view-note queue-strict", "data-expected": lanes.expected?.identifier ?? "" }, icon("alert"), h("span", {}, text));
 }
 
 function renderLanes(lanes: Lanes, host: ViewHost): void {
   const summary = [`${lanes.totals.ready} ready`, `${lanes.totals.gated} gated`, `${lanes.totals.inProgress} in progress`];
   if (lanes.totals.blocked > 0) summary.push(`${lanes.totals.blocked} blocked`);
-  root.replaceChildren(
+  const snapshot = snapshotControl({
+    asOf: lanes.asOf,
+    host,
+    reading: state.refreshing,
+    // Usable while a Take or an Approve waits on the host: a person who never answers the
+    // host's question can still read the queue again, which ends the wait on this side.
+    canRead: host.canCallTools !== false,
+    onRefresh: () => {
+      say(host, "Reading the queue again…");
+      void refresh(host, "");
+    },
+  });
+  replaceKeepingFocus(
+    root,
     h(
       "article",
       {
-        class: "view-card queue",
+        class: "view-card card-compact queue",
         "data-view": "queue",
         "data-policy": lanes.policy,
         "data-next": lanes.next ?? "",
@@ -465,17 +566,34 @@ function renderLanes(lanes: Lanes, host: ViewHost): void {
       },
       h(
         "header",
-        { class: "queue-head" },
-        h("h1", { class: "queue-name" }, "Queue", lanes.scope ? h("span", { class: "queue-scope view-muted" }, ` · ${lanes.scope.identifier} ${lanes.scope.title}`) : null),
-        h("span", { class: "view-pill", "data-policy-pill": lanes.policy, title: "queue.policy" }, lanes.policy),
+        { class: "card-bar" },
+        h(
+          "div",
+          { class: "card-bar-lead" },
+          h("h1", { class: "card-name" }, "Queue", lanes.scope ? h("span", { class: "queue-scope view-muted" }, ` · ${lanes.scope.identifier} ${lanes.scope.title}`) : null),
+          h(
+            "span",
+            { class: "view-pill", "data-policy-pill": lanes.policy, title: lanes.policy === "strict" ? "queue.policy = strict: checkout takes the plan in order" : "queue.policy = advisory: any ready row can be taken" },
+            lanes.policy,
+          ),
+        ),
+        h("div", { class: "card-tools" }, snapshot),
       ),
-      h("p", { class: "queue-summary view-muted" }, summary.join(" · ")),
       strictLine(lanes),
-      readyLane(lanes, host),
-      gatedLane(lanes, host),
-      workingLane(lanes, host),
-      state.note ? h("p", { class: `queue-note queue-note-${state.noteTone}`, role: "status", "data-action-note": "" }, state.note) : null,
-      footer(lanes, host),
+      hero(lanes, host),
+      gatedGroup(lanes, host),
+      readyGroup(lanes, host),
+      workingGroup(lanes),
+      blockedGroup(lanes),
+      unavailableGroup(lanes),
+      h(
+        "footer",
+        { class: "card-foot" },
+        state.note
+          ? h("p", { class: "view-note queue-note", role: "status", "data-action-note": "", "data-focus-fallback": "", tabindex: "-1", "data-tone": state.noteTone === "error" ? "error" : "ok" }, state.noteTone === "error" ? icon("alert") : null, h("span", {}, state.note))
+          : null,
+        h("span", { class: "queue-summary" }, `${lanes.workspace} · ${summary.join(" · ")}`),
+      ),
     ),
   );
 }
