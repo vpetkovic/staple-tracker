@@ -16,6 +16,7 @@ import {
   milestoneBandExtras,
   milestoneDisclosure,
   milestoneReadiness,
+  reverifyCheckpoints,
   streamCards,
   waitingMembers,
 } from "./milestone-model";
@@ -120,6 +121,8 @@ describe("what a milestone's page shows", () => {
     expect(disclosure.checkpointEdges).toEqual([{ from: "APP-418", checkpoint: 2 }]);
     expect(disclosure.behind.map((pin) => [pin.ref, pin.at])).toEqual([["APP-418", "r1"]]);
     expect(behindNotice(disclosure)).toBe("Equipment vocabulary moved to r2. 1 ticket is behind it.");
+    expect([...reverifyCheckpoints(disclosure)]).toEqual([2]);
+    expect([...reverifyCheckpoints(milestoneDisclosure(simple, "acme-api"))]).toEqual([]);
   });
 });
 

@@ -67,7 +67,7 @@ import {
   type RecordKind,
 } from "./record-model";
 import { detailsOpenByDefault, loadDetailsOpen, saveDetailsOpen } from "./details-pref";
-import { behindNotice, lookupIn, memberFacts, milestoneBandExtras, milestoneDisclosure, waitingMembers, type Disclosure } from "./milestone-model";
+import { behindNotice, lookupIn, memberFacts, milestoneBandExtras, milestoneDisclosure, reverifyCheckpoints, waitingMembers, type Disclosure } from "./milestone-model";
 import "./record.css";
 
 const ignoreAuthError = (_error: AuthError) => {};
@@ -325,7 +325,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
           </div>
         </div>
         <div className="flex min-h-11 items-center overflow-x-auto" data-record-row="track">
-          {kind === "feature" ? <StateTrack model={featureTrack(detail, statusCategory)} onTab={selectTab} tabLabels={tabLabels} /> : <CheckpointTrack model={checkpointTrack(detail)} />}
+          {kind === "feature" ? <StateTrack model={featureTrack(detail, statusCategory)} onTab={selectTab} tabLabels={tabLabels} /> : <CheckpointTrack model={checkpointTrack(detail, coordination ? reverifyCheckpoints(coordination.disclosure) : undefined)} />}
         </div>
       </header>
 

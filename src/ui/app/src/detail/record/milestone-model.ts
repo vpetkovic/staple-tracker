@@ -113,6 +113,12 @@ export function milestoneDisclosure(view: MilestoneView, home: string): Disclosu
   };
 }
 
+/** The checkpoints verified with a ticket that is behind its source: to verify again, on the track and on Overview. */
+export function reverifyCheckpoints(disclosure: Disclosure): Set<number> {
+  const refs = new Set(disclosure.behind.map((pin) => pin.ref));
+  return new Set(disclosure.checkpointEdges.filter((edge) => refs.has(edge.from)).map((edge) => edge.checkpoint));
+}
+
 /** Is the page the simple one: nothing about streams, sources or readiness on it? */
 export function isSimpleMilestone(disclosure: Disclosure): boolean {
   const { shows } = disclosure;
