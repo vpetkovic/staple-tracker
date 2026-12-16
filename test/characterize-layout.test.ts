@@ -460,8 +460,13 @@ describe("the machine home", () => {
       "index:sqlite_autoindex_limit_windows_1",
       "index:sqlite_autoindex_meta_1",
       "index:sqlite_autoindex_registry_optouts_1",
+      // Hub migration 009: the items each conversation follows, machine state.
+      "index:sqlite_autoindex_thread_collections_1",
+      "index:sqlite_autoindex_thread_items_1",
       "index:sqlite_autoindex_workspaces_1",
       "index:sqlite_autoindex_workspaces_2",
+      "index:thread_collections_binding_uq",
+      "index:thread_items_order_uq",
       "index:workspaces_repository_id_idx",
       // Hub migration 005: provider limit windows and budget samples, machine state.
       "table:attempt_presence",
@@ -474,6 +479,8 @@ describe("the machine home", () => {
       "table:meta",
       "table:registry_optouts",
       "table:sqlite_sequence",
+      "table:thread_collections",
+      "table:thread_items",
       "table:workspaces",
     ]);
 
@@ -488,14 +495,15 @@ describe("the machine home", () => {
     // Hub migration 005 adds `limit_windows` and `budget_samples`. Moved again:
     // 5 -> 6. Hub migration 006 adds `attempt_presence`. Moved again: 6 -> 7.
     // Hub migration 007 adds its `role` column (a column, not a schema object).
-    // Moved again: 7 -> 8. Hub migration 008 adds `budget_forgotten`.
+    // Moved again: 7 -> 8. Hub migration 008 adds `budget_forgotten`. Moved
+    // again: 8 -> 9. Hub migration 009 adds `thread_collections` and `thread_items`.
     //
     // `schema_version` is still the only key a FRESHLY INITIALISED hub holds —
     // slug and prefix remain authoritative in each workspace file, not here. It
     // is no longer the only key the hub can ever hold: `hub_id` is minted, once,
     // the first time something asks the hub to identify itself (a hub backup).
     // Lazily on purpose, so that no existing hub grows one until it is used.
-    expect(metaRows(join(home, "hub.db"))).toEqual([{ key: "schema_version", value: "8" }]);
+    expect(metaRows(join(home, "hub.db"))).toEqual([{ key: "schema_version", value: "9" }]);
   }, 30_000);
 
   it("mints ~/.staple/ui-token at 0600 the first time the UI is asked for", () => {

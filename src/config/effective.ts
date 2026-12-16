@@ -33,6 +33,8 @@ export interface EffectiveConfig {
     attentionNotifications: SettingView<boolean>;
     startupWorkspace: SettingView<StapleConfig["startupWorkspace"]>;
     openScope: SettingView<StapleConfig["openScope"]>;
+    tailnetUrl: SettingView<string>;
+    openDestination: SettingView<StapleConfig["openDestination"]>;
   };
   connectors: Record<string, ConnectorReceipt>;
   /**
@@ -67,6 +69,8 @@ export function effectiveConfig(): EffectiveConfig {
       attentionNotifications: { value: loaded.config.attentionNotifications, source: sourceOf("attentionNotifications") },
       startupWorkspace: { value: loaded.config.startupWorkspace, source: sourceOf("startupWorkspace") },
       openScope: { value: loaded.config.openScope, source: sourceOf("openScope") },
+      tailnetUrl: { value: loaded.config.tailnetUrl, source: sourceOf("tailnetUrl") },
+      openDestination: { value: loaded.config.openDestination, source: sourceOf("openDestination") },
     },
     connectors: loaded.config.connectors,
     labs: { values: loaded.config.labs, unknownIds: loaded.unknownLabIds },

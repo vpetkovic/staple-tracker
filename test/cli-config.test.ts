@@ -127,7 +127,7 @@ describe("config show", () => {
       .trimEnd()
       .split("\n")
       .map((l) => l.slice(0, 14).trimEnd());
-    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify", "startup", "open"]);
+    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify", "startup", "open", "tailnet", "destination"]);
   });
 
   it("lists unknown future keys instead of hiding them", () => {

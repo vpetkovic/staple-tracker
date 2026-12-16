@@ -12,7 +12,7 @@
  * The page is the person: the server records every write here as the person's, which is what
  * lets it set maturity, horizons, dates and the baseline that an agent may not.
  */
-import { Plus, Search, X } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
@@ -20,21 +20,19 @@ import { useDeferredWrite } from "@/lib/deferred-write";
 import { PlainCard } from "@/components/plain/PlainCard";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { DetailTabStrip } from "@/detail/tabs/DetailTabStrip";
 import { useIsDesk } from "@/lib/use-media";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
-import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
+import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-close";
 import { personActor } from "@/detail/parts/person";
 import { getPlan, planWrite, type AuthError } from "@/lib/api";
-import { namesIdeaNumber, type IdeaData, type PlanData } from "@/lib/plan-types";
+import { namesIdeaNumber, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { isAllWorkspaces, useSession } from "@/lib/session";
 import { onPlanLensRequest } from "@/lib/shell-events";
-import { chooseFeaturesWorkspace } from "@/lib/features-lens";
 import { featuresOffered } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useResource } from "@/lib/useStaple";
@@ -48,9 +46,12 @@ import { PlanFilesDialog } from "./PlanFiles";
 import { PlanTimeline } from "./PlanTimeline";
 import type { BoardProps, Write } from "./plan-board";
 import { focusCounts, focusing, focusPlan, type PlanFocus } from "./plan-focus";
-import { inHorizonsLens, inIdeasLens, LENSES, type Lens } from "./plan-model";
+import { inIdeasLens, LENSES, lensHolds, type Lens } from "./plan-model";
+import { PlanSearch } from "./plan-search";
 import { CaptureForm, PLAN_WIDTH, useElementWidth } from "./plan-parts";
 import { keepFolds, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
+import { AllWorkspacesPlan } from "./AllWorkspacesPlan";
+import { FeaturesLensControl } from "./FeaturesLensControl";
 
 export function PlanView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
   const session = useSession();
@@ -59,33 +60,20 @@ export function PlanView({ onAuthError }: { onAuthError: (error: AuthError) => v
   if (!featuresOffered({ planningEnabled: session.planningEnabled, allWorkspaces: isAllWorkspaces(session) }, unified)) return null;
   const scope = workspaceScope(session.mode, session.ws, session.workspaces);
   if (scope.kind === "choose") {
+    // Features on All workspaces: every workspace's, a section each, never a card asking to pick one.
+    if (unified) return <AllWorkspacesPlan onAuthError={onAuthError} />;
     return (
       <div className="h-full overflow-y-auto" data-plan-choose>
         <div className="mx-auto max-w-2xl px-4 py-5">
-          {unified ? (
-            <PlainCard title="Features" headline="Pick a workspace to see its features." help={<>Features belong to one workspace for now.</>}>
-              {/* Not a dead end: each workspace is one click, and a lens asked for on the way here goes with it. */}
-              <ul role="list" data-plan-choose-workspaces className="mt-3 flex flex-wrap gap-2">
-                {session.workspaces.map((workspace) => (
-                  <li key={workspace.slug}>
-                    <Button variant="outline" size="sm" data-plan-choose-workspace={workspace.slug} onClick={() => chooseFeaturesWorkspace(session, workspace.slug)}>
-                      {workspace.slug}
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </PlainCard>
-          ) : (
-            <PlainCard title="Plan" headline="Pick a workspace to see its plan." help={<>The plan belongs to one workspace. Choose it in the rail.</>} />
-          )}
+          <PlainCard title="Plan" headline="Pick a workspace to see its plan." help={<>The plan belongs to one workspace. Choose it in the rail.</>} />
         </div>
       </div>
     );
   }
-  return <WorkspacePlan key={scope.slug} workspace={scope.slug} onAuthError={onAuthError} />;
+  return <WorkspacePlan key={scope.slug} workspace={scope.slug} onAuthError={onAuthError} unified={unified} />;
 }
 
-function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthError: (error: AuthError) => void }) {
+function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string; onAuthError: (error: AuthError) => void; unified: boolean }) {
   const session = useSession();
   const ws = workspace || undefined;
   const load = useCallback(() => getPlan({ ws }), [ws]);
@@ -112,10 +100,16 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
     setLens(next);
   };
   useEffect(() => {
-    const onPop = () => { const next = readPlanLens(window.location.search); if (next) chooseLens(next); };
+    const onPop = () => {
+      // Features (unified workflow): the palette closing after "Features › Roadmap" steps back onto
+      // an address naming the lens before; an overlay closing is no person going Back.
+      if (unified && traversalKind() === "close") return;
+      const next = readPlanLens(window.location.search);
+      if (next) chooseLens(next);
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  }, [unified]);
   // A lens asked for from a menu (the palette's "Features › Roadmap"): lib/features-lens.ts.
   useEffect(() => onPlanLensRequest(chooseLens), []);
   useEffect(() => {
@@ -187,7 +181,7 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
 
   const plan = written ?? resource.data;
   if (!plan) return resource.error ? <ErrorState error={resource.error} /> : <PlanSkeleton lens={lens} />;
-  if (!plan.enabled) return <PlanNotSetUp workspace={workspace} />;
+  if (!plan.enabled) return <PlanNotSetUp workspace={workspace} unified={unified} />;
 
   // An idea opens by its idea number, a promoted one by its ticket number, both in the shared drawer; by its id only while unnumbered.
   const open = (id: string) => {
@@ -195,7 +189,9 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
     const horizon = plan.horizons.find((candidate) => candidate.id === id);
     session.open(workspace, idea?.identifier ?? idea?.number ?? horizon?.identifier ?? id);
   };
-  const selected = session.selection && session.selection.workspace === workspace ? (plan.ideas.find((idea) => idea.id === session.selection!.ref || idea.identifier === session.selection!.ref || namesIdeaNumber(idea, session.selection!.ref))?.id ?? null) : null;
+  // A plain epic (Features › Roadmap) opens by its ticket number.
+  const openFeature = (feature: PlainEpicFeatureData) => session.open(workspace, feature.identifier);
+  const selected = session.selection && session.selection.workspace === workspace ? (plan.ideas.find((idea) => idea.id === session.selection!.ref || idea.identifier === session.selection!.ref || namesIdeaNumber(idea, session.selection!.ref))?.id ?? plainEpicSelected(plan, session.selection)) : null;
   const text = session.filters.text;
   const setText = (next: string) => session.setFilters({ ...session.filters, text: next });
   // A fold is remembered with the rest; a horizon that is gone takes its fold with it. It ends the
@@ -222,10 +218,11 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
         onImport={(body) => write("import", body)}
         onPlanFiles={() => setFilesOpen(true)}
         onViewIdeas={() => chooseLens("ideas")}
+        onLens={unified ? chooseLens : undefined}
         tools={
           lens === "horizons" ? (
             <>
-              <FoldAll plan={plan} folded={folded} visit={visit} onFold={fold} filtering={focusing(focus, text)} />
+              <FoldAll plan={plan} folded={folded} visit={visit} onFold={fold} filtering={focusing(focus, text)} roadmap={unified} />
               <AddHorizon write={write} />
             </>
           ) : null
@@ -263,6 +260,8 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
           landing={session.milestoneFocus}
           visit={visit}
           onLand={(id) => setVisit((current) => (current.has(id) ? current : new Set(current).add(id)))}
+          roadmap={unified}
+          onOpenFeature={openFeature}
         />
       </TabsContent>
       </Tabs>
@@ -270,22 +269,20 @@ function WorkspacePlan({ workspace, onAuthError }: { workspace: string; onAuthEr
   );
 }
 
-/** What each lens draws, so a narrowed plan with nothing for it says so instead of showing empty columns. */
-const LENS_HOLDS: Record<Lens, (idea: IdeaData, plan: PlanData) => boolean> = {
-  ideas: (idea, plan) => inIdeasLens(plan, idea) || idea.state === "dropped",
-  horizons: (idea) => idea.state !== "dropped" && (inHorizonsLens(idea) || idea.carriedBy !== null),
-  timeline: (idea) => idea.maturity !== "dropped",
-};
+/** The plain epic the drawer has open (Features › Roadmap), by its id; null with none, or off (no features on the plan). */
+function plainEpicSelected(plan: PlanData, selection: { ref: string; id?: string }): string | null {
+  return plan.features?.find((feature) => feature.identifier === selection.ref || feature.id === selection.id)?.id ?? null;
+}
 
 /** The active lens, drawn from the plan narrowed to the focus and the filter text. */
 export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<BoardProps, "filtering"> & { lens: Lens; focus: PlanFocus; text: string; onClear: () => void }) {
   const shown = useMemo(() => focusPlan(plan, focus, text), [plan, focus, text]);
   const filtering = focusing(focus, text);
-  if (filtering && !shown.ideas.some((idea) => LENS_HOLDS[lens](idea, shown))) {
+  if (filtering && !lensHolds(lens, shown)) {
     const nothing = (
       <EmptyState
         kind="filtered"
-        title="Nothing in the plan matches"
+        title={board.roadmap ? "No feature matches" : "Nothing in the plan matches"}
         action={
           <EmptyStateAction onClick={onClear} data-plan-clear-filter="">
             Clear filter
@@ -303,17 +300,18 @@ export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<Bo
       <div className="empty-host h-full overflow-y-auto">{nothing}</div>
     );
   }
-  const props = { ...board, plan: shown, filtering };
+  // A horizon's header counts the whole plan's plain epics, as the server counts its ideas: a filter narrows rows, not totals.
+  const props = { ...board, plan: shown, filtering, countedFeatures: plan.features };
   return lens === "ideas" ? <IdeasBoard {...props} /> : lens === "horizons" ? <HorizonsBoard {...props} /> : <PlanTimeline {...props} />;
 }
 
 /** Planning is in every workspace; this shows only until it is set up, or where issues hold the idea kind for other work. */
-function PlanNotSetUp({ workspace }: { workspace: string }) {
+function PlanNotSetUp({ workspace, unified = false }: { workspace: string; unified?: boolean }) {
   return (
     <div className="h-full overflow-y-auto" data-plan-off={workspace}>
       <div className="mx-auto max-w-2xl px-4 py-5">
         <PlainCard
-          title="Plan"
+          title={unified ? "Features" : "Plan"}
           headline={`Planning is not set up in ${workspace} yet.`}
           help={
             <>
@@ -343,7 +341,7 @@ const PILLS: ReadonlyArray<{ id: Exclude<PlanFocus, "all">; label: string; dot: 
  * and under 620px of the Plan container the rest is one 44px row of compact controls, each with a
  * 40px tap through an invisible inset.
  */
-export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, tools }: {
+export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, onLens, tools }: {
   lens: Lens;
   plan: PlanData;
   focus: PlanFocus;
@@ -356,6 +354,8 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
   /** Open the Plan files tray (`PlanFiles.tsx`), offered under the Import form. */
   onPlanFiles?: () => void;
   onViewIdeas: () => void;
+  /** Features (unified workflow): the lenses are the page's lens control beside its name (`FeaturesLensControl`), switching with this; left out, the bar draws its own tabs. */
+  onLens?: (lens: Lens) => void;
   tools: ReactNode;
 }) {
   const desk = useIsDesk();
@@ -371,11 +371,17 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
   return (
     // One row from 620px of the Plan container: the pills give way and scroll before anything wraps.
     <div ref={ref} className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @min-[620px]/plan:flex-nowrap" data-plan-bar>
-      {slot ? createPortal(tabs, slot) : <div className="min-w-0 shrink-0 @max-[620px]/plan:basis-full">{tabs}</div>}
+      {onLens ? (
+        <FeaturesLensControl lens={lens} onLens={onLens} ideas={lenses[0]!.count} />
+      ) : slot ? (
+        createPortal(tabs, slot)
+      ) : (
+        <div className="min-w-0 shrink-0 @max-[620px]/plan:basis-full">{tabs}</div>
+      )}
       {pills.length > 0 ? (
         // Under 620px the group's box reaches 5px past the pills, so their 40px taps are not clipped by its scroll.
         // A tap inset is measured from inside the border: 6px on a bordered pill, 5px on the outlined filter, 4px on + Idea.
-        <div role="group" aria-label="Show only" className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[620px]/plan:-my-[5px] @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @max-[620px]/plan:py-[5px] @min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3">
+        <div role="group" aria-label="Show only" className={cn("flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[620px]/plan:-my-[5px] @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @max-[620px]/plan:py-[5px]", onLens ? null : "@min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3")}>
           {pills.map((pill) => {
             const on = focus === pill.id;
             return (
@@ -402,48 +408,10 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
       <span aria-hidden className="ms-auto @max-[620px]/plan:hidden" />
       {/* Under 900px a lens's tools move into the lens (Horizons draws + Horizon at its end). */}
       {tools ? <span className="contents @max-[900px]/plan:hidden">{tools}</span> : null}
-      <PlanSearch text={text} onText={onText} />
+      <PlanSearch text={text} onText={onText} label={onLens ? "Filter features" : undefined} />
       {onImport ? <ImportIdea onImport={onImport} onViewIdeas={onViewIdeas} onPlanFiles={onPlanFiles} compact={lens !== "ideas"} /> : null}
       {lens === "ideas" ? null : <CapturePopover onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} />}
     </div>
-  );
-}
-
-/** The filter: a field on a wide toolbar, a button that opens it on a narrower one, its own row on a phone. */
-function PlanSearch({ text, onText }: { text: string; onText: (text: string) => void }) {
-  const [opened, setOpened] = useState(false);
-  const input = useRef<HTMLInputElement>(null);
-  // A filter that is on is never hidden behind the button.
-  const open = opened || text !== "";
-  const toggle = () => {
-    if (open) {
-      onText("");
-      setOpened(false);
-      return;
-    }
-    setOpened(true);
-    requestAnimationFrame(() => input.current?.focus());
-  };
-  return (
-    <>
-      <div className={cn("relative w-[200px] shrink-0", open ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:order-last @max-[620px]/plan:w-full" : "@max-[1100px]/plan:hidden")}>
-        <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-tertiary" />
-        <Input
-          ref={input}
-          aria-label="Filter the plan"
-          placeholder="Filter the plan…"
-          className="h-8 pl-8 @max-[620px]/plan:h-[38px] @max-[620px]/plan:text-base"
-          value={text}
-          onChange={(event) => onText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && text !== "") onText("");
-          }}
-        />
-      </div>
-      <Button variant="outline" size="icon" className="relative hidden size-8 @max-[1100px]/plan:inline-flex @max-[620px]/plan:min-h-0 @max-[620px]/plan:before:absolute @max-[620px]/plan:before:-inset-[5px] @max-[620px]/plan:before:content-['']" aria-label={open ? "Close the filter" : "Filter the plan"} aria-expanded={open} onClick={toggle} data-plan-search-toggle>
-        {open ? <X aria-hidden /> : <Search aria-hidden />}
-      </Button>
-    </>
   );
 }
 

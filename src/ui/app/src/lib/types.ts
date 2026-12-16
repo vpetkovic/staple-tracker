@@ -1015,6 +1015,12 @@ export interface IssueRow {
    */
   milestones?: RowMilestone[];
   /**
+   * Reserved for Flows, like `pickupState` below: the stage of the flow this row is in, when a
+   * workspace has a flow of its own. `/api/issues` does not send it today, so no row draws the
+   * stage cue; a row that carries one draws it beside its horizon and milestone.
+   */
+  flowStage?: RowFlowStage | null;
+  /**
    * Linked pull requests, the ones still moving first (open, draft, unknown, merged, closed),
    * newest first within a state. Absent when the row has none — see `PullRequestRef`.
    *
@@ -1152,6 +1158,19 @@ export interface RowHorizon {
   name: string;
   date: string | null;
   rank: number;
+}
+
+/** Where a row stands in its flow (`IssueRow.flowStage`): `Review 3/4`, yours when the stage is a person's. */
+export interface RowFlowStage {
+  /** The stage's name: `Review`. */
+  name: string;
+  /** Its place in the flow, from 1, and how many stages the flow has. */
+  position: number;
+  count: number;
+  /** The flow's name, for the sentence: "in Build and review". */
+  flow: string;
+  /** The stage waits on the person reading the page. */
+  yours?: boolean;
 }
 
 /** One of a row's plain milestones (`IssueRow.milestones`). */
@@ -1403,17 +1422,44 @@ export interface GraphNode {
    * the degradation is a real state rather than a fallback nobody has seen.
    */
   parent?: string | null;
+  /**
+   * One edge away from a scoped graph's work, not in it (`/api/graph?root=`): drawn at 45% with
+   * a dashed border. Absent on the whole graph.
+   */
+  outside?: true;
+  /** A breakdown row that is not a ticket yet, on a scoped graph: a dashed border and a hollow ring. */
+  planned?: true;
+  /** A planned row's estimate as written ("2d"), or null. */
+  estimate?: string | null;
 }
+
+/**
+ * What an edge holds, in the graph grammar: Blocks (solid), Contract (solid with a revision pill),
+ * Verified with (dashed, ending on a checkpoint), May affect (dotted). Only `blocks` is stored
+ * today; an edge without a kind is a Blocks edge.
+ */
+export type GraphEdgeKind = "blocks" | "contract" | "verified" | "affects";
 
 export interface GraphEdge {
   from: string;
   to: string;
   cross: boolean;
+  /** Absent on the whole graph, where every edge is a Blocks edge. */
+  kind?: GraphEdgeKind;
+  /** The edge comes from a breakdown row's depends-on, not a relation (scoped graph). */
+  planned?: true;
+  /** The revisions an edge is behind its source by ("r1 → r2"): drawn amber. No producer sends it yet. */
+  behind?: { at: string; source: string } | null;
 }
 
 export interface Graph {
   nodes: GraphNode[];
   edges: GraphEdge[];
+}
+
+/** GET /api/graph?root=<ref>: one record's graph, and what its scope is. */
+export interface ScopedGraph extends Graph {
+  scope: { root: string; workspace: string; kind: "feature" | "milestone" | "ticket"; title: string };
 }
 
 // ---------- write actions ----------

@@ -41,6 +41,7 @@ import { PHONE_QUERY } from "@/lib/use-media";
 import { defaultTargetWorkspace } from "@/lib/session-workspace";
 import type { SettingCategoryView, SettingScope, WorkspaceSettingsEnvelope } from "@/lib/settings";
 import { MEMBERS_CATEGORY } from "./members-settings";
+import { PROJECTS_CATEGORY } from "./projects-settings";
 
 /** The search parameter. `?settings` alone opens the shell; `?settings=<id>` focuses a category. */
 export const SETTINGS_PARAM = "settings";
@@ -249,6 +250,12 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     order: 20,
     label: "Task types",
     description: "What a task can be, the icon each type wears, and the type a new task gets.",
+  },
+  projects: {
+    group: "workspace",
+    order: 35,
+    label: "Projects",
+    description: "The projects this workspace tracks. Tasks filters and groups by them; each one opens to rename, re-point or remove it.",
   },
   queue: {
     group: "workspace",
@@ -484,9 +491,10 @@ export function withLabsFlag(href: string, flag: string | undefined): string {
 }
 
 /** The registry plus the two split-out cloud sections; untouched while the registry is empty. */
-export function withShellCategories(categories: readonly SettingCategoryView[]): SettingCategoryView[] {
+export function withShellCategories(categories: readonly SettingCategoryView[], options: { unifiedWorkflow?: boolean } = {}): SettingCategoryView[] {
   if (categories.length === 0) return [...categories];
-  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, LABS_CATEGORY].filter(
+  // Projects is a section only while the unified workflow is on: there they left the rail.
+  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, LABS_CATEGORY, ...(options.unifiedWorkflow ? [PROJECTS_CATEGORY] : [])].filter(
     (added) => !categories.some((category) => category.id === added.id),
   );
   return navOrder(

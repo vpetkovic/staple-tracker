@@ -46,7 +46,24 @@ export function focusPlan(plan: PlanData, focus: PlanFocus, text: string): PlanD
   const matches = plan.ideas.filter((idea) => (focus === "all" || (live(idea) && FOCUS[focus](idea))) && (query === "" || idea.title.toLowerCase().includes(query) || numberedAs(idea, query)));
   const keep = new Set(matches.map((idea) => idea.id));
   for (const idea of matches) for (const ancestor of ancestorsOf(plan, idea)) keep.add(ancestor.id);
-  return { ...plan, ideas: plan.ideas.filter((idea) => keep.has(idea.id)) };
+  const narrowed = { ...plan, ideas: plan.ideas.filter((idea) => keep.has(idea.id)) };
+  return plan.features === undefined ? narrowed : { ...narrowed, features: focusFeatures(plan.features, focus, query) };
+}
+
+/**
+ * The plain epics (Features › Roadmap) a focus and text keep: a "Show only" focus is about plan
+ * steps and dates a plain epic has none of, so it keeps none; the text keeps a title holding it or
+ * the ticket number spelled whole, with every plain epic above a match.
+ */
+function focusFeatures(features: NonNullable<PlanData["features"]>, focus: PlanFocus, query: string): NonNullable<PlanData["features"]> {
+  if (focus !== "all") return [];
+  const byId = new Map(features.map((feature) => [feature.id, feature]));
+  const keep = new Set<string>();
+  for (const feature of features) {
+    if (!(feature.title.toLowerCase().includes(query) || feature.identifier.toLowerCase() === query)) continue;
+    for (let cursor: string | null = feature.id; cursor !== null && !keep.has(cursor); cursor = byId.get(cursor)?.parentId ?? null) keep.add(cursor);
+  }
+  return features.filter((feature) => keep.has(feature.id));
 }
 
 /** Whether the text is the record's idea number or ticket number, whole: `i-sta-1` is not `I-STA-12`. */

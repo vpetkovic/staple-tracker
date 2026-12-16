@@ -71,7 +71,7 @@ import {
   type SortPref,
 } from "./sort-modes";
 
-export type GroupBy = "none" | "status" | "pickup" | "parent" | "kind" | "horizon";
+export type GroupBy = "none" | "status" | "pickup" | "parent" | "kind" | "horizon" | "project";
 
 /**
  * The dimensions offered, in menu order. A registry rather than a switch, so a third entry
@@ -127,6 +127,21 @@ export const GROUP_BY_OPTIONS: readonly { id: GroupBy; label: string; hint: stri
     // The trigger reads "Group: Horizon". Appended, as every new axis is.
     label: "Horizon",
     hint: "each horizon of the plan in its order, then work on none",
+  },
+];
+
+/**
+ * The axes only the unified workflow offers, after every other: Project, where projects left the
+ * rail for the filter, this grouping and Settings. Kept out of `GROUP_BY_OPTIONS` so the menu and
+ * its registry are exactly what they were while the experiment is off; a stored choice of one is
+ * still read back (`isGroupBy`) and answers as no grouping without it (`effectiveGroupBy`).
+ */
+export const UNIFIED_GROUP_BY_OPTIONS: readonly { id: GroupBy; label: string; hint: string }[] = [
+  {
+    id: "project",
+    // The trigger reads "Group: Project".
+    label: "Project",
+    hint: "each project by name, then work in none",
   },
 ];
 
@@ -313,7 +328,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 function isGroupBy(value: unknown): value is GroupBy {
-  return typeof value === "string" && GROUP_BY_OPTIONS.some((option) => option.id === value);
+  return typeof value === "string" && [...GROUP_BY_OPTIONS, ...UNIFIED_GROUP_BY_OPTIONS].some((option) => option.id === value);
 }
 
 /**
@@ -432,10 +447,22 @@ export function saveViewPrefs(storage: Storage, prefs: ViewPrefs): void {
 
 /** The label the control's trigger shows. */
 export function groupByLabel(groupBy: GroupBy): string {
-  return GROUP_BY_OPTIONS.find((option) => option.id === groupBy)?.label ?? "No grouping";
+  return [...GROUP_BY_OPTIONS, ...UNIFIED_GROUP_BY_OPTIONS].find((option) => option.id === groupBy)?.label ?? "No grouping";
 }
 
 /** The Horizon axis is planning's, offered only where the workspace is set up for it, saved preferences included. */
-export function groupByOptions(planningEnabled: boolean) {
-  return GROUP_BY_OPTIONS.filter(option => option.id !== "horizon" || planningEnabled);
+export function groupByOptions(planningEnabled: boolean, unifiedWorkflow = false) {
+  const offered = GROUP_BY_OPTIONS.filter(option => option.id !== "horizon" || planningEnabled);
+  return unifiedWorkflow ? [...offered, ...UNIFIED_GROUP_BY_OPTIONS] : offered;
+}
+
+/**
+ * The grouping the page uses: the stored one, unless the axis is not offered here (Horizon
+ * without planning, Project without the unified workflow), which reads as no grouping. The stored
+ * choice is kept, so turning the experiment back on finds it again.
+ */
+export function effectiveGroupBy(groupBy: GroupBy, planningEnabled: boolean | undefined, unifiedWorkflow: boolean): GroupBy {
+  if (groupBy === "horizon" && !planningEnabled) return "none";
+  if (groupBy === "project" && !unifiedWorkflow) return "none";
+  return groupBy;
 }

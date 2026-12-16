@@ -53,8 +53,8 @@ import { ParentRollupBar } from "./ParentRollup";
 import { PrBadge } from "./PrBadge";
 import { isSubtreeSet, rowEntry, worstChecks } from "@/integrations/pull-requests";
 import { PrioritySignal } from "./PrioritySignal";
-import { DeskPickupCue, HorizonCompactChip, MilestoneCue, PickupCue, PickupPill } from "./RowCues";
-import { rowMilestoneCue } from "./row-cues";
+import { AxesCompactChip, DeskPickupCue, FlowStageCue, HorizonCompactChip, HorizonCue, MilestoneChip, MilestoneCue, PickupCue, PickupPill } from "./RowCues";
+import { rowAxisCues, rowMilestoneCue } from "./row-cues";
 import { StatusIcon } from "./StatusIcon";
 import { Avatar, RowClaimSlot } from "./WorkingPill";
 import { AutopilotBadge } from "@/components/autopilot/AutopilotBadge";
@@ -377,8 +377,15 @@ function TaskRowLineBody({
    * at the top of this file.
    */
   const cues = row.cues ?? null;
-  const milestoneCue = rowMilestoneCue(row);
+  /**
+   * The unified workflow draws the horizon and the milestone as two cues (`rowAxisCues`, read off
+   * the row: the server sends `milestones` only while it is on). Without it, one marker as before.
+   */
+  const axes = rowAxisCues(row);
+  const milestoneCue = axes ? null : rowMilestoneCue(row);
   const openMilestone = onOpenMilestone ? (identifier: string) => onOpenMilestone(identifier, row.workspace, milestoneCue?.horizon === true) : undefined;
+  const openHorizon = onOpenMilestone ? (identifier: string) => onOpenMilestone(identifier, row.workspace, true) : undefined;
+  const openPlainMilestone = onOpenMilestone ? (identifier: string) => onOpenMilestone(identifier, row.workspace, false) : undefined;
   const { columns, labelMax } = config;
   /**
    * What this width keeps — row-layout.ts. Every element below that the ladder can drop is
@@ -622,6 +629,12 @@ function TaskRowLineBody({
             ("Next", "Queued"), after the title, never with the marks before it. */}
         {cues?.pickup && plan.cues === "marks" && !desk ? <PickupCue cue={cues.pickup} compact={!plan.cueWords} /> : null}
         {milestoneCue && plan.milestoneMark && !desk ? <MilestoneCue cue={milestoneCue} onOpen={openMilestone} /> : null}
+        {axes && plan.milestoneMark && !desk ? (
+          <>
+            {axes.horizon ? <HorizonCue cue={axes.horizon} onOpen={openHorizon} glyph /> : null}
+            {axes.milestone ? <MilestoneChip cue={axes.milestone} others={axes.others} onOpen={openPlainMilestone} glyph /> : null}
+          </>
+        ) : null}
         {columns.workspace ? (
           <span className="staple-row-workspace" data-testid="workspace-pill" title={`Workspace: ${row.workspace}`}>
             {row.workspace}
@@ -715,6 +728,13 @@ function TaskRowLineBody({
             {columns.claim && !ghost ? <AutopilotBadge workspace={row.workspace} issueId={issue.id} folded={collapsedParent} /> : null}
             {columns.deps ? <DependencyBadges row={row} merged={plan.deps === "merged"} words /> : null}
             {milestoneCue && plan.milestoneMark ? <MilestoneCue cue={milestoneCue} onOpen={openMilestone} chip /> : null}
+            {axes && plan.milestoneMark ? (
+              <>
+                {axes.flowStage ? <FlowStageCue stage={axes.flowStage} /> : null}
+                {axes.horizon ? <HorizonCue cue={axes.horizon} onOpen={openHorizon} /> : null}
+                {axes.milestone ? <MilestoneChip cue={axes.milestone} others={axes.others} onOpen={openPlainMilestone} /> : null}
+              </>
+            ) : null}
             {columns.labels && plan.labels !== "none" ? (
               <LabelPills labels={deskLabels(issue.labels, columns.priority)} max={labelMax} />
             ) : null}
@@ -800,6 +820,9 @@ function TaskRowLineBody({
       ) : (
       <span className="staple-row-meta">
         {milestoneCue?.horizon && plan.horizonChip === "compact" && !desk ? <HorizonCompactChip cue={milestoneCue} onOpen={openMilestone} /> : null}
+        {axes && plan.horizonChip === "compact" && !desk ? (
+          <AxesCompactChip horizon={axes.horizon} milestone={axes.milestone} others={axes.others} onOpenHorizon={openHorizon} onOpenMilestone={openPlainMilestone} />
+        ) : null}
         {/*
           FIRST in the meta cluster — O6 (STA-138), and therefore the element nearest the
           title. VP's reference puts the warning triangle immediately beside the priority

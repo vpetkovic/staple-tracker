@@ -38,6 +38,7 @@ import type {
   DocumentRevision,
   ErrorEnvelope,
   Graph,
+  ScopedGraph,
   HubActionResult,
   HubAdoptResult,
   HubBackupConsentResult,
@@ -919,6 +920,14 @@ export const getCalibration = (params: { ws?: string; include?: "reconstructed";
   request<CalibrationReport>(`/api/calibration${qs(params)}`);
 
 export const getGraph = (signal?: AbortSignal) => request<Graph>("/api/graph", signal ? { signal } : undefined);
+
+/**
+ * One record's graph, the unified workflow's read: a feature's or a milestone's Map. The root's
+ * work, its planned rows and the outside one edge away (`scope` says which). `ws` names the root's
+ * workspace on All workspaces.
+ */
+export const getScopedGraph = (params: { root: string; ws?: string }, signal?: AbortSignal) =>
+  request<ScopedGraph>(`/api/graph${qs(params)}`, signal ? { signal } : undefined);
 
 /**
  * The event log. Workspace-scoped by default and capped at 100; pass `issue` (a ref)

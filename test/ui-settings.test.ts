@@ -480,6 +480,8 @@ describe("registered settings on /api/settings", () => {
       "machine.humanName:global",
       "machine.attentionNotifications:global",
       "machine.openScope:global",
+      "machine.tailnetUrl:global",
+      "machine.openDestination:global",
     ]);
   });
 

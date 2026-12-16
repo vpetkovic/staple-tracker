@@ -128,7 +128,8 @@ export interface GraphToolbarProps {
   hasTarget: boolean;
   /** G5 — meeting affordances. */
   onExport: (format: "svg" | "png") => void;
-  onCopyLink: () => void;
+  /** Absent on a canvas with no address of its own (a record's Map): no Copy link. */
+  onCopyLink?: () => void;
   /** Transient confirmation text, or null. The parent owns the timer. */
   copied: string | null;
 }
@@ -193,17 +194,19 @@ export function GraphToolbar({
         own label rather than through a toast: the confirmation belongs where the click
         was, and this app has no toast system to borrow.
       */}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        data-graph-copy
-        onClick={onCopyLink}
-        className="text-muted-foreground hover:text-foreground"
-      >
-        <Link2 className="size-3.5" aria-hidden />
-        {copied ?? "Copy link"}
-      </Button>
+      {onCopyLink ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-graph-copy
+          onClick={onCopyLink}
+          className="text-muted-foreground hover:text-foreground"
+        >
+          <Link2 className="size-3.5" aria-hidden />
+          {copied ?? "Copy link"}
+        </Button>
+      ) : null}
       <Popover>
         <PopoverTrigger asChild>
           <Button

@@ -21,6 +21,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import "../shared/base.css";
 import "./ticket.css";
 import { h, resultText, startView, type ViewHost } from "../shared/runtime.js";
+import { openInStapleButtons } from "../shared/open-in-staple.js";
 import { pullRequestsSection } from "./pull-requests.js";
 
 type Mark = "met" | "unmet" | "open";
@@ -59,6 +60,8 @@ interface Card {
   branch: { name: string; base: string | null; author: string; at: string } | null;
   timing: { estimatedSeconds: number | null; elapsedSeconds: number | null };
   url: string | null;
+  /** Every Open in Staple destination, for when `url` is null; read defensively (shared/open-in-staple.ts). */
+  destinations?: unknown;
   actions: { approve: boolean; requestChanges: boolean };
   /** A parent's pull requests and its descendants'; null on a ticket with no children. Read defensively. */
   subtreePullRequests?: unknown;
@@ -375,14 +378,7 @@ async function openLink(host: ViewHost, url: string): Promise<void> {
 function renderCard(card: Card, host: ViewHost): void {
   resetFor(card.identifier);
   const meta = [card.kind.label, `${card.priority} priority`, card.assignee ? card.assignee : "unassigned"];
-  const open = card.url
-    ? (() => {
-        const url = card.url;
-        const button = h("button", { class: "view-button ticket-open", type: "button", "data-action": "open", title: "Open this ticket in the Staple web UI" }, "Open in Staple ↗");
-        button.addEventListener("click", () => void openLink(host, url));
-        return button;
-      })()
-    : null;
+  const open = openInStapleButtons(card, card.identifier, (url) => void openLink(host, url), "view-button ticket-open");
   root.replaceChildren(
     h(
       "article",
@@ -400,7 +396,7 @@ function renderCard(card: Card, host: ViewHost): void {
       factsSection(card, host),
       pullRequestsSection(card, (url) => void openLink(host, url)),
       state.note ? h("p", { class: `ticket-note ticket-note-${state.noteTone}`, role: "status", "data-action-note": "" }, state.note) : null,
-      open ? h("footer", { class: "ticket-foot" }, open) : null,
+      open.length > 0 ? h("footer", { class: "ticket-foot" }, ...open) : null,
     ),
   );
 }

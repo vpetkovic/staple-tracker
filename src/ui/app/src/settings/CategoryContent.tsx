@@ -38,6 +38,8 @@ import { kindRows, statusRows } from "./settings-ops";
 import { INTEGRATIONS_CATEGORY_ID, isHubRegistryCategory, isWorkspaceCloudCategory } from "./settings-shell";
 import { isMembersCategory } from "./members-settings";
 import { MembersSection } from "./MembersSection";
+import { isProjectsCategory } from "./projects-settings";
+import { ProjectsSection } from "./ProjectsSection";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
 import { lazyNamed } from "@/lib/lazy";
 import { LoadingState } from "@/views/ViewChrome";
@@ -117,6 +119,8 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
   if (isWorkspaceCloudCategory(category.id)) return <CloudSection ws={ws} part="workspace" />;
   /** the people sharing this workspace. Fetches from the service on open; a person opened it. */
   if (isMembersCategory(category.id)) return <MembersSection key={ws} ws={ws} />;
+  /** the workspace's projects, offered only while the unified workflow is on (projects-settings.ts). */
+  if (isProjectsCategory(category.id)) return ws ? <ProjectsSection ws={ws} /> : null;
   /** "Usage & budget": machine-local like Cloud, matched by id for the same reason (`telemetry-settings.ts`). */
   if (isTelemetryCategory(category.id)) return <TelemetrySection />;
 

@@ -73,6 +73,7 @@ import { MilestoneCrumb, MilestoneDue, MilestoneSentence, MilestoneValue, OpenPl
 import { offers, primaryItem, queueAheadOf, statusSentence } from "./plain-actions";
 import { HorizonSection, IdeaStatusLine, PlanOverflow, PlanPrimary } from "./PlanActions";
 import { hasNoNumber, horizonPlanOf, isIdeaDetail, planRecordOf } from "./plan-record";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { detailFacts } from "./properties";
 import {
   anchorAfterScroll,
@@ -996,7 +997,8 @@ function DetailTabs({
    * `onOpenDetailTab` in tabs/registry.ts for why it is an event and not a prop.
    */
   useEffect(() => onOpenDetailTab(selectTab), [selectTab]);
-  const tabs = visibleTabs(detail);
+  const unified = useUnifiedWorkflow();
+  const tabs = visibleTabs(detail, { unified });
   const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
   const stuck = useStuck(sentinelRef);
 
