@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthError } from "./api";
-import { RECONNECTING_AFTER_MS, createConnectionTracker, currentConnection, refreshAfterWrite, startPolling, takeBaseline } from "./useStaple";
+import { BASELINE_TIMEOUT_MS, RECONNECTING_AFTER_MS, createConnectionTracker, currentConnection, refreshAfterWrite, startPolling, takeBaseline } from "./useStaple";
 
 describe("whether the server is answering", () => {
   it("is live while polls are answered, however far apart they are", () => {
@@ -198,6 +198,28 @@ describe("the baseline before the first bootstrap", () => {
   it("passes a refused token on, so the token screen shows as the bootstrap's own refusal would", async () => {
     const refused = new AuthError(401, "unauthorized", "token expired");
     await expect(takeBaseline({ current: null }, () => Promise.reject(refused))).rejects.toBe(refused);
+  });
+
+  it("lets the bootstrap go ahead when the read does not answer in time, and gives the read up", async () => {
+    const fingerprint = { current: null as string | null };
+    let asked: AbortSignal | undefined;
+    const done = vi.fn();
+    void takeBaseline(fingerprint, (signal) => ((asked = signal), new Promise(() => {}))).then(done);
+    await vi.advanceTimersByTimeAsync(BASELINE_TIMEOUT_MS - 1);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(asked?.aborted).toBe(true);
+    expect(fingerprint.current).toBeNull();
+  });
+
+  it("gives the read up when the bootstrap that waits on it is", async () => {
+    const page = new AbortController();
+    let asked: AbortSignal | undefined;
+    const waiting = takeBaseline({ current: null }, (signal) => new Promise((_, reject) => ((asked = signal), signal?.addEventListener("abort", () => reject(signal.reason)))), page.signal);
+    page.abort();
+    await expect(waiting).resolves.toBeUndefined();
+    expect(asked?.aborted).toBe(true);
   });
 
   it("lets the bootstrap go ahead when the read fails otherwise, leaving the baseline to the first poll", async () => {

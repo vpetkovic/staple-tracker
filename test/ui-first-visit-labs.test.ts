@@ -177,7 +177,21 @@ describe.skipIf(Boolean(reason))("a first visit with the token in the address", 
     expect(visit.bootstraps()).toBe(2);
     expect(await visit.page.evaluate(() => (window as unknown as { __sameDocument?: boolean }).__sameDocument)).toBe(true);
     expect(await visit.page.evaluate(() => history.length)).toBe(await visit.historyAtFirstTitle());
+    expect(new URL(visit.page.url()).searchParams.get("view")).toBe("plan");
     expect(visit.errors).toEqual([]);
     await visit.close();
+  }, 60_000);
+
+  it("is not held on its loading screen by a first poll that never answers", async () => {
+    setUnified(false);
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    let polls = 0;
+    // The first poll is lost (a phone's network changing under it); the ones after it answer.
+    await page.route("**/api/poll*", (route) => (++polls === 1 ? undefined : route.continue()));
+    await page.goto(`${at(hub)}${LINK}&token=${hub.token}`);
+    await page.locator("h1").filter({ hasText: "Plan" }).waitFor({ timeout: 10_000 });
+    expect(await rail(page)).toEqual(CLASSIC_RAIL);
+    await context.close();
   }, 60_000);
 });

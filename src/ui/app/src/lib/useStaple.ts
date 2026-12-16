@@ -196,12 +196,20 @@ export function refreshAfterWrite(
 }
 
 /**
+ * How long the first bootstrap waits for the baseline. A read lost to a network change (a phone on
+ * the tailnet) must not hold the page on its loading screen: past this, the bootstrap goes ahead
+ * and the first poll sets the baseline, as it did before.
+ */
+export const BASELINE_TIMEOUT_MS = 2000;
+
+/**
  * THE BASELINE COMES BEFORE THE FIRST BOOTSTRAP. The poll's first answer is only a baseline, so
  * a change that lands between a read and the baseline is never seen: a Labs flag turned on just
  * after the page's first bootstrap was read kept the page on the old layout until a reload. Read
  * the fingerprint first, when there is none yet, and anything that moves after it moves the next
  * poll and refetches. A refused token is the bootstrap's refusal too, so it is passed on; any
- * other failure leaves the baseline to the first poll, as before. Once there is one, nothing is read.
+ * other failure, or no answer within `BASELINE_TIMEOUT_MS`, leaves the baseline to the first poll,
+ * as before. Once there is one, nothing is read.
  */
 export async function takeBaseline(
   fingerprint: { current: string | null },
@@ -209,11 +217,25 @@ export async function takeBaseline(
   signal?: AbortSignal,
 ): Promise<void> {
   if (fingerprint.current !== null) return;
+  const controller = new AbortController();
+  const stop = () => controller.abort(signal?.reason);
+  if (signal?.aborted) stop();
+  signal?.addEventListener("abort", stop, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, BASELINE_TIMEOUT_MS);
+  });
   try {
-    const { fingerprint: first } = await read(signal);
-    fingerprint.current ??= first;
+    const answer = await Promise.race([read(controller.signal), timedOut]);
+    if (answer) fingerprint.current ??= answer.fingerprint;
   } catch (error) {
     if (error instanceof AuthError) throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   }
 }
 
