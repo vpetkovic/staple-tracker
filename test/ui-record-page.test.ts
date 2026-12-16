@@ -1,0 +1,316 @@
+/// <reference lib="dom" />
+/// <reference lib="dom.iterable" />
+/**
+ * THE RECORD PAGE (unified workflow), in a real browser against the real server and the built
+ * app: `?issue=<ref>&page=full&tab=<id>` draws a feature's or a milestone's page inside the
+ * content card with the rail still there: the crumb, the identifiers and chips, the five-rung
+ * State track (a dashed "No plan" span on a plain epic) or the Checkpoint track, the labelled
+ * band, sticky tabs that follow `tab=`, and the 296px Details panel behind D. The drawer's Open
+ * page (and Cmd/Ctrl+Enter) widens to the page on the drawer's tab; Back, Escape and Back to
+ * drawer return to it. An idea number opens the epic it became. With the experiment off, the
+ * address's `page` is ignored and the drawer and its expanded mode are what they always were.
+ *
+ * SKIPPED, SAYING WHY, when there is no built bundle or no Chromium for `playwright-core` (the same
+ * rule as ui-unified-nav.test.ts; in CI it must run). Servers are in-process on port 0.
+ */
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Browser, BrowserContextOptions, Page } from "playwright-core";
+import { updateConfig } from "../src/config/file.js";
+import { initWorkspace } from "../src/core/workspace.js";
+import { startUiServer, type UiHandle } from "../src/ui/server.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
+
+const reason = browserSkipReason("ui-record-page");
+
+let home: string;
+let hub: UiHandle;
+let browser: Browser;
+const refs: Record<string, string> = {};
+const at = (ui: UiHandle) => `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}`;
+
+function setUnified(on: boolean): void {
+  updateConfig(home, { labs: { unifiedWorkflow: on } });
+}
+
+beforeAll(async () => {
+  if (reason) return;
+  home = mkdtempSync(join(tmpdir(), "staple-record-page-"));
+  process.env.STAPLE_HOME = home;
+  process.env.NODE_NO_WARNINGS = "1";
+  const ws = initWorkspace({ global: true, slug: "acme" });
+  const store = ws.store;
+  // A plain epic, started: two tasks, one done.
+  const checkout = store.createIssue({ title: "Checkout: one page", kind: "epic" });
+  const form = store.createIssue({ title: "Card form", parent: checkout.identifier });
+  store.createIssue({ title: "Receipt email", parent: checkout.identifier });
+  store.updateIssue(form.id, { status: "done" }, "agent");
+  refs.plain = checkout.identifier;
+  refs.task = form.identifier;
+  // A shaped idea promoted to an epic: it keeps its idea number.
+  const plan = store.plan();
+  const idea = plan.capture({ title: "Audit log", maturity: "shaped", brief: "Who changed what", plan: READY_PLAN }, "vp", { person: { via: "plan_view" } }).id;
+  const promoted = plan.promote(idea, "vp", { person: { via: "plan_view" } });
+  refs.audit = promoted.identifier!;
+  refs.auditIdea = store.getIssue(promoted.identifier!).ideaNumber ?? "";
+  // A raw idea, never promoted.
+  refs.raw = plan.capture({ title: "Dark mode" }, "vp", { person: { via: "plan_view" } }).id;
+  // A milestone with three checkpoints, one met.
+  const milestone = store.milestones().create({ title: "Beta launch", acceptanceCriteria: ["Docs written", "Billing live", "Support trained"], targetDate: "2030-01-09" }, "vp");
+  const milestoneId = (milestone as { milestone: { id: string } }).milestone.id;
+  const member = store.createIssue({ title: "Write the docs" });
+  store.milestones().addMember(milestoneId, member.identifier, {}, "vp");
+  store.updateIssue(member.id, { status: "done" }, "agent");
+  store.milestones().markCriterion(milestoneId, 1, { verdict: "met", evidence: [member.identifier] }, "vp");
+  refs.milestone = store.getIssue(milestoneId).identifier;
+  ws.store.db.close();
+  hub = startUiServer({ port: 0, hub: true });
+  await once(hub.server, "listening");
+  browser = await chromium.launch();
+}, 60_000);
+
+afterAll(async () => {
+  await browser?.close();
+  hub?.close();
+  if (home) rmSync(home, { recursive: true, force: true });
+});
+
+const DESK: BrowserContextOptions = { viewport: { width: 1440, height: 900 } };
+const WIDE: BrowserContextOptions = { viewport: { width: 1720, height: 1000 } };
+const PHONE: BrowserContextOptions = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+
+async function open(path: string, options: BrowserContextOptions = DESK): Promise<{ page: Page; errors: string[]; close: () => Promise<void> }> {
+  const context = await browser.newContext(options);
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  await page.goto(`${at(hub)}${path}${path.includes("?") ? "&" : "?"}token=${hub.token}`);
+  await page.locator("[data-shell]").waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(300);
+  return { page, errors, close: () => context.close() };
+}
+const param = (p: Page, name: string) => new URL(p.url()).searchParams.get(name);
+const PAGE = "[data-record-page]";
+const activeTab = (p: Page) => p.locator(`${PAGE} [data-record-tabs] [role="tab"][aria-selected="true"]`).textContent();
+
+describe.skipIf(Boolean(reason))("the record page", () => {
+  it("renders a plain epic inside the content card with the rail, crumb, track, band, tabs and Details", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(`/?ws=acme&view=plan&issue=${refs.plain}&page=full&tab=overview`);
+    const record = page.locator(`${PAGE}[data-record-page="feature"]`);
+    await record.waitFor();
+    // Inside the content card, with the rail beside it; no dialog.
+    expect(await page.locator("[data-content-frame] main [data-record-page]").count()).toBe(1);
+    expect(await page.locator("nav[aria-label], [data-nav-item]").first().isVisible()).toBe(true);
+    expect(await page.locator("[data-detail-overlay]").count()).toBe(0);
+    const frame = await page.locator("[data-content-frame]").boundingBox();
+    const box = await record.boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(frame!.x);
+    expect(box!.x).toBeGreaterThan(200);
+    // The crumb is the page it belongs to, then the record's title.
+    expect(await page.locator("[data-record-crumb]").textContent()).toBe("Features");
+    expect(await page.locator("[data-top-bar] [data-record-title]").textContent()).toBe("Checkout: one page");
+    // The toolbar waits under the page.
+    expect(await page.locator("[data-content-frame] [data-toolbar]").count()).toBe(0);
+    // Identifiers, the track: a dashed No plan span, Started current, Shipped ahead.
+    expect(await page.locator(`${PAGE} [data-record-identifier]`).allTextContents()).toEqual([refs.plain]);
+    expect(await page.locator(`${PAGE} [data-state-track][data-no-plan]`).count()).toBe(1);
+    expect(await page.locator(`${PAGE} [data-rung="no-plan"]`).textContent()).toContain("No plan");
+    expect(await page.locator(`${PAGE} [data-rung="started"]`).getAttribute("aria-current")).toBe("step");
+    expect(await page.locator(`${PAGE} [data-rung="started"]`).textContent()).toContain("1 of 2 tasks");
+    expect(await page.locator(`${PAGE} [data-rung="shipped"]`).getAttribute("data-rung-status")).toBe("ahead");
+    expect(await page.locator(`${PAGE} [data-rung="raw"]`).count()).toBe(0);
+    // The band: every figure has its label.
+    const progress = page.locator(`${PAGE} [data-band-cell="progress"]`);
+    expect(await progress.locator("dd").textContent()).toBe("50%");
+    expect(await progress.locator("dt").textContent()).toBe("Progress");
+    expect(await progress.textContent()).toContain("1 of 2 tasks done");
+    for (const cell of await page.locator(`${PAGE} [data-band-cell]`).all()) expect((await cell.locator("dt").textContent())!.length).toBeGreaterThan(0);
+    // Tabs: Overview first and chosen.
+    expect(await activeTab(page)).toBe("Overview");
+    // Details is closed at 1440px; D opens it at 296px and the choice is remembered.
+    expect(await page.locator(`${PAGE} [data-record-details]`).count()).toBe(0);
+    await page.keyboard.press("d");
+    const details = page.locator(`${PAGE} [data-record-details]`);
+    await details.waitFor();
+    expect(Math.round((await details.boundingBox())!.width)).toBe(296);
+    expect(await details.textContent()).toContain("State");
+    expect(await details.textContent()).toContain("Started");
+    await page.reload();
+    await page.locator(`${PAGE} [data-record-details]`).waitFor();
+    await page.locator(`${PAGE} [data-record-details-toggle]`).click();
+    await expect.poll(() => page.locator(`${PAGE} [data-record-details]`).count()).toBe(0);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("keeps the tabs in the address and sticky under the top bar", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(`/?ws=acme&view=plan&issue=${refs.plain}&page=full&tab=activity`);
+    await page.locator(PAGE).waitFor();
+    await expect.poll(() => activeTab(page)).toBe("Activity");
+    await page.locator(`${PAGE} [data-record-tabs] [role="tab"]`, { hasText: "Documents" }).click();
+    await expect.poll(() => param(page, "tab")).toBe("documents");
+    expect(param(page, "page")).toBe("full");
+    // 1 to 9 choose a tab.
+    await page.keyboard.press("1");
+    await expect.poll(() => param(page, "tab")).toBe("overview");
+    // An unknown tab lands on Overview, and the address says so.
+    await page.goto(`${at(hub)}/?ws=acme&view=plan&issue=${refs.plain}&page=full&tab=nope&token=${hub.token}`);
+    await page.locator(PAGE).waitFor();
+    await expect.poll(() => param(page, "tab")).toBe("overview");
+    // Scrolled past the header, the strip sticks to the top of the page.
+    const scroller = page.locator(`${PAGE} [data-record-scroll]`);
+    await scroller.evaluate((element) => element.scrollTo({ top: 10_000 }));
+    await page.waitForTimeout(100);
+    const strip = await page.locator(`${PAGE} [data-record-tabs]`).boundingBox();
+    const top = await scroller.boundingBox();
+    expect(Math.abs(strip!.y - top!.y)).toBeLessThanOrEqual(1);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("widens from the drawer on its tab, and Back, Escape and Back to drawer return to the drawer", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(`/?ws=acme&view=tasks`);
+    await page.locator(`[data-identifier="${refs.plain}"]`).first().click();
+    const drawer = page.locator("[data-detail-overlay]");
+    await drawer.waitFor();
+    expect(await drawer.getAttribute("data-mode")).toBe("drawer");
+    // The expand toggle is Open page for a feature.
+    const openPage = drawer.locator("[data-detail-open-page]");
+    await openPage.waitFor();
+    expect(await drawer.locator('[aria-label="Expand to full screen"]').count()).toBe(0);
+    // On the drawer's tab.
+    await drawer.getByRole("tab", { name: /Activity/ }).click();
+    await openPage.click();
+    await page.locator(PAGE).waitFor();
+    expect(await page.locator(PAGE).getAttribute("data-enter")).toBe("drawer");
+    await expect.poll(() => param(page, "page")).toBe("full");
+    expect(param(page, "tab")).toBe("activity");
+    expect(param(page, "issue")).toBe(refs.plain);
+    await expect.poll(() => page.locator("[data-detail-overlay]").count()).toBe(0);
+    // Browser Back: the drawer again, the list beneath.
+    await page.goBack();
+    await page.locator("[data-detail-overlay]").waitFor();
+    await expect.poll(() => page.locator(PAGE).count()).toBe(0);
+    expect(param(page, "page")).toBeNull();
+    expect(param(page, "issue")).toBe(refs.plain);
+    // Forward brings the page back.
+    await page.goForward();
+    await page.locator(PAGE).waitFor();
+    // Escape returns to the drawer (the pointer off any tooltip, which would take the first Escape).
+    await page.mouse.move(700, 880);
+    await page.locator(PAGE).focus();
+    await page.keyboard.press("Escape");
+    await page.locator("[data-detail-overlay]").waitFor();
+    await expect.poll(() => param(page, "page")).toBeNull();
+    // The focus is in the drawer again, not lost with the page.
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-detail-overlay]") !== null)).toBe(true);
+    // Cmd/Ctrl+Enter opens the page; Back to drawer returns, on the page's tab.
+    await page.keyboard.press("Control+Enter");
+    await page.locator(PAGE).waitFor();
+    await page.locator(`${PAGE} [data-record-tabs] [role="tab"]`, { hasText: "Files" }).click();
+    await page.locator("[data-record-back-to-drawer]").click();
+    await page.locator("[data-detail-overlay]").waitFor();
+    await expect.poll(() => page.locator('[data-detail-overlay] [role="tab"][aria-selected="true"]').textContent()).toContain("Files");
+    expect(param(page, "page")).toBeNull();
+    // A task keeps the expand toggle and no Open page.
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.locator("[data-detail-overlay]").count()).toBe(0);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("opens a promoted feature by the idea number it kept, and a raw idea with its track", async () => {
+    setUnified(true);
+    expect(refs.auditIdea).toMatch(/^I-ACM-\d+$/);
+    const { page, errors, close } = await open(`/?view=plan&issue=${refs.auditIdea}&page=full`);
+    await page.locator(`${PAGE}[data-record-page="feature"]`).waitFor();
+    expect(await page.locator(`${PAGE} [data-record-identifier]`).allTextContents()).toEqual([refs.auditIdea, refs.audit]);
+    expect(await page.locator("[data-top-bar] [data-record-title]").textContent()).toBe("Audit log");
+    expect(await page.locator(`${PAGE} [data-state-track][data-no-plan]`).count()).toBe(0);
+    expect(await page.locator(`${PAGE} [data-rung]`).count()).toBe(5);
+    expect(await page.locator(`${PAGE} [data-record-tabs] [role="tab"]`).allTextContents()).toContain("Plan");
+    await page.goto(`${at(hub)}/?ws=acme&view=plan&issue=${refs.raw}&page=full&token=${hub.token}`);
+    await page.locator(`${PAGE}[data-record-page="feature"]`).waitFor();
+    expect(await page.locator(`${PAGE} [data-rung="raw"]`).getAttribute("aria-current")).toBe("step");
+    expect(await page.locator(`${PAGE} [data-band-cell="captured"] dt`).textContent()).toBe("Captured");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("draws a milestone's checkpoint track and its band", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(`/?ws=acme&view=milestones&issue=${refs.milestone}&page=full`, WIDE);
+    await page.locator(`${PAGE}[data-record-page="milestone"]`).waitFor();
+    expect(await page.locator("[data-record-crumb]").textContent()).toBe("Milestones");
+    expect(await page.locator(`${PAGE} [data-checkpoint]`).count()).toBe(3);
+    expect(await page.locator(`${PAGE} [data-checkpoint="1"]`).getAttribute("data-checkpoint-status")).toBe("met");
+    expect(await page.locator(`${PAGE} [data-checkpoint="2"]`).getAttribute("data-checkpoint-status")).toBe("unmet");
+    expect(await page.locator(`${PAGE} [data-track-target]`).textContent()).toContain("Jan 9");
+    expect(await page.locator(`${PAGE} [data-band-cell="checkpoints"] dd`).textContent()).toBe("1 of 3");
+    expect(await page.locator(`${PAGE} [data-band-cell="target"] dt`).textContent()).toBe("Target");
+    // Open by default from 1680px (a fresh browser).
+    await page.locator(`${PAGE} [data-record-details]`).waitFor();
+    // The crumb leaves for Milestones and closes the page.
+    await page.locator("[data-record-crumb]").click();
+    await expect.poll(() => page.locator(PAGE).count()).toBe(0);
+    await expect.poll(() => param(page, "issue")).toBeNull();
+    expect(param(page, "page")).toBeNull();
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("shows a task asked as a page in the drawer", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(`/?ws=acme&view=tasks&issue=${refs.task}&page=full&tab=overview`);
+    await page.locator("[data-detail-overlay]").waitFor();
+    await expect.poll(() => page.locator(PAGE).count()).toBe(0);
+    await expect.poll(() => param(page, "page")).toBeNull();
+    expect(param(page, "issue")).toBe(refs.task);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("on a phone, is the page under the phone's own header", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(`/?ws=acme&view=plan&issue=${refs.plain}&page=full`, PHONE);
+    await page.locator(PAGE).waitFor();
+    expect(await page.locator("[data-record-phone-header] [data-record-back]").textContent()).toContain("Features");
+    const band = page.locator(`${PAGE} [data-record-band]`);
+    const box = await band.boundingBox();
+    expect(box!.width).toBeLessThanOrEqual(390);
+    const toggle = await page.locator(`${PAGE} [data-record-details-toggle]`).boundingBox();
+    expect(toggle!.height).toBeLessThanOrEqual(40);
+    await page.locator("[data-record-back]").click();
+    await expect.poll(() => page.locator(PAGE).count()).toBe(0);
+    expect(errors).toEqual([]);
+    await close();
+  });
+});
+
+describe.skipIf(Boolean(reason))("the record page with the experiment off", () => {
+  it("ignores page=full: the drawer opens, with its expand toggle and no Open page, exactly as before", async () => {
+    setUnified(false);
+    const { page, errors, close } = await open(`/?ws=acme&view=tasks&issue=${refs.plain}&page=full&tab=activity`);
+    const drawer = page.locator("[data-detail-overlay]");
+    await drawer.waitFor();
+    expect(await page.locator(PAGE).count()).toBe(0);
+    expect(await drawer.locator("[data-detail-open-page]").count()).toBe(0);
+    await drawer.locator('[aria-label="Expand to full screen"]').waitFor();
+    // The address is left as it came; the detail reads only `issue`.
+    expect(param(page, "page")).toBe("full");
+    // The expanded mode is still the full-viewport page it was.
+    await drawer.locator('[aria-label="Expand to full screen"]').click();
+    await expect.poll(() => drawer.getAttribute("data-mode")).toBe("full");
+    await drawer.locator('[aria-label="Collapse to drawer"]').click();
+    expect(errors).toEqual([]);
+    await close();
+  });
+});

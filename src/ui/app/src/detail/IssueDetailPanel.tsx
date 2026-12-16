@@ -37,7 +37,7 @@ import { ProvenanceChips } from "./Provenance";
 import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
 import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
@@ -86,6 +86,9 @@ import {
 } from "./tab-scroll";
 import { DetailTabStrip } from "./tabs/DetailTabStrip";
 import { onOpenDetailTab, takeArrivalTab, visibleTabs } from "./tabs/registry";
+import { drawerTabOf, noteDrawerTab, openPageFromDrawer } from "@/lib/record-page";
+import { isTyping } from "@/lib/keyboard";
+import { pageTabFor, recordKindOf, recordTabs } from "./record/record-model";
 
 export function IssueDetailPanel({
   selection,
@@ -96,9 +99,15 @@ export function IssueDetailPanel({
   onNavigate,
   onClose,
   onAuthError,
+  onRecord,
 }: {
   selection: Selection;
   mode: DetailMode;
+  /**
+   * The unified workflow only: told whether the loaded ticket is a feature or a milestone, which
+   * then open as the drawer and offer Open page. Absent while the experiment is off.
+   */
+  onRecord?: (key: string, record: boolean) => void;
   /**
    * `sheet` on a phone (drawer.ts): a Back control leads the bar and the expand toggle
    * goes, because a full-screen sheet has nothing to expand to. Defaults to `mode`.
@@ -146,6 +155,31 @@ export function IssueDetailPanel({
     if (issue) pin(selection.workspace, selection.ref, issue.id);
   }, [issue, pin, selection.workspace, selection.ref]);
 
+  // The unified workflow: a feature or a milestone can be shown as its page (lib/record-page.ts).
+  const recordKind = onRecord && detail ? recordKindOf(detail) : null;
+  useEffect(() => {
+    if (onRecord && detail) onRecord(`${selection.workspace}:${selection.ref}`, recordKind !== null);
+  }, [onRecord, detail, recordKind, selection.workspace, selection.ref]);
+  const openPage = useMemo(() => {
+    if (!detail || recordKind === null || sheet) return null;
+    return () => openPageFromDrawer(pageTabFor(recordTabs(detail, recordKind), drawerTabOf(detail.issue.id)));
+  }, [detail, recordKind, sheet]);
+  // Cmd or Ctrl+Enter, anywhere in the drawer but a field: the page. The drawer holds the focus
+  // (Radix traps it), so a key on the window is a key in the drawer.
+  useEffect(() => {
+    if (!openPage) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isTyping(event.target)) return;
+      // In the drawer, or nowhere (the page it came back from took the focus with it).
+      const target = event.target instanceof Element ? event.target : null;
+      if (target !== document.body && !target?.closest("[data-detail-overlay]")) return;
+      event.preventDefault();
+      openPage();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openPage]);
+
   // Strict queue: the plan row that has to be taken first, read the way the Queue view reads
   // it. Only fetched when the workspace's policy is strict.
   const queueAhead = useQueueAhead(selection.workspace, detail?.issue.id, onAuthError, session.version);
@@ -170,6 +204,7 @@ export function IssueDetailPanel({
         nav={nav}
         onNavigate={onNavigate}
         onToggleMode={onToggleMode}
+        onOpenPage={openPage}
         onClose={onClose}
         overflow={
           sheet && detail ? (
@@ -249,7 +284,7 @@ function PrimaryReason({ detail, controller }: { detail: IssueDetail; controller
 }
 
 /** The strict queue's head for this task, or null (policy off, not loaded, or nothing ahead). */
-function useQueueAhead(
+export function useQueueAhead(
   ws: string | undefined,
   issueId: string | undefined,
   onAuthError: (error: AuthError) => void,
@@ -317,6 +352,7 @@ function DetailBar({
   nav,
   onNavigate,
   onToggleMode,
+  onOpenPage,
   onClose,
   overflow,
 }: {
@@ -327,6 +363,8 @@ function DetailBar({
   nav: NavState;
   onNavigate: (target: NavTarget | null) => void;
   onToggleMode: () => void;
+  /** A feature or a milestone with the unified workflow on: Open page takes the expand toggle's place. */
+  onOpenPage?: (() => void) | null;
   onClose: () => void;
   overflow: ReactNode;
 }) {
@@ -373,6 +411,20 @@ function DetailBar({
         <NavButton direction="prev" target={nav.prev} nav={nav} onNavigate={onNavigate} icon={<ChevronUp className="size-4" />} />
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-4" />} />
         <span aria-hidden className="mx-1 h-4 w-px bg-border" />
+        {onOpenPage ? (
+          <Button
+            variant="outline"
+            size="sm"
+            data-detail-open-page=""
+            aria-keyshortcuts="Meta+Enter Control+Enter"
+            title="Open page (Ctrl or Cmd+Enter)"
+            onClick={onOpenPage}
+            className="focus-ring mr-1 h-7 gap-1.5 px-2 text-label"
+          >
+            <Maximize2 aria-hidden className="size-3.5" />
+            Open page
+          </Button>
+        ) : (
         <Button
           variant="ghost"
           size="icon"
@@ -384,6 +436,7 @@ function DetailBar({
         >
           {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
         </Button>
+        )}
         <Button variant="ghost" size="icon" aria-label="Close detail" title="Close (Esc)" onClick={onClose} className="focus-ring text-text-secondary">
           <X className="size-4" />
         </Button>
@@ -714,7 +767,7 @@ const ignoreMembersAuthError = () => {};
  * are read; the rest are facts. The raw values follow behind "More details" (except on the
  * phone, where the whole list is itself inside that disclosure).
  */
-function Properties({
+export function Properties({
   detail,
   layout,
   mode,
@@ -945,6 +998,8 @@ function DetailTabs({
   const tabs = visibleTabs(detail);
   const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
   const stuck = useStuck(sentinelRef);
+  // Open page opens on the tab the drawer is on (lib/record-page.ts).
+  useEffect(() => noteDrawerTab(detail.issue.id, active), [detail.issue.id, active]);
 
   // Before paint: a stuck strip stays stuck, and the new tab starts right under it.
   useLayoutEffect(() => {

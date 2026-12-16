@@ -76,12 +76,23 @@ function refPrefix(ref: string): string {
 export function resolveIssueWorkspace(
   request: IssueRequest,
   scope: { mode: UiMode; workspaces: readonly WorkspaceRef[] },
+  options: { ideaAliases?: boolean } = {},
 ): string {
   if (scope.mode !== "hub") return scope.workspaces[0]?.slug ?? request.workspace;
   if (request.workspace) return request.workspace;
   const prefix = refPrefix(request.ref);
   const matches = scope.workspaces.filter((workspace) => workspace.prefix.toUpperCase() === prefix);
   if (matches.length === 1) return matches[0]!.slug;
+  /*
+   * An idea number, `I-APP-9`, is the workspace prefixed `APP`'s: a feature answers to the number
+   * it kept as an idea after it was promoted (core/store.ts), so a link written before the
+   * promotion still opens it. Asked only while the unified workflow is on, and only after a
+   * workspace whose own prefix is the whole `I-APP` (none can be: a prefix has no dash) was not found.
+   */
+  if (options.ideaAliases && prefix.startsWith("I-")) {
+    const owner = scope.workspaces.filter((workspace) => workspace.prefix.toUpperCase() === prefix.slice(2));
+    if (owner.length === 1) return owner[0]!.slug;
+  }
   return scope.workspaces[0]?.slug ?? "";
 }
 
