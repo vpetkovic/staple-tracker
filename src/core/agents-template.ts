@@ -259,10 +259,12 @@ and so on. Call them at these moments:
 - **\`Work ${ref}\` is a request.** The queue view's Take button posts that
   message as the person's. Take the ticket it names the usual way.
 - **Carry the conversation.** Pass the same \`thread\` on \`create_task\`,
-  \`capture_idea\`, \`create_milestone\` and \`checkout_task\`: \`binding\` when the host
-  gives you a stable conversation identifier, otherwise the \`collection\` key
-  (\`thr_…\`) the first \`follow_items\` returned, kept in the conversation. Work you
-  did with the CLI is not followed on its own: call \`follow_items\` with its refs.
+  \`capture_idea\`, \`import_idea\`, \`create_milestone\` and \`checkout_task\`:
+  \`binding\` when the host gives you a stable conversation identifier, otherwise the
+  \`collection\` key (\`thr_…\`) the first \`follow_items\` returned, kept in the
+  conversation. With neither yet, \`follow_items\` without \`thread\` saves the first
+  refs and answers with the key. Work you did with the CLI is not followed on its own:
+  call \`follow_items\` with its refs.
   Never use your agent name, a path or a session id as the binding.
 - **\`show_thread\` answers a person.** Do not show it after each create or claim,
   and never call it to refresh. Without a binding or key, pass the refs the person

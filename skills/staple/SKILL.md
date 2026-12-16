@@ -59,9 +59,10 @@ tool is unavailable, say so and provide the useful text fallback. A queue questi
 does not authorize claiming work. Do not fetch a whole workspace tree for one ticket.
 
 Carry the conversation on every MCP create and claim (`create_task`, `capture_idea`,
-`create_milestone`, `checkout_task`) as `thread`: `binding` when the host gives a stable
-conversation identifier, otherwise the `collection` key (`thr_…`) the first `follow_items`
-returned, kept in the conversation. Never use an agent name, a path or a session id as a
+`import_idea`, `create_milestone`, `checkout_task`) as `thread`: `binding` when the host
+gives a stable conversation identifier, otherwise the `collection` key (`thr_…`) the first
+`follow_items` returned, kept in the conversation; with neither yet, `follow_items` without
+`thread` saves the first refs and answers with the key. Never use an agent name, a path or a session id as a
 binding. Work done with the CLI is not followed on its own: call `follow_items` with its
 refs. Show `show_thread` when the person asks, not after each create or claim, and never
 to refresh; without a binding or key, pass the refs they named.

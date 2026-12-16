@@ -15,6 +15,9 @@
  * queue untouched. A client without MCP Apps reads the same facts as text, and both cards paint
  * and stay keyboard-reachable at 360px and 720px in light and dark.
  *
+ * The steps are one flow and run in order: each starts from what the one before left (the
+ * records, B's key, read positions, the saved destination), so run the file, not one step.
+ *
  * Set STAPLE_TEST_THREAD_SHOTS to a directory to keep a screenshot of each card the flow draws.
  *
  * The browser steps are skipped, saying why, when this machine has no Chromium for
@@ -212,6 +215,7 @@ describe("two overlapping conversations, over MCP", () => {
     expect((await card(elsewhere, A)).kind).toBe("unbound");
     const crossed = (await elsewhere.callTool({ name: "show_thread", arguments: { thread: { collection: keyB } } })) as CallToolResult;
     expect(crossed.isError).toBe(true);
+    expect(text(crossed)).toContain("No conversation selection matches that key");
     // The explicit references recreate the view, as a one-off list with no read history.
     const oneOff = (await elsewhere.callTool({ name: "show_thread", arguments: { refs: before.a } })) as CallToolResult;
     const thread = (oneOff.structuredContent as { thread: ThreadCard }).thread;
@@ -313,9 +317,13 @@ describe.skipIf(Boolean(reason))("the same two conversations in an MCP Apps host
       expect(store.gateDecision(refs.shared)).toMatchObject({ by: PERSON, via: "thread" });
       expect(store.db.prepare("SELECT COUNT(*) AS n FROM queue_entries").get()).toEqual(before);
     });
+    // B never marked read, so the earlier comment is still new there; the approval is a change of its own.
+    const shared = itemOf(await card(await connect(), { collection: keyB }), refs.shared)!;
+    expect(shared.changes).toEqual(expect.arrayContaining([expect.objectContaining({ type: "gate", from: "pending", to: "approved" })]));
+    expect(shared.changes.find((change) => change.type === "comments")).toMatchObject({ count: 2, latest: { author: PERSON } });
     const b = await open({ collection: keyB }, { width: 720, theme: "dark" });
-    const changes = await row(b, refs.shared).getAttribute("data-group");
-    expect(changes).toBe("changed");
+    expect(await row(b, refs.shared).getAttribute("data-group")).toBe("changed");
+    expect(await row(b, refs.shared).innerText()).toMatch(/gate approved/);
     await shot(b, "b-gate-changed-720-dark");
   });
 
@@ -334,8 +342,12 @@ describe.skipIf(Boolean(reason))("the same two conversations in an MCP Apps host
 
   it("switch destination: A asks where, remembers the tailnet; B then opens there without asking and switches to local for itself", async () => {
     const a = await open(A);
+    // Both are configured and nobody chose: no Open goes anywhere yet, the button asks.
+    expect(await a.frame.locator('[data-action="open"]').count()).toBe(0);
+    expect((await a.frame.locator('[data-action="open-choose"]').innerText()).trim()).toBe("Open");
     await a.frame.locator('[data-action="open-choose"]').click();
     await a.frame.locator("[data-open-chooser]").waitFor();
+    expect((await a.record()).links).toEqual([]);
     await shot(a, "a-chooser-360-light");
     expect(await a.frame.locator('[data-action="open-remember"]').isChecked()).toBe(true);
     await a.frame.locator('[data-action="open-choice"][data-destination="tailnet"]').click();
@@ -347,6 +359,7 @@ describe.skipIf(Boolean(reason))("the same two conversations in an MCP Apps host
     expect(await main.getAttribute("data-destination")).toBe("tailnet");
     // At 360px the button stays "Open" plus a caret; the destination is in its tooltip, not on it.
     expect((await main.innerText()).trim()).toBe("Open");
+    expect((await b.frame.locator('[data-action="open-choose"]').innerText()).trim()).toBe("");
     expect(await main.getAttribute("title")).toContain("studio.example.ts.net");
     await row(b, refs.shared).locator('[data-action="inspect"]').click();
     await b.frame.locator('[data-action="back"]').waitFor();

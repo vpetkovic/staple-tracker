@@ -369,8 +369,9 @@ describe("the guide teaches the whole protocol", () => {
     expect(section).toContain("`Work DEM-42`");
     expect(section).toMatch(/MCP tools,\s+not CLI commands/);
     // The conversation rides on creates and claims; the thread card answers a person, never a loop.
-    for (const tool of ["create_task", "capture_idea", "create_milestone", "checkout_task", "follow_items"]) expect(section, tool).toContain(`\`${tool}\``);
-    expect(section).toMatch(/`binding` when the host\s+gives you a stable conversation identifier, otherwise the `collection` key/);
+    for (const tool of ["create_task", "capture_idea", "import_idea", "create_milestone", "checkout_task", "follow_items"]) expect(section, tool).toContain(`\`${tool}\``);
+    expect(section).toMatch(/`binding`\s+when the host gives you a stable conversation identifier, otherwise the\s+`collection` key/);
+    expect(section).toMatch(/`follow_items` without `thread`\s+saves the first\s+refs and answers with the key/);
     expect(section).toMatch(/Never use your agent name, a path or a session id as the binding/);
     expect(section).toMatch(/`show_thread` answers a person\.\*\* Do not show it after each create or claim,\s+and never call it to refresh/);
     // The loop points at it from the checkout step.

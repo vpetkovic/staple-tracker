@@ -30,7 +30,7 @@ These stay on this computer and never sync.
 | `attentionNotifications` | `true`, `false` | `false` | Whether an open web page raises a desktop notification when the [Inbox](web-ui.md#inbox-what-waits-on-you) gains a row. Editable in the web UI's Settings, where turning it on asks the browser for permission |
 | `startupWorkspace` | `last`, `all`, `workspace:<slug>` | `last` | Which workspace a fresh all-workspaces page opens on when the address names neither a workspace nor a view: `last` (the last workspace or *All workspaces* this browser opened), `all` (*All workspaces*), or `workspace:<slug>` (that workspace, falling back to *All workspaces* if unregistered). Editable in the web UI under **Settings → General → Workspace on open** |
 | `openScope` | `all`, `workspace` | `all` | What `staple open`, `staple ui` and bare `staple` serve when no flag says: `all` (every workspace on this computer's list, opening on the one you are in) or `workspace` (only the current one, as `--single` does). `--hub` overrides it. Set from the CLI only; the web UI does not show it |
-| `tailnetUrl` | an `http://` or `https://` address other devices reach, such as `https://studio.example.ts.net/` | empty | Where Open in Staple on an agent's card goes for a reader on another device of your tailnet ([Where Open in Staple goes](#where-open-in-staple-goes)). Refused when it is a loopback address or carries a user name, password, query or fragment. Empty means links stay local |
+| `tailnetUrl` | an `http://` or `https://` address other devices reach, such as `https://studio.example.ts.net/` | empty | Where Open in Staple on an agent's card goes for a reader on another device of your tailnet ([Where Open in Staple goes](#where-open-in-staple-goes)). Refused when it is a loopback address, carries a user name, password, query or fragment, has a path that is not plain segments, or is not written in full (`https://studio.example.ts.net/`, with the trailing `/`). Empty means links stay local |
 | `openDestination` | `ask`, `local`, `tailnet` | `ask` | Which address that card opens without asking once `tailnetUrl` is set. `ask` lets the reader choose in the card, and **Remember on this machine** there sets this key |
 
 ```bash
@@ -90,7 +90,8 @@ an Open in Staple button that opens the same item in the web UI. The MCP server 
 see where you are reading, so it uses only what this computer is told:
 
 1. `STAPLE_UI_URL`, when the agent's MCP configuration sets it, is the only address.
-   `STAPLE_UI_URL=off` hides the button.
+   `STAPLE_UI_URL=off` hides the button, and so does an address it cannot use: it
+   never falls back to another one.
 2. Otherwise the local address, `http://127.0.0.1:<port>/` with the `port` above. It opens
    only on the computer that runs `staple ui`.
 3. With `tailnetUrl` set, the card also offers that address, which any device on your
@@ -99,10 +100,15 @@ see where you are reading, so it uses only what this computer is told:
 ```bash
 staple config set tailnetUrl https://studio.example.ts.net/
 staple config set openDestination tailnet    # or local, or ask (the default)
-staple config set tailnetUrl ""              # back to local links only
+# back to local links only: clear the address and the preference for it
+staple config set tailnetUrl ""
+staple config set openDestination ask
 ```
 
-A link carries the address, the workspace and the item, nothing else: never a token, a
+A preference for the tailnet with no tailnet address set never opens the local address
+on its own: the card asks, and offers only the local one.
+
+A link carries the address, the workspace and the item or page, nothing else: never a token, a
 user name or a signed query. Your browser signs in to Staple as it always does. Serving
 the web UI on the tailnet is your own setup; staple neither starts nor checks it.
 [Open in Staple](mcp-apps.md#open-in-staple) shows what the button does with each
@@ -194,7 +200,7 @@ are stored, gated and synced, and the playbook for adding, graduating and retiri
 | `STAPLE_DB` | Pin commands and the MCP server to one workspace database, such as `/path/to/repo/.staple/staple.db`. It wins over the current directory. An explicit `--ws` or `--db`, or an MCP call's `ws`, wins over it. |
 | `STAPLE_WS` | For the MCP server: a workspace slug or prefix to use by default. The CLI takes `--ws` instead. |
 | `STAPLE_HOME` | Where staple keeps this machine's files, instead of `~/.staple`. |
-| `STAPLE_UI_URL` | For the MCP server: the one web UI address every card's Open in Staple button links to, such as `http://127.0.0.1:4400/`. It overrides `port`, `tailnetUrl` and `openDestination` ([Where Open in Staple goes](#where-open-in-staple-goes)). `off` leaves the button out, and so does a value that is not an http or https address. Its user name, password, fragment and every query field but `view` (a `token` included) are dropped. |
+| `STAPLE_UI_URL` | For the MCP server: the one web UI address every card's Open in Staple button links to, such as `http://127.0.0.1:4400/`. It overrides `port`, `tailnetUrl` and `openDestination` ([Where Open in Staple goes](#where-open-in-staple-goes)). `off` (or `none`, `false`, `0`) leaves the button out, and so does a value that is not an http or https address with a plain path. Its user name, password, fragment and every query field but `view` (a `token` included) are dropped. |
 | `STAPLE_LABS` | Force [Labs experiments](#labs-experiments) on or off for this one process: `exampleFlag`, `exampleFlag=on` or `exampleFlag=off`, comma separated. Read once when the process starts and never saved; every other process reads the stored values. For developing and testing staple. Agents never set it. |
 | `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Where Claude Code and Codex keep their files. Budget capture looks there, and falls back to `~/.claude` and `~/.codex`. |
 

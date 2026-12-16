@@ -222,7 +222,8 @@ And when not to:
 - **The queue answers you, not the agent.** To choose its own work, an agent asks
   `next_task` (`staple queue next`).
 - **The conversation rides on every create and claim.** An agent passes the same
-  `thread` to `create_task`, `capture_idea`, `create_milestone` and `checkout_task`, so
+  `thread` to `create_task`, `capture_idea`, `import_idea`, `create_milestone` and
+  `checkout_task`, so
   what it makes or takes here is followed here. It does not show the In this thread card
   after each one: the card answers you when you ask, and it is never called to refresh.
 
