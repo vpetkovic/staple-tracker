@@ -1476,7 +1476,8 @@ function relatedRows(host: ViewHost, records: ReadonlyArray<Related & { review?:
       );
       link.addEventListener("click", () => openRelated(host, record));
       const [name, tone] = STATUS_MARKS[record.statusCategory ?? ""] ?? ["todo", null];
-      const meta = [words(record.status), ...(record.review !== undefined ? [record.review ? REVIEW_WORDS[record.review] : "not in review"] : [])];
+      // A gate's state is its review; a review status already says "in review" on its own.
+      const meta = [words(record.status), ...(record.review && record.review !== "in_review" ? [REVIEW_WORDS[record.review]] : [])];
       return h(
         "li",
         { class: "view-row thread-row", "data-related-row": key },
@@ -1675,7 +1676,8 @@ function ideaSections(host: ViewHost, card: Card, item: Item, detail: IdeaDetail
       }),
     );
   }
-  // What the person decides in the Plan, not here: a direct route there.
+  // What the person decides in the Plan, not here: a direct route there, while it is still an idea.
+  if (!isIdea(item)) return out;
   const planOpen = state.tornDown || !card.plan ? [] : openInStapleButtons(card.plan, `the Plan of ${card.workspace}`, (url) => void openLink(host, url));
   out.push(
     h(
