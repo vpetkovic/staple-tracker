@@ -33,6 +33,7 @@ import type { MilestonesLens } from "./milestones-lens";
 import { FinishedLine, OpenSection } from "./MilestoneSection";
 import { isFinishedMilestone } from "./milestones-model";
 import { useLandingRequests } from "./landing-requests";
+import "@/styles/touch-reach.css";
 import { foldAllAction, loadMilestonesMemory, MILESTONES_NARROW, saveMilestonesMemory, sectionFolded, withAllFolded, type MilestonesMemory } from "./milestones-memory";
 import { AddMilestoneRow, createMilestone, MilestonesToolbar } from "./MilestonesToolbar";
 
@@ -193,7 +194,7 @@ export function MilestonesOutline({
 
   return (
     // The frame is always drawn: it is what the width is measured on.
-    <div ref={frame} className="@container/ms flex h-full min-h-0 flex-col" data-milestones-view={workspace}>
+    <div ref={frame} className="@container/ms flex h-full min-h-0 flex-col" data-milestones-view={workspace} data-touch-reach={lens === null ? undefined : ""}>
       {rows.length === 0 ? (
         <div className="empty-host h-full overflow-y-auto px-gutter" data-milestones-empty="none">
           {stale ? <StaleLine message={stale.message} className="-mx-gutter" /> : null}
@@ -213,7 +214,7 @@ export function MilestonesOutline({
         </div>
       ) : (
         <>
-          <MilestonesToolbar open={open.length} finished={finished.length} foldAll={foldAll} slot={slot} />
+          <MilestonesToolbar open={open.length} finished={finished.length} foldAll={foldAll} slot={slot} reach={lens !== null} />
           <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-6" data-milestones-outline="">
             {measured ? (
               <div data-milestones-content="">

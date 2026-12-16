@@ -16,6 +16,7 @@ import {
 import type { IdeaData, PlainEpicFeatureData, PlanData } from "@/lib/plan-types";
 import { moveActionOf, moveOffered, planActionItems, type PlanItem } from "@/detail/plain-actions";
 import { dropBody, dropChanges, type BoardColumn, type DropTarget } from "./plan-model";
+import { useTouchReach } from "@/lib/unified-workflow";
 
 export type Write = (verb: string, body: Record<string, unknown>) => Promise<boolean>;
 
@@ -66,6 +67,7 @@ export function cardMenuItems(idea: IdeaData, column: BoardColumn, columns: Boar
  */
 export function MoveMenu({ idea, column, columns, write, tabIndex }: { idea: IdeaData; column: BoardColumn; columns: BoardColumn[]; write: Write; tabIndex?: number }) {
   const { moves, others } = cardMenuItems(idea, column, columns);
+  const reach = useTouchReach();
   const move = (target: DropTarget) => void write("update", { ref: idea.id, ...dropBody(target) });
   if (moves.length === 0 && others.length === 0) return null;
   return (
@@ -83,7 +85,7 @@ export function MoveMenu({ idea, column, columns, write, tabIndex }: { idea: Ide
           <MoreHorizontal aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+      <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()} data-touch-reach={reach ? "" : undefined}>
         {moves.length > 0 ? <DropdownMenuLabel>Move to</DropdownMenuLabel> : null}
         {moves.map((target) => (
           <DropdownMenuItem key={target.key} onSelect={() => move(target.drop)} data-plan-move={target.key}>

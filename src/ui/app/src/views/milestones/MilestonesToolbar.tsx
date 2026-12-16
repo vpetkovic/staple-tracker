@@ -25,7 +25,8 @@ export function createMilestone(): void {
   openCreateIssue({ kind: MILESTONE_KIND });
 }
 
-export function MilestonesToolbar({ open, finished, foldAll, slot }: { open: number; finished: number; foldAll: FoldAll; slot: HTMLElement | null }) {
+/** `reach`: the unified workflow is on, and the phone header's button reaches 44px under a finger (styles/touch-reach.css). */
+export function MilestonesToolbar({ open, finished, foldAll, slot, reach = false }: { open: number; finished: number; foldAll: FoldAll; slot: HTMLElement | null; reach?: boolean }) {
   const Icon = foldAll.action === "collapse" ? ChevronsDownUp : ChevronsUpDown;
   if (slot) {
     return createPortal(
@@ -38,6 +39,7 @@ export function MilestonesToolbar({ open, finished, foldAll, slot }: { open: num
         disabled={foldAll.disabled}
         onClick={foldAll.onClick}
         data-milestones-fold-all={foldAll.action}
+        data-touch-reach={reach ? "" : undefined}
       >
         <Icon aria-hidden />
       </Button>,
