@@ -22,17 +22,16 @@
 import { useEffect, useRef, useState } from "react";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { canCreateTask, useOptionalSession } from "@/lib/session";
-import { onOpenCreateIssue } from "@/lib/shell-events";
+import { onOpenCreateIssue, type CreateIssueRequest } from "@/lib/shell-events";
 import { lazyNamed } from "@/lib/lazy";
+import { useBackToClose } from "@/lib/back-to-close";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { ideasOffered } from "@/lib/unified-views";
 
 /** The create dialog loads the first time it opens. */
 const CreateIssueDialog = lazyNamed(() => import("./CreateIssueDialog"), "CreateIssueDialog").Component;
 /** New idea's capture (the unified workflow's create menu and `I`), loaded the first time it opens. */
 const CaptureIdeaDialog = lazyNamed(() => import("./CaptureIdeaDialog"), "CaptureIdeaDialog").Component;
-import { useBackToClose } from "@/lib/back-to-close";
-import { unifiedWorkflowOn } from "@/lib/unified-workflow";
-import { ideasOffered } from "@/lib/unified-views";
-import type { CreateIssueRequest } from "@/lib/shell-events";
 
 /**
  * The bare letter a key press asks the create mount for, or null. `C` is New task, as it always
@@ -47,6 +46,11 @@ export function createKeyRequest(key: string, scope: { unified: boolean; ideas: 
   if (letter === "e") return { kind: "epic" };
   if (letter === "i" && scope.ideas) return { idea: true };
   return null;
+}
+
+/** Is the key's target a row that keeps its own letters (an Inbox row: `e` dismisses it)? */
+function ownsLetters(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-attention-row]") !== null;
 }
 
 export function CreateIssueMount() {
@@ -91,9 +95,10 @@ export function CreateIssueMount() {
       // would stack on top of it. The menu content happens to stop keydown on its own
       // (components/ui/dropdown-menu.tsx); this guard must not lean on that.
       if (isTyping(event.target) || floatingSurfaceIsOpen()) return;
-      // E or I a page already acted on (an Inbox row's `e` dismisses it) is that page's. C is
-      // untouched by this, as it always was.
-      if (event.defaultPrevented && (request.kind !== undefined || request.idea === true)) return;
+      // E or I a page already acted on is that page's, and so is any letter on a focused Inbox row,
+      // where `e` means dismiss even on a row that cannot be (an approval): it must never open
+      // New epic instead. C is untouched by this, as it always was.
+      if ((request.kind !== undefined || request.idea === true) && (event.defaultPrevented || ownsLetters(event.target))) return;
       if (!allowed.current) return;
       event.preventDefault();
       setKind(request.kind);

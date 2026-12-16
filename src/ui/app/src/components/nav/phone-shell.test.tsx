@@ -333,7 +333,7 @@ describe("on a phone with the unified workflow on", () => {
     expect(heading(graph)).toBe('Tasks<span class="sr-only"> › Graph</span>');
     // Drawn 24px under a finger, its 44px an invisible area.
     expect(slot(list)).toContain("pointer-coarse:min-h-0");
-    expect(slot(list)).toContain("pointer-coarse:before:-inset-y-2.5");
+    expect(slot(list)).toContain("pointer-coarse:before:-inset-y-[11px]");
     // The desk's slot is not drawn on a phone.
     expect(list).not.toContain("data-top-bar-lens-slot");
   });

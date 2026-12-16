@@ -44,6 +44,10 @@ beforeAll(async () => {
   const epic = ws.store.createIssue({ title: "Checkout: one page", kind: "epic" });
   const task = ws.store.createIssue({ title: "Card form", parent: epic.identifier });
   ws.store.createIssue({ title: "Receipt email", parent: epic.identifier, blockedBy: [task.identifier] });
+  // A review waiting on a person: an Inbox row that cannot be dismissed.
+  const review = ws.store.createIssue({ title: "Refund flow" });
+  ws.store.updateIssue(review.id, { status: "in_progress", assignee: "dev" });
+  ws.store.updateIssue(review.id, { status: "in_review" });
   dbPath = ws.dbPath;
   ws.store.db.close();
   single = startUiServer({ port: 0, hub: false, db: dbPath });
@@ -133,10 +137,36 @@ describe.skipIf(Boolean(reason))("the lens control", () => {
     });
     expect(Math.round(sizes.height)).toBe(24);
     expect(Math.round(sizes.list)).toBe(28);
-    // -10px above and below a 24px segment: 44px to hit.
-    expect(sizes.tap).toBe(-10);
-    // Nothing in the header row spills past the screen.
+    // 11px above and below the 22px inside a 24px segment's border: 44px to hit.
+    expect(sizes.tap).toBe(-11);
+    const hits = await page.locator(`${PHONE_SLOT} [data-lens="graph"]`).evaluate((segment) => {
+      const box = segment.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const at = (y: number) => segment.contains(document.elementFromPoint(x, y));
+      return { above: at(box.top - 9.5), below: at(box.bottom + 9.5), outside: at(box.top - 12) };
+    });
+    expect(hits).toEqual({ above: true, below: true, outside: false });
+    // Nothing in the header spills past the screen, and the control never covers the page name.
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    for (const lens of ["list", "graph"]) {
+      if (lens === "graph") {
+        await page.locator(`${PHONE_SLOT} [data-lens="graph"]`).tap();
+        await expect.poll(() => chosen(page, PHONE_SLOT)).toBe("graph");
+      }
+      const clash = await page.evaluate(() => {
+        const name = document.querySelector("header h1")!.getBoundingClientRect();
+        const control = document.querySelector("[data-phone-header-slot] [role=tablist]")!.getBoundingClientRect();
+        const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        // The header's other controls (the FilterBar's), each where it was.
+        const others = [...document.querySelectorAll("header button")].filter((button) => !button.closest("[data-phone-header-slot]"));
+        return { name: overlap(name, control), bar: others.some((button) => overlap(button.getBoundingClientRect(), control)), others: others.length, left: control.left };
+      });
+      expect(clash.others, lens).toBeGreaterThan(0);
+      expect(clash, lens).toEqual({ name: false, bar: false, others: clash.others, left: clash.left });
+      expect(clash.left, lens).toBeGreaterThanOrEqual(0);
+    }
+    await page.goBack();
+    await expect.poll(() => chosen(page, PHONE_SLOT)).toBe("list");
     await page.locator(`${PHONE_SLOT} [data-lens="graph"]`).tap();
     await expect.poll(() => param(page, "lens")).toBe("graph");
     await expect.poll(() => chosen(page, PHONE_SLOT)).toBe("graph");
@@ -201,13 +231,33 @@ describe.skipIf(Boolean(reason))("New task and the create menu", () => {
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "detached" });
 
-    // E is New epic.
+    // E is New epic, and the form names what it makes.
     await page.locator("body").click({ position: { x: 700, y: 600 } });
     await page.keyboard.press("e");
     await page.locator("[data-create-dialog]").waitFor();
     expect(await page.locator("[data-create-kind]").innerText()).toContain("Epic");
+    expect(await page.locator("[data-create-dialog] [data-slot=dialog-title]").innerText()).toBe("New epic");
+    expect(await page.locator("[data-create-submit]").innerText()).toBe("Create epic");
     await page.keyboard.press("Escape");
     await page.locator("[data-create-dialog]").waitFor({ state: "detached" });
+    expect(errors).toEqual([]);
+    await close();
+  }, 60_000);
+
+  it("leaves an Inbox row's letters to the Inbox: e on a row that cannot be dismissed opens nothing", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open("/?view=inbox");
+    const row = page.locator("[data-attention-row]").first();
+    await row.waitFor({ timeout: 10_000 });
+    await row.focus();
+    await page.keyboard.press("e");
+    await page.keyboard.press("i");
+    await page.waitForTimeout(400);
+    expect(await page.locator('[role="dialog"]').count()).toBe(0);
+    // Off the row, E is New epic again.
+    await page.locator("[data-top-bar-title] h1").click();
+    await page.keyboard.press("e");
+    await page.locator("[data-create-dialog]").waitFor();
     expect(errors).toEqual([]);
     await close();
   }, 60_000);
@@ -243,9 +293,10 @@ describe.skipIf(Boolean(reason))("New task and the create menu", () => {
       await page.waitForTimeout(300);
       expect(await page.locator('[role="dialog"]').count(), key).toBe(0);
     }
-    // C is New task, as always.
+    // C is New task, as always, and the form says so whatever its kind.
     await page.keyboard.press("c");
     await page.locator("[data-create-dialog]").waitFor();
+    expect(await page.locator("[data-create-dialog] [data-slot=dialog-title]").innerText()).toBe("New task");
     await page.keyboard.press("Escape");
     const graph = await open("/?view=graph");
     await graph.page.locator("[data-graph-mode]").first().waitFor();

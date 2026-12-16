@@ -404,7 +404,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
             {/* ── the phone's content header: what the view is, and its controls ── */}
             <header className="shrink-0 border-b">
-              <div className="relative flex min-h-13 items-center gap-1 pr-2 pl-4">
+              <div className={cn("relative flex min-h-13 items-center gap-1 pr-2 pl-4", phoneLenses && "flex-wrap")}>
                 <div className="flex min-w-0 items-baseline gap-2">
                   <h1 className="truncate text-[20px] font-semibold tracking-tight">
                     {phoneTitle}
@@ -416,7 +416,19 @@ export function AppShell({ children }: { children: ReactNode }) {
                   A view's own controls beside its name, where the row has room: the view portals
                   them in (the Plan lenses do). Empty, it is not drawn, so every other row is as it was.
                 */}
-                <div data-phone-header-slot className="flex min-w-0 flex-1 items-center justify-end empty:hidden">
+                {/*
+                  Tasks' lenses (unified workflow) take the slot's whole second row, under the name: the
+                  row beside "Tasks" belongs to the FilterBar's controls, which stay exactly where they
+                  are, and at 390px both do not fit. On its own row the control never moves between
+                  List and Graph.
+                */}
+                <div
+                  data-phone-header-slot
+                  className={cn(
+                    "flex min-w-0 flex-1 items-center justify-end empty:hidden",
+                    phoneLenses && "order-last basis-full justify-start pt-0.5 pb-2.5",
+                  )}
+                >
                   {phoneLenses ? <ShellLensControl lenses={phoneLenses} /> : null}
                 </div>
                 {/* `FilterBar` owns its own `ml-auto`, so this row says nothing about its right. */}

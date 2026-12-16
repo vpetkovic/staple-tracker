@@ -11,8 +11,8 @@
  *   New milestone  A date, work from anywhere, and what must be true
  *
  * Rejected: a "New" button that always opens a menu, because the common case would cost two
- * clicks. The menu also opens on Alt+Down from New task, and its items take their first letter
- * (Radix's typeahead). With the experiment off the bar draws the plain New task button instead.
+ * clicks. The menu also opens on Alt+Down from New task, and inside it the letter an item shows
+ * (C, E, I, and M for milestone) moves to it (Radix's typeahead). With the experiment off the bar draws the plain New task button instead.
  */
 import { ChevronDown, Lightbulb, Plus } from "lucide-react";
 import { useState, type KeyboardEvent } from "react";
@@ -62,28 +62,37 @@ export function NewTaskSplitButton({ ideas }: { ideas: boolean }) {
       {/* The 1px line between the two parts: the button's own text colour at 22%. */}
       <span aria-hidden className="my-1.5 w-px bg-primary-foreground/22" />
       <DropdownMenu open={open} onOpenChange={setOpen}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            data-create-menu-trigger
-            aria-label="More to create"
-            title="More to create"
-            className={cn(
-              "relative h-control-md w-7 rounded-l-none rounded-r-lg px-0 shadow-none",
-              "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']",
-            )}
-          >
-            <ChevronDown aria-hidden className="size-3.5" />
-          </Button>
-        </DropdownMenuTrigger>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <Button
+                data-create-menu-trigger
+                aria-label="More to create"
+                className={cn(
+                  "relative h-control-md w-7 rounded-l-none rounded-r-lg px-0 shadow-none",
+                  // 28px drawn; under a finger its 44px reaches right, into the bar's padding, and
+                  // never over New task beside it.
+                  "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:left-0 pointer-coarse:before:-right-4 pointer-coarse:before:content-['']",
+                )}
+              >
+                <ChevronDown aria-hidden className="size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            More to create
+          </TooltipContent>
+        </Tooltip>
         <DropdownMenuContent align="end" sideOffset={6} className="w-[336px] max-w-[calc(100vw-1rem)] p-1" data-create-menu>
           {items.map((item) => (
             <DropdownMenuItem
               key={item.id}
               data-create-item={item.id}
-              textValue={item.label.replace(/^New /, "")}
+              // A letter inside the open menu is the key the item shows (C, E, I), and M for milestone.
+              textValue={(item.key ?? item.label.replace(/^New /, "")).toLowerCase()}
               onSelect={() => openCreateIssue(item.request)}
               aria-keyshortcuts={item.key ?? undefined}
-              className="items-start gap-2.5 px-2 py-2"
+              className="items-start gap-2 px-2 py-2"
             >
               <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
                 <ItemGlyph id={item.id} />

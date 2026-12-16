@@ -5,8 +5,8 @@
  * On a desk it sits in the top bar's lens slot, 12px after the page name; on a phone, in the
  * content header's `[data-phone-header-slot]`. Either way it is drawn at desk size: a 28px track
  * (`--segment-track`, 8px corners, 2px padding) holding 24px segments in 12px medium, the chosen
- * one on `--segment-thumb`. Under a finger each segment keeps that size and reaches 44px through
- * an invisible `::before` area, so the header row does not grow.
+ * one on `--segment-thumb`. Under a finger each segment keeps that size and reaches 44px high
+ * through an invisible `::before` area, so the header row does not grow.
  *
  * It is a tablist named for its page ("Tasks views"): arrow keys move between lenses and choose
  * as they go, Home and End reach the ends. The page it switches is not a tab panel of its own
@@ -59,8 +59,9 @@ export function LensControl({
               "relative inline-flex h-6 items-center gap-1 rounded-[6.4px] border border-transparent px-2.5 text-label font-medium whitespace-nowrap text-text-secondary",
               "transition-colors hover:text-foreground focus-ring",
               "data-[state=active]:border-border data-[state=active]:bg-segment-thumb data-[state=active]:text-foreground data-[state=active]:shadow-xs",
-              // Drawn 24px under a finger too; its 44px is an invisible area above and below it.
-              "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']",
+              // Drawn 24px under a finger too; its 44px is an invisible area above and below it (11px,
+              // because an absolute box is measured from inside the 1px border: 22 + 2 × 11).
+              "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[11px] pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']",
             )}
           >
             {item.label}
