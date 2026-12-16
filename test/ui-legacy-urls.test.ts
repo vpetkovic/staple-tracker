@@ -153,9 +153,9 @@ describe.skipIf(Boolean(reason))("old addresses with the unified workflow on", (
     expect(plan.errors).toEqual([]);
     await plan.close();
     const roadmap = await open(single, "/?ws=acme&view=plan&plan-lens=horizons");
-    await roadmap.page.locator('[data-top-bar-lens-slot] [data-lens="horizons"][data-state="active"]').waitFor({ timeout: 10_000 });
+    await roadmap.page.locator('[data-plan-bar] [data-lens="horizons"][data-state="active"]').waitFor({ timeout: 10_000 });
     expect(param(roadmap.page, "plan-lens")).toBe("horizons");
-    expect(await roadmap.page.locator('[data-top-bar-lens-slot] [data-lens="horizons"]').innerText()).toBe("Roadmap");
+    expect(await roadmap.page.locator('[data-plan-bar] [data-lens="horizons"]').innerText()).toBe("Roadmap");
     expect(roadmap.errors).toEqual([]);
     await roadmap.close();
   }, 60_000);
@@ -188,7 +188,7 @@ describe.skipIf(Boolean(reason))("old addresses with the unified workflow on", (
     await expect.poll(() => param(page, "view"), { timeout: 10_000 }).toBe("plan");
     expect(param(page, "plan-lens")).toBe("horizons");
     expect(param(page, "focus")).toBe(refs.horizon);
-    await page.locator('[data-top-bar-lens-slot] [data-lens="horizons"][data-state="active"]').waitFor({ timeout: 10_000 });
+    await page.locator('[data-plan-bar] [data-lens="horizons"][data-state="active"]').waitFor({ timeout: 10_000 });
     await page.locator("[data-plan-landed]").waitFor({ timeout: 10_000 });
     expect(await current(page)).toBe("view:plan");
     // A correction, not a step: one entry for the link, and Back leaves it for the page before.

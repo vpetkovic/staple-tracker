@@ -28,7 +28,8 @@
  *     bottom sheet), the sync state as one icon, search, and New task. It sits under the
  *     status bar's safe area. There is no menu button and no drawer.
  *   THE CONTENT HEADER — the view's name, large, and its controls as 44px icon buttons.
- *   THE QUICK FILTERS — one sideways-scrolling row (FilterChips).
+ *   THE QUICK FILTERS — one sideways-scrolling row (FilterChips). With the unified workflow on
+ *     it is the page's one controls line: Tasks' List | Graph and the list's Mine | All lead it.
  *   A BOTTOM TAB BAR — Inbox, Autopilot, Queue, Tasks, and More: a sheet with the rest of
  *     the rail (the other views, the projects, this computer). It is the phone's one menu,
  *     on the home-indicator safe area (`components/nav/ViewTabBar.tsx` argues the pattern).
@@ -482,6 +483,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   // The unified workflow's record page, over the view (detail/record/RecordPageMount.tsx).
   const record = useRecordPage();
   const pageOpen = unified && record !== null;
+  /*
+    ONE CONTROLS LINE UNDER THE NAME (unified workflow, phone). Tasks' lenses lead the quick-filter
+    strip, with the list's Mine | All after them (portalled into the strip's slot by the list,
+    lib/phone-chips-slot.ts), rather than each taking a row of its own beside empty space.
+  */
+  const lensesInStrip = phoneLenses !== null && filterable;
   const recordTitle = pageOpen && record?.crumb ? `${record.crumb.title} · ${record.crumb.noun}` : null;
   useEffect(() => {
     document.title = recordTitle ? `${recordTitle} · staple` : `${title} · ${scope} · staple`;
@@ -541,7 +548,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* ── the phone's content header: what the view is, and its controls ── */}
             {pageOpen ? <RecordPhoneHeader record={record!} /> : (
             <header className="shrink-0 border-b">
-              <div className={cn("relative flex min-h-13 items-center gap-1 pr-2 pl-4", phoneLenses && "flex-wrap")}>
+              <div className={cn("relative flex min-h-13 items-center gap-1 pr-2 pl-4", phoneLenses && !lensesInStrip && "flex-wrap")}>
                 <div className="flex min-w-0 items-baseline gap-2">
                   <h1 className="truncate text-[20px] font-semibold tracking-tight">
                     {phoneTitle}
@@ -554,19 +561,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                   them in (the Plan lenses do). Empty, it is not drawn, so every other row is as it was.
                 */}
                 {/*
-                  Tasks' lenses (unified workflow) take the slot's whole second row, under the name: the
-                  row beside "Tasks" belongs to the FilterBar's controls, which stay exactly where they
-                  are, and at 390px both do not fit. On its own row the control never moves between
-                  List and Graph.
+                  Tasks' lenses (unified workflow) lead the quick-filter strip under the name (above);
+                  the row beside "Tasks" belongs to the FilterBar's controls, which stay exactly where
+                  they are. Only a Tasks page without the strip gives them the slot's second row.
                 */}
                 <div
                   data-phone-header-slot
                   className={cn(
                     "flex min-w-0 flex-1 items-center justify-end empty:hidden",
-                    phoneLenses && "order-last basis-full justify-start pt-0.5 pb-2.5",
+                    phoneLenses && !lensesInStrip && "order-last basis-full justify-start pt-0.5 pb-2.5",
                   )}
                 >
-                  {phoneLenses ? <ShellLensControl lenses={phoneLenses} /> : null}
+                  {phoneLenses && !lensesInStrip ? <ShellLensControl lenses={phoneLenses} /> : null}
                 </div>
                 {/* `FilterBar` owns its own `ml-auto`, so this row says nothing about its right. */}
                 {hasHeaderControls ? <FilterBar /> : null}
@@ -577,7 +583,18 @@ export function AppShell({ children }: { children: ReactNode }) {
             {pageOpen ? null : <LabsScopeLine />}
 
             {/* The quick-filter strip, directly under the header. See FilterChips. */}
-            {filterable && !pageOpen ? <FilterChips /> : null}
+            {filterable && !pageOpen ? (
+              <FilterChips
+                lead={
+                  lensesInStrip && phoneLenses ? (
+                    <>
+                      <ShellLensControl lenses={phoneLenses} />
+                      <span data-phone-chips-slot="" className="contents" />
+                    </>
+                  ) : undefined
+                }
+              />
+            ) : null}
           </>
         )}
 

@@ -3,9 +3,11 @@
  * toolbar metrics: quiet counts on the left, Collapse all / Expand all and "+ Milestone" on the
  * right. On a phone there is no toolbar row: the fold control sits beside the page name in the
  * shell's header (`usePhoneHeaderSlot`, as Plan's lens tabs do), and "+ Milestone" is a
- * full-width row at the end of the outline.
+ * full-width row at the end of the outline. With the unified workflow on, Open | Shipped (which
+ * carries the counts) leads the desk's row in the counts' place, beside the page's actions.
  */
 import { ChevronsDownUp, ChevronsUpDown, Plus } from "lucide-react";
+import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { MILESTONE_KIND } from "@/detail/plain-actions";
@@ -26,7 +28,8 @@ export function createMilestone(): void {
 }
 
 /** `reach`: the unified workflow is on, and the phone header's button reaches 44px under a finger (styles/touch-reach.css). */
-export function MilestonesToolbar({ open, finished, foldAll, slot, reach = false }: { open: number; finished: number; foldAll: FoldAll; slot: HTMLElement | null; reach?: boolean }) {
+/** `lead`: the unified workflow's Open | Shipped on a desk, which carries the counts, in the counts' place. */
+export function MilestonesToolbar({ open, finished, foldAll, slot, reach = false, lead }: { open: number; finished: number; foldAll: FoldAll; slot: HTMLElement | null; reach?: boolean; lead?: ReactNode }) {
   const Icon = foldAll.action === "collapse" ? ChevronsDownUp : ChevronsUpDown;
   if (slot) {
     return createPortal(
@@ -48,9 +51,11 @@ export function MilestonesToolbar({ open, finished, foldAll, slot, reach = false
   }
   return (
     <div className="flex shrink-0 items-center gap-2 border-b px-gutter py-2" data-milestones-toolbar="">
-      <span className="min-w-0 truncate text-label text-text-tertiary tabular-nums" data-milestones-counts="">
-        {open} open · {finished} finished
-      </span>
+      {lead ?? (
+        <span className="min-w-0 truncate text-label text-text-tertiary tabular-nums" data-milestones-counts="">
+          {open} open · {finished} finished
+        </span>
+      )}
       <span aria-hidden className="ms-auto" />
       <Button variant="outline" size="sm" className="h-8 min-h-0" disabled={foldAll.disabled} onClick={foldAll.onClick} data-milestones-fold-all={foldAll.action}>
         <Icon aria-hidden />

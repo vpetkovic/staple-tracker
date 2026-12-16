@@ -127,10 +127,11 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
   };
   return (
     <div className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={ALL_WORKSPACES} data-plan-all="" data-touch-reach="">
-      <div className="flex min-h-[49px] flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @min-[620px]/plan:flex-nowrap" data-plan-bar>
+      {/* Features' one controls line: the lens on the left, the filter on the right (an open filter takes the line over on a phone). */}
+      <div className="relative flex min-h-[49px] flex-nowrap items-center gap-x-2 border-b px-gutter py-2 @max-[620px]/plan:min-h-0 @max-[620px]/plan:gap-x-1.5 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px]" data-plan-bar data-plan-bar-line="">
         <FeaturesLensControl lens={lens} onLens={setLens} ideas={ideas} />
         <span aria-hidden className="ms-auto" />
-        <PlanSearch text={text} onText={setText} label="Filter features" />
+        <PlanSearch text={text} onText={setText} label="Filter features" overlay />
       </div>
       {refusal ? (
         <div className="px-gutter pt-2" data-plan-refusal>

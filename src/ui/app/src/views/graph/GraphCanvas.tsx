@@ -1328,14 +1328,20 @@ export function GraphCanvas({
     </Button>
   ) : null;
 
+  /*
+    On a phone (unified workflow) the legend and the canvas's controls are ONE line that scrolls
+    sideways, as the quick filters do, rather than wrapping into rows that each hold a control or
+    two beside empty space.
+  */
+  const oneLine = unified && !desk;
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div className={oneLine ? "staple-momentum staple-no-scrollbar flex shrink-0 flex-nowrap items-center gap-3 overflow-x-auto [&>*]:shrink-0" : "flex shrink-0 flex-wrap items-center justify-between gap-2"} data-graph-controls-line={oneLine ? "" : undefined}>
         {legend}
         {ticket ? (
           <div className="flex flex-wrap items-center gap-1.5">{listToggle}</div>
         ) : (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className={oneLine ? "flex flex-nowrap items-center gap-1.5" : "flex flex-wrap items-center gap-1.5"}>
           <GraphToolbar
             mode={mode}
             onMode={setMode}

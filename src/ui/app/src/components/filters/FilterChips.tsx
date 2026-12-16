@@ -24,7 +24,7 @@
  * somewhere predictable, and the only predictable place is where a new tab starts.
  */
 import { Check, X } from "lucide-react";
-import { forwardRef, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { forwardRef, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -78,12 +78,13 @@ export function presetContextNow(me: string | null): PresetContext {
  */
 export type FilterChipsVariant = "strip" | "inline";
 
-export function FilterChips({ variant = "strip" }: { variant?: FilterChipsVariant } = {}) {
+export function FilterChips({ variant = "strip", lead }: { variant?: FilterChipsVariant; lead?: ReactNode } = {}) {
   const session = useSession();
   const [me, setMe] = useState<string | null>(() => loadMe());
   return (
     <FilterChipStrip
       variant={variant}
+      lead={lead}
       rows={session.issues.data ?? []}
       state={session.filters}
       context={session.filterContext}
@@ -108,6 +109,12 @@ export interface FilterChipStripProps {
   /** "My tasks" learned who "me" is (or forgot it, with null). */
   onChooseMe?: (name: string | null) => void;
   variant?: FilterChipsVariant;
+  /**
+   * What leads the strip before the chips (unified workflow, phone): the page's lens control and
+   * the list's Mine | All, so the page's controls are one line under its name. Absent, the strip
+   * is the chips alone, as it always was.
+   */
+  lead?: ReactNode;
 }
 
 /** "Which of these is you?" — asked once, the first time "My tasks" is tapped. */
@@ -192,6 +199,7 @@ export function FilterChipStrip({
   presetContext = { statuses: [], kinds: ["bug"], me: null },
   onChooseMe,
   variant = "strip",
+  lead,
 }: FilterChipStripProps) {
   const presets = useMemo(() => filterPresets(presetContext), [presetContext]);
   const [asking, setAsking] = useState(false);
@@ -273,6 +281,7 @@ export function FilterChipStrip({
             ),
       )}
     >
+      {lead}
       {litPresets.map(renderPreset)}
 
       {me && presets.some((preset) => preset.id === MY_TASKS_ID && presetActive(filters, preset)) ? (

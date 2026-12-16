@@ -25,6 +25,7 @@
  */
 import { FolderPlus, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { action, batchAction, dequeueTask, enqueueTask, getInbox, getQueue, getSettings, isRevisionConflict, type AuthError, type BatchOp } from "@/lib/api";
 import { RowStatusMenu } from "@/components/task-list/RowStatusMenu";
 import { RowNotice } from "@/components/task-list/RowNotice";
@@ -74,7 +75,8 @@ import { ViewState } from "./ViewChrome";
 import { tasksState } from "./tree/tasks-state";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { hasRecordPage, openRecordPage } from "@/lib/record-page";
-import { MineToggle } from "@/components/members/MineToggle";
+import { MineHiddenNote, MineSwitch, MineToggle } from "@/components/members/MineToggle";
+import { usePhoneChipsSlot } from "@/lib/phone-chips-slot";
 import { otherMembersRule, partitionMine, useMembersCache, useMineToggle } from "@/lib/members";
 
 export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
@@ -517,6 +519,9 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
    * and All workspaces has none either — each workspace has its own members.
    */
   const [mine, setMine] = useMineToggle(session.ws);
+  // Unified workflow, phone: Mine | All joins the quick-filter strip after the lens; off, it is the list's own row.
+  const chipsSlot = usePhoneChipsSlot();
+  const mineSlot = unified ? chipsSlot : null;
   const mineSplit = useMemo(
     () => (members && mine ? partitionMine(members, filtered) : null),
     [members, mine, filtered],
@@ -650,7 +655,14 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           because the refusal is about the plan rather than about the task, and the row it came
           from may have been filtered away by the time the answer lands.
         */}
-        {members ? <MineToggle mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} /> : null}
+        {!members ? null : mineSlot ? (
+          <>
+            {createPortal(<MineSwitch mine={mine} onChange={setMine} />, mineSlot)}
+            <MineHiddenNote mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />
+          </>
+        ) : (
+          <MineToggle mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />
+        )}
         {queueRefusal ? (
           <div className="px-4 pt-3">
             <GuardRefusal refusal={queueRefusal} onDismiss={() => setQueueRefusal(null)} />

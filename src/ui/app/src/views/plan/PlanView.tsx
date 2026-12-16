@@ -12,7 +12,7 @@
  * The page is the person: the server records every write here as the person's, which is what
  * lets it set maturity, horizons, dates and the baseline that an agent may not.
  */
-import { Plus } from "lucide-react";
+import { Check, FileUp, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
@@ -181,7 +181,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   );
 
   const plan = written ?? resource.data;
-  if (!plan) return resource.error ? <ErrorState error={resource.error} /> : <PlanSkeleton lens={lens} />;
+  if (!plan) return resource.error ? <ErrorState error={resource.error} /> : <PlanSkeleton lens={lens} unified={unified} />;
   if (!plan.enabled) return <PlanNotSetUp workspace={workspace} unified={unified} />;
 
   // An idea opens by its idea number, a promoted one by its ticket number, both in the shared drawer; by its id only while unnumbered.
@@ -221,13 +221,15 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
         onViewIdeas={() => chooseLens("ideas")}
         onLens={unified ? chooseLens : undefined}
         tools={
-          lens === "horizons" ? (
+          lens === "horizons" && !unified ? (
             <>
-              <FoldAll plan={plan} folded={folded} visit={visit} onFold={fold} filtering={focusing(focus, text)} roadmap={unified} />
+              <FoldAll plan={plan} folded={folded} visit={visit} onFold={fold} filtering={focusing(focus, text)} />
               <AddHorizon write={write} />
             </>
           ) : null
         }
+        fold={lens === "horizons" && unified ? <FoldAll plan={plan} folded={folded} visit={visit} onFold={fold} filtering={focusing(focus, text)} roadmap shrink /> : undefined}
+        horizonWrite={lens === "horizons" && unified ? write : undefined}
       />
       <PlanFilesDialog
         ws={ws}
@@ -342,7 +344,12 @@ const PILLS: ReadonlyArray<{ id: Exclude<PlanFocus, "all">; label: string; dot: 
  * and under 620px of the Plan container the rest is one 44px row of compact controls, each with a
  * 40px tap through an invisible inset.
  */
-export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, onLens, tools }: {
+export function PlanBar(props: PlanBarProps) {
+  // Features (unified workflow) is one controls line of its own; off, the bar is exactly as it was.
+  return props.onLens ? <FeaturesBar {...props} onLens={props.onLens} /> : <PlainPlanBar {...props} />;
+}
+
+type PlanBarProps = {
   lens: Lens;
   plan: PlanData;
   focus: PlanFocus;
@@ -355,10 +362,16 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
   /** Open the Plan files tray (`PlanFiles.tsx`), offered under the Import form. */
   onPlanFiles?: () => void;
   onViewIdeas: () => void;
-  /** Features (unified workflow): the lenses are the page's lens control beside its name (`FeaturesLensControl`), switching with this; left out, the bar draws its own tabs. */
+  /** Features (unified workflow): the lenses are the line's segmented control (`FeaturesLensControl`), switching with this; left out, the bar draws its own tabs. */
   onLens?: (lens: Lens) => void;
   tools: ReactNode;
-}) {
+  /** Features' Roadmap (unified workflow): Collapse all / Expand all, kept on the line at every width. */
+  fold?: ReactNode;
+  /** Features' Roadmap (unified workflow): + Horizon writes with this, on the line from 900px and in More on a phone. */
+  horizonWrite?: Write;
+};
+
+function PlainPlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, tools }: PlanBarProps) {
   const desk = useIsDesk();
   const slot = usePhoneHeaderSlot();
   const { ref, width } = useElementWidth<HTMLDivElement>();
@@ -372,9 +385,7 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
   return (
     // One row from 620px of the Plan container: the pills give way and scroll before anything wraps.
     <div ref={ref} className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @min-[620px]/plan:flex-nowrap" data-plan-bar>
-      {onLens ? (
-        <FeaturesLensControl lens={lens} onLens={onLens} ideas={lenses[0]!.count} />
-      ) : slot ? (
+      {slot ? (
         createPortal(tabs, slot)
       ) : (
         <div className="min-w-0 shrink-0 @max-[620px]/plan:basis-full">{tabs}</div>
@@ -382,7 +393,7 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
       {pills.length > 0 ? (
         // Under 620px the group's box reaches 5px past the pills, so their 40px taps are not clipped by its scroll.
         // A tap inset is measured from inside the border: 6px on a bordered pill, 5px on the outlined filter, 4px on + Idea.
-        <div role="group" aria-label="Show only" className={cn("flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[620px]/plan:-my-[5px] @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @max-[620px]/plan:py-[5px]", onLens ? null : "@min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3")}>
+        <div role="group" aria-label="Show only" className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[620px]/plan:-my-[5px] @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @max-[620px]/plan:py-[5px] @min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3">
           {pills.map((pill) => {
             const on = focus === pill.id;
             return (
@@ -409,10 +420,157 @@ export function PlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, o
       <span aria-hidden className="ms-auto @max-[620px]/plan:hidden" />
       {/* Under 900px a lens's tools move into the lens (Horizons draws + Horizon at its end). */}
       {tools ? <span className="contents @max-[900px]/plan:hidden">{tools}</span> : null}
-      <PlanSearch text={text} onText={onText} label={onLens ? "Filter features" : undefined} />
+      <PlanSearch text={text} onText={onText} />
       {onImport ? <ImportIdea onImport={onImport} onViewIdeas={onViewIdeas} onPlanFiles={onPlanFiles} compact={lens !== "ideas"} /> : null}
       {lens === "ideas" ? null : <CapturePopover onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} />}
     </div>
+  );
+}
+
+/**
+ * FEATURES' ONE CONTROLS LINE (unified workflow). The lens leads it at every width, so the line
+ * under the page name holds the page's controls and nothing sits alone beside empty space:
+ *
+ *   ON A DESK — the lens with Ideas' count, the "Show only" pills, then on the right the lens's
+ *     own controls (Roadmap: Collapse all, + Horizon), the filter, Import and + Idea. Under 900px of
+ *     the page Collapse all keeps its place as an icon and + Horizon is the row at the end of the
+ *     outline; under 1100px the filter is a button that opens it.
+ *   ON A PHONE (under 620px of the page) — the lens, the filter, + Idea, Collapse all, and More
+ *     (`FeaturesMore`): the "Show only" focus, Import and + Horizon, the actions a phone reaches
+ *     for least. An open filter takes the line over until it is closed, as Tasks' search does.
+ *
+ * Every control is drawn at desk size and reaches 44px under a finger (styles/touch-reach.css).
+ */
+function FeaturesBar({ lens, plan, focus, onFocus, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, onLens, fold, horizonWrite }: PlanBarProps & { onLens: (lens: Lens) => void }) {
+  const counts = useMemo(() => focusCounts(plan), [plan]);
+  const ideas = useMemo(() => plan.ideas.filter((idea) => inIdeasLens(plan, idea)).length, [plan]);
+  // A pill with nothing to show is left out, unless it is the one on: it stays so it can be turned off.
+  const pills = PILLS.filter((pill) => counts[pill.id] > 0 || focus === pill.id);
+  return (
+    <div className="relative flex min-w-0 flex-nowrap items-center gap-x-2 border-b px-gutter py-2 @max-[620px]/plan:gap-x-1.5 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px]" data-plan-bar data-plan-bar-line="">
+      <FeaturesLensControl lens={lens} onLens={onLens} ideas={ideas} />
+      {pills.length > 0 ? (
+        <div role="group" aria-label="Show only" className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[620px]/plan:hidden">
+          {pills.map((pill) => (
+            <FocusPill key={pill.id} pill={pill} count={counts[pill.id]} on={focus === pill.id} onFocus={onFocus} />
+          ))}
+        </div>
+      ) : null}
+      <span aria-hidden className="ms-auto" />
+      {fold}
+      {horizonWrite ? (
+        <span className="contents @max-[900px]/plan:hidden">
+          <AddHorizon write={horizonWrite} />
+        </span>
+      ) : null}
+      <PlanSearch text={text} onText={onText} label="Filter features" overlay />
+      {onImport ? (
+        <span className="contents @max-[620px]/plan:hidden">
+          <ImportIdea onImport={onImport} onViewIdeas={onViewIdeas} onPlanFiles={onPlanFiles} compact={lens !== "ideas"} />
+        </span>
+      ) : null}
+      {lens === "ideas" ? null : <CapturePopover onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} />}
+      <FeaturesMore pills={pills} counts={counts} focus={focus} onFocus={onFocus} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} horizonWrite={horizonWrite} />
+    </div>
+  );
+}
+
+/** One "Show only" pill on a desk's line. */
+function FocusPill({ pill, count, on, onFocus }: { pill: (typeof PILLS)[number]; count: number; on: boolean; onFocus: (focus: PlanFocus) => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      data-plan-focus={pill.id}
+      onClick={() => onFocus(on ? "all" : pill.id)}
+      className={cn(
+        "focus-ring-inset relative inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-label text-text-secondary transition-colors hover:bg-surface-hover",
+        on && "border-primary bg-primary text-primary-foreground hover:bg-primary",
+      )}
+    >
+      <span aria-hidden className={cn("size-1.5 rounded-full", pill.dot)} />
+      {pill.label}
+      <span className="font-semibold tabular-nums">{count}</span>
+    </button>
+  );
+}
+
+/**
+ * More, on a phone's line (under 620px of the page): the "Show only" focus as rows with their
+ * counts, Import an idea from a file, and on the Roadmap + Horizon. With a focus on the button is
+ * marked, so a narrowed page never looks like the whole plan.
+ */
+function FeaturesMore({ pills, counts, focus, onFocus, onImport, onPlanFiles, onViewIdeas, horizonWrite }: {
+  pills: typeof PILLS;
+  counts: Record<Exclude<PlanFocus, "all">, number>;
+  focus: PlanFocus;
+  onFocus: (focus: PlanFocus) => void;
+  onImport?: (body: Record<string, unknown>) => Promise<boolean>;
+  onPlanFiles?: () => void;
+  onViewIdeas: () => void;
+  horizonWrite?: Write;
+}) {
+  const [open, setOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const on = PILLS.find((pill) => pill.id === focus) ?? null;
+  if (pills.length === 0 && !onImport && !horizonWrite) return null;
+  const row = "focus-ring-inset flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-body hover:bg-surface-hover pointer-coarse:min-h-11";
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setImporting(false);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button
+          variant="outline"
+          size="icon"
+          className={cn("relative hidden size-8 min-h-0 @max-[620px]/plan:inline-flex", on && "border-primary text-primary")}
+          aria-label={on ? `More: showing only ${on.label.toLowerCase()}` : "More"}
+          data-plan-more={on ? on.id : ""}
+        >
+          <MoreHorizontal aria-hidden />
+          {on ? <span aria-hidden className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-primary" /> : null}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72 max-w-[calc(100vw-1rem)] p-1.5" data-touch-reach="" data-plan-more-menu="">
+        {importing && onImport ? (
+          <div className="p-1.5">
+            <ImportForm onImport={onImport} onViewIdeas={onViewIdeas} onDone={() => setOpen(false)} onPlanFiles={onPlanFiles} />
+          </div>
+        ) : (
+          <>
+            {pills.length > 0 ? (
+              <div role="group" aria-label="Show only" className="pb-1">
+                <p className="m-0 px-2 pt-1 pb-0.5 text-caption text-text-tertiary">Show only</p>
+                {pills.map((pill) => (
+                  <button key={pill.id} type="button" aria-pressed={focus === pill.id} data-plan-focus={pill.id} className={cn(row, focus === pill.id && "font-medium")} onClick={() => { onFocus(focus === pill.id ? "all" : pill.id); setOpen(false); }}>
+                    <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", pill.dot)} />
+                    <span className="min-w-0 flex-1 truncate">{pill.label}</span>
+                    <span className="tabular-nums text-text-secondary">{counts[pill.id]}</span>
+                    {focus === pill.id ? <Check aria-hidden className="size-4 shrink-0" /> : <span aria-hidden className="size-4 shrink-0" />}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {pills.length > 0 && (onImport || horizonWrite) ? <div aria-hidden className="mx-1 my-1 h-px bg-border" /> : null}
+            {onImport ? (
+              <button type="button" className={row} onClick={() => setImporting(true)} data-plan-more-import="">
+                <FileUp aria-hidden className="size-4 shrink-0 text-text-secondary" />
+                Import an idea from a file
+              </button>
+            ) : null}
+            {horizonWrite ? (
+              <div className="p-1">
+                <AddHorizon write={horizonWrite} row />
+              </div>
+            ) : null}
+          </>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -490,9 +648,11 @@ function CapturePopover({ onCapture, onImport, onPlanFiles, onViewIdeas }: { onC
  * axis, a group and its bars, with the name column only from 760px. Ideas: Raw's list beside
  * Exploring's cards, stacked under 760px.
  */
-function PlanSkeleton({ lens }: { lens: Lens }) {
-  const slot = usePhoneHeaderSlot();
-  const tabs = <Skeleton className={cn("h-8 w-[232px] shrink-0", slot ? "h-10 w-[220px] rounded-xl" : "@max-[620px]/plan:h-10 @max-[620px]/plan:w-full")} />;
+function PlanSkeleton({ lens, unified = false }: { lens: Lens; unified?: boolean }) {
+  const shellSlot = usePhoneHeaderSlot();
+  // Features (unified workflow): the lens leads the bar's line at every width, as `FeaturesBar` draws it.
+  const slot = unified ? null : shellSlot;
+  const tabs = unified ? <Skeleton className="h-7 w-[202px] shrink-0 rounded-lg" /> : <Skeleton className={cn("h-8 w-[232px] shrink-0", slot ? "h-10 w-[220px] rounded-xl" : "@max-[620px]/plan:h-10 @max-[620px]/plan:w-full")} />;
   return (
     <div className="@container/plan flex h-full min-h-0 flex-col overflow-hidden" aria-busy="true" data-plan-loading={lens}>
       <span role="status" className="sr-only">
@@ -500,7 +660,7 @@ function PlanSkeleton({ lens }: { lens: Lens }) {
       </span>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @min-[620px]/plan:flex-nowrap">
         {slot ? createPortal(tabs, slot) : tabs}
-        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3">
+        <div className={cn("flex min-w-0 items-center gap-1.5 overflow-hidden @max-[620px]/plan:flex-1 @max-[620px]/plan:gap-1 @min-[620px]/plan:ml-1 @min-[620px]/plan:border-l @min-[620px]/plan:pl-3", unified && "@max-[620px]/plan:hidden")}>
           {[92, 64, 100].map((width) => (
             <Skeleton key={width} className="h-[26px] shrink-0 rounded-full @max-[620px]/plan:h-[30px]" style={{ width }} />
           ))}

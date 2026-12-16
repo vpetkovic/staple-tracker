@@ -8,7 +8,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-export function PlanSearch({ text, onText, label = "Filter the plan" }: { text: string; onText: (text: string) => void; label?: string }) {
+/**
+ * `overlay` (Features' one line, unified workflow): under 620px of the page an open field takes the
+ * line over, its close button inside it, instead of a row of its own under the line.
+ */
+export function PlanSearch({ text, onText, label = "Filter the plan", overlay = false }: { text: string; onText: (text: string) => void; label?: string; overlay?: boolean }) {
   const [opened, setOpened] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   // A filter that is on is never hidden behind the button.
@@ -22,6 +26,47 @@ export function PlanSearch({ text, onText, label = "Filter the plan" }: { text: 
     setOpened(true);
     requestAnimationFrame(() => input.current?.focus());
   };
+  if (overlay) {
+    return (
+      <>
+        <div
+          className={cn(
+            "relative w-[200px] shrink-0",
+            open
+              ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:absolute @max-[620px]/plan:inset-0 @max-[620px]/plan:z-10 @max-[620px]/plan:flex @max-[620px]/plan:w-auto @max-[620px]/plan:items-center @max-[620px]/plan:bg-card @max-[620px]/plan:pr-12 @max-[620px]/plan:pl-gutter"
+              : "@max-[1100px]/plan:hidden",
+          )}
+          data-plan-search-field=""
+        >
+          <div className="relative w-full">
+            <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-tertiary" />
+            <Input
+              ref={input}
+              aria-label={label}
+              placeholder={`${label}…`}
+              className="h-8 pl-8 @max-[620px]/plan:h-[38px] @max-[620px]/plan:text-base"
+              value={text}
+              onChange={(event) => onText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && text !== "") onText("");
+              }}
+            />
+          </div>
+        </div>
+        <Button
+          variant="outline"
+          size="icon"
+          className={cn("relative hidden size-8 min-h-0 @max-[1100px]/plan:inline-flex", open && "@max-[620px]/plan:absolute @max-[620px]/plan:top-1/2 @max-[620px]/plan:right-gutter @max-[620px]/plan:z-20 @max-[620px]/plan:-translate-y-1/2")}
+          aria-label={open ? "Close the filter" : label}
+          aria-expanded={open}
+          onClick={toggle}
+          data-plan-search-toggle
+        >
+          {open ? <X aria-hidden /> : <Search aria-hidden />}
+        </Button>
+      </>
+    );
+  }
   return (
     <>
       <div className={cn("relative w-[200px] shrink-0", open ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:order-last @max-[620px]/plan:w-full" : "@max-[1100px]/plan:hidden")}>
