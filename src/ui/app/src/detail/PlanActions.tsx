@@ -21,11 +21,11 @@ import { cn } from "./parts/cn";
 import { RunSettingDialog, runSettingLabel } from "@/views/plan/RunSetting";
 import { horizonActionItems, planActionItems, planPrimary, type PlanItem } from "./plain-actions";
 import { DeliveredMark } from "./ShippedMark";
-import { STATE_WORDS, requestScaffold } from "./plan-record";
+import { STATE_WORDS, requestScaffold, scaffoldOnArrival } from "./plan-record";
 import { openDetailTab } from "./tabs/open-tab";
 
 /** What a plan item does when chosen: its write, or opening the epic the record became. */
-function useChoose(workspace: string, controller: IssueActionsController, epicRef: string | null) {
+function useChoose(workspace: string, controller: IssueActionsController, epicRef: string | null, ideaId: string) {
   const session = useSession();
   return (item: PlanItem) => {
     if (item.opens === "epic") {
@@ -33,6 +33,8 @@ function useChoose(workspace: string, controller: IssueActionsController, epicRe
       return;
     }
     if (item.opens === "scaffold") {
+      // The Plan tab may not be mounted yet (the record page on another tab): it opens the preview when it is.
+      scaffoldOnArrival(ideaId);
       openDetailTab("plan");
       // The tab mounts on the switch; ask once it is there.
       window.setTimeout(requestScaffold, 0);
@@ -99,9 +101,25 @@ function statusWords(record: IdeaDetailData): string {
 }
 
 /** The idea's one primary action (the step forward its state offers) as a button. */
-export function PlanPrimary({ workspace, idea, controller, size = "sm", className }: { workspace: string; idea: IdeaData; controller: IssueActionsController; size?: "sm" | "lg"; className?: string }) {
-  const choose = useChoose(workspace, controller, idea.identifier);
-  const primary = proposedPrimary(idea, planActionItems(workspace, idea));
+export function PlanPrimary({
+  workspace,
+  idea,
+  controller,
+  size = "sm",
+  className,
+  pageWords = false,
+}: {
+  workspace: string;
+  idea: IdeaData;
+  controller: IssueActionsController;
+  size?: "sm" | "lg";
+  className?: string;
+  /** The record page's words (DESIGN-SPEC copy): accepting a proposal is Mark shaped, Scaffold is Scaffold. */
+  pageWords?: boolean;
+}) {
+  const choose = useChoose(workspace, controller, idea.identifier, idea.id);
+  const proposed = proposedPrimary(idea, planActionItems(workspace, idea), pageWords ? "Mark shaped" : undefined);
+  const primary = proposed && pageWords && proposed.id === "scaffold" ? { ...proposed, label: "Scaffold" } : proposed;
   if (!primary) return null;
   return (
     <Button
@@ -119,15 +137,15 @@ export function PlanPrimary({ workspace, idea, controller, size = "sm", classNam
 }
 
 /** With an agent's proposal standing, the step forward is accepting it: Mark shaped, named so. */
-function proposedPrimary(idea: IdeaData, items: readonly PlanItem[]): PlanItem | null {
+function proposedPrimary(idea: IdeaData, items: readonly PlanItem[], acceptLabel = "Accept shaped"): PlanItem | null {
   const shape = idea.shapeProposal ? items.find((item) => item.id === "shape") : undefined;
-  return shape ? { ...shape, label: "Accept shaped" } : planPrimary(items);
+  return shape ? { ...shape, label: acceptLabel } : planPrimary(items);
 }
 
 /** Every other one-click action the idea's state offers, in ⋯. Absent when there are none. */
 export function PlanOverflow({ workspace, idea, controller, triggerClassName }: { workspace: string; idea: IdeaData; controller: IssueActionsController; triggerClassName?: string }) {
   const [open, setOpen] = useState(false);
-  const choose = useChoose(workspace, controller, idea.identifier);
+  const choose = useChoose(workspace, controller, idea.identifier, idea.id);
   const items = planActionItems(workspace, idea);
   const primary = proposedPrimary(idea, items);
   const rest = items.filter((item) => item.id !== primary?.id);
