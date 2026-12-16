@@ -1,0 +1,23 @@
+/*
+ * Drawer to page: the drawer widens to the content card in 200ms (DESIGN-SPEC §8). The page is
+ * drawn at its full size from the first frame and revealed from the drawer's left edge, so
+ * nothing inside it reflows while it grows. With reduced motion it is there at once.
+ */
+@keyframes staple-record-widen {
+  from {
+    clip-path: inset(0 0 0 max(0px, calc(100% - min(46rem, 94vw))));
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.staple-record-page[data-enter="drawer"] {
+  animation: staple-record-widen 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .staple-record-page[data-enter="drawer"] {
+    animation: none;
+  }
+}

@@ -68,6 +68,16 @@ describe("which workspace the ticket is read from", () => {
     const twins = { mode: "hub" as const, workspaces: [{ slug: "a", prefix: "X" }, { slug: "b", prefix: "X" }] };
     expect(resolveIssueWorkspace({ ref: "X-1", workspace: "" }, twins)).toBe("a");
   });
+
+  it("hub, unified workflow: an idea number I-<PREFIX>-n is that prefix's workspace's; off, it is read as before", () => {
+    expect(resolveIssueWorkspace({ ref: "I-PIN-3", workspace: "" }, HUB, { ideaAliases: true })).toBe("pinecone");
+    expect(resolveIssueWorkspace({ ref: "i-pin-3", workspace: "" }, HUB, { ideaAliases: true })).toBe("pinecone");
+    expect(resolveIssueWorkspace({ ref: "I-PIN-3", workspace: "" }, HUB)).toBe("staple");
+    expect(resolveIssueWorkspace({ ref: "I-ZZZ-3", workspace: "" }, HUB, { ideaAliases: true })).toBe("staple");
+    // A workspace prefixed I keeps its own tickets.
+    const eye = { mode: "hub" as const, workspaces: [{ slug: "staple", prefix: "STA" }, { slug: "eye", prefix: "I" }] };
+    expect(resolveIssueWorkspace({ ref: "I-5", workspace: "" }, eye, { ideaAliases: true })).toBe("eye");
+  });
 });
 
 describe("writing the open ticket", () => {
