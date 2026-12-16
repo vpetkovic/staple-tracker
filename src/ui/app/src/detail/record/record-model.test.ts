@@ -254,7 +254,8 @@ describe("the tabs", () => {
     const promoted = detail({ issue: issue({ identifier: "APP-40", kind: "epic" }), planRecord: record({ promoted: true }) });
     expect(recordTabs(promoted, "feature").map((tab) => tab.id)).toEqual(["overview", "plan", "work", "map", "timeline", "activity", "documents", "files", "agent"]);
     expect(recordTabs(ideaDetail(), "feature").map((tab) => tab.id)).toEqual(["overview", "plan", "work", "map", "timeline", "activity", "documents", "files", "idea-agent"]);
-    expect(recordTabs(milestone([]), "milestone").map((tab) => tab.label)).toEqual(["Overview", "Map", "Activity", "Documents", "Files"]);
+    // A simple milestone: its own Overview and Work, then Map; no Readiness (milestone-tabs.test.tsx has the coordinated one).
+    expect(recordTabs(milestone([]), "milestone").map((tab) => tab.label)).toEqual(["Overview", "Work", "Map", "Activity", "Documents", "Files"]);
   });
 
   it("counts documents and files", () => {

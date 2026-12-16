@@ -119,6 +119,15 @@ export function NoOpenMilestones({ className }: { className?: string }) {
   );
 }
 
+/** The Shipped lens (unified workflow) with nothing finished yet. */
+export function NothingShipped({ className }: { className?: string }) {
+  return (
+    <div className={cn("flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b py-2.5 pr-4 pl-[42px] @max-[760px]/ms:px-3", className)} data-milestones-none-shipped="">
+      <span className="text-body font-semibold text-text-secondary">Nothing shipped yet</span>
+    </div>
+  );
+}
+
 /** A finished or cancelled milestone's one 40px line, and its name on it. */
 export const FINISHED_LINE = "flex min-h-10 min-w-0 items-center gap-x-2.5 px-4 hover:bg-surface-hover @max-[760px]/ms:gap-x-2 @max-[760px]/ms:px-3";
 export const FINISHED_NAME = "min-w-0 truncate text-body font-medium text-text-secondary";

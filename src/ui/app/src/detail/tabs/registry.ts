@@ -66,6 +66,7 @@ import { PlanTimeTab } from "./PlanTimeTab";
 import { MapTab } from "./MapTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
 import { lazyNamed } from "@/lib/lazy";
+import { milestoneDisclosure } from "../record/milestone-model";
 
 /**
  * AN IDEA HAS ITS OWN STRIP. An unpromoted idea is a plan, not work: Plan replaces Details, and
@@ -146,6 +147,9 @@ export const UNIFIED_TABS: ReadonlyArray<TabDefinition & { after: string }> = [
   { id: "map", label: "Map", component: MapTab, available: hasMap, after: "idea-connections" },
 ];
 
+/** A milestone's page has Readiness once it has streams, a tracked source or a verified-with edge (DESIGN-SPEC §7.2). */
+const milestoneReadiness = (detail: IssueDetail) => (detail.milestonePlan ? milestoneDisclosure(detail.milestonePlan, detail.workspace).shows.readiness : false);
+
 const OFF: TabContext = { unified: false };
 
 /** The strip for this detail; without a context, as it is with every experiment off. */
@@ -164,12 +168,13 @@ export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): Tab
  * records it applies to; a tab of the page's own registers here the same way.
  *
  *   Feature:   Overview, Plan, Work, Map, Timeline, Activity, Documents, Files, For agents
- *   Milestone: Overview, Work, Map, Readiness, Activity, Documents, Files
+ *   Milestone: Overview, Work, Map, Readiness (when it has streams, a tracked source or a
+ *              verified-with edge), Activity, Documents, Files
  *
- * Map is the scoped graph (MapTab.tsx). A feature's Overview, Work and Timeline are the page's own
- * (detail/record/): they load with the page, never with the drawer. External links stay a tab
- * while there are any, until the Details panel carries them. A milestone's Work and Readiness
- * come with its own page.
+ * Map is the scoped graph (MapTab.tsx). A feature's Overview, Work and Timeline and a milestone's
+ * Overview, Work and Readiness are the page's own (detail/record/): they load with the page, never
+ * with the drawer. External links stay a tab while there are any, until the Details panel carries
+ * them.
  */
 export type PageRecord = "feature" | "idea" | "milestone";
 
@@ -190,14 +195,21 @@ export interface PageTabDefinition {
 const FeatureOverview = lazyNamed(() => import("../record/FeatureOverview"), "FeatureOverview").Component;
 const FeatureWork = lazyNamed(() => import("../record/FeatureWork"), "FeatureWork").Component;
 const FeatureTimeline = lazyNamed(() => import("../record/FeatureTimeline"), "FeatureTimeline").Component;
+// A milestone's Overview (its work in order and checkpoints; streams and sources when it has them),
+// Work (editable in order; grouped by stream when it has them) and Readiness (milestone/MilestoneTabs.tsx).
+const MilestoneOverviewTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneOverviewTab").Component;
+const MilestoneWorkTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneWorkTab").Component;
+const MilestoneReadinessTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneReadinessTab").Component;
 
 export const PAGE_TABS: readonly PageTabDefinition[] = [
-  { id: "overview", label: "Overview", from: "overview", records: ["milestone"] },
+  { id: "overview", label: "Overview", component: MilestoneOverviewTab, records: ["milestone"] },
   // A feature's Overview follows its state, before work starts and after (FeatureOverview.tsx).
   { id: "overview", label: "Overview", component: FeatureOverview, records: ["feature", "idea"] },
   { id: "plan", label: "Plan", from: "plan", records: ["feature", "idea"], available: (detail) => planRecordOf(detail) !== null },
   { id: "work", label: "Work", component: FeatureWork, records: ["feature", "idea"] },
+  { id: "work", label: "Work", component: MilestoneWorkTab, records: ["milestone"], count: (detail) => detail.milestonePlan?.members.length || null },
   { id: "map", label: "Map", from: "map", records: ["feature", "idea", "milestone"] },
+  { id: "readiness", label: "Readiness", component: MilestoneReadinessTab, records: ["milestone"], available: milestoneReadiness },
   { id: "timeline", label: "Timeline", component: FeatureTimeline, records: ["feature", "idea"] },
   { id: "activity", label: "Activity", from: "activity", records: ["feature", "idea", "milestone"] },
   { id: "documents", label: "Documents", from: "documents", records: ["feature", "idea", "milestone"], count: (detail) => detail.documents.length || null },
