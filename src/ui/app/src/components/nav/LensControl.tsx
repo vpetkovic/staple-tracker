@@ -1,0 +1,73 @@
+/**
+ * A PAGE'S LENSES — another way to look at the same page (Tasks: List, Graph), as the app's
+ * segmented control, beside the page's name.
+ *
+ * On a desk it sits in the top bar's lens slot, 12px after the page name; on a phone, in the
+ * content header's `[data-phone-header-slot]`. Either way it is drawn at desk size: a 28px track
+ * (`--segment-track`, 8px corners, 2px padding) holding 24px segments in 12px medium, the chosen
+ * one on `--segment-thumb`. Under a finger each segment keeps that size and reaches 44px through
+ * an invisible `::before` area, so the header row does not grow.
+ *
+ * It is a tablist named for its page ("Tasks views"): arrow keys move between lenses and choose
+ * as they go, Home and End reach the ends. The page it switches is not a tab panel of its own
+ * (the shell swaps the view), so the segments name no panel.
+ */
+import { Tabs as TabsPrimitive } from "radix-ui";
+import { cn } from "@/lib/utils";
+
+export interface LensItem {
+  id: string;
+  label: string;
+  /** A figure after the label ("Ideas 5"), in 11px tertiary; none when null or absent. */
+  count?: number | null;
+}
+
+export function LensControl({
+  label,
+  items,
+  active,
+  onChoose,
+  className,
+}: {
+  /** The tablist's name: the page's, "Tasks views". */
+  label: string;
+  items: readonly LensItem[];
+  active: string;
+  onChoose: (id: string) => void;
+  className?: string;
+}) {
+  return (
+    <TabsPrimitive.Root
+      value={active}
+      onValueChange={(next) => {
+        if (next !== active) onChoose(next);
+      }}
+      activationMode="automatic"
+      className={cn("flex shrink-0", className)}
+      data-lens-control
+    >
+      <TabsPrimitive.List aria-label={label} className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-segment-track p-0.5">
+        {items.map((item) => (
+          <TabsPrimitive.Trigger
+            key={item.id}
+            value={item.id}
+            // No panel to point at: the shell swaps the page (see the header).
+            aria-controls={undefined}
+            aria-label={item.count ? `${item.label}, ${item.count}` : undefined}
+            data-lens={item.id}
+            className={cn(
+              "relative inline-flex h-6 items-center gap-1 rounded-[6.4px] border border-transparent px-2.5 text-label font-medium whitespace-nowrap text-text-secondary",
+              "transition-colors hover:text-foreground focus-ring",
+              "data-[state=active]:border-border data-[state=active]:bg-segment-thumb data-[state=active]:text-foreground data-[state=active]:shadow-xs",
+              // Drawn 24px under a finger too; its 44px is an invisible area above and below it.
+              "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']",
+            )}
+          >
+            {item.label}
+            {item.count ? <span className="text-caption tabular-nums text-text-tertiary">{item.count}</span> : null}
+          </TabsPrimitive.Trigger>
+        ))}
+      </TabsPrimitive.List>
+    </TabsPrimitive.Root>
+  );
+}

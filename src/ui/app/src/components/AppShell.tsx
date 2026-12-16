@@ -83,7 +83,9 @@ import { Button } from "@/components/ui/button";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { onCloudStatusChanged, openCommandPalette, openCreateIssue } from "@/lib/shell-events";
 import { canCreateTask, currentWorkspace, isAllWorkspaces, isMachineView, machineName, scopeName, useSessionNav } from "@/lib/session";
-import { pageName, pageTitle } from "@/lib/unified-views";
+import { ideasOffered, pageName, pageTitle, shellLensesFor, viewForTasksLens } from "@/lib/unified-views";
+import { LensControl } from "@/components/nav/LensControl";
+import { NewTaskSplitButton } from "@/components/nav/CreateMenu";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -115,6 +117,12 @@ function paletteKeys(): string {
   return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
 }
 
+/** The lens control the shell draws for the page on screen (Tasks: List | Graph); a pick goes to that lens as a navigation. */
+function ShellLensControl({ lenses }: { lenses: NonNullable<ReturnType<typeof shellLensesFor>> }) {
+  const session = useSessionNav();
+  return <LensControl label={lenses.label} items={lenses.lenses} active={lenses.active} onChoose={(lens) => session.setView(viewForTasksLens(lens))} />;
+}
+
 /**
  * THE DESK'S TOP BAR — where you are, and the two things you can do from anywhere.
  *
@@ -144,8 +152,11 @@ export function TopBar({
 }) {
   const session = useSessionNav();
   const controls = useViewControls();
+  const unified = useUnifiedWorkflow();
   // While the unified workflow is on, Plan is Features and the graph reads "Tasks › Graph" (lib/unified-views.ts).
-  const page = pageTitle(session.view, useUnifiedWorkflow());
+  const page = pageTitle(session.view, unified);
+  // ...and Tasks shows its lenses, List | Graph, as a control beside its name rather than a crumb.
+  const lenses = shellLensesFor(session.view, unified);
   const title = page.name;
   const machine = isMachineView(session.view);
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
@@ -193,14 +204,19 @@ export function TopBar({
         {crumb ? <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" /> : null}
         <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5")}>
           {title}
-          {/* The lens is part of the page's name for a screen reader; drawn beside it, quieter. */}
+          {/* The lens is part of the page's name for a screen reader; the lens control beside it shows it. */}
           {page.lens ? <span className="sr-only"> › {page.lens}</span> : null}
         </h1>
-        {page.lens ? (
-          <span aria-hidden data-top-bar-lens className="flex shrink-0 items-center gap-1 text-heading text-text-secondary">
-            <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" />
-            {page.lens}
-          </span>
+        {/*
+          THE LENS SLOT, the desk twin of the phone's `[data-phone-header-slot]`: 12px after the
+          page name, the page's lens control. The shell draws Tasks' own; a page with lenses of its
+          own portals its control in here. Only while the unified workflow is on: off, the bar is
+          exactly what it was.
+        */}
+        {unified ? (
+          <div data-top-bar-lens-slot className="ml-2 flex shrink-0 items-center empty:hidden">
+            {lenses ? <ShellLensControl lenses={lenses} /> : null}
+          </div>
         ) : null}
         {/* A view behind an experiment wears its stage tag here, and only here. */}
         <ViewStageTag className="ml-1" />
@@ -235,7 +251,10 @@ export function TopBar({
         {session.view === "workspaces" ? (
           // Workspaces' own verbs take New task's place; the first run (an empty list) draws none.
           listed !== null && listed.length > 0 ? <WorkspacesBarActions /> : null
-        ) : !canCreateTask(session) ? null : (
+        ) : !canCreateTask(session) ? null : unified ? (
+          // The unified workflow's split button: New task in one click, the caret for the rest.
+          <NewTaskSplitButton ideas={ideasOffered(session)} />
+        ) : (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -324,7 +343,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [wide, toggleRail]);
 
-  const title = pageName(session.view, useUnifiedWorkflow());
+  const unified = useUnifiedWorkflow();
+  const title = pageName(session.view, unified);
+  // On a phone the lens control stands for the lens, so the header names the page alone ("Tasks").
+  const phoneLenses = shellLensesFor(session.view, unified);
+  const phoneTitle = phoneLenses ? pageTitle(session.view, unified).name : title;
   const scope = scopeName(session);
   useEffect(() => {
     document.title = `${title} · ${scope} · staple`;
@@ -383,14 +406,19 @@ export function AppShell({ children }: { children: ReactNode }) {
             <header className="shrink-0 border-b">
               <div className="relative flex min-h-13 items-center gap-1 pr-2 pl-4">
                 <div className="flex min-w-0 items-baseline gap-2">
-                  <h1 className="truncate text-[20px] font-semibold tracking-tight">{title}</h1>
+                  <h1 className="truncate text-[20px] font-semibold tracking-tight">
+                    {phoneTitle}
+                    {phoneTitle !== title ? <span className="sr-only"> › {pageTitle(session.view, unified).lens}</span> : null}
+                  </h1>
                   <ViewStageTag className="self-center" />
                 </div>
                 {/*
                   A view's own controls beside its name, where the row has room: the view portals
                   them in (the Plan lenses do). Empty, it is not drawn, so every other row is as it was.
                 */}
-                <div data-phone-header-slot className="flex min-w-0 flex-1 items-center justify-end empty:hidden" />
+                <div data-phone-header-slot className="flex min-w-0 flex-1 items-center justify-end empty:hidden">
+                  {phoneLenses ? <ShellLensControl lenses={phoneLenses} /> : null}
+                </div>
                 {/* `FilterBar` owns its own `ml-auto`, so this row says nothing about its right. */}
                 {hasHeaderControls ? <FilterBar /> : null}
               </div>

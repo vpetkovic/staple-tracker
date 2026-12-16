@@ -8,7 +8,7 @@
  * planning is on. The view ids do not change either way (`tree`, `plan`, `milestones`, `graph`):
  * saved filters, sorts and every address key off them.
  */
-import { VIEW_LABELS, type ViewName } from "./session";
+import { VIEW_LABELS, isAllWorkspaces, type ViewName, type WorkspaceScope } from "./session";
 
 /** The rail's Work zone while the experiment is on, top to bottom. */
 export const WORK_VIEWS: readonly ViewName[] = ["tree", "plan", "milestones"];
@@ -53,6 +53,43 @@ export function navOwnerOf(view: ViewName, unified: boolean): ViewName {
  */
 export function featuresOffered(scope: { planningEnabled: boolean | undefined; allWorkspaces: boolean }, unified: boolean): boolean {
   return scope.planningEnabled === true || (unified && scope.allWorkspaces);
+}
+
+// ---------------------------------------------------------------- the lens control
+
+/** A lens of a page: its id in the address and its word on the control. */
+export interface PageLens {
+  id: string;
+  label: string;
+}
+
+/** The lenses of Tasks, in order: List is the list (`tree`), Graph the graph. */
+export const TASKS_LENSES: readonly PageLens[] = [
+  { id: "list", label: "List" },
+  { id: "graph", label: "Graph" },
+];
+
+/**
+ * The lens control the shell draws beside the page name for this view, while the experiment is
+ * on, or null: Tasks and its Graph show "List | Graph", named for the page ("Tasks views"). Every
+ * other page draws its own (portalled into the lens slot), or none. Off, there is none anywhere.
+ */
+export function shellLensesFor(view: ViewName, unified: boolean): { label: string; lenses: readonly PageLens[]; active: string } | null {
+  if (!unified || (view !== "tree" && view !== "graph")) return null;
+  return { label: `${VIEW_LABELS.tree} views`, lenses: TASKS_LENSES, active: view === "graph" ? "graph" : "list" };
+}
+
+/** The view a lens of Tasks is: the graph for Graph, else the list. */
+export function viewForTasksLens(lens: string): ViewName {
+  return lens === "graph" ? "graph" : "tree";
+}
+
+/**
+ * Can this page capture an idea (the create menu's New idea, the `I` key)? On All workspaces, yes,
+ * and the capture asks which workspace; on one workspace, where its planning is on.
+ */
+export function ideasOffered(scope: Pick<WorkspaceScope, "mode" | "ws"> & { planningEnabled?: boolean }): boolean {
+  return isAllWorkspaces(scope) || scope.planningEnabled === true;
 }
 
 // ---------------------------------------------------------------- the address

@@ -85,21 +85,21 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await expect.poll(() => param(page, "view"), { timeout: 10_000 }).toBe("tasks");
     expect(param(page, "lens")).toBe("graph");
     expect(await current(page)).toBe("view:tree");
-    expect(await page.locator("[data-top-bar-lens]").innerText()).toContain("Graph");
+    expect(await page.locator('[data-top-bar-lens-slot] [data-lens="graph"][data-state="active"]').innerText()).toContain("Graph");
     await page.locator("[data-graph-mode]").first().waitFor();
     // The Work zone is the three kinds of work, in order.
     const work = await page.locator('[data-nav-group="views"] [data-nav-item]').evaluateAll((rows) => rows.map((row) => row.getAttribute("data-nav-item")));
     expect(work).toEqual(["view:tree", "view:plan", "view:milestones"]);
     await page.reload();
-    await page.locator("[data-top-bar-lens]").waitFor();
+    await page.locator('[data-top-bar-lens-slot] [data-lens="graph"][data-state="active"]').waitFor();
     expect(param(page, "lens")).toBe("graph");
     // Tasks from the rail is the list; Back is the graph again.
     await page.locator('[data-nav-item="view:tree"]').click();
     await expect.poll(() => param(page, "lens")).toBeNull();
-    expect(await page.locator("[data-top-bar-lens]").count()).toBe(0);
+    expect(await page.locator('[data-top-bar-lens-slot] [data-lens="graph"][data-state="active"]').count()).toBe(0);
     await page.goBack();
     await expect.poll(() => param(page, "lens")).toBe("graph");
-    await page.locator("[data-top-bar-lens]").waitFor();
+    await page.locator('[data-top-bar-lens-slot] [data-lens="graph"][data-state="active"]').waitFor();
     expect(errors).toEqual([]);
     await close();
   }, 60_000);
@@ -109,7 +109,7 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     const { page, errors, close } = await open(single, "/?ws=acme&view=inbox");
     const before = await page.evaluate(() => history.length);
     await page.goto(`${at(single)}/?ws=acme&view=tasks&lens=graph&graph=fh___&issue=ACM-2&token=${single.token}`);
-    await page.locator("[data-top-bar-lens]").waitFor();
+    await page.locator('[data-top-bar-lens-slot] [data-lens="graph"][data-state="active"]').waitFor();
     await page.locator("[data-detail-overlay]").waitFor();
     await page.waitForTimeout(600);
     // The layout as given (the graph adds the open ticket to it, as it does on its own address).

@@ -27,6 +27,11 @@ const SETTINGS = "staple:open-settings";
 /** What the create dialog opens with: a kind chosen in advance (the Milestones page asks for a milestone). */
 export interface CreateIssueRequest {
   kind?: string;
+  /**
+   * Capture an idea instead of creating a ticket (the create menu's New idea and its `I` key,
+   * unified workflow): a title for Features › Ideas, not a kind, since an idea is never pickup work.
+   */
+  idea?: boolean;
 }
 
 /** Ask whatever owns the create dialog to open it. No-op if nothing is listening. */

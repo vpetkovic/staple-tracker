@@ -11,6 +11,8 @@
  * root, so the app's `@` alias — which lives in src/ui/app/vite.config.ts — does not
  * exist at test time.
  */
+import { createItemsFor } from "../../lib/create-items";
+import type { CreateIssueRequest } from "../../lib/shell-events";
 import { planActionItems, type OfferedPlanAction } from "../../detail/plain-actions";
 import { HANDOFF_RISKS, handoffRiskOf, type HandoffRisk } from "../../lib/filters";
 import { readPageAddress, type SavedFilter } from "../../lib/saved-filters";
@@ -87,7 +89,9 @@ export type CommandAction =
   /** On a page for one workspace: go through the All workspaces door (a link, or its popover). */
   | { type: "allWorkspaces" }
   /** Make or edit a project: the dialog the rail's `+` and a project's gear open (unified workflow: the rail has neither). */
-  | { type: "projectDialog"; request: ProjectDialogRequest };
+  | { type: "projectDialog"; request: ProjectDialogRequest }
+  /** Create something: the create menu's items (unified workflow), through the create mount. */
+  | { type: "create"; request: CreateIssueRequest };
 
 /**
  * The palette's sub-pages. `checkout`, `assignee`, `save-filter` and `rename-filter-to` are
@@ -505,6 +509,7 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
 
   pushWorkspaceCommands(commands, context);
   if (context.unified === true) pushProjectCommands(commands, context);
+  if (context.unified === true) pushCreateCommands(commands, context);
 
   return commands;
 }
@@ -546,6 +551,26 @@ function pushFeatureLenses(commands: PaletteCommand[]): void {
       keywords: `view switch plan features lens ${lens.lens} ${lens.label} ${lens.former?.words ?? ""}`,
       ...(lens.former ? { former: lens.former } : {}),
       action: { type: "view", view: "plan", lens: lens.lens },
+    });
+  }
+}
+
+/**
+ * The create menu's items, while the unified workflow is on, so "new epic" or "idea" finds them
+ * here too. None on a page with no workspace to put anything in; New idea only where the page can
+ * capture one (as the menu offers it).
+ */
+function pushCreateCommands(commands: PaletteCommand[], context: PaletteContext): void {
+  if (context.hub && context.workspaces.length === 0) return;
+  const ideas = (context.hub && context.ws === "") || context.planningEnabled === true;
+  for (const item of createItemsFor({ ideas })) {
+    commands.push({
+      id: `create:${item.id}`,
+      group: "actions",
+      label: `${item.label}…`,
+      ...(item.key ? { hint: item.key } : {}),
+      keywords: `create new add ${item.id} ${item.hint}`,
+      action: { type: "create", request: item.request },
     });
   }
 }

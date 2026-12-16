@@ -189,14 +189,80 @@ describe("the top bar with the unified workflow on", () => {
   it("names Plan Features and the graph Tasks › Graph", () => {
     expect(bar({ view: "plan" })).toContain(">Features</h1>");
     const graph = bar({ view: "graph" });
-    // The heading's name carries the lens for a screen reader; the drawn one beside it is hidden from it.
+    // The heading's name carries the lens for a screen reader; the lens control beside it shows it.
     expect(graph).toMatch(/>Tasks<span class="sr-only"> › Graph<\/span><\/h1>/);
-    expect(graph).toMatch(/aria-hidden="true" data-top-bar-lens/);
-    expect(graph).toMatch(/data-top-bar-lens[^>]*>[\s\S]*?Graph<\/span>/);
     // Off: the very words of before.
     expect(bar({ view: "plan", labs: OFF })).toContain(">Plan</h1>");
     expect(bar({ view: "graph", labs: OFF })).toContain(">Graph</h1>");
     expect(bar({ view: "graph", labs: OFF })).not.toContain("data-top-bar-lens");
+  });
+
+  /** The tablist's lenses as drawn: id and whether it is the chosen one. */
+  const lensesIn = (markup: string) =>
+    [...markup.matchAll(/<button[^>]*role="tab"[^>]*>/g)].map((tag) => `${/data-lens="([^"]+)"/.exec(tag[0])?.[1]}:${/aria-selected="(true|false)"/.exec(tag[0])?.[1]}`);
+  const slotOf = (markup: string) => {
+    const at = markup.indexOf("data-top-bar-lens-slot");
+    return at === -1 ? null : markup.slice(at, markup.indexOf("data-top-search"));
+  };
+
+  it("draws Tasks' lenses, List | Graph, in the slot after the page name", () => {
+    const list = slotOf(render(<AppShell><div /></AppShell>, { view: "tree" }))!;
+    expect(list).toContain('role="tablist"');
+    expect(list).toContain('aria-label="Tasks views"');
+    expect(lensesIn(list)).toEqual(["list:true", "graph:false"]);
+    const graph = slotOf(render(<AppShell><div /></AppShell>, { view: "graph" }))!;
+    expect(lensesIn(graph)).toEqual(["list:false", "graph:true"]);
+    // The slot comes straight after the heading, before the sync state and the bar's right side.
+    const markup = render(<AppShell><div /></AppShell>, { view: "tree" });
+    expect(markup.indexOf("</h1>")).toBeLessThan(markup.indexOf("data-top-bar-lens-slot"));
+    // No segment points at a panel the shell never draws.
+    expect(list).not.toContain("aria-controls");
+  });
+
+  it("keeps the slot empty on a page with no lenses of the shell's, and draws none with the experiment off", () => {
+    for (const view of ["attention", "queue", "plan", "milestones", "autopilot"] as const) {
+      const slot = slotOf(render(<AppShell><div /></AppShell>, { view }))!;
+      expect(slot, view).not.toContain("data-lens-control");
+    }
+    for (const view of ["tree", "graph", "plan", "attention"] as const) {
+      const off = render(<AppShell><div /></AppShell>, { view, labs: OFF });
+      expect(off, view).not.toContain("data-top-bar-lens-slot");
+      expect(off, view).not.toContain("data-lens-control");
+    }
+  });
+});
+
+describe("New task with the unified workflow on", () => {
+  const right = (over: Partial<StapleSession>) => {
+    const markup = render(<AppShell><div /></AppShell>, over);
+    return markup.slice(markup.indexOf("data-top-search"), markup.indexOf("</header>"));
+  };
+
+  it("is a split button: New task in one click, and the caret that opens the create menu", () => {
+    const markup = right({});
+    expect(markup).toMatch(/role="group" aria-label="Create" data-create-split/);
+    // New task is still the plain button, C on it, and comes first.
+    expect(markup).toMatch(/data-top-new-task="true"[^>]*aria-keyshortcuts="C"/);
+    const caret = /<button[^>]*data-create-menu-trigger[^>]*>/.exec(markup)?.[0] ?? "";
+    expect(caret).toContain('aria-label="More to create"');
+    expect(caret).toContain('aria-haspopup="menu"');
+    expect(markup.indexOf("data-top-new-task")).toBeLessThan(markup.indexOf("data-create-menu-trigger"));
+  });
+
+  it("is the plain New task button with the experiment off", () => {
+    const markup = right({ labs: OFF });
+    expect(markup).toContain("data-top-new-task");
+    expect(markup).not.toContain("data-create-split");
+    expect(markup).not.toContain("data-create-menu-trigger");
+    expect(markup).not.toContain("aria-haspopup");
+  });
+
+  it("offers nothing to create on All workspaces with no workspace, on or off", () => {
+    for (const labs of [ON, OFF]) {
+      const markup = right({ ...HUB, workspaces: [], labs });
+      expect(markup).not.toContain("data-top-new-task");
+      expect(markup).not.toContain("data-create-split");
+    }
   });
 });
 
