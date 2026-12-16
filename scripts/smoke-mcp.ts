@@ -110,8 +110,9 @@ try {
 
   const tools = await rpc("tools/list", {});
   // Following work in a conversation added follow_items, unfollow_items and list_thread: 95, and
-  // what changed since the last read added thread_snapshot and mark_thread_read: 97.
-  assert(tools.tools.length === 97, `tools/list exposes ${tools.tools.length} tools`);
+  // what changed since the last read added thread_snapshot and mark_thread_read: 97, and the In
+  // this thread card added show_thread: 98.
+  assert(tools.tools.length === 98, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -120,7 +121,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 37 &&
+    readOnly.length === 38 &&
       [
         "integration_read",
         "inbox",
@@ -181,8 +182,10 @@ try {
         "list_horizons",
         // What changed on a conversation's followed items: the tracker is never written.
         "thread_snapshot",
+        // The In this thread card: the same read, drawn as a view.
+        "show_thread",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 37 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 38 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -199,10 +202,10 @@ try {
   // on the result, and its text content still answers a host that renders no views.
   const resources = (await rpc("resources/list", {})).resources;
   assert(
-    ["ui://staple/about", "ui://staple/ticket", "ui://staple/progress", "ui://staple/queue"].every((uri) =>
+    ["ui://staple/about", "ui://staple/ticket", "ui://staple/progress", "ui://staple/queue", "ui://staple/thread"].every((uri) =>
       resources.some((r: any) => r.uri === uri && r.mimeType === "text/html;profile=mcp-app"),
     ),
-    `resources/list lists the about, ticket, progress and queue views as MCP Apps resources (${resources.map((r: any) => r.uri).join(", ")})`,
+    `resources/list lists the about, ticket, progress, queue and thread views as MCP Apps resources (${resources.map((r: any) => r.uri).join(", ")})`,
   );
   const queueHtml = (await rpc("resources/read", { uri: "ui://staple/queue" })).contents[0];
   assert(
@@ -216,6 +219,13 @@ try {
       byName.get("show_queue")._meta?.["ui/resourceUri"] === "ui://staple/queue" &&
       ["inbox", "list_queue"].every((name) => byName.get(name)._meta === undefined),
     "show_queue declares the queue view (both _meta spellings); inbox and list_queue draw none",
+  );
+  assert(
+    byName.get("show_thread")._meta?.ui?.resourceUri === "ui://staple/thread" &&
+      byName.get("show_thread")._meta?.["ui/resourceUri"] === "ui://staple/thread" &&
+      byName.get("thread_snapshot")._meta?.ui === undefined &&
+      byName.get("list_thread")._meta?.ui === undefined,
+    "show_thread declares the thread view (both _meta spellings); thread_snapshot and list_thread draw none",
   );
   const progressHtml = (await rpc("resources/read", { uri: "ui://staple/progress" })).contents[0];
   assert(
@@ -989,7 +999,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 97,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 98,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1029,7 +1039,8 @@ try {
   // ticket's worklog and branch, 80, and convert_to_idea turns one workspace's ticket into an idea, 81, and import_idea creates one in a workspace from a file, 82.
   // follow_items, unfollow_items and list_thread follow work in one workspace's conversation, 85,
   // and thread_snapshot and mark_thread_read read and acknowledge its followed items, 87.
-  assert(wsTargetable.length === 87, `87 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // show_thread draws one workspace's conversation as the In this thread card, 88.
+  assert(wsTargetable.length === 88, `88 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these two
   // away from the model: both declare MCP Apps visibility ["app"] and take no actor.
   for (const name of ["approve_gate_from_view", "request_changes_from_view"]) {

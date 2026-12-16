@@ -910,7 +910,7 @@ function itemLine(item: ThreadSnapshotItem): string[] {
   if (item.issue) {
     const i = item.issue;
     const facts = [i.status];
-    if (i.gate) facts.push(`gate ${i.gate.state}${i.gate.owner ? `, owner ${i.gate.owner}` : ""}`);
+    if (i.gate) facts.push(`gate ${i.gate.state}${i.gate.owner ? `, owner ${i.gate.owner}` : ""}${i.gate.state === "pending" && i.gate.requestedBy ? `, asked by ${i.gate.requestedBy}` : ""}`);
     if (i.holder) facts.push(`held by ${i.holder}`);
     else if (i.assignee) facts.push(`assigned to ${i.assignee}`);
     if (item.needsYou.length > 0) facts.push(`needs ${item.needsYou.map((need) => NEED_WORDS[need]).join(" and ")}`);
