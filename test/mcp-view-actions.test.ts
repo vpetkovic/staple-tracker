@@ -105,7 +105,7 @@ describe("the app-only tools in tools/list", () => {
       const tool = tools.find((candidate) => candidate.name === name)!;
       expect(tool._meta, name).toEqual({ ui: { visibility: ["app"] } });
       expect(Object.keys(tool.inputSchema.properties ?? {}), name).not.toContain("actor");
-      expect(tool.inputSchema.properties?.view, name).toMatchObject({ enum: ["ticket_card", "queue"] });
+      expect(tool.inputSchema.properties?.view, name).toMatchObject({ enum: ["ticket_card", "queue", "thread"] });
     }
     for (const name of ["approve_task", "request_changes"]) {
       const tool = tools.find((candidate) => candidate.name === name)!;
@@ -213,7 +213,8 @@ describe("what the card says about a decision", () => {
     expect(regate.isError).toBeFalsy();
     const card = await call("show_ticket", { ref: gates.regated });
     expect(card.structuredContent).toMatchObject({ ticket: { gate: { state: "pending" }, decision: null } });
-    expect(text(card)).not.toContain("from the ticket card");
+    // The gate line credits no view (the latest comment, quoted below it, still says where it came from).
+    expect(text(card).split("\n").find((line) => line.startsWith("Gate "))).not.toContain("from the ticket card");
   });
 
   it("never credits a view for a decision whose event is not here (pulled from another device)", async () => {

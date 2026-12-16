@@ -24,10 +24,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ExternalItem } from "../src/core/integrations/contracts.js";
+import { updateConfig } from "../src/config/file.js";
 import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { ThreadSelections, threadScope } from "../src/core/thread-selections.js";
 import type { ThreadCard } from "../src/mcp-thread-snapshot.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { MCP_APPS_EXTENSION, expectPainted, keyboardSweep, loadView, measurePaint, renderView, type RenderedView } from "./fixtures/mcp-apps-harness.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
@@ -319,6 +321,195 @@ describe.skipIf(Boolean(reason))("the In this thread view in an MCP Apps host", 
     expect((await view.record()).toolCalls.filter((call) => call === "show_ticket")).toHaveLength(1);
     // Opening a ticket wrote nothing: an unchanged gated item needs no acknowledgement.
     expect((await view.record()).toolCalls).not.toContain("mark_thread_read");
+  });
+
+  const setPerson = (name: string) => updateConfig(process.env.STAPLE_HOME!, { humanName: name });
+  const focused = (view: RenderedView) =>
+    view.frame.evaluate(() => {
+      const active = document.activeElement;
+      return {
+        tag: active?.tagName ?? null,
+        action: active?.getAttribute("data-action") ?? null,
+        row: active?.closest("[data-row]")?.getAttribute("data-row") ?? null,
+        related: active?.closest("[data-related-row]")?.getAttribute("data-related-row") ?? null,
+      };
+    });
+
+  it("opens an epic's child and a ticket's blocker inside the card; Back returns through each page to the same row", async () => {
+    await mainConversation();
+    const view = await open({ thread: { binding: "conv-main" } }, { width: 720 });
+    await row(view, refs.gate).locator('[data-action="inspect"]').click();
+    await view.frame.waitForSelector('[data-children="1"]');
+    const child = view.frame.locator('[data-children] [data-action="open-related"]');
+    expect(await child.textContent()).toContain("Merge field edits");
+    await child.focus();
+    await view.page.keyboard.press("Enter");
+    await expect.poll(() => view.frame.locator("[data-item-title]").textContent()).toBe("Merge field edits");
+    await waitCalls(view, "show_ticket", 2);
+    // Not tracked here: nothing to stop tracking, nothing marked read.
+    expect(await view.frame.locator('[data-action="stop"]').count()).toBe(0);
+    await view.frame.locator('[data-action="back"]').click();
+    await view.frame.waitForSelector('[data-children="1"]');
+    expect(await view.frame.locator("[data-item-title]").textContent()).toBe("Resolve edit conflicts on reconnect");
+    const onEpic = await focused(view);
+    expect(onEpic.action).toBe("open-related");
+    expect(onEpic.related).toMatch(/^issue:/);
+    await view.frame.locator('[data-action="back"]').click();
+    await view.frame.waitForSelector('[data-view="thread"]:not([data-item])');
+    expect((await focused(view)).row).toBe(await row(view, refs.gate).getAttribute("data-row"));
+
+    await row(view, refs.blocked).locator('[data-action="inspect"]').click();
+    const blocker = view.frame.locator('[data-blockers] [data-action="open-related"]');
+    await expect.poll(() => blocker.textContent()).toContain(refs.blocker);
+    await blocker.click();
+    await expect.poll(() => view.frame.locator("[data-item-title]").textContent()).toBe("Storage quota API");
+    await view.frame.locator('[data-action="back"]').click();
+    await view.frame.waitForSelector('[data-blockers="1"]');
+    expect((await view.record()).toolCalls).not.toContain("mark_thread_read");
+  });
+
+  it("answers an idea's open question from its row under the person, asks another, and says how to name the person when none is set", async () => {
+    const idea = withStore((store) => {
+      const captured = store.plan().capture({ title: "Folder colours" }, "codex");
+      store.plan().addQuestion(captured.id, "Use the system accent?", "codex");
+      store.plan().update(captured.id, { plan: { goal: "Folders read at a glance." } }, "codex");
+      return captured.number!;
+    });
+    await conversation("conv-answer", [idea]);
+    setPerson("");
+    const view = await open({ thread: { binding: "conv-answer" } });
+    await row(view, idea).locator('[data-action="answer-row"]').click();
+    await waitCalls(view, "get_idea", 1);
+    await view.frame.waitForSelector("[data-person-missing]");
+    expect(await view.frame.locator("[data-answer-form]").count()).toBe(0);
+    expect(await view.frame.locator("[data-person-missing]").textContent()).toContain('staple config set humanName "Your Name"');
+    expect(await view.frame.locator("[data-goal]").textContent()).toContain("Folders read at a glance.");
+
+    // Named, and the list read again, the same Answer opens the field ready to type.
+    setPerson("Mira Lane");
+    await view.frame.locator('[data-action="back"]').click();
+    await view.frame.locator('[data-action="refresh"]').click();
+    await waitCalls(view, "show_thread", 1);
+    await expect.poll(() => view.frame.locator('[data-action="answer-row"]').count()).toBe(1);
+    await row(view, idea).locator('[data-action="answer-row"]').click();
+    await view.frame.waitForSelector("[data-answer-form] textarea");
+    expect((await focused(view)).tag).toBe("TEXTAREA");
+    await view.page.keyboard.type("Yes, follow the system.");
+    await view.frame.locator('[data-focus-key="answer-record:1"]').click();
+    await waitCalls(view, "answer_question_from_view", 1);
+    await view.frame.waitForSelector('[data-questions="0"]');
+    expect(await view.frame.locator("[data-action-note]").textContent()).toContain("Answer recorded");
+    const docs = () => withStore((store) => store.plan().detail(idea));
+    expect(docs().questions).toEqual([{ text: "Use the system accent?", resolved: true }]);
+    expect(docs().decisions.at(-1)).toContain("Answered by Mira Lane from the thread card: “Use the system accent?” Yes, follow the system.");
+
+    await view.frame.locator('[data-focus-key="ask-field"]').fill("Dark mode too?");
+    await view.frame.locator('[data-action="ask"]').click();
+    await waitCalls(view, "ask_question_from_view", 1);
+    await view.frame.waitForSelector('[data-questions="1"]');
+    expect(docs().questions.at(-1)).toEqual({ text: "Dark mode too?", resolved: false });
+    expect((await view.record()).toolCalls.filter((call) => call === "answer_question_from_view")).toHaveLength(1);
+  });
+
+  it("offers Answer only where a question can be answered: not on a dropped idea or a plain task, and on a promoted epic it opens the plan", async () => {
+    setPerson("Mira Lane");
+    const made = withStore((store) => {
+      const dropped = store.plan().capture({ title: "Print the tree" }, "codex");
+      store.plan().addQuestion(dropped.id, "Which paper size?", "codex");
+      store.plan().update(dropped.id, { maturity: "dropped" }, "vp", { person: { via: "plan_view" } });
+      const task = store.createIssue({ title: "Tidy the tray menu", status: "todo" });
+      store.putDocument(task.id, "questions", "- [ ] Keep the old order?\n", { author: "codex" });
+      const shaped = store.plan().capture({ title: "Conflict history", maturity: "shaped", plan: READY_PLAN }, "vp", { person: { via: "plan_view" } });
+      const epic = store.plan().promote(shaped.id, "vp", { person: { via: "plan_view" } });
+      store.plan().addQuestion(shaped.id, "Keep a week of history?", "codex");
+      return { dropped: dropped.number!, task: task.identifier, epic: epic.identifier!, number: shaped.number! };
+    });
+    await conversation("conv-offers", [made.dropped, made.task, made.epic]);
+    const view = await open({ thread: { binding: "conv-offers" } }, { width: 720 });
+    expect(await row(view, made.dropped).locator('[data-action="answer-row"]').count()).toBe(0);
+    expect(await groupOf(view, made.dropped)).not.toBe("needs_you");
+    expect(await row(view, made.task).locator('[data-action="answer-row"]').count()).toBe(0);
+    // The promoted epic: Answer reads its ticket and its plan, and the field is ready.
+    await row(view, made.epic).locator('[data-action="answer-row"]').click();
+    await view.frame.waitForSelector("[data-answer-form] textarea");
+    expect((await focused(view)).tag).toBe("TEXTAREA");
+    expect(await view.frame.locator(`[data-from-idea="${made.number}"]`).count()).toBe(1);
+    await waitCalls(view, "get_idea", 1);
+    // The dropped idea's page offers no Ask and no Answer, and says why.
+    await view.frame.locator('[data-action="back"]').click();
+    await row(view, made.dropped).locator('[data-action="inspect"]').click();
+    await view.frame.waitForSelector("[data-no-questions]");
+    expect(await view.frame.locator('[data-ask], [data-focus-key^="answer-toggle"]').count()).toBe(0);
+  });
+
+  it("captures a new idea from the + field under the person and tracks it here", async () => {
+    setPerson("Mira Lane");
+    const key = await conversation("conv-capture", [refs.todo]);
+    const count = () => withStore((store) => (store.db.prepare("SELECT COUNT(*) AS n FROM issues WHERE kind = 'idea'").get() as { n: number }).n);
+    const before = count();
+    const view = await open({ thread: { binding: "conv-capture" } });
+    await view.frame.locator('[data-action="track-toggle"]').click();
+    await view.frame.locator('[data-action="capture-mode"]').click();
+    await view.frame.locator('[data-focus-key="capture-field"]').fill("Sync over cellular");
+    await view.page.keyboard.press("Enter");
+    await waitCalls(view, "capture_idea_from_view", 1);
+    await expect.poll(() => view.frame.locator(".view-row-title", { hasText: "Sync over cellular" }).count(), { timeout: 10_000 }).toBe(1);
+    expect(await view.frame.locator("[data-action-note]").textContent()).toMatch(/Captured I-\S+ and tracking it here/);
+    expect(count()).toBe(before + 1);
+    const created = withStore((store) => store.db.prepare("SELECT id, created_by FROM issues WHERE title = 'Sync over cellular'").get() as { id: string; created_by: string });
+    expect(created.created_by).toBe("Mira Lane");
+    expect(withSelections((selections) => selections.holds(key, { kind: "issue", id: created.id }))).toBe(true);
+  });
+
+  it("a milestone's page lists its criteria with their verdicts, from the list it already holds", async () => {
+    const milestone = withStore((store) => {
+      const created = store.milestones().create({ title: "Burst release", acceptanceCriteria: ["Burst test passes at 500 files", "Docs written"] }, "vp");
+      if (created.preview) throw new Error("unreachable");
+      store.milestones().addMember(created.milestone.identifier, refs.done, {}, "vp");
+      store.milestones().markCriterion(created.milestone.identifier, 1, { verdict: "met", evidence: [refs.done] }, "vp");
+      return created.milestone.identifier;
+    });
+    await conversation("conv-milestone", [milestone]);
+    const view = await open({ thread: { binding: "conv-milestone" } });
+    await row(view, milestone).locator('[data-action="inspect"]').click();
+    const criteria = view.frame.locator('[data-milestone-criteria="2"] li');
+    await expect.poll(() => criteria.count()).toBe(2);
+    expect(await criteria.evaluateAll((items) => items.map((item) => item.getAttribute("data-verdict")))).toEqual(["met", "unknown"]);
+    expect(await criteria.nth(1).textContent()).toContain("not marked yet");
+    expect(await view.frame.locator('[data-milestone-criteria] .view-count').textContent()).toBe("1 of 2 met");
+    // Its ticket read adds the details, not the same criteria a second time.
+    await waitCalls(view, "show_ticket", 1);
+    await view.frame.waitForSelector("summary:has-text('Details')");
+    expect(await view.frame.locator('section[aria-label="Done when"]').count()).toBe(0);
+  });
+
+  it("the footer names the workspace queue's ready count and asks the agent to show it", async () => {
+    await mainConversation();
+    const view = await open({ thread: { binding: "conv-main" } });
+    const link = view.frame.locator('[data-action="queue"]');
+    expect(await link.textContent()).toMatch(/^Workspace queue · \d+ ready$/);
+    await link.click();
+    await expect.poll(async () => (await view.record()).messages.length).toBe(1);
+    expect(JSON.stringify((await view.record()).messages[0])).toContain(`Show the workspace queue for ${SLUG}.`);
+    expect((await view.record()).toolCalls).toEqual([]);
+  });
+
+  it("a followed pull request's page names each fact, unknown where the saved copy has none, and opens its record", async () => {
+    await mainConversation();
+    const resourceId = withStore((store) => (store.db.prepare("SELECT id FROM external_resources").get() as { id: string }).id);
+    await conversation("conv-pr", [`https://github.com/team/relay/pull/84`]);
+    const view = await open({ thread: { binding: "conv-pr" } });
+    await view.frame.locator(`[data-row="pull_request:${resourceId}"] [data-action="inspect"]`).click();
+    const facts = view.frame.locator("[data-pr-facts]");
+    await expect.poll(() => facts.textContent()).toContain("Provider review");
+    expect(await facts.locator("dd[data-unknown]").allTextContents()).toEqual(["unknown: not in the copy saved here"]);
+    const linked = view.frame.locator('[data-linked] [data-related-row]');
+    expect(await linked.textContent()).toContain(refs.reviewed);
+    expect(await linked.textContent()).toContain("in review");
+    await linked.locator('[data-action="open-related"]').click();
+    await expect.poll(() => view.frame.locator("[data-item-title]").textContent()).toBe("Retry uploads with backoff");
+    await view.frame.locator('[data-action="back"]').click();
+    await view.frame.waitForSelector("[data-pr-facts]");
   });
 
   it("opening a changed item marks it read; a refresh alone never does", async () => {
