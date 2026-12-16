@@ -131,6 +131,7 @@ import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, type CanvasLanes } fr
 import { graphState } from "./graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
 import { clearMapReveal, useMapReveal } from "@/lib/map-reveal";
+import { DESK_QUERY } from "@/lib/use-media";
 import "@/styles/graph.css";
 
 /** Height is explicit because React Flow measures its container and the shell scrolls. */
@@ -337,18 +338,41 @@ function RevealOnMap({ asked, selected, target }: { asked: string | null; select
     let frame = 0;
     let tries = 0;
     const attempt = () => {
-      if (!flow.getInternalNode(target)?.measured?.width && tries < 60) {
+      const node = flow.getInternalNode(target);
+      if (!node?.measured?.width && tries < 60) {
         tries += 1;
         frame = requestAnimationFrame(attempt);
         return;
       }
-      void flow.fitView({ nodes: [{ id: target }], padding: 0.6, maxZoom: 1, duration: prefersReducedMotionNow() ? 0 : 240 });
+      const duration = prefersReducedMotionNow() ? 0 : 240;
+      if (!node?.measured?.width) void flow.fitView({ nodes: [{ id: target }], padding: 0.6, maxZoom: 1, duration });
+      else {
+        // Centred in the part of the canvas the drawer (desk) leaves in view, at reading size or as large as fits there.
+        const canvas = document.querySelector("[data-testid='graph-canvas']");
+        const covered = drawerCover(canvas);
+        const box = canvas?.getBoundingClientRect();
+        const width = node.measured.width;
+        const height = node.measured.height ?? 0;
+        const zoom = box ? Math.max(0.2, Math.min(1, ((box.width - covered) * 0.85) / width, (box.height * 0.8) / Math.max(1, height))) : 1;
+        const { x, y } = node.internals.positionAbsolute;
+        void flow.setCenter(x + width / 2 + covered / (2 * zoom), y + height / 2, { zoom, duration });
+      }
       clearMapReveal();
     };
     frame = requestAnimationFrame(attempt);
     return () => cancelAnimationFrame(frame);
   }, [asked, selected, target, flow]);
   return null;
+}
+
+/** The drawer's width over a canvas on a desk (the ticket arrives open there): how much of the canvas's right it covers. */
+const DRAWER_WIDTH = 736;
+function drawerCover(canvas: Element | null): number {
+  if (!canvas || typeof window === "undefined" || typeof window.matchMedia !== "function" || !window.matchMedia(DESK_QUERY).matches) return 0;
+  const box = canvas.getBoundingClientRect();
+  const covered = Math.max(0, box.right - (window.innerWidth - DRAWER_WIDTH));
+  // A canvas the drawer would all but hide is centred as it is.
+  return box.width - covered >= 320 ? covered : 0;
 }
 
 function prefersReducedMotionNow(): boolean {
