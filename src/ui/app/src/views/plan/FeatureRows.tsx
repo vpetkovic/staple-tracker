@@ -137,7 +137,17 @@ function FeatureLine({ feature, depth, selected, onOpen }: { feature: PlainEpicF
         <div className="flex min-w-0 items-center gap-2" data-plan-feature-standing="">
           <Standing feature={feature} />
         </div>
-        <div className="min-w-0 @min-[760px]/tree:truncate">{shipped || feature.leaves === 0 ? null : `${feature.leaves - feature.doneLeaves} open`}</div>
+        <div className="min-w-0 @min-[760px]/tree:truncate">
+          {shipped || feature.leaves === 0 ? null : (
+            <>
+              {/* Under 1040px the Progress column has no room for the count beside the bar: it leads here. */}
+              <span className="@min-[1040px]/tree:hidden">
+                {feature.doneLeaves} of {feature.leaves} done ·{" "}
+              </span>
+              {feature.leaves - feature.doneLeaves} open
+            </>
+          )}
+        </div>
       </div>
       <div className="hidden truncate text-right text-label text-text-tertiary tabular-nums @min-[1040px]/tree:block">{window}</div>
       <div className="col-start-2 row-start-1 @min-[760px]/tree:col-auto @min-[760px]/tree:row-auto" />
@@ -159,7 +169,7 @@ function Standing({ feature }: { feature: PlainEpicFeatureData }) {
         complete={false}
         className="mt-0 w-[110px] flex-none [&>div]:w-16 [&>div]:flex-none [&>span]:text-label [&>span]:text-text-secondary @max-[760px]/tree:flex-row-reverse"
       />
-      <span className="shrink-0 whitespace-nowrap tabular-nums">
+      <span className="hidden shrink-0 whitespace-nowrap tabular-nums @min-[1040px]/tree:inline">
         {feature.doneLeaves} of {feature.leaves}
       </span>
     </>
