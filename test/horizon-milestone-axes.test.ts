@@ -219,3 +219,43 @@ describe("/api/milestones", () => {
     expect(view.progress.total).toBe(2);
   });
 });
+
+describe("work the plan puts on a horizon directly, then a person puts in a milestone", () => {
+  it("keeps its horizon with the experiment on, and reports what it always did with it off", async () => {
+    // Its own workspace, so the lists pinned above keep their exact answers.
+    const ws = initWorkspace({ global: true, slug: "gamma" });
+    const plan = ws.store.plan();
+    plan.upgradeRecords();
+    const [now] = plan.view().horizons;
+    const idea = plan.capture({ title: "Refunds", maturity: "shaped", plan: READY_PLAN, horizon: now!.id }, "Mira", person);
+    // A task the idea delivers directly, and an epic it delivers with a child under it.
+    const direct = ws.store.createIssue({ title: "Refund button" });
+    const epic = ws.store.createIssue({ title: "Refund ledger", kind: "epic" });
+    const child = ws.store.createIssue({ title: "Ledger export", parent: epic.identifier });
+    plan.adopt(idea.id, direct.identifier, "agent");
+    plan.adopt(idea.id, epic.identifier, "agent");
+    const m = ws.store.milestones().create({ title: "Support week" }, "Mira") as { milestone: { identifier: string } };
+    ws.store.milestones().addMember(m.milestone.identifier, direct.identifier, {}, "Mira");
+    ws.store.milestones().addMember(m.milestone.identifier, epic.identifier, {}, "Mira");
+    const ids = [direct.id, epic.id, child.id];
+    const shipped = ws.store.plan().horizonsOf(ids);
+    const decoupled = ws.store.plan().horizonsOf(ids, { decoupled: true });
+    ws.store.db.close();
+    // The shipped walk: a person's milestone ends it, so none of the three reports the horizon.
+    expect(ids.map((id) => shipped.get(id)?.identifier ?? null)).toEqual([null, null, null]);
+    expect(ids.map((id) => decoupled.get(id)?.identifier)).toEqual([now!.identifier, now!.identifier, now!.identifier]);
+    const server = startUiServer({ port: 0, hub: false, db: ws.dbPath });
+    await once(server.server, "listening");
+    try {
+      const on = await withUnified(true, () => get(server, "/api/issues?ws=gamma"));
+      for (const identifier of [direct.identifier, epic.identifier, child.identifier]) {
+        expect(row(on, identifier, "gamma")).toMatchObject({ horizon: { identifier: now!.identifier }, milestones: [{ identifier: m.milestone.identifier }] });
+      }
+      expect(row(on, child.identifier, "gamma").milestones).toEqual([expect.objectContaining({ identifier: m.milestone.identifier, via: epic.identifier })]);
+      const off = await get(server, "/api/issues?ws=gamma");
+      expect([direct, epic, child].map((issue) => row(off, issue.identifier, "gamma").horizon)).toEqual([null, null, null]);
+    } finally {
+      server.close();
+    }
+  });
+});
