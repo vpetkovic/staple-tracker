@@ -124,6 +124,12 @@ the same facts as text, and every view tool answers that way too.
 [Views in the thread](mcp-apps.md) shows each view, which clients draw them, and
 when an agent shows them.
 
+Ask "where are we here?" and the agent shows what this conversation created, claimed or
+followed, and what changed since you last looked (`show_thread`). Two settings make the
+cards yours: `staple config set humanName "<your name>"`, so what you click is recorded
+as you, and `staple config set tailnetUrl <address>` when you read on another device of
+your tailnet ([Set up, resume and clear](mcp-apps.md#set-up-resume-and-clear)).
+
 ## If it doesn't work
 
 | What you see | What to do |

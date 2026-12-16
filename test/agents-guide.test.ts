@@ -360,6 +360,7 @@ describe("the guide teaches the whole protocol", () => {
     expect(section).toMatch(/claim with the CLI, `staple checkout DEM-42` \(not after `checkout_task`, which drew the card\) \| `show_ticket`/);
     expect(section).toMatch(/staple attempt milestone DEM-42[^|]*record_attempt_event[^|]*\| `show_progress`/);
     expect(section).toMatch(/asks what is next[^|]*\| `show_queue`/);
+    expect(section).toMatch(/asks what this conversation is tracking[^|]*\| `show_thread` with this conversation's `thread`/);
     // And the limits: no second card after checkout_task, no refresh loop, next_task for yourself.
     expect(section).toMatch(/do not follow `checkout_task` with `show_ticket`/);
     expect(section).toMatch(/only if you have\s+not shown that ticket's progress/);
@@ -367,13 +368,18 @@ describe("the guide teaches the whole protocol", () => {
     expect(section).toContain("`next_task`");
     expect(section).toContain("`Work DEM-42`");
     expect(section).toMatch(/MCP tools,\s+not CLI commands/);
+    // The conversation rides on creates and claims; the thread card answers a person, never a loop.
+    for (const tool of ["create_task", "capture_idea", "create_milestone", "checkout_task", "follow_items"]) expect(section, tool).toContain(`\`${tool}\``);
+    expect(section).toMatch(/`binding` when the host\s+gives you a stable conversation identifier, otherwise the `collection` key/);
+    expect(section).toMatch(/Never use your agent name, a path or a session id as the binding/);
+    expect(section).toMatch(/`show_thread` answers a person\.\*\* Do not show it after each create or claim,\s+and never call it to refresh/);
     // The loop points at it from the checkout step.
     const loop = guide.slice(guide.indexOf("## The loop"), guide.indexOf("## Show your work in the thread"));
     expect(loop).toMatch(/Then show the person what you took:\*\* call the MCP tool `show_ticket`/);
     expect(loop).toMatch(/Skip it after `checkout_task`, which already showed that card/);
     // And the wiring lists the views.
     const wiring = guide.slice(guide.indexOf("## Wiring"));
-    for (const tool of ["show_ticket", "show_progress", "show_queue"]) expect(wiring, tool).toContain(`\`${tool}\``);
+    for (const tool of ["show_ticket", "show_progress", "show_queue", "show_thread", "follow_items", "unfollow_items"]) expect(wiring, tool).toContain(`\`${tool}\``);
   });
 
   it("tells the reader their edits are safe", () => {
@@ -548,7 +554,7 @@ describe("this repository's own guide", () => {
 // The guide's claims about the views are claims about the server: the tools it names exist,
 // and the ones it says draw the ticket card by themselves do.
 describe("the views the guide names are the server's", () => {
-  it("lists show_ticket, show_progress and show_queue with their views, checkout_task draws the card, the agent's reads draw nothing, and the descriptions carry the guide's moments", async () => {
+  it("lists show_ticket, show_progress, show_queue and show_thread with their views, checkout_task draws the card, the agent's reads draw nothing, and the descriptions carry the guide's moments", async () => {
     const harness = await startMcpClient({ home, cwd: scratch("views-cwd") });
     try {
       const tools = (await harness.client.listTools()).tools;
@@ -560,6 +566,7 @@ describe("the views the guide names are the server's", () => {
       expect(view("show_ticket")).toBe("ui://staple/ticket");
       expect(view("show_progress")).toBe("ui://staple/progress");
       expect(view("show_queue")).toBe("ui://staple/queue");
+      expect(view("show_thread")).toBe("ui://staple/thread");
       expect(view("checkout_task")).toBe("ui://staple/ticket");
       // The agent's own reads draw nothing: each view a host draws costs the person a prompt
       // in hosts that confirm a view's calls, and a card per read is noise anyway.
@@ -578,6 +585,9 @@ describe("the views the guide names are the server's", () => {
       expect(description("record_attempt_event")).toMatch(/After a milestone, show_progress[^.]*once/);
       expect(description("update_task")).toMatch(/in_review\), show_ticket/);
       expect(description("gate_task")).toMatch(/show_ticket on the parent/);
+      expect(description("show_thread")).toMatch(/call it when a person asks what this conversation is tracking, what changed or what needs them here/);
+      expect(description("show_thread")).toMatch(/Do not call it in a loop/);
+      expect(description("follow_items")).toMatch(/create_task, capture_idea, create_milestone and checkout_task follow their item themselves when they carry thread/);
     } finally {
       await harness.close();
     }

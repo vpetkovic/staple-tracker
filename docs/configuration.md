@@ -26,10 +26,12 @@ These stay on this computer and never sync.
 | `browser` | `auto`, `always`, `never` | `auto` | Whether `staple open` opens a browser tab |
 | `port` | 1 to 65535 | `4400` | The port the web UI prefers; a busy one falls back to a free port |
 | `setupComplete` | `true`, `false` | `false` | Whether first-run setup has been done |
-| `humanName` | a name, up to 80 characters on one line | empty | Who you are on this computer: Approve and Request changes clicked in a [view in the thread](mcp-apps.md) are recorded under it. Empty means the gate's owner |
+| `humanName` | a name, up to 80 characters on one line | empty | Who you are on this computer: Approve, Request changes, a comment, an edit, a new idea and an idea's question or answer clicked in a [view in the thread](mcp-apps.md) are recorded under it. Empty means the gate's owner for a gate decision; the other writes wait until it is set |
 | `attentionNotifications` | `true`, `false` | `false` | Whether an open web page raises a desktop notification when the [Inbox](web-ui.md#inbox-what-waits-on-you) gains a row. Editable in the web UI's Settings, where turning it on asks the browser for permission |
 | `startupWorkspace` | `last`, `all`, `workspace:<slug>` | `last` | Which workspace a fresh all-workspaces page opens on when the address names neither a workspace nor a view: `last` (the last workspace or *All workspaces* this browser opened), `all` (*All workspaces*), or `workspace:<slug>` (that workspace, falling back to *All workspaces* if unregistered). Editable in the web UI under **Settings → General → Workspace on open** |
 | `openScope` | `all`, `workspace` | `all` | What `staple open`, `staple ui` and bare `staple` serve when no flag says: `all` (every workspace on this computer's list, opening on the one you are in) or `workspace` (only the current one, as `--single` does). `--hub` overrides it. Set from the CLI only; the web UI does not show it |
+| `tailnetUrl` | an `http://` or `https://` address other devices reach, such as `https://studio.example.ts.net/` | empty | Where Open in Staple on an agent's card goes for a reader on another device of your tailnet ([Where Open in Staple goes](#where-open-in-staple-goes)). Refused when it is a loopback address or carries a user name, password, query or fragment. Empty means links stay local |
+| `openDestination` | `ask`, `local`, `tailnet` | `ask` | Which address that card opens without asking once `tailnetUrl` is set. `ask` lets the reader choose in the card, and **Remember on this machine** there sets this key |
 
 ```bash
 staple config set port 4500
@@ -44,6 +46,11 @@ browser       auto  (default)
 port          4500  (config)
 setup         incomplete  (default)
 human         (unset: the gate's owner)  (default)
+notify        off  (default)
+startup       last  (default)
+open          all  (default)
+tailnet       (unset: links stay local)  (default)
+destination   ask  (default)
 ```
 
 The label after each value says where it came from: `default` until you set it,
@@ -51,16 +58,18 @@ The label after each value says where it came from: `default` until you set it,
 
 ### Your name in the views
 
-When you click Approve or Request changes on the ticket card, or Approve on the queue
-view, inside an agent's conversation, staple records the decision under your name, not
-the agent's. Tell it your name once per computer:
+When you click Approve or Request changes on the ticket card, Approve on the queue
+view, or decide, comment, edit, capture, ask or answer in the In this thread card, inside an agent's
+conversation, staple records it under your name, not the agent's. Tell it your name once
+per computer:
 
 ```bash
 staple config set humanName "Mira Lane"
 ```
 
-Until you do, a click is recorded under the gate's owner, the person the gate was
-waiting on. `staple config set humanName ""` goes back to that. The name never comes
+Until you do, a gate decision is recorded under the gate's owner, the person the gate
+was waiting on, and the In this thread card takes no comment, edit, new idea, question
+or answer (it says how to set the name). `staple config set humanName ""` goes back to that. The name never comes
 from `STAPLE_AGENT`: that stays the agent's, and an agent that approves with
 `approve_task` is recorded as itself.
 
@@ -73,6 +82,31 @@ machine settings.
 Only clients that keep view-only tools away from the agent make this safe to rely on
 ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you) explains where the
 line is).
+
+### Where Open in Staple goes
+
+Every card an agent shows in the conversation ([Views in the thread](mcp-apps.md)) has
+an Open in Staple button that opens the same item in the web UI. The MCP server cannot
+see where you are reading, so it uses only what this computer is told:
+
+1. `STAPLE_UI_URL`, when the agent's MCP configuration sets it, is the only address.
+   `STAPLE_UI_URL=off` hides the button.
+2. Otherwise the local address, `http://127.0.0.1:<port>/` with the `port` above. It opens
+   only on the computer that runs `staple ui`.
+3. With `tailnetUrl` set, the card also offers that address, which any device on your
+   tailnet reaches. `openDestination` says which one it opens without asking.
+
+```bash
+staple config set tailnetUrl https://studio.example.ts.net/
+staple config set openDestination tailnet    # or local, or ask (the default)
+staple config set tailnetUrl ""              # back to local links only
+```
+
+A link carries the address, the workspace and the item, nothing else: never a token, a
+user name or a signed query. Your browser signs in to Staple as it always does. Serving
+the web UI on the tailnet is your own setup; staple neither starts nor checks it.
+[Open in Staple](mcp-apps.md#open-in-staple) shows what the button does with each
+setting.
 
 ## Workspace settings
 
@@ -160,7 +194,7 @@ are stored, gated and synced, and the playbook for adding, graduating and retiri
 | `STAPLE_DB` | Pin commands and the MCP server to one workspace database, such as `/path/to/repo/.staple/staple.db`. It wins over the current directory. An explicit `--ws` or `--db`, or an MCP call's `ws`, wins over it. |
 | `STAPLE_WS` | For the MCP server: a workspace slug or prefix to use by default. The CLI takes `--ws` instead. |
 | `STAPLE_HOME` | Where staple keeps this machine's files, instead of `~/.staple`. |
-| `STAPLE_UI_URL` | For the MCP server: the web UI address the ticket card's Open in Staple button links to, such as `http://127.0.0.1:4400/`. Without it the card uses `127.0.0.1` and the port from `staple config`. `off` leaves the button out. A `token` parameter in it is dropped. |
+| `STAPLE_UI_URL` | For the MCP server: the one web UI address every card's Open in Staple button links to, such as `http://127.0.0.1:4400/`. It overrides `port`, `tailnetUrl` and `openDestination` ([Where Open in Staple goes](#where-open-in-staple-goes)). `off` leaves the button out, and so does a value that is not an http or https address. Its user name, password, fragment and every query field but `view` (a `token` included) are dropped. |
 | `STAPLE_LABS` | Force [Labs experiments](#labs-experiments) on or off for this one process: `exampleFlag`, `exampleFlag=on` or `exampleFlag=off`, comma separated. Read once when the process starts and never saved; every other process reads the stored values. For developing and testing staple. Agents never set it. |
 | `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Where Claude Code and Codex keep their files. Budget capture looks there, and falls back to `~/.claude` and `~/.codex`. |
 
@@ -199,7 +233,10 @@ network. The web UI does the same under **Settings → Usage**
   and `repository.json`, the repository's identity for cloud sync.
 - **This machine**: the staple home, `~/.staple` unless `STAPLE_HOME` says otherwise.
   It holds the list of workspaces, the web UI's token, `config.json`, global
-  workspaces and budget readings.
+  workspaces and budget readings. Its hub also keeps what each agent conversation
+  follows and how far you have read it ([Following work in a
+  conversation](mcp-apps.md#following-work-in-a-conversation)); that never syncs to
+  another device.
 
 To move the home once it has data in it:
 
