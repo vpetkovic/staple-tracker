@@ -165,9 +165,9 @@ export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): Tab
  *   Feature:   Overview, Plan, Work, Map, Timeline, Activity, Documents, Files, For agents
  *   Milestone: Overview, Work, Map, Readiness, Activity, Documents, Files
  *
- * Until a feature's Work, Map and Timeline and a milestone's Work, Map and Readiness exist,
- * Connections stands where the Map goes and Time where the Timeline goes, under their own
- * names. External links stay a tab while there are any, until the Details panel carries them.
+ * Map is the scoped graph (MapTab.tsx). Until a feature's Work and Timeline and a milestone's Work
+ * and Readiness exist, Time stands where the Timeline goes, under its own name. External links
+ * stay a tab while there are any, until the Details panel carries them.
  */
 export type PageRecord = "feature" | "idea" | "milestone";
 
@@ -188,8 +188,7 @@ export const PAGE_TABS: readonly PageTabDefinition[] = [
   // An idea's plan is its overview until it is promoted: the brief, the questions, the decisions.
   { id: "overview", label: "Overview", from: "plan", records: ["idea"] },
   { id: "plan", label: "Plan", from: "plan", records: ["feature"], available: (detail) => planRecordOf(detail) !== null },
-  { id: "relations", label: "Connections", from: "relations", records: ["feature", "milestone"] },
-  { id: "idea-connections", label: "Connections", from: "idea-connections", records: ["idea"] },
+  { id: "map", label: "Map", from: "map", records: ["feature", "idea", "milestone"] },
   { id: "analytics", label: "Time", from: "analytics", records: ["feature"] },
   { id: "plan-time", label: "Time", from: "plan-time", records: ["idea"] },
   { id: "activity", label: "Activity", from: "activity", records: ["feature", "idea", "milestone"] },

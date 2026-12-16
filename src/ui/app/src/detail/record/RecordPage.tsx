@@ -235,7 +235,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   const hub = session.mode === "hub";
   const shown = session.selection;
   const onBackToDrawer = useCallback(() => {
-    const drawerTab = drawerTabFor(visibleTabs(detail), active, idea);
+    const drawerTab = drawerTabFor(visibleTabs(detail, { unified: true }), active, idea);
     if (drawerTab) openTabOnArrival(detail.issue.identifier, drawerTab);
     // The address names the record the drawer opens on, whichever the page started from.
     backToDrawer((href) => (shown ? withIssue(href, shown, hub) : href));

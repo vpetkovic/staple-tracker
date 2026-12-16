@@ -249,11 +249,11 @@ describe("the band", () => {
 
 describe("the tabs", () => {
   it("opens on Overview, in the page's order", () => {
-    expect(recordTabs(plainEpic(), "feature").map((tab) => tab.label)).toEqual(["Overview", "Connections", "Time", "Activity", "Documents", "Files", "For agents"]);
+    expect(recordTabs(plainEpic(), "feature").map((tab) => tab.label)).toEqual(["Overview", "Map", "Time", "Activity", "Documents", "Files", "For agents"]);
     const promoted = detail({ issue: issue({ identifier: "APP-40", kind: "epic" }), planRecord: record({ promoted: true }) });
-    expect(recordTabs(promoted, "feature").map((tab) => tab.id)).toEqual(["overview", "plan", "relations", "analytics", "activity", "documents", "files", "agent"]);
+    expect(recordTabs(promoted, "feature").map((tab) => tab.id)).toEqual(["overview", "plan", "map", "analytics", "activity", "documents", "files", "agent"]);
     expect(recordTabs(ideaDetail(), "feature")[0]).toMatchObject({ id: "overview", label: "Overview" });
-    expect(recordTabs(milestone([]), "milestone").map((tab) => tab.label)).toEqual(["Overview", "Connections", "Activity", "Documents", "Files"]);
+    expect(recordTabs(milestone([]), "milestone").map((tab) => tab.label)).toEqual(["Overview", "Map", "Activity", "Documents", "Files"]);
   });
 
   it("counts documents and files", () => {
@@ -271,6 +271,6 @@ describe("the tabs", () => {
     expect(pageTabFor(tabs, null)).toBe("overview");
     expect(drawerTabFor([{ id: "plan" }, { id: "documents" }], "overview", true)).toBe("plan");
     expect(drawerTabFor([{ id: "overview" }, { id: "files" }], "files", false)).toBe("files");
-    expect(drawerTabFor([{ id: "overview" }], "relations", false)).toBe("overview");
+    expect(drawerTabFor([{ id: "overview" }], "analytics", false)).toBe("overview");
   });
 });
