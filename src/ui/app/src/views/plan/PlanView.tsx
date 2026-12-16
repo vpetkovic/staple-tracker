@@ -503,8 +503,9 @@ function FeaturesPhoneBar({ lens, focus, onFocus, text, onText, onCapture, onImp
     if (!scroller || !lit) return;
     const box = scroller.getBoundingClientRect();
     const own = lit.getBoundingClientRect();
-    if (own.right > box.right - 16) scroller.scrollLeft += own.right - box.right + 16;
-    else if (own.left < box.left) scroller.scrollLeft = 0;
+    // Back to the start when the lens and the lit pill fit there; otherwise just far enough to show the pill.
+    const fromStart = own.right - box.left + scroller.scrollLeft;
+    scroller.scrollLeft = fromStart <= box.width - 16 ? 0 : fromStart - box.width + 16;
   }, [focus, lens]);
   return (
     <>

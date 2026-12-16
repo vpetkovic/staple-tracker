@@ -346,7 +346,7 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
     }, 30_000);
   }
 
-  it("fits Features' Roadmap on a 360px phone, and brings a pill that is turned on into view", async () => {
+  it("fits Features' Roadmap on a 360px phone, and leads with a pill that is turned on, in view", async () => {
     setUnified(true);
     const { page, close } = await open("?ws=acme&view=plan&plan-lens=horizons", { ...PHONE, viewport: { width: 360, height: 780 } });
     try {
@@ -361,10 +361,11 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
       const last = page.locator('[data-plan-bar] [data-plan-focus="notStarted"]');
       const before = await last.boundingBox();
       expect(before!.x + before!.width).toBeGreaterThan(360);
-      // A click where it is (a tap would scroll it in first): the line brings it in itself.
-      await last.dispatchEvent("click");
+      // A tap scrolls the line to reach it; turned on it leads the pills, and the line goes back to its start.
+      await last.tap();
       await expect.poll(() => last.getAttribute("aria-pressed")).toBe("true");
       await expect.poll(async () => { const box = await last.boundingBox(); return box!.x + box!.width <= 360; }).toBe(true);
+      await expect.poll(() => page.locator("[data-plan-bar]").evaluate((el) => el.scrollLeft)).toBe(0);
       // It leads the pills, right after the lens, and stays in view when the lens changes.
       await page.locator("[data-plan-bar]").evaluate((el) => (el.scrollLeft = 0));
       await page.locator('[data-plan-bar] [data-lens="ideas"]').tap();
