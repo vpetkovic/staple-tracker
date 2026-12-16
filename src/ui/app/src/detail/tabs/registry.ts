@@ -15,7 +15,7 @@
  * act. If a tab needs more data it fetches it itself with useResource, which enrols it
  * in the fingerprint refresh automatically.
  */
-import { createElement, type ComponentType } from "react";
+import type { ComponentType } from "react";
 import type { AuthError } from "@/lib/api";
 import type { IssueDetail } from "@/lib/types";
 
@@ -66,7 +66,6 @@ import { PlanTimeTab } from "./PlanTimeTab";
 import { MapTab } from "./MapTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
 import { lazyNamed } from "@/lib/lazy";
-import { LoadingState } from "@/views/ViewChrome";
 import { milestoneDisclosure } from "../record/milestone-model";
 
 /**
@@ -148,24 +147,6 @@ export const UNIFIED_TABS: ReadonlyArray<TabDefinition & { after: string }> = [
   { id: "map", label: "Map", component: MapTab, available: hasMap, after: "idea-connections" },
 ];
 
-/**
- * THE MILESTONE PAGE'S OWN TABS (unified workflow): drawn only on a milestone's record page, never
- * on the drawer's strip, and loaded with the page's first look at one (they carry the milestone's
- * work list and readiness, which no drawer needs).
- *
- *   milestone-overview   its work in order and its checkpoints; streams and sources when it has them
- *   milestone-work       its work, editable in order as on Milestones; grouped by stream when it has them
- *   milestone-readiness  five questions per stream, the behind-source card and the contracts
- */
-const milestoneTabs = (name: "MilestoneOverviewTab" | "MilestoneWorkTab" | "MilestoneReadinessTab") =>
-  lazyNamed(() => import("../record/milestone/MilestoneTabs"), name, createElement(LoadingState, { rows: 4 })).Component;
-
-export const PAGE_OWN_TABS: readonly TabDefinition[] = [
-  { id: "milestone-overview", label: "Overview", component: milestoneTabs("MilestoneOverviewTab") },
-  { id: "milestone-work", label: "Work", component: milestoneTabs("MilestoneWorkTab") },
-  { id: "milestone-readiness", label: "Readiness", component: milestoneTabs("MilestoneReadinessTab") },
-];
-
 /** A milestone's page has Readiness once it has streams, a tracked source or a verified-with edge (DESIGN-SPEC §7.2). */
 const milestoneReadiness = (detail: IssueDetail) => (detail.milestonePlan ? milestoneDisclosure(detail.milestonePlan, detail.workspace).shows.readiness : false);
 
@@ -190,10 +171,10 @@ export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): Tab
  *   Milestone: Overview, Work, Map, Readiness (when it has streams, a tracked source or a
  *              verified-with edge), Activity, Documents, Files
  *
- * Map is the scoped graph (MapTab.tsx). A milestone's Overview, Work and Readiness are the page's
- * own (`PAGE_OWN_TABS`). Until a feature's Work and Timeline exist, Time stands where the
- * Timeline goes, under its own name. External links
- * stay a tab while there are any, until the Details panel carries them.
+ * Map is the scoped graph (MapTab.tsx). A feature's Overview, Work and Timeline and a milestone's
+ * Overview, Work and Readiness are the page's own (detail/record/): they load with the page, never
+ * with the drawer. External links stay a tab while there are any, until the Details panel carries
+ * them.
  */
 export type PageRecord = "feature" | "idea" | "milestone";
 
@@ -201,25 +182,35 @@ export interface PageTabDefinition {
   /** The page's id: what `tab=` says. Stable; never rename. */
   id: string;
   label: string;
-  /** The drawer tab it shows. */
-  from: string;
+  /** The drawer tab it shows, for a page tab that is a drawer tab shown on the page. */
+  from?: string;
+  /** The page's own tab, loaded with the page (lazily), instead of a drawer tab. */
+  component?: ComponentType<TabProps>;
   /** Which records have it: a promoted or plain epic is a `feature`, an unpromoted idea an `idea`. */
   records: readonly PageRecord[];
   available?: (detail: IssueDetail) => boolean;
   count?: (detail: IssueDetail) => number | null;
 }
 
+const FeatureOverview = lazyNamed(() => import("../record/FeatureOverview"), "FeatureOverview").Component;
+const FeatureWork = lazyNamed(() => import("../record/FeatureWork"), "FeatureWork").Component;
+const FeatureTimeline = lazyNamed(() => import("../record/FeatureTimeline"), "FeatureTimeline").Component;
+// A milestone's Overview (its work in order and checkpoints; streams and sources when it has them),
+// Work (editable in order; grouped by stream when it has them) and Readiness (milestone/MilestoneTabs.tsx).
+const MilestoneOverviewTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneOverviewTab").Component;
+const MilestoneWorkTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneWorkTab").Component;
+const MilestoneReadinessTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneReadinessTab").Component;
+
 export const PAGE_TABS: readonly PageTabDefinition[] = [
-  { id: "overview", label: "Overview", from: "overview", records: ["feature"] },
-  { id: "overview", label: "Overview", from: "milestone-overview", records: ["milestone"] },
-  // An idea's plan is its overview until it is promoted: the brief, the questions, the decisions.
-  { id: "overview", label: "Overview", from: "plan", records: ["idea"] },
-  { id: "plan", label: "Plan", from: "plan", records: ["feature"], available: (detail) => planRecordOf(detail) !== null },
-  { id: "work", label: "Work", from: "milestone-work", records: ["milestone"], count: (detail) => detail.milestonePlan?.members.length || null },
+  { id: "overview", label: "Overview", component: MilestoneOverviewTab, records: ["milestone"] },
+  // A feature's Overview follows its state, before work starts and after (FeatureOverview.tsx).
+  { id: "overview", label: "Overview", component: FeatureOverview, records: ["feature", "idea"] },
+  { id: "plan", label: "Plan", from: "plan", records: ["feature", "idea"], available: (detail) => planRecordOf(detail) !== null },
+  { id: "work", label: "Work", component: FeatureWork, records: ["feature", "idea"] },
+  { id: "work", label: "Work", component: MilestoneWorkTab, records: ["milestone"], count: (detail) => detail.milestonePlan?.members.length || null },
   { id: "map", label: "Map", from: "map", records: ["feature", "idea", "milestone"] },
-  { id: "readiness", label: "Readiness", from: "milestone-readiness", records: ["milestone"], available: milestoneReadiness },
-  { id: "analytics", label: "Time", from: "analytics", records: ["feature"] },
-  { id: "plan-time", label: "Time", from: "plan-time", records: ["idea"] },
+  { id: "readiness", label: "Readiness", component: MilestoneReadinessTab, records: ["milestone"], available: milestoneReadiness },
+  { id: "timeline", label: "Timeline", component: FeatureTimeline, records: ["feature", "idea"] },
   { id: "activity", label: "Activity", from: "activity", records: ["feature", "idea", "milestone"] },
   { id: "documents", label: "Documents", from: "documents", records: ["feature", "idea", "milestone"], count: (detail) => detail.documents.length || null },
   { id: "files", label: "Files", from: "files", records: ["feature", "idea", "milestone"], count: (detail) => detail.attachments.length || null },
@@ -227,6 +218,24 @@ export const PAGE_TABS: readonly PageTabDefinition[] = [
   { id: "agent", label: "For agents", from: "agent", records: ["feature"] },
   { id: "idea-agent", label: "For agents", from: "idea-agent", records: ["idea"] },
 ];
+
+/** The page's tab a drawer tab is shown as (an `openDetailTab` asked on the page), or null when the page has none. */
+export const PAGE_TAB_OF_DRAWER: Readonly<Record<string, string>> = {
+  overview: "overview",
+  plan: "plan",
+  map: "map",
+  analytics: "timeline",
+  "plan-time": "timeline",
+  activity: "activity",
+  documents: "documents",
+  files: "files",
+  "external-links": "external-links",
+  agent: "agent",
+  "idea-agent": "idea-agent",
+  // The page's own, asked by the page's own blocks (Overview's "more in Work", "Open map").
+  work: "work",
+  timeline: "timeline",
+};
 
 /*
  * Asking the panel to open a tab lives in ./open-tab.ts, which imports no tab: a row or a

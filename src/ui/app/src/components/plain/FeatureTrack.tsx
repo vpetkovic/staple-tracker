@@ -100,7 +100,8 @@ export function StateTrack({ model, onTab, tabLabels }: { model: FeatureTrackMod
   const items: ReactNode[] = [];
   if (model.noPlan) {
     items.push(
-      <li key="no-plan" className="flex min-w-0 flex-[3] items-start" data-rung="no-plan">
+      // Five states, three of them one step: a screen reader counts the list as the five it stands for.
+      <li key="no-plan" aria-setsize={5} aria-posinset={3} className="flex min-w-0 flex-[3] items-start" data-rung="no-plan">
         <StepPopover
           title="No plan"
           body={model.noPlan.about}
@@ -123,6 +124,8 @@ export function StateTrack({ model, onTab, tabLabels }: { model: FeatureTrackMod
       <li
         key={rung.id}
         aria-current={current ? "step" : undefined}
+        aria-setsize={model.noPlan ? 5 : undefined}
+        aria-posinset={model.noPlan ? index + 4 : undefined}
         data-rung={rung.id}
         data-rung-status={rung.status}
         className={cn("flex items-start", last ? "flex-none" : "min-w-0 flex-1")}
@@ -167,7 +170,7 @@ export function StateTrack({ model, onTab, tabLabels }: { model: FeatureTrackMod
         <span className="text-text-secondary">{model.summary.replace(/^State: /, "")}</span>
       </p>
       <div className="flex items-center gap-3 max-md:hidden">
-        <ol aria-label={model.summary} onKeyDown={onArrows} className="m-0 flex w-full max-w-[720px] min-w-0 list-none items-start p-0">
+        <ol aria-label={model.noPlan ? `${model.summary}. No plan: Raw, Exploring and Shaped are one step, then Started and Shipped` : model.summary} onKeyDown={onArrows} className="m-0 flex w-full max-w-[720px] min-w-0 list-none items-start p-0">
           {items}
         </ol>
         {model.dropped ? (

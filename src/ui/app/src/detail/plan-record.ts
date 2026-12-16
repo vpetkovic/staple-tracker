@@ -104,3 +104,21 @@ export function onScaffoldRequest(handler: () => void): () => void {
   window.addEventListener(SCAFFOLD_REQUEST, handler);
   return () => window.removeEventListener(SCAFFOLD_REQUEST, handler);
 }
+
+/**
+ * A Scaffold asked for a record whose Plan tab is not mounted yet (the record page's Work and
+ * Overview, a sub-feature's page): the preview opens when that record's Plan tab mounts. Consumed
+ * by whichever Plan tab mounts or hears a request first, so it can never open a later visit.
+ */
+let scaffoldArrival: string | null = null;
+
+export function scaffoldOnArrival(ideaId: string): void {
+  scaffoldArrival = ideaId;
+}
+
+/** Whether a Scaffold waits for this record's Plan tab; consumed either way. */
+export function takeScaffoldArrival(ideaId: string): boolean {
+  const asked = scaffoldArrival;
+  scaffoldArrival = null;
+  return asked === ideaId;
+}

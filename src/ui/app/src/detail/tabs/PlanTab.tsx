@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
 import { dayLabel, descendantsOf } from "@/views/plan/plan-model";
 import { Flag, Progress, StateGlyph } from "@/views/plan/plan-parts";
 import { offers } from "../plain-actions";
-import { STATE_WORDS, onScaffoldRequest, planRecordOf, usePlanWrite, type PlanWrite } from "../plan-record";
+import { STATE_WORDS, onScaffoldRequest, planRecordOf, takeScaffoldArrival, usePlanWrite, type PlanWrite } from "../plan-record";
 import { EmptyValue, PropertyList, PropertyRow } from "../PropertyGrid";
 import { AddLine, FoldButton, PlanSectionsView, Section } from "./PlanSections";
 import { WhereItStands } from "./PlanStanding";
@@ -40,12 +40,19 @@ export function PlanTab({ detail, workspace, onAuthError, refresh }: TabProps) {
   const loadPlan = useCallback(() => getPlan({ ws: workspace }), [workspace]);
   const plan = useResource(loadPlan, [workspace, session.version], onAuthError).data ?? null;
   const { write, refusal } = usePlanWrite(workspace, refresh);
-  const [scaffoldOpen, setScaffoldOpen] = useState(false);
+  const [scaffoldOpen, setScaffoldOpen] = useState(() => (record ? takeScaffoldArrival(record.idea.id) : false));
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const stick = useTabStripHeight(rootRef);
   // The header's Scaffold opens the preview here: it is never a one-click write.
-  useEffect(() => onScaffoldRequest(() => setScaffoldOpen(true)), []);
+  useEffect(
+    () =>
+      onScaffoldRequest(() => {
+        if (record) takeScaffoldArrival(record.idea.id);
+        setScaffoldOpen(true);
+      }),
+    [record],
+  );
   if (!record) return null;
   const { idea } = record;
   const scaffold = async (fingerprint: string) => {
