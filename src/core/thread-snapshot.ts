@@ -104,7 +104,8 @@ export interface ThreadIssueFacts {
   statusCategory: StatusCategory | null;
   assignee: string | null;
   holder: string | null;
-  gate: { state: string; owner: string | null; requestedBy: string | null; resolvedBy: string | null } | null;
+  /** `requestedAt` names the gate cycle, so a decision can say which one it saw. */
+  gate: { state: string; owner: string | null; requestedBy: string | null; requestedAt: string | null; resolvedBy: string | null } | null;
   unblockOwner: string | null;
 }
 
@@ -562,7 +563,7 @@ function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageF
     if (!row) return missingItem(item, "removed", "It is no longer in this workspace.");
     const category = store.categoryOf(row.status);
     const gate = row.gate_state
-      ? { state: row.gate_state, owner: row.gate_owner, requestedBy: row.gate_requested_by, resolvedBy: row.gate_resolved_by }
+      ? { state: row.gate_state, owner: row.gate_owner, requestedBy: row.gate_requested_by, requestedAt: row.gate_requested_at, resolvedBy: row.gate_resolved_by }
       : null;
     issue = {
       identifier: row.identifier,

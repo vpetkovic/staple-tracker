@@ -410,7 +410,8 @@ describe("the installed binary, run from outside this repository", () => {
     // What changed since the last read added thread_snapshot and mark_thread_read (97).
     // The In this thread card added show_thread (98).
     // Planning from the card added capture_idea_from_view, ask_question_from_view and answer_question_from_view (101).
-      expect(tools).toHaveLength(101);
+    // Comment and edit from the card added comment_from_view and edit_from_view (103).
+      expect(tools).toHaveLength(103);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.
