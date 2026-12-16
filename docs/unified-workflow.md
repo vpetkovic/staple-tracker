@@ -82,7 +82,7 @@ called (*was Horizons*).
 
 ## Tasks: List and Graph
 
-![Tasks with its List and Graph lens control beside the page name, each row showing its horizon ◇ Now and its milestone chip side by side](../site/static/img/screens/tasks-light.webp)
+![Tasks with its List and Graph lens control beside the page name, each row showing its horizon ◇ Now and its milestone chip side by side](../site/static/img/screens/unified-tasks-light.webp)
 
 Tasks looks and works as it always did: the same rows, Filter, quick filters, Group,
 Sort, Done, search and selection. Two things are added:
@@ -104,7 +104,7 @@ than a line style, and amber is kept for an edge that is behind its source. The 
 lists only what is on the canvas, and **List** in the graph's toolbar reads the same
 edges as rows.
 
-![Tasks › Graph: tickets inside their epics, with arrows from each ticket to the work waiting on it](../site/static/img/screens/graph-light.webp)
+![Tasks › Graph: tickets inside their epics, with arrows from each ticket to the work waiting on it](../site/static/img/screens/unified-graph-light.webp)
 
 ## Features: Ideas, Roadmap and Timeline
 
@@ -126,7 +126,7 @@ How ideas are captured, shaped, scheduled and scaffolded is unchanged; see
 
 ## Milestones: Open and Shipped
 
-![The Milestones page with its Open and Shipped lenses: Public beta with its progress, goal and work in order, and Billing audit below](../site/static/img/screens/milestones-light.webp)
+![The Milestones page with its Open and Shipped lenses: Public beta with its progress, goal and work in order, and Billing audit below](../site/static/img/screens/unified-milestones-light.webp)
 
 Milestones has **Open** and **Shipped** lenses beside the page name and remembers the
 one you chose. It lists milestones only: horizons are on Features › Roadmap. On All
