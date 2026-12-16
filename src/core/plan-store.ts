@@ -1266,13 +1266,21 @@ export class PlanStore {
    * The horizon each issue's work belongs to: the milestone it is a member of (put there or
    * derived from the plan), else its nearest ancestor's, when that milestone is a horizon.
    * What the task list reads for its ◇ chip, its Horizon grouping and its horizon filter.
+   *
+   * By default the walk ends at the first membership it meets, so an issue put in a plain
+   * milestone reports no horizon even when the epic above it is on one. `decoupled` reads the
+   * horizon on its own axis: the horizon an issue is in by hand, else the one the plan puts it
+   * on, even when a person also put it in a plain milestone; a plain milestone's membership is
+   * passed over and the walk goes on to the ancestors. So a task under an epic on H, put in M,
+   * reports H and keeps M. Nothing stored changes: membership, progress and status derivation
+   * read `MILESTONE_MEMBERSHIP` as before.
    */
-  horizonsOf(ids: readonly string[]): Map<string, RowHorizon> {
+  horizonsOf(ids: readonly string[], options: { decoupled?: boolean } = {}): Map<string, RowHorizon> {
     const out = new Map<string, RowHorizon>();
     if (ids.length === 0 || !this.enabled()) return out;
     const horizons = new Map(this.horizonRows().map((row) => [row.id, { id: row.id, identifier: row.identifier, name: row.title, date: row.target_date, rank: row.plan_rank ?? 0 }]));
     if (horizons.size === 0) return out;
-    const memberOf = new Map((this.db.prepare(`SELECT issue_id, milestone_id FROM ${MILESTONE_MEMBERSHIP}`).all() as Array<{ issue_id: string; milestone_id: string }>).map((row) => [row.issue_id, row.milestone_id]));
+    const memberOf = options.decoupled === true ? this.horizonMembership(horizons) : new Map((this.db.prepare(`SELECT issue_id, milestone_id FROM ${MILESTONE_MEMBERSHIP}`).all() as Array<{ issue_id: string; milestone_id: string }>).map((row) => [row.issue_id, row.milestone_id]));
     const parentOf = new Map((this.store.stmt("SELECT id, parent_id FROM issues").all() as Array<{ id: string; parent_id: string | null }>).map((row) => [row.id, row.parent_id]));
     for (const id of ids) {
       // A horizon is its own: it never falls under "No horizon".
@@ -1286,12 +1294,24 @@ export class PlanStore {
         const milestone = memberOf.get(cursor);
         if (milestone !== undefined) {
           const horizon = horizons.get(milestone);
-          if (horizon) out.set(id, horizon);
-          break;
+          if (horizon) {
+            out.set(id, horizon);
+            break;
+          }
+          if (options.decoupled !== true) break;
         }
         cursor = parentOf.get(cursor) ?? null;
       }
     }
+    return out;
+  }
+
+  /** Issue id to the horizon it is on by its own membership: put there by hand, else by the plan. */
+  private horizonMembership(horizons: ReadonlyMap<string, RowHorizon>): Map<string, string> {
+    const out = new Map<string, string>();
+    const rows = this.store.stmt(`SELECT issue_id, milestone_id, 0 AS derived FROM milestone_members
+       UNION ALL SELECT issue_id, milestone_id, 1 AS derived FROM plan_members ORDER BY derived`).all() as Array<{ issue_id: string; milestone_id: string }>;
+    for (const row of rows) if (horizons.has(row.milestone_id) && !out.has(row.issue_id)) out.set(row.issue_id, row.milestone_id);
     return out;
   }
 
