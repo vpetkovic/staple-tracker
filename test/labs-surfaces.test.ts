@@ -4,8 +4,8 @@
  * its flag's own store, and every write a person's.
  *
  * The flags are test-only fixtures (`fixtures/labs-surface-flags.ts`), registered in this
- * process for the in-process UI server and preloaded into the CLI and MCP children: v1 ships
- * no flags.
+ * process for the in-process UI server and preloaded into the CLI and MCP children. The one
+ * shipped experiment, the unified workflow, is listed beside them (`unified-workflow-flag.test.ts`).
  */
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
