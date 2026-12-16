@@ -78,6 +78,18 @@ async function open(ui: UiHandle, path: string): Promise<{ page: Page; errors: s
 const param = (p: Page, name: string) => new URL(p.url()).searchParams.get(name);
 const current = (p: Page) => p.locator('[data-nav-rail] [aria-current="page"]').getAttribute("data-nav-item");
 
+
+/**
+ * Open the command palette and wait until its input has focus. The palette loads on demand, so
+ * keys typed before its input mounts are lost, and an empty query lists the provider row first.
+ */
+async function openPalette(page: Page): Promise<void> {
+  await page.locator("[data-top-search]").click();
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.hasAttribute("cmdk-input") ?? false), { timeout: 10_000 })
+    .toBe(true);
+}
+
 describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
   it("rewrites ?view=graph to Tasks › Graph, keeps it on reload, and Back returns to it", async () => {
     setUnified(true);
@@ -172,7 +184,7 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     expect(await page.locator("[data-plan-choose]").count()).toBe(0);
     await expect.poll(() => page.locator("[data-plan-workspace-header]").count(), { timeout: 10_000 }).toBe(2);
     // "Features › Roadmap" asked here switches this page to it, still on All workspaces.
-    await page.locator("[data-top-search]").click();
+    await openPalette(page);
     await page.keyboard.type("features roadmap");
     await page.keyboard.press("Enter");
     await expect.poll(() => param(page, "plan-lens"), { timeout: 10_000 }).toBe("horizons");
@@ -187,7 +199,7 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await page.goto(`${at(hub)}/?view=tasks&token=${hub.token}`);
     await page.locator("[data-nav-item]").first().waitFor();
     // ⌘K: "horizons" finds Features › Roadmap and says what it was called.
-    await page.locator("[data-top-search]").click();
+    await openPalette(page);
     await page.keyboard.type("horizons");
     const first = page.locator("[data-palette-list] [cmdk-item]").first();
     await expect.poll(() => first.innerText(), { timeout: 10_000 }).toContain("Features › Roadmap");
