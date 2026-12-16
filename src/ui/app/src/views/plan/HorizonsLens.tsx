@@ -10,7 +10,7 @@ import { ChevronsDownUp, ChevronsUpDown, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { IdeaData, PlanData } from "@/lib/plan-types";
+import type { IdeaData, PlainEpicFeatureData, PlanData } from "@/lib/plan-types";
 import { cn } from "@/lib/utils";
 import { moveOffered } from "@/detail/plain-actions";
 import { FoldButton, HorizonHeader, type DropMark } from "./HorizonHeader";
@@ -18,6 +18,8 @@ import { PlanTree } from "./PlanTree";
 import { MoveMenu, type BoardProps, type Write } from "./plan-board";
 import { dropBody, dropChanges, horizonDone, horizonsColumns, type BoardColumn } from "./plan-model";
 import { planTree, type TreeRow } from "./plan-tree";
+import { RoadmapRows } from "./FeatureRows";
+import { notScheduledCount, sectionRows, withPlainEpics } from "./roadmap-model";
 
 export { HorizonMenuItem } from "./HorizonHeader";
 
@@ -38,6 +40,18 @@ interface LensContext {
   /** The horizons links landed on, unfolded for this visit (`visit`), and the one marked for a moment (`landed`). */
   visit: ReadonlySet<string>;
   landed: string | null;
+  /**
+   * Features › Roadmap (the unified workflow): plain epics are rows, every row leads with the
+   * track glyph, shipped features wait on a shelf, and Not scheduled comes last, folded. False,
+   * the lens is the Horizons lens exactly as it was.
+   */
+  roadmap?: boolean;
+  /** The sections whose shipped shelf is open for this visit, by column key. */
+  shelves?: ReadonlySet<string>;
+  onShelf?: (key: string) => void;
+  onOpenFeature?: (feature: PlainEpicFeatureData) => void;
+  /** The plain epics the headers count: the whole plan's (`BoardProps.countedFeatures`). */
+  countedFeatures?: PlainEpicFeatureData[];
 }
 
 /** How long a landed section stays marked: the Milestones outline's own. */
@@ -54,7 +68,7 @@ export function lensColumns(plan: PlanData): BoardColumn[] {
 /** Not scheduled's key in the remembered folds; a horizon's is its id. */
 export const NONE = "none";
 
-/** Folded as the person left it, else when its horizon is done. */
+/** Folded as the person left it, else when its horizon is done (Not scheduled on the Roadmap: always). */
 const isFolded = (folded: Record<string, boolean>, key: string, done: boolean) => folded[key] ?? done;
 
 /**
@@ -62,10 +76,11 @@ const isFolded = (folded: Record<string, boolean>, key: string, done: boolean) =
  * (a landing's unfold for the visit counts), else expand, writing the choice for every horizon and
  * Not scheduled. Null when nothing folds.
  */
-export function foldAll(plan: PlanData, folded: Record<string, boolean>, visit: ReadonlySet<string> = new Set()): { collapse: boolean; changes: Record<string, boolean> } | null {
+export function foldAll(plan: PlanData, folded: Record<string, boolean>, visit: ReadonlySet<string> = new Set(), roadmap = false): { collapse: boolean; changes: Record<string, boolean> } | null {
   const open = plan.horizons.map((horizon) => visit.has(horizon.id) || !isFolded(folded, horizon.id, horizonDone(horizon)));
-  // Not scheduled folds only when it has rows; its one quiet line does not.
-  if (planTree({ horizonId: null, ideas: plan.ideas, horizons: plan.horizons }).length > 0) open.push(!isFolded(folded, NONE, false));
+  // Not scheduled folds only when it has rows; its one quiet line does not. On the Roadmap it starts folded.
+  const unscheduled = roadmap ? notScheduledCount(plan) : planTree({ horizonId: null, ideas: plan.ideas, horizons: plan.horizons }).length;
+  if (unscheduled > 0) open.push(!isFolded(folded, NONE, roadmap));
   if (open.length === 0) return null;
   const collapse = open.includes(true);
   return { collapse, changes: Object.fromEntries([NONE, ...plan.horizons.map((horizon) => horizon.id)].map((key) => [key, collapse])) };
@@ -83,6 +98,7 @@ export function FoldAll({
   onFold,
   filtering,
   quiet = false,
+  roadmap = false,
 }: {
   plan: PlanData;
   folded: Record<string, boolean>;
@@ -90,8 +106,9 @@ export function FoldAll({
   onFold: (changes: Record<string, boolean>) => void;
   filtering: boolean;
   quiet?: boolean;
+  roadmap?: boolean;
 }) {
-  const choice = foldAll(plan, folded, visit);
+  const choice = foldAll(plan, folded, visit, roadmap);
   const collapse = choice?.collapse ?? false;
   const Icon = collapse ? ChevronsDownUp : ChevronsUpDown;
   const why = filtering ? "Clear the focus and filter to fold sections" : undefined;
@@ -116,7 +133,7 @@ export function FoldAll({
 
 const NO_VISIT: ReadonlySet<string> = new Set();
 
-export function HorizonsBoard({ plan, write, onOpen, selected, filtering = false, folded = {}, onFold = () => {}, landing = null, visit = NO_VISIT, onLand = () => {} }: BoardProps) {
+export function HorizonsBoard({ plan, write, onOpen, selected, filtering = false, folded = {}, onFold = () => {}, landing = null, visit = NO_VISIT, onLand = () => {}, roadmap = false, onOpenFeature = () => {}, countedFeatures }: BoardProps) {
   const columns = lensColumns(plan);
   const [dragging, setDragging] = useState<IdeaData | null>(null);
   // A link to a horizon lands on its section: scrolled to the top, unfolded for the visit without
@@ -139,15 +156,30 @@ export function HorizonsBoard({ plan, write, onOpen, selected, filtering = false
     // Once per landing: `onLand` is a fresh function on every render of the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
-  const lens: LensContext = { plan, columns, write, onOpen, selected, filtering, dragging, onDrag: setDragging, folded, onFold, visit, landed };
+  // A section's shipped shelf opened for this visit; not remembered.
+  const [shelves, setShelves] = useState<ReadonlySet<string>>(() => new Set());
+  const onShelf = (key: string) => setShelves((current) => {
+    const next = new Set(current);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+  const lens: LensContext = { plan, columns, write, onOpen, selected, filtering, dragging, onDrag: setDragging, folded, onFold, visit, landed, roadmap, shelves, onShelf, onOpenFeature, countedFeatures: countedFeatures ?? plan.features };
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       {dragging ? <DropRail lens={lens} /> : null}
-      <div ref={board} className="min-h-0 flex-1 overflow-y-auto pb-6" data-plan-board>
-        <ReadySection lens={lens} column={columns[0]!} />
+      <div ref={board} className="min-h-0 flex-1 overflow-y-auto pb-6" data-plan-board data-plan-roadmap={roadmap ? "" : undefined}>
+        {/* On the Roadmap, Not scheduled is the last section, not the first; under 900px Collapse all takes its own line at the top. */}
+        {roadmap ? (
+          <div className="hidden border-b px-4 py-1.5 @max-[900px]/plan:flex @max-[760px]/plan:px-3">
+            <FoldAll plan={plan} folded={folded} visit={visit} onFold={onFold} filtering={filtering} quiet roadmap />
+          </div>
+        ) : (
+          <ReadySection lens={lens} column={columns[0]!} />
+        )}
         {columns.slice(1).map((column) => (
           <HorizonSection key={column.key} lens={lens} column={column} />
         ))}
+        {roadmap ? <ReadySection lens={lens} column={columns[0]!} /> : null}
         {/* Under 900px of the Plan container the toolbar has no room for it beside the pills. */}
         <div className="hidden px-3 pt-4 @max-[900px]/plan:block">
           <AddHorizon write={write} row />
@@ -204,19 +236,44 @@ function SectionTree({ lens, column, rows, label }: { lens: LensContext; column:
       selected={lens.selected}
       onDrag={lens.onDrag}
       label={label}
+      track={lens.roadmap}
       menu={(row, tabIndex) => <MoveMenu idea={row.idea} column={column} columns={lens.columns} write={lens.write} tabIndex={tabIndex} />}
+    />
+  );
+}
+
+/**
+ * A section's rows. On the Horizons lens, its ideas' tree. On the Roadmap, that tree and then the
+ * plain epics on it, with the shipped ones of both on the shelf until it is opened; a focus or a
+ * filter shows them all, as it unfolds everything else.
+ */
+function SectionRows({ lens, column, ideas, features, label }: { lens: LensContext; column: BoardColumn; ideas: TreeRow[]; features: ReturnType<typeof sectionRows>["features"]; label: string }) {
+  const tree = (rows: TreeRow[]) => <SectionTree lens={lens} column={column} rows={rows} label={label} />;
+  if (!lens.roadmap) return ideas.length > 0 ? tree(ideas) : null;
+  return (
+    <RoadmapRows
+      section={column.key}
+      ideas={ideas}
+      features={features}
+      tree={tree}
+      onOpenFeature={lens.onOpenFeature ?? (() => {})}
+      selected={lens.selected}
+      filtering={lens.filtering}
+      shelfOpen={lens.shelves?.has(column.key) ?? false}
+      onShelf={() => lens.onShelf?.(column.key)}
     />
   );
 }
 
 /** The records no horizon carries: a section like any horizon's, or one quiet line when there are none. */
 export function ReadySection({ lens, column }: { lens: LensContext; column: BoardColumn }) {
-  const rows = planTree({ horizonId: null, ideas: lens.plan.ideas, horizons: lens.plan.horizons });
+  const { ideas: rows, features } = lens.roadmap ? sectionRows(lens.plan, null) : { ideas: planTree({ horizonId: null, ideas: lens.plan.ideas, horizons: lens.plan.horizons }), features: [] };
   const { mark, handlers, state } = useDropTarget(lens, column);
   const title = NOT_SCHEDULED;
+  const empty = rows.length === 0 && features.length === 0;
   // A filter that leaves nothing here says nothing about what is waiting: the line is left out.
-  if (rows.length === 0 && lens.filtering) return null;
-  if (rows.length === 0) {
+  if (empty && lens.filtering) return null;
+  if (empty) {
     return (
       <section
         aria-label={title}
@@ -231,14 +288,15 @@ export function ReadySection({ lens, column }: { lens: LensContext; column: Boar
       >
         <span className="text-body font-semibold text-text-secondary">{title}</span>
         {/* One line on a phone: the sentence that explains it from 760px, two words under that. */}
-        <span className="text-label text-text-tertiary @max-[760px]/plan:hidden">Nothing here. A shaped idea lands here until you give it a horizon.</span>
+        <span className="text-label text-text-tertiary @max-[760px]/plan:hidden">{lens.roadmap ? "Nothing here. A shaped idea or an epic with no horizon lands here." : "Nothing here. A shaped idea lands here until you give it a horizon."}</span>
         <span className="hidden text-label text-text-tertiary @max-[760px]/plan:inline">nothing here</span>
-        <FoldAll plan={lens.plan} folded={lens.folded} visit={lens.visit} onFold={lens.onFold} filtering={lens.filtering} quiet />
+        {/* On the Roadmap this section is last: Collapse all sits on the first horizon's line instead. */}
+        {lens.roadmap ? null : <FoldAll plan={lens.plan} folded={lens.folded} visit={lens.visit} onFold={lens.onFold} filtering={lens.filtering} quiet />}
       </section>
     );
   }
-  const waiting = column.ideas.length;
-  const folded = !lens.filtering && isFolded(lens.folded, NONE, false);
+  const waiting = lens.roadmap ? notScheduledCount(lens.plan) : column.ideas.length;
+  const folded = !lens.filtering && isFolded(lens.folded, NONE, lens.roadmap === true);
   return (
     <section aria-label={title} data-plan-column={column.key} data-plan-drop={state} {...handlers} className="border-b">
       <header
@@ -253,11 +311,11 @@ export function ReadySection({ lens, column }: { lens: LensContext; column: Boar
         <FoldButton name={title} folded={folded} onFold={lens.filtering ? null : () => lens.onFold({ [NONE]: !folded })} data-plan-ready-fold="" />
         <h2 className="m-0 text-title font-semibold">{title}</h2>
         <span className="text-label text-text-secondary">
-          {waiting} idea{waiting === 1 ? "" : "s"} with no horizon
+          {waiting} {lens.roadmap ? "feature" : "idea"}{waiting === 1 ? "" : "s"} with no horizon
         </span>
-        <FoldAll plan={lens.plan} folded={lens.folded} visit={lens.visit} onFold={lens.onFold} filtering={lens.filtering} quiet />
+        {lens.roadmap ? null : <FoldAll plan={lens.plan} folded={lens.folded} visit={lens.visit} onFold={lens.onFold} filtering={lens.filtering} quiet />}
       </header>
-      {folded ? null : <SectionTree lens={lens} column={column} rows={rows} label={title} />}
+      {folded ? null : <SectionRows lens={lens} column={column} ideas={rows} features={features} label={title} />}
     </section>
   );
 }
@@ -265,7 +323,7 @@ export function ReadySection({ lens, column }: { lens: LensContext; column: Boar
 /** A horizon's section: its sticky header and its tree. With no choice remembered, a horizon the server reads as done starts folded. */
 function HorizonSection({ lens, column }: { lens: LensContext; column: BoardColumn }) {
   const horizon = column.horizon!;
-  const rows = planTree({ horizonId: horizon.id, ideas: lens.plan.ideas, horizons: lens.plan.horizons });
+  const { ideas: rows, features } = lens.roadmap ? sectionRows(lens.plan, horizon.id) : { ideas: planTree({ horizonId: horizon.id, ideas: lens.plan.ideas, horizons: lens.plan.horizons }), features: [] };
   const done = horizonDone(horizon);
   // Never folded while a filter is on, so every match shows; nothing is applied or chosen then.
   const folded = !lens.filtering && !lens.visit.has(horizon.id) && isFolded(lens.folded, horizon.id, done);
@@ -286,7 +344,12 @@ function HorizonSection({ lens, column }: { lens: LensContext; column: BoardColu
         marked && "after:opacity-100 after:duration-150",
       )}
     >
-      <HorizonHeader horizon={horizon} today={lens.plan.today} write={lens.write} onOpen={lens.onOpen} done={done} folded={folded} onFold={lens.filtering ? null : fold} drop={mark} />
+      {lens.roadmap ? (
+        // Its counts take the plain epics on it in, as features.
+        <HorizonHeader horizon={withPlainEpics(horizon, lens.countedFeatures ?? [])} today={lens.plan.today} write={lens.write} onOpen={lens.onOpen} done={done} folded={folded} onFold={lens.filtering ? null : fold} drop={mark} noun="feature" />
+      ) : (
+        <HorizonHeader horizon={horizon} today={lens.plan.today} write={lens.write} onOpen={lens.onOpen} done={done} folded={folded} onFold={lens.filtering ? null : fold} drop={mark} />
+      )}
       {done && lens.filtering ? (
         // While filtering the section shows every match and cannot fold: the line only says it landed.
         <p className="m-0 flex min-h-9 items-center border-b py-1.5 pr-4 pl-[42px] text-label text-text-secondary @max-[760px]/plan:px-3">{landed(horizon.memberCount)}</p>
@@ -301,11 +364,11 @@ function HorizonSection({ lens, column }: { lens: LensContext; column: BoardColu
           {landed(horizon.memberCount)} · {folded ? "show" : "hide"}
         </button>
       ) : null}
-      {folded ? null : rows.length > 0 ? (
-        <SectionTree lens={lens} column={column} rows={rows} label={horizon.name} />
+      {folded ? null : rows.length > 0 || features.length > 0 ? (
+        <SectionRows lens={lens} column={column} ideas={rows} features={features} label={horizon.name} />
       ) : (
         <p className="m-0 py-3 pr-4 pl-[42px] text-label text-text-tertiary @max-[760px]/plan:px-3">
-          {lens.filtering ? "Nothing here matches." : "Nothing scheduled here yet. Drag a ready idea in, or use its menu."}
+          {lens.filtering ? "Nothing here matches." : lens.roadmap ? "Nothing scheduled here yet. Drag a ready idea in, use its menu, or give an epic this horizon." : "Nothing scheduled here yet. Drag a ready idea in, or use its menu."}
         </p>
       )}
     </section>

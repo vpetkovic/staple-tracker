@@ -13,7 +13,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { IdeaData, PlanData } from "@/lib/plan-types";
+import type { IdeaData, PlainEpicFeatureData, PlanData } from "@/lib/plan-types";
 import { moveActionOf, moveOffered, planActionItems, type PlanItem } from "@/detail/plain-actions";
 import { dropBody, dropChanges, type BoardColumn, type DropTarget } from "./plan-model";
 
@@ -36,6 +36,15 @@ export interface BoardProps {
   onLand?: (id: string) => void;
   /** Captures a raw idea; the Ideas lens draws its field at the top of Raw. */
   capture?: (title: string) => Promise<boolean>;
+  /** The Horizons lens as Features › Roadmap (the unified workflow): plain epics, the track glyph, the shipped shelf, Not scheduled last. */
+  roadmap?: boolean;
+  /**
+   * The plain epics a horizon's header counts on the Roadmap: the whole plan's, not the ones a
+   * filter left, because the header's other figures are the server's whole counts. Left out, `plan.features`.
+   */
+  countedFeatures?: PlainEpicFeatureData[];
+  /** Opens a plain epic (a Roadmap row) in the drawer. */
+  onOpenFeature?: (feature: PlainEpicFeatureData) => void;
 }
 
 /**
