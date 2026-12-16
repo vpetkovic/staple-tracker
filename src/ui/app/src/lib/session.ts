@@ -13,6 +13,7 @@ import type { SortPref } from "./sort-modes";
 import type { GroupBy } from "./view-prefs";
 import type { Resource } from "./useStaple";
 import { unifiedWorkflowOn } from "./unified-workflow";
+import { recordPageState } from "./record-page";
 
 /**
  * The views, in the order the navigation rail lists them. FIRST IS THE DEFAULT.
@@ -320,6 +321,11 @@ export interface StapleSession {
    */
   milestoneFocus: string | null;
   focusMilestone: (ref: string | null) => void;
+  /**
+   * Show on map (unified workflow): Tasks › Graph with this ticket open and the canvas framed on
+   * it (lib/map-reveal.ts). A history step, like `focusMilestone`. Absent outside `<App/>`.
+   */
+  showOnMap?: (workspace: string, ref: string) => void;
 
   /**
    * THE RUN THE AUTOPILOT PAGE IS ON — `?view=autopilot&run=<run id>`, null on the page
@@ -484,7 +490,9 @@ export interface StapleSession {
  * (`showAllTasks`); every other view is switched to as it is. While the unified workflow is
  * on, a project is a filter of Tasks like any other (the rail lists none), so Tasks keeps it.
  */
-export function navigateTo(session: Pick<StapleSession, "setView" | "showAllTasks"> & Partial<Pick<StapleSession, "labs">>, view: ViewName): void {
+export function navigateTo(session: Pick<StapleSession, "setView" | "showAllTasks"> & Partial<Pick<StapleSession, "labs" | "view" | "close">>, view: ViewName): void {
+  // A record page open over the very page asked for (unified workflow): going there is leaving the record.
+  if (unifiedWorkflowOn(session.labs) && session.view === view && recordPageState() !== null) session.close?.();
   if (view === "tree" && !unifiedWorkflowOn(session.labs)) session.showAllTasks();
   else session.setView(view);
 }

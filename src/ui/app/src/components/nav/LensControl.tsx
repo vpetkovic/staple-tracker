@@ -12,8 +12,21 @@
  * as they go, Home and End reach the ends. The page it switches is not a tab panel of its own
  * (the shell swaps the view), so the segments name no panel.
  */
+import { useEffect, useRef } from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
+import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
+import { recordPageState } from "@/lib/record-page";
 import { cn } from "@/lib/utils";
+
+/**
+ * `1` to `9` choose a lens (DESIGN-SPEC §8), anywhere on the page but a field, with no dialog,
+ * menu or popover open. A record page open over the view takes the digits for its tabs.
+ */
+export function lensForDigit(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "defaultPrevented">, items: readonly LensItem[]): LensItem | null {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null;
+  if (!/^[1-9]$/.test(event.key)) return null;
+  return items[Number(event.key) - 1] ?? null;
+}
 
 export interface LensItem {
   id: string;
@@ -36,6 +49,18 @@ export function LensControl({
   onChoose: (id: string) => void;
   className?: string;
 }) {
+  const latest = useRef({ items, active, onChoose });
+  latest.current = { items, active, onChoose };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const item = lensForDigit(event, latest.current.items);
+      if (!item || isTyping(event.target) || floatingSurfaceIsOpen() || recordPageState() !== null) return;
+      event.preventDefault();
+      if (item.id !== latest.current.active) latest.current.onChoose(item.id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
     <TabsPrimitive.Root
       value={active}
@@ -47,13 +72,14 @@ export function LensControl({
       data-lens-control
     >
       <TabsPrimitive.List aria-label={label} className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-segment-track p-0.5">
-        {items.map((item) => (
+        {items.map((item, index) => (
           <TabsPrimitive.Trigger
             key={item.id}
             value={item.id}
             // No panel to point at: the shell swaps the page (see the header).
             aria-controls={undefined}
             aria-label={item.count ? `${item.label}, ${item.count}` : undefined}
+            aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
             data-lens={item.id}
             className={cn(
               "relative inline-flex h-6 items-center gap-1 rounded-[6.4px] border border-transparent px-2.5 text-label font-medium whitespace-nowrap text-text-secondary",

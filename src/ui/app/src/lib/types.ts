@@ -1171,6 +1171,41 @@ export interface RowFlowStage {
   flow: string;
   /** The stage waits on the person reading the page. */
   yours?: boolean;
+  /**
+   * What the stage's hover card says (DESIGN-SPEC §6.7), each part drawn only when sent: the
+   * flow's version, its stages in order, the gate to leave this one, the round, and when the
+   * ticket entered the stage.
+   */
+  version?: string | number | null;
+  stages?: readonly string[];
+  gate?: string | null;
+  round?: { at: number; of: number } | null;
+  enteredAt?: string | null;
+}
+
+/**
+ * Reserved for Flows, like `IssueRow.flowStage`: the flow a feature's tickets follow (the Overview's
+ * Process card, DESIGN-SPEC §6.7), where it is set, and how many of the feature's tickets are in
+ * each stage. Nothing sends it today, so no Overview draws the card.
+ */
+export interface FeatureProcess {
+  flow: string;
+  version?: string | number | null;
+  /** "feature": set on this feature; "workspace": the workspace's own flow. */
+  source: "feature" | "workspace";
+  stages: ReadonlyArray<{ name: string; count: number }>;
+}
+
+/**
+ * Reserved for Flows: an Inbox row for a ticket that reached a person's stage (DESIGN-SPEC §6.7),
+ * "reached Approval, your stage in Build and review", and what passed before it. Nothing sends it
+ * today, so no row reads this way.
+ */
+export interface AttentionStage {
+  name: string;
+  flow: string;
+  /** What passed before it: "Review passed in round 1, by codex". */
+  passed?: string | null;
 }
 
 /** One of a row's plain milestones (`IssueRow.milestones`). */
@@ -1305,6 +1340,8 @@ export interface IssueDetail {
   horizonPlan?: { horizon: HorizonData; ideas: IdeaData[]; horizons: Array<{ id: string; name: string }> } | null;
   /** With the unified workflow on, on a plain epic (no idea behind it): its horizon and what the person may pick. Else absent. */
   epicHorizon?: EpicHorizonDetail;
+  /** Reserved for Flows (`FeatureProcess`): the flow a feature's tickets follow. Not sent today. */
+  process?: FeatureProcess | null;
 }
 
 /** A horizon as the epic's picker lists it. */
@@ -3914,6 +3951,8 @@ export interface AttentionRow {
   ageSeconds: number;
   action: { verb: "review" | "open" | "unblock" | "inspect" | "resolve"; label: string; command: string };
   dismissible: boolean;
+  /** Reserved for Flows (`AttentionStage`): the row is a ticket that reached a person's stage. */
+  stage?: AttentionStage | null;
 }
 
 export interface AttentionList {

@@ -12,7 +12,7 @@
  * The pieces sit in different places per layout (header, phone top bar, phone bottom bar), so
  * they share one controller from `useIssueActions`: one busy latch and one refusal.
  */
-import { Check, ChevronDown, Copy, Ellipsis, Hand, LogOut, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Ellipsis, GitFork, Hand, LogOut, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { action, approveGate, planWrite, requestGate, requestGateChanges } from "@/lib/api";
 import { isStaleClaim } from "@/lib/claim";
+import { useOptionalSession } from "@/lib/session";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { isActiveGate } from "@/lib/derived-queued";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { configuredStatusOrder, isResolvedStatus, kindLabel, statusCategory, statusLabel } from "@/lib/settings";
@@ -351,6 +353,9 @@ export function OverflowMenu({
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const handingFocus = useRef(false);
+  // Tasks › Graph with this ticket open and framed (unified workflow only; lib/map-reveal.ts).
+  const session = useOptionalSession();
+  const showOnMap = session && unifiedWorkflowOn(session.labs) ? session.showOnMap : undefined;
   const items = overflowEntries(overflowItems(contextOf(detail, controller)), controller.run, {
     requestApproval: () => {
       handingFocus.current = true;
@@ -403,6 +408,12 @@ export function OverflowMenu({
           );
         })}
         {items.length > 0 ? <DropdownMenuSeparator /> : null}
+        {showOnMap ? (
+          <DropdownMenuItem data-action="show-on-map" className={MENU_ITEM} onSelect={() => showOnMap(detail.workspace, detail.issue.identifier)}>
+            <GitFork aria-hidden />
+            Show on map
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem
           data-action="copy-id"
           className={MENU_ITEM}

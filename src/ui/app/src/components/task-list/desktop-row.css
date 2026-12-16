@@ -588,8 +588,23 @@
   min-width: 0;
   align-items: center;
   gap: 4px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
   color: var(--muted-foreground);
   font-size: 12px;
+  cursor: pointer;
+}
+
+/* A button that opens its card on hover and focus: the foreground on hover, the ring on focus. */
+.staple-row-flow-stage:hover {
+  color: var(--foreground);
+}
+
+.staple-row-flow-stage:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
 }
 
 .staple-row-flow-stage svg {

@@ -5,7 +5,7 @@
  * Nothing here switches on a row's kind. A kind the registry adds tomorrow renders by its
  * verb, its label and its flags, so the page needs no change for it.
  */
-import type { AttentionRow } from "@/lib/types";
+import type { AttentionRow, AttentionStage } from "@/lib/types";
 import type { AttentionSection } from "./attention-model";
 
 export type AttentionVerb = AttentionRow["action"]["verb"];
@@ -26,6 +26,14 @@ export function actionWord(verb: AttentionVerb): string {
 /** What a person must do to unblock the row, printed after its reason; null when the label is the bare verb. */
 export function unblockTodo(row: Pick<AttentionRow, "action">): string | null {
   return row.action.verb === "unblock" && row.action.label !== "Unblock" ? row.action.label : null;
+}
+
+/**
+ * A ticket that reached a person's stage (DESIGN-SPEC §10 C6), around the stage's name: "reached ",
+ * "Approval", ", your stage in Build and review · Review passed in round 1, by codex".
+ */
+export function stageWords(stage: AttentionStage): { lead: string; rest: string } {
+  return { lead: "reached ", rest: `, your stage in ${stage.flow}${stage.passed ? ` · ${stage.passed}` : ""}` };
 }
 
 /** A conflicting field's value: a string as it is, anything else as JSON. */

@@ -15,16 +15,16 @@
  * The page is the open ticket shown another way (lib/record-page.ts). The title is in the top
  * bar's crumb, "Features › Coordination layer", so the body starts with the identifiers.
  */
-import { AlertTriangle, Copy, Minimize2, PanelRight, Milestone as MilestoneIcon } from "lucide-react";
+import { AlertTriangle, Copy, ListChecks, ListPlus, Minimize2, PanelRight, Milestone as MilestoneIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CheckpointTrack, StateTrack } from "@/components/plain/FeatureTrack";
 import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
-import { getIssue, type AuthError } from "@/lib/api";
+import { enqueueTask, getIssue, getQueue, type AuthError } from "@/lib/api";
+import { describeRefusal } from "@/lib/refusal";
 import { isTyping } from "@/lib/keyboard";
-import { openFeaturesLens } from "@/lib/features-lens";
 import { readState } from "@/lib/page-state";
 import {
   askRecordPage,
@@ -99,10 +99,11 @@ export function RecordPage({ selection, page }: { selection: Selection; page: Re
   // The top bar's crumb names the record once it has loaded; when it cannot load, the crumb still returns to Features.
   const title = detail ? (planRecordOf(detail)?.idea.title ?? detail.issue.title) : null;
   const failed = state.kind === "error";
+  const refs = useMemo(() => (detail ? recordIdentifiers(detail) : null), [detail]);
   useEffect(() => {
-    if (title !== null && kind !== null) setRecordPageCrumb({ title, noun: recordNoun(kind) });
+    if (title !== null && kind !== null) setRecordPageCrumb({ title, noun: recordNoun(kind), workspace: selection.workspace, refs: [...new Set([...(refs ?? []), selection.ref])] });
     else if (failed) setRecordPageCrumb({ title: selection.ref, noun: "Features" });
-  }, [title, kind, failed, selection.ref]);
+  }, [title, kind, failed, selection.ref, selection.workspace, refs]);
 
   // The page takes focus when it opens, so the keyboard is on it and not on the list beneath.
   const frameRef = useRef<HTMLElement>(null);
@@ -476,7 +477,7 @@ const CHIP_TAP = "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-
 function Chips({ detail }: { detail: IssueDetail }) {
   const session = useSession();
   const record = planRecordOf(detail);
-  const horizon = record?.horizon ? { name: record.horizon.name } : detail.epicHorizon?.effective ? { name: detail.epicHorizon.effective.name } : null;
+  const horizon = record?.horizon ? { name: record.horizon.name, ref: record.horizon.identifier || record.horizon.id } : detail.epicHorizon?.effective ? { name: detail.epicHorizon.effective.name, ref: detail.epicHorizon.effective.identifier || detail.epicHorizon.effective.id } : null;
   const milestone = detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id && detail.milestone.id !== record?.horizon?.id ? detail.milestone : null;
   const parent = record?.parent ?? (detail.ancestors.length > 0 ? detail.ancestors[detail.ancestors.length - 1]! : null);
   const openPage = (ref: string) => {
@@ -492,8 +493,9 @@ function Chips({ detail }: { detail: IssueDetail }) {
           data-record-chip="horizon"
           aria-label={`Horizon ${horizon.name}`}
           onClick={() => {
+            // Features › Roadmap, landing on this horizon (DESIGN-SPEC §4.2).
             session.close();
-            openFeaturesLens(session, "horizons");
+            session.openHorizon(detail.workspace, horizon.ref);
           }}
           className={cn("focus-ring relative inline-flex items-center gap-1.5 rounded-sm text-label text-text-tertiary hover:text-foreground", CHIP_TAP)}
         >
@@ -529,14 +531,58 @@ function Chips({ detail }: { detail: IssueDetail }) {
 }
 
 /** The record's one primary action, where its state offers one. */
-function Primary({ detail, kind, controller }: { detail: IssueDetail; kind: RecordKind; controller: IssueActionsController }) {
+export function Primary({ detail, kind, controller }: { detail: IssueDetail; kind: RecordKind; controller: IssueActionsController }) {
   // The page says the spec's words: accepting a proposal is Mark shaped, and Scaffold is Scaffold.
   if (isIdeaDetail(detail)) return <PlanPrimary workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} pageWords />;
   // An open milestone's drawer offers its section on Milestones; on its own page there is nowhere to go.
   if (opensPlan(detail)) return null;
   // A dropped feature comes back with Restore, not Reopen.
-  const dropped = kind === "feature" && featureFacts(detail, statusCategory).state === "dropped";
-  return <PrimaryAction detail={detail} controller={controller} onReview={() => {}} reopenLabel={dropped ? "Restore" : undefined} />;
+  const state = kind === "feature" ? featureFacts(detail, statusCategory).state : null;
+  // A started feature's one action is Queue: its next work goes into the pickup plan (DESIGN-SPEC §6.3).
+  if (state === "started") return <QueueFeature detail={detail} controller={controller} />;
+  return <PrimaryAction detail={detail} controller={controller} onReview={() => {}} reopenLabel={state === "dropped" ? "Restore" : undefined} />;
+}
+
+/**
+ * Queue, on a started feature: the feature goes into the workspace's pickup plan, where it expands
+ * into its open work in order (core/queue-store.ts), so an agent takes its next task. Once it is in
+ * the plan the button says so. A refusal is the page's one refusal (`controller.report`).
+ */
+export function QueueFeature({ detail, controller }: { detail: IssueDetail; controller: IssueActionsController }) {
+  const session = useSession();
+  const ws = detail.workspace;
+  const load = useCallback((signal?: AbortSignal) => getQueue({ ws }, signal), [ws]);
+  const queue = useResource(load, [ws, session.version], ignoreAuthError);
+  const [busy, setBusy] = useState(false);
+  const view = queue.data;
+  const queued = view?.entries.some((entry) => entry.issueId === detail.issue.id && !entry.resolved) ?? false;
+  if (queued) {
+    return (
+      <Button size="sm" variant="outline" disabled data-action="primary" data-primary="queued" title="Its work is in the pickup plan" className="gap-1.5">
+        <ListChecks aria-hidden className="size-4" />
+        Queued
+      </Button>
+    );
+  }
+  const send = async () => {
+    if (!view || busy) return;
+    setBusy(true);
+    controller.report(null);
+    try {
+      await enqueueTask({ ws, ref: detail.issue.id, baseRevision: view.revision });
+      session.refresh();
+    } catch (error) {
+      controller.report(describeRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button size="sm" data-action="primary" data-primary="queue" disabled={!view || busy || controller.busy} title="Put its work in the pickup plan" onClick={() => void send()} className="gap-1.5">
+      <ListPlus aria-hidden className="size-4" />
+      Queue
+    </Button>
+  );
 }
 
 /** The band: a row of labelled figures, split by hairlines. On a phone it scrolls sideways. */

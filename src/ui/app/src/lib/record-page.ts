@@ -41,7 +41,7 @@ export interface RecordPageState {
   /** The overlay entry Open page pushed, or null (a link, a reload). */
   entry: string | null;
   /** What the top bar's crumb says once the record has loaded: its title, and the page it belongs to. */
-  crumb: { title: string; noun: RecordNoun } | null;
+  crumb: { title: string; noun: RecordNoun; workspace?: string; refs?: readonly string[] } | null;
 }
 
 export type RecordNoun = "Features" | "Milestones";
@@ -70,8 +70,46 @@ export function withRecordPage(href: string, page: { tab: string } | null): stri
 // ---------------------------------------------------------------- the store
 
 let state: RecordPageState | null = null;
-/** The overlay entries Open page pushed on this page load: Forward onto one is the page opened from the drawer again. */
-const pageEntries = new Set<string>();
+/**
+ * The overlay entries Open page pushed in this tab: Forward onto one, or a reload of one, is the
+ * page opened from the drawer again, with Back to drawer. Kept for the tab (sessionStorage), since
+ * a reload keeps the history and its entries but not this module.
+ */
+const ENTRIES_KEY = "staple.recordPageEntries";
+const MAX_ENTRIES = 50;
+const pageEntries = new Set<string>(readEntries());
+
+function tabStorage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readEntries(): string[] {
+  try {
+    const raw = tabStorage()?.getItem(ENTRIES_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberEntry(id: string): void {
+  pageEntries.add(id);
+  const kept = [...pageEntries].slice(-MAX_ENTRIES);
+  if (kept.length < pageEntries.size) {
+    pageEntries.clear();
+    for (const entry of kept) pageEntries.add(entry);
+  }
+  try {
+    tabStorage()?.setItem(ENTRIES_KEY, JSON.stringify(kept));
+  } catch {
+    // A tab that cannot store keeps them for this load only, as before.
+  }
+}
 const listeners = new Set<() => void>();
 
 function set(next: RecordPageState | null): void {
@@ -92,7 +130,8 @@ export function recordPageState(): RecordPageState | null {
 
 /** The record page, re-rendering when it opens, closes, changes tab or learns its title. */
 export function useRecordPage(): RecordPageState | null {
-  return useSyncExternalStore(subscribe, recordPageState, () => null);
+  // The app never renders on a server; a page rendered to a string (a test) reads the same store.
+  return useSyncExternalStore(subscribe, recordPageState, recordPageState);
 }
 
 /** The href the open ticket's address should carry: the page's parameters while it is a page, none while it is a drawer. */
@@ -115,7 +154,7 @@ export function syncRecordPageFromUrl(search: string): void {
     set({ ...state, tab: asked.tab });
     return;
   }
-  // Forward onto the entry Open page pushed: the drawer is still behind it.
+  // Forward onto the entry Open page pushed, or a reload of it: the drawer is still behind it.
   const entry = [...openIds(typeof window === "undefined" ? null : window.history.state)].reverse().find((id) => pageEntries.has(id)) ?? null;
   set({ tab: asked.tab, fromDrawer: entry !== null, entry, crumb: null });
 }
@@ -127,7 +166,7 @@ export function openPageFromDrawer(tab: string = FIRST_TAB): void {
     // Closed again before the history was free: nothing to push.
     if (state === null) return;
     const entry = pushOverlayEntry(withRecordPage(window.location.href, { tab: state.tab }));
-    pageEntries.add(entry);
+    rememberEntry(entry);
     set({ ...state, entry });
   });
 }
@@ -135,6 +174,48 @@ export function openPageFromDrawer(tab: string = FIRST_TAB): void {
 /** Open a record as a page from inside a page (its parent, its milestone): Overview, the same entry. */
 export function askRecordPage(tab: string = FIRST_TAB): void {
   set({ tab, fromDrawer: state?.fromDrawer ?? false, entry: state?.entry ?? null, crumb: null });
+}
+
+/** The kinds that have a page (an idea and an epic are features, and a milestone): every other kind opens as the drawer. */
+export function hasRecordPage(kind: string): boolean {
+  return kind === "idea" || kind === "epic" || kind === "milestone";
+}
+
+/**
+ * Straight to a record's page, with no drawer behind it: a rail sub-row, a milestone chip, a
+ * "Part of" link, a palette result, Cmd/Ctrl+Enter on a row (DESIGN-SPEC §3). Overview, as every
+ * page opens. A ref that turns out to be a task is shown as the drawer (`leaveRecordPage`).
+ * Callers ask `unifiedWorkflowOn` first; off, they open the drawer as they always did.
+ */
+export function openRecordPage(session: { open: (workspace: string, ref: string) => void }, workspace: string, ref: string): void {
+  askRecordPage();
+  session.open(workspace, ref);
+}
+
+/**
+ * CMD/CTRL+ENTER ON A ROW. Every list opens its row on Enter (the drawer); with the modifier the
+ * open that key causes is the page instead (DESIGN-SPEC §8), whichever list the row is in. The key
+ * is noted as it goes down, ahead of the row's own handler, and is good only for the open it causes
+ * while that key is handled: `takePageKey` consumes it, and a key that opened nothing is forgotten.
+ */
+let pageKey = false;
+
+/** A key going down (window, capture phase): note Cmd/Ctrl+Enter outside a field and outside a dialog or menu. */
+export function notePageKey(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "target">, blocked: boolean): void {
+  if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || blocked) return;
+  pageKey = true;
+  // A task, not a microtask: the browser runs microtasks between one listener and the next, so a
+  // microtask would forget the key before the row's own handler (React's, at the root) runs.
+  setTimeout(() => {
+    pageKey = false;
+  }, 0);
+}
+
+/** The open happening now was asked with Cmd/Ctrl+Enter. Consumed: true once. */
+export function takePageKey(): boolean {
+  const asked = pageKey;
+  pageKey = false;
+  return asked;
 }
 
 /**
@@ -188,13 +269,34 @@ export function setRecordPageTab(tab: string): void {
 /** The page loaded its record: the top bar's crumb can name it. */
 export function setRecordPageCrumb(crumb: RecordPageState["crumb"]): void {
   if (state === null) return;
-  if (state.crumb?.title === crumb?.title && state.crumb?.noun === crumb?.noun) return;
+  if (state.crumb?.title === crumb?.title && state.crumb?.noun === crumb?.noun && state.crumb?.workspace === crumb?.workspace && (state.crumb?.refs ?? []).join(" ") === (crumb?.refs ?? []).join(" ")) return;
   set({ ...state, crumb });
+}
+
+/**
+ * The rail's page while a record page is open: Features for a feature, Milestones for a milestone
+ * (DESIGN-SPEC §5.1), null while none is, or before the record has said which it is.
+ */
+export function recordPageView(page: RecordPageState | null): "plan" | "milestones" | null {
+  if (!page?.crumb) return null;
+  return page.crumb.noun === "Milestones" ? "milestones" : "plan";
+}
+
+/** Is this record's page the one open (a rail sub-row is then the current row)? */
+export function isRecordPageOf(page: RecordPageState | null, workspace: string, ref: string): boolean {
+  const crumb = page?.crumb;
+  if (!crumb?.refs || crumb.noun !== "Features") return false;
+  return (crumb.workspace === undefined || crumb.workspace === workspace) && crumb.refs.includes(ref);
 }
 
 /** For tests: forget everything. */
 export function resetRecordPageForTests(): void {
   state = null;
   pageEntries.clear();
+  try {
+    tabStorage()?.removeItem(ENTRIES_KEY);
+  } catch {
+    // nothing stored
+  }
   for (const listener of listeners) listener();
 }

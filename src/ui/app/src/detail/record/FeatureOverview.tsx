@@ -12,7 +12,7 @@
  * Every action is one the record's state offers (its plan actions, from the server); Scaffold is
  * never one click, it opens the Plan tab's preview. The page's own tab (tabs/registry.ts).
  */
-import { CircleCheck, CircleDashed, CircleHelp } from "lucide-react";
+import { CircleCheck, CircleDashed, CircleHelp, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { StatusIcon, TaskList } from "@/components/task-list";
@@ -23,7 +23,7 @@ import type { IdeaDetailData } from "@/lib/plan-types";
 import { askRecordPage } from "@/lib/record-page";
 import { useSession } from "@/lib/session";
 import { statusCategory } from "@/lib/settings";
-import type { IssueRow } from "@/lib/types";
+import type { FeatureProcess, IssueRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { dayLabel } from "@/views/plan/plan-model";
 import { offers, planActionItems, type PlanItem } from "../plain-actions";
@@ -33,7 +33,7 @@ import { datedDecision } from "../tabs/plan-tab-model";
 import type { TabProps } from "../tabs/registry";
 import { featureFacts, stateGlyphModel } from "./record-model";
 import { plannedTotal, type WorkSection } from "./feature-work-model";
-import { goalAndAcceptance, latestDecisions, NEXT_UP_SHOWN, openQuestions, overviewLayout, startedLists, whatShipped, type WaitingOn } from "./feature-overview-model";
+import { goalAndAcceptance, latestDecisions, NEXT_UP_SHOWN, openQuestions, overviewLayout, processWords, startedLists, whatShipped, type WaitingOn } from "./feature-overview-model";
 import { startScaffold, useFeatureWork } from "./use-feature-work";
 
 export function FeatureOverview({ detail, workspace, onAuthError, refresh }: TabProps) {
@@ -227,7 +227,7 @@ function StartedOverview({
         right={
           <>
             <GoalAndAcceptance detail={detail} heading="Goal and acceptance" />
-            <ProcessSlot />
+            <ProcessSlot process={detail.process ?? null} />
           </>
         }
       />
@@ -283,11 +283,34 @@ function SubFeatureRows({ subs, onOpen }: { subs: WorkSection[]; onOpen: (ref: s
 }
 
 /**
- * Process (DESIGN-SPEC §6.7): the flow this feature's tickets follow, its stages and who is
- * where. Drawn once a flow applies to the feature; nothing sends one yet, so nothing is drawn.
+ * Process (DESIGN-SPEC §6.7, §10 C6): the flow this feature's tickets follow and where it is set,
+ * then one small box per stage with the count of this feature's tickets in it. Drawn once a flow
+ * applies to the feature (`detail.process`, reserved for Flows); nothing sends one yet, so a
+ * feature without a flow draws nothing here and looks exactly as it does today.
  */
-function ProcessSlot() {
-  return null;
+export function ProcessSlot({ process }: { process: FeatureProcess | null }) {
+  if (!process || process.stages.length === 0) return null;
+  const words = processWords(process);
+  return (
+    <Block heading="Process" id="process">
+      <Card className="flex flex-col gap-2.5 px-3.5 py-3">
+        <p className="m-0 flex min-w-0 items-center gap-1.5 text-body font-medium">
+          <Workflow aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
+          <span className="min-w-0 truncate">{words.title}</span>
+        </p>
+        <p className="m-0 text-label text-text-secondary">{words.source}</p>
+        <ol aria-label="Stages" className="m-0 flex list-none gap-1.5 p-0" data-process-stages="">
+          {process.stages.map((stage, index) => (
+            <li key={`${index}:${stage.name}`} className="flex min-w-0 flex-1 flex-col items-center rounded-md border px-1.5 py-1" data-process-stage={stage.name}>
+              <span className="w-full truncate text-center text-caption text-text-secondary">{stage.name}</span>
+              <span className="text-body font-semibold tabular-nums">{stage.count}</span>
+            </li>
+          ))}
+        </ol>
+        <p className="m-0 text-caption text-text-tertiary tabular-nums">{words.foot}</p>
+      </Card>
+    </Block>
+  );
 }
 
 // ---------------------------------------------------------------- before work

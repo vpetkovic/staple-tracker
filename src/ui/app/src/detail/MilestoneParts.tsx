@@ -32,6 +32,8 @@ import {
 import { MilestoneDueControl, useSetMilestoneTarget } from "@/views/milestones/MilestoneDue";
 import { hiddenMemberCount, memberListRows, milestoneRisk } from "@/views/milestones/milestones-model";
 import { HiddenDoneNotice } from "@/views/milestones/HiddenDone";
+import { openRecordPage } from "@/lib/record-page";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { openMilestoneIn } from "@/views/milestones/open-milestone";
 import { requestLanding } from "@/views/milestones/landing-requests";
 import { ProgressStrip } from "@/views/ProgressStrip";
@@ -139,7 +141,10 @@ export function MilestoneValue({ milestone, workspace }: { milestone: EffectiveM
       <button
         type="button"
         title={`${milestone.identifier} · ${milestone.title}`}
-        onClick={() => session.open(workspace, milestone.identifier)}
+        onClick={() => {
+          if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, milestone.identifier);
+          else session.open(workspace, milestone.identifier);
+        }}
         className="focus-ring flex min-w-0 items-center gap-1.5 rounded-md text-foreground hover:underline"
       >
         <MilestoneIcon aria-hidden className="size-3.5 shrink-0 text-text-secondary" />
@@ -161,7 +166,11 @@ export function MilestoneCrumb({ milestone, workspace }: { milestone: EffectiveM
     <button
       type="button"
       title={`Milestone ${milestone.identifier} · ${milestone.title}`}
-      onClick={() => session.open(workspace, milestone.identifier)}
+      onClick={() => {
+        // The milestone's page (unified workflow): a milestone chip opens the page whose mark it wears.
+        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, milestone.identifier);
+        else session.open(workspace, milestone.identifier);
+      }}
       data-breadcrumb-milestone={milestone.identifier}
       className="focus-ring flex max-w-[18rem] min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:py-2"
     >

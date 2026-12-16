@@ -106,6 +106,7 @@ import {
   tabBadgeText,
 } from "./top-nav-model";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { isRecordPageOf, openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 
 /**
  * One full-rail row: 32px, 13px, 8px corners, a 16px icon. The ACTIVE row is filled, medium
@@ -317,6 +318,17 @@ export function NavRail({ mode }: { mode: RailMode }) {
   );
 }
 
+/**
+ * The page the rail marks current: the view on screen, or, while a feature's or a milestone's page
+ * is open over it (unified workflow), Features or Milestones (DESIGN-SPEC §5.1). Off, the view.
+ */
+function useRailView(): ViewName {
+  const session = useSessionNav();
+  const unified = useUnifiedWorkflow();
+  const page = useRecordPage();
+  return (unified ? recordPageView(page) : null) ?? session.view;
+}
+
 // ---------------------------------------------------------------- the full rail
 
 function FullRail({ reads }: { reads: RailReads }) {
@@ -445,10 +457,14 @@ function NavItemRow({ entry, projects, features }: { entry: NavItem; projects: S
   const unified = useUnifiedWorkflow();
   const Icon = entry.icon;
   // The Graph lens of Tasks is Tasks while the unified workflow is on (lib/unified-views.ts).
-  const active = entry.view === navOwnerOf(session.view, unified);
+  const railView = useRailView();
+  const active = entry.view === navOwnerOf(railView, unified);
   const hostsProjects = entry.subItems === "projects";
   const hostsFeatures = entry.subItems === "features" && features !== undefined && features.features.length > 0;
   const [folded, setFolded] = useState(loadFeaturesFolded);
+  // A feature sub-row is the current row while its page is open: Features is then its parent.
+  const page = useRecordPage();
+  const featureCurrent = hostsFeatures && !folded && features!.features.some((feature) => isRecordPageOf(page, feature.workspace, feature.ref));
   const fold = () => {
     setFolded(!folded);
     saveFeaturesFolded(!folded);
@@ -460,7 +476,7 @@ function NavItemRow({ entry, projects, features }: { entry: NavItem; projects: S
           type="button"
           data-nav-item={entry.id}
           aria-current={active ? "page" : undefined}
-          data-child-current={active && hostsProjects && projects.activeId !== null ? "" : undefined}
+          data-child-current={active && ((hostsProjects && projects.activeId !== null) || featureCurrent) ? "" : undefined}
           onClick={() => navigateTo(session, entry.view)}
           className={cn(RAIL_ROW_CLASS, (entry.action || hostsFeatures) && "pr-8 pointer-coarse:pr-12")}
         >
@@ -519,6 +535,8 @@ function SubRowTile({ workspace }: { workspace: { slug: string; prefix: string }
  */
 function FeatureSubItems({ features }: { features: RailFeatures }) {
   const session = useSessionNav();
+  // The feature whose page is open is the current row, and Features is drawn as its parent.
+  const page = useRecordPage();
   const all = isAllWorkspaces(session);
   const { features: shown, more } = features;
   return (
@@ -530,9 +548,10 @@ function FeatureSubItems({ features }: { features: RailFeatures }) {
             <button
               type="button"
               data-nav-feature={feature.ref}
+              aria-current={isRecordPageOf(page, feature.workspace, feature.ref) ? "true" : undefined}
               title={all ? `${feature.title} · ${feature.workspace}` : feature.title}
               aria-label={[feature.title, `${feature.percent}% done`, all ? feature.workspace : null].filter(Boolean).join(", ")}
-              onClick={() => session.open(feature.workspace, feature.ref)}
+              onClick={() => openRecordPage(session, feature.workspace, feature.ref)}
               className={cn(SUBROW_CLASS, "text-label")}
             >
               <LeadSlot mark={!all}>
@@ -718,9 +737,10 @@ export function RailTopRows({
 /** The top rows from the page's reads: the Inbox badge, the live runs, and where the page is. */
 function TopRows({ badge, live }: { badge: InboxBadge; live: readonly RunEntry[] }) {
   const session = useSessionNav();
+  const railView = useRailView();
   return (
     <RailTopRows
-      view={session.view}
+      view={railView}
       run={session.run}
       badge={badge}
       live={live}
@@ -843,6 +863,7 @@ function IconRow({
 
 function NarrowRail({ reads }: { reads: RailReads }) {
   const session = useSessionNav();
+  const railView = useRailView();
   const scope = useZoneScope();
   const features = useStartedFeatures();
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
@@ -862,7 +883,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       // Features (unified workflow): "Features · 3 in progress".
       hint={entry.view === "workspaces" ? workspaces.words : entry.subItems === "features" ? featuresInProgressWords(features.features.length + features.more) : undefined}
       corner={entry.view === "workspaces" && workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined}
-      current={navOwnerOf(session.view, scope.unified) === entry.view}
+      current={navOwnerOf(railView, scope.unified) === entry.view}
       onClick={() => navigateTo(session, entry.view)}
       data-nav-item={entry.id}
     />
@@ -879,7 +900,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
             icon={inbox.icon}
             label={inbox.label}
             hint={inboxMarkWords(reads.badge)}
-            current={session.view === inbox.view}
+            current={railView === inbox.view}
             corner={badgeText ? <CountBadge text={badgeText} fresh={reads.badge.unseen > 0} data-nav-inbox-count /> : null}
             onClick={() => navigateTo(session, inbox.view)}
             data-nav-item={inbox.id}
@@ -888,7 +909,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
             icon={autopilot.icon}
             label={autopilot.label}
             hint={liveText}
-            current={session.view === autopilot.view}
+            current={railView === autopilot.view}
             corner={liveTone ? <CornerDot color={`var(--plain-${liveTone}-fg)`} data-nav-autopilot-live={liveTone} /> : null}
             onClick={() => navigateTo(session, autopilot.view)}
             data-nav-item={autopilot.id}

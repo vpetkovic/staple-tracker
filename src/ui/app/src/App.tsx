@@ -67,7 +67,10 @@ import { asksForGraphLens, featuresOffered, filterScopeView, isTasksLensSwitch }
 import { forgetCheckedRows } from "@/lib/tasks-lens-memory";
 import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
-import { withRecordPage } from "@/lib/record-page";
+import { askRecordPage, forgetRecordPage, hasRecordPage, leaveRecordPage, notePageKey, recordPageState, takePageKey, withRecordPage } from "@/lib/record-page";
+import { requestMapReveal } from "@/lib/map-reveal";
+import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
+import { createGoChord } from "@/lib/go-keys";
 import { projectsForWorkspace } from "@/lib/projects";
 import {
   DEFAULT_VIEW,
@@ -662,11 +665,61 @@ export function App() {
     [ws],
   );
 
+  /** G then I, A, Q, T, F or M: Inbox, Autopilot, Queue, Tasks, Features, Milestones (unified workflow, lib/go-keys.ts). */
+  const goKeys = useRef({ goToView, featuresOk, view });
+  goKeys.current = { goToView, featuresOk, view };
+  useEffect(() => {
+    if (!unified) return;
+    const chord = createGoChord();
+    const onKey = (event: KeyboardEvent) => {
+      const step = chord.press(event, Date.now(), isTyping(event.target) || floatingSurfaceIsOpen());
+      if (step.kind === "pass") return;
+      if (step.kind === "go" && step.view === "plan" && !goKeys.current.featuresOk) return;
+      // Ahead of every other key handler: G I is Inbox, never New idea.
+      event.preventDefault();
+      event.stopPropagation();
+      if (step.kind !== "go") return;
+      // A record page open over the page asked for: going there is leaving the record.
+      if (step.view === goKeys.current.view && recordPageState() !== null) setSelection(null);
+      goKeys.current.goToView(step.view);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [unified]);
+
   const focusMilestone = useCallback((ref: string | null) => {
     setMilestoneFocus(ref);
     setRun(null);
     setView("milestones");
   }, []);
+
+  /**
+   * lib/session.ts `showOnMap`: Tasks › Graph, the ticket open there and framed (lib/map-reveal.ts).
+   * Already on the graph, the ticket is opened in place (a record page over it gives way to the
+   * drawer). From anywhere else the trip is the navigation any view switch is, which closes the
+   * open ticket; once it has landed the ticket opens on the graph as a fresh open, so it has its own
+   * history entry and Back closes it there (`revealOnMap`, below).
+   */
+  const revealOnMap = useRef<Selection | null>(null);
+  const showOnMap = useCallback(
+    (workspace: string, ref: string) => {
+      const target = { workspace, ref };
+      requestMapReveal(ref);
+      if (view === "graph") {
+        leaveRecordPage();
+        setSelection(target);
+        return;
+      }
+      forgetRecordPage();
+      revealOnMap.current = target;
+      // Closed here too: from Tasks › List the trip is a lens switch, which would keep it open.
+      setSelection(null);
+      setMilestoneFocus(null);
+      setRun(null);
+      setView("graph");
+    },
+    [view],
+  );
 
   /** The Autopilot page, on one run or (null) on the page itself: lib/session.ts `openRun`. */
   const openRun = useCallback((runId: string | null) => {
@@ -978,7 +1031,35 @@ export function App() {
     setView(DEFAULT_VIEW);
   }, [pageMode, view]);
 
-  const open = useCallback((workspace: string, ref: string) => setSelection({ workspace, ref }), []);
+  /*
+   * Cmd/Ctrl+Enter on a feature's or a milestone's row, in any list, opens its page (unified
+   * workflow, lib/record-page.ts `notePageKey`): the open the key causes asks for the page. A row
+   * the page's list knows to be a task stays the drawer; one it does not hold is asked for and,
+   * if it is a task after all, shown as the drawer by the page itself.
+   */
+  const pageAsks = useRef({ unified, rows: issues.data });
+  pageAsks.current = { unified, rows: issues.data };
+  // Show on map, from another page: the graph has landed and the navigation closed the ticket; open it there.
+  useEffect(() => {
+    const target = revealOnMap.current;
+    if (target === null || view !== "graph" || selection !== null) return;
+    revealOnMap.current = null;
+    whenHistoryIsFree(() => setSelection((current) => current ?? target));
+  }, [view, selection]);
+
+  useEffect(() => {
+    if (!unified) return;
+    const onKey = (event: KeyboardEvent) => notePageKey(event, isTyping(event.target) || floatingSurfaceIsOpen());
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [unified]);
+  const open = useCallback((workspace: string, ref: string) => {
+    if (takePageKey() && pageAsks.current.unified) {
+      const row = pageAsks.current.rows?.find((entry) => entry.workspace === workspace && (entry.issue.identifier === ref || entry.issue.id === ref));
+      if (!row || hasRecordPage(row.issue.kind)) askRecordPage();
+    }
+    setSelection({ workspace, ref });
+  }, []);
   const pin = useCallback(
     (workspace: string, ref: string, id: string) => setSelection((current) => pinSelection(current, { workspace, ref, id })),
     [],
@@ -1009,6 +1090,7 @@ export function App() {
       analyticsLanding,
       milestoneFocus,
       focusMilestone,
+      showOnMap,
       run,
       openRun,
       openHorizon,
@@ -1045,6 +1127,7 @@ export function App() {
     analyticsLanding,
     milestoneFocus,
     focusMilestone,
+    showOnMap,
     run,
     openRun,
     openHorizon,

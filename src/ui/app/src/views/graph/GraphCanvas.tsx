@@ -130,6 +130,7 @@ import { nodeTypes, type GraphFlowNode } from "./node-types";
 import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, type CanvasLanes } from "./graph-lanes";
 import { graphState } from "./graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
+import { clearMapReveal, useMapReveal } from "@/lib/map-reveal";
 import "@/styles/graph.css";
 
 /** Height is explicit because React Flow measures its container and the shell scrolls. */
@@ -316,6 +317,40 @@ export function canvasSelection(scope: GraphScope, picked: string | null, nodes:
   if (scope.kind === "tasks" || picked === null) return picked;
   if (picked === scope.root) return null;
   return nodes.some((candidate) => candidate.id === picked && !candidate.planned) ? picked : null;
+}
+
+/**
+ * Show on map (lib/map-reveal.ts): once the canvas has drawn the ticket asked for, frame it, after
+ * the canvas's own first fit. `target` is the node the selection lights (the ticket, or the folded
+ * epic that holds it); the ticket arrives open, so the selection is the one asked for.
+ */
+function RevealOnMap({ asked, selected, target }: { asked: string | null; selected: string | null; target: string | null }) {
+  const flow = useReactFlow();
+  const ready = useNodesInitialized();
+  // The person opened another ticket before this one was drawn: its framing is no longer asked for.
+  useEffect(() => {
+    if (asked !== null && selected !== null && selected !== asked) clearMapReveal();
+  }, [asked, selected]);
+  useEffect(() => {
+    if (!ready || asked === null || target === null || selected !== asked) return;
+    let second = 0;
+    // Two frames: after React Flow's own fit on its first arrangement.
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        void flow.fitView({ nodes: [{ id: target }], padding: 0.6, maxZoom: 1, duration: prefersReducedMotionNow() ? 0 : 240 });
+        clearMapReveal();
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [ready, asked, selected, target, flow]);
+  return null;
+}
+
+function prefersReducedMotionNow(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 /**
@@ -833,6 +868,8 @@ export function GraphCanvas({
 
   /** Path-to-target has nothing to answer about a target that is not on the canvas. */
   const hasTarget = target !== null && nodes.some((node) => node.id === target);
+  /** A ticket's Show on map, waiting for this canvas to frame it (Tasks › Graph only). */
+  const revealAsked = useMapReveal();
 
   const hoverLineage = useMemo<Lineage | null>(
     () => (hovered ? lineageFrom(index, hovered) : null),
@@ -1337,6 +1374,7 @@ export function GraphCanvas({
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />
           {/* A read-only canvas, and a Map inside another page, frame what they draw whenever its shape changes. */}
+          {tasks ? <RevealOnMap asked={revealAsked} selected={session.selection?.ref ?? null} target={hasTarget ? target : null} /> : null}
           {!tasks ? <FitOnShape signature={lanes ? `${signature}|lanes:${lanes.lanes.length}:${lanes.checkpointEdges.length}` : signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} whole={lanes !== null} /> : null}
           {ticket ? null : (
           <MiniMap

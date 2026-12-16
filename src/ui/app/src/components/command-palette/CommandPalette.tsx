@@ -68,6 +68,7 @@ import { useLabs } from "@/lib/labs";
 import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
 import { openAllWorkspacesDoor, openCreateIssue, openLinkExternal, openProjectDialog, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
 import { openFeaturesLens } from "@/lib/features-lens";
+import { openRecordPage } from "@/lib/record-page";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { pageName } from "@/lib/unified-views";
 import { useWorkspaceAttention } from "@/components/nav/nav-shared";
@@ -235,9 +236,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     () =>
       rankIssues(rows, query).map(({ row }) => ({
         row,
-        command: issueCommand(row, session.mode === "hub"),
+        command: issueCommand(row, session.mode === "hub", unified),
       })),
-    [rows, query, session.mode],
+    [rows, query, session.mode, unified],
   );
 
   /**
@@ -370,7 +371,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       const next: CommandAction = command.action;
       switch (next.type) {
         case "open":
-          session.open(next.workspace, next.ref);
+          if (next.page) openRecordPage(session, next.workspace, next.ref);
+          else session.open(next.workspace, next.ref);
           close();
           return;
         case "view":
