@@ -100,7 +100,8 @@ run 888bc3df-1f29-4ac7-bf25-4b7cc74ccf41  active  claude over issue APP-7
   continues: 1 workable in scope
 ```
 
-In the web UI, the **Autopilot** page lists every run and shows one in full: what
+In the web UI, the **Autopilot** page (`g` then `a` with the
+[unified workflow](unified-workflow.md) on) lists every run and shows one in full: what
 it is working on, its limits, each ticket it took and what is next, with **Pause**,
 **Resume** and **Stop**. The sidebar groups workers under their initiative.
 The **Autopilot** page counts each current leaf ticket once, excludes cancelled

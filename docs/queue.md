@@ -24,7 +24,8 @@ staple queue add APP-7      # then the audit log
 ```
 
 MCP: `enqueue_task`. In the web UI, open the **Queue** view and use *Add to queue*,
-or a row's `⋯` menu.
+or a row's `⋯` menu. With the [unified workflow](unified-workflow.md) on, a started
+feature's page has **Queue** too.
 
 ## 2. Read the order
 

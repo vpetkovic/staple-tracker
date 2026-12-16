@@ -158,7 +158,8 @@ comments:
 
 An agent reads the same ticket with MCP `get_task`, and `include_documents: true` adds
 the plan and worklog in one call. To see exactly what that call returns, open the
-ticket in the web UI and choose the **For agents** tab. It shows the payload with and
+ticket in the web UI and choose the **For agents** tab (a feature's page has it too, with
+the [unified workflow](unified-workflow.md) on). It shows the payload with and
 without documents, and what each costs in tokens, so you can check the ticket says
 what you think it says before you hand it over.
 

@@ -72,7 +72,7 @@ These are every registered setting today (`SETTING_DEFINITIONS`):
 | `filters.saved` | workspace | a JSON list of `{"name", "address"}` | `[]` | the web command palette |
 | `labs.<id>` | workspace | `true`, `false` | the experiment's `default` (`false`) | Settings → Labs, `staple labs on\|off\|reset <id> --person`, or `staple settings set labs.<id> <value> --person`; person-only, one per workspace experiment, generated from the [Labs registry](#labs) |
 
-This build ships no Labs experiment, so it registers no `labs.<id>` key yet.
+This build ships no workspace experiment, so it registers no `labs.<id>` key yet. Its one experiment, `unifiedWorkflow`, is a computer one, stored in `config.json` under `labs` (see [Labs](#labs)).
 
 A workspace key is refused on the config surface and a global key is refused
 on the workspace surface, each refusal naming the surface that does own it.
@@ -478,9 +478,16 @@ source of truth. The registry, its evaluator and the gate tables
 migration and no sync entity, so a device on an older build syncs a workspace whose
 members use experiments without knowing what they are.
 
-This build ships no experiment. Settings → Labs shows an empty state and
-`staple labs` says so. The rest of this section describes what happens once one
-is registered.
+This build ships one experiment, `unifiedWorkflow` (*Unified workflow*): computer
+scope, `experimental`, surfaces `ui` and `http`, `schemaImpact: none`, taking effect
+immediately. It gates the web UI's Tasks, Features and Milestones workflow
+([design/web-ui.md, "The unified workflow"](web-ui.md#the-unified-workflow)) and the
+route fields and parameters that serve it; the server reads it once per request and
+the page once per bootstrap. The CLI and MCP surfaces are not gated by it and answer
+the same either way. Graduating it follows the [flag lifecycle playbook](#flag-lifecycle-playbook): `graduated`
+with `graduatedIn`, after which a stored `labs.unifiedWorkflow` in `config.json` is
+kept as an unknown key and never read, and the code paths for the flag-off UI are
+removed in the same change.
 
 ### One scope per experiment
 

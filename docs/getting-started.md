@@ -85,7 +85,8 @@ rail reaches every other workspace on this computer. The UI runs until you press
 Ctrl-C, on port 4400 or a free port if that one is busy; run `staple open` again
 while it runs and it opens the same page instead of starting another. It shows the
 board, the ticket tree, dependencies and every ticket's plan, worklog and comments.
-[Tour](web-ui.md) covers each view.
+[Tour](web-ui.md) covers each view. To try the web UI organised as Tasks, Features and
+Milestones, turn on the [unified workflow](unified-workflow.md) in Settings → Labs.
 
 To add another repository later, run `staple` in it, or use **Add workspace** on the
 web UI's *Workspaces* page and pick its folder.

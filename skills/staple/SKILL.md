@@ -201,6 +201,10 @@ provider, and a link never changes the ticket's status.
   `get_setting` with `labs.<id>`, `staple labs --json`), never toggle them, never pass
   `--person` for them, and never set `STAPLE_LABS`. Do not retry; tell the person the exact
   enable path from `detail.enable` (such as `staple labs on <id> --person`) or Settings → Labs.
+- The web UI's unified workflow (`unifiedWorkflow`, a computer experiment) only changes how
+  the person's web UI is organised: there *Features* are ideas and epics and *Milestones* are
+  milestones that are not horizons. Kinds, commands and tools are unchanged; read *feature* in
+  a request as an idea or an epic and keep using `idea`, `epic` and `milestone`.
 - For an authorized autopilot run, call `continue_run` after each ticket and obey
   `take`, `wait` or `stop`. Do not turn ordinary ticket work into an unrequested run.
 - Cloud connection, restore, purge, device revocation and registry adoption are

@@ -10,7 +10,11 @@ Use the web UI to see the whole plan at once and steer it: what is ready, what i
 blocked, what agents hold and what needs you. It works on the same tickets as the
 CLI and MCP, so a change made anywhere shows up here within seconds.
 
-The screenshots show a demo workspace called `lumen` (prefix `LUM`).
+The screenshots show a demo workspace called `lumen` (prefix `LUM`), with the
+[unified workflow](unified-workflow.md) turned on: the rail lists Tasks, Features and
+Milestones. Where that experiment changes a page, this tour says so; with it off
+(the default) the rail lists *Graph* and *Plan* as their own pages and your projects
+under *Tasks*.
 
 ## 1. Open it
 
@@ -61,7 +65,9 @@ the name is in that workspace:
   *Autopilot* (live workers grouped by epic or milestone) and *Queue* (what agents
   take next);
 - *Tasks* with your projects under it, *Graph*, *Milestones* and *Plan* (when
-  planning is on).
+  planning is on). With the [unified workflow](unified-workflow.md) on, this part of
+  the rail is *Tasks*, *Features* (with up to four features in progress under it) and
+  *Milestones*; Graph is a lens of Tasks and projects are a filter.
 
 At the foot are the things about this computer: *Workspaces* (with an amber
 mark when one needs attention), *Usage*, *Integrations*,
@@ -86,6 +92,10 @@ holds the search field and **New task**.
 | `j` / `k` | next or previous task while one is open |
 | Escape | close what is open |
 
+The [unified workflow](unified-workflow.md#keys) adds `e` (new epic), `i` (capture an
+idea), `g` chords to go to a page, `1` to `9` for lenses and tabs, and Cmd/Ctrl+Enter to
+open a feature's or milestone's page.
+
 If the page loses touch with staple (the server stopped, or the network dropped),
 the counts and dots in the rail and on the phone's tab bar fade a little (the
 workspace list and the More sheet stay as they are), and the rail says
@@ -107,7 +117,10 @@ Every ticket, parents over children. Each row shows its status, what it waits on
 shows its progress.
 
 The **quick filters** (*My tasks*, *In progress*, *Blocked*, *High priority*),
-**Filter**, **Group**, **Sort** and search shape the list. Change a status from its
+**Filter**, **Group**, **Sort** and search shape the list. With the [unified
+workflow](unified-workflow.md#tasks-list-and-graph) on, **List | Graph** beside the
+page name switches to the graph with the same filters, and each row shows its horizon
+(`◇ Now`) and its milestone chip side by side. Change a status from its
 icon, and click a ticket to open it (step 7).
 
 To act on many tickets at once, select them: Space selects the focused row,
@@ -178,17 +191,23 @@ turning the notification on or off never changes what is on it.
 
 ## 5. Graph: how work depends on work
 
-![The Graph view: tickets as nodes inside their epics, with arrows from each ticket to the work waiting on it](../site/static/img/screens/graph-light.webp)
+![The graph: tickets as nodes inside their epics, with arrows from each ticket to the work waiting on it](../site/static/img/screens/graph-light.webp)
 
 Tickets that take part in a dependency, inside boxes for their epics, with an arrow
 from each ticket to the work that waits on it. Hover a ticket to light up the chain
-it waits on, and use the **Epics** picker to narrow the canvas.
+it waits on, and use the **Epics** picker to narrow the canvas. With the [unified
+workflow](unified-workflow.md#tasks-list-and-graph) on, the graph is *Tasks › Graph*
+(an old `?view=graph` link opens it), **List** shows the same edges as rows, and a
+feature's or milestone's page draws its own part of it on its **Map** tab.
 
 ## 6. Milestones: dated plans
 
 ![The Milestones view: one milestone as a section with its due date, progress bar and what is next, a Goal line, and its work in order with the first epic unfolded into its tickets](../site/static/img/screens/milestones-light.webp)
 
-Each open [milestone](milestones.md) is a section, in plan order. Its header gives
+Each open [milestone](milestones.md) is a section, in plan order. With the [unified
+workflow](unified-workflow.md#milestones-open-and-shipped) on, the page has **Open**
+and **Shipped** lenses, lists no horizons (they are on Features › Roadmap), and a
+milestone's name opens its own page. Its header gives
 the due date, a progress bar, what needs you (*Waiting for your approval*, *2
 blocked*, *behind*) and a line of facts ending in what comes next. Click the name
 to open the milestone's details. Its status, its due date and its place in the
@@ -241,7 +260,10 @@ beside them. **Show only** narrows every lens to the ideas that need you, are la
 started. An idea opens in the same panel as a task, with a Plan tab for its plan and only
 the actions its state offers, such as scaffolding a shaped idea into an epic and its tasks.
 Tasks also shows each task's horizon as a ◇ chip and can group and filter by it. See
-[Planning](plan.md).
+[Planning](plan.md). With the [unified workflow](unified-workflow.md#features-ideas-roadmap-and-timeline)
+on, Plan is called **Features**, its Horizons lens is **Roadmap**, it lists epics
+created directly (tagged *No plan*) beside ideas, and it works on *All workspaces*, a
+section per workspace.
 
 ## 7. Open a task
 
@@ -265,6 +287,10 @@ its work is edited. The tabs:
 When a ticket waits on your approval, a *Review gate* block sits above the tabs:
 approve all, approve some children, or send it back with a note
 ([Approval gates](approval-gates.md)).
+
+With the [unified workflow](unified-workflow.md#a-features-or-a-milestones-page) on, a
+feature's or a milestone's drawer has **Open page** (Cmd/Ctrl+Enter): its page fills
+the content card with its track, figures and tabs, and always opens on Overview.
 
 The open ticket is part of the address, so a link opens it directly:
 `?issue=APP-12`, or `?ws=app&issue=APP-12` to name its workspace. The ticket
@@ -415,9 +441,13 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   redirects. On *All workspaces* it shows
   only the workspaces where the experiment is on, with one line naming the ones it
   leaves out. This version has no such view yet.
+- **This version's experiment** is *Unified workflow*, under *This computer*: it
+  organises the web UI as Tasks, Features and Milestones. See [Tasks, Features and
+  Milestones](unified-workflow.md).
 
 ## Next
 
+- [Tasks, Features and Milestones](unified-workflow.md): the unified workflow experiment.
 - [Analytics](analytics.md): what the work delivered, the return on AI spend, and estimate accuracy.
 - [Budget and estimates](budget-and-estimates.md): estimating tickets, and the Usage view.
 - [Several repositories](hub.md): one page over every workspace.

@@ -44,6 +44,10 @@ surfaces that open on top of any of them.
 | [Task detail](#task-detail) | One issue: details, connections, documents, activity, the agent payload and time | Click or Enter on any row, node or reference |
 | [Settings](#settings) | Statuses, kinds, workflow settings, cloud, usage capture | *Settings* at the rail's foot and in More; the palette; `?settings` |
 
+With the `unifiedWorkflow` Labs experiment on, the rail's work zone is Tasks,
+Features and Milestones, Graph is a lens of Tasks and Plan is Features; see
+[The unified workflow](#the-unified-workflow).
+
 The command palette (`⌘K`), the New task dialog (`c`), the project dialog and
 the dependencies dialog also open over any view. **New task**
 (`components/CreateIssueDialog.tsx`) asks for the workspace (in hub mode),
@@ -2554,6 +2558,89 @@ the per-id rules so the category wins. Adding a status never needs a new token.
 Working on the app itself is a contributor path — dev server, rebuild loop, and
 the rest are in [CONTRIBUTING.md](https://github.com/vpetkovic/staple-tracker/blob/master/CONTRIBUTING.md).
 
+
+## The unified workflow
+
+The `unifiedWorkflow` Labs experiment ([configuration.md, "Labs"](configuration.md#labs);
+person guide [docs/unified-workflow.md](../docs/unified-workflow.md)) reorganises the
+page as three kinds of work: Tasks, Features and Milestones. It is a computer
+experiment, off by default, read once per request on the server (`unifiedWorkflowOn()`
+in `src/ui/server.ts`) and once per bootstrap in the page (`lib/unified-workflow.ts`:
+`unifiedWorkflowOn(bootstrap.labs)`, `useUnifiedWorkflow()`). It is fail-closed: an
+unknown or missing answer is off. **With it off, every rail, view, address, drawer,
+route and palette command is what it was without it**; each surface below has a
+flag-off test that pins that.
+
+It stores nothing and renames nothing. The view ids (`tree`, `plan`, `milestones`,
+`graph`), the plan-lens ids (`ideas`, `horizons`, `timeline`), localStorage keys, kinds
+and CLI/MCP commands are unchanged; only labels, layout and routing change.
+
+**Rail and registry.** `components/nav/nav-model.ts` swaps `NAV_GROUPS` for
+`UNIFIED_NAV_GROUPS`: the work zone is `WORK_VIEWS` (`lib/unified-views.ts`) — Tasks,
+Features (the `plan` view, labelled by `viewLabelFor`) and Milestones. Graph and the
+project sub-rows have no rows. Features carries `subItems: "features"`, the features in
+progress from `GET /api/plan?summary=started` (at most four, with a count of the rest),
+read only while the experiment is on. The narrow rail, the phone More sheet and the
+palette (`components/command-palette/commands.ts`, with old names as aliases: Plan,
+Graph, Horizons, Initiative) follow the same model.
+
+**Lenses in the page-name row.** `components/nav/LensControl.tsx` draws a page's
+lenses beside its name, or in `[data-phone-header-slot]` on a phone: List | Graph on
+Tasks, Ideas | Roadmap | Timeline on Features (`views/plan/FeaturesLensControl.tsx`),
+Open | Shipped on Milestones (`views/milestones/milestones-lens.ts`). `1` to `9` pick
+one. Tasks › Graph is the `graph` view written as `?view=tasks&lens=graph`
+(`withShellState` in `lib/session-url.ts`); List and Graph share one filter scope
+(`filterScopeView`), the checked rows and the open ticket.
+
+**Addresses.** Old addresses keep landing (`test/ui-legacy-urls.test.ts`):
+
+| Address | With the experiment on |
+| --- | --- |
+| `?view=graph[&graph=…][&issue=…]` | Rewritten in place to `?view=tasks&lens=graph`, the layout, ticket and filters kept; no extra history entry |
+| `?view=plan[&plan-lens=horizons]` | Features (on Roadmap); the address keeps `view=plan` |
+| `?view=milestones&focus=<horizon>` | Corrected once, after reading the record (`GET /api/issue`, a `horizonPlan`), to `?view=plan&plan-lens=horizons&focus=<horizon>`, replacing the entry so Back does not bounce. Only the address the page opened on is read |
+| `?view=milestones&focus=<milestone>` | Lands on the milestone, switching Open/Shipped to the lens that shows it |
+| `?view=tasks&project=<id>` | The Project filter, as before |
+| `?issue=I-APP-3` | The epic the idea became, on one workspace or All workspaces |
+
+**Row cues.** `/api/issues` names a row's horizon and its milestones as two axes
+(`horizonsOf(…, { decoupled: true })`, `milestonesOf`): `◇ <horizon>` and a bordered
+signpost chip (`+N` for more). A flow stage cue is drawn only when a row carries one.
+
+**Record page.** A feature's or milestone's page is the open ticket shown as a page,
+`?issue=<ref>&page=full&tab=<id>` (`lib/record-page.ts`, `detail/record/`). It renders
+inside the content card, always opens on Overview, keeps its tabs sticky under the top
+bar, and draws its track, band and tabs from `detail/record/record-model.ts`. The
+tabs come from `PAGE_TABS` in `detail/tabs/registry.ts` and load lazily like the
+drawer's. A milestone's Streams, Sources, Readiness and lanes appear only when the data
+the API exposes calls for them (progressive disclosure, `detail/record/milestone/`).
+Open page, Cmd/Ctrl+Enter, Back to drawer, Escape and Back go through the overlay
+entries of `lib/back-to-close.ts`. `D` toggles the 296px Details panel, open by default
+from 1680px (`detail/record/details-pref.ts`). With the experiment off, `page=full` is
+ignored and the drawer's own expanded mode is unchanged.
+
+**Graph.** One component draws Tasks › Graph, ticket Connections and the Map tab.
+`GET /api/graph?root=<ref>` scopes it to a feature or milestone
+(`src/core/scoped-graph.ts`): its work, planned breakdown rows that are not tickets
+yet, and the work one edge outside. The line style says what an edge holds, a tile on
+the far node marks another workspace, and amber is kept for an edge behind its source.
+Off, `root` is ignored.
+
+**Routes.** Every field and parameter added for the workflow is read only while it is
+on: `/api/plan` (`scope=all`, `summary=started`, plain epics as features with
+`plan: null`), `/api/milestones` (horizons left out), `/api/issues` (the two axes),
+`/api/graph` (`root`). `test/unified-workflow-flag.test.ts` pins their flag-off
+answers byte for byte.
+
+**Keys.** `lib/go-keys.ts` adds the `G` chords (`G I`, `G A`, `G Q`, `G T`, `G F`,
+`G M`); the split **New task** button (`components/nav/CreateMenu.tsx`) adds `E` (new
+epic) and `I` (capture an idea), and `C` still creates a task in one step.
+
+**Graduation** follows the [flag lifecycle playbook](configuration.md#graduate-an-experiment):
+the checks that read the flag go in the same release, and with them the flag-off
+branches above (`NAV_GROUPS`, the Graph and Plan rail rows, Projects in the rail, the
+drawer's expanded mode for features and milestones). The view ids and addresses stay,
+so the redirects in the table keep working.
 
 ## Plan navigation and horizon cues
 

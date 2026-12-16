@@ -150,6 +150,16 @@ can be decided now, or whether the work belongs in the idea flow. Do not execute
 the row as written, and never brief a worker to commit plan files to the
 repository.
 
+### Features and Milestones in the web UI
+
+The person may turn on the web UI's **unified workflow** (`unifiedWorkflow`, a Labs
+experiment on their computer; only a person turns it on or off). It changes only how
+their web UI is organised: there, *Features* are ideas and epics (an epic created
+directly reads *No plan*), *Milestones* are milestones that are not horizons, and Graph
+is a lens of Tasks. Kinds, commands, tools and their answers are the same either way,
+so keep using `idea`, `epic` and `milestone` on the CLI and over MCP, and read
+*feature* in a person's request as an idea or an epic.
+
 ## The loop
 
 1. `staple queue next --actor <name> --json` — the one actionable leaf, in

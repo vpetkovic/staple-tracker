@@ -341,6 +341,16 @@ membership and no hierarchy change, and writes nothing"*;
 `contract-milestones.test.ts` — *"the preview and the commit name the same
 changes on every surface"*.)
 
+### In the unified workflow
+
+With the `unifiedWorkflow` Labs experiment on, the web UI reads membership on two axes without
+changing what is stored: a row's horizon (`PlanStore.horizonsOf(…, { decoupled: true })`) and its
+plain milestones (`MilestoneStore.milestonesOf`), so a member put in a plain milestone still shows
+the horizon above it. `/api/milestones` lists milestones only (`list({ horizons: false })`).
+Membership itself, progress, the queue's expansion, status derivation and gate holders read
+`MILESTONE_MEMBERSHIP` exactly as below. The milestone page and its progressive disclosure
+(streams, sources, Readiness) are described in [web-ui.md](web-ui.md#the-unified-workflow).
+
 ## Order: sparse ranks and a per-milestone revision
 
 Members are ordered by `rank` within their milestone, and the encoding is the

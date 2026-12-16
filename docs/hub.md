@@ -85,7 +85,8 @@ web          ◌  WEB-1     backlog     Reset password page
 name. Run `staple inbox` inside one repository for its ready and blocked split.
 `staple open` serves the [web UI](web-ui.md) over every workspace, and opens on
 the one you ran it in: the name at the top of the rail switches between them, and
-*All workspaces* shows Tasks, Queue, Graph and Milestones across all of them.
+*All workspaces* shows Tasks, Queue, Graph and Milestones across all of them (with the
+[unified workflow](unified-workflow.md) on, Features too, a section per workspace).
 [Analytics](analytics.md) reads every workspace too, with its own workspace filter.
 A workspace added from the CLI or another tab appears on an open page within a few
 seconds, and one removed from the list goes, without restarting the server.
@@ -152,7 +153,8 @@ staple checkout WEB-1 --override -m "the email is live in staging"
 ```
 
 The link also shows in the task detail in the web UI, in `get_task` over MCP (as
-`crossBlockers`), and in the Graph, drawn dashed. A link that would close a loop,
+`crossBlockers`), and in the Graph, drawn dashed (with the unified workflow on, a tile
+on the far node names the other workspace instead). A link that would close a loop,
 through other links or through either repository's own `--blocked-by` edges, is
 refused, and so is a local edge that would close one through a link. The local
 edges of a repository that is not on this machine cannot be seen, so a loop

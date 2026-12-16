@@ -111,8 +111,15 @@ Statuses and kinds are workspace settings too, with their own commands:
 
 Labs holds features you can try before they are part of staple for everybody. Each
 experiment is off until a person turns it on, and turning one off hides it again and
-keeps everything it made. This version of staple has none yet, so Labs shows an empty
-page; experiments arrive with later releases.
+keeps everything it made. This version has one:
+
+| Experiment | Id | Where | What it does |
+|---|---|---|---|
+| Unified workflow | `unifiedWorkflow` | This computer | Organises the web UI as Tasks, Features and Milestones, with Graph, Roadmap and Timeline as lenses and a page for each feature and milestone ([Tasks, Features and Milestones](unified-workflow.md)). The CLI and MCP are unchanged |
+
+When an experiment graduates it becomes part of staple for everybody: Labs lists it
+under *No longer experiments*, its switch goes away and a value stored for it is no
+longer read. One that is retired is off for everybody, listed the same way.
 
 An experiment belongs to one of two places, and Labs shows both:
 
