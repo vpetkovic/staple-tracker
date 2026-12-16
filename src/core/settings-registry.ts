@@ -49,6 +49,7 @@ import { mappingProblem } from "./integrations/mapping-format.js";
 import { DEFAULT_DISCOVERY_PATHS, discoveryPathsProblem } from "./plan-discovery-paths.js";
 import { COST_MODEL_KEYS, DEFAULT_COST_MODEL, costModelPartProblem, type CostModelPart } from "./analytics/cost-model.js";
 import { savedFiltersProblem } from "./saved-filters.js";
+import { OPEN_DESTINATIONS, tailnetUrlProblem, type OpenDestinationPreference } from "./ui-destinations.js";
 import { LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labFlagIdFromKey, labFlagKey, labFlagsFor, labsEnvironment, onLabFlagRegistered, type LabFlagDefinition } from "./labs-registry.js";
 
 
@@ -76,7 +77,15 @@ export type SettingSensitivity = "normal" | "sensitive";
 export type SettingSchema =
   | { type: "boolean" }
   | { type: "integer"; min?: number; max?: number }
-  | { type: "string"; pattern?: RegExp; patternHint?: string; /** A structured string: why the value is unacceptable, or null. */ validate?: (value: string) => string | null }
+  | {
+      type: "string";
+      pattern?: RegExp;
+      patternHint?: string;
+      /** A structured string: why the value is unacceptable, or null. */
+      validate?: (value: string) => string | null;
+      /** A refusal never repeats the value: a rejected one may hold a credential, and refusals reach MCP results. */
+      quiet?: true;
+    }
   | { type: "enum"; values: readonly string[] }
   | { type: "kindAppearance" }
   /**
@@ -544,6 +553,45 @@ const definitions: SettingDefinition[] = [
     },
     configKey: "openScope",
   },
+  {
+    key: "machine.tailnetUrl",
+    category: "machine",
+    scope: "global",
+    schema: {
+      type: "string",
+      validate: tailnetUrlProblem,
+      patternHint: "empty, or an http(s) address other computers on your tailnet reach, without a token, query or fragment",
+      quiet: true,
+    },
+    default: "",
+    version: 1,
+    sensitivity: "normal",
+    ui: {
+      label: "Tailnet address",
+      description:
+        "Where Open in Staple on an agent's card goes from another device, such as https://studio.example.ts.net/. Empty keeps the links on this computer's local port. The browser signs in; no token is stored here.",
+      control: "text",
+      order: 70,
+    },
+    configKey: "tailnetUrl",
+  },
+  {
+    key: "machine.openDestination",
+    category: "machine",
+    scope: "global",
+    schema: { type: "enum", values: OPEN_DESTINATIONS },
+    default: "ask" satisfies OpenDestinationPreference,
+    version: 1,
+    sensitivity: "normal",
+    ui: {
+      label: "Open in Staple goes to",
+      description:
+        "Which address an agent's card opens without asking when a tailnet address is set: ask (the reader chooses), local, or tailnet. STAPLE_UI_URL, when set, overrides both.",
+      control: "select",
+      order: 80,
+    },
+    configKey: "openDestination",
+  },
   ...labFlagsFor("workspace").filter(isActiveLabFlag).map(labSettingDefinition),
 ];
 
@@ -722,8 +770,9 @@ export function validateSettingValue<T>(
   field: string = definition.key,
 ): T {
   const schema = definition.schema;
+  const quiet = schema.type === "string" && schema.quiet === true;
   const refuse = (expected: string): never => {
-    throw new StapleError("validation", `${where}: "${field}" must be ${expected}, got ${JSON.stringify(value)}`);
+    throw new StapleError("validation", `${where}: "${field}" must be ${expected}${quiet ? " (the value is not repeated)" : `, got ${JSON.stringify(value)}`}`);
   };
   switch (schema.type) {
     case "boolean":

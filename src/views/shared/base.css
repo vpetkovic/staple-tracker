@@ -21,6 +21,18 @@
   --view-radius-sm: var(--border-radius-sm, 6px);
   --view-font: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
   --view-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  /* Tones, shared by every card (each view used to declare its own copy). */
+  --view-success: var(--color-text-success, light-dark(#15803d, #4ade80));
+  --view-warning: var(--color-text-warning, light-dark(#a16207, #facc15));
+  --view-info: var(--color-text-info, light-dark(#1d4ed8, #93c5fd));
+  --view-warning-bg: var(--color-background-warning, light-dark(#fef9c3, #3a3212));
+  --view-warning-border: var(--color-border-warning, light-dark(#fde68a, #5c4d16));
+  --view-success-border: var(--color-border-success, light-dark(#bbf7d0, #1d4d2c));
+  --view-danger-bg: var(--color-background-danger, light-dark(#fee2e2, #3b1616));
+  --view-danger-border: var(--color-border-danger, light-dark(#fecaca, #602424));
+  --view-inverse-bg: var(--color-background-inverse, var(--view-text));
+  --view-inverse-text: var(--color-text-inverse, var(--view-bg-raised));
+  --view-merged: light-dark(#7c3aed, #a78bfa);
 }
 
 *,
@@ -88,9 +100,16 @@ body {
 }
 
 .view-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   font: inherit;
   font-size: 12px;
-  padding: 5px 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+  padding: 4px 10px;
   border-radius: var(--view-radius-sm);
   border: 1px solid var(--view-border-strong);
   background: var(--view-bg-raised);
@@ -110,4 +129,681 @@ body {
 .view-button:disabled {
   cursor: default;
   opacity: 0.6;
+}
+
+.view-button-primary {
+  border-color: var(--view-inverse-bg);
+  background: var(--view-inverse-bg);
+  color: var(--view-inverse-text);
+  font-weight: 500;
+}
+
+.view-button-primary:hover {
+  background: var(--view-inverse-bg);
+  opacity: 0.88;
+}
+
+/* A secondary action in a row: reads as text until it is pointed at. */
+.view-button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--view-text-muted);
+}
+
+.view-button-quiet:hover {
+  border-color: var(--view-border-strong);
+  color: var(--view-text);
+}
+
+/*
+ * The compact card: flat rows on thin dividers, the same tools in the bar of every card,
+ * secondary detail folded into disclosures that open without a tool call, and a tinted
+ * area only for what needs the person. Width rules are container queries on the card, so
+ * a 360px frame and a desktop frame read the same markup.
+ */
+.card-compact {
+  container: card / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.card-compact p,
+.card-compact h1,
+.card-compact h2,
+.card-compact ul,
+.card-compact ol,
+.card-compact dl,
+.card-compact dd {
+  margin: 0;
+  padding: 0;
+}
+
+.card-compact ul,
+.card-compact ol {
+  list-style: none;
+}
+
+.view-ref {
+  font-family: var(--view-mono);
+  font-size: 12px;
+  color: var(--view-text-muted);
+  white-space: nowrap;
+}
+
+.view-nowrap {
+  white-space: nowrap;
+}
+
+/* Time past the estimate: red text, never a bar. */
+.view-over {
+  color: var(--view-danger);
+}
+
+.view-icon,
+.view-mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.view-mark {
+  margin-top: 2.5px;
+  color: var(--view-text-muted);
+}
+
+.view-mark[data-tone="decision"] {
+  color: var(--view-warning);
+}
+
+.view-mark[data-tone="blocked"],
+.view-mark[data-tone="failed"] {
+  color: var(--view-danger);
+}
+
+.view-mark[data-tone="active"] {
+  color: var(--view-info);
+}
+
+.view-mark[data-tone="done"] {
+  color: var(--view-success);
+}
+
+/* The bar: what the card is on the left, its tools on the right. */
+.card-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.card-bar-lead {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.card-name {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.card-tools {
+  flex: none;
+  max-width: 100%;
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-title {
+  margin-top: -4px !important;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: -4px !important;
+  font-size: 12px;
+  color: var(--view-text-muted);
+}
+
+.card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--view-border);
+  font-size: 12px;
+  color: var(--view-text-muted);
+}
+
+/* A narrow card drops the words a tool can lose; the accessible name keeps them. */
+.wide-only {
+  display: none;
+}
+
+@container card (min-width: 520px) {
+  .wide-only {
+    display: inline;
+  }
+}
+
+.view-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 9px 1px 6px;
+  border: 1px solid var(--view-border);
+  border-radius: 999px;
+  background: var(--view-bg-raised);
+  color: var(--view-text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.view-status .view-mark {
+  width: 12px;
+  height: 12px;
+  margin-top: 0;
+}
+
+.view-badge {
+  flex: none;
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--view-inverse-bg);
+  color: var(--view-inverse-text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  vertical-align: 1px;
+}
+
+/* The snapshot time is the refresh control: its label is when the card was read. */
+.view-snap {
+  color: var(--view-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.view-snap-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--view-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Groups and rows. */
+.view-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.view-group + .view-group,
+.view-group + .view-more,
+.view-more + .view-more,
+.view-more + .view-group,
+.view-hero + .view-group,
+.view-hero + .view-more {
+  padding-top: 10px;
+  border-top: 1px solid var(--view-border);
+}
+
+.view-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.view-count,
+.view-aside {
+  font-weight: 400;
+  color: var(--view-text-muted);
+}
+
+.view-rows {
+  margin: 0 -6px !important;
+}
+
+.view-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: start;
+  padding: 6px;
+  border-radius: var(--view-radius-sm);
+}
+
+.view-row + .view-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 6px auto;
+  border-top: 1px solid var(--view-border);
+}
+
+.view-ordinal {
+  margin-top: 1px;
+  color: var(--view-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.view-row-head {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.view-row-title {
+  font-weight: 500;
+}
+
+.view-row[data-quiet] .view-row-title {
+  font-weight: 400;
+}
+
+.view-row-meta {
+  grid-column: 2 / -1;
+  min-width: 0;
+  margin-top: 1px !important;
+  font-size: 12px;
+  color: var(--view-text-muted);
+}
+
+.view-row-meta strong {
+  font-weight: 500;
+  color: var(--view-text);
+}
+
+.view-row-act {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 19px;
+}
+
+/* Wide: one line per row, the detail column lined up down the group like a table. */
+@container card (min-width: 520px) {
+  .view-rows:not(.view-rows-stacked) {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 43%) minmax(0, 1fr) auto;
+    column-gap: 10px;
+  }
+
+  .view-rows:not(.view-rows-stacked) > .view-row {
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+  }
+
+  .view-rows:not(.view-rows-stacked) .view-row-meta {
+    grid-column: 3;
+    grid-row: 1;
+    margin-top: 0 !important;
+  }
+
+  .view-rows:not(.view-rows-stacked) .view-row-act {
+    grid-column: 4;
+  }
+
+  .view-rows:not(.view-rows-stacked) .view-mark,
+  .view-rows:not(.view-rows-stacked) .view-ordinal {
+    margin-top: 0;
+  }
+}
+
+/* The hero: the one item the card is about (the queue's next ticket). */
+.view-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: center;
+  padding: 9px 11px;
+  border: 1px solid var(--view-border-strong);
+  border-radius: var(--view-radius-sm);
+  background: var(--view-bg-raised);
+}
+
+.view-hero-head {
+  grid-column: 1;
+}
+
+.view-hero-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.view-hero-meta {
+  grid-column: 1;
+  font-size: 12px;
+  color: var(--view-text-muted);
+}
+
+.view-hero > .view-row-act {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+}
+
+/* The band: the one tinted region, for what needs the person. */
+.view-band {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--view-border);
+  border-radius: var(--view-radius-sm);
+  background: var(--view-bg-raised);
+}
+
+.view-band[data-tone="warning"] {
+  border-color: var(--view-warning-border);
+  background: var(--view-warning-bg);
+}
+
+.view-band[data-tone="danger"] {
+  border-color: var(--view-danger-border);
+  background: var(--view-danger-bg);
+}
+
+.view-band-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.view-band-line > .view-icon {
+  margin-top: 2.5px;
+}
+
+.view-band[data-tone="warning"] .view-band-line > .view-icon {
+  color: var(--view-warning);
+}
+
+.view-band[data-tone="success"] .view-band-line > .view-icon {
+  color: var(--view-success);
+}
+
+.view-band-detail {
+  font-size: 12px;
+  color: var(--view-text-muted);
+}
+
+.view-band[data-tone="warning"] .view-band-detail {
+  color: var(--view-text);
+  opacity: 0.82;
+}
+
+.view-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Disclosure: a native <details>, so Enter and Space open it and nothing is read to do it. */
+.view-more > summary {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  list-style: none;
+  border-radius: var(--view-radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.view-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.view-more > summary:focus-visible {
+  outline: 2px solid var(--view-ring);
+  outline-offset: 1px;
+}
+
+.view-more > summary .view-count,
+.view-more > summary .view-aside {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.view-more > summary .view-caret {
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  color: var(--view-text-muted);
+  transition: transform 120ms;
+}
+
+.view-more[open] > summary .view-caret {
+  transform: rotate(180deg);
+}
+
+.view-more[open] > summary .view-aside {
+  visibility: hidden;
+}
+
+.view-more-body {
+  padding-top: 2px;
+}
+
+.view-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--view-ring);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.view-link:hover {
+  text-decoration: underline;
+}
+
+.view-link:focus-visible {
+  outline: 2px solid var(--view-ring);
+  outline-offset: 2px;
+}
+
+/* Facts and figures. */
+.view-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  font-size: 12px;
+}
+
+.view-facts dt {
+  color: var(--view-text-muted);
+}
+
+.view-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  border-block: 1px solid var(--view-border);
+}
+
+.view-stat {
+  padding: 7px 10px 7px 0;
+}
+
+.view-stat:nth-child(even) {
+  padding-left: 10px;
+  border-left: 1px solid var(--view-border);
+}
+
+.view-stat:nth-child(n + 3) {
+  border-top: 1px solid var(--view-border);
+}
+
+.view-stat dt {
+  font-size: 11px;
+  color: var(--view-text-muted);
+}
+
+.view-stat dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.view-stat dd small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--view-text-muted);
+}
+
+.view-stat dd.view-over,
+.view-stat dd small.view-over {
+  color: var(--view-danger);
+}
+
+@container card (min-width: 520px) {
+  .view-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .view-stat:nth-child(n) {
+    padding-left: 12px;
+    border-left: 1px solid var(--view-border);
+    border-top: 0;
+  }
+
+  .view-stat:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+.view-field {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--view-border-strong);
+  border-radius: var(--view-radius-sm);
+  background: var(--view-bg-raised);
+  color: var(--view-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+textarea.view-field {
+  min-height: 62px;
+  resize: vertical;
+}
+
+.view-field:focus-visible {
+  outline: 2px solid var(--view-ring);
+  outline-offset: 1px;
+}
+
+/* A phone-width card: field text is 16px, so focusing it never zooms the page. */
+@container card (max-width: 480px) {
+  .view-field {
+    font-size: 16px;
+  }
+}
+
+.view-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--view-text-muted);
+}
+
+.view-note .view-icon {
+  margin-top: 2px;
+}
+
+.view-note[data-tone="ok"] .view-icon {
+  color: var(--view-success);
+}
+
+.view-note[data-tone="error"] {
+  color: var(--view-danger);
+}
+
+/*
+ * Touch: every control keeps its drawn size and gets a 44px target through an invisible
+ * hit area; list rows are at least 44px tall; field text never zooms the page.
+ */
+@media (pointer: coarse) {
+  .view-button::after,
+  .view-link::after,
+  .view-more > summary::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  .card-tools {
+    gap: 8px;
+  }
+
+  .view-row {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .view-field {
+    font-size: 16px;
+  }
+}
+
+/* A note that took focus after its control went away. */
+[data-focus-fallback]:focus-visible {
+  outline: 2px solid var(--view-ring);
+  outline-offset: 2px;
+  border-radius: 3px;
 }

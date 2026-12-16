@@ -1309,6 +1309,29 @@ const subtreePullRequestShape = linkedPullRequestShape.extend({
 const subtreePullRequestsDescription =
   "A parent's pull requests and every descendant's, done and cancelled ones included: its own first, then its descendants' in tree order, each once with the tickets it is linked on";
 
+/** Where Open in Staple may go for one item (core/ui-destinations.ts): every destination's link and the one used without asking. */
+const openDestinationsShape = z
+  .object({
+    preferred: z
+      .enum(["configured", "local", "tailnet"])
+      .nullable()
+      .describe("The option url carries: configured (STAPLE_UI_URL), local or tailnet; null when the reader chooses or there is none"),
+    reason: z
+      .enum(["off", "invalid", "choose", "unconfigured"])
+      .nullable()
+      .describe("Why nothing is preferred: off (STAPLE_UI_URL=off), invalid (an unusable STAPLE_UI_URL or config.json), choose (local and tailnet, no preference), unconfigured (tailnet preferred, no tailnet address); null when one is"),
+    options: z
+      .array(
+        z.object({
+          id: z.enum(["configured", "local", "tailnet"]),
+          url: z.string().describe("This item's deep link there. Never carries a credential, token, signed query or fragment"),
+          loopback: z.boolean().describe("True for a loopback address, which opens only on the computer running Staple"),
+        }),
+      )
+      .describe("Every destination, tailnet before local; [] when the link is off or unusable"),
+  })
+  .describe("This item's link on every Open in Staple destination this machine is configured with");
+
 /** The ticket card. show_ticket answers with it; checkout_task and the from-view gate tools carry it too, so the view never reads it back. */
 const ticketCardShape = {
   workspace: z.string().describe("The workspace slug: the web UI's ws parameter"),
@@ -1354,10 +1377,14 @@ const ticketCardShape = {
   url: z
     .string()
     .nullable()
-    .describe("The web UI deep link, <base>?ws=<slug>&issue=<REF>. The base is STAPLE_UI_URL, else the configured UI port on 127.0.0.1; null when STAPLE_UI_URL=off"),
+    .describe(
+      "The web UI deep link on the preferred destination, <base>?ws=<slug>&issue=<REF>. The base is STAPLE_UI_URL, else the configured UI port on 127.0.0.1 or the tailnet address (config tailnetUrl) as config openDestination picks; null when STAPLE_UI_URL=off or unusable, or when both are configured and the reader chooses",
+    ),
+  destinations: openDestinationsShape,
   actions: z.object({ approve: z.boolean(), requestChanges: z.boolean() }),
   pullRequests: z.array(linkedPullRequestShape).describe("The ticket's own linked pull requests, newest link last; [] when none"),
   subtreePullRequests: z.array(subtreePullRequestShape).nullable().describe(`${subtreePullRequestsDescription}; null on a ticket with no children`),
+  asOf: z.string().describe("When the card was read: the snapshot time the card shows as its Refresh control"),
 };
 type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof ticketCardShape>>>, Published<TicketCard>>>;
 
@@ -1438,6 +1465,10 @@ const queueLanesShape = {
     })
     .describe("Each lane's full length in tickets (gates: how many gates hold the gated ones); a lane carries at most 20 entries"),
   asOf: z.string(),
+  url: z
+    .string()
+    .nullable()
+    .describe("The web UI's queue page for this workspace, <base>?ws=<slug>&view=queue, the base as on show_ticket; null when STAPLE_UI_URL=off"),
 };
 type _QueueLanesShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<typeof queueLanesShape>>, QueueLanes>>;
 
@@ -4832,7 +4863,7 @@ server.registerTool(
   "show_ticket",
   {
     description:
-      "Show one ticket to the person in the thread: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer, estimate against time spent, and a link to it in the web UI. In a host with MCP Apps it renders as the ticket card, whose Approve and Request changes buttons (shown while a gate is pending) are the person's: the host asks them first and the decision is recorded under their name, not yours, marked as from the card. To decide a gate yourself, call approve_task or request_changes. Any other host gets the same facts as text. Display only. Call it once right after you claim a ticket with the CLI (staple checkout); do not follow checkout_task with it, since that claim already drew this card. Call it when work waits on the person (a ticket you hand on for review, a parent you gate), and when a person asks to see a ticket. Not for reading a ticket yourself: get_task has the full context.",
+      "Show one ticket to the person in the thread: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer, estimate against time spent, and a link to it in the web UI. In a host with MCP Apps it renders as the ticket card, with the decision beside the criteria and the snapshot time as a Refresh button; its Approve and Request changes buttons (shown while a gate is pending) are the person's: the host asks them first and the decision is recorded under their name, not yours, marked as from the card. To decide a gate yourself, call approve_task or request_changes. Any other host gets the same facts as text. Display only. Call it once right after you claim a ticket with the CLI (staple checkout); do not follow checkout_task with it, since that claim already drew this card. Call it when work waits on the person (a ticket you hand on for review, a parent you gate), and when a person asks to see a ticket. Not for reading a ticket yourself: get_task has the full context.",
     inputSchema: { ref: refSchema, ws: wsSchema },
     outputSchema: { ticket: z.object(ticketCardShape) },
     annotations: { title: "Show ticket", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -4848,6 +4879,15 @@ server.registerTool(
     }
   },
 );
+
+/** One entry of a progress timeline. */
+const progressEntryShape = z.object({
+  kind: z.enum(["started", "milestone", "paused", "resumed", "interrupted", "ended", "comment"]),
+  at: z.string(),
+  actor: z.string().nullable(),
+  text: z.string().describe("A milestone's label, a comment's first line, or what happened"),
+  detail: z.string().nullable().describe("What a milestone points at: a comment's first line, or document <key> r<n>"),
+});
 
 const progressShape = {
   workspace: z.string().describe("The workspace slug: the web UI's ws parameter"),
@@ -4869,23 +4909,19 @@ const progressShape = {
     })
     .nullable(),
   timeline: z
-    .array(
-      z.object({
-        kind: z.enum(["started", "milestone", "paused", "resumed", "interrupted", "ended", "comment"]),
-        at: z.string(),
-        actor: z.string().nullable(),
-        text: z.string().describe("A milestone's label, a comment's first line, or what happened"),
-        detail: z.string().nullable().describe("What a milestone points at: a comment's first line, or document <key> r<n>"),
-      }),
-    )
+    .array(progressEntryShape)
     .describe("The attempt's milestones, other transitions and the comments posted while it ran, oldest first; the newest 20"),
   earlier: z.number().int().describe("How many older timeline entries were left out"),
+  latestMilestone: progressEntryShape
+    .nullable()
+    .describe("The newest milestone, even when later entries pushed it out of timeline; null before the first"),
   milestoneCount: z.number().int(),
   timing: z.object({ estimatedSeconds: z.number().nullable(), elapsedSeconds: z.number().nullable() }),
   lastActivityAt: z.string().nullable(),
   live: z.boolean().describe("True while an attempt is open (running or paused)"),
   asOf: z.string(),
-  url: z.string().nullable().describe("The web UI deep link, as on show_ticket; null when STAPLE_UI_URL=off"),
+  url: z.string().nullable().describe("The web UI deep link on the preferred destination, as on show_ticket; null when STAPLE_UI_URL=off or the reader chooses"),
+  destinations: openDestinationsShape,
 };
 type _ProgressShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<typeof progressShape>>, TicketProgress>>;
 
@@ -4893,7 +4929,7 @@ server.registerTool(
   "show_progress",
   {
     description:
-      "Show a person, in the thread, how one ticket's current attempt is going: status, the attempt and its agent, a timeline of the milestones recorded with record_attempt_event (and the comments posted while it runs), estimate against time spent, and the last activity. In a host with MCP Apps it renders as the progress view, which shows the progress as of this call; its Refresh button reads it again when the person clicks it. Any other host gets the status and the milestones as text. Display only. Call it after you record a milestone, unless you already showed this ticket's progress since the person last wrote (they can refresh that view), and when a person asks how a ticket is going or wants to watch it. Do not call it in a loop to keep a view current.",
+      "Show a person, in the thread, how one ticket's current attempt is going: status, the attempt and its agent, a timeline of the milestones recorded with record_attempt_event (and the comments posted while it runs), estimate against time spent, and the last activity. In a host with MCP Apps it renders as the progress card, which leads with the newest milestone and shows the progress as of this call; its snapshot time is the Refresh button, which reads it again when the person clicks it. Any other host gets the status and the milestones as text. Display only. Call it after you record a milestone, unless you already showed this ticket's progress since the person last wrote (they can refresh that view), and when a person asks how a ticket is going or wants to watch it. Do not call it in a loop to keep a view current.",
     inputSchema: { ref: refSchema, ws: wsSchema },
     outputSchema: { progress: z.object(progressShape) },
     annotations: { title: "Show progress", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -4966,7 +5002,7 @@ server.registerTool(
   "show_queue",
   {
     description:
-      "Show a person the pickup queue in the thread, in lanes: Ready in pickup order (the first is what next_task answers), Gated with the gate's owner, and In progress with who holds each ticket and how its attempt is going; blocked work is counted. Under queue.policy strict it shows the one row checkout_task accepts now. In a host with MCP Apps it renders as the queue view: Take on a ready row posts \"Work <REF>\" into the thread as the person's message (the host asks them first), and Approve on a gated row is the person's: the host asks them first and the approval is recorded under their name, marked as from the queue. Any other host gets the lanes as text. Display only: call it when a person asks what is in the queue, what to work on next, or what is waiting on them; to pick work for yourself call next_task.",
+      "Show a person the pickup queue in the thread, in lanes: Ready in pickup order (the first is what next_task answers), Gated with the gate's owner, and In progress with who holds each ticket and how its attempt is going; blocked work is counted. Under queue.policy strict it shows the one row checkout_task accepts now. In a host with MCP Apps it renders as the queue card, which leads with the next ticket (under strict, the row checkout_task accepts, even when the scope hides it) and the gates waiting on a person, folds In progress and Blocked away, and has the snapshot time as its Refresh button: Take on a ready row posts \"Work <REF>\" into the thread as the person's message (the host asks them first), and Approve on a gated row is the person's: the host asks them first and the approval is recorded under their name, marked as from the queue. Any other host gets the lanes as text. Display only: call it when a person asks what is in the queue, what to work on next, or what is waiting on them; to pick work for yourself call next_task.",
     inputSchema: {
       scope: z
         .string()

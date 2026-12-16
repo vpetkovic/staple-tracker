@@ -17,11 +17,11 @@
  *     other ticket "met" once it is done and "open" before (the tracker keeps no tick per
  *     criterion; the web UI's Done when list reads it the same way).
  *
- * The card's "Open in Staple" link is the web UI's deep link, `?ws=<slug>&issue=<REF>`. The
- * server cannot see a UI process, so the base comes from `STAPLE_UI_URL` when it is set
- * (`off` leaves the link out) and otherwise from the port `staple ui` asks for first. A
- * `token` parameter is always removed: the link reaches the agent's context, and the UI
- * token must not.
+ * The card's "Open in Staple" link is the web UI's deep link, `?ws=<slug>&issue=<REF>`, on
+ * every destination this machine is told about (core/ui-destinations.ts): `STAPLE_UI_URL` when
+ * it is set (`off` leaves the link out), else the port `staple ui` asks for first and the
+ * optional tailnet address, with `openDestination` picking the one `url` carries. The links
+ * reach the agent's context, so no credential, token, signed query or fragment rides along.
  */
 import { readConfig } from "./config/file.js";
 import { stapleHome } from "./config/home.js";
@@ -30,8 +30,20 @@ import type { WorkspaceStore } from "./core/store.js";
 import type { LinkedPullRequest } from "./core/integrations/link-store.js";
 import { checksPhrase, type SubtreePullRequest, subtreePullRequests } from "./core/subtree-pull-requests.js";
 import { branchPointer, ticketBranch } from "./core/ticket-branch.js";
-import type { GateDecision, IssueGate, QueuedBy } from "./core/types.js";
+import { nowIso, type GateDecision, type IssueGate, type QueuedBy } from "./core/types.js";
 import { DECISION_VIEWS } from "./mcp-view-actions.js";
+import {
+  destinationLines,
+  destinationLinks,
+  isLoopbackHost,
+  preferredLink,
+  preferredUiBase,
+  resolveUiDestinations,
+  sanitizeUiBase,
+  type OpenDestinationLinks,
+  type OpenDestinationPreference,
+  type UiDestinations,
+} from "./core/ui-destinations.js";
 
 export { branchPointer };
 
@@ -67,47 +79,61 @@ export interface TicketCard {
   } | null;
   branch: { name: string; base: string | null; author: string; at: string } | null;
   timing: { estimatedSeconds: number | null; elapsedSeconds: number | null };
-  /** The web UI's deep link to this ticket; null when no UI base is known. */
+  /** The web UI's deep link to this ticket on the preferred destination; null when the reader must choose or none is known. */
   url: string | null;
+  /** This ticket's deep link on every destination Open in Staple may use, and which one `url` is. */
+  destinations: OpenDestinationLinks;
   /** What the card offers: the gate buttons show only while a gate is pending. */
   actions: { approve: boolean; requestChanges: boolean };
   /** The ticket's own linked pull requests, newest link last; [] when none. */
   pullRequests: LinkedPullRequest[];
   /** A parent's pull requests and every descendant's (core/subtree-pull-requests.ts); null on a ticket with no children. */
   subtreePullRequests: SubtreePullRequest[] | null;
+  /** When this was read: the card's snapshot time, which its Refresh reads again. */
+  asOf: string;
 }
 
 /**
- * The web UI address the card links to, without the ticket: `STAPLE_UI_URL` (an http or
- * https URL; `off`, `none` or an unusable value leave the link out), else the loopback
- * address on the configured UI port. Never carries a `token` parameter.
+ * Where Open in Staple may go, from `STAPLE_UI_URL` and this machine's config.json
+ * (core/ui-destinations.ts). A config.json that cannot be read offers nothing.
  */
-export function stapleUiBase(env: NodeJS.ProcessEnv = process.env): string | null {
-  const configured = env.STAPLE_UI_URL?.trim();
-  let raw: string;
-  if (configured) {
-    if (/^(?:off|none|false|0)$/i.test(configured)) return null;
-    raw = configured;
-  } else {
+export function uiDestinations(env: NodeJS.ProcessEnv = process.env): UiDestinations {
+  let config: { port: number; tailnetUrl: string; openDestination: OpenDestinationPreference } | null = null;
+  if (!env.STAPLE_UI_URL?.trim()) {
     try {
-      raw = `http://127.0.0.1:${readConfig(stapleHome()).config.port}/`;
+      const loaded = readConfig(stapleHome()).config;
+      config = { port: loaded.port, tailnetUrl: loaded.tailnetUrl, openDestination: loaded.openDestination };
     } catch {
-      return null;
+      config = null;
     }
   }
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    // The link reaches the agent's context: no credential of any kind rides along.
-    for (const key of [...url.searchParams.keys()]) if (key.toLowerCase() === "token") url.searchParams.delete(key);
-    url.username = "";
-    url.password = "";
-    url.hash = "";
-    return url.href;
-  } catch {
-    return null;
-  }
+  return resolveUiDestinations({ override: env.STAPLE_UI_URL, config });
 }
+
+/**
+ * The web UI address the card links to without asking, without the ticket: the preferred
+ * destination's base, or null when the link is off, unusable, or the reader must choose.
+ */
+export function stapleUiBase(env: NodeJS.ProcessEnv = process.env): string | null {
+  return preferredUiBase(uiDestinations(env));
+}
+
+/** A caller's destinations: resolved, one base (a test's), or null for none. */
+export function asUiDestinations(ui: UiDestinations | string | null): UiDestinations {
+  if (ui === null) return { destinations: [], preferred: null, reason: "off" };
+  if (typeof ui !== "string") return ui;
+  const base = sanitizeUiBase(ui);
+  return base === null
+    ? { destinations: [], preferred: null, reason: "invalid" }
+    : { destinations: [{ id: "configured", base, loopback: isLoopbackHost(new URL(base).hostname) }], preferred: "configured", reason: null };
+}
+
+/** One ticket's links on every destination. */
+export function ticketDestinations(ui: UiDestinations | string | null, workspace: string, identifier: string): OpenDestinationLinks {
+  return destinationLinks(asUiDestinations(ui), (base) => ticketUrl(base, workspace, identifier));
+}
+
+export { destinationLines };
 
 /** `<base>?ws=<slug>&issue=<REF>`: the link form the web UI opens one ticket from. */
 export function ticketUrl(base: string, workspace: string, identifier: string): string {
@@ -128,7 +154,7 @@ function cardBranch(store: WorkspaceStore, issueId: string): TicketCard["branch"
 }
 
 /** Everything the ticket card shows, for one ticket. */
-export function ticketCard(store: WorkspaceStore, ref: string, uiBase: string | null = stapleUiBase()): TicketCard {
+export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestinations | string | null = uiDestinations(), now: string = nowIso()): TicketCard {
   const issue = store.getIssue(ref);
   const status = store.getStatuses().find((candidate) => candidate.id === issue.status);
   const kind = store.getKinds().find((candidate) => candidate.id === issue.kind);
@@ -150,6 +176,7 @@ export function ticketCard(store: WorkspaceStore, ref: string, uiBase: string | 
   const summary = store.attemptSummary(issue.id);
   const shown = summary.current ?? summary.last;
   const { timing } = store.detailTiming(issue.id);
+  const destinations = ticketDestinations(ui, store.slug, issue.identifier);
   return {
     workspace: store.slug,
     identifier: issue.identifier,
@@ -178,10 +205,12 @@ export function ticketCard(store: WorkspaceStore, ref: string, uiBase: string | 
       estimatedSeconds: timing.subtreePlan?.estimatedSeconds ?? timing.estimatedSeconds,
       elapsedSeconds: timing.activeSeconds,
     },
-    url: uiBase === null ? null : ticketUrl(uiBase, store.slug, issue.identifier),
+    url: preferredLink(destinations),
+    destinations,
     actions: { approve: gate?.state === "pending", requestChanges: gate?.state === "pending" },
     pullRequests: store.externalLinks().pullRequests([issue.id]).get(issue.id) ?? [],
     subtreePullRequests: subtreePullRequests(store, issue.id),
+    asOf: now,
   };
 }
 
@@ -253,6 +282,6 @@ export function ticketCardText(card: TicketCard): string {
       lines.push(`  ${criterion.mark === "met" ? "[x]" : criterion.mark === "unmet" ? "[!]" : "[ ]"} ${criterion.text}`);
     }
   }
-  if (card.url) lines.push(`Open in Staple: ${card.url}`);
+  lines.push(...destinationLines(card.destinations));
   return lines.join("\n");
 }

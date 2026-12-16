@@ -18,7 +18,8 @@
  * Only the newest {@link TIMELINE_LIMIT} entries are sent; `earlier` counts the rest, so a
  * long attempt never grows the payload a view polls for.
  */
-import { formatDuration, stapleUiBase, ticketUrl } from "./mcp-ticket-card.js";
+import { destinationLines, formatDuration, ticketDestinations, uiDestinations } from "./mcp-ticket-card.js";
+import { preferredLink, type OpenDestinationLinks, type UiDestinations } from "./core/ui-destinations.js";
 import type { WorkspaceStore } from "./core/store.js";
 import { nowIso, type IssueComment } from "./core/types.js";
 
@@ -58,6 +59,11 @@ export interface TicketProgress {
   timeline: TimelineEntry[];
   /** How many older entries were left out of `timeline`. */
   earlier: number;
+  /**
+   * The newest milestone the attempt recorded, whether or not it is still among the newest
+   * entries `timeline` carries (comments after it can push it out); null before the first.
+   */
+  latestMilestone: TimelineEntry | null;
   milestoneCount: number;
   timing: { estimatedSeconds: number | null; elapsedSeconds: number | null };
   /** The newest thing the attempt recorded: its last activity, or its newest timeline entry. */
@@ -66,8 +72,10 @@ export interface TicketProgress {
   live: boolean;
   /** When this was read. */
   asOf: string;
-  /** The web UI's deep link to this ticket; null when no UI base is known. */
+  /** The web UI's deep link to this ticket on the preferred destination; null when the reader must choose or none is known. */
   url: string | null;
+  /** This ticket's deep link on every destination Open in Staple may use, as on the ticket card. */
+  destinations: OpenDestinationLinks;
 }
 
 /** How many timeline entries a payload carries at most. */
@@ -89,8 +97,9 @@ export function firstLine(body: string, max = 160): string {
 const words = (value: string): string => value.replace(/_/g, " ");
 
 /** Everything the progress view shows, for one ticket. */
-export function ticketProgress(store: WorkspaceStore, ref: string, uiBase: string | null = stapleUiBase(), now: string = nowIso()): TicketProgress {
+export function ticketProgress(store: WorkspaceStore, ref: string, ui: UiDestinations | string | null = uiDestinations(), now: string = nowIso()): TicketProgress {
   const issue = store.getIssue(ref);
+  const destinations = ticketDestinations(ui, store.slug, issue.identifier);
   const status = store.getStatuses().find((candidate) => candidate.id === issue.status);
   const summary = store.attemptSummary(issue.id);
   const shown = summary.current ?? summary.last;
@@ -186,6 +195,7 @@ export function ticketProgress(store: WorkspaceStore, ref: string, uiBase: strin
       : null,
     timeline,
     earlier: entries.length - timeline.length,
+    latestMilestone: [...entries].reverse().find((entry) => entry.kind === "milestone") ?? null,
     milestoneCount: entries.filter((entry) => entry.kind === "milestone").length,
     timing: {
       estimatedSeconds: timing.subtreePlan?.estimatedSeconds ?? timing.estimatedSeconds,
@@ -194,7 +204,8 @@ export function ticketProgress(store: WorkspaceStore, ref: string, uiBase: strin
     lastActivityAt,
     live: summary.current !== null,
     asOf: now,
-    url: uiBase === null ? null : ticketUrl(uiBase, store.slug, issue.identifier),
+    url: preferredLink(destinations),
+    destinations,
   };
 }
 
@@ -230,11 +241,13 @@ export function progressText(progress: TicketProgress): string {
     if (progress.milestoneCount === 0) {
       lines.push("No milestones recorded yet.");
     } else {
-      const left = progress.milestoneCount - milestones.length;
-      lines.push(`Milestones (${progress.milestoneCount}${left > 0 ? `, the newest ${milestones.length} shown` : ""}):`);
-      for (const entry of milestones) lines.push(`  - ${stamp(entry.at)} ${entry.text}${entry.detail ? ` (${entry.detail})` : ""}`);
+      // The newest milestone always shows, even when later comments pushed it out of the timeline.
+      const listed = milestones.length > 0 || progress.latestMilestone === null ? milestones : [progress.latestMilestone];
+      const left = progress.milestoneCount - listed.length;
+      lines.push(`Milestones (${progress.milestoneCount}${left > 0 ? `, the newest ${listed.length} shown` : ""}):`);
+      for (const entry of listed) lines.push(`  - ${stamp(entry.at)} ${entry.text}${entry.detail ? ` (${entry.detail})` : ""}`);
     }
   }
-  if (progress.url) lines.push(`Open in Staple: ${progress.url}`);
+  lines.push(...destinationLines(progress.destinations));
   return lines.join("\n");
 }

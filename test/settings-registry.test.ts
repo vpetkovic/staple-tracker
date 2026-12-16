@@ -61,7 +61,7 @@ describe("the registered set", () => {
     }
   });
 
-  it("registers the seven machine preferences as global and workspace field settings", () => {
+  it("registers the nine machine preferences as global and workspace field settings", () => {
     expect(settingDefinitionsFor("global").map((d) => [d.key, d.configKey])).toEqual([
       ["machine.browser", "browser"],
       ["machine.port", "port"],
@@ -70,6 +70,8 @@ describe("the registered set", () => {
       ["machine.attentionNotifications", "attentionNotifications"],
       ["machine.startupWorkspace", "startupWorkspace"],
       ["machine.openScope", "openScope"],
+      ["machine.tailnetUrl", "tailnetUrl"],
+      ["machine.openDestination", "openDestination"],
     ]);
     expect(settingDefinitionsFor("workspace").map((d) => d.key)).toEqual([
       "integrations.repositories",
@@ -328,6 +330,8 @@ describe("wire views", () => {
       "machine.humanName",
       "machine.attentionNotifications",
       "machine.openScope",
+      "machine.tailnetUrl",
+      "machine.openDestination",
     ]);
   });
 });

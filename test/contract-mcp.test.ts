@@ -1331,10 +1331,18 @@ describe("tool response shapes (31/31)", () => {
           branch: null,
           timing: { estimatedSeconds: null, elapsedSeconds: null },
           url: `http://127.0.0.1:4400/?ws=${WS}&issue=CON-3`,
+          // A local-only machine: one loopback destination, used without asking.
+          destinations: {
+            preferred: "local",
+            reason: null,
+            options: [{ id: "local", url: `http://127.0.0.1:4400/?ws=${WS}&issue=CON-3`, loopback: true }],
+          },
           actions: { approve: false, requestChanges: false },
           // CON-3 has no pull request of its own, and none in its subtree.
           pullRequests: [],
           subtreePullRequests: [],
+          // When the card was read: the snapshot time its Refresh reads again.
+          asOf: ISO,
         },
       }),
     );
