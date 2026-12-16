@@ -1,5 +1,5 @@
 /**
- * A FEATURE'S OR A MILESTONE'S MAP (design/web-ui.md, Graph; DESIGN-SPEC §6.3, §6.6), the
+ * A FEATURE'S OR A MILESTONE'S MAP (design/web-ui.md, Graph), the
  * unified workflow's tab: the record's graph from `/api/graph?root=`, drawn by the one graph
  * component (views/graph/GraphCanvas.tsx) in its grammar.
  *

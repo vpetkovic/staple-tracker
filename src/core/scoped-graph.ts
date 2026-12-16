@@ -118,8 +118,9 @@ export function scopeFactsOf(store: WorkspaceStore, workspace: string, ref: stri
         identifierOf.set(row.id, row.identifier);
       }
     }
+    // A dropped idea is off the boards: not a sub-feature the Map draws.
     const ideas = rows
-      .filter((row) => row.kind === IDEA_KIND)
+      .filter((row) => row.kind === IDEA_KIND && row.plan_maturity !== "dropped")
       .map((row): GraphPayloadNode => ({
         id: row.identifier,
         workspace,
@@ -207,6 +208,13 @@ export function scopeGraph(full: { nodes: readonly GraphPayloadNode[]; edges: re
     edges.push({ from: edge.from, to: edge.to, cross: edge.cross, kind: "blocks" });
   }
 
+  const drawnEnd = (id: string): boolean => {
+    if (inScope.has(id) || outside.has(id) || id.includes("/")) return true;
+    const node = byId.get(id);
+    if (!node) return false;
+    outside.set(id, { ...node, parent: null, outside: true });
+    return true;
+  };
   for (const record of facts.records) {
     if (!inScope.has(record.identifier)) continue;
     const idOf = new Map(record.rows.map((row) => [row.key, row.task ?? plannedNodeId(record.identifier, row.key)]));
@@ -230,7 +238,10 @@ export function scopeGraph(full: { nodes: readonly GraphPayloadNode[]; edges: re
         const dep = record.rows.find((candidate) => candidate.key === key)!;
         // Two tickets already carry the relation the scaffold made; only a planned end is new here.
         if (dep.task !== null && row.task !== null) continue;
-        edges.push({ from, to: idOf.get(row.key)!, cross: false, kind: "blocks", planned: true });
+        const to = idOf.get(row.key)!;
+        // A scaffolded end that has left the scope is outside, like any other; one that is gone is no edge.
+        if (!drawnEnd(from) || !drawnEnd(to)) continue;
+        edges.push({ from, to, cross: false, kind: "blocks", planned: true });
       }
     }
   }

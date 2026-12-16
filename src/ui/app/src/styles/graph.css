@@ -221,7 +221,7 @@
   stroke-width: 2;
 }
 .react-flow__edge.staple-rf-edge.grammar.dim {
-  opacity: 0.4;
+  opacity: 0.6;
 }
 
 /* The legend's swatches draw the same strokes. */
@@ -260,7 +260,7 @@
   opacity: 0.16;
 }
 @media (forced-colors: active) {
-  .staple-rf-node.border-ring {
+  .staple-rf-node[data-grammar].border-ring {
     outline: 2px solid Highlight;
   }
 }

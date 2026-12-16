@@ -22,7 +22,7 @@ let hub: UiHandle;
 let single: UiHandle;
 let hubOrigin: string;
 let singleOrigin: string;
-type Ref = "feature" | "form" | "receipt" | "sub" | "wallet" | "upstream" | "downstream" | "unrelated" | "idea" | "milestone" | "betaWait" | "betaEpic" | "betaChild";
+type Ref = "dropped" | "feature" | "form" | "receipt" | "sub" | "wallet" | "upstream" | "downstream" | "unrelated" | "idea" | "milestone" | "betaWait" | "betaEpic" | "betaChild";
 const refs = {} as Record<Ref, string>;
 const PERSON = { person: { via: "plan_view" as const } };
 
@@ -120,6 +120,10 @@ beforeAll(async () => {
       PERSON,
     );
     refs.idea = acme.getIssue(idea.id).identifier;
+    // A sub-feature that was dropped is off the boards: never drawn.
+    const dropped = plan.capture({ title: "Gift cards", parent: refs.feature, brief: "b" }, "vp", PERSON);
+    plan.update(dropped.id, { maturity: "dropped" }, "vp", PERSON);
+    refs.dropped = acme.getIssue(dropped.id).identifier;
 
     const milestone = acme.milestones().create({ title: "Spring launch", targetDate: "2027-03-01" }, "vp") as { milestone: { identifier: string } };
     refs.milestone = milestone.milestone.identifier;
@@ -205,8 +209,9 @@ describe("with the unified workflow on", () => {
     // Outside, one edge away on both sides: what blocks the feature and what waits on it, no box.
     expect(nodes.get(refs.upstream)).toMatchObject({ outside: true, parent: null });
     expect(nodes.get(refs.downstream)).toMatchObject({ outside: true, parent: null });
-    // Nothing further out.
+    // Nothing further out, and no dropped sub-feature.
     expect(nodes.has(refs.unrelated)).toBe(false);
+    expect(nodes.has(refs.dropped)).toBe(false);
     expect(nodes.has(refs.milestone)).toBe(false);
     expect(pairs(body.edges)).toEqual(
       [`${refs.form}->${refs.receipt}`, `${refs.upstream}->${refs.receipt}`, `${refs.receipt}->${refs.downstream}`, `${refs.idea}/S1->${refs.idea}/S2`].sort(),

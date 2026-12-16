@@ -15,7 +15,7 @@ import { canvasFlowEdges, expandedCanvasShape, edgePill, type CanvasLink } from 
 import { collapseGraph, type CanvasNode } from "./graph-clusters";
 import { EdgeLegend, legendFacts } from "./EdgeLegend";
 import { GraphEdgeList, edgeRows } from "./GraphEdgeList";
-import { GraphCanvas, canvasSelection, type GraphScope } from "./GraphCanvas";
+import { GraphCanvas, canvasSelection, homeWorkspace, type GraphScope } from "./GraphCanvas";
 import { TaskNode, plannedKey } from "./TaskNode";
 import { visibleTabs } from "@/detail/tabs/registry";
 
@@ -147,7 +147,9 @@ describe("the List alternative", () => {
       <GraphEdgeList nodes={[task(node("APP-4")), task(node("APP-6"))]} links={[link("APP-4", "APP-6")]} resolved={resolved} onOpen={() => {}} />,
     );
     expect(html).toContain('aria-label="Dependencies"');
-    expect(html).toContain('aria-label="APP-6 waits on APP-4, blocks"');
+    // The relation and its kind are words a screen reader reads, between the two ends.
+    expect(html).toMatch(/APP-6<\/span>.*waits on<\/span>.*APP-4<\/span>.*blocks<\/span>/);
+    expect(html).not.toContain("aria-hidden");
     expect(html.match(/<button type="button"/g)?.length).toBe(2);
   });
 
@@ -172,6 +174,15 @@ describe("a node in the grammar", () => {
     expect(html).toContain(">U2<");
     expect(html).toContain("planned · 2d");
     expect(plannedKey({ id: "APP-6/U2", parent: "APP-6" })).toBe("U2");
+  });
+
+  it("puts no tile on a one-workspace page's nodes, and one on every node on All workspaces", () => {
+    const one: Graph = { nodes: [node("APP-1"), node("APP-2")], edges: [] };
+    // A one-workspace page's session names no workspace; its graph is that workspace's.
+    expect(homeWorkspace(one, "workspace", "")).toBe("acme");
+    expect(homeWorkspace(one, "hub", "acme")).toBe("acme");
+    expect(homeWorkspace(one, "hub", "")).toBeNull();
+    expect(homeWorkspace({ ...one, scope: { root: "APP-1", workspace: "beta", kind: "feature", title: "t" } } as ScopedGraph, "hub", "")).toBe("beta");
   });
 
   it("marks an outside node, and puts another workspace's tile on a node that is not the page's", () => {
@@ -271,6 +282,11 @@ describe("one component, four scopes", () => {
     // Tasks › Graph keeps the selection as it was; Connections traces its ticket.
     expect(canvasSelection({ kind: "tasks" }, "APP-1", nodes)).toBe("APP-1");
     expect(canvasSelection({ kind: "ticket", focus: "APP-2" }, "APP-1", nodes)).toBe("APP-2");
+  });
+
+  it("says a feature's Map holding only the feature itself has no work yet", () => {
+    const graph: ScopedGraph = { nodes: [node("APP-1", { kind: "epic" })], edges: [], scope: { root: "APP-1", workspace: "acme", kind: "feature", title: "Checkout" } };
+    expect(canvas(graph, { kind: "feature", root: "APP-1" }, "unified")).toContain("No work yet");
   });
 
   it("says a record's Map with no work has none yet, rather than the Tasks graph's empty words", () => {

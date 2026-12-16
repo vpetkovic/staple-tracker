@@ -143,6 +143,7 @@ function GrammarTaskNode({ data }: { data: TaskNodeData }) {
       data-status={node.status}
       data-issue={node.id}
       data-dim={dim ? "" : undefined}
+      data-grammar=""
       data-planned={planned ? "" : undefined}
       data-outside={node.outside ? "" : undefined}
       style={{ width: NODE_W, height: NODE_H }}

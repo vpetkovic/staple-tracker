@@ -1,5 +1,5 @@
 /**
- * THE GRAPH AS A LIST: the canvas's text alternative (design/web-ui.md, Graph; DESIGN-SPEC §9).
+ * THE GRAPH AS A LIST: the canvas's text alternative (design/web-ui.md, Graph).
  *
  * The List button in every graph toolbar swaps the canvas for this: the same arrows as rows,
  * "APP-6 waits on APP-4, blocks", with the edge's kind as a word and each end a button that opens
@@ -123,15 +123,11 @@ export function GraphEdgeList({
       {rows.length > 0 ? (
         <ul aria-label="Dependencies" className="divide-y divide-border">
           {rows.map((row) => (
-            <li key={row.key} aria-label={row.sentence} data-edge-row className="flex min-h-11 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-1.5">
+            <li key={row.key} data-edge-row title={row.sentence} className="flex min-h-11 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-1.5">
               <End end={row.waiting} onOpen={onOpen} />
-              <span aria-hidden className="text-caption text-text-tertiary">
-                {row.verb}
-              </span>
+              <span className="text-caption text-text-tertiary">{row.verb}</span>
               <End end={row.on} onOpen={onOpen} />
-              <span aria-hidden className="text-caption text-text-tertiary">
-                {row.tail}
-              </span>
+              <span className="text-caption text-text-tertiary">{row.tail}</span>
             </li>
           ))}
         </ul>

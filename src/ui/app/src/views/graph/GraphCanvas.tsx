@@ -51,7 +51,7 @@ import { Button } from "@/components/ui/button";
 import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
 import { buildLineageIndex, lineageFrom, type Lineage } from "@/lib/graph-lineage";
 import { useSession } from "@/lib/session";
-import type { Graph, GraphNode, IssueStatus } from "@/lib/types";
+import type { Graph, GraphNode, IssueStatus, ScopedGraph } from "@/lib/types";
 import {
   absorption,
   clusterId,
@@ -247,6 +247,18 @@ export type GraphScope =
 const TASKS_SCOPE: GraphScope = { kind: "tasks" };
 
 /**
+ * The workspace whose nodes wear no tile: a scoped graph's own; on one workspace's page, that
+ * workspace (its graph is one workspace's); on All workspaces with one chosen, that one; with
+ * none chosen, null, and every node wears its tile.
+ */
+export function homeWorkspace(graph: Graph, mode: string, ws: string): string | null {
+  const scoped = (graph as Partial<ScopedGraph>).scope;
+  if (scoped) return scoped.workspace;
+  if (mode !== "hub") return graph.nodes[0]?.workspace ?? "";
+  return ws || null;
+}
+
+/**
  * The ticket a canvas traces from. Connections is about its ticket, whatever else is selected.
  * A record's Map is open on the record, which is the page's selection: tracing from it would dim
  * everything it holds, so a Map traces only a selection that is one of its own tickets.
@@ -351,7 +363,8 @@ export function GraphCanvas({
     ? null
     : scope.kind === "tasks"
       ? positionsKey(session.mode, session.ws)
-      : `${positionsKey(session.mode, session.ws)}:map:${scope.root}`;
+      : // A record's own arrangement, whichever workspace the switcher names.
+        `${positionsKey(session.mode, "scope" in graph && graph.scope ? (graph.scope as { workspace: string }).workspace : session.ws)}:map:${scope.root}`;
 
   // Only tickets that participate in a dependency; see connectedNodes().
   // A scoped graph is the record's work, all of it, linked or not; the whole graph is only what links.
@@ -826,7 +839,7 @@ export function GraphCanvas({
    * page's workspace is the scoped graph's own, else the one the switcher names; on All
    * workspaces there is none, and every node wears its tile.
    */
-  const home = "scope" in graph && graph.scope ? (graph.scope as { workspace: string }).workspace : session.mode === "hub" && !session.ws ? null : session.ws;
+  const home = homeWorkspace(graph, session.mode, session.ws);
   const grammarNodes = useMemo(() => (unified ? { home } : undefined), [unified, home]);
 
   /**
@@ -1125,7 +1138,8 @@ export function GraphCanvas({
     hiddenByFilter,
     hiddenAsDone: doneMode === "hide" ? resolvedIds : NO_IDS,
   });
-  if (!tasks && state === "empty") {
+  // A record's Map with nothing but the record itself has no work to draw yet.
+  if (!tasks && (state === "empty" || (scope.kind !== "ticket" && graph.nodes.every((candidate) => candidate.id === scope.root)))) {
     return (
       <EmptyState kind="empty" size="pane" icon={viewIcon("graph")} title="No work yet">
         {scope.kind === "milestone" ? "Add tasks or features from any workspace, and the map draws them." : "Scaffold the plan, or add a task, and the map draws it."}
@@ -1145,7 +1159,7 @@ export function GraphCanvas({
   if (state === "empty") {
     return (
       <EmptyState kind="empty" icon={viewIcon("graph")} title="No dependencies yet">
-        When one task has to wait for another, the two show up here, joined by a line.
+        {unified ? "Link two tasks and the graph draws them." : "When one task has to wait for another, the two show up here, joined by a line."}
       </EmptyState>
     );
   }
