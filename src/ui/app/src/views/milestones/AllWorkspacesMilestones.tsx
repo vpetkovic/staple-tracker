@@ -29,7 +29,10 @@ import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
 import { ErrorState } from "@/views/ViewChrome";
 import { projectedDue, shownState } from "./milestone-plain";
-import { FINISHED_LINE, FINISHED_NAME, FinishedFacts, FinishedShelfButton, MilestoneGlyph, NoOpenMilestones, QueuedMark } from "./milestone-parts";
+import { FINISHED_LINE, FINISHED_NAME, FinishedFacts, FinishedShelfButton, MilestoneGlyph, NoOpenMilestones, NothingShipped, QueuedMark } from "./milestone-parts";
+import type { MilestonesLens } from "./milestones-lens";
+import { MilestonesLensControl } from "./MilestonesLensControl";
+import type { IndexLens } from "./MilestonesView";
 import { MilestoneDueControl } from "./MilestoneDue";
 import { HeaderFacts, NAME_LINE, NAME_TEXT, NarrowPercent } from "./MilestoneSection";
 import { groupAllMilestones, type AllMilestones, type WorkspaceMilestonesResult } from "./milestones-model";
@@ -95,9 +98,12 @@ export async function readAllMilestones(
 export function AllWorkspacesMilestones({
   workspaces,
   onAuthError,
+  lens = null,
 }: {
   workspaces: readonly WorkspaceRef[];
   onAuthError: (error: AuthError) => void;
+  /** The unified workflow's "Open | Shipped" (MilestonesView.tsx), or null while it is off. */
+  lens?: IndexLens | null;
 }) {
   const session = useSession();
   // Keyed on the slugs, not the array: the scope hands over a fresh array every render, and
@@ -112,12 +118,35 @@ export function AllWorkspacesMilestones({
   const resource = useResource(load, [slugs, session.version], onAuthError);
   const all = useMemo(() => (resource.data ? groupAllMilestones(resource.data) : null), [resource.data]);
   const open = (workspace: string, ref: string) => openMilestoneIn(session, workspace, ref);
+  const counts = useMemo(() => {
+    if (!all) return null;
+    let openCount = 0;
+    let shipped = 0;
+    for (const group of all.groups) {
+      const split = outlineGroups(group.rows);
+      openCount += split.open.length;
+      shipped += split.finished.length;
+    }
+    return { open: openCount, shipped };
+  }, [all]);
+  const control = lens ? <MilestonesLensControl lens={lens.lens} onLens={lens.onLens} counts={counts} /> : null;
+  const body = <AllWorkspacesBody all={all} error={resource.error} onOpen={open} lens={lens?.lens ?? null} />;
+  return control ? (
+    <>
+      {control}
+      {body}
+    </>
+  ) : (
+    body
+  );
+}
 
+function AllWorkspacesBody({ all, error, onOpen, lens }: { all: AllMilestones | null; error: Error | undefined; onOpen: (workspace: string, ref: string) => void; lens: MilestonesLens | null }) {
   // Content first: the outline that loaded stays when a later re-read fails (lib/page-state.ts).
-  if (!all && resource.error) {
+  if (!all && error) {
     return (
       <div className="px-gutter" data-all-milestones="">
-        <ErrorState error={resource.error} />
+        <ErrorState error={error} />
       </div>
     );
   }
@@ -128,7 +157,7 @@ export function AllWorkspacesMilestones({
       </div>
     );
   }
-  return <AllWorkspacesOutline all={all} stale={resource.error} onOpen={open} />;
+  return <AllWorkspacesOutline all={all} stale={error} onOpen={onOpen} lens={lens} />;
 }
 
 /** Every workspace's milestones as the outline, read-only. Drawn from the grouped lists alone. */
@@ -137,12 +166,15 @@ export function AllWorkspacesOutline({
   now = new Date(),
   stale,
   onOpen,
+  lens = null,
 }: {
   all: AllMilestones;
   now?: Date;
   /** The latest re-read failed: the outline stays, under the stale line. */
   stale?: Error;
   onOpen: (workspace: string, ref: string) => void;
+  /** Open: each workspace's open milestones; Shipped: its finished ones, unfolded. Null: both, the finished on a shelf. */
+  lens?: MilestonesLens | null;
 }) {
   const desk = useIsDesk();
   const { ref: frame, width } = useElementWidth<HTMLDivElement>();
@@ -159,7 +191,7 @@ export function AllWorkspacesOutline({
         </PlainEmptyState>
       ) : null}
       {all.groups.map((group) => (
-        <WorkspaceGroup key={group.workspace} workspace={group.workspace} rows={group.rows} effective={group.effective} now={now} narrow={narrow} onOpen={onOpen} />
+        <WorkspaceGroup key={group.workspace} workspace={group.workspace} rows={group.rows} effective={group.effective} now={now} narrow={narrow} onOpen={onOpen} lens={lens} />
       ))}
       {all.failed.map((failure) => (
         <section key={failure.workspace} aria-label={failure.workspace} data-milestone-group-failed={failure.workspace}>
@@ -174,13 +206,13 @@ export function AllWorkspacesOutline({
 }
 
 /** The strip that opens a workspace's group: its name and, when it was read, its quiet counts. */
-function GroupHeading({ workspace, counts }: { workspace: string; counts?: { open: number; finished: number } }) {
+function GroupHeading({ workspace, counts, shipped = false }: { workspace: string; counts?: { open: number; finished: number }; shipped?: boolean }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b bg-surface-sunken px-4 py-2.5 @max-[760px]/ms:px-3" data-milestone-group-heading="">
       <h2 className="m-0 text-body font-semibold">{workspace}</h2>
       {counts ? (
         <span className="text-label text-text-tertiary tabular-nums" data-milestone-group-counts="">
-          {counts.open} open · {counts.finished} finished
+          {counts.open} open · {counts.finished} {shipped ? "shipped" : "finished"}
         </span>
       ) : null}
     </div>
@@ -195,6 +227,7 @@ function WorkspaceGroup({
   now,
   narrow,
   onOpen,
+  lens,
 }: {
   workspace: string;
   rows: readonly MilestoneListRow[];
@@ -202,18 +235,26 @@ function WorkspaceGroup({
   now: Date;
   narrow: boolean;
   onOpen: (workspace: string, ref: string) => void;
+  lens: MilestonesLens | null;
 }) {
   const { open, finished } = useMemo(() => outlineGroups(rows), [rows]);
   // Per visit: nothing about this page is remembered.
   const [shelfOpen, setShelfOpen] = useState(false);
   return (
     <section aria-label={workspace} data-milestone-group={workspace}>
-      <GroupHeading workspace={workspace} counts={{ open: open.length, finished: finished.length }} />
-      {open.length === 0 ? <NoOpenMilestones /> : null}
-      {open.map((row) => (
+      <GroupHeading workspace={workspace} counts={{ open: open.length, finished: finished.length }} shipped={lens !== null} />
+      {lens === "shipped" ? (
+        finished.length === 0 ? (
+          <NothingShipped />
+        ) : (
+          finished.map((row) => <FinishedLink key={row.milestone.identifier} row={row} workspace={workspace} now={now} onOpen={() => onOpen(workspace, row.milestone.identifier)} />)
+        )
+      ) : null}
+      {lens !== "shipped" && open.length === 0 ? <NoOpenMilestones /> : null}
+      {(lens === "shipped" ? [] : open).map((row) => (
         <HeaderLink key={row.milestone.identifier} row={row} workspace={workspace} effective={effective} now={now} narrow={narrow} onOpen={() => onOpen(workspace, row.milestone.identifier)} />
       ))}
-      {finished.length > 0 ? (
+      {lens === null && finished.length > 0 ? (
         <>
           <FinishedShelfButton open={shelfOpen} count={finished.length} onToggle={() => setShelfOpen(!shelfOpen)} data-milestone-group-shelf={workspace} />
           {shelfOpen ? finished.map((row) => <FinishedLink key={row.milestone.identifier} row={row} workspace={workspace} now={now} onOpen={() => onOpen(workspace, row.milestone.identifier)} />) : null}

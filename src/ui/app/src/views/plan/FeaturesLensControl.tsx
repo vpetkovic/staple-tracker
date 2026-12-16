@@ -5,21 +5,12 @@
  * slot, without counts. The ids are the plan-lens ids the page always keyed on (`horizons` is
  * Roadmap), so a remembered lens and an address keep working.
  */
-import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { LensControl } from "@/components/nav/LensControl";
 import { FEATURE_LENSES } from "@/lib/unified-views";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
-import { useIsDesk } from "@/lib/use-media";
+import { useTopBarLensSlot } from "@/lib/top-bar-lens-slot";
 import type { Lens } from "./plan-model";
-
-/** The top bar's lens slot (AppShell's `[data-top-bar-lens-slot]`), drawn only while the unified workflow is on, or null. */
-function useTopBarLensSlot(): HTMLElement | null {
-  const desk = useIsDesk();
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => setSlot(document.querySelector<HTMLElement>("[data-top-bar-lens-slot]")), [desk]);
-  return slot;
-}
 
 export function FeaturesLensControl({ lens, onLens, ideas }: { lens: Lens; onLens: (lens: Lens) => void; ideas: number | null }) {
   const phone = usePhoneHeaderSlot();

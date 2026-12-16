@@ -10,7 +10,7 @@
  * while the experiment is on (`tabs/registry.ts`); the record page that hosts it belongs to the
  * page itself.
  */
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { getScopedGraph } from "@/lib/api";
 import type { ScopedGraph } from "@/lib/types";
@@ -19,6 +19,11 @@ import { GraphCanvas, type GraphScope } from "@/views/graph/GraphCanvas";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { useSession } from "@/lib/session";
 import { hasNoNumber } from "../plan-record";
+import { checkpointLines, memberFacts, milestoneDisclosure, lookupIn } from "../record/milestone-model";
+import { statusCategory } from "@/lib/settings";
+import { dayLabel } from "@/views/plan/plan-model";
+import type { CanvasLanes } from "@/views/graph/graph-lanes";
+import { cn } from "@/lib/utils";
 import type { TabProps } from "./registry";
 import "@/styles/graph.css";
 
@@ -29,12 +34,30 @@ export function mapRootOf(detail: TabProps["detail"]): string {
   return hasNoNumber(detail.issue) ? detail.issue.id : detail.issue.identifier;
 }
 
-function MapCanvas({ graph }: { graph: ScopedGraph }) {
+/**
+ * A coordinated milestone's lanes (DESIGN-SPEC §6.6): one per stream once it has two or more, and
+ * the Checkpoints column once a "verified with" edge ends on a checkpoint. Null for every other
+ * record, and for a simple milestone: its Map is drawn as it always was.
+ */
+export function milestoneLanes(detail: TabProps["detail"], rows: Parameters<typeof lookupIn>[0]): CanvasLanes | null {
+  const view = detail.issue.kind === "milestone" ? detail.milestonePlan : null;
+  if (!view) return null;
+  const disclosure = milestoneDisclosure(view, detail.workspace);
+  if (!disclosure.shows.streams && !disclosure.shows.checkpointsColumn) return null;
+  const members = memberFacts(view, detail.workspace, lookupIn(rows), statusCategory);
+  return {
+    lanes: disclosure.shows.streams ? disclosure.streams.map((stream) => ({ id: stream.id, label: stream.name, sub: stream.from, members: stream.members })) : [],
+    checkpoints: checkpointLines(view, disclosure, members, (iso) => dayLabel(iso.slice(0, 10), false)).map((line) => ({ position: line.position, text: line.text, status: line.status })),
+    checkpointEdges: disclosure.checkpointEdges,
+  };
+}
+
+function MapCanvas({ graph, lanes }: { graph: ScopedGraph; lanes: CanvasLanes | null }) {
   const scope = useMemo<GraphScope>(
     () => ({ kind: graph.scope.kind === "milestone" ? "milestone" : "feature", root: graph.scope.root }),
     [graph.scope.kind, graph.scope.root],
   );
-  return <GraphCanvas graph={graph} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" />;
+  return <GraphCanvas graph={graph} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" lanes={lanes} />;
 }
 
 export function MapTab({ detail, workspace, onAuthError }: TabProps) {
@@ -42,9 +65,29 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   const root = mapRootOf(detail);
   const load = useCallback((signal?: AbortSignal) => getScopedGraph({ root, ws: workspace || undefined }, signal), [root, workspace]);
   const resource = useResource<ScopedGraph>(load, [root, workspace, session.version], onAuthError);
+  const laned = useMemo(() => milestoneLanes(detail, session.issues.data), [detail, session.issues.data]);
+  // Lanes: Streams or None, for a milestone that has streams.
+  const [byStream, setByStream] = useState(true);
+  const lanes = laned && !byStream ? (laned.checkpointEdges.length > 0 ? { ...laned, lanes: [] } : null) : laned;
 
   return (
     <div className="staple-map-canvas tab-fade-in flex w-full flex-col gap-1" data-graph-scope={resource.data?.scope.kind ?? "loading"}>
+      {laned && laned.lanes.length > 0 ? (
+        <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
+          Lanes
+          {(["streams", "none"] as const).map((choice) => (
+            <button
+              key={choice}
+              type="button"
+              aria-pressed={(choice === "streams") === byStream}
+              onClick={() => setByStream(choice === "streams")}
+              className={cn("focus-ring relative h-6 rounded-md border px-2 text-label pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[10px] pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']", (choice === "streams") === byStream ? "bg-segment-thumb text-foreground" : "border-transparent text-text-secondary")}
+            >
+              {choice === "streams" ? "Streams" : "None"}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {resource.error ? (
         <ErrorState error={resource.error} />
       ) : resource.data === undefined ? (
@@ -52,7 +95,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
       ) : (
         // Keyed on the record: another record is another picture with its own arrangement.
         <ReactFlowProvider key={`${workspace}:${root}`}>
-          <MapCanvas graph={resource.data} />
+          <MapCanvas graph={resource.data} lanes={lanes} />
         </ReactFlowProvider>
       )}
     </div>

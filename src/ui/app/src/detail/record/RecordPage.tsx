@@ -15,7 +15,7 @@
  * The page is the open ticket shown another way (lib/record-page.ts). The title is in the top
  * bar's crumb, "Features › Coordination layer", so the body starts with the identifiers.
  */
-import { Copy, Minimize2, PanelRight, Milestone as MilestoneIcon } from "lucide-react";
+import { AlertTriangle, Copy, Minimize2, PanelRight, Milestone as MilestoneIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
@@ -72,6 +72,7 @@ import { detailsOpenByDefault, loadDetailsOpen, saveDetailsOpen } from "./detail
 import { liveWorkOf } from "./feature-work-model";
 import { localDay } from "./feature-timeline-model";
 import { openQuestions } from "./feature-overview-model";
+import { behindNotice, lookupIn, memberFacts, milestoneBandExtras, milestoneDisclosure, reverifyCheckpoints, waitingMembers, type Disclosure } from "./milestone-model";
 import "./record.css";
 
 const ignoreAuthError = (_error: AuthError) => {};
@@ -283,9 +284,20 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
     return () => window.removeEventListener("keydown", onKey, true);
   }, [toggleDetails, onBackToDrawer, page.fromDrawer, tabs, selectTab]);
 
+  // A milestone's coordinated parts (milestone-model.ts): none on a simple one.
+  const coordination = useMemo(() => {
+    const view = kind === "milestone" ? detail.milestonePlan : null;
+    if (!view) return null;
+    const disclosure = milestoneDisclosure(view, detail.workspace);
+    return { disclosure, waiting: waitingMembers(memberFacts(view, detail.workspace, lookupIn(rows), statusCategory)) };
+  }, [kind, detail.milestonePlan, detail.workspace, rows]);
   const today = localDay();
   const bandWork = useMemo(() => (live ? { tickets: live, openQuestions: openQuestions(detail).length } : undefined), [live, detail]);
-  const band = kind === "feature" ? featureBand(detail, statusCategory, today, bandWork) : milestoneBand(detail);
+  const band =
+    kind === "feature"
+      ? featureBand(detail, statusCategory, today, bandWork)
+      : [...milestoneBand(detail), ...(coordination ? milestoneBandExtras(coordination.disclosure, coordination.waiting) : [])];
+  const notice = coordination ? behindNotice(coordination.disclosure) : null;
   const tabLabels = Object.fromEntries(tabs.map((entry) => [entry.id, entry.label]));
 
   return (
@@ -294,6 +306,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
       <header className="flex flex-col gap-3 px-4 pt-4 md:px-6" data-record-header="">
         <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2" data-record-row="identity">
           <Identifiers detail={detail} />
+          {coordination?.disclosure.shows.workspacesLine ? <WorkspacesLine disclosure={coordination.disclosure} /> : null}
           <Chips detail={detail} />
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <Primary detail={detail} kind={kind} controller={controller} />
@@ -331,11 +344,20 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
           </div>
         </div>
         <div className="flex min-h-11 items-center overflow-x-auto" data-record-row="track">
-          {kind === "feature" ? <StateTrack model={featureTrack(detail, statusCategory)} onTab={selectTab} tabLabels={tabLabels} /> : <CheckpointTrack model={checkpointTrack(detail)} />}
+          {kind === "feature" ? <StateTrack model={featureTrack(detail, statusCategory)} onTab={selectTab} tabLabels={tabLabels} /> : <CheckpointTrack model={checkpointTrack(detail, coordination ? reverifyCheckpoints(coordination.disclosure) : undefined)} />}
         </div>
       </header>
 
       <Band cells={band} />
+      {notice && active !== "readiness" && tabs.some((entry) => entry.id === "readiness") ? (
+        <div role="status" className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] px-3 py-1.5 text-label md:mx-6" data-record-notice="behind-source">
+          <AlertTriangle aria-hidden className="size-4 shrink-0 text-[var(--plain-tight-fg)]" />
+          <span className="min-w-0 flex-1 truncate">{notice}</span>
+          <Button variant="outline" size="sm" className={cn("h-7 min-h-0 px-2 text-label", NOTICE_TAP)} onClick={() => selectTab("readiness")} data-record-notice-review="">
+            Review
+          </Button>
+        </div>
+      ) : null}
 
       <ActionRefusal controller={controller} className="mx-4 mt-3 md:mx-6" />
       <div className="mx-4 empty:hidden md:mx-6 [&:not(:empty)]:mt-3" data-record-gate="">
@@ -376,6 +398,28 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
 /** The record's tab strip: the app's underline strip, a tablist named for the record. */
 function RecordTabStrip({ label, tabs }: { label: string; tabs: ReturnType<typeof recordTabs> }) {
   return <DetailTabStrip sheet={false} label={label} items={tabs.map((entry) => ({ id: entry.id, label: entry.label, count: entry.count }))} />;
+}
+
+/** "acme-api and fds", "a, b and c". */
+function andList(words: readonly string[]): string {
+  return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+/** A milestone whose work is in two or more workspaces: each workspace's tile and name, "acme-api and fds". */
+function WorkspacesLine({ disclosure }: { disclosure: Disclosure }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-label text-text-tertiary" data-record-workspaces="" aria-label={`Work in ${andList(disclosure.workspaces)}`}>
+      {disclosure.workspaces.map((ws, index) => (
+        <span key={ws} className="flex items-center gap-1 text-text-secondary">
+          {index > 0 ? <span className="text-text-tertiary">{index === disclosure.workspaces.length - 1 ? "and" : ","}</span> : null}
+          <span aria-hidden className="flex size-4 items-center justify-center rounded-[4px] bg-foreground text-[10px] leading-none font-semibold text-background">
+            {(ws || "?").slice(0, 1).toUpperCase()}
+          </span>
+          {ws}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 /** One copy button per identifier: `I-APP-9 · APP-640`. */
@@ -422,6 +466,9 @@ function CopyId({ value }: { value: string }) {
     </Tooltip>
   );
 }
+
+/** A 28px button's 44px reach under a finger, drawn at desk size. */
+const NOTICE_TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
 const CHIP_TAP = "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
