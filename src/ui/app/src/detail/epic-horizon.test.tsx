@@ -52,7 +52,7 @@ const epic = (patch: Partial<IssueDetail> & { epicHorizon?: EpicHorizonDetail })
 
 describe("a plain epic's horizon in its detail", () => {
   it("offers the person a picker naming the horizon it is on, and no Milestone row for that horizon", () => {
-    const html = render(epic({ milestone: ON_NEXT, epicHorizon: { horizon: NEXT, horizons: [NOW, NEXT], refusal: null } }));
+    const html = render(epic({ milestone: ON_NEXT, epicHorizon: { horizon: NEXT, effective: NEXT, horizons: [NOW, NEXT], refusal: null } }));
     expect(html).toContain(">Horizon<");
     expect(html).toContain("data-edit-horizon");
     expect(html).toContain("◇ Next · Mar 1, 2027");
@@ -60,16 +60,31 @@ describe("a plain epic's horizon in its detail", () => {
   });
 
   it("keeps the Milestone row for a plain milestone beside the horizon", () => {
-    const html = render(epic({ milestone: SPRING, epicHorizon: { horizon: null, horizons: [NOW, NEXT], refusal: null } }));
+    const html = render(epic({ milestone: SPRING, epicHorizon: { horizon: null, effective: null, horizons: [NOW, NEXT], refusal: null } }));
     expect(html).toContain("Not scheduled");
     expect(html).toContain('data-detail-milestone="ACM-9"');
   });
 
-  it("reads the horizon without a picker when the plan says who decides, with the reason", () => {
-    const html = render(epic({ epicHorizon: { horizon: null, horizons: [NOW, NEXT], refusal: 'ACM-12 is the work of the idea "Payments" (I-ACM-3): its horizon is that record\'s.' } }));
+  it("reads where it sits without a picker when the plan says who decides, with the reason", () => {
+    const html = render(epic({ milestone: ON_NEXT, epicHorizon: { horizon: null, effective: NEXT, horizons: [NOW, NEXT], refusal: 'ACM-12 is the work of the idea "Payments" (I-ACM-3): its horizon is that record\'s.' } }));
     expect(html).toContain("data-epic-horizon");
     expect(html).not.toContain("data-edit-horizon");
     expect(html).toContain("is the work of the idea");
+    expect(html).toContain("◇ Next · Mar 1, 2027");
+    expect(html).not.toContain('data-detail-milestone="ACM-2"');
+  });
+
+  it("lets the person take off a horizon it kept after becoming a record's work, and offers no other", () => {
+    const html = render(epic({ epicHorizon: { horizon: NOW, effective: NOW, horizons: [NOW, NEXT], refusal: "ACM-12 is the work of ACM-4: its horizon is that record's." } }));
+    expect(html).toContain("data-edit-horizon");
+    expect(html).toContain("◇ Now");
+    expect(html).not.toContain("data-epic-horizon=");
+  });
+
+  it("names a horizon it takes from an epic above it, and still offers the picker", () => {
+    const html = render(epic({ milestone: { ...ON_NEXT, via: { identifier: "ACM-11", title: "Payments" } }, epicHorizon: { horizon: null, effective: NEXT, horizons: [NOW, NEXT], refusal: null } }));
+    expect(html).toContain("data-edit-horizon");
+    expect(html).toContain("◇ Next · Mar 1, 2027 (from above)");
   });
 
   it("draws no Horizon row and the Milestone row as before while the experiment is off", () => {

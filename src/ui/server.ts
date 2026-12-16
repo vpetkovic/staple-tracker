@@ -1728,13 +1728,21 @@ export function startUiServer(options: UiOptions): UiHandle {
   }
 
   /**
-   * A plain epic's horizon for its detail: where it is scheduled, the horizons in the plan's order,
-   * and why it cannot be scheduled here when it cannot (a plan record's work, or finished).
+   * A plain epic's horizon for its detail: the one a person scheduled it on, the one it sits on
+   * (that, or one it takes from above it: a plan record whose work it is, an epic it is under),
+   * the horizons in the plan's order, and why it cannot be scheduled here when it cannot.
    */
   function epicHorizonDetail(handle: ReturnType<typeof handleFor>, issueId: string): unknown {
     const plan = handle.store.plan();
-    const epic = plan.epicHorizon(issueId);
-    return { horizon: epic.horizon, horizons: plan.horizonChoices(), refusal: plan.epicScheduleRefusal(issueId) };
+    const refusal = plan.epicScheduleRefusal(issueId);
+    const on = plan.horizonsOf([issueId], { decoupled: true }).get(issueId);
+    return {
+      // Kept by one a record's work since: the person may still take it off.
+      horizon: plan.epicHorizon(issueId).horizon,
+      effective: on ? { id: on.id, identifier: on.identifier, name: on.name, date: on.date } : null,
+      horizons: plan.horizonChoices(),
+      refusal,
+    };
   }
 
   /**

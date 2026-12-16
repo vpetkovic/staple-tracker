@@ -2305,7 +2305,9 @@ export class PlanStore {
     this.assertEnabled();
     const row = this.row(ref);
     const refusal = this.epicRefusal(row);
-    if (refusal !== null) throw refusal;
+    // A horizon kept from before the epic became a record's work, or finished: the person may still take it off.
+    const leftover = horizon === null && row.plan_horizon_id !== null && refusal?.detail?.kind === undefined;
+    if (refusal !== null && !leftover) throw refusal;
     const target = horizon === null ? null : this.horizonRow(horizon);
     this.steer("horizon", row.identifier, options);
     if ((target?.id ?? null) !== row.plan_horizon_id) {
@@ -2329,6 +2331,7 @@ export class PlanStore {
         row.plan_maturity !== null
           ? `${capitalized(displayRef(row))} is part of the plan: set its horizon as an idea's (staple idea set ${row.identifier} --horizon H --person, or the Plan view).`
           : `${row.identifier} is ${aKind(row.kind)}: only an epic is scheduled on a horizon. Its work follows the epic it is under.`,
+        { kind: row.kind },
       );
     }
     const owner = this.planOwnerOf(row);
@@ -2673,6 +2676,9 @@ export class PlanStore {
     if (this.store.stmt("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(row.id)) problems.push("is in the pickup queue (dequeue it first)");
     const milestones = named("SELECT i.identifier FROM milestone_members m JOIN issues i ON i.id = m.milestone_id WHERE m.issue_id = ?");
     if (milestones.length > 0) problems.push(`is a member of milestone ${milestones.join(", ")} (remove it first)`);
+    // A person scheduled it, as a plain epic, on a horizon: a raw idea is never scheduled, so the person takes it off first.
+    const scheduled = row.plan_maturity === null && row.plan_horizon_id !== null ? named("SELECT identifier FROM issues WHERE id = (SELECT plan_horizon_id FROM issues WHERE id = ?)") : [];
+    if (scheduled.length > 0) problems.push(`is scheduled on horizon ${scheduled.join(", ")} (the person takes it off first)`);
     const ideas = this.store.stmt("SELECT i.identifier, i.plan_idea_number, i.title FROM plan_links l JOIN issues i ON i.id = l.idea_id WHERE l.issue_id = ? ORDER BY i.created_at")
       .all(row.id) as Array<{ identifier: string; plan_idea_number: string | null; title: string }>;
     if (ideas.length > 0) problems.push(`is linked to ${ideas.map((idea) => displayRef(idea)).join(", ")} (unlink it first)`);
@@ -3365,8 +3371,8 @@ export class PlanStore {
     // open work, and this refuses exactly that, and a queued one; planned and done ones may go.
     this.assertRemovable(row);
     this.store.journaled(() => {
-      const on = this.store.stmt(`SELECT id FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ?`).all(row.id) as Array<{ id: string }>;
-      for (const idea of on) this.write(idea.id, { plan_horizon_id: null }, actor, "idea_updated", { fields: ["plan_horizon_id"] });
+      const on = this.store.stmt(`SELECT id, plan_maturity FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ?`).all(row.id) as Array<{ id: string; plan_maturity: string | null }>;
+      for (const idea of on) this.write(idea.id, { plan_horizon_id: null }, actor, idea.plan_maturity === null ? "epic_scheduled" : "idea_updated", { fields: ["plan_horizon_id"] });
       this.settleMembership(actor);
       this.store.updateIssue(row.id, { status: this.store.primaryStatusFor("cancelled") }, actor, undefined, { plan: true });
     });
@@ -3390,6 +3396,8 @@ export class PlanStore {
       .map((member) => member.identifier);
     const placedBy = new Map<string, string>();
     for (const record of this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ?`).all(row.id) as unknown as PlanRow[]) {
+      // A plain epic holds the horizon only where the plan places it: one that is a record's work since is that record's.
+      if (record.plan_maturity === null && !this.store.stmt("SELECT 1 AS hit FROM plan_members WHERE issue_id = ? AND milestone_id = ?").get(record.id, row.id)) continue;
       const work = [...(record.kind === IDEA_KIND ? [] : [record.id]), ...planLinksOf(this.db, record.id)];
       const open = work.some((id) => {
         const status = (this.store.stmt("SELECT status FROM issues WHERE id = ?").get(id) as { status: string } | undefined)?.status;

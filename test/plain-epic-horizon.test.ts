@@ -183,6 +183,64 @@ describe("a plain epic on a horizon, in the store", () => {
   });
 });
 
+describe("a plain epic that becomes a plan record's work", () => {
+  it("places nothing once linked to an idea, and lets the person take the horizon it kept off", () => {
+    withStore((store) => {
+      const plan = store.plan();
+      const autumn = plan.createHorizon({ name: "Autumn", date: null }, "VP", { person: { via: "plan_view" } });
+      const adopted = freshEpic("Adopted epic");
+      plan.scheduleEpic(adopted.epic, autumn.identifier, "VP", person);
+      const idea = plan.view().ideas.find((i) => i.title === "Payments")!;
+      plan.adopt(idea.id, adopted.epic, "agent");
+      // The idea's horizon is its work's: the epic is not Autumn's member any more, and Autumn holds nothing open.
+      expect(store.milestones().get(autumn.identifier).members.map((m) => m.identifier)).toEqual([]);
+      expect(plan.horizonsOf([adopted.taskId]).get(adopted.taskId)?.identifier).not.toBe(autumn.identifier);
+      // So Autumn may go with the value still kept, and the value goes with it.
+      plan.removeHorizon(autumn.identifier, "VP", person);
+      expect(plan.epicHorizon(adopted.epic).horizon).toBeNull();
+      expect((store.db.prepare("SELECT plan_horizon_id FROM issues WHERE id = ?").get(adopted.epicId) as { plan_horizon_id: string | null }).plan_horizon_id).toBeNull();
+      // Another, kept on Next: a new horizon is the record's call; taking off the one it kept is the person's.
+      const kept = freshEpic("Kept epic");
+      plan.scheduleEpic(kept.epic, ref.next, "VP", person);
+      plan.adopt(idea.id, kept.epic, "agent");
+      expect(() => plan.scheduleEpic(kept.epic, ref.H, "VP", person)).toThrow(/is the work of the idea "Payments"/);
+      expect(() => plan.scheduleEpic(kept.epic, null, "agent")).toThrow(/is the person's call, not an agent's/);
+      expect(plan.scheduleEpic(kept.epic, null, "VP", person).horizon).toBeNull();
+    });
+  });
+
+  it("keeps a person's horizon on an epic moved beneath a promoted one, which the person may take off", () => {
+    withStore((store) => {
+      const plan = store.plan();
+      const winter = plan.createHorizon({ name: "Winter", date: null }, "VP", { person: { via: "plan_view" } });
+      const moved = freshEpic("Moved epic");
+      plan.scheduleEpic(moved.epic, winter.identifier, "VP", person);
+      const promoted = plan.view().ideas.find((i) => i.title === "Search")!;
+      store.updateIssue(moved.epic, { parent: promoted.id }, "agent");
+      // Placed by a person, as a hand placement is: it stays, and holds the horizon's removal back.
+      expect(store.milestones().get(winter.identifier).members.map((m) => m.identifier)).toEqual([moved.epic]);
+      expect(() => plan.removeHorizon(winter.identifier, "VP", person)).toThrow(new RegExp(`${moved.epic}: move it to another horizon or unschedule it`));
+      expect(() => plan.scheduleEpic(moved.epic, ref.H, "VP", person)).toThrow(/is the work of [A-Z]+-\d+: its horizon is that record's/);
+      plan.scheduleEpic(moved.epic, null, "VP", person);
+      expect(store.milestones().get(winter.identifier).members).toEqual([]);
+      plan.removeHorizon(winter.identifier, "VP", person);
+    });
+  });
+
+  it("refuses to convert a scheduled plain epic into an idea until the person takes it off", () => {
+    const { epic } = freshEpic("Convertible epic");
+    withStore((store) => {
+      const plan = store.plan();
+      const bare = store.createIssue({ title: "Bare epic", kind: "epic" });
+      plan.scheduleEpic(bare.identifier, ref.next, "VP", person);
+      expect(() => plan.convertTicket(bare.identifier, "agent")).toThrow(new RegExp(`is scheduled on horizon ${ref.next} \\(the person takes it off first\\)`));
+      plan.scheduleEpic(bare.identifier, null, "VP", person);
+      expect(plan.convertTicket(bare.identifier, "agent").idea.horizonId).toBeNull();
+      void epic;
+    });
+  });
+});
+
 describe("the CLI", () => {
   it("lets the person schedule a plain epic with the experiment on, and refuses an agent", async () => {
     const agent = await cli(ON, "idea", "set", ref.E, "--horizon", ref.H);
@@ -230,7 +288,7 @@ describe("HTTP", () => {
     await withUnified(true, async () => {
       const detail = await http(`/api/issue?ws=${WS}&ref=${epic}`);
       expect(detail.status).toBe(200);
-      expect(detail.body.epicHorizon).toEqual({ horizon: null, horizons: [{ id: ids.H, identifier: ref.H, name: "Now", date: null }, { id: ids.next, identifier: ref.next, name: "Next", date: null }], refusal: null });
+      expect(detail.body.epicHorizon).toEqual({ horizon: null, effective: null, horizons: [{ id: ids.H, identifier: ref.H, name: "Now", date: null }, { id: ids.next, identifier: ref.next, name: "Next", date: null }], refusal: null });
       const write = await http("/api/plan/epic-horizon", { ref: epicId, horizon: ids.next });
       expect(write.status, JSON.stringify(write.body)).toBe(200);
       expect(write.body.epic).toMatchObject({ identifier: epic, horizon: { identifier: ref.next } });

@@ -1297,12 +1297,15 @@ export interface EpicHorizonChoice {
 }
 
 /**
- * A plain epic's horizon on its detail (`epicHorizonDetail` in src/ui/server.ts): the horizon it is
- * scheduled on, the horizons in the plan's order, and why it cannot be scheduled (a plan record's
- * work, or finished), null when the person may.
+ * A plain epic's horizon on its detail (`epicHorizonDetail` in src/ui/server.ts): the horizon a
+ * person scheduled it on, the one it sits on (that one, or one it takes from a plan record or an
+ * epic above it), the horizons in the plan's order, and why it cannot be scheduled (a plan
+ * record's work, or finished), null when the person may. With a reason and a horizon it kept,
+ * the person may only take that horizon off.
  */
 export interface EpicHorizonDetail {
   horizon: EpicHorizonChoice | null;
+  effective: EpicHorizonChoice | null;
   horizons: EpicHorizonChoice[];
   refusal: string | null;
 }

@@ -23,6 +23,7 @@ import { stmt } from "./db.js";
 interface RecordRow {
   id: string;
   kind: string;
+  plan_maturity: string | null;
   plan_horizon_id: string;
   plan_rank: number | null;
 }
@@ -41,7 +42,8 @@ export const LISTED_HORIZON = `kind = '${MILESTONE_KIND}' AND plan_rank IS NOT N
 /**
  * What a horizon can be set on, as a condition on `issues`: a plan record, and a plain epic (an
  * epic with no plan record behind it) a person scheduled there (`PlanStore.scheduleEpic`). A plain
- * epic has no plan rank, so it follows the records, and a record that links it places it first.
+ * epic has no plan rank, so it follows the records. One a record has linked for delivery since
+ * keeps its value but places nothing: the record's horizon is its work's (`plainEpicsOwned`).
  */
 export const SCHEDULED_ON_HORIZON = `(plan_maturity IS NOT NULL OR kind = '${PROMOTED_KIND}')`;
 
@@ -50,7 +52,7 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
   const horizons = new Set((db.prepare(`SELECT id FROM issues WHERE ${LISTED_HORIZON}`).all() as Array<{ id: string }>).map((row) => row.id));
   if (horizons.size === 0) return [];
   const records = (
-    stmt(db, `SELECT id, kind, plan_horizon_id, plan_rank FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id IS NOT NULL`)
+    stmt(db, `SELECT id, kind, plan_maturity, plan_horizon_id, plan_rank FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id IS NOT NULL`)
       .all() as unknown as RecordRow[]
   )
     .filter((row) => horizons.has(row.plan_horizon_id))
@@ -71,6 +73,7 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
     if (list) list.push(link.issue_id);
     else linksOf.set(link.idea_id, [link.issue_id]);
   }
+  const owned = plainEpicsOwned(records, linkRows);
   const out: Array<{ issueId: string; milestoneId: string }> = [];
   const placed = new Set<string>();
   const place = (issueId: string, milestoneId: string) => {
@@ -82,10 +85,22 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
     out.push({ issueId, milestoneId });
   };
   for (const record of records) {
+    if (owned.has(record.id)) continue;
     if (record.kind !== IDEA_KIND) place(record.id, record.plan_horizon_id);
     for (const issueId of linksOf.get(record.id) ?? []) place(issueId, record.plan_horizon_id);
   }
   return out;
+}
+
+/**
+ * The scheduled plain epics a plan record links for delivery: the record's horizon is theirs, so
+ * the value each kept places nothing. Links only, never ancestry: a link is a plan write, which
+ * rebuilds this membership on the device that makes it, while moving an issue is not. An epic
+ * moved beneath a record keeps the horizon a person scheduled it on, as a hand placement does.
+ */
+function plainEpicsOwned(records: readonly RecordRow[], links: ReadonlyArray<{ issue_id: string }>): Set<string> {
+  const linked = new Set(links.map((link) => link.issue_id));
+  return new Set(records.filter((record) => record.plan_maturity === null && linked.has(record.id)).map((record) => record.id));
 }
 
 /**

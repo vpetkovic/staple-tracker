@@ -765,8 +765,8 @@ function Properties({
             <InlineHorizon {...editor} epic={detail.epicHorizon} />
           </PropertyRow>
         ) : null}
-        {/* A plain epic's Horizon row already names the horizon it is on; its Milestone row names a plain one only. */}
-        {detail.milestone && !(detail.epicHorizon && detail.epicHorizon.horizons.some((h) => h.id === detail.milestone!.id)) ? (
+        {/* A plain epic's Horizon row already names the horizon it sits on; the Milestone row would only repeat it. */}
+        {detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? (
           <PropertyRow label="Milestone">
             <MilestoneValue milestone={detail.milestone} workspace={workspace} />
           </PropertyRow>

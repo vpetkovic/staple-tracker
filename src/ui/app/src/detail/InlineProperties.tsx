@@ -396,17 +396,19 @@ const horizonLabel = (horizon: EpicHorizonChoice) => `◇ ${horizon.name}${horiz
 /**
  * A plain epic's horizon (the unified workflow): the person schedules it on one, or takes it off,
  * and its tasks carry that horizon's ◇. Read only, with the reason, where the plan says who decides
- * (a plan record's work) or the epic is finished.
+ * (a plan record's work) or the epic is finished, except that a horizon it kept can be taken off.
  */
 export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row", report }: EditorProps & { epic: EpicHorizonDetail }) {
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const current = epic.horizon;
+  // Not scheduled itself, it may still sit on a horizon it takes from above it.
+  const inherited = current === null ? epic.effective : null;
 
-  if (epic.refusal !== null) {
+  if (epic.refusal !== null && current === null) {
     return (
-      <span data-epic-horizon="" title={epic.refusal} className={cn(!current && "text-text-tertiary")}>
-        {current ? horizonLabel(current) : "Not scheduled"}
+      <span data-epic-horizon="" title={epic.refusal} className={cn(!epic.effective && "text-text-tertiary")}>
+        {epic.effective ? horizonLabel(epic.effective) : "Not scheduled"}
       </span>
     );
   }
@@ -429,11 +431,12 @@ export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row"
     <>
       <Select value={current?.id ?? NO_HORIZON} disabled={busy} onValueChange={(value) => void schedule(value === NO_HORIZON ? null : value)}>
         <SelectTrigger size="sm" data-edit-horizon aria-label="Horizon" className={triggerClass(variant)}>
-          <span className={cn("truncate", !current && "text-text-tertiary")}>{current ? horizonLabel(current) : "Not scheduled"}</span>
+          <span className={cn("truncate", !current && "text-text-tertiary")}>{current ? horizonLabel(current) : inherited ? `${horizonLabel(inherited)} (from above)` : "Not scheduled"}</span>
         </SelectTrigger>
         <SelectContent position="popper" align="start">
           <SelectItem value={NO_HORIZON} className="pointer-coarse:min-h-11">Not scheduled</SelectItem>
-          {epic.horizons.map((horizon) => (
+          {/* Refused a new horizon, it may still have the one it kept taken off. */}
+          {(epic.refusal === null ? epic.horizons : epic.horizons.filter((horizon) => horizon.id === current?.id)).map((horizon) => (
             <SelectItem key={horizon.id} value={horizon.id} className="pointer-coarse:min-h-11">
               {horizonLabel(horizon)}
             </SelectItem>
