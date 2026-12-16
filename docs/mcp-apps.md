@@ -210,6 +210,50 @@ Once a person decides a gate from a view, the card's text says so:
 
 `show_progress` lists the status, the time and the milestones the same way.
 
+## What changed since the last read
+
+A conversation can follow its own tickets, epics, milestones, ideas and linked pull
+requests, apart from the workspace queue. `thread_snapshot` answers "where are we
+here?" for one page of them: what needs you (a pending gate, a review, an idea's open
+questions), what is blocked, what changed since you last read it, then the rest, and
+last anything that has gone. It has no view of its own yet; any client gets it as
+text. On a fictional demo workspace, after a gate, a status change, a late comment and
+new pull request checks:
+
+```text
+In this conversation, workspace demo, as of 2026-12-16T14:32:05.000Z · 5 items · 1 need you · 1 blocked · 4 changed since the last read
+Needs you:
+- DEM-3 [epic] Gift cards — awaiting_approval · gate pending, owner mira · needs a gate decision
+    changed: 1 new comment (latest from demo-agent: "Balance page is ready for a look"); status backlog → awaiting_approval; gate none → pending; 2 events (gate requested, status changed)
+Blocked:
+- DEM-7 [task] Refunds to a saved card — backlog · blocked by DEM-6
+Changed since the last read:
+- DEM-5 [task] Saved cards at checkout — done
+    PR demo/shop#41, merged, checks failing (e2e), read 3m ago
+    changed: 1 new comment (latest from lane-laptop: "Sandbox keys rotated yesterday"); status backlog → done; pull request updated (demo/shop#41), checks pending → failing; 1 event (status changed)
+- DEM-8 [milestone] Winter release — backlog · 1/2 done, criteria 1/1 met
+    changed: progress 0/2 → 1/2 done, criteria 0/1 → 1/1 met
+```
+
+- **The first read is the baseline.** An item read for the first time shows no
+  changes; staple records where its history starts on this machine.
+- **Only you clear a change.** A refresh, a failed refresh or a second card never
+  does. `mark_thread_read` records the position the snapshot showed you, so anything
+  that arrived after that card stays new, and an older card's position is refused as
+  stale.
+- **Late changes count.** A comment synced in from another device counts as new even
+  when it is dated before your last read.
+- **Pull requests come from the last read.** Their state and checks are the copy this
+  machine last fetched, with its age; a snapshot never calls GitHub.
+- **A gone item stays in its place.** A ticket removed from the workspace, or a pull
+  request no longer linked to anything, is listed as missing and the rest reads as
+  usual.
+- **A one-off list keeps no history.** With `refs` instead of a saved selection, the
+  snapshot shows the items as they are and records nothing.
+
+The selection and its read positions stay on this machine (`hub.db`); they never
+sync, and the tracker is not written.
+
 ## What a view can reach
 
 Each view is one HTML file with its script and styles inside, served as a

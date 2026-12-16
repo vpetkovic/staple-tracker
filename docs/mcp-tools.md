@@ -182,6 +182,17 @@ them on or off: that is the person's, in Settings → Labs or with
 - Never set `STAPLE_LABS` for the server. It forces experiments for that one process
   only, and the person's setting stays what it was for everyone else.
 
+## What changed in a conversation
+
+A conversation can follow its own tickets, epics, milestones, ideas and linked pull
+requests. These read and acknowledge what changed on them; the selection itself
+lives on this machine.
+
+| Tool | What it does | CLI | Writes |
+|---|---|---|---|
+| `thread_snapshot` | One page of what a conversation follows: what needs you, what is blocked, and what changed since the last read. `refs` opens a one-off list with no read history | none | no |
+| `mark_thread_read` | Acknowledge items as a snapshot showed them, so their changes clear; an older card's position is refused as stale | none | this machine only |
+
 ## Views in the thread
 
 Some tools also have a view: a small page that a client supporting
