@@ -473,10 +473,17 @@ export interface PlanView {
 }
 
 /**
+ * A plain epic's state, derived and never stored: `shipped` once done, `dropped` once cancelled,
+ * and while open `started` once work under it has begun (`plainEpicStateOf`), else `not_started`.
+ */
+export type PlainEpicState = "not_started" | "started" | "shipped" | "dropped";
+
+/**
  * A plain epic as a feature (design/plan.md): an epic created directly, with no plan record behind
- * it (`plan: null`). Nothing is stored for it beyond the epic: its state is derived from the epic's
- * status. It has no plan to be raw, exploring or shaped in, so it is `started` while open, `shipped`
- * once done and `dropped` once cancelled. An epic that is part of a plan record's work (beneath a promoted epic, or linked
+ * it (`plan: null`). Nothing is stored for it beyond the epic: its state is derived from the epic
+ * and the work under it. It has no plan to be raw, exploring or shaped in, so while open it is
+ * `not_started` until work under it begins and `started` after; `shipped` once done and `dropped`
+ * once cancelled. An epic that is part of a plan record's work (beneath a promoted epic, or linked
  * by a record) is that record's work and is not one. Listed by `/api/plan` while the unified
  * workflow is on.
  */
@@ -488,8 +495,8 @@ export interface PlainEpicFeature {
   status: string;
   /** It has no plan record; the field a feature list tells plain epics from plan records by. */
   plan: null;
-  /** Derived, never stored: `started` while the epic is open, `shipped` once done, `dropped` once cancelled. */
-  state: Extract<IdeaState, "started" | "shipped" | "dropped">;
+  /** Derived, never stored (`PlainEpicState`): `not_started` or `started` while open, `shipped` once done, `dropped` once cancelled. */
+  state: PlainEpicState;
   /** The plain epic it sits under, when it is a sub-feature; null at the top. */
   parentId: string | null;
   /** The horizon it is on: one a person scheduled it on, else its own or its nearest ancestor's horizon membership, past any plain milestone; null for none. */
@@ -510,8 +517,8 @@ export interface PlainEpicFeature {
 }
 
 /**
- * A started feature as the rail lists it: a started plan record or a started plain epic that no
- * started feature holds (`allStartedFeatures`).
+ * A started feature as the rail lists it: a started plan record or a started plain epic whose work
+ * is moving, that no such feature holds (`allStartedFeatures`).
  */
 export interface StartedFeature {
   id: string;
@@ -527,7 +534,7 @@ export interface StartedFeature {
   workspace?: string;
 }
 
-/** The rail's read: the started features, newest activity first, capped, and how many more there are. */
+/** The rail's read: the started features with work moving, newest activity first, capped, and how many more there are. */
 export interface StartedFeatures {
   features: StartedFeature[];
   more: number;
@@ -535,6 +542,29 @@ export interface StartedFeatures {
 
 /** How many started features the rail lists before it says how many more there are. */
 export const RAIL_FEATURE_LIMIT = 4;
+
+/** How far back a change under a started feature still counts as its work moving, for the rail. */
+export const RAIL_ACTIVITY_DAYS = 7;
+
+/** Categories that mean work has begun on an issue, short of it being done: in progress, in review, awaiting approval. */
+const UNDERWAY_CATEGORIES: ReadonlySet<StatusCategory> = new Set(["active", "review", "gated"]);
+
+/**
+ * A plain epic's state from the epic and everything beneath it (`subtree`, the epic first): done
+ * ships it and cancelled drops it; open, it is `started` once any of it is done or underway (the
+ * epic itself counts, so an epic a person moved to in progress is started), else `not_started`.
+ * Cancelled work beneath it never starts it.
+ */
+function plainEpicStateOf(subtree: readonly WorkRow[], categoryOf: (status: string) => StatusCategory | null): PlainEpicState {
+  const own = categoryOf(subtree[0]!.status);
+  if (own === "done") return "shipped";
+  if (own === "cancelled") return "dropped";
+  const begun = subtree.some((row, index) => {
+    const category = categoryOf(row.status);
+    return category !== null && (UNDERWAY_CATEGORIES.has(category) || (index > 0 && category === "done"));
+  });
+  return begun ? "started" : "not_started";
+}
 
 export interface LinkView {
   /** The linked issue is gone from this device (a rewind, say); it can still be unlinked. */
@@ -759,6 +789,8 @@ interface WorkRow {
   updated_at: string;
   /** A plain epic's horizon, once a person sets one; never written by this read. */
   plan_horizon_id: string | null;
+  /** Who holds it checked out, or null: a claimed ticket is work moving (`allStartedFeatures`). */
+  checkout_agent: string | null;
 }
 
 const RANK_STEP = 1024;
@@ -1375,6 +1407,22 @@ export class PlanStore {
     });
   }
 
+  /**
+   * An epic's state as a feature with no plan record (`PlainEpicState`), from the plan's facts: what
+   * its detail says while the unified workflow is on, so its page and drawer read the state the
+   * Roadmap lists. Null for anything that is not an epic without a plan record, and while planning
+   * is not set up.
+   */
+  plainEpicState(issueId: string): PlainEpicState | null {
+    return this.store.readScope(() => {
+      if (!this.enabled()) return null;
+      const { work, byId, categoryOf } = this.facts();
+      const row = work.rows.get(issueId);
+      if (!row || row.kind !== PROMOTED_KIND || byId.has(issueId)) return null;
+      return plainEpicStateOf(this.subtree(issueId, work.children).map((id) => work.rows.get(id)!), categoryOf);
+    });
+  }
+
   private buildPlainEpics(facts: PlanFacts): PlainEpicFeature[] {
     const { work, records, byId, categoryOf, horizonDates } = facts;
     // What the plan records already stand for: their own work and everything beneath it.
@@ -1398,7 +1446,6 @@ export class PlanStore {
     };
     return plain.map((row) => {
       const measured = this.measure([row.id], work, categoryOf);
-      const category = categoryOf(row.status);
       const scheduled = row.plan_horizon_id !== null && horizonDates.has(row.plan_horizon_id) ? row.plan_horizon_id : null;
       return {
         id: row.id,
@@ -1407,7 +1454,7 @@ export class PlanStore {
         kind: row.kind,
         status: row.status,
         plan: null,
-        state: category === "done" ? "shipped" : category === "cancelled" ? "dropped" : "started",
+        state: plainEpicStateOf(this.subtree(row.id, work.children).map((id) => work.rows.get(id)!), categoryOf),
         parentId: parentOf(row),
         horizonId: scheduled ?? membership.get(row.id)?.id ?? null,
         leaves: measured.leaves,
@@ -1436,8 +1483,9 @@ export class PlanStore {
   }
 
   /**
-   * What the rail lists under Features: the started features (`allStartedFeatures`), plan records
-   * and plain epics both, newest activity first, at most `limit`, and how many more there are. Read from the plan's facts alone, never the records' documents, so it costs a
+   * What the rail lists under Features: the started features with work moving
+   * (`allStartedFeatures`), plan records and plain epics both, newest activity first, at most
+   * `limit`, and how many more there are. Read from the plan's facts alone, never the records' documents, so it costs a
    * constant number of reads whatever the plan holds. Empty while planning is not set up.
    */
   startedFeatures(limit = RAIL_FEATURE_LIMIT): StartedFeatures {
@@ -1449,9 +1497,12 @@ export class PlanStore {
   }
 
   /**
-   * Every started feature the rail lists, newest activity first; `startedFeatures` caps it. A
-   * started feature beneath another started one (a record or a plain epic, at any depth) is that
-   * one's work and is left to it; beneath one that is not started, it is listed itself.
+   * Every started feature the rail lists, newest activity first; `startedFeatures` caps it. Only a
+   * feature whose work is moving is listed: open work under it in progress, in review or awaiting
+   * approval, or checked out, or any change under it in the last `RAIL_ACTIVITY_DAYS` days. A
+   * started feature with nothing moving (stalled since long ago) is left to Features. One beneath
+   * another listed feature (a record or a plain epic, at any depth) is that one's work and is left
+   * to it; beneath one that is not listed, it is listed itself.
    */
   allStartedFeatures(): StartedFeature[] {
     return this.store.readScope(() => {
@@ -1460,36 +1511,53 @@ export class PlanStore {
       const { rows, byId, work, categoryOf, records } = facts;
       const { rolledWork, rolledPlanned, rolledDelivered } = this.rollup(facts);
       const plain = this.plainEpics();
-      const started = new Set<string>([...rows.filter((row) => records.get(row.id)!.state === "started").map((row) => row.id), ...plain.filter((epic) => epic.state === "started").map((epic) => epic.id)]);
-      /** A started feature above it, through whatever lies between: records, plain epics and tasks alike. */
-      const underStarted = (id: string): boolean => {
-        const seen = new Set<string>([id]);
-        for (let cursor = byId.get(id)?.parent_id ?? work.rows.get(id)?.parent_id ?? null; cursor !== null && !seen.has(cursor); cursor = byId.get(cursor)?.parent_id ?? work.rows.get(cursor)?.parent_id ?? null) {
-          if (started.has(cursor)) return true;
-          seen.add(cursor);
+      const since = new Date(this.clock().getTime() - RAIL_ACTIVITY_DAYS * 86_400_000).toISOString();
+      /** Open work under it underway or checked out. */
+      const underway = (roots: Iterable<string>): boolean => {
+        for (const root of roots) {
+          if (!work.rows.has(root)) continue;
+          for (const id of this.subtree(root, work.children)) {
+            const row = work.rows.get(id)!;
+            const category = categoryOf(row.status);
+            if (category === "done" || category === "cancelled") continue;
+            if ((category !== null && UNDERWAY_CATEGORIES.has(category)) || row.checkout_agent !== null) return true;
+          }
         }
         return false;
       };
-      const out: StartedFeature[] = [];
+      const candidates: StartedFeature[] = [];
       for (const row of rows) {
-        if (!started.has(row.id) || underStarted(row.id)) continue;
+        if (records.get(row.id)!.state !== "started") continue;
         const workIds = [...rolledWork(row.id)];
+        const lastActivityAt = this.lastActivity(workIds, work, row.updated_at);
+        if (lastActivityAt < since && !underway(workIds)) continue;
         const measured = this.measure(workIds.filter((id) => work.rows.has(id)), work, categoryOf);
         const rolled = units(measured.done + rolledDelivered(row.id), measured.leaves - measured.done, rolledPlanned(row.id));
-        out.push({
+        candidates.push({
           id: row.id,
           identifier: shownIdentifier(row.identifier),
           number: ideaNumberOf(row),
           title: row.title,
           percent: unitPercent(rolled) ?? 0,
-          lastActivityAt: this.lastActivity(workIds, work, row.updated_at),
+          lastActivityAt,
         });
       }
       for (const epic of plain) {
-        if (!started.has(epic.id) || underStarted(epic.id)) continue;
-        out.push({ id: epic.id, identifier: epic.identifier, number: null, title: epic.title, percent: epic.percent, lastActivityAt: epic.lastActivityAt });
+        if (epic.state !== "started") continue;
+        if (epic.lastActivityAt < since && !underway([epic.id])) continue;
+        candidates.push({ id: epic.id, identifier: epic.identifier, number: null, title: epic.title, percent: epic.percent, lastActivityAt: epic.lastActivityAt });
       }
-      return out.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.id.localeCompare(b.id));
+      const listed = new Set(candidates.map((feature) => feature.id));
+      /** A listed feature above it, through whatever lies between: records, plain epics and tasks alike. */
+      const underListed = (id: string): boolean => {
+        const seen = new Set<string>([id]);
+        for (let cursor = byId.get(id)?.parent_id ?? work.rows.get(id)?.parent_id ?? null; cursor !== null && !seen.has(cursor); cursor = byId.get(cursor)?.parent_id ?? work.rows.get(cursor)?.parent_id ?? null) {
+          if (listed.has(cursor)) return true;
+          seen.add(cursor);
+        }
+        return false;
+      };
+      return candidates.filter((feature) => !underListed(feature.id)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.id.localeCompare(b.id));
     });
   }
 
@@ -1632,7 +1700,7 @@ export class PlanStore {
 
   /** Every tracker issue (never an unpromoted idea), read once per view: the work's subtrees come from this. */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]> } {
-    const all = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id FROM issues")
+    const all = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent FROM issues")
       .all() as unknown as WorkRow[];
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();

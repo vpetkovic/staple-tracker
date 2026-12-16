@@ -15,6 +15,7 @@ import { lensHolds } from "./plan-model";
 import { PlanLens } from "./PlanView";
 import { sectionWords } from "./AllWorkspacesPlan";
 import { sectionRows } from "./roadmap-model";
+import { treeHeader } from "./plan-tree";
 
 const ZERO = { done: 0, open: 0, planned: 0, total: 0 };
 const noop = () => {};
@@ -81,6 +82,13 @@ describe("the track glyph", () => {
     expect(trackBars("started")).toEqual(["passed", "passed", "passed", "started", "ahead"]);
     expect(trackBars("shipped")).toEqual(Array(5).fill("shipped"));
     expect(trackBars("dropped")).toEqual(Array(5).fill("ahead"));
+    expect(trackBars("not_started")).toEqual(Array(5).fill("ahead"));
+  });
+
+  it("draws a plain epic not started as the dashed span with nothing lit past it", () => {
+    const html = renderToStaticMarkup(<TrackGlyph state="not_started" plain />);
+    expect(html).toContain("data-plan-track-span");
+    expect([...html.matchAll(/data-plan-track-bar="([^"]+)"/g)].map((m) => m[1])).toEqual(["ahead", "ahead"]);
   });
 
   it("draws a plain epic's first three rungs as one dashed span", () => {
@@ -109,6 +117,23 @@ describe("the roadmap model", () => {
     expect(counted.memberCount).toBe(4);
     const next = plan().horizons[1]!;
     expect(withPlainEpics(next, FEATURES)).toBe(next);
+  });
+
+  it("counts a plain epic not started as not started, never as started, on its horizon, its section and its workspace", () => {
+    const untouched = [...FEATURES, feature("nw", { title: "New search", state: "not_started", status: "backlog", leaves: 4, doneLeaves: 0, percent: 0, actual: { start: null, end: null } })];
+    const counted = withPlainEpics(plan().horizons[0]!, untouched);
+    expect(counted.records).toMatchObject({ leaves: 4, started: 1, shipped: 1, shaped: 1, notStarted: 1 });
+    expect(treeHeader(counted, "feature").states).toBe("1 shipped · 1 started · 1 not started · 1 shaped");
+    expect(workspaceSummary(plan(untouched))).toBe("3 started · 1 not started · 1 shaped");
+    expect(sectionWords(sectionRows(plan(untouched), "now"))).toBe("4 features · 1 started · 1 not started");
+    // The Roadmap row: the No plan tag, the quiet glyph and the words.
+    const html = board({ plan: plan(untouched), roadmap: true });
+    const row = /<div[^>]*data-plan-feature="ACM-NW"[\s\S]*?data-plan-feature-standing[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
+    expect(row).toContain('data-plan-feature-state="not_started"');
+    expect(row).toContain('data-plan-track="not_started"');
+    expect(row).toContain("data-plan-no-plan");
+    expect(text(row)).toContain("Not started");
+    expect(text(row)).not.toMatch(/\d+%/);
   });
 
   it("sums a workspace and says when it has nothing", () => {

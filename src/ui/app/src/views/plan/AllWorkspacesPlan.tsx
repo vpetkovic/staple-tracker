@@ -287,11 +287,12 @@ function WorkspaceRoadmap({
   );
 }
 
-/** "3 features · 2 started": a section's top rows, ideas and plain epics alike. */
+/** "3 features · 2 started · 1 not started": a section's top rows, ideas and plain epics alike; a plain epic nothing under has begun is not started. */
 export function sectionWords(rows: ReturnType<typeof sectionRows>): string {
   const states = [...rows.ideas.map((row) => row.idea.state), ...rows.features.map((row) => row.feature.state)];
   const started = states.filter((state) => state === "started").length;
-  return `${states.length} feature${states.length === 1 ? "" : "s"}${started > 0 ? ` · ${started} started` : ""}`;
+  const notStarted = states.filter((state) => state === "not_started").length;
+  return `${states.length} feature${states.length === 1 ? "" : "s"}${started > 0 ? ` · ${started} started` : ""}${notStarted > 0 ? ` · ${notStarted} not started` : ""}`;
 }
 
 /** A horizon's 32px sub-header on All workspaces (or Not scheduled's): fold, `◇`, name, date, counts, and its bar and percent. */

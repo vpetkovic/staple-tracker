@@ -118,11 +118,18 @@ export interface TreeHeaderWords {
   needsYou: string | null;
 }
 
-export function treeHeader(horizon: Pick<HorizonData, "memberCount" | "records" | "needsYou">, noun = "idea"): TreeHeaderWords {
+export function treeHeader(horizon: Pick<HorizonData, "memberCount" | "needsYou"> & { records: HorizonData["records"] & { notStarted?: number } }, noun = "idea"): TreeHeaderWords {
   const { records } = horizon;
-  const states = (["shipped", "started", "shaped", "exploring", "raw"] as const)
-    .filter((state) => records[state] > 0)
-    .map((state) => `${records[state]} ${state}`);
+  // The Roadmap's plain epics nothing under has begun (`withPlainEpics`) are counted after started, never as started.
+  const counted: Array<[number, string]> = [
+    [records.shipped, "shipped"],
+    [records.started, "started"],
+    [records.notStarted ?? 0, "not started"],
+    [records.shaped, "shaped"],
+    [records.exploring, "exploring"],
+    [records.raw, "raw"],
+  ];
+  const states = counted.filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`);
   return {
     records: planCounts(horizon, noun),
     states: states.length > 0 ? states.join(" · ") : null,

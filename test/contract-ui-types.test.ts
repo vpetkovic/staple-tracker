@@ -58,9 +58,10 @@ import type { MilestoneGoal } from "../src/core/milestone-store.js";
 import type { LabsReport } from "../src/core/labs-report.js";
 import type { LabsReport as UiLabsReport } from "../src/ui/app/src/lib/types.js";
 import type { WorkspaceInventoryRow } from "../src/ui/workspace-routes.js";
-import type { PlainEpicFeature, StartedFeature, StartedFeatures } from "../src/core/plan-store.js";
+import type { PlainEpicFeature, PlainEpicState, StartedFeature, StartedFeatures } from "../src/core/plan-store.js";
 import type {
   PlainEpicFeatureData as UiPlainEpicFeatureData,
+  PlainEpicState as UiPlainEpicState,
   StartedFeatureData as UiStartedFeatureData,
   StartedFeaturesData as UiStartedFeaturesData,
 } from "../src/ui/app/src/lib/plan-types.js";
@@ -296,6 +297,7 @@ type _DiscoverJobViewMatches = Expect<Equals<DiscoverJobView, UiDiscoverJobView>
  * dropped from the mirror is a plain epic's state or a rail percent the page silently stops showing.
  */
 type _PlainEpicFeatureMatches = Expect<Equals<PlainEpicFeature, UiPlainEpicFeatureData>>;
+type _PlainEpicStateMatches = Expect<Equals<PlainEpicState, UiPlainEpicState>>;
 type _StartedFeatureMatches = Expect<Equals<StartedFeature, UiStartedFeatureData>>;
 type _StartedFeaturesMatches = Expect<Equals<StartedFeatures, UiStartedFeaturesData>>;
 
@@ -339,6 +341,7 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _WorkspaceVerdictMatches,
       true satisfies _DiscoverJobViewMatches,
       true satisfies _PlainEpicFeatureMatches,
+      true satisfies _PlainEpicStateMatches,
       true satisfies _StartedFeatureMatches,
       true satisfies _StartedFeaturesMatches,
     ];

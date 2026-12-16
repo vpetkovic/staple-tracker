@@ -289,6 +289,8 @@ describe("HTTP", () => {
       const detail = await http(`/api/issue?ws=${WS}&ref=${epic}`);
       expect(detail.status).toBe(200);
       expect(detail.body.epicHorizon).toEqual({ horizon: null, effective: null, horizons: [{ id: ids.H, identifier: ref.H, name: "Now", date: null }, { id: ids.next, identifier: ref.next, name: "Next", date: null }], refusal: null });
+      // Its state as the Roadmap lists it: nothing under it has begun.
+      expect(detail.body.epicState).toBe("not_started");
       const write = await http("/api/plan/epic-horizon", { ref: epicId, horizon: ids.next });
       expect(write.status, JSON.stringify(write.body)).toBe(200);
       expect(write.body.epic).toMatchObject({ identifier: epic, horizon: { identifier: ref.next } });
@@ -312,7 +314,9 @@ describe("HTTP", () => {
     await withUnified(false, async () => {
       const write = await http("/api/plan/epic-horizon", { ref: ref.F, horizon: ids.H });
       expect(write.status).toBe(404);
-      expect((await http(`/api/issue?ws=${WS}&ref=${ref.F}`)).body).not.toHaveProperty("epicHorizon");
+      const off = (await http(`/api/issue?ws=${WS}&ref=${ref.F}`)).body;
+      expect(off).not.toHaveProperty("epicHorizon");
+      expect(off).not.toHaveProperty("epicState");
       expect(withStore((store) => store.plan().epicHorizon(ref.F).horizon)).toBeNull();
     });
   });

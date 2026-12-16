@@ -1740,7 +1740,7 @@ export function startUiServer(options: UiOptions): UiHandle {
    * these, never from the issue's own fields, so an unpromoted idea's stored identifier is never
    * what it shows.
    */
-  function planDetail(handle: ReturnType<typeof handleFor>, issueId: string): { planRecord?: unknown; horizonPlan?: unknown; epicHorizon?: unknown } {
+  function planDetail(handle: ReturnType<typeof handleFor>, issueId: string): { planRecord?: unknown; horizonPlan?: unknown; epicHorizon?: unknown; epicState?: unknown } {
     const plan = handle.store.plan();
     if (!plan.enabled()) return {};
     // Ordinary tasks have neither plan_maturity nor plan_rank; skip loading the entire
@@ -1751,10 +1751,11 @@ export function startUiServer(options: UiOptions): UiHandle {
     if (!probe || (probe.plan_maturity === null && probe.plan_rank === null)) {
       /**
        * The unified workflow: a plain epic's detail carries the horizon it is scheduled on and the
-       * horizons the person may pick from (`EpicHorizonDetail`). The flag is read only for an epic.
+       * horizons the person may pick from (`EpicHorizonDetail`), and its state as the Roadmap lists
+       * it (`PlanStore.plainEpicState`). The flag is read only for an epic.
        */
       if (probe?.kind === PROMOTED_KIND && probe.plan_maturity === null && unifiedWorkflowOn()) {
-        return { planRecord: null, horizonPlan: null, epicHorizon: epicHorizonDetail(handle, issueId) };
+        return { planRecord: null, horizonPlan: null, epicHorizon: epicHorizonDetail(handle, issueId), epicState: plan.plainEpicState(issueId) };
       }
       return { planRecord: null, horizonPlan: null };
     }

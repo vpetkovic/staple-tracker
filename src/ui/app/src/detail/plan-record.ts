@@ -61,6 +61,7 @@ export const STATE_WORDS: Record<string, string> = {
   started: "Started",
   shipped: "Shipped",
   dropped: "Dropped",
+  not_started: "Not started",
   planned: "Planned",
   active: "Active",
 };

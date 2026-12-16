@@ -12,7 +12,7 @@
  *
  * Nothing is invented: a sub-feature, a row or an estimate the payloads do not carry is left out.
  */
-import type { IdeaData, IdeaState } from "@/lib/plan-types";
+import type { FeatureState, IdeaData } from "@/lib/plan-types";
 import type { IssueDetail, IssueRow, ScopedGraph, StatusCategory } from "@/lib/types";
 import { offers } from "../plain-actions";
 import { planRecordOf } from "../plan-record";
@@ -38,7 +38,7 @@ export interface WorkSection {
     title: string;
     /** Its numbers as the row shows them (`I-APP-11 · APP-41`). */
     numbers: string[];
-    state: IdeaState;
+    state: FeatureState;
     noPlan: boolean;
     /** Its plan record's facts, when it has one. */
     idea: IdeaData | null;
@@ -125,12 +125,28 @@ function byCategory(rows: readonly IssueRow[], categoryOf: (status: string) => S
   return { open, done, count: { done: done.length, total: open.length + done.length } };
 }
 
-/** A plain epic's state from its status, as the plan derives it. */
-function plainState(category: StatusCategory): IdeaState {
-  return category === "done" ? "shipped" : category === "cancelled" ? "dropped" : "started";
+/** Categories that mean work has begun, short of done (core/plan-store.ts `UNDERWAY_CATEGORIES`). */
+const UNDERWAY: ReadonlySet<StatusCategory> = new Set(["active", "review", "gated"]);
+
+/**
+ * A plain sub-epic's state as the plan derives it (core/plan-store.ts `plainEpicStateOf`): done
+ * ships, cancelled drops; open, it is started once anything under it is done or underway, or it is
+ * itself, else not started. `under` is what the page's rows hold beneath it; null when the rows do
+ * not reach that far, and then only its own status says (open is started).
+ */
+function plainState(category: StatusCategory, under: readonly IssueRow[] | null, categoryOf: (status: string) => StatusCategory): FeatureState {
+  if (category === "done") return "shipped";
+  if (category === "cancelled") return "dropped";
+  if (under === null || UNDERWAY.has(category)) return "started";
+  return under.some((row) => {
+    const at = categoryOf(row.issue.status);
+    return at === "done" || UNDERWAY.has(at);
+  })
+    ? "started"
+    : "not_started";
 }
 
-function standingOf(state: IdeaState, idea: IdeaData | null, count: { done: number; total: number }, planned: readonly PlannedRow[]): string {
+function standingOf(state: FeatureState, idea: IdeaData | null, count: { done: number; total: number }, planned: readonly PlannedRow[]): string {
   if (state === "shaped" || (planned.length > 0 && count.total === 0 && state !== "started")) {
     const total = plannedTotal(planned);
     return ["Shaped", plural(planned.length, "planned task"), ...(total ? [total] : [])].join(" · ");
@@ -138,6 +154,7 @@ function standingOf(state: IdeaState, idea: IdeaData | null, count: { done: numb
   if (state === "exploring") return idea ? `Exploring · ${idea.completeness.filled} of ${idea.completeness.total} written` : "Exploring";
   if (state === "raw") return "Raw";
   if (state === "shipped") return count.total > 0 ? `Shipped · ${plural(count.total, "task")}` : "Shipped";
+  if (state === "not_started") return count.total > 0 ? `Not started · ${plural(count.total, "task")}` : "Not started · no tasks yet";
   const units = idea && idea.units.total > 0 ? idea.units : null;
   const done = units?.done ?? count.done;
   const total = units?.total ?? count.total;
@@ -216,9 +233,11 @@ export function featureWorkSections(
     subs.push({ issueId: child.id, ref: child.identifier ?? child.number ?? child.id, title: child.title, numbers, state: child.state, noPlan: false, idea: child });
   }
   const directChildren = live.filter((row) => row.issue.parentId === detail.issue.id);
+  // The rows reach beneath a sub-epic only when they hold the feature (`liveWorkOf`).
+  const deep = rows?.some((row) => row.workspace === detail.workspace && row.issue.id === detail.issue.id) ?? false;
   for (const row of directChildren) {
     if (!FEATURE_KINDS.has(row.issue.kind) || subIds.has(row.issue.id)) continue;
-    const state = plainState(categoryOf(row.issue.status));
+    const state = plainState(categoryOf(row.issue.status), deep ? descendantsOf(row.issue.id, detail.workspace, live) : null, categoryOf);
     if (state === "dropped") continue;
     subIds.add(row.issue.id);
     const numbers = [row.issue.ideaNumber, row.issue.identifier].filter((value, index, all): value is string => Boolean(value) && all.indexOf(value) === index);

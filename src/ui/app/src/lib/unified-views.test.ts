@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { emptyFilters } from "./filters";
 import { VIEWS, VIEW_LABELS } from "./session";
 import { readShellUrl, withShellState, type ShellUrlState } from "./session-url";
-import { featuresInProgressWords, railFeatures, shortFeatureTitle } from "./started-features";
+import { featuresInProgressWords, railFeatures } from "./started-features";
 import type { StartedFeatureData, StartedFeaturesData } from "./plan-types";
 import { asksForGraphLens, featuresOffered, navOwnerOf, pageTitle, tasksLensOf, viewLabelFor } from "./unified-views";
 
@@ -82,29 +82,23 @@ describe("the features in progress", () => {
     more,
   });
 
-  it("are the server's rows in its order, titled up to the first colon, with its percent and how many more", () => {
+  it("are the server's rows in its order, with the whole title (never cut at a colon), its percent and how many more", () => {
     const rows = railFeatures(data([{ title: "Billing: invoices and refunds", percent: 58 }, { title: "Search", percent: 100 }], 3), "acme");
     expect(rows.more).toBe(3);
     expect(rows.features).toEqual([
-      { workspace: "acme", ref: "APP-0", title: "Billing: invoices and refunds", shortTitle: "Billing", percent: 58 },
-      { workspace: "acme", ref: "APP-1", title: "Search", shortTitle: "Search", percent: 100 },
+      { workspace: "acme", ref: "APP-0", title: "Billing: invoices and refunds", percent: 58 },
+      { workspace: "acme", ref: "APP-1", title: "Search", percent: 100 },
     ]);
   });
 
   it("name each feature's own workspace on a read of every workspace, and open an idea by its number", () => {
     const rows = railFeatures(data([{ workspace: "globex", identifier: null, number: "I-GLX-4" }, { identifier: null, number: null }]), "");
-    expect(rows.features).toEqual([{ workspace: "globex", ref: "I-GLX-4", title: "Feature 0", shortTitle: "Feature 0", percent: 0 }]);
+    expect(rows.features).toEqual([{ workspace: "globex", ref: "I-GLX-4", title: "Feature 0", percent: 0 }]);
   });
 
   it("are none before the server answers, and say how many are in progress", () => {
     expect(railFeatures(undefined, "acme")).toEqual({ features: [], more: 0 });
     expect(featuresInProgressWords(3)).toBe("3 in progress");
     expect(featuresInProgressWords(0)).toBeNull();
-  });
-
-  it("are titled up to the first colon", () => {
-    expect(shortFeatureTitle("Billing: invoices and refunds")).toBe("Billing");
-    expect(shortFeatureTitle("Search")).toBe("Search");
-    expect(shortFeatureTitle(": odd")).toBe(": odd");
   });
 });

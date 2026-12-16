@@ -7,19 +7,20 @@
  *   Exploring  To shape (what shaping still needs, open questions, a proposal) · Goal and acceptance, Breakdown
  *   Shaped     Ready to scaffold · Questions · Goal and acceptance, Breakdown
  *   Started    Needs you · In flight, Next up, Waiting on, Sub-features · Goal and acceptance, Process
+ *   Not started (a plain epic nothing under has begun) — that said first, then Started's blocks
  *   Shipped    What shipped, by sub-feature · Acceptance · Latest decisions
  *   Dropped    Why (the latest decisions) · Restore is the header's
  *
  * Process is a slot: it is drawn once a flow applies to the feature (`detail.process`, reserved for
  * Flows), and nothing sends one yet, so it is not drawn.
  */
-import type { IdeaState } from "@/lib/plan-types";
+import type { FeatureState } from "@/lib/plan-types";
 import type { FeatureProcess, IssueDetail, IssueRow, StatusCategory } from "@/lib/types";
 import { planRecordOf } from "../plan-record";
 import { featureFacts } from "./record-model";
 import type { WorkSection } from "./feature-work-model";
 
-export type OverviewLayout = "before-work" | "started" | "shipped" | "dropped";
+export type OverviewLayout = "before-work" | "not-started" | "started" | "shipped" | "dropped";
 
 export interface WaitingOn {
   /** The blocker's identifier. */
@@ -44,14 +45,15 @@ export interface StartedLists {
 export const NEXT_UP_SHOWN = 5;
 
 /** Which arrangement the Overview takes for the feature's state. */
-export function overviewLayout(state: IdeaState): OverviewLayout {
+export function overviewLayout(state: FeatureState): OverviewLayout {
   if (state === "started") return "started";
+  if (state === "not_started") return "not-started";
   if (state === "shipped") return "shipped";
   if (state === "dropped") return "dropped";
   return "before-work";
 }
 
-export function featureState(detail: IssueDetail, categoryOf: (status: string) => StatusCategory): IdeaState {
+export function featureState(detail: IssueDetail, categoryOf: (status: string) => StatusCategory): FeatureState {
   return featureFacts(detail, categoryOf).state;
 }
 

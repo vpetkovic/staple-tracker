@@ -16,7 +16,7 @@ import { AttentionContext } from "@/lib/attention";
 import { SessionContext, navigateTo, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
 import type { Project, ProjectRow } from "@/lib/types";
-import { NO_RAIL_FEATURES, shortFeatureTitle, StartedFeaturesContext, type RailFeature, type RailFeatures } from "@/lib/started-features";
+import { NO_RAIL_FEATURES, StartedFeaturesContext, type RailFeature, type RailFeatures } from "@/lib/started-features";
 import { NavRail } from "./NavRail";
 import { MoreSheetBody, ViewTabs } from "./ViewTabBar";
 
@@ -28,7 +28,7 @@ let n = 0;
 /** A feature in progress as App hands it to the rail (the server's `summary=started` read, worded). */
 const feature = (title: string, percent: number, workspace = "acme"): RailFeature => {
   n += 1;
-  return { workspace, ref: `APP-${n}`, title, shortTitle: shortFeatureTitle(title), percent };
+  return { workspace, ref: `APP-${n}`, title, percent };
 };
 
 const project: Project = {
@@ -151,7 +151,9 @@ describe("the full rail with the unified workflow on", () => {
     const markup = rail({}, started);
     const list = /<ul[^>]*data-nav-features[\s\S]*?<\/ul>/.exec(markup)?.[0] ?? "";
     const titles = [...list.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]+)<\/span>/g)].map((match) => match[1]);
-    expect(titles).toEqual(["Search", "Exports", "Onboarding tour", "Billing"]);
+    // The whole title, never cut at a colon: the row's CSS ends it with an ellipsis where it runs out.
+    expect(titles).toEqual(["Search", "Exports", "Onboarding tour", "Billing: invoices and refunds"]);
+    expect(list).toContain('title="Billing: invoices and refunds"');
     expect(list).toMatch(/Search<\/span><span[^>]*data-nav-feature-percent[^>]*>75%/);
     expect(list).toMatch(/Exports<\/span><span[^>]*data-nav-feature-percent[^>]*>100%/);
     expect(list).toContain('aria-label="Billing: invoices and refunds, 25% done"');
@@ -287,6 +289,10 @@ describe("the phone with the unified workflow on", () => {
     expect([...sheet(HUB).matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1])).toEqual(["plan", "milestones", "workspaces", "budget", "analytics"]);
     expect(markup).toMatch(/data-more-view="plan"[\s\S]*?Features<\/span>/);
     expect(markup.match(/data-more-feature=/g)).toHaveLength(3);
+    // A sheet row shows the whole title, cut by CSS, never at a colon.
+    const long = sheet({}, { features: [feature("Billing: invoices and refunds", 25)], more: 0 });
+    expect(long).toMatch(/data-more-feature="[^"]+"[^>]*title="Billing: invoices and refunds"/);
+    expect(long).toContain('<span class="truncate">Billing: invoices and refunds</span>');
     expect(markup.indexOf("data-more-feature")).toBeGreaterThan(markup.indexOf('data-more-view="plan"'));
     expect(markup.indexOf("data-more-feature")).toBeLessThan(markup.indexOf('data-more-view="milestones"'));
     expect(markup).not.toContain('data-more-section="projects"');
