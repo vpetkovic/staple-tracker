@@ -251,11 +251,11 @@ says how a host identifies the conversation.
 | `unfollow_items` | Stop following items (`refs`), or clear the list (`all: true`). Tickets, gates, the queue and other conversations stay as they are | none | this machine only |
 | `list_thread` | One page of what a conversation follows, with each item's identifier, title, kind and status; or a one-off list from `refs`, saved nowhere | none | no |
 
-`create_task`, `capture_idea`, `create_milestone` and `checkout_task` take the same
-`thread`, and follow the item they made or claimed. Their answer says what happened as
-`thread`: `added` for the one call that added it, nothing added for a replayed create, a
-re-claim, a preview or a refusal. If following fails the write still stands, and `thread`
-gives the `follow_items` call that follows it anyway.
+`create_task`, `capture_idea`, `import_idea`, `create_milestone` and `checkout_task` take
+the same `thread`, and follow the item they made or claimed. Their answer says what
+happened as `thread`: `added` for the one call that added it. A replayed create, a retried
+claim of an item already followed, a preview and a refusal add nothing. If following fails
+the write still stands, and `thread` gives the `follow_items` call that follows it anyway.
 
 ## When a tool refuses
 

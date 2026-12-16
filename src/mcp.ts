@@ -2211,16 +2211,14 @@ server.registerTool(
     runTracked(() => {
       assertThreadInput(threadInput);
       const store = storeFor(ws);
-      const claimant = requireActor(actor, agent);
-      // A claim this agent already held is a crash-recovery re-claim: a retry, which follows nothing new.
-      const before = threadInput === undefined ? null : heldBy(store, ref);
-      const issue = store.checkoutIssue(ref, claimant, expected_statuses as IssueStatus[] | undefined, {
+      const issue = store.checkoutIssue(ref, requireActor(actor, agent), expected_statuses as IssueStatus[] | undefined, {
         stealIfIdleSeconds: steal_if_idle_seconds,
         overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt),
       });
-      const reclaimed = before !== null && before.id === issue.id && before.agent === claimant;
-      const thread = trackWrite(store, threadInput, issue, "claimed", reclaimed ? "reclaimed" : undefined);
+      // A re-claim follows too: another conversation may be resuming the work, and a retry in
+      // this one finds the item held and adds nothing.
+      const thread = trackWrite(store, threadInput, issue, "claimed");
       return {
         ...withAttemptResult(store, issue),
         instructions: store.instructions(issue.id),
@@ -2230,17 +2228,6 @@ server.registerTool(
       };
     }),
 );
-
-/** Who holds an issue in active work before a claim, read so a re-claim is told from a fresh one. */
-function heldBy(store: WorkspaceStore, ref: string): { id: string; agent: string } | null {
-  try {
-    const issue = store.getIssue(ref);
-    return issue.checkoutAgent !== null && store.isActiveStatus(issue.status) ? { id: issue.id, agent: issue.checkoutAgent } : null;
-  } catch {
-    // The claim itself answers an unknown reference.
-    return null;
-  }
-}
 
 server.registerTool(
   "release_task",
@@ -3685,13 +3672,15 @@ server.registerTool(
       parent: refSchema.optional().describe("The idea this one is part of"),
       maturity: z.string().optional().describe("Accepted only to be refused: the stage an import starts at is the person's"),
       horizon: z.string().optional().describe("Accepted only to be refused: scheduling is the person's"),
+      thread: threadInputSchema.optional().describe("The conversation to follow the imported idea in: exactly one of binding or collection."),
       actor: actorSchema,
       ws: wsSchema,
     },
     annotations: { title: "Import idea", ...milestoneWriteAnnotations },
   },
-  ({ path, content, bytes_base64, filename, parent, maturity, horizon, actor, ws }) =>
-    run(() => {
+  ({ path, content, bytes_base64, filename, parent, maturity, horizon, thread: threadInput, actor, ws }) =>
+    runTracked(() => {
+      assertThreadInput(threadInput);
       if (maturity !== undefined || horizon !== undefined) {
         throw new StapleError(
           "validation",
@@ -3703,8 +3692,10 @@ server.registerTool(
       const bytes = path !== undefined ? readInputFile(path, "import_idea path") : content !== undefined ? content : Buffer.from(bytes_base64!, "base64");
       const name = filename ?? (path !== undefined ? basename(path) : "");
       if (!name) throw new StapleError("validation", "import_idea needs a filename when the file is given as content or bytes_base64.");
-      const plan = storeFor(ws).plan();
-      return plan.importPlan({ name, content: bytes }, { parent: parent ?? null }, requireActor(actor));
+      const store = storeFor(ws);
+      const imported = store.plan().importPlan({ name, content: bytes }, { parent: parent ?? null }, requireActor(actor));
+      const thread = trackWrite(store, threadInput, { id: imported.idea.idea.id, identifier: imported.idea.idea.number ?? imported.idea.idea.id }, "created");
+      return { ...imported, ...(thread ? { thread } : {}) };
     }),
 );
 

@@ -230,14 +230,17 @@ How the conversation is named, on each call, as `thread`:
   explicit references (`APP-12`, `I-APP-3`, a linked pull request's URL), saved nowhere and
   with no read history; `follow_items` without `thread` saves it under a new key.
 
-A create or claim that carries `thread` (`create_task`, `capture_idea`,
-`create_milestone`, `checkout_task`) adds its item once. A replayed create, a re-claim, a
-preview, a refusal, a read or a mention adds nothing. Removing an item with
-`unfollow_items` changes only that list: the ticket, its gate and its queue position stay.
+A create or claim that carries `thread` (`create_task`, `capture_idea`, `import_idea`,
+`create_milestone`, `checkout_task`) adds its item once. A replayed create, a retried
+claim, a preview, a refusal, a read or a mention adds nothing. A claim that resumes work in
+a new conversation follows it there too. Removing an item with `unfollow_items` changes
+only that list: the ticket, its gate and its queue position stay. An item whose record has
+gone stays listed until you remove it, by the id the list shows.
 
 If following fails after the write (an unknown key, for example), the write still stands.
 The answer's `thread` says why and names the `follow_items` call that recovers, and its
-text carries the same note.
+text carries the same note. A URL you pass is repeated in an answer without its query or
+fragment.
 
 Work done outside the MCP server, with the CLI or in the web UI, is not followed on its
 own. After it, the agent calls `follow_items` with the same `thread` and the references.

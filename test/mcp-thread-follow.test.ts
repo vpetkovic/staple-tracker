@@ -112,7 +112,7 @@ describe("a create or claim in a bound conversation", () => {
     expect(identifiers(await listed({ collection: key }))).toEqual(identifiers(list));
   });
 
-  it("adds nothing for a replayed create, a re-claim, a preview or a refusal", async () => {
+  it("adds nothing for a replayed create, a retried claim, a preview or a refusal", async () => {
     const first = await okCall("create_task", { title: "Idempotent", idempotency_key: "idem-1", thread: { binding: "conversation-r" } });
     expect(first.thread.added).toBe(true);
     const replay = await okCall("create_task", { title: "Idempotent", idempotency_key: "idem-1", thread: { binding: "conversation-r" } });
@@ -121,13 +121,7 @@ describe("a create or claim in a bound conversation", () => {
 
     await okCall("checkout_task", { ref: first.identifier, thread: { binding: "conversation-r" } });
     const again = await okCall("checkout_task", { ref: first.identifier, thread: { binding: "conversation-r" } });
-    expect(again.thread).toMatchObject({ added: false, tracked: true, reason: "reclaimed" });
-
-    // Removed by the person, then the agent retries its claim: still a retry, still nothing added.
-    await okCall("unfollow_items", { thread: { binding: "conversation-r" }, refs: [first.identifier] });
-    const retry = await okCall("checkout_task", { ref: first.identifier, thread: { binding: "conversation-r" } });
-    expect(retry.thread).toMatchObject({ added: false, tracked: false, reason: "reclaimed" });
-    expect(retry.thread.recovery).toContain("follow_items");
+    expect(again.thread).toEqual({ collection: first.thread.collection, bound: true, added: false, tracked: true });
 
     const before = hubItems();
     const duplicate = await call("create_task", { title: "Idempotent", thread: { binding: "conversation-r" } });
@@ -138,7 +132,23 @@ describe("a create or claim in a bound conversation", () => {
     expect(preview.preview).toBe(true);
     expect(preview.thread).toBeUndefined();
     expect(hubItems()).toBe(before);
-    expect((await listed({ binding: "conversation-r" })).total).toBe(0);
+    expect(identifiers(await listed({ binding: "conversation-r" }))).toEqual([first.identifier]);
+  });
+
+  it("follows a claim another conversation resumes, though the same agent already holds it", async () => {
+    const ticket = await okCall("create_task", { title: "Resumed elsewhere" });
+    await okCall("checkout_task", { ref: ticket.identifier, thread: { binding: "conversation-crashed" } });
+    const resumed = await okCall("checkout_task", { ref: ticket.identifier, thread: { binding: "conversation-resumed" } });
+    expect(resumed.thread).toMatchObject({ added: true, tracked: true });
+    expect(identifiers(await listed({ binding: "conversation-resumed" }))).toEqual([ticket.identifier]);
+    expect(identifiers(await listed({ binding: "conversation-crashed" }))).toEqual([ticket.identifier]);
+  });
+
+  it("follows an imported idea", async () => {
+    const imported = await okCall("import_idea", { content: "# Imported plan\n\nA brief.\n", filename: "plan.md", thread: { binding: "conversation-p2" } });
+    expect(imported.thread).toMatchObject({ added: true, tracked: true });
+    const list = await listed({ binding: "conversation-p2" });
+    expect(list.items.map((item: Payload) => [item.issueKind, item.ideaNumber, item.title])).toEqual([["idea", imported.idea.idea.number, "Imported plan"]]);
   });
 
   it("adds nothing for a read, a mention or a call that carries no thread", async () => {
@@ -175,6 +185,11 @@ describe("a create or claim in a bound conversation", () => {
     expect(both.content[0]!.text).toContain("exactly one of binding");
     const neither = await call("checkout_task", { ref: "APP-1", thread: {} });
     expect(neither.isError).toBe(true);
+    const long = await call("create_task", { title: "Never written either", thread: { binding: "x".repeat(513) } });
+    expect(long.isError).toBe(true);
+    expect(long.content[0]!.text).toContain("at most 512 characters");
+    const longKey = await call("capture_idea", { title: "Never captured", thread: { collection: `thr_${"x".repeat(300)}` } });
+    expect(longKey.isError).toBe(true);
     expect(workspaceFacts()).toEqual(facts);
   });
 
@@ -185,11 +200,14 @@ describe("a create or claim in a bound conversation", () => {
     const payload = result.structuredContent as Payload;
     expect(payload.status).toBe("in_progress");
     expect(payload.checkoutAgent).toBe(AGENT);
-    expect(payload.thread).toMatchObject({ collection: null, added: false, tracked: false, error: { code: "not_found" } });
-    expect(payload.thread.recovery).toBe(`Call follow_items with thread the thread you hold and refs ["${ticket.identifier}"] to follow it.`);
+    expect(payload.thread).toMatchObject({ collection: null, bound: false, added: false, tracked: false, error: { code: "not_found" } });
+    expect(payload.thread.recovery).toBe(`Call follow_items with refs ["${ticket.identifier}"] and no thread to save it in a new list, then carry the key it returns.`);
     const note = result.content.map((block) => block.text).find((text) => text?.startsWith("note: "));
     expect(note).toContain("the write succeeded but was not followed");
     expect(note).toContain(ticket.identifier);
+    // The recovery it names works as written.
+    const recovered = await okCall("follow_items", { refs: [ticket.identifier] });
+    expect(recovered).toMatchObject({ created: true, added: [ticket.identifier], total: 1 });
   });
 });
 
@@ -246,6 +264,37 @@ describe("following and removing existing work", () => {
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toContain("ERROR(not_found)");
     expect(hubCollections()).toBe(collections);
+  });
+
+  it("removes an item whose record has gone, or a pull request since unlinked, by what the list shows", async () => {
+    const gone = store.createIssue({ title: "Removed record" });
+    const owner = store.createIssue({ title: "Owner of a pull request" });
+    const url = "https://github.com/team/repo/pull/31";
+    store.externalLinks().link(
+      owner.id,
+      { ref: { providerId: "github", host: "github.com", scopeId: "host", containerId: "42", id: "31", kind: "pull_request" }, key: "team/repo#31", url },
+      "person",
+    );
+    const followed = await okCall("follow_items", { refs: [gone.identifier, url, owner.identifier] });
+    const resource = store.db.prepare("SELECT id FROM external_resources WHERE url = ?").get(url) as { id: string };
+    store.db.prepare("DELETE FROM issues WHERE id = ?").run(gone.id);
+    store.externalLinks().unlink(owner.id, resource.id, "person");
+    const removed = await okCall("unfollow_items", { thread: { collection: followed.collection }, refs: [gone.id, url, "APP-404"] });
+    expect(removed).toMatchObject({ removedCount: 2, removed: [gone.id, url], missing: ["APP-404"], total: 1 });
+    expect(identifiers(await listed({ collection: followed.collection }))).toEqual([owner.identifier]);
+  });
+
+  it("never repeats a URL's query or fragment", async () => {
+    const signed = "https://example.com/pull/9?sig=SIGNED-VALUE#access_token=FRAGMENT-VALUE";
+    const refused = await call("follow_items", { refs: [signed] });
+    expect(refused.isError).toBe(true);
+    const ticket = store.createIssue({ title: "Followed beside a signed link" });
+    const partial = await call("follow_items", { refs: [ticket.identifier, signed] });
+    const oneOff = await call("list_thread", { refs: [ticket.identifier, signed] });
+    for (const result of [refused, partial, oneOff]) {
+      expect(JSON.stringify(result)).not.toMatch(/SIGNED-VALUE|FRAGMENT-VALUE|sig=|access_token/);
+      expect(JSON.stringify(result)).toContain("https://example.com/pull/9");
+    }
   });
 
   it("keeps an item whose record has gone without breaking the rest of the list", async () => {

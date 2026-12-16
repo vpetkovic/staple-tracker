@@ -62,13 +62,27 @@ export const threadInputSchema = z
     "The conversation this call belongs to: exactly one of binding or collection. Omit it when the host gives you neither; then nothing is followed.",
   );
 
-/** Refuses a thread that names neither or both, before anything is written. */
+const MAX_BINDING_LENGTH = 512;
+const MAX_COLLECTION_LENGTH = 256;
+
+const hasBinding = (thread: ThreadInput): boolean => typeof thread.binding === "string" && thread.binding.trim() !== "";
+
+/**
+ * Refuses a thread that names neither or both, or one longer than a selection can hold, before
+ * anything is written: a create or claim it would ride on is refused with it.
+ */
 export function assertThreadInput(thread: ThreadInput | undefined): void {
   if (thread === undefined) return;
-  const binding = typeof thread.binding === "string" && thread.binding.trim() !== "";
+  const binding = hasBinding(thread);
   const collection = typeof thread.collection === "string" && thread.collection.trim() !== "";
   if (binding === collection) {
     throw new StapleError("validation", "A thread is exactly one of binding (the host's conversation identifier) or collection (a selection key).");
+  }
+  if (binding && thread.binding!.trim().length > MAX_BINDING_LENGTH) {
+    throw new StapleError("validation", `A conversation binding is at most ${MAX_BINDING_LENGTH} characters.`);
+  }
+  if (collection && thread.collection!.trim().length > MAX_COLLECTION_LENGTH) {
+    throw new StapleError("validation", `A selection key is at most ${MAX_COLLECTION_LENGTH} characters.`);
   }
 }
 
@@ -82,7 +96,7 @@ export interface ThreadTracking {
   /** The item is in the selection now. */
   tracked: boolean;
   /** Why nothing was added although the write succeeded. */
-  reason?: "replayed" | "reclaimed" | "preview";
+  reason?: "replayed";
   /** Tracking failed; the write still stands. */
   error?: { code: string; message: string };
   /** The call that tracks the item anyway. */
@@ -95,7 +109,7 @@ export const threadTrackingSchema = z
     bound: z.boolean().describe("The selection belongs to a host conversation identifier"),
     added: z.boolean().describe("This call added the item to the selection"),
     tracked: z.boolean().describe("The item is in the selection now"),
-    reason: z.enum(["replayed", "reclaimed", "preview"]).optional().describe("Why a successful call added nothing"),
+    reason: z.enum(["replayed"]).optional().describe("Why a successful call added nothing: replayed, an idempotent replay of an earlier create"),
     error: z.object({ code: z.string(), message: z.string() }).optional().describe("Tracking failed; the write itself still stands"),
     recovery: z.string().optional().describe("The call that tracks the item anyway"),
   })
@@ -117,20 +131,27 @@ function withSelections<T>(store: WorkspaceStore, fn: (selections: ThreadSelecti
 
 /** The selection a thread names: made on first use for a binding when `make`, else only found. */
 function resolveCollection(selections: ThreadSelections, thread: ThreadInput, make: boolean): ThreadCollection | null {
-  if (thread.binding !== undefined && thread.binding.trim() !== "") {
-    return make ? selections.bind(thread.binding).collection : selections.findByBinding(thread.binding);
+  if (hasBinding(thread)) {
+    return make ? selections.bind(thread.binding!).collection : selections.findByBinding(thread.binding!);
   }
   return make ? selections.require(thread.collection!.trim()) : selections.get(thread.collection!.trim());
 }
 
+/**
+ * A call that recovers, as it can be run: into the selection when one was resolved, else into a
+ * new list (follow_items without thread), since the thread given is the one that failed.
+ */
 function recoveryFor(identifier: string, collection: string | null): string {
-  const thread = collection === null ? "the thread you hold" : `{"collection": "${collection}"}`;
-  return `Call follow_items with thread ${thread} and refs ["${identifier}"] to follow it.`;
+  return collection === null
+    ? `Call follow_items with refs ["${identifier}"] and no thread to save it in a new list, then carry the key it returns.`
+    : `Call follow_items with thread {"collection": "${collection}"} and refs ["${identifier}"] to follow it.`;
 }
 
 /**
  * Track the item a successful create or claim produced. `skip` names why this call must add
- * nothing (a replay, a re-claim, a preview): the selection is then only read.
+ * nothing (an idempotent replay of an earlier create): the selection is then only read. A claim
+ * the agent already held is not skipped: another conversation may be resuming it, and a retry in
+ * the same conversation finds the item held and adds nothing.
  */
 export function trackWrite(
   store: WorkspaceStore,
@@ -149,7 +170,7 @@ export function trackWrite(
         const tracked = collection !== null && selections.holds(collection.key, ref);
         return {
           collection: collection?.key ?? null,
-          bound: collection?.bound ?? thread.binding !== undefined,
+          bound: collection?.bound ?? hasBinding(thread),
           added: false,
           tracked,
           reason: skip,
@@ -164,7 +185,7 @@ export function trackWrite(
     const held = collection as ThreadCollection | null;
     return {
       collection: held?.key ?? null,
-      bound: held?.bound ?? thread.binding !== undefined,
+      bound: held?.bound ?? hasBinding(thread),
       added: false,
       tracked: false,
       error: { code: envelope.code, message: envelope.message },
@@ -219,8 +240,8 @@ export function followItems(store: WorkspaceStore, thread: ThreadInput | undefin
     if (thread === undefined) {
       collection = selections.create([], "followed");
       created = true;
-    } else if (thread.binding !== undefined && thread.binding.trim() !== "") {
-      const bound = selections.bind(thread.binding);
+    } else if (hasBinding(thread)) {
+      const bound = selections.bind(thread.binding!);
       collection = bound.collection;
       created = bound.created;
     } else {
@@ -257,13 +278,19 @@ export function unfollowItems(store: WorkspaceStore, thread: ThreadInput | undef
     if (collection === null) throw new StapleError("not_found", `No conversation selection matches that thread in workspace ${store.slug}.`);
     const removed: string[] = [];
     const notFollowed: string[] = [];
-    let missing: string[] = [];
+    const missing: string[] = [];
     let removedCount = 0;
     if (all) {
       removedCount = selections.clear(collection.key).removed;
     } else {
       const resolved = resolveNamed(store, refs!);
-      missing = resolved.missing;
+      // What no longer resolves (a record that has gone, a pull request since unlinked) is still
+      // removable by what the selection holds: the id list_thread shows, or the pull request's URL.
+      for (const raw of resolved.unresolved) {
+        const held = heldRef(store, selections, collection.key, raw);
+        if (held) resolved.items.push({ ref: held, name: shownRef(raw) });
+        else missing.push(shownRef(raw));
+      }
       for (const { ref, name } of resolved.items) (selections.remove(collection.key, ref).removed ? removed : notFollowed).push(name);
       removedCount = removed.length;
     }
@@ -271,23 +298,52 @@ export function unfollowItems(store: WorkspaceStore, thread: ThreadInput | undef
   });
 }
 
-/** References resolved, each paired with the name it is reported by: the caller's own spelling. */
-function resolveNamed(store: WorkspaceStore, refs: readonly string[]): { items: Array<{ ref: ThreadItemRef; name: string }>; missing: string[] } {
+/** A held item a reference names by its stored id or, for a pull request, its exact URL. */
+function heldRef(store: WorkspaceStore, selections: ThreadSelections, key: string, raw: string): ThreadItemRef | null {
+  const ref = raw.trim();
+  if (!ref || ref.length > 256) return null;
+  if (/^https?:\/\//i.test(ref)) {
+    const row = store.db
+      .prepare("SELECT id FROM external_resources WHERE kind = 'pull_request' AND url = ? ORDER BY created_at, id")
+      .all(ref) as Array<{ id: string }>;
+    const held = row.find((candidate) => selections.holds(key, { kind: "pull_request", id: candidate.id }));
+    return held ? { kind: "pull_request", id: held.id } : null;
+  }
+  for (const kind of ["issue", "pull_request"] as const) if (selections.holds(key, { kind, id: ref })) return { kind, id: ref };
+  return null;
+}
+
+/**
+ * A reference as a result repeats it: a URL without its query or fragment, which may carry a
+ * signature or a token, so no answer echoes one.
+ */
+export function shownRef(raw: string): string {
+  const ref = raw.trim();
+  if (!/^https?:\/\//i.test(ref)) return ref;
+  const cut = ref.search(/[?#]/);
+  return cut === -1 ? ref : ref.slice(0, cut);
+}
+
+/**
+ * References resolved, each paired with the name it is reported by (the caller's spelling, as
+ * `shownRef` repeats it); `unresolved` keeps the raw spelling of what named nothing.
+ */
+function resolveNamed(store: WorkspaceStore, refs: readonly string[]): { items: Array<{ ref: ThreadItemRef; name: string }>; missing: string[]; unresolved: string[] } {
   const items: Array<{ ref: ThreadItemRef; name: string }> = [];
-  const missing: string[] = [];
+  const unresolved: string[] = [];
   const seen = new Set<string>();
   // One reference at a time keeps each item paired with the spelling the caller used.
   for (const raw of refs) {
     const { items: found, missing: none } = resolveReferences(store, [raw]);
-    missing.push(...none);
+    unresolved.push(...none);
     for (const ref of found) {
       const key = `${ref.kind}:${ref.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      items.push({ ref, name: raw.trim() });
+      items.push({ ref, name: shownRef(raw) });
     }
   }
-  return { items, missing };
+  return { items, missing: unresolved.map(shownRef), unresolved };
 }
 
 export interface ThreadListItem {
@@ -338,7 +394,8 @@ export function listThread(
   const after = input.after ?? 0;
   if (!Number.isInteger(after) || after < 0) throw new StapleError("validation", "after is the next of an earlier page.");
   if (input.thread === undefined) {
-    const { items, missing } = resolveReferences(store, input.refs!);
+    const { items, missing: unresolved } = resolveReferences(store, input.refs!);
+    const missing = unresolved.map(shownRef);
     const page = items.slice(after, after + limit);
     const rows = page.map((ref, index) => ({ ...ref, seq: after + index + 1, source: "listed" as const, addedAt: null }));
     return { collection: null, bound: false, saved: false, total: items.length, next: after + limit < items.length ? after + limit : null, items: describeItems(store, rows), missing, asOf };
