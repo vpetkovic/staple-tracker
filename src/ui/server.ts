@@ -187,7 +187,8 @@ import {
 } from "../core/telemetry/budget-config.js";
 import { usagePollingStatus } from "../core/telemetry/polling/run.js";
 import { hideDraftIdentifiers } from "../core/plan.js";
-import { horizonTreeRecords } from "../core/plan-store.js";
+import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature } from "../core/plan-store.js";
+import { unifiedWorkflowOn } from "../core/unified-workflow.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
@@ -1753,6 +1754,47 @@ export function startUiServer(options: UiOptions): UiHandle {
   async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
     const raw = await readRawBody(req);
     return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  }
+
+  /**
+   * `GET /api/plan` while the unified workflow is on. Every answer it gave before still holds, with
+   * plain epics added as features (`features`, `PlanStore.plainEpics`), and two reads beside it:
+   *
+   * - `scope=all`: the plan of every workspace this server shows, a section per workspace in the
+   *   order the server lists them, `{ scope: "all", workspaces: [{ workspace, prefix, plan }] }`.
+   *   It works with no workspace named and on a server with one workspace; a workspace where
+   *   planning is not set up is a section whose plan is not `enabled`. Never "name one with ws".
+   * - `summary=started`: the rail's started features (`PlanStore.startedFeatures`), at most four,
+   *   newest activity first, `{ features, more }`; with `scope=all` across every workspace, each
+   *   naming its `workspace`.
+   */
+  function unifiedPlan(url: URL): unknown {
+    const scope = url.searchParams.get("scope");
+    const summary = url.searchParams.get("summary");
+    const ws = url.searchParams.get("ws") ?? undefined;
+    if (scope !== null && scope !== "all") throw new StapleError("validation", `scope is "all" or left out; got "${scope}".`, { field: "scope" });
+    if (summary !== null && summary !== "started") throw new StapleError("validation", `summary is "started" or left out; got "${summary}".`, { field: "summary" });
+    if (scope === "all" && ws) throw new StapleError("validation", "Name a workspace with ws, or every workspace with scope=all, not both.", { field: "scope" });
+    if (scope === "all") {
+      const handles = allHandles();
+      if (summary === "started") {
+        const every: Array<StartedFeature & { workspace: string }> = handles.flatMap((h) =>
+          h.store.plan().allStartedFeatures().map((feature) => ({ ...feature, workspace: h.slug })),
+        );
+        every.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workspace.localeCompare(b.workspace) || a.id.localeCompare(b.id));
+        return { features: every.slice(0, RAIL_FEATURE_LIMIT), more: Math.max(0, every.length - RAIL_FEATURE_LIMIT) };
+      }
+      return { scope: "all", workspaces: handles.map((h) => ({ workspace: h.slug, prefix: h.prefix, plan: planWithFeatures(h.store.plan()) })) };
+    }
+    const plan = handleFor(ws).store.plan();
+    plan.assertEnabled();
+    return summary === "started" ? plan.startedFeatures() : planWithFeatures(plan);
+  }
+
+  /** A workspace's plan with its plain epics as features, while planning is set up there. */
+  function planWithFeatures(plan: PlanStore): PlanView | (PlanView & { features: PlainEpicFeature[] }) {
+    const view = plan.view();
+    return view.enabled ? { ...view, features: plan.plainEpics() } : view;
   }
 
   /**
@@ -6306,6 +6348,11 @@ export function startUiServer(options: UiOptions): UiHandle {
        * Each write answers the whole plan, and the idea's detail when it names one.
        */
       if (url.pathname === "/api/plan") {
+        // The unified workflow's reads (`unifiedPlan`); off, the route answers as it always has.
+        if (unifiedWorkflowOn()) {
+          json(res, 200, unifiedPlan(url));
+          return;
+        }
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         handle.store.plan().assertEnabled();
         json(res, 200, handle.store.plan().view());
@@ -6469,7 +6516,7 @@ export function startUiServer(options: UiOptions): UiHandle {
             json(res, 404, { error: "not found" });
             return;
         }
-        json(res, 200, { plan: plan.view(), idea: idea ? plan.detail(idea) : null });
+        json(res, 200, { plan: unifiedWorkflowOn() ? planWithFeatures(plan) : plan.view(), idea: idea ? plan.detail(idea) : null });
         return;
       }
 

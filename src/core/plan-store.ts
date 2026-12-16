@@ -449,6 +449,8 @@ interface PlanFacts {
   steps: { today: string; byRecord: Map<string, PlanStep> } | null;
   /** Each horizon's accounting, filled on first read in this state (its tickets cost a read). */
   accounting: Map<string, HorizonAccounting>;
+  /** The plain epics as features, derived on the first read that asks in this state (`plainEpics`). */
+  plainEpics: PlainEpicFeature[] | null;
 }
 
 export interface PlanView {
@@ -457,6 +459,70 @@ export interface PlanView {
   horizons: HorizonView[];
   ideas: IdeaView[];
 }
+
+/**
+ * A plain epic as a feature (design/plan.md): an epic created directly, with no plan record behind
+ * it (`plan: null`). Nothing is stored for it beyond the epic: its state is derived from the epic's
+ * status. It has no plan to be raw, exploring or shaped in, so it is `started` while open, `shipped`
+ * once done and `dropped` once cancelled. An epic that is part of a plan record's work (beneath a promoted epic, or linked
+ * by a record) is that record's work and is not one. Listed by `/api/plan` while the unified
+ * workflow is on.
+ */
+export interface PlainEpicFeature {
+  id: string;
+  identifier: string;
+  title: string;
+  kind: string;
+  status: string;
+  /** It has no plan record; the field a feature list tells plain epics from plan records by. */
+  plan: null;
+  /** Derived, never stored: `started` while the epic is open, `shipped` once done, `dropped` once cancelled. */
+  state: Extract<IdeaState, "started" | "shipped" | "dropped">;
+  /** The plain epic it sits under, when it is a sub-feature; null at the top. */
+  parentId: string | null;
+  /** The horizon it is on: one a person scheduled it on, else the one its membership (or an ancestor's) gives; null for none. */
+  horizonId: string | null;
+  /** Its ticket leaves, done and not cancelled, as a linked issue measures them. */
+  leaves: number;
+  doneLeaves: number;
+  /** Done leaves over leaves, 0..1; 1 once resolved with no leaves left to count. */
+  progress: number;
+  /** `progress` as every surface prints it: whole percent, rounded down. */
+  percent: number;
+  /** The first day its work started and, once all of it is resolved, the last day it finished. */
+  actual: { start: string | null; end: string | null };
+  /** The newest change to it or anything beneath it. */
+  lastActivityAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * A started feature as the rail lists it: a started plan record or a started plain epic at the top
+ * of the plan (no parent feature).
+ */
+export interface StartedFeature {
+  id: string;
+  /** Its ticket number; null for an idea started through linked work, which is shown by its number. */
+  identifier: string | null;
+  /** Its idea number; null for a plain epic, which has no plan. */
+  number: string | null;
+  title: string;
+  /** Whole percent done, rounded down. */
+  percent: number;
+  lastActivityAt: string;
+  /** The workspace it is in, on a read of every workspace (`/api/plan?scope=all&summary=started`). */
+  workspace?: string;
+}
+
+/** The rail's read: the started features, newest activity first, capped, and how many more there are. */
+export interface StartedFeatures {
+  features: StartedFeature[];
+  more: number;
+}
+
+/** How many started features the rail lists before "N more" (DESIGN-SPEC 5.1). */
+export const RAIL_FEATURE_LIMIT = 4;
 
 export interface LinkView {
   /** The linked issue is gone from this device (a rewind, say); it can still be unlinked. */
@@ -673,6 +739,10 @@ interface WorkRow {
   started_at: string | null;
   completed_at: string | null;
   cancelled_at: string | null;
+  created_at: string;
+  updated_at: string;
+  /** A plain epic's horizon, once a person sets one; never written by this read. */
+  plan_horizon_id: string | null;
 }
 
 const RANK_STEP = 1024;
@@ -1256,6 +1326,123 @@ export class PlanStore {
     return { enabled: true, today, horizons, ideas };
   }
 
+  /**
+   * The plain epics as features (`PlainEpicFeature`), oldest first: every epic with no plan record
+   * that is not a plan record's own work. Derived from the plan's facts once per state of the
+   * database, from a constant number of reads, and written nowhere. [] while planning is not set up.
+   */
+  plainEpics(): PlainEpicFeature[] {
+    return this.store.readScope(() => {
+      if (!this.enabled()) return [];
+      const facts = this.facts();
+      return (facts.plainEpics ??= this.buildPlainEpics(facts));
+    });
+  }
+
+  private buildPlainEpics(facts: PlanFacts): PlainEpicFeature[] {
+    const { work, records, byId, categoryOf, horizonDates } = facts;
+    // What the plan records already stand for: their own work and everything beneath it.
+    const planWork = new Set<string>();
+    for (const record of records.values()) for (const root of record.ownPresent) for (const id of this.subtree(root, work.children)) planWork.add(id);
+    const plain = [...work.rows.values()]
+      .filter((row) => row.kind === PROMOTED_KIND && !byId.has(row.id) && !planWork.has(row.id))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+    if (plain.length === 0) return [];
+    const plainIds = new Set(plain.map((row) => row.id));
+    const membership = this.horizonsOf(plain.map((row) => row.id));
+    /** The nearest plain epic above it, through whatever lies between. */
+    const parentOf = (row: WorkRow): string | null => {
+      const seen = new Set<string>([row.id]);
+      for (let cursor = row.parent_id; cursor !== null && !seen.has(cursor); cursor = work.rows.get(cursor)?.parent_id ?? null) {
+        if (plainIds.has(cursor)) return cursor;
+        seen.add(cursor);
+      }
+      return null;
+    };
+    return plain.map((row) => {
+      const measured = this.measure([row.id], work, categoryOf);
+      const category = categoryOf(row.status);
+      const scheduled = row.plan_horizon_id !== null && horizonDates.has(row.plan_horizon_id) ? row.plan_horizon_id : null;
+      return {
+        id: row.id,
+        identifier: row.identifier,
+        title: row.title,
+        kind: row.kind,
+        status: row.status,
+        plan: null,
+        state: category === "done" ? "shipped" : category === "cancelled" ? "dropped" : "started",
+        parentId: parentOf(row),
+        horizonId: scheduled ?? membership.get(row.id)?.id ?? null,
+        leaves: measured.leaves,
+        doneLeaves: measured.done,
+        progress: measured.progress ?? 0,
+        percent: measured.leaves > 0 ? (unitPercent({ done: measured.done, total: measured.leaves }) ?? 0) : measured.progress === 1 ? 100 : 0,
+        actual: { start: measured.start, end: measured.end },
+        lastActivityAt: this.lastActivity([row.id], work, row.updated_at),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    });
+  }
+
+  /** The newest `updated_at` among the roots and everything beneath them, no older than `floor`. */
+  private lastActivity(roots: Iterable<string>, work: PlanFacts["work"], floor: string): string {
+    let newest = floor;
+    for (const root of roots) {
+      if (!work.rows.has(root)) continue;
+      for (const id of this.subtree(root, work.children)) {
+        const at = work.rows.get(id)!.updated_at;
+        if (at > newest) newest = at;
+      }
+    }
+    return newest;
+  }
+
+  /**
+   * What the rail lists under Features (DESIGN-SPEC 5.1): the started features at the top of the
+   * plan, plan records and plain epics both, newest activity first, at most `limit`, and how many
+   * more there are. Read from the plan's facts alone, never the records' documents, so it costs a
+   * constant number of reads whatever the plan holds. Empty while planning is not set up.
+   */
+  startedFeatures(limit = RAIL_FEATURE_LIMIT): StartedFeatures {
+    return this.store.readScope(() => {
+      if (!this.enabled()) return { features: [], more: 0 };
+      const all = this.allStartedFeatures();
+      return { features: all.slice(0, limit), more: Math.max(0, all.length - limit) };
+    });
+  }
+
+  /** Every started feature at the top of the plan, newest activity first; `startedFeatures` caps it. */
+  allStartedFeatures(): StartedFeature[] {
+    return this.store.readScope(() => {
+      if (!this.enabled()) return [];
+      const facts = this.facts();
+      const { rows, byId, work, categoryOf, records } = facts;
+      const { rolledWork, rolledPlanned, rolledDelivered } = this.rollup(facts);
+      const out: StartedFeature[] = [];
+      for (const row of rows) {
+        if (records.get(row.id)!.state !== "started") continue;
+        if (row.parent_id !== null && byId.has(row.parent_id)) continue;
+        const workIds = [...rolledWork(row.id)];
+        const measured = this.measure(workIds.filter((id) => work.rows.has(id)), work, categoryOf);
+        const rolled = units(measured.done + rolledDelivered(row.id), measured.leaves - measured.done, rolledPlanned(row.id));
+        out.push({
+          id: row.id,
+          identifier: shownIdentifier(row.identifier),
+          number: ideaNumberOf(row),
+          title: row.title,
+          percent: unitPercent(rolled) ?? 0,
+          lastActivityAt: this.lastActivity(workIds, work, row.updated_at),
+        });
+      }
+      for (const epic of this.plainEpics()) {
+        if (epic.state !== "started" || epic.parentId !== null) continue;
+        out.push({ id: epic.id, identifier: epic.identifier, number: null, title: epic.title, percent: epic.percent, lastActivityAt: epic.lastActivityAt });
+      }
+      return out.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.id.localeCompare(b.id));
+    });
+  }
+
   private horizonView(row: HorizonRow, ideas: readonly IdeaView[], facts: PlanFacts): HorizonView {
     const on = ideas.filter((idea) => idea.horizonId === row.id && idea.stage !== "dropped");
     const lateCount = on.filter((idea) => idea.late).length;
@@ -1395,7 +1582,7 @@ export class PlanStore {
 
   /** Every tracker issue (never an unpromoted idea), read once per view: the work's subtrees come from this. */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]> } {
-    const all = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at FROM issues")
+    const all = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id FROM issues")
       .all() as unknown as WorkRow[];
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
@@ -1581,7 +1768,7 @@ export class PlanStore {
     const stepInputs = this.stepInputsOf(rows, byId, records, sizes, carrier, breakdowns, held);
     let proposals: Map<string, ShapeProposal> | null = null;
     let classifications: Map<string, string> | null = null;
-    return { rows, byId, childIds, horizons, horizonDates, work, links, explorations, blockers, held, proposals: () => (proposals ??= this.proposals()), classifications: () => (classifications ??= this.classifications()), categoryOf, records, sizes, carried, carrier, stepInputs, steps: null, accounting: new Map() };
+    return { rows, byId, childIds, horizons, horizonDates, work, links, explorations, blockers, held, proposals: () => (proposals ??= this.proposals()), classifications: () => (classifications ??= this.classifications()), categoryOf, records, sizes, carried, carrier, stepInputs, steps: null, accounting: new Map(), plainEpics: null };
   }
 
   /** Every record that waits to be classified, with its file's name, in one statement: an emptied one is none. */
@@ -1723,8 +1910,19 @@ export class PlanStore {
     return byRecord;
   }
 
-  private buildIdeaViews(today: string, facts: PlanFacts): IdeaView[] {
-    const { rows, byId, childIds, horizonDates, work, links, categoryOf, records, sizes } = facts;
+  /**
+   * What a record's rollup reads, from the facts alone: the work it stands for (itself once
+   * promoted, its links and its sub-records' work), the planned units of it and every non-dropped
+   * record beneath it, and the done units of those delivered outside the tracker with no own work.
+   * The records' views and the rail's started features read the same rollup, so both print the
+   * same percent.
+   */
+  private rollup(facts: PlanFacts): {
+    rolledWork: (id: string) => Set<string>;
+    rolledPlanned: (id: string) => number;
+    rolledDelivered: (id: string) => number;
+  } {
+    const { byId, childIds, links, records, sizes } = facts;
     /** The work a record stands for: itself once promoted, its links, and its sub-records' work. */
     const rolledWork = (id: string, seen = new Set<string>()): Set<string> => {
       const out = new Set<string>();
@@ -1737,11 +1935,6 @@ export class PlanStore {
       for (const child of childIds.get(id) ?? []) for (const item of rolledWork(child, seen)) out.add(item);
       return out;
     };
-    // Every record's sections first: a depends-on cell may name a row of another record's breakdown.
-    const sectionsOf = new Map(rows.map((row) => [row.id, this.sectionsOf(row.id)]));
-    const dependsOn = dependencyResolver(
-      rows.map((row) => ({ id: row.id, identifier: shownIdentifier(row.identifier), title: row.title, rowKeys: sectionsOf.get(row.id)!.breakdown.map((entry) => entry.key), parentId: row.parent_id })),
-    );
     /** Planned units of a record and every non-dropped record beneath it. */
     const rolledPlanned = (id: string, seen = new Set<string>()): number => {
       if (seen.has(id)) return 0;
@@ -1757,6 +1950,17 @@ export class PlanStore {
       const ownDone = records.get(id)!.stage !== "dropped" && size.delivered === true && size.work === null ? own.done : 0;
       return ownDone + (childIds.get(id) ?? []).reduce((sum, child) => sum + rolledDelivered(child, seen), 0);
     };
+    return { rolledWork: (id) => rolledWork(id), rolledPlanned: (id) => rolledPlanned(id), rolledDelivered: (id) => rolledDelivered(id) };
+  }
+
+  private buildIdeaViews(today: string, facts: PlanFacts): IdeaView[] {
+    const { rows, byId, childIds, horizonDates, work, categoryOf, records, sizes } = facts;
+    const { rolledWork, rolledPlanned, rolledDelivered } = this.rollup(facts);
+    // Every record's sections first: a depends-on cell may name a row of another record's breakdown.
+    const sectionsOf = new Map(rows.map((row) => [row.id, this.sectionsOf(row.id)]));
+    const dependsOn = dependencyResolver(
+      rows.map((row) => ({ id: row.id, identifier: shownIdentifier(row.identifier), title: row.title, rowKeys: sectionsOf.get(row.id)!.breakdown.map((entry) => entry.key), parentId: row.parent_id })),
+    );
     const steps = this.stepsOn(facts, today);
     return rows.map((row) => {
       const { promoted, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
