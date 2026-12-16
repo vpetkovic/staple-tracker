@@ -238,6 +238,25 @@ The client enforces the visibility, not staple: the server cannot tell a view's 
 an agent's. A client that ignores `visibility` would let an agent call these tools under the
 person's name ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you)).
 
+## Following work in a conversation
+
+A conversation can follow the work it creates, claims or cares about, so you can ask it
+"where are we here?" later. What it follows is kept on this machine, in the hub, and never
+synchronizes. [Following work in a conversation](mcp-apps.md#following-work-in-a-conversation)
+says how a host identifies the conversation.
+
+| Tool | What it does | CLI | Writes |
+|---|---|---|---|
+| `follow_items` | Follow tickets, epics, milestones, ideas (by idea number) and linked pull requests (by URL) in a conversation. Without `thread` the items are saved as a new list whose key comes back | none | this machine only |
+| `unfollow_items` | Stop following items (`refs`), or clear the list (`all: true`). Tickets, gates, the queue and other conversations stay as they are | none | this machine only |
+| `list_thread` | One page of what a conversation follows, with each item's identifier, title, kind and status; or a one-off list from `refs`, saved nowhere | none | no |
+
+`create_task`, `capture_idea`, `import_idea`, `create_milestone` and `checkout_task` take
+the same `thread`, and follow the item they made or claimed. Their answer says what
+happened as `thread`: `added` for the one call that added it. A replayed create, a retried
+claim of an item already followed, a preview and a refusal add nothing. If following fails
+the write still stands, and `thread` gives the `follow_items` call that follows it anyway.
+
 ## When a tool refuses
 
 A refusal is a tool result with `isError` and an object with `code`, `message`,

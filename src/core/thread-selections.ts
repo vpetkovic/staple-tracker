@@ -284,6 +284,13 @@ export class ThreadSelections {
     return this.readItems(key, after, Math.min(Math.max(1, Math.trunc(limit)), THREAD_PAGE_MAX));
   }
 
+  /** Whether this selection holds the item. */
+  holds(key: string, ref: ThreadItemRef): boolean {
+    const item = itemRef(ref);
+    this.requireRow(key);
+    return this.itemRow(key, item) !== null;
+  }
+
   /** Add one item. Adding an item already held changes nothing and answers `added: false`. */
   add(key: string, ref: ThreadItemRef, source: ThreadItemSource): { added: boolean; item: ThreadItem } {
     const item = itemRef(ref);
