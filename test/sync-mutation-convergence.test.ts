@@ -109,7 +109,7 @@ const READS: Record<StoreName, readonly string[]> = {
   QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership", "scopeProgress"],
   ProjectStore: ["list", "get", "issueCounts"],
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
-  PlanStore: ["assertEnabled", "today", "enabled", "view", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles"],
+  PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles"],
 };
 
 /** A workspace root holding plan files, made once: the plan-file scenarios read it on device A. */
