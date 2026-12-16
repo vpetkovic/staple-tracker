@@ -104,7 +104,8 @@ const READS: Record<StoreName, readonly string[]> = {
   ],
   // `criteriaCheck`: the goal check's criteria half, read by a goal run's stop rules.
   // `leafProgress`: the ticket leaves a horizon's accounting starts from.
-  MilestoneStore: ["queueSeam", "get", "list", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress"],
+  // `milestonesOf`: the task list's milestone axis, beside the horizon.
+  MilestoneStore: ["queueSeam", "get", "list", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf"],
   // `scopeMembership`: which issues a scope holds, the same resolution a scoped `effectiveQueue` reads.
   QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership", "scopeProgress"],
   ProjectStore: ["list", "get", "issueCounts"],

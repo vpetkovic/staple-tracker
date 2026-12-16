@@ -194,6 +194,7 @@ import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../
 import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, type HealthReport, type RunningServer } from "./running-server.js";
 import { configuredHumanName } from "../mcp-view-actions.js";
 import { flagStates, labFlag, type FlagState } from "../core/labs-registry.js";
+import { unifiedWorkflowOn } from "../core/unified-workflow.js";
 import { computerFlagReader } from "../config/labs.js";
 
 interface UiOptions {
@@ -4927,6 +4928,12 @@ export function startUiServer(options: UiOptions): UiHandle {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const assignee = url.searchParams.get("assignee") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        /**
+         * The unified workflow reads a row's horizon and its milestones as two axes: a row put in a
+         * plain milestone keeps the horizon of the epic it is under, and `milestones` names the
+         * plain ones (never a horizon). Off, the row is what it always was. Read once per request.
+         */
+        const unified = unifiedWorkflowOn();
         const out = targets.flatMap((h) =>
           h.store.readScope(() => {
             // A horizon is not a task: it shows as a heading under Group: Horizon and as each row's
@@ -4950,7 +4957,8 @@ export function startUiServer(options: UiOptions): UiHandle {
             const gates = h.store.gateFor(ids);
             const queuedBy = h.store.queuedByFor(ids);
             const milestoneOf = h.store.milestones().queueSeam().milestoneOf;
-            const horizons = planningOn ? h.store.plan().horizonsOf(ids) : new Map<string, null>();
+            const horizons = planningOn ? h.store.plan().horizonsOf(ids, { decoupled: unified }) : new Map<string, null>();
+            const milestones = unified ? h.store.milestones().milestonesOf(ids, horizonIds) : null;
             return issues.map((issue) => ({
               workspace: h.slug,
               issue,
@@ -4966,6 +4974,7 @@ export function startUiServer(options: UiOptions): UiHandle {
               },
               milestoneId: milestoneOf.get(issue.id) ?? null,
               ...(planningOn ? { horizon: horizons.get(issue.id) ?? null } : {}),
+              ...(milestones ? { milestones: milestones.get(issue.id) ?? [] } : {}),
             }));
           }),
         );
@@ -6476,6 +6485,13 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (url.pathname === "/api/milestones") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const all = url.searchParams.get("all") === "1";
+        /**
+         * In the unified workflow a horizon lives on Features, Roadmap only: the milestones list
+         * leaves out every horizon, dated or not, as `/api/issues` leaves them out of its rows.
+         * Off, it lists what it always did. Read once per request.
+         */
+        const unified = unifiedWorkflowOn();
+        const listed = (h: StoreHandle) => h.store.milestones().list({ all, ...(unified ? { horizons: false } : {}) });
         if (options.hub && !wanted) {
           // Every workspace, as /api/issues and /api/projects read them. One without the
           // milestone kind has no milestones: it contributes nothing rather than refusing the hub.
@@ -6484,11 +6500,11 @@ export function startUiServer(options: UiOptions): UiHandle {
             200,
             allHandles()
               .filter((h) => h.store.getKinds().some((kind) => kind.id === MILESTONE_KIND))
-              .flatMap((h) => h.store.milestones().list({ all }).map((row) => ({ ...row, workspace: h.slug }))),
+              .flatMap((h) => listed(h).map((row) => ({ ...row, workspace: h.slug }))),
           );
           return;
         }
-        json(res, 200, handleFor(wanted).store.milestones().list({ all }));
+        json(res, 200, listed(handleFor(wanted)));
         return;
       }
 

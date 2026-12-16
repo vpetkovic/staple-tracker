@@ -1004,8 +1004,16 @@ export interface IssueRow {
    * The horizon this row's work belongs to: its milestone (put there or derived from the
    * plan), else its nearest ancestor's, when that milestone is a horizon. The ◇ chip, the
    * Horizon grouping and the horizon filter all read it. Optional for the reason `deps` is.
+   * With the unified workflow on it is read on its own axis: a row put in a plain milestone
+   * keeps the horizon of the epic above it.
    */
   horizon?: RowHorizon | null;
+  /**
+   * The unified workflow's milestone axis, present only while it is on: every plain milestone
+   * this row or an ancestor is a member of, nearest first, never a horizon. `via` names the
+   * ancestor that is the member, null for the row itself.
+   */
+  milestones?: RowMilestone[];
   /**
    * Linked pull requests, the ones still moving first (open, draft, unknown, merged, closed),
    * newest first within a state. Absent when the row has none — see `PullRequestRef`.
@@ -1144,6 +1152,14 @@ export interface RowHorizon {
   name: string;
   date: string | null;
   rank: number;
+}
+
+/** One of a row's plain milestones (`IssueRow.milestones`). */
+export interface RowMilestone {
+  id: string;
+  identifier: string;
+  title: string;
+  via: string | null;
 }
 
 export interface RowCues {
