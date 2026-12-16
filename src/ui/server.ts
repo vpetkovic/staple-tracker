@@ -187,7 +187,7 @@ import {
 } from "../core/telemetry/budget-config.js";
 import { usagePollingStatus } from "../core/telemetry/polling/run.js";
 import { hideDraftIdentifiers } from "../core/plan.js";
-import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature } from "../core/plan-store.js";
+import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures } from "../core/plan-store.js";
 import { unifiedWorkflowOn } from "../core/unified-workflow.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
@@ -1769,9 +1769,10 @@ export function startUiServer(options: UiOptions): UiHandle {
    *   naming its `workspace`.
    */
   function unifiedPlan(url: URL): unknown {
-    const scope = url.searchParams.get("scope");
-    const summary = url.searchParams.get("summary");
-    const ws = url.searchParams.get("ws") ?? undefined;
+    // An empty parameter is one left out, as everywhere else the page's query strings reach.
+    const scope = url.searchParams.get("scope") || null;
+    const summary = url.searchParams.get("summary") || null;
+    const ws = url.searchParams.get("ws") || undefined;
     if (scope !== null && scope !== "all") throw new StapleError("validation", `scope is "all" or left out; got "${scope}".`, { field: "scope" });
     if (summary !== null && summary !== "started") throw new StapleError("validation", `summary is "started" or left out; got "${summary}".`, { field: "summary" });
     if (scope === "all" && ws) throw new StapleError("validation", "Name a workspace with ws, or every workspace with scope=all, not both.", { field: "scope" });
@@ -1782,7 +1783,8 @@ export function startUiServer(options: UiOptions): UiHandle {
           h.store.plan().allStartedFeatures().map((feature) => ({ ...feature, workspace: h.slug })),
         );
         every.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workspace.localeCompare(b.workspace) || a.id.localeCompare(b.id));
-        return { features: every.slice(0, RAIL_FEATURE_LIMIT), more: Math.max(0, every.length - RAIL_FEATURE_LIMIT) };
+        const rail: StartedFeatures = { features: every.slice(0, RAIL_FEATURE_LIMIT), more: Math.max(0, every.length - RAIL_FEATURE_LIMIT) };
+        return rail;
       }
       return { scope: "all", workspaces: handles.map((h) => ({ workspace: h.slug, prefix: h.prefix, plan: planWithFeatures(h.store.plan()) })) };
     }
@@ -6378,6 +6380,9 @@ export function startUiServer(options: UiOptions): UiHandle {
         const handle = handleFor((body.ws as string) ?? undefined);
         const plan = handle.store.plan();
         plan.assertEnabled();
+        // Every write answers the plan; with the unified workflow on it carries the plain epics too, so the page keeps them.
+        const unified = unifiedWorkflowOn();
+        const planAnswer = () => (unified ? planWithFeatures(plan) : plan.view());
         const actor = bodyActor(body);
         const person = { person: { via: "plan_view" } };
         const ref = body.ref as string;
@@ -6443,19 +6448,19 @@ export function startUiServer(options: UiOptions): UiHandle {
             // The plan files the person picked in the tray, by path: only ones discovery finds now are read.
             const paths = Array.isArray(body.paths) ? body.paths.filter((path): path is string => typeof path === "string") : [];
             const result = plan.importDiscovered(workspaceRootOf(handle.dbPath), paths, { horizon: optional<string | null>("horizon") ?? null, maturity: optional<string>("maturity") }, actor, person);
-            json(res, 200, { ...result, plan: plan.view(), idea: result.imported.length === 1 ? plan.detail(result.imported[0]!.idea.id) : null });
+            json(res, 200, { ...result, plan: planAnswer(), idea: result.imported.length === 1 ? plan.detail(result.imported[0]!.idea.id) : null });
             return;
           }
           case "/api/plan/files-ignore":
-            json(res, 200, { files: plan.ignoreDiscovered(workspaceRootOf(handle.dbPath), typeof body.path === "string" ? body.path : "", body.ignored !== false, actor, person), plan: plan.view(), idea: null });
+            json(res, 200, { files: plan.ignoreDiscovered(workspaceRootOf(handle.dbPath), typeof body.path === "string" ? body.path : "", body.ignored !== false, actor, person), plan: planAnswer(), idea: null });
             return;
           case "/api/plan/scaffold":
             // A preview writes nothing; the confirm creates what the preview showed.
             if (body.preview === true) {
-              json(res, 200, { plan: plan.view(), idea: plan.detail(ref), scaffold: plan.scaffoldPreview(ref) });
+              json(res, 200, { plan: planAnswer(), idea: plan.detail(ref), scaffold: plan.scaffoldPreview(ref) });
               return;
             }
-            json(res, 200, { scaffold: plan.scaffold(ref, typeof body.fingerprint === "string" ? body.fingerprint : null, actor, person), plan: plan.view(), idea: plan.detail(ref) });
+            json(res, 200, { scaffold: plan.scaffold(ref, typeof body.fingerprint === "string" ? body.fingerprint : null, actor, person), plan: planAnswer(), idea: plan.detail(ref) });
             return;
           case "/api/plan/decision":
             plan.addDecision(ref, (body.text as string) ?? "", actor);
@@ -6516,7 +6521,7 @@ export function startUiServer(options: UiOptions): UiHandle {
             json(res, 404, { error: "not found" });
             return;
         }
-        json(res, 200, { plan: unifiedWorkflowOn() ? planWithFeatures(plan) : plan.view(), idea: idea ? plan.detail(idea) : null });
+        json(res, 200, { plan: planAnswer(), idea: idea ? plan.detail(idea) : null });
         return;
       }
 

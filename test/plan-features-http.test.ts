@@ -61,6 +61,7 @@ beforeAll(async () => {
     const idea = plan.capture({ title: "Audit log", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", { person: { via: "plan_view" } }).id;
     refs.auditEpic = plan.promote(idea, "vp", { person: { via: "plan_view" } }).identifier!;
     refs.raw = plan.capture({ title: "Dark mode" }, "vp", { person: { via: "plan_view" } }).id;
+    refs.shaped = plan.capture({ title: "Billing", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", { person: { via: "plan_view" } }).id;
     refs.exportEpic = beta.createIssue({ title: "Data export", kind: "epic" }).identifier;
   } finally {
     acme.db.close();
@@ -141,7 +142,7 @@ describe("with the unified workflow on", () => {
     const [acme, beta] = body.workspaces;
     expect(acme.prefix).toBeTruthy();
     expect(acme.plan.enabled).toBe(true);
-    expect(acme.plan.ideas.map((idea: { title: string }) => idea.title).sort()).toEqual(["Audit log", "Dark mode"]);
+    expect(acme.plan.ideas.map((idea: { title: string }) => idea.title).sort()).toEqual(["Audit log", "Billing", "Dark mode"]);
     expect(acme.plan.features.map((feature: { identifier: string }) => feature.identifier)).toEqual([refs.checkout, refs.shipped]);
     expect(beta.plan.features.map((feature: { identifier: string }) => feature.identifier)).toEqual([refs.exportEpic]);
     // Each section is the workspace's own answer.
@@ -177,6 +178,26 @@ describe("with the unified workflow on", () => {
     const write = await onHub("/api/plan/update", { ws: "acme", ref: refs.raw, title: "Dark mode" });
     expect(write.status).toBe(200);
     expect(write.body.plan.features.map((feature: { identifier: string }) => feature.identifier)).toEqual([refs.checkout, refs.shipped]);
+  });
+
+  it("answers the scaffold writes with the features too, preview and build", async () => {
+    overrideLabsEnvForTests("unifiedWorkflow=on");
+    const keys = (answer: { body: { plan: Record<string, unknown> } }) => Object.keys(answer.body.plan).sort();
+    const preview = await onHub("/api/plan/scaffold", { ws: "acme", ref: refs.shaped, preview: true });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(keys(preview)).toContain("features");
+    overrideLabsEnvForTests("unifiedWorkflow=off");
+    expect(keys(await onHub("/api/plan/scaffold", { ws: "acme", ref: refs.shaped, preview: true }))).toEqual(["enabled", "horizons", "ideas", "today"]);
+    overrideLabsEnvForTests("unifiedWorkflow=on");
+    const built = await onHub("/api/plan/scaffold", { ws: "acme", ref: refs.shaped, fingerprint: preview.body.scaffold.fingerprint });
+    expect(built.status, JSON.stringify(built.body)).toBe(200);
+    expect(keys(built)).toContain("features");
+  });
+
+  it("reads an empty scope or summary as one left out", async () => {
+    overrideLabsEnvForTests("unifiedWorkflow=on");
+    const plain = await onHub("/api/plan?ws=acme");
+    expect(sameDay((await onHub("/api/plan?ws=acme&scope=&summary=")).body)).toEqual(sameDay(plain.body));
   });
 
   it("refuses a scope or summary it does not know, and a workspace named beside scope=all", async () => {

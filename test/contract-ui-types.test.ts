@@ -58,8 +58,12 @@ import type { MilestoneGoal } from "../src/core/milestone-store.js";
 import type { LabsReport } from "../src/core/labs-report.js";
 import type { LabsReport as UiLabsReport } from "../src/ui/app/src/lib/types.js";
 import type { WorkspaceInventoryRow } from "../src/ui/workspace-routes.js";
-import type { PlainEpicFeature, StartedFeature } from "../src/core/plan-store.js";
-import type { PlainEpicFeatureData as UiPlainEpicFeatureData, StartedFeatureData as UiStartedFeatureData } from "../src/ui/app/src/lib/plan-types.js";
+import type { PlainEpicFeature, StartedFeature, StartedFeatures } from "../src/core/plan-store.js";
+import type {
+  PlainEpicFeatureData as UiPlainEpicFeatureData,
+  StartedFeatureData as UiStartedFeatureData,
+  StartedFeaturesData as UiStartedFeaturesData,
+} from "../src/ui/app/src/lib/plan-types.js";
 import type { WorkspaceInventoryRow as UiWorkspaceInventoryRow } from "../src/ui/app/src/lib/types.js";
 import type { FolderListing } from "../src/core/folder-list.js";
 import { WORKSPACE_CLASSIFICATIONS, type WorkspaceVerdict } from "../src/onboarding/workspace-inspect.js";
@@ -288,11 +292,12 @@ type _DiscoverJobViewMatches = Expect<Equals<DiscoverJobView, UiDiscoverJobView>
 
 /**
  * The unified workflow's feature reads on `/api/plan`: a plain epic as a feature, and a started
- * feature as the rail lists it. The Features page and the rail both render from them, and a field
+ * feature as the rail lists it, with the rail's read around it. The Features page and the rail both render from them, and a field
  * dropped from the mirror is a plain epic's state or a rail percent the page silently stops showing.
  */
 type _PlainEpicFeatureMatches = Expect<Equals<PlainEpicFeature, UiPlainEpicFeatureData>>;
 type _StartedFeatureMatches = Expect<Equals<StartedFeature, UiStartedFeatureData>>;
+type _StartedFeaturesMatches = Expect<Equals<StartedFeatures, UiStartedFeaturesData>>;
 
 describe("the browser app's mirror of the wire vocabulary", () => {
   /**
@@ -335,6 +340,7 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _DiscoverJobViewMatches,
       true satisfies _PlainEpicFeatureMatches,
       true satisfies _StartedFeatureMatches,
+      true satisfies _StartedFeaturesMatches,
     ];
     // GOLDEN, moved by S13 (STA-258): 4 -> 6. The two additions are the connect
     // preview and the device row; see the comment above them.
@@ -362,8 +368,8 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by the Workspaces page: 19 -> 20. The inventory row; see the comment above it.
     // GOLDEN, moved by Autopilot initiative progress: 20 -> 21. The current ticket counts for a scope.
     // GOLDEN, moved by the Add workspace dialog: 21 -> 24. The folder listing, the verdict and the Find job; see the comment above them.
-    // GOLDEN, moved by the unified workflow's feature reads: 24 -> 26. A plain epic as a feature and a rail row; see the comment above them.
-    expect(proofs).toHaveLength(26);
+    // GOLDEN, moved by the unified workflow's feature reads: 24 -> 27. A plain epic as a feature, a rail row and the rail's read; see the comment above them.
+    expect(proofs).toHaveLength(27);
   });
 
   it("names the same seventeen workspace verdicts as core, in the same order", () => {

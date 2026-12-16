@@ -172,6 +172,30 @@ describe("the rail's started features", () => {
     expect(plan.startedFeatures().features[0]).toMatchObject({ title: "Audit log", percent: view.percent });
   });
 
+  it("lists a started feature beneath one that is not started, and leaves one beneath a started feature to it", () => {
+    // A started plain sub-epic under a shipped plain epic is listed itself.
+    const old = epic("Old payments");
+    const open = epic("Refund follow-up", old);
+    store.updateIssue(old, { status: "done" }, "agent");
+    store.updateIssue(open, { status: "todo" }, "agent");
+    // A started sub-record under a shaped parent idea is listed itself.
+    const parent = plan.capture({ title: "Parent idea", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", PERSON).id;
+    const child = plan.capture({ title: "Child idea", maturity: "shaped", brief: "b", plan: READY_PLAN, parent }, "vp", PERSON).id;
+    plan.promote(child, "vp", PERSON);
+    // A promoted record placed under a started plain epic is that epic's work, listed once.
+    const outer = epic("Outer plain");
+    const inner = plan.capture({ title: "Inner record", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", PERSON).id;
+    plan.promote(inner, "vp", PERSON);
+    store.db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(store.getIssue(outer)!.id, inner);
+    const titles = plan.allStartedFeatures().map((feature) => feature.title);
+    expect(titles).toContain("Refund follow-up");
+    expect(titles).toContain("Child idea");
+    expect(titles).not.toContain("Parent idea");
+    expect(titles).toContain("Outer plain");
+    expect(titles).not.toContain("Inner record");
+    expect(titles.filter((title) => title === "Outer plain")).toHaveLength(1);
+  });
+
   it("is empty with nothing started", () => {
     plan.capture({ title: "Raw idea" }, "vp", PERSON);
     expect(plan.startedFeatures()).toEqual({ features: [], more: 0 });

@@ -498,8 +498,8 @@ export interface PlainEpicFeature {
 }
 
 /**
- * A started feature as the rail lists it: a started plan record or a started plain epic at the top
- * of the plan (no parent feature).
+ * A started feature as the rail lists it: a started plan record or a started plain epic that no
+ * started feature holds (`allStartedFeatures`).
  */
 export interface StartedFeature {
   id: string;
@@ -521,7 +521,7 @@ export interface StartedFeatures {
   more: number;
 }
 
-/** How many started features the rail lists before "N more" (DESIGN-SPEC 5.1). */
+/** How many started features the rail lists before it says how many more there are. */
 export const RAIL_FEATURE_LIMIT = 4;
 
 export interface LinkView {
@@ -1399,9 +1399,8 @@ export class PlanStore {
   }
 
   /**
-   * What the rail lists under Features (DESIGN-SPEC 5.1): the started features at the top of the
-   * plan, plan records and plain epics both, newest activity first, at most `limit`, and how many
-   * more there are. Read from the plan's facts alone, never the records' documents, so it costs a
+   * What the rail lists under Features: the started features (`allStartedFeatures`), plan records
+   * and plain epics both, newest activity first, at most `limit`, and how many more there are. Read from the plan's facts alone, never the records' documents, so it costs a
    * constant number of reads whatever the plan holds. Empty while planning is not set up.
    */
   startedFeatures(limit = RAIL_FEATURE_LIMIT): StartedFeatures {
@@ -1412,17 +1411,31 @@ export class PlanStore {
     });
   }
 
-  /** Every started feature at the top of the plan, newest activity first; `startedFeatures` caps it. */
+  /**
+   * Every started feature the rail lists, newest activity first; `startedFeatures` caps it. A
+   * started feature beneath another started one (a record or a plain epic, at any depth) is that
+   * one's work and is left to it; beneath one that is not started, it is listed itself.
+   */
   allStartedFeatures(): StartedFeature[] {
     return this.store.readScope(() => {
       if (!this.enabled()) return [];
       const facts = this.facts();
       const { rows, byId, work, categoryOf, records } = facts;
       const { rolledWork, rolledPlanned, rolledDelivered } = this.rollup(facts);
+      const plain = this.plainEpics();
+      const started = new Set<string>([...rows.filter((row) => records.get(row.id)!.state === "started").map((row) => row.id), ...plain.filter((epic) => epic.state === "started").map((epic) => epic.id)]);
+      /** A started feature above it, through whatever lies between: records, plain epics and tasks alike. */
+      const underStarted = (id: string): boolean => {
+        const seen = new Set<string>([id]);
+        for (let cursor = byId.get(id)?.parent_id ?? work.rows.get(id)?.parent_id ?? null; cursor !== null && !seen.has(cursor); cursor = byId.get(cursor)?.parent_id ?? work.rows.get(cursor)?.parent_id ?? null) {
+          if (started.has(cursor)) return true;
+          seen.add(cursor);
+        }
+        return false;
+      };
       const out: StartedFeature[] = [];
       for (const row of rows) {
-        if (records.get(row.id)!.state !== "started") continue;
-        if (row.parent_id !== null && byId.has(row.parent_id)) continue;
+        if (!started.has(row.id) || underStarted(row.id)) continue;
         const workIds = [...rolledWork(row.id)];
         const measured = this.measure(workIds.filter((id) => work.rows.has(id)), work, categoryOf);
         const rolled = units(measured.done + rolledDelivered(row.id), measured.leaves - measured.done, rolledPlanned(row.id));
@@ -1435,8 +1448,8 @@ export class PlanStore {
           lastActivityAt: this.lastActivity(workIds, work, row.updated_at),
         });
       }
-      for (const epic of this.plainEpics()) {
-        if (epic.state !== "started" || epic.parentId !== null) continue;
+      for (const epic of plain) {
+        if (!started.has(epic.id) || underStarted(epic.id)) continue;
         out.push({ id: epic.id, identifier: epic.identifier, number: null, title: epic.title, percent: epic.percent, lastActivityAt: epic.lastActivityAt });
       }
       return out.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.id.localeCompare(b.id));
