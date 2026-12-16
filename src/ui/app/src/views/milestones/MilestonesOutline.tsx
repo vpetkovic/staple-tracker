@@ -28,7 +28,8 @@ import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { useSession } from "@/lib/session";
 import type { EffectiveQueueRow, MilestoneListRow } from "@/lib/types";
 import { useElementWidth } from "@/views/plan/plan-parts";
-import { FinishedShelfButton, NoOpenMilestones, TAP_TEXT } from "./milestone-parts";
+import { FinishedShelfButton, NoOpenMilestones, NothingShipped, TAP_TEXT } from "./milestone-parts";
+import type { MilestonesLens } from "./milestones-lens";
 import { FinishedLine, OpenSection } from "./MilestoneSection";
 import { isFinishedMilestone } from "./milestones-model";
 import { useLandingRequests } from "./landing-requests";
@@ -64,6 +65,8 @@ export function MilestonesOutline({
   queueRevision,
   stale,
   onAuthError,
+  lens = null,
+  onLens,
 }: {
   workspace: string;
   /** Every milestone, finished ones included, in `sortMilestones` order. */
@@ -73,6 +76,14 @@ export function MilestonesOutline({
   /** The latest re-read failed: the list stays, under the stale line. */
   stale?: Error;
   onAuthError: (error: AuthError) => void;
+  /**
+   * The unified workflow's lens (`milestones-lens.ts`): Open draws the open sections only, Shipped
+   * the finished lines only, without the shelf. Null (the experiment off) draws both, the
+   * finished ones on their shelf, as the page always did.
+   */
+  lens?: MilestonesLens | null;
+  /** Switch the lens for the visit: a link to a milestone the lens does not show lands on the other one. */
+  onLens?: (lens: MilestonesLens) => void;
 }) {
   const session = useSession();
   const desk = useIsDesk();
@@ -105,7 +116,7 @@ export function MilestonesOutline({
   const action = foldAllAction(openIds, isFolded);
   const foldAll = {
     action,
-    disabled: openIds.length === 0,
+    disabled: openIds.length === 0 || lens === "shipped",
     onClick: () => {
       setVisitOpen(new Set());
       remember(withAllFolded(memory, openIds, action === "collapse"));
@@ -145,6 +156,9 @@ export function MilestonesOutline({
   useEffect(() => {
     if (!landing || !landingKey || landing.kind === "missing") return;
     const { identifier } = landing;
+    // A lens that does not show the milestone gives way to the one that does.
+    const wanted: MilestonesLens = landing.kind === "open" ? "open" : "shipped";
+    if (lens !== null && lens !== wanted) onLens?.(wanted);
     if (landing.kind === "open") {
       const id = open.find((row) => row.milestone.identifier === identifier)!.milestone.id;
       setVisitOpen((current) => new Set(current).add(id));
@@ -212,8 +226,9 @@ export function MilestonesOutline({
                     </Button>
                   </div>
                 ) : null}
-                {open.length === 0 ? <NoOpenMilestones className="bg-surface-sunken" /> : null}
-                {open.map((row) => (
+                {lens !== "shipped" && open.length === 0 ? <NoOpenMilestones className="bg-surface-sunken" /> : null}
+                {lens === "shipped" && finished.length === 0 ? <NothingShipped /> : null}
+                {(lens === "shipped" ? [] : open).map((row) => (
                   <OpenSection
                     key={row.milestone.identifier}
                     row={row}
@@ -228,7 +243,22 @@ export function MilestonesOutline({
                     sectionRef={register(row.milestone.identifier)}
                   />
                 ))}
-                {finished.length > 0 ? (
+                {lens === "shipped" && finished.length > 0 ? (
+                  <section aria-label="Shipped" data-milestones-shipped="">
+                    {finished.map((row) => (
+                      <div key={row.milestone.identifier} ref={register(row.milestone.identifier)}>
+                        <FinishedLine
+                          row={row}
+                          workspace={workspace}
+                          onAuthError={onAuthError}
+                          open={finishedOpen.has(row.milestone.identifier)}
+                          onToggle={() => toggleFinished(row.milestone.identifier)}
+                        />
+                      </div>
+                    ))}
+                  </section>
+                ) : null}
+                {lens === null && finished.length > 0 ? (
                   <section aria-label="Finished" data-milestones-finished="">
                     <FinishedShelfButton open={shelfOpen} count={finished.length} onToggle={toggleShelf} data-milestones-shelf="" />
                     {shelfOpen

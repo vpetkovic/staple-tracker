@@ -75,6 +75,7 @@ export function view(over: ViewOver = {}): MilestoneView {
     next: over.next ?? null,
     goal: over.goal ?? goal(),
     remaining: over.remaining ?? { estimated: 0, unestimated: 0, unknown: 0, estimateSeconds: null, forecastSeconds: null },
+    ...(over.coordination ? { coordination: over.coordination } : {}),
   };
 }
 

@@ -1,0 +1,596 @@
+/**
+ * A MILESTONE'S PAGE TABS (unified workflow; DESIGN-SPEC §6.5, §6.6, §7.3, §7.4): Overview, Work and
+ * Readiness, the page's own (`detail/tabs/registry.ts` `PAGE_OWN_TABS`), loaded with the page's
+ * first look at one.
+ *
+ *   Overview, simple       left "Work, in order", right "Checkpoints" and the pace sentence.
+ *   Overview, coordinated  left "Streams" (a card per stream) and "Sources", right "Checkpoints".
+ *   Work                   the milestone's work list as on Milestones (reorder, add, remove);
+ *                          with streams, the work grouped by stream, in the milestone's order.
+ *   Readiness              the behind-source card, the five-question matrix and the contracts;
+ *                          on the strip only when the milestone has streams, a tracked source or
+ *                          a verified-with edge.
+ *
+ * What a part shows, and when, is `milestone-model.ts`. Everything is read from the milestone the
+ * page loaded and the task list's rows; nothing is invented.
+ */
+import { AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { StatusIcon } from "@/components/task-list";
+import { Button } from "@/components/ui/button";
+import { action } from "@/lib/api";
+import { formatEffort } from "@/lib/forecast-text";
+import { describeRefusal } from "@/lib/refusal";
+import { useSession } from "@/lib/session";
+import { statusCategory, statusLabel } from "@/lib/settings";
+import type { MilestoneView } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { dayLabel } from "@/views/plan/plan-model";
+import { AddWorkForm } from "@/views/milestones/milestone-parts";
+import { useMilestoneWork } from "@/views/milestones/useMilestoneWork";
+import { WorkTree } from "@/views/milestones/WorkTree";
+import { personActor } from "../../parts/person";
+import type { TabProps } from "../../tabs/registry";
+import {
+  checkpointLines,
+  DIMENSIONS,
+  DIMENSION_NAMES,
+  lookupIn,
+  memberFacts,
+  milestoneDisclosure,
+  milestoneReadiness,
+  streamCards,
+  type BehindPin,
+  type CheckpointLine,
+  type Disclosure,
+  type MemberFacts,
+  type ReadinessRow,
+  type Verdict,
+} from "../milestone-model";
+
+const day = (iso: string) => dayLabel(iso.slice(0, 10), false);
+
+/** The milestone's facts as every tab reads them: its view, what it shows, and its members as the task list knows them. */
+function useMilestoneFacts(detail: TabProps["detail"]): { view: MilestoneView; disclosure: Disclosure; members: MemberFacts[] } | null {
+  const session = useSession();
+  const rows = session.issues.data;
+  const view = detail.milestonePlan ?? null;
+  return useMemo(() => {
+    if (!view) return null;
+    const disclosure = milestoneDisclosure(view, detail.workspace);
+    return { view, disclosure, members: memberFacts(view, detail.workspace, lookupIn(rows), statusCategory) };
+  }, [view, rows, detail.workspace]);
+}
+
+function SectionTitle({ children, count }: { children: ReactNode; count?: ReactNode }) {
+  return (
+    <h3 className="m-0 mb-2 flex items-baseline gap-1.5 text-caption font-medium tracking-wide text-text-tertiary uppercase">
+      {children}
+      {count !== undefined ? <span className="tabular-nums normal-case">{count}</span> : null}
+    </h3>
+  );
+}
+
+/** A workspace's tile: its initial in a 16px square. */
+function Tile({ name }: { name: string }) {
+  return (
+    <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-foreground text-[10px] leading-none font-semibold text-background">
+      {(name || "?").slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+/** A 28 or 32px button's 44px reach under a finger, drawn at desk size (settings/page/blocks.tsx `TAP`). */
+const TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
+
+const ROW_BUTTON = "focus-ring-inset flex w-full min-w-0 items-center gap-2.5 px-3 text-left hover:bg-surface-hover";
+
+// ---------------------------------------------------------------- Overview
+
+export function MilestoneOverviewTab({ detail }: TabProps) {
+  const facts = useMilestoneFacts(detail);
+  if (!facts) return <p className="m-0 text-label text-text-tertiary">This milestone could not be read.</p>;
+  const { view, disclosure, members } = facts;
+  const checkpoints = checkpointLines(view, disclosure, members, day);
+  return (
+    <div className="flex flex-col gap-6 lg:flex-row lg:items-start" data-milestone-overview={disclosure.shows.streams ? "coordinated" : "simple"}>
+      <div className="flex min-w-0 flex-1 flex-col gap-6">
+        {disclosure.shows.streams ? <Streams detail={detail} disclosure={disclosure} members={members} next={view.next?.identifier ?? null} /> : <WorkInOrder detail={detail} view={view} members={members} />}
+        {disclosure.shows.sources ? <Sources disclosure={disclosure} /> : null}
+      </div>
+      <div className="flex w-full shrink-0 flex-col gap-6 lg:w-[340px]">
+        <Checkpoints lines={checkpoints} met={view.goal.counts.met} />
+        <section data-milestone-pace="">
+          <SectionTitle>Pace</SectionTitle>
+          <p className="m-0 text-body text-text-secondary">{view.goal.pace.message}</p>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** "Work, in order": the numbered members with status, title, who and estimate; the pickup cue marks the one an agent takes next. */
+function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; view: MilestoneView; members: MemberFacts[] }) {
+  const session = useSession();
+  const counted = members.filter((member) => member.category !== "cancelled");
+  const done = counted.filter((member) => member.category === "done").length;
+  const next = view.next?.identifier ?? null;
+  const nextIsMember = next !== null && members.some((member) => member.identifier === next);
+  return (
+    <section data-milestone-work-in-order="">
+      <SectionTitle count={members.length > 0 ? `${done} of ${counted.length} done` : undefined}>Work, in order</SectionTitle>
+      {members.length === 0 ? (
+        <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-tertiary" data-milestone-no-work="">
+          No work yet. Add tasks or features from any workspace on Work.
+        </p>
+      ) : (
+        <ol className="m-0 list-none overflow-hidden rounded-lg border p-0">
+          {members.map((member, index) => (
+            <li key={`${member.workspace}:${member.identifier}`} className="border-b last:border-b-0" data-milestone-overview-member={member.identifier}>
+              <button type="button" className={cn(ROW_BUTTON, "min-h-9 py-1.5 pointer-coarse:min-h-11")} onClick={() => session.open(member.workspace || detail.workspace, member.identifier)}>
+                <span className="w-5 shrink-0 text-right text-caption text-text-tertiary tabular-nums">{index + 1}</span>
+                <StatusIcon status={member.status} category={member.category} className="shrink-0" />
+                <span className="shrink-0 font-mono text-caption text-text-tertiary">{member.identifier}</span>
+                <span className={cn("min-w-0 flex-1 truncate text-body", member.category === "done" && "text-text-secondary")}>{member.title}</span>
+                {member.identifier === next ? (
+                  <span className="shrink-0 text-caption text-text-secondary" data-pickup-cue="next">
+                    ▸ next
+                  </span>
+                ) : null}
+                {member.assignee ? <span className="hidden max-w-28 shrink-0 truncate text-caption text-text-tertiary sm:inline">{member.assignee}</span> : null}
+                {member.estimatedSeconds !== null ? <span className="w-12 shrink-0 text-right text-caption text-text-tertiary tabular-nums">{formatEffort(member.estimatedSeconds)}</span> : null}
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+      {next && !nextIsMember ? (
+        <p className="m-0 mt-2 text-label text-text-secondary" data-milestone-next-up={next}>
+          Next up: <span className="font-mono">{next}</span>
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** "Streams": one card per stream, side by side, each 256px or wider. */
+function Streams({ detail, disclosure, members, next }: { detail: TabProps["detail"]; disclosure: Disclosure; members: MemberFacts[]; next: string | null }) {
+  const session = useSession();
+  const cards = streamCards(disclosure, members, next);
+  return (
+    <section data-milestone-streams="">
+      <SectionTitle count={cards.length}>Streams</SectionTitle>
+      <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(256px,1fr))]">
+        {cards.map((card) => (
+          <article key={card.stream.id} className="flex min-w-0 flex-col rounded-lg border" data-milestone-stream={card.stream.id}>
+            <header className="flex flex-col gap-1 border-b px-3 py-2">
+              <div className="flex items-center gap-2">
+                <Tile name={card.stream.workspace} />
+                <span className="min-w-0 flex-1 truncate text-body font-semibold">{card.stream.name}</span>
+                <span className="shrink-0 text-caption text-text-tertiary tabular-nums">
+                  {card.done} of {card.total}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-caption text-text-tertiary">{card.stream.from}</span>
+                <span aria-hidden className="h-1 w-14 overflow-hidden rounded-full bg-[var(--segment-track)]">
+                  <span className="block h-full rounded-full bg-[var(--status-task-in_progress)]" style={{ width: `${card.total > 0 ? Math.round((card.done * 100) / card.total) : 0}%` }} />
+                </span>
+              </div>
+            </header>
+            <ul className="m-0 flex-1 list-none p-0">
+              {card.members.map((member) => (
+                <li key={member.identifier} className="border-b last:border-b-0">
+                  <button type="button" className={cn(ROW_BUTTON, "flex-col items-stretch gap-0.5 py-2")} onClick={() => session.open(member.workspace || detail.workspace, member.identifier)}>
+                    <span className="flex items-center gap-1.5">
+                      <StatusIcon status={member.status} category={member.category} className="shrink-0" />
+                      <span className="font-mono text-caption text-text-tertiary">{member.identifier}</span>
+                      {member.cue ? (
+                        <span className={cn("ms-auto truncate text-caption", member.cue.startsWith("behind") ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")} data-stream-cue="">
+                          {member.cue}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="line-clamp-2 text-label">{member.title}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <footer className="border-t px-3 py-1.5 text-caption text-text-tertiary">{card.next ? `Next: ${card.next}` : "Nothing next"}</footer>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** "Sources": a row per tracked source, its producer, its revision and who uses it at which revision. */
+function Sources({ disclosure }: { disclosure: Disclosure }) {
+  return (
+    <section data-milestone-sources="">
+      <SectionTitle count={disclosure.sources.length}>Sources</SectionTitle>
+      <ul className="m-0 list-none overflow-hidden rounded-lg border p-0">
+        {disclosure.sources.map((source) => (
+          <li key={source.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-3 py-2 text-label last:border-b-0" data-milestone-source={source.id}>
+            <span className="min-w-40 flex-1 font-medium">{source.name}</span>
+            <span className="text-text-tertiary">
+              from <span className="font-mono">{source.producer.ref}</span>
+            </span>
+            <span className="font-mono text-caption text-text-secondary">{source.revision}</span>
+            {source.revisedAt ? <span className="text-caption text-text-tertiary">{day(source.revisedAt)}</span> : null}
+            <ConsumerList source={source} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function ConsumerList({ source }: { source: Disclosure["sources"][number] }) {
+  return (
+    <span className="flex flex-wrap gap-x-2 text-caption">
+      {source.consumers.map((consumer) => {
+        const behind = consumer.verifiedAt !== null && consumer.verifiedAt !== source.revision;
+        return (
+          <span key={`${consumer.workspace}:${consumer.ref}`} className={behind ? "text-[var(--plain-tight-fg)]" : "text-text-secondary"}>
+            <span className="font-mono">{consumer.ref}</span> {consumer.verifiedAt ? `at ${consumer.verifiedAt}` : "not verified"}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/** "Checkpoints": each with its marker, its text and one evidence line. */
+function Checkpoints({ lines, met }: { lines: CheckpointLine[]; met: number }) {
+  return (
+    <section data-milestone-checkpoints="">
+      <SectionTitle count={lines.length > 0 ? `${met} of ${lines.length} met` : undefined}>Checkpoints</SectionTitle>
+      {lines.length === 0 ? (
+        <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-tertiary" data-milestone-no-checkpoints="">
+          No checkpoints. Add what must be true as the milestone's acceptance criteria.
+        </p>
+      ) : (
+        <ol className="m-0 list-none overflow-hidden rounded-lg border p-0">
+          {lines.map((line) => (
+            <li key={line.position} className="flex gap-2.5 border-b px-3 py-2.5 last:border-b-0" data-milestone-checkpoint={line.position} data-checkpoint-status={line.status}>
+              <CheckpointMarker line={line} />
+              <div className="min-w-0 flex-1">
+                <p className="m-0 line-clamp-2 text-body">{line.text}</p>
+                <p className={cn("m-0 mt-0.5 text-caption", line.status === "reverify" ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")}>{line.evidence}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function CheckpointMarker({ line }: { line: CheckpointLine }) {
+  return (
+    <span
+      aria-label={line.status === "met" ? "Met" : line.status === "reverify" ? "To verify again" : "Not met"}
+      className={cn(
+        "mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold tabular-nums",
+        line.status === "met" && "border-transparent bg-[var(--status-task-done)] text-background",
+        line.status === "reverify" && "border-[var(--plain-tight-fg)] text-[var(--plain-tight-fg)]",
+        line.status === "unmet" && "text-text-tertiary",
+      )}
+    >
+      {line.status === "met" ? "✓" : line.position}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- Work
+
+export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
+  const facts = useMilestoneFacts(detail);
+  const finished = detail.milestonePlan ? ["done", "cancelled"].includes(detail.milestonePlan.milestone.state) : false;
+  const work = useMilestoneWork(workspace, detail.issue.identifier, onAuthError, { showAll: finished, milestoneId: detail.issue.id });
+  if (!work.view) return <p className="m-0 text-label text-text-tertiary">{work.error ? work.error.message : "Loading…"}</p>;
+  const streams = facts?.disclosure.shows.streams ? facts.disclosure.streams : null;
+  // The member each row belongs to: its own, the one it stands for, or the member above a child.
+  const owners: string[] = [];
+  let owner = "";
+  for (const entry of work.members) {
+    if (entry.standsFor) owner = entry.standsFor.member.identifier;
+    else if (entry.role === "member") owner = entry.member?.identifier ?? entry.row.issue.identifier;
+    owners.push(owner);
+  }
+  return (
+    // The work list's own width rules (`@container/ms`), as on Milestones.
+    <div className="@container/ms flex flex-col gap-4" data-milestone-work-tab={streams ? "streams" : "order"}>
+      {finished ? null : (
+        <div className="max-w-[640px]">
+          <AddWorkForm busy={work.busy} ready={work.view !== null} exampleRef={work.exampleRef} failure={work.failure} onAdd={work.onAdd} />
+        </div>
+      )}
+      {streams ? (
+        streams.map((stream) => {
+          const members = work.members.filter((_, index) => stream.members.includes(owners[index]!));
+          return (
+            <section key={stream.id} className="overflow-hidden rounded-lg border" data-milestone-work-stream={stream.id}>
+              <header className="flex items-center gap-2 border-b bg-surface-sunken px-3 py-2">
+                <Tile name={stream.workspace} />
+                <span className="text-body font-semibold">{stream.name}</span>
+                <span className="text-caption text-text-tertiary">{stream.from}</span>
+              </header>
+              {/* A stream's part of the work list: moves act on the milestone's order, so a row keeps its place within its stream. */}
+              <WorkTree work={{ ...work, members, hiddenDone: 0 }} items={stream.members.length} />
+            </section>
+          );
+        })
+      ) : (
+        <div className="overflow-hidden rounded-lg border">
+          <WorkTree work={work} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Readiness
+
+const TONE_DOT: Record<Verdict["tone"], string> = {
+  good: "bg-[var(--status-task-done)]",
+  warn: "bg-[var(--plain-tight-fg)]",
+  bad: "bg-[var(--status-task-blocked)]",
+  neutral: "bg-[var(--ds-gray-600)]",
+};
+
+function VerdictCell({ verdict, small = false }: { verdict: Verdict; small?: boolean }) {
+  return (
+    <td className="px-3 py-2 align-top" data-verdict={verdict.word} data-tone={verdict.tone}>
+      <span className={cn("flex items-center gap-1.5", small ? "text-caption" : "text-label font-medium")}>
+        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[verdict.tone])} />
+        {verdict.word}
+      </span>
+      {verdict.figure && !small ? <span className="mt-0.5 block text-caption text-text-tertiary">{verdict.figure}</span> : null}
+    </td>
+  );
+}
+
+export function MilestoneReadinessTab({ detail, refresh }: TabProps) {
+  const facts = useMilestoneFacts(detail);
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  if (!facts) return null;
+  const { view, disclosure, members } = facts;
+  const readiness = milestoneReadiness(view, detail.workspace, disclosure, members);
+  const toggle = (id: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  return (
+    <div className="flex flex-col gap-6" data-milestone-readiness="">
+      {disclosure.shows.behind ? <BehindSourceCard pins={disclosure.behind} refresh={refresh} /> : null}
+      <section>
+        <SectionTitle>Readiness by stream</SectionTitle>
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full min-w-[880px] border-collapse text-left" data-readiness-matrix="">
+            <thead>
+              <tr className="border-b bg-surface-sunken text-caption text-text-tertiary">
+                <th className="px-3 py-2 font-medium">Stream</th>
+                {DIMENSIONS.map((dimension) => (
+                  <th key={dimension} className="px-3 py-2 font-medium">
+                    {DIMENSION_NAMES[dimension]}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {readiness.streams.map((row) => (
+                <StreamRows key={row.id} row={row} open={open.has(row.id)} onToggle={() => toggle(row.id)} />
+              ))}
+              <tr className="bg-surface-sunken" data-readiness-row="all">
+                <th scope="row" className="px-3 py-2 text-label font-semibold">
+                  All <span className="font-normal text-text-tertiary">{readiness.total.sub}</span>
+                </th>
+                {DIMENSIONS.map((dimension) => (
+                  <VerdictCell key={dimension} verdict={readiness.total.cells[dimension]} />
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {disclosure.shows.sources ? <Contracts disclosure={disclosure} /> : null}
+    </div>
+  );
+}
+
+function StreamRows({ row, open, onToggle }: { row: ReadinessRow; open: boolean; onToggle: () => void }) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <>
+      <tr className="border-b" data-readiness-row={row.id}>
+        <th scope="row" className="px-3 py-2 align-top font-normal">
+          <button type="button" aria-expanded={open} onClick={onToggle} className="focus-ring relative flex items-center gap-1.5 rounded-sm text-left text-label font-semibold pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[14px] pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']">
+            <Chevron aria-hidden className="size-3.5 text-text-tertiary" />
+            <Tile name={row.workspace} />
+            {row.label}
+            <span className="font-normal text-text-tertiary">
+              {row.tickets.length} {row.tickets.length === 1 ? "ticket" : "tickets"}
+            </span>
+          </button>
+        </th>
+        {DIMENSIONS.map((dimension) => (
+          <VerdictCell key={dimension} verdict={row.cells[dimension]} />
+        ))}
+      </tr>
+      {open
+        ? row.tickets.map((ticket) => (
+            <tr key={ticket.id} className="border-b" data-readiness-ticket={ticket.id}>
+              <th scope="row" className="py-1.5 pr-3 pl-10 align-top text-caption font-normal">
+                <span className="font-mono text-text-tertiary">{ticket.label}</span> <span className="text-text-secondary">{ticket.sub}</span>
+              </th>
+              {DIMENSIONS.map((dimension) => (
+                <VerdictCell key={dimension} verdict={ticket.cells[dimension]} small />
+              ))}
+            </tr>
+          ))
+        : null}
+    </>
+  );
+}
+
+function Contracts({ disclosure }: { disclosure: Disclosure }) {
+  return (
+    <section data-milestone-contracts="">
+      <SectionTitle count={disclosure.sources.length}>Contracts</SectionTitle>
+      <div className="overflow-x-auto rounded-lg border">
+        <table className="w-full min-w-[720px] border-collapse text-left text-label">
+          <thead>
+            <tr className="border-b bg-surface-sunken text-caption text-text-tertiary">
+              <th className="px-3 py-2 font-medium">Source</th>
+              <th className="px-3 py-2 font-medium">Produced by</th>
+              <th className="px-3 py-2 font-medium">Revision</th>
+              <th className="px-3 py-2 font-medium">Used by</th>
+            </tr>
+          </thead>
+          <tbody>
+            {disclosure.sources.map((source) => (
+              <tr key={source.id} className="border-b last:border-b-0" data-contract={source.id}>
+                <td className="px-3 py-2 font-medium">{source.name}</td>
+                <td className="px-3 py-2">
+                  <span className="font-mono text-caption text-text-tertiary">{source.producer.ref}</span> {source.producer.title}
+                </td>
+                <td className="px-3 py-2">
+                  <span className="font-mono">{source.revision}</span> {source.revisedAt ? <span className="text-text-tertiary">{day(source.revisedAt)}</span> : null}
+                </td>
+                <td className="px-3 py-2">
+                  <ConsumerList source={source} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+type PinAction = "verify" | "follow-up" | "not-affected";
+
+const PIN_ACTION_WORDS: Record<PinAction, { button: string; field: string; submit: string }> = {
+  verify: { button: "Verify at", field: "Evidence: a CI run, a ticket or a note", submit: "Add as a comment" },
+  "follow-up": { button: "File follow-up", field: "Title of the follow-up", submit: "File it" },
+  "not-affected": { button: "Not affected", field: "Why the change does not touch what it uses", submit: "Add as a comment" },
+};
+
+/**
+ * The behind-source card (§7.4): the source, both revisions, and every ticket behind it, each with
+ * Verify at r2 (evidence required), File follow-up (a new ticket in the consumer's workspace) and
+ * Not affected (a reason required). Nothing is reopened. Verify and Not affected are added to the
+ * consumer ticket as a comment with what was given, and say so: they do not move the pin, which
+ * belongs to the source's tracking. The follow-up is a new ticket in the consumer's workspace,
+ * found in the consumer, naming the source and both revisions.
+ */
+function BehindSourceCard({ pins, refresh }: { pins: BehindPin[]; refresh: () => void }) {
+  const sources = [...new Map(pins.map((pin) => [pin.source.id, pin.source])).values()];
+  return (
+    <section role="region" aria-label="Behind its source" className="rounded-lg border border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] px-4 py-3" data-behind-source-card="">
+      {sources.map((source) => {
+        const behind = pins.filter((pin) => pin.source.id === source.id);
+        return (
+          <div key={source.id} className="flex flex-col gap-2" data-behind-source={source.id}>
+            <p className="m-0 flex items-center gap-2 text-body font-semibold">
+              <AlertTriangle aria-hidden className="size-4 text-[var(--plain-tight-fg)]" />
+              {source.name} moved to {source.revision}
+            </p>
+            <p className="m-0 text-label text-text-secondary">
+              {behind.map((pin) => `${pin.ref} is ${statusLabel(pin.status).toLowerCase()} and was verified at ${pin.at}`).join(". ")}. {source.revision}
+              {source.revisedAt ? ` was made on ${day(source.revisedAt)}` : " is the source now"}. Nothing was reopened.
+            </p>
+            {behind.map((pin) => (
+              <BehindRow key={`${pin.workspace}:${pin.ref}`} pin={pin} refresh={refresh} />
+            ))}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
+  const [asking, setAsking] = useState<PinAction | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const revision = pin.source.revision;
+  const start = (next: PinAction) => {
+    setAsking(next);
+    setError(null);
+    setText(next === "follow-up" ? `Follow up ${pin.source.name} ${revision} in ${pin.ref}` : "");
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!asking || !text.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (asking === "follow-up") {
+        await action(
+          { ws: pin.workspace, actor: personActor() },
+          { type: "create", title: text.trim(), foundIn: pin.ref, description: `${pin.source.name} moved from ${pin.at} to ${revision} (produced by ${pin.source.producer.ref}). Found in ${pin.ref}.` },
+        );
+        setDone(`Follow-up filed, found in ${pin.ref}`);
+      } else {
+        const body =
+          asking === "verify"
+            ? `Verified at ${revision} against ${pin.source.name} (was ${pin.at}): ${text.trim()}`
+            : `Not affected by ${pin.source.name} ${revision} (verified at ${pin.at}): ${text.trim()}`;
+        await action({ ws: pin.workspace, ref: pin.ref, actor: personActor() }, { type: "comment", body });
+        // A comment on the ticket, in words: it does not move the pin, which the source's own tracking does.
+        setDone(`Added as a comment on ${pin.ref}`);
+      }
+      setAsking(null);
+      refresh();
+    } catch (failure) {
+      setError(describeRefusal(failure).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="rounded-md border bg-card px-3 py-2" data-behind-pin={pin.ref}>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusIcon status={pin.status} category={statusCategory(pin.status)} className="shrink-0" />
+        <span className="font-mono text-caption text-text-tertiary">{pin.ref}</span>
+        <span className="min-w-0 flex-1 truncate text-label">{pin.title}</span>
+        <span className="rounded-full border border-[var(--plain-tight-border)] px-1.5 font-mono text-caption text-[var(--plain-tight-fg)]">
+          {pin.at} → {revision}
+        </span>
+        {done ? <span className="text-caption text-text-secondary">{done}</span> : null}
+        {(["verify", "follow-up", "not-affected"] as const).map((kind) => (
+          <Button key={kind} variant="outline" size="sm" className={cn("h-7 min-h-0 px-2 text-label", TAP)} aria-pressed={asking === kind} onClick={() => start(kind)} data-pin-action={kind}>
+            {kind === "verify" ? `Verify at ${revision}` : PIN_ACTION_WORDS[kind].button}
+          </Button>
+        ))}
+      </div>
+      {asking ? (
+        <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={submit} data-pin-form={asking}>
+          <input
+            aria-label={PIN_ACTION_WORDS[asking].field}
+            placeholder={PIN_ACTION_WORDS[asking].field}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            className="h-8 min-w-64 flex-1 rounded-md border bg-transparent px-2 text-base focus-ring md:text-body"
+            autoFocus
+          />
+          <Button type="submit" size="sm" className={cn("h-8 min-h-0", TAP)} disabled={busy || !text.trim()}>
+            {PIN_ACTION_WORDS[asking].submit}
+          </Button>
+          <Button type="button" variant="ghost" size="sm" className={cn("h-8 min-h-0", TAP)} onClick={() => setAsking(null)}>
+            Cancel
+          </Button>
+          {error ? <p className="m-0 w-full text-caption text-[var(--status-task-blocked)]">{error}</p> : null}
+        </form>
+      ) : null}
+    </div>
+  );
+}

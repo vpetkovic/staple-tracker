@@ -144,7 +144,11 @@ export function WorkFailure({ work, className }: { work: Pick<MilestoneWork, "fa
   return <GuardRefusal refusal={failure.refusal} onDismiss={work.onDismissFailure} className={className} />;
 }
 
-export function WorkTree({ work }: { work: WorkTreeProps }) {
+/**
+ * `items`: the count the strip says, when the tree shows part of the milestone (a milestone page's
+ * Work grouped by stream); the whole milestone's otherwise. Moves still act on the milestone's order.
+ */
+export function WorkTree({ work, items: shownItems }: { work: WorkTreeProps; items?: number }) {
   const view = work.view!;
   const { members } = work;
   const finished = isFinishedMilestone(view.milestone.state);
@@ -202,7 +206,7 @@ export function WorkTree({ work }: { work: WorkTreeProps }) {
     else return;
     event.preventDefault();
   };
-  const items = view.members.length;
+  const items = shownItems ?? view.members.length;
   return (
     <div className="@container/tree min-w-0">
       <div role="treegrid" aria-label={`Work in ${view.milestone.title}`} data-milestone-members="" className="min-w-0">

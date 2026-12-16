@@ -274,14 +274,15 @@ export interface CheckpointTrackModel {
 
 export const MAX_MARKERS = 8;
 
-export function checkpointTrack(detail: IssueDetail): CheckpointTrackModel {
+/** `reverify`: checkpoints verified with work that is behind its source (milestone-model.ts), drawn as to verify again. */
+export function checkpointTrack(detail: IssueDetail, reverify: ReadonlySet<number> = new Set()): CheckpointTrackModel {
   const plan = detail.milestonePlan;
   const criteria = plan?.goal.criteria ?? [];
   const markers = criteria.map((criterion) => ({
     position: criterion.position,
     text: criterion.text,
     // A mark that no longer stands (its evidence lapsed) is to be verified again, not unmet.
-    status: (criterion.verdict === "met" ? "met" : criterion.marked === "met" ? "reverify" : "unmet") as CheckpointStatus,
+    status: (reverify.has(criterion.position) ? "reverify" : criterion.verdict === "met" ? "met" : criterion.marked === "met" ? "reverify" : "unmet") as CheckpointStatus,
   }));
   const met = markers.filter((marker) => marker.status === "met").length;
   return {
