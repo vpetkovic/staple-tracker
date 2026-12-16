@@ -355,7 +355,8 @@ export function featureBand(detail: IssueDetail, categoryOf: (status: string) =>
   cells.push({ id: "needs-you", figure: String(counts.review + counts.gated), label: "Needs you", line: counts.review + counts.gated > 0 ? `${plural(counts.review + counts.gated, "task")} in review` : null, tone: counts.review + counts.gated > 0 ? "accent" : undefined });
   cells.push({ id: "waiting", figure: String(counts.blocked), label: "Waiting", line: counts.blocked > 0 ? "blocked tasks" : null });
   cells.push({ id: "in-flight", figure: String(counts.active), label: "In flight", line: null });
-  const spent = detail.timing?.activeSeconds ?? null;
+  // Nothing spent and nothing planned: no Effort cell rather than a bare "0s".
+  const spent = detail.timing?.activeSeconds || null;
   const planned = detail.timing?.subtreePlan?.estimatedSeconds ?? detail.timing?.estimatedSeconds ?? null;
   if (spent !== null || planned !== null) {
     cells.push({

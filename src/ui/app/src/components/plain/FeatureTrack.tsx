@@ -78,7 +78,7 @@ function StepPopover({
         <p className="m-0 font-medium">{title}</p>
         <p className="m-0 mt-1 text-label text-text-secondary">{body}</p>
         {link ? (
-          <button type="button" onClick={link.onClick} className="focus-ring mt-2 rounded-sm text-label text-foreground underline underline-offset-2">
+          <button type="button" onClick={link.onClick} className="focus-ring mt-2 rounded-sm pointer-coarse:min-h-0 text-label text-foreground underline underline-offset-2">
             {link.label}
           </button>
         ) : null}
@@ -88,7 +88,7 @@ function StepPopover({
 }
 
 const STEP_CLASS =
-  "focus-ring relative flex min-w-0 items-start gap-2 rounded-md px-1 py-1 text-left hover:bg-surface-hover pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
+  "focus-ring relative flex min-w-0 pointer-coarse:min-h-0 items-start gap-2 rounded-md px-1 py-1 text-left hover:bg-surface-hover pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
 /** A feature's state track. `onTab` opens the tab a rung's popover links to. */
 export function StateTrack({ model, onTab, tabLabels }: { model: FeatureTrackModel; onTab: (tab: string) => void; tabLabels: Record<string, string> }) {
@@ -258,7 +258,7 @@ export function CheckpointTrack({ model }: { model: CheckpointTrackModel }) {
                   data-track-step=""
                   aria-label={`Checkpoint ${marker.position}, ${marker.status === "met" ? "met" : marker.status === "reverify" ? "to verify again" : "not met"}: ${marker.text}`}
                   className={cn(
-                    "focus-ring relative flex size-6 items-center justify-center rounded-full text-caption font-semibold tabular-nums forced-color-adjust-none",
+                    "focus-ring relative flex size-6 shrink-0 items-center justify-center rounded-full text-caption font-semibold tabular-nums forced-color-adjust-none pointer-coarse:min-h-0 pointer-coarse:min-w-0",
                     "pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5 pointer-coarse:before:content-['']",
                     marker.status === "met"
                       ? "bg-[var(--status-task-done)] text-white"

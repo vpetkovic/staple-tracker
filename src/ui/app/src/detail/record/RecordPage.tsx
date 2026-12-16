@@ -392,7 +392,7 @@ function CopyId({ value }: { value: string }) {
           onClick={() => {
             void navigator.clipboard?.writeText(value).then(() => setCopied(true), () => {});
           }}
-          className="focus-ring group relative inline-flex items-center gap-1 rounded-sm px-0.5 hover:text-foreground pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
+          className="focus-ring group relative inline-flex items-center gap-1 rounded-sm px-0.5 hover:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
         >
           {value}
           <Copy aria-hidden className="size-3 opacity-0 transition-opacity group-hover:opacity-70 group-focus-visible:opacity-70" />
@@ -405,7 +405,7 @@ function CopyId({ value }: { value: string }) {
   );
 }
 
-const CHIP_TAP = "pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
+const CHIP_TAP = "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
 /** The chips: the horizon it is on (◇), the milestone it is in (the signpost), and Part of its parent. */
 function Chips({ detail }: { detail: IssueDetail }) {
