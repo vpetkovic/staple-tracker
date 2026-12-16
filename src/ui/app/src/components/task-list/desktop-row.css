@@ -640,8 +640,10 @@
  * an invisible area above and below it, so the row keeps its height.
  */
 @media (pointer: coarse) {
+  /* Above the row's ⋯, whose own reach reaches left over the cue's edge. */
   .staple-row-horizon-indicator.staple-row-axes-indicator {
     position: relative;
+    z-index: 1;
   }
   .staple-row-horizon-indicator.staple-row-axes-indicator::before {
     content: "";

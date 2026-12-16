@@ -88,7 +88,7 @@ function StepPopover({
 }
 
 const STEP_CLASS =
-  "focus-ring relative flex min-w-0 pointer-coarse:min-h-0 items-start gap-2 rounded-md px-1 py-1 text-left hover:bg-surface-hover pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
+  "focus-ring relative flex min-w-0 pointer-coarse:min-h-0 items-start gap-2 rounded-md px-1 py-1 text-left hover:bg-surface-hover pointer-coarse:before:absolute pointer-coarse:before:top-[calc(50%-22px)] pointer-coarse:before:h-11 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
 /** A feature's state track. `onTab` opens the tab a rung's popover links to. */
 export function StateTrack({ model, onTab, tabLabels }: { model: FeatureTrackModel; onTab: (tab: string) => void; tabLabels: Record<string, string> }) {
@@ -262,7 +262,8 @@ export function CheckpointTrack({ model }: { model: CheckpointTrackModel }) {
                   aria-label={`Checkpoint ${marker.position}, ${marker.status === "met" ? "met" : marker.status === "reverify" ? "to verify again" : "not met"}: ${marker.text}`}
                   className={cn(
                     "focus-ring relative flex size-6 shrink-0 items-center justify-center rounded-full text-caption font-semibold tabular-nums forced-color-adjust-none pointer-coarse:min-h-0 pointer-coarse:min-w-0",
-                    "pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5 pointer-coarse:before:content-['']",
+                    // 44px every way, centred: an inset would be measured from inside the ring's border.
+                    "pointer-coarse:before:absolute pointer-coarse:before:top-[calc(50%-22px)] pointer-coarse:before:left-[calc(50%-22px)] pointer-coarse:before:size-11 pointer-coarse:before:content-['']",
                     marker.status === "met"
                       ? "bg-[var(--status-task-done)] text-white"
                       : marker.status === "reverify"

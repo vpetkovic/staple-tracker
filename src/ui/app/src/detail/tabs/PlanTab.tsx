@@ -33,6 +33,7 @@ import { AddLine, FoldButton, PlanSectionsView, Section } from "./PlanSections";
 import { WhereItStands } from "./PlanStanding";
 import { datedDecision, planSectionsOf, type PlanSectionEntry, type PlanSectionId } from "./plan-tab-model";
 import type { TabProps } from "./registry";
+import { useFieldText } from "@/lib/unified-workflow";
 
 export function PlanTab({ detail, workspace, onAuthError, refresh }: TabProps) {
   const record = planRecordOf(detail);
@@ -165,11 +166,13 @@ const QUIET = "h-8 min-w-0 max-w-full rounded-md border border-transparent bg-tr
  */
 function QuietSelect({ options, value, className, ...props }: Omit<ComponentProps<"select">, "children" | "value"> & { value: string; options: Array<{ value: string; label: string }> }) {
   const chosen = options.find((option) => option.value === value)?.label ?? "";
+  // The picker opens from the native select: 16px on a phone while the unified workflow is on, so focusing it never zooms.
+  const fieldText = useFieldText("native");
   return (
     <span className={cn("relative -ml-2 inline-flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-body text-foreground hover:bg-surface-hover has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-ring pointer-coarse:h-10", className)}>
       <span className="truncate">{chosen}</span>
       <ChevronDown aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
-      <select value={value} className="absolute inset-0 size-full min-h-0 cursor-pointer appearance-none opacity-0" {...props}>
+      <select value={value} className={cn("absolute inset-0 size-full min-h-0 cursor-pointer appearance-none opacity-0", fieldText)} {...props}>
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}

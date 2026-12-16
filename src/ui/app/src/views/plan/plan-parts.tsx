@@ -340,7 +340,11 @@ export function Progress({ percent, complete = true, className }: { percent: num
   );
 }
 
-/** A horizon's native date field, at the page's 12px; 16px below `md` while the unified workflow is on, so focusing it never zooms a phone. */
-export function DateField({ className, ...props }: Omit<ComponentProps<"input">, "type">) {
-  return <input type="date" {...props} className={cn(className, useFieldText("text-label"))} />;
+/**
+ * A horizon's native date field, at the page's 12px; 16px below `md` while the unified workflow is
+ * on, so focusing it never zooms a phone. `after`: classes that follow the size, in the order the
+ * field always had them.
+ */
+export function DateField({ className, after, ...props }: Omit<ComponentProps<"input">, "type"> & { after?: string }) {
+  return <input type="date" {...props} className={cn(className, useFieldText("text-label"), after)} />;
 }

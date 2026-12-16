@@ -1,32 +1,61 @@
 /*
  * THE UNIFIED WORKFLOW'S 44PX REACH ON SHARED PAGES. Milestones and Features keep the controls
- * their pages had, drawn at desk size; while the unified workflow is on, the page's frame carries
- * `data-touch-reach` and under a finger each small control reaches 44px high through an invisible
- * `::before` area, so no row grows. With the workflow off nothing carries the marker and these
- * pages are as they were.
+ * their pages had, drawn at desk size; while the unified workflow is on, the page's frame (and a
+ * menu or popover it opens, which is portalled out of the frame; and a record page, which only
+ * the workflow draws) carries `data-touch-reach`, and under a finger each small control reaches
+ * 44px high through an invisible `::before` area, so no row grows. The area is centred on the control and measured from its padding box, so a bordered
+ * control reaches 44px too. With the workflow off nothing carries the marker and these pages are
+ * as they were.
  */
 @media (pointer: coarse) {
   [data-touch-reach]
     :is(
       [data-milestone-fold],
-      [data-milestone-open],
       [data-milestone-menu],
       [data-add-milestone-row],
+      [data-milestone-goal-line],
+      [data-member-actions],
       [data-plan-search-toggle],
-      [data-plan-import-open]
+      [data-plan-import-open],
+      [data-plan-capture-open],
+      [data-plan-fold-all],
+      [data-plan-horizon-fold],
+      [data-plan-ready-fold],
+      [data-plan-horizon-date],
+      [data-plan-horizon-menu],
+      [data-plan-card-menu],
+      [data-plan-chip],
+      [data-plan-section-empty],
+      [data-plan-timeline] button.size-5,
+      [data-milestone-due-clear],
+      [data-milestone-due-save]
     ),
   [data-touch-reach][data-milestones-fold-all] {
     position: relative;
+    min-height: 0;
   }
 
   [data-touch-reach]
     :is(
       [data-milestone-fold],
-      [data-milestone-open],
       [data-milestone-menu],
       [data-add-milestone-row],
+      [data-milestone-goal-line],
+      [data-member-actions],
       [data-plan-search-toggle],
-      [data-plan-import-open]
+      [data-plan-import-open],
+      [data-plan-capture-open],
+      [data-plan-fold-all],
+      [data-plan-horizon-fold],
+      [data-plan-ready-fold],
+      [data-plan-horizon-date],
+      [data-plan-horizon-menu],
+      [data-plan-card-menu],
+      [data-plan-chip],
+      [data-plan-section-empty],
+      [data-plan-timeline] button.size-5,
+      [data-milestone-due-clear],
+      [data-milestone-due-save]
     )::before,
   [data-touch-reach][data-milestones-fold-all]::before {
     content: "";
@@ -38,9 +67,44 @@
     right: 0;
   }
 
-  /* The 20px fold chevron keeps the 32px width its page gives it. */
-  [data-touch-reach] [data-milestone-fold]::before {
+  /* Each keeps the reach beside it that its page gives it. */
+  [data-touch-reach] :is([data-milestone-fold], [data-plan-horizon-fold], [data-plan-ready-fold], [data-plan-timeline] button.size-5)::before {
     left: -6px;
     right: -6px;
+  }
+  [data-touch-reach] [data-plan-search-toggle]::before {
+    left: -5px;
+    right: -5px;
+  }
+  [data-touch-reach] :is([data-milestone-menu], [data-member-actions], [data-plan-import-open], [data-plan-capture-open])::before {
+    left: -4px;
+    right: -4px;
+  }
+
+  /*
+   * A name that truncates clips anything outside its own box, so it reaches 44px through its
+   * padding instead, given back by an equal negative margin: the line does not grow.
+   */
+  [data-touch-reach] :is([data-milestone-open], [data-plan-horizon-line] h2 > button) {
+    padding-block: calc((44px - 1lh) / 2);
+    margin-block: calc((1lh - 44px) / 2);
+  }
+
+  /* Features' first outline line holds Collapse all at the top of its scroller: 44px, so the reach fits. */
+  [data-touch-reach] div:has(> span > [data-plan-fold-all]) {
+    min-height: 44px;
+    align-items: center;
+    padding-block: 0;
+  }
+
+  /* A feature's "n done" fold is a 44px row: above the reach of the row under it, which would take its lower edge. */
+  [data-touch-reach] [data-work-done-fold] {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* A menu the page opens: rows of 44px, as a sheet's are. */
+  [data-touch-reach][role="menu"] :is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]) {
+    min-height: 44px;
   }
 }

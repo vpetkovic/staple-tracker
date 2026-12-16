@@ -73,7 +73,7 @@ import { liveWorkOf } from "./feature-work-model";
 import { localDay } from "./feature-timeline-model";
 import { openQuestions } from "./feature-overview-model";
 import { behindNotice, lookupIn, memberFacts, milestoneBandExtras, milestoneDisclosure, reverifyCheckpoints, waitingMembers, type Disclosure } from "./milestone-model";
-import { BUTTON_TAP, ICON_TAP, LINE_TAP } from "./record-taps";
+import { BUTTON_TAP, ICON_TAP, IDENTIFIERS_LINE, LINE_TAP } from "./record-taps";
 import "./record.css";
 
 const ignoreAuthError = (_error: AuthError) => {};
@@ -302,10 +302,10 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   const tabLabels = Object.fromEntries(tabs.map((entry) => [entry.id, entry.label]));
 
   return (
-    <div ref={scroller} className="staple-detail-scroll staple-record-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto" data-record-scroll="">
+    <div ref={scroller} className="staple-detail-scroll staple-record-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto" data-record-scroll="" data-touch-reach="">
       {stale ? <StaleLine message={stale} /> : null}
       <header className="flex flex-col gap-3 px-4 pt-4 md:px-6" data-record-header="">
-        <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2" data-record-row="identity">
+        <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2 pointer-coarse:gap-y-3" data-record-row="identity">
           <Identifiers detail={detail} />
           {coordination?.disclosure.shows.workspacesLine ? <WorkspacesLine disclosure={coordination.disclosure} /> : null}
           <Chips detail={detail} />
@@ -337,7 +337,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
               </TooltipContent>
             </Tooltip>
             {page.fromDrawer ? (
-              <Button variant="outline" size="sm" data-record-back-to-drawer="" onClick={onBackToDrawer} className={cn("h-7 gap-1.5 px-2 text-label", NOTICE_TAP)}>
+              <Button variant="outline" size="sm" data-record-back-to-drawer="" onClick={onBackToDrawer} className={cn("h-7 gap-1.5 px-2 text-label", BUTTON_TAP)}>
                 <Minimize2 aria-hidden className="size-3.5" />
                 Back to drawer
               </Button>
@@ -354,7 +354,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
         <div role="status" className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] px-3 py-1.5 text-label md:mx-6" data-record-notice="behind-source">
           <AlertTriangle aria-hidden className="size-4 shrink-0 text-[var(--plain-tight-fg)]" />
           <span className="min-w-0 flex-1 truncate">{notice}</span>
-          <Button variant="outline" size="sm" className={cn("h-7 min-h-0 px-2 text-label", NOTICE_TAP)} onClick={() => selectTab("readiness")} data-record-notice-review="">
+          <Button variant="outline" size="sm" className={cn("h-7 min-h-0 px-2 text-label", BUTTON_TAP)} onClick={() => selectTab("readiness")} data-record-notice-review="">
             Review
           </Button>
         </div>
@@ -427,7 +427,7 @@ function WorkspacesLine({ disclosure }: { disclosure: Disclosure }) {
 function Identifiers({ detail }: { detail: IssueDetail }) {
   const ids = recordIdentifiers(detail);
   return (
-    <span className="flex shrink-0 items-center gap-1 font-mono text-label text-text-secondary" data-record-identifiers="">
+    <span className={cn("flex shrink-0 items-center gap-1 font-mono text-label text-text-secondary", IDENTIFIERS_LINE)} data-record-identifiers="">
       {ids.map((id, index) => (
         <span key={id} className="flex items-center gap-1">
           {index > 0 ? <span aria-hidden className="text-text-tertiary">·</span> : null}
@@ -468,10 +468,9 @@ function CopyId({ value }: { value: string }) {
   );
 }
 
-/** A 28px button's 44px reach under a finger, drawn at desk size. */
-const NOTICE_TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
-const CHIP_TAP = "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
+/** A chip (16 or 20px): a 44px area centred on it, like `BUTTON_TAP`, so a bordered chip is not 2px short. */
+const CHIP_TAP = "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:top-[calc(50%-22px)] pointer-coarse:before:h-11 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
 /** The chips: the horizon it is on (◇), the milestone it is in (the signpost), and Part of its parent. */
 function Chips({ detail }: { detail: IssueDetail }) {

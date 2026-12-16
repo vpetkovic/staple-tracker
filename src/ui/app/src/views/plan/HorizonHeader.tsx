@@ -23,6 +23,7 @@ import { RunSettingDialog, runSettingLabel } from "./RunSetting";
 import type { Write } from "./plan-board";
 import { DateField, HorizonSummary, HorizonWhen } from "./plan-parts";
 import { percentText } from "./plan-tree";
+import { useTouchReach } from "@/lib/unified-workflow";
 
 /** Under 760px the header is two boxes, so a drop target's ring is drawn as one: open below the line, open above the block. */
 const RING_LINE = "@max-[760px]/plan:shadow-[inset_0_2px_0_0_var(--color-ring),inset_2px_0_0_0_var(--color-ring),inset_-2px_0_0_0_var(--color-ring)]";
@@ -78,6 +79,7 @@ export function HorizonHeader({
   const [renaming, setRenaming] = useState(false);
   const [dating, setDating] = useState(false);
   const dateRef = useRef<HTMLInputElement>(null);
+  const reach = useTouchReach();
   const sentinel = useRef<HTMLSpanElement>(null);
   const stuck = useStuck(sentinel);
   useEffect(() => {
@@ -149,7 +151,8 @@ export function HorizonHeader({
               ref={dateRef}
               defaultValue={horizon.date ?? ""}
               aria-label={`${horizon.name} date`}
-              className="h-8 rounded-md border bg-field px-2 text-foreground"
+              className="h-8 rounded-md border bg-field px-2"
+              after="text-foreground"
               onChange={(event) => {
                 if (event.target.value) {
                   setDating(false);
@@ -205,7 +208,7 @@ export function HorizonHeader({
                 <MoreHorizontal aria-hidden />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent align="end" data-touch-reach={reach ? "" : undefined}>
               <DropdownMenuItem onSelect={() => onOpen(horizon.id)} data-plan-horizon-open={horizon.identifier}>
                 Open the horizon
               </DropdownMenuItem>
