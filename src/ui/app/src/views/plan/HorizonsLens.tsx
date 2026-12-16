@@ -109,8 +109,8 @@ export function FoldAll({
   filtering: boolean;
   quiet?: boolean;
   roadmap?: boolean;
-  /** Features' line (unified workflow): an icon under 900px of the page, never a row of its own. */
-  shrink?: boolean;
+  /** Features' line (unified workflow): an icon under 900px of the page, never a row of its own; `"icon"` always an icon (a phone's title row). */
+  shrink?: boolean | "icon";
 }) {
   const choice = foldAll(plan, folded, visit, roadmap);
   const collapse = choice?.collapse ?? false;
@@ -122,7 +122,7 @@ export function FoldAll({
       <Button
         variant={quiet ? "ghost" : "outline"}
         size="sm"
-        className={quiet ? "relative -my-1.5 -mr-2 h-7 min-h-0 gap-1 px-2 text-label text-text-secondary before:absolute before:-inset-y-0.5 before:inset-x-0 before:content-['']" : shrink ? "h-8 @max-[900px]/plan:w-8 @max-[900px]/plan:px-0" : "h-8"}
+        className={quiet ? "relative -my-1.5 -mr-2 h-7 min-h-0 gap-1 px-2 text-label text-text-secondary before:absolute before:-inset-y-0.5 before:inset-x-0 before:content-['']" : shrink === "icon" ? "size-8 px-0" : shrink ? "h-8 @max-[900px]/plan:w-8 @max-[900px]/plan:px-0" : "h-8"}
         disabled={filtering || choice === null}
         title={why ?? (shrink ? (collapse ? "Collapse all" : "Expand all") : undefined)}
         aria-label={shrink ? (collapse ? "Collapse all" : "Expand all") : undefined}
@@ -130,7 +130,7 @@ export function FoldAll({
         data-plan-fold-all
       >
         <Icon aria-hidden />
-        {shrink ? <span className="@max-[900px]/plan:hidden">{collapse ? "Collapse all" : "Expand all"}</span> : collapse ? "Collapse all" : "Expand all"}
+        {shrink === "icon" ? null : shrink ? <span className="@max-[900px]/plan:hidden">{collapse ? "Collapse all" : "Expand all"}</span> : collapse ? "Collapse all" : "Expand all"}
       </Button>
     </span>
   );

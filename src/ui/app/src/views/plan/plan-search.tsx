@@ -10,9 +10,11 @@ import { cn } from "@/lib/utils";
 
 /**
  * `overlay` (Features' one line, unified workflow): under 620px of the page an open field takes the
- * line over, its close button inside it, instead of a row of its own under the line.
+ * line over, its close button inside it, instead of a row of its own under the line. `"header"`
+ * (a phone's title row): the button at every width, and an open field takes the whole title row
+ * over, as Tasks' search does, until it is closed or emptied.
  */
-export function PlanSearch({ text, onText, label = "Filter the plan", overlay = false }: { text: string; onText: (text: string) => void; label?: string; overlay?: boolean }) {
+export function PlanSearch({ text, onText, label = "Filter the plan", overlay = false }: { text: string; onText: (text: string) => void; label?: string; overlay?: boolean | "header" }) {
   const [opened, setOpened] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -34,13 +36,20 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
       setOpened(false);
       requestAnimationFrame(() => button.current?.focus());
     };
+    const header = overlay === "header";
     return (
       <>
         <div
           data-open={open ? "" : undefined}
           className={cn(
-            "relative w-[200px] shrink-0",
-            open
+            header
+              ? open
+                ? "absolute inset-0 z-10 flex items-center gap-1.5 bg-card px-2"
+                : "hidden"
+              : "relative w-[200px] shrink-0",
+            header
+              ? null
+              : open
               ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:absolute @max-[620px]/plan:inset-0 @max-[620px]/plan:z-10 @max-[620px]/plan:flex @max-[620px]/plan:w-auto @max-[620px]/plan:items-center @max-[620px]/plan:gap-1.5 @max-[620px]/plan:bg-card @max-[620px]/plan:px-2"
               : "@max-[1100px]/plan:hidden",
           )}
@@ -52,7 +61,7 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
               ref={input}
               aria-label={label}
               placeholder={`${label}…`}
-              className="h-8 pl-8 @max-[620px]/plan:h-[38px] @max-[620px]/plan:text-base"
+              className={header ? "h-[38px] pl-8 text-base md:text-body" : "h-8 pl-8 @max-[620px]/plan:h-[38px] @max-[620px]/plan:text-base"}
               value={text}
               onChange={(event) => onText(event.target.value)}
               onKeyDown={(event) => {
@@ -65,7 +74,7 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
           </div>
           {/* Over the line, the field carries its own way back; above 620px the line's button does. */}
           {open ? (
-            <Button variant="outline" size="icon" className="relative hidden size-8 min-h-0 shrink-0 @max-[620px]/plan:inline-flex" aria-label="Close the filter" onClick={close} data-plan-search-close>
+            <Button variant="outline" size="icon" className={cn("relative size-8 min-h-0 shrink-0", header ? "inline-flex" : "hidden @max-[620px]/plan:inline-flex")} aria-label="Close the filter" onClick={close} data-plan-search-close>
               <X aria-hidden />
             </Button>
           ) : null}
@@ -74,7 +83,7 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
           ref={button}
           variant="outline"
           size="icon"
-          className={cn("relative hidden size-8 min-h-0 @max-[1100px]/plan:inline-flex", open && "@max-[620px]/plan:hidden")}
+          className={cn("relative size-8 min-h-0", header ? (open ? "hidden" : "inline-flex") : cn("hidden @max-[1100px]/plan:inline-flex", open && "@max-[620px]/plan:hidden"))}
           aria-label={open ? "Close the filter" : label}
           aria-expanded={open}
           onClick={toggle}

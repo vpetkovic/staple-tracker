@@ -3,9 +3,11 @@
 /**
  * ONE CONTROLS LINE PER PAGE, in a real browser against the real server and the built app. With
  * the unified workflow on, a phone (390px, touch) draws each page's controls on at most one line
- * under its name, and no line holds a single control beside empty space: Tasks' List | Graph and
- * Mine | All lead the quick-filter line, Features' lens shares one line with its filter, + Idea,
- * Collapse all and More, Milestones' Open | Shipped sits with its fold and Done beside the name.
+ * under its name, no line holds a single control beside empty space, and the name's own row is
+ * never the name alone: Tasks' List | Graph and Mine | All lead the quick-filter line, Features'
+ * icon controls (Collapse all, filter, + Idea, More) sit beside its name with the lens and the
+ * "Show only" pills on the line under it, Milestones' Open | Shipped sits with its fold and Done
+ * beside the name.
  * Every control keeps its desk size and reaches 44px, a field is 16px, and nothing scrolls the page
  * sideways. On a desk Features' and Milestones' lenses share the toolbar line with the page's
  * actions. With the experiment off each control is where it always was (the byte-for-byte pin is
@@ -176,8 +178,16 @@ async function measure(page: Page): Promise<Measure> {
   });
 }
 
-/** VP's phone rule: at most one controls line under the name, and none with one control beside empty space. */
+/** The controls in the page name's own row: never the name alone beside empty space. */
+function besideName(m: Measure, page: string): Line {
+  const row = m.lines.filter((line) => line.top < m.titleBottom - 4);
+  expect(row, `${page}: the name's row holds only the name: ${JSON.stringify(m.lines)}`).toHaveLength(1);
+  return row[0]!;
+}
+
+/** VP's phone rule: at most one controls line under the name, none with one control beside empty space, and the name never alone in its row. */
 function oneLine(m: Measure, page: string): Line {
+  besideName(m, page);
   const under = m.lines.filter((line) => line.top >= m.titleBottom - 4);
   expect(under, `${page}: the lines under the name: ${JSON.stringify(m.lines)}`).toHaveLength(1);
   for (const line of m.lines) {
@@ -272,46 +282,52 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
   }, 30_000);
 
   for (const lens of ["ideas", "horizons", "timeline"] as const) {
-    it(`draws Features' lens, filter, + Idea, Collapse all and More on one line (${lens})`, async () => {
+    it(`puts Features' icon controls beside its name and the lens with the Show only pills under it (${lens})`, async () => {
       setUnified(true);
       const { page, close } = await open(`?ws=acme&view=plan&plan-lens=${lens}`, PHONE);
       try {
+        // The page is drawn once its lens is; what sits beside the name is measured, not waited for.
         await page.locator("[data-plan-bar] [data-lens-control]").waitFor();
-        const line = oneLine(await measure(page), `Features › ${lens}`);
+        await page.waitForTimeout(150);
+        const m = await measure(page);
+        const line = oneLine(m, `Features › ${lens}`);
+        // Beside the name: Collapse all on the Roadmap, the filter, + Idea but on Ideas (its capture field is on the page), More.
+        const expected = [...(lens === "horizons" ? ["Collapse all"] : []), "Filter features", ...(lens === "ideas" ? [] : ["Capture an idea"]), "More"];
+        expect(besideName(m, `Features › ${lens}`).controls).toEqual(expected);
+        // Under it: the lens first, then the "Show only" pills, one line.
         expect(line.controls[0]).toBe("Features views");
-        expect(line.controls).toContain("Filter features");
-        expect(line.controls.at(-1)).toBe("More");
-        if (lens !== "ideas") expect(line.controls).toContain("Capture an idea");
-        if (lens === "horizons") expect(line.controls.some((name) => /^(Collapse|Expand) all$/.test(name))).toBe(true);
-        // The rare actions are in More: the "Show only" focus, Import and, on the Roadmap, + Horizon.
+        expect(line.controls.slice(1).map((name) => name.replace(/\d+$/, ""))).toEqual(["Needs you", "Late", "Not started"]);
+        expect(await page.locator("[data-plan-bar] [data-plan-search-toggle], [data-plan-bar] [data-plan-more], [data-plan-bar] [data-plan-capture-open]").count()).toBe(0);
+        // More holds the rare actions, Import and, on the Roadmap, + Horizon; Show only is not in it.
         await page.locator("[data-plan-more]").tap();
         const menu = page.locator("[data-plan-more-menu]");
         await menu.waitFor();
-        expect(await menu.locator("[data-plan-focus]").count()).toBe(3);
+        expect(await menu.locator("[data-plan-focus]").count()).toBe(0);
         expect(await menu.locator("[data-plan-more-import]").count()).toBe(1);
         expect(await menu.locator("[data-plan-add-horizon-row]").count()).toBe(lens === "horizons" ? 1 : 0);
         for (const height of await menu.locator("button").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) expect(height).toBeGreaterThanOrEqual(44);
-        // A focus chosen there marks More, so a narrowed page never looks like the whole plan.
-        await menu.locator('[data-plan-focus="late"]').tap();
-        await expect.poll(() => page.locator("[data-plan-more]").getAttribute("data-plan-more")).toBe("late");
-        // The open filter takes the line over: still one line, its field 16px so focus never zooms.
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+        // A pill narrows the page from the line.
+        await page.locator('[data-plan-bar] [data-plan-focus="late"]').tap();
+        await expect.poll(() => page.locator('[data-plan-bar] [data-plan-focus="late"]').getAttribute("aria-pressed")).toBe("true");
+        // The open filter takes the name's row over, as Tasks' search does: no new line, its field 16px so focus never zooms.
         await page.locator("[data-plan-search-toggle]").tap();
         const field = page.getByRole("textbox", { name: "Filter features" });
         await field.waitFor();
         expect(await field.evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
-        const bar = await page.locator("[data-plan-bar]").boundingBox();
+        const row = await page.locator("[data-content-frame] > header > div").first().boundingBox();
         const box = await field.boundingBox();
-        // The field is 44px under a finger (the touch floor), in the line's 44px: it does not add a line.
-        expect(box!.y).toBeGreaterThanOrEqual(bar!.y - 1);
-        expect(box!.y + box!.height).toBeLessThanOrEqual(bar!.y + bar!.height + 1);
+        expect(box!.y).toBeGreaterThanOrEqual(row!.y);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(row!.y + row!.height);
         expect(box!.width).toBeGreaterThan(250);
-        const close = await page.locator("[data-plan-search-close]").boundingBox();
-        expect(close!.x).toBeGreaterThanOrEqual(box!.x + box!.width);
-        expect(close!.x + close!.width).toBeLessThanOrEqual(390);
-        // What the field covers is hidden, so Tab and a screen reader skip it.
-        expect(await page.locator("[data-plan-bar] [data-lens-control]").evaluate((el) => getComputedStyle(el).visibility)).toBe("hidden");
+        const shut = await page.locator("[data-plan-search-close]").boundingBox();
+        expect(shut!.x).toBeGreaterThanOrEqual(box!.x + box!.width);
+        expect(shut!.x + shut!.width).toBeLessThanOrEqual(390);
+        // What the field covers is hidden, so Tab and a screen reader skip it; the line under it stays.
         expect(await page.locator("[data-plan-more]").evaluate((el) => getComputedStyle(el).visibility)).toBe("hidden");
-        // Its close button is inside the field, puts the line back and gives focus to the line's button.
+        expect(await page.locator("[data-plan-bar] [data-lens-control]").evaluate((el) => getComputedStyle(el).visibility)).toBe("visible");
+        // Its close button puts the row back and gives focus to the filter button.
         await page.locator("[data-plan-search-close]").tap();
         await field.waitFor({ state: "hidden" });
         await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("data-plan-search-toggle"))).toBe(true);
@@ -329,20 +345,68 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
     }, 30_000);
   }
 
-  it("fits Features' Roadmap line on a 360px phone, More inside the screen", async () => {
+  it("fits Features' Roadmap on a 360px phone, and brings a pill that is turned on into view", async () => {
     setUnified(true);
     const { page, close } = await open("?ws=acme&view=plan&plan-lens=horizons", { ...PHONE, viewport: { width: 360, height: 780 } });
     try {
-      await page.locator("[data-plan-more]").waitFor();
+      await page.locator("[data-plan-bar] [data-lens-control]").waitFor();
+      await page.waitForTimeout(150);
       oneLine(await measure(page), "Features › Roadmap at 360px");
       const more = await page.locator("[data-plan-more]").boundingBox();
       expect(more!.x + more!.width).toBeLessThanOrEqual(360);
       const lens = await page.locator("[data-plan-bar] [data-lens-control]").boundingBox();
       expect(lens!.x).toBeGreaterThanOrEqual(0);
+      // The last pill starts past the screen's edge; turned on, the line scrolls it into view.
+      const last = page.locator('[data-plan-bar] [data-plan-focus="notStarted"]');
+      const before = await last.boundingBox();
+      expect(before!.x + before!.width).toBeGreaterThan(360);
+      // A click where it is (a tap would scroll it in first): the line brings it in itself.
+      await last.dispatchEvent("click");
+      await expect.poll(() => last.getAttribute("aria-pressed")).toBe("true");
+      await expect.poll(async () => { const box = await last.boundingBox(); return box!.x + box!.width <= 360; }).toBe(true);
     } finally {
       await close();
     }
   }, 30_000);
+
+  it("keeps Features' and Milestones' controls beside the name after a record page closes over the page", async () => {
+    setUnified(true);
+    const { page, close } = await open("?ws=acme&view=milestones", PHONE);
+    try {
+      const port = (ui.server.address() as AddressInfo).port;
+      const ref = await page.locator("[data-milestone-open]").first().getAttribute("data-milestone-open");
+      for (const [path, controls] of [
+        [`?ws=acme&view=plan&plan-lens=horizons&issue=ACME-1`, "[data-phone-header-slot] [data-plan-header-controls]"],
+        [`?ws=acme&view=milestones&issue=${ref}`, "[data-phone-header-slot] [data-lens-control]"],
+      ] as const) {
+        await page.goto(`http://127.0.0.1:${port}/${path}&page=full&tab=overview&token=${ui.token}`);
+        await page.locator("[data-record-back]").first().tap();
+        // The shell draws its header again as the page closes; the page's controls find it.
+        await page.locator(controls).waitFor();
+      }
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
+  for (const width of [390, 360]) {
+    it(`fits All workspaces' Features lens and filter beside the name, no line under it, ${width}px`, async () => {
+      setUnified(true);
+      const { page, close } = await open("?view=plan&plan-lens=horizons", { ...PHONE, viewport: { width, height: 844 } });
+      try {
+        await page.locator("[data-plan-header-controls] [data-plan-search-toggle]").waitFor();
+        const m = await measure(page);
+        expect(m.lines.filter((line) => line.top >= m.titleBottom - 4)).toHaveLength(0);
+        expect(besideName(m, "All workspaces › Features").controls).toEqual(["Features views", "Filter features"]);
+        expect(m.sideways).toBe(false);
+        const search = await page.locator("[data-plan-search-toggle]").boundingBox();
+        expect(search!.x + search!.width).toBeLessThanOrEqual(width);
+        expect(await page.locator("[data-content-frame] > header h1").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      } finally {
+        await close();
+      }
+    }, 30_000);
+  }
 
   it("keeps Milestones' Open | Shipped, its fold and Done beside the page name", async () => {
     setUnified(true);
@@ -351,6 +415,7 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
       await page.locator("[data-phone-header-slot] [data-lens-control]").waitFor();
       const m = await measure(page);
       expect(m.lines.filter((line) => line.top >= m.titleBottom - 4)).toHaveLength(0);
+      besideName(m, "Milestones");
       expect(m.lines[0]!.controls[0]).toBe("Milestones views");
       expect(m.lines[0]!.controls[1]).toMatch(/^(Collapse|Expand) all$/);
       expect(m.sideways).toBe(false);

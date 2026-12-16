@@ -41,6 +41,7 @@ export function LensControl({
   active,
   onChoose,
   className,
+  fill = false,
 }: {
   /** The tablist's name: the page's, "Tasks views". */
   label: string;
@@ -48,6 +49,8 @@ export function LensControl({
   active: string;
   onChoose: (id: string) => void;
   className?: string;
+  /** Alone on a phone's line: the track takes the line's width and its segments share it. */
+  fill?: boolean;
 }) {
   const latest = useRef({ items, active, onChoose });
   latest.current = { items, active, onChoose };
@@ -68,10 +71,10 @@ export function LensControl({
         if (next !== active) onChoose(next);
       }}
       activationMode="automatic"
-      className={cn("flex shrink-0", className)}
+      className={cn("flex shrink-0", fill && "w-full", className)}
       data-lens-control
     >
-      <TabsPrimitive.List aria-label={label} className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-segment-track p-0.5">
+      <TabsPrimitive.List aria-label={label} className={cn("inline-flex h-7 items-center gap-0.5 rounded-lg bg-segment-track p-0.5", fill && "w-full")}>
         {items.map((item, index) => (
           <TabsPrimitive.Trigger
             key={item.id}
@@ -82,6 +85,7 @@ export function LensControl({
             aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
             data-lens={item.id}
             className={cn(
+              fill && "flex-1 justify-center",
               "relative inline-flex h-6 items-center gap-1 rounded-[6.4px] border border-transparent px-2.5 text-label font-medium whitespace-nowrap text-text-secondary",
               "transition-colors hover:text-foreground focus-ring",
               "data-[state=active]:border-border data-[state=active]:bg-segment-thumb data-[state=active]:text-foreground data-[state=active]:shadow-xs",

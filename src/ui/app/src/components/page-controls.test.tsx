@@ -47,7 +47,7 @@ describe("Features' one line", () => {
       expect(html.indexOf('aria-label="Features views"'), lens).toBeLessThan(html.indexOf("data-plan-search-toggle"));
       expect(html, lens).not.toContain("data-plan-lens=");
       // More is drawn only under 620px of the page, and is the line's last control.
-      expect(html, lens).toMatch(/<button[^>]*class="[^"]*hidden[^"]*@max-\[620px\]\/plan:inline-flex[^"]*"[^>]*aria-label="More"[^>]*data-plan-more=""/);
+      expect(html, lens).toMatch(/<span class="contents @min-\[620px\]\/plan:hidden"><button[^>]*aria-label="More"[^>]*data-plan-more=""/);
       expect(html.slice(html.lastIndexOf("<button")), lens).toContain("data-plan-more");
       // Import waits in More under 620px of the page.
       expect(html, lens).toMatch(/<span class="contents @max-\[620px\]\/plan:hidden"><button[^>]*data-plan-import-open/);
@@ -55,11 +55,25 @@ describe("Features' one line", () => {
   });
 
   it("keeps + Horizon on the line from 900px only, and Collapse all at every width", () => {
-    const fold = <FoldAll plan={PLAN} folded={{}} onFold={noop} filtering={false} roadmap shrink />;
+    const fold = (icon: boolean) => <FoldAll plan={PLAN} folded={{}} onFold={noop} filtering={false} roadmap shrink={icon ? "icon" : true} />;
     const html = bar("horizons", { fold, horizonWrite: async () => true });
     expect(html).toMatch(/<span class="contents @max-\[900px\]\/plan:hidden"><button[^>]*data-plan-add-horizon/);
     expect(html).toMatch(/<button[^>]*aria-label="(Collapse|Expand) all"[^>]*data-plan-fold-all/);
     expect(html).toMatch(/<span class="@max-\[900px\]\/plan:hidden">(Collapse|Expand) all<\/span>/);
+  });
+
+  it("draws Collapse all as an icon alone beside a phone's page name, still named", () => {
+    const html = draw(<FoldAll plan={PLAN} folded={{}} onFold={noop} filtering={false} roadmap shrink="icon" />);
+    expect(html).toMatch(/<button[^>]*class="[^"]*size-8 px-0"[^>]*aria-label="(Collapse|Expand) all" data-plan-fold-all="true"><svg[^>]*>(<path[^>]*><\/path>)+<\/svg><\/button>/);
+  });
+
+  it("keeps the Show only pills on the line, out of More, with a 44px reach under a finger", () => {
+    // A pill that is on stays drawn so it can be turned off, even with nothing to count.
+    const html = bar("horizons", { focus: "late" });
+    expect(html).toMatch(/role="group" aria-label="Show only"[^>]*><button[^>]*aria-pressed="true" data-plan-focus="late"/);
+    expect(html).not.toContain("@max-[620px]/plan:hidden\"><button type=\"button\" aria-pressed");
+    expect(html).toContain("pointer-coarse:before:-inset-y-[10px]");
+    expect(html).not.toContain("data-plan-more-menu");
   });
 
   it("opens the filter over the line on a phone, not on a row of its own", () => {
