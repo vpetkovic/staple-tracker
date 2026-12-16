@@ -128,6 +128,10 @@ export function threadCardText(card: ThreadCard): string {
   const lines = [threadSnapshotText(card)];
   if (card.queue) lines.push(`Workspace queue: ${card.queue.ready} ready (show_queue shows it).`);
   lines.push(...destinationLines(card.destinations));
+  if (card.plan.url) lines.push(`The Plan (where marking an idea shaped and scheduling it are the person's): ${card.plan.url}`);
+  if (card.person.name === null && card.items.some((item) => item.issue?.kind === "idea" || item.issue?.ideaNumber)) {
+    lines.push('Capturing, asking and answering from the card are recorded under the person\'s name, and this machine has none: staple config set humanName "Your Name".');
+  }
   const first = card.items.find((item) => item.issue !== null)?.issue?.identifier;
   if (first) lines.push(`To inspect an item, ask for it ("show ${first}"); to stop following one, unfollow_items.`);
   return lines.join("\n");

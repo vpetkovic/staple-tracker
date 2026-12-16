@@ -28,7 +28,8 @@ type Result = { content: Array<{ type: "text"; text: string }> } & Record<string
 type Run = (fn: () => unknown) => Result;
 type RunTracked = (fn: () => { thread?: ReturnType<typeof trackWrite> } & object) => Result;
 
-/** The view these are clicked in, as a sentence names it. */
+/** The view these are clicked in: its id on an event, and as a sentence names it. */
+export const PLAN_VIEW = "thread_card";
 export const PLAN_VIEW_PHRASE = "the thread card";
 
 const CAPTURE_KEY_PREFIX = "view-capture:";
@@ -69,7 +70,7 @@ export function captureIdeaFromView(
   if (earlier && earlier.kind !== IDEA_KIND && earlier.plan_idea_number === null) {
     throw new StapleError("conflict", "That key was already used for something else; capture with a new one.");
   }
-  const captured = earlier ? null : plan.capture({ title: input.title, brief: input.brief?.trim() ? input.brief : null, idempotencyKey: key }, person);
+  const captured = earlier ? null : plan.capture({ title: input.title, brief: input.brief?.trim() ? input.brief : null, idempotencyKey: key, via: PLAN_VIEW }, person);
   const id = earlier?.id ?? captured!.id;
   const detail = plan.detail(id);
   const thread = trackWrite(store, input.thread, { id, identifier: detail.idea.number ?? id }, "created");
@@ -81,7 +82,7 @@ export function askQuestionFromView(store: WorkspaceStore, input: { ref: string;
   const text = input.question.replace(/\s+/g, " ").trim();
   if (!text) throw new StapleError("validation", "Write the question first.");
   const open = plan.detail(input.ref).questions.find((q) => !q.resolved && sameText(q.text, text));
-  const detail = open ? plan.detail(input.ref) : plan.addQuestion(input.ref, text, person);
+  const detail = open ? plan.detail(input.ref) : plan.addQuestion(input.ref, text, person, PLAN_VIEW_PHRASE);
   return { ...detail, asked: open === undefined, by: person };
 }
 
@@ -98,12 +99,18 @@ export function answerQuestionFromView(
   if (!asked || !sameText(asked.text, input.question)) {
     throw new StapleError("conflict", "That question moved or changed since the card read it; nothing was recorded. Refresh the idea and answer it again.");
   }
-  if (asked.resolved) throw new StapleError("conflict", "That question is already answered; nothing was recorded.");
+  const decision = answerDecision(person, asked.text, answer);
+  if (asked.resolved) {
+    // A retry of this very answer (its first response lost): it is recorded, and nothing more is.
+    const detail = plan.detail(input.ref);
+    if (detail.decisions.some((line) => line.endsWith(`: ${decision}`))) return { ...detail, answered: { position: input.position, question: asked.text, already: true }, by: person };
+    throw new StapleError("conflict", "That question is already answered; nothing was recorded.");
+  }
   store.journaled(() => {
-    plan.addDecision(input.ref, answerDecision(person, asked.text, answer), person);
-    plan.resolveQuestion(input.ref, input.position, person, true);
+    plan.addDecision(input.ref, decision, person);
+    plan.resolveQuestion(input.ref, input.position, person, true, PLAN_VIEW_PHRASE);
   });
-  return { ...plan.detail(input.ref), answered: { position: input.position, question: asked.text }, by: person };
+  return { ...plan.detail(input.ref), answered: { position: input.position, question: asked.text, already: false }, by: person };
 }
 
 export function registerPlanViewActions(

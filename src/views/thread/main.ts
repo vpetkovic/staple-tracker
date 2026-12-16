@@ -88,6 +88,7 @@ type Change =
 interface Related {
   id: string;
   identifier: string;
+  ideaNumber?: string | null;
   title: string;
   kind: string;
   status: string;
@@ -154,7 +155,7 @@ interface Card {
 
 /** What `get_idea` answers, as far as this card draws it. Read defensively. */
 interface IdeaRead {
-  idea: { number: string | null; identifier: string | null; title: string; maturity: string; stage: string };
+  idea: { number: string | null; identifier: string | null; title: string; maturity: string; stage: string; actions?: Array<{ id: string; disabledReason?: string }> };
   brief: string | null;
   questions: Array<{ text: string; resolved: boolean; deferred?: boolean }>;
   decisions: string[];
@@ -474,10 +475,9 @@ async function stopTracking(host: ViewHost, item: Item): Promise<void> {
     state.items = state.items.filter((candidate) => keyOf(candidate) !== key);
     if (typeof answer.total === "number") state.page.total = answer.total;
     else if (removed) state.page.total = Math.max(0, state.page.total - 1);
-    if (state.viewing === key) {
-      state.viewing = null;
-      state.trail = [];
-    }
+    // Stopped from its page: back one page (the page it was opened from, else the list).
+    if (state.viewing === key) state.viewing = state.trail.pop() ?? null;
+    state.trail = state.trail.filter((page) => page !== key);
     if (state.selected === key) state.selected = null;
     state.details.delete(key);
     state.ideas.delete(key);
@@ -601,6 +601,8 @@ function inspect(host: ViewHost, item: Item, fromPage = false): void {
   if (!canCall(host)) return;
   void (async () => {
     if (item.issue && !opened(item)) await (isIdea(item) ? readIdeaDetail(host, item) : readDetail(host, item));
+    // Answer on a promoted epic's row: its questions are in its plan, so read that too.
+    if (!isIdea(item) && item.issue?.ideaNumber && state.answering?.key === key && state.ideas.get(key)?.state !== "read" && state.viewing === key) await readIdeaDetail(host, item);
     // Opening an item is one of the two acknowledgements (Mark read is the other), but only once
     // it opened: a read the person declined or the server refused shows them nothing new, so it
     // marks nothing and asks the host nothing more.
@@ -639,7 +641,7 @@ function relatedItem(record: Related): Item {
       holder: null,
       gate: null,
       unblockOwner: null,
-      ideaNumber: null,
+      ideaNumber: record.ideaNumber ?? null,
     },
     pullRequest: null,
     needsYou: [],
@@ -771,7 +773,8 @@ async function answerQuestion(host: ViewHost, item: Item, position: number, ques
     state.ideas.set(key, { state: "read", idea, at: new Date().toISOString() });
     state.answers.delete(draft);
     state.answering = null;
-    say(host, `Answer recorded on ${nameOf(item)} and the question resolved. The list counts it when you refresh.`);
+    const already = isRecord(result.structuredContent) && isRecord(result.structuredContent.answered) && result.structuredContent.answered.already === true;
+    say(host, already ? `That answer was already recorded on ${nameOf(item)}; nothing more was added.` : `Answer recorded on ${nameOf(item)} and the question resolved. The list counts it when you refresh.`);
   } catch (error) {
     state.pending.delete(`answer:${draft}`);
     say(host, `The answer was not recorded: ${errorText(error)}`, "error");
@@ -972,7 +975,7 @@ function rowFor(host: ViewHost, item: Item, index: number, groupKey: string): HT
   link.addEventListener("click", () => inspect(host, item));
   const act: Array<HTMLElement | SVGSVGElement> = [];
   if (item.missing && savedThread() && canCall(host)) act.push(stopButton(host, item));
-  if (item.needsYou.includes("questions") && item.issue && canCall(host)) {
+  if (item.needsYou.includes("questions") && item.issue && (isIdea(item) || item.issue.ideaNumber) && canCall(host)) {
     const answer = h(
       "button",
       { class: "view-button", type: "button", "data-action": "answer-row", "aria-label": `Answer the open question on ${nameOf(item)}`, title: "Opens the idea with the answer field ready. The host asks first before anything is recorded." },
@@ -1079,6 +1082,8 @@ function captureField(host: ViewHost, focus: boolean): HTMLElement {
   input.value = state.draft;
   input.addEventListener("input", () => {
     state.draft = input.value;
+    // Another draft is another idea: a retry is the same text only.
+    state.captureKey = null;
     button.disabled = state.pending.has("capture") || input.value.trim() === "";
   });
   input.addEventListener("keydown", (event) => {
@@ -1404,7 +1409,7 @@ function pullRequestRows(host: ViewHost, prs: PullRequest[]): HTMLElement {
         { class: "view-row", "data-pr": pr.key },
         mark("pr", pr.checks?.state === "failing" ? "failed" : pr.state === "merged" ? "done" : null, null),
         h("p", { class: "view-row-head" }, h("span", { class: "view-ref" }, pr.key), " ", h("span", { class: "view-row-title" }, pr.title ?? "")),
-        h("p", { class: "view-row-meta" }, [pr.state ?? "state unknown", checkWords(pr), prAge(pr)].join(" · ")),
+        h("p", { class: "view-row-meta" }, [pr.state ?? "state unknown", checkWords(pr), prAge(pr), "provider review unknown"].join(" · ")),
         h("div", { class: "view-row-act" }, open),
       );
     }),
@@ -1552,7 +1557,11 @@ function ideaSections(host: ViewHost, card: Card, item: Item, detail: IdeaDetail
   }
   const idea = detail.idea;
   const out: Array<HTMLElement | null> = [];
-  const writable = canCall(host) && card.person?.name !== null;
+  const offers = (id: string) => !Array.isArray(idea.idea.actions) || idea.idea.actions.some((action) => action.id === id && !action.disabledReason);
+  const person = canCall(host) && card.person?.name !== null;
+  // What its stage offers: a dropped or delivered idea takes no questions or answers.
+  const canAsk = person && offers("ask");
+  const writable = canAsk && offers("decide");
   out.push(h("p", { class: "card-meta", "data-idea-stage": idea.idea.maturity }, h("span", {}, `Stage: ${words(idea.idea.stage)}`)));
   if (idea.brief?.trim()) out.push(h("p", { class: "thread-brief" }, idea.brief.trim()));
   if (idea.plan.goal?.trim()) out.push(section("Goal", { "data-goal": "" }, h("p", {}, idea.plan.goal.trim())));
@@ -1560,7 +1569,8 @@ function ideaSections(host: ViewHost, card: Card, item: Item, detail: IdeaDetail
   // Open questions, each with its 1-based position in the whole list (what an answer names).
   const open = idea.questions.map((question, index) => ({ ...question, position: index + 1 })).filter((question) => !question.resolved);
   const answered = idea.questions.length - open.length;
-  if (state.answering?.key === key && state.answering.position === null) state.answering.position = open[0]?.position ?? null;
+  const waiting = open.filter((question) => !question.deferred);
+  if (state.answering?.key === key && state.answering.position === null) state.answering.position = (waiting[0] ?? open[0])?.position ?? null;
   const questionRows = open.map((question) => {
     const draft = `${key}#${question.position}`;
     const answering = state.answering?.key === key && state.answering.position === question.position;
@@ -1612,7 +1622,7 @@ function ideaSections(host: ViewHost, card: Card, item: Item, detail: IdeaDetail
   });
   const askDraft = state.asking.get(key) ?? "";
   let ask: HTMLElement | null = null;
-  if (writable) {
+  if (canAsk) {
     const field = h("input", { class: "view-field", type: "text", "data-focus-key": "ask-field", "aria-label": `Ask a question on ${nameOf(item)}`, placeholder: "Ask a question", autocomplete: "off" });
     field.value = askDraft;
     const button = h("button", { class: "view-button", type: "button", "data-action": "ask", title: "Adds an open question under your name. The host asks first." }, "Ask");
@@ -1634,13 +1644,16 @@ function ideaSections(host: ViewHost, card: Card, item: Item, detail: IdeaDetail
   out.push(
     h(
       "section",
-      { class: open.length > 0 ? "view-band thread-questions-band" : "view-group thread-section", ...(open.length > 0 ? { "data-tone": "warning" } : {}), "aria-label": "Questions", "data-questions": String(open.length) },
+      { class: waiting.length > 0 ? "view-band thread-questions-band" : "view-group thread-section", ...(waiting.length > 0 ? { "data-tone": "warning" } : {}), "aria-label": "Questions", "data-questions": String(open.length) },
       h("h2", { class: "view-group-head" }, "Questions", h("span", { class: "view-count" }, open.length === 0 ? "none open" : `${open.length} open`), answered > 0 ? h("span", { class: "view-aside" }, `${answered} answered`) : null),
       open.length > 0 ? h("ul", { class: "thread-questions thread-question-list" }, ...questionRows) : null,
       ask,
     ),
   );
   if (canCall(host)) out.push(personHint(card));
+  if (person && !offers("ask")) {
+    out.push(h("p", { class: "view-note", "data-no-questions": "" }, icon("alert"), h("span", {}, `At this stage (${words(idea.idea.stage)}) it takes no questions or answers. Its stage is changed in Staple’s Plan.`)));
+  }
 
   if (idea.decisions.length > 0) {
     out.push(
@@ -1932,6 +1945,9 @@ function render(card: Card, host: ViewHost): void {
     state.items = [...card.items];
     state.page = { total: card.page.total, next: card.page.next };
     state.acked.clear();
+    // Related pages are drawn from the list they came from: a new list draws them afresh.
+    const kept = new Set([state.viewing, ...state.trail]);
+    for (const key of [...state.related.keys()]) if (!kept.has(key)) state.related.delete(key);
   }
   draw(host);
 }

@@ -29,6 +29,7 @@ import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { ThreadSelections, threadScope } from "../src/core/thread-selections.js";
 import type { ThreadCard } from "../src/mcp-thread-snapshot.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { MCP_APPS_EXTENSION, expectPainted, keyboardSweep, loadView, measurePaint, renderView, type RenderedView } from "./fixtures/mcp-apps-harness.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
@@ -408,6 +409,37 @@ describe.skipIf(Boolean(reason))("the In this thread view in an MCP Apps host", 
     await view.frame.waitForSelector('[data-questions="1"]');
     expect(docs().questions.at(-1)).toEqual({ text: "Dark mode too?", resolved: false });
     expect((await view.record()).toolCalls.filter((call) => call === "answer_question_from_view")).toHaveLength(1);
+  });
+
+  it("offers Answer only where a question can be answered: not on a dropped idea or a plain task, and on a promoted epic it opens the plan", async () => {
+    setPerson("Mira Lane");
+    const made = withStore((store) => {
+      const dropped = store.plan().capture({ title: "Print the tree" }, "codex");
+      store.plan().addQuestion(dropped.id, "Which paper size?", "codex");
+      store.plan().update(dropped.id, { maturity: "dropped" }, "vp", { person: { via: "plan_view" } });
+      const task = store.createIssue({ title: "Tidy the tray menu", status: "todo" });
+      store.putDocument(task.id, "questions", "- [ ] Keep the old order?\n", { author: "codex" });
+      const shaped = store.plan().capture({ title: "Conflict history", maturity: "shaped", plan: READY_PLAN }, "vp", { person: { via: "plan_view" } });
+      const epic = store.plan().promote(shaped.id, "vp", { person: { via: "plan_view" } });
+      store.plan().addQuestion(shaped.id, "Keep a week of history?", "codex");
+      return { dropped: dropped.number!, task: task.identifier, epic: epic.identifier!, number: shaped.number! };
+    });
+    await conversation("conv-offers", [made.dropped, made.task, made.epic]);
+    const view = await open({ thread: { binding: "conv-offers" } }, { width: 720 });
+    expect(await row(view, made.dropped).locator('[data-action="answer-row"]').count()).toBe(0);
+    expect(await groupOf(view, made.dropped)).not.toBe("needs_you");
+    expect(await row(view, made.task).locator('[data-action="answer-row"]').count()).toBe(0);
+    // The promoted epic: Answer reads its ticket and its plan, and the field is ready.
+    await row(view, made.epic).locator('[data-action="answer-row"]').click();
+    await view.frame.waitForSelector("[data-answer-form] textarea");
+    expect((await focused(view)).tag).toBe("TEXTAREA");
+    expect(await view.frame.locator(`[data-from-idea="${made.number}"]`).count()).toBe(1);
+    await waitCalls(view, "get_idea", 1);
+    // The dropped idea's page offers no Ask and no Answer, and says why.
+    await view.frame.locator('[data-action="back"]').click();
+    await row(view, made.dropped).locator('[data-action="inspect"]').click();
+    await view.frame.waitForSelector("[data-no-questions]");
+    expect(await view.frame.locator('[data-ask], [data-focus-key^="answer-toggle"]').count()).toBe(0);
   });
 
   it("captures a new idea from the + field under the person and tracks it here", async () => {

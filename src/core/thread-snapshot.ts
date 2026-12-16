@@ -115,6 +115,8 @@ export interface ThreadIssueFacts {
 export interface ThreadRelatedRecord {
   id: string;
   identifier: string;
+  /** Its idea number when it is or was an idea; null otherwise. */
+  ideaNumber: string | null;
   title: string;
   kind: string;
   status: string;
@@ -314,6 +316,8 @@ interface IssueRow {
   unblock_owner: string | null;
   acceptance_criteria: string | null;
   plan_idea_number: string | null;
+  plan_maturity: string | null;
+  plan_delivered_on: string | null;
 }
 
 type LinkedPullRequestFacts = PullRequestRow & { state: string | null; checks: ThreadPullRequest["checks"]; headSha: string | null };
@@ -413,7 +417,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
       store.db
         .prepare(
           `SELECT id, identifier, title, kind, status, assignee, checkout_agent, gate_state, gate_owner, gate_requested_by, gate_requested_at,
-                  gate_resolved_by, gate_resolved_at, unblock_owner, acceptance_criteria, plan_idea_number
+                  gate_resolved_by, gate_resolved_at, unblock_owner, acceptance_criteria, plan_idea_number, plan_maturity, plan_delivered_on
              FROM issues WHERE id IN (SELECT value FROM json_each(?))`,
         )
         .all(ids) as unknown as IssueRow[]
@@ -423,9 +427,10 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
     new Map((store.db.prepare(sql).all(ids) as Array<{ issue_id: string; n: number }>).map((row) => [row.issue_id, Number(row.n)]));
   const lastEvent = maxBy("SELECT issue_id, MAX(seq) AS n FROM events WHERE issue_id IN (SELECT value FROM json_each(?)) GROUP BY issue_id");
   const lastComment = maxBy("SELECT issue_id, MAX(rowid) AS n FROM comments WHERE issue_id IN (SELECT value FROM json_each(?)) GROUP BY issue_id");
-  const related = (row: { id: string; identifier: string; title: string; kind: string; status: string }): ThreadRelatedRecord => ({
+  const related = (row: { id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null }): ThreadRelatedRecord => ({
     id: row.id,
     identifier: row.identifier,
+    ideaNumber: row.plan_idea_number ?? (row.kind === IDEA_KIND && isIdeaNumber(row.identifier) ? row.identifier : null),
     title: row.title,
     kind: row.kind,
     status: row.status,
@@ -434,10 +439,10 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
   const blockers = new Map<string, ThreadRelatedRecord[]>();
   for (const row of store.db
     .prepare(
-      `SELECT r.blocked_id, i.id, i.identifier, i.title, i.kind, i.status FROM relations r JOIN issues i ON i.id = r.blocker_id
+      `SELECT r.blocked_id, i.id, i.identifier, i.title, i.kind, i.status, i.plan_idea_number FROM relations r JOIN issues i ON i.id = r.blocker_id
         WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?)) ORDER BY r.blocked_id, i.identifier`,
     )
-    .all(ids) as Array<{ blocked_id: string; id: string; identifier: string; title: string; kind: string; status: string }>) {
+    .all(ids) as Array<{ blocked_id: string; id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null }>) {
     const list = blockers.get(row.blocked_id) ?? [];
     list.push(related(row));
     blockers.set(row.blocked_id, list);
@@ -448,15 +453,15 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
   const resolvedStatuses = JSON.stringify(store.getStatuses().filter((status) => RESOLVED.has(status.category)).map((status) => status.id));
   for (const row of store.db
     .prepare(
-      `SELECT parent_id, id, identifier, title, kind, status, n, total, resolved FROM (
-         SELECT c.parent_id, c.id, c.identifier, c.title, c.kind, c.status,
+      `SELECT parent_id, id, identifier, title, kind, status, plan_idea_number, n, total, resolved FROM (
+         SELECT c.parent_id, c.id, c.identifier, c.title, c.kind, c.status, c.plan_idea_number,
                 ROW_NUMBER() OVER (PARTITION BY c.parent_id ORDER BY c.created_at, c.identifier) AS n,
                 COUNT(*) OVER (PARTITION BY c.parent_id) AS total,
                 SUM(CASE WHEN c.status IN (SELECT value FROM json_each(?)) THEN 1 ELSE 0 END) OVER (PARTITION BY c.parent_id) AS resolved
            FROM issues c WHERE c.parent_id IN (SELECT value FROM json_each(?)))
         WHERE n <= ? ORDER BY parent_id, n`,
     )
-    .all(resolvedStatuses, ids, CHILDREN_SHOWN) as Array<{ parent_id: string; id: string; identifier: string; title: string; kind: string; status: string; total: number; resolved: number }>) {
+    .all(resolvedStatuses, ids, CHILDREN_SHOWN) as Array<{ parent_id: string; id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null; total: number; resolved: number }>) {
     const entry = children.get(row.parent_id) ?? { count: Number(row.total), resolved: Number(row.resolved), items: [] };
     entry.items.push(related(row));
     children.set(row.parent_id, entry);
@@ -513,10 +518,10 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
     for (const row of rows) pullRequests.set(row.id, { ...row, linkedTo: [], linked: [] });
     for (const row of store.db
       .prepare(
-        `SELECT l.resource_id, i.id, i.identifier, i.title, i.kind, i.status, i.gate_state FROM external_links l JOIN issues i ON i.id = l.issue_id
+        `SELECT l.resource_id, i.id, i.identifier, i.title, i.kind, i.status, i.gate_state, i.plan_idea_number FROM external_links l JOIN issues i ON i.id = l.issue_id
           WHERE l.resource_id IN (SELECT value FROM json_each(?)) ORDER BY l.created_at, i.identifier`,
       )
-      .all(JSON.stringify(resourceIds)) as Array<{ resource_id: string; id: string; identifier: string; title: string; kind: string; status: string; gate_state: string | null }>) {
+      .all(JSON.stringify(resourceIds)) as Array<{ resource_id: string; id: string; identifier: string; title: string; kind: string; status: string; gate_state: string | null; plan_idea_number: string | null }>) {
       const pr = pullRequests.get(row.resource_id);
       if (!pr) continue;
       pr.linkedTo.push(row.identifier);
@@ -576,7 +581,9 @@ function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageF
     else if (category === "review") needsYou.push("review");
     const open = parseQuestions(facts.questions.get(ref.id) ?? null).filter((q) => !q.resolved && !q.deferred);
     if (open.length > 0 || row.kind === IDEA_KIND) openQuestions = { count: open.length, first: open.slice(0, QUESTIONS_SHOWN).map((q) => q.text) };
-    if (open.length > 0 && !resolved) needsYou.push("questions");
+    // A dropped or delivered idea takes no answers: its questions wait on nobody.
+    const settled = row.plan_maturity === "dropped" || row.plan_delivered_on !== null;
+    if (open.length > 0 && !resolved && !settled) needsYou.push("questions");
     const holding = (facts.blockers.get(ref.id) ?? []).filter((b) => !(b.statusCategory !== null && RESOLVED.has(b.statusCategory)));
     blockedBy = { count: holding.length, identifiers: holding.slice(0, BLOCKERS_SHOWN).map((b) => b.identifier), items: holding.slice(0, BLOCKERS_SHOWN) };
     children = facts.children.get(ref.id) ?? null;
@@ -976,6 +983,7 @@ function pullRequestWords(pr: ThreadPullRequest): string {
   if (pr.checks) parts.push(`checks ${pr.checks.state}${pr.checks.failing.length > 0 ? ` (${pr.checks.failing.join(", ")})` : ""}`);
   else parts.push("checks unknown");
   parts.push(pr.ageSeconds === null ? "never read here" : `read ${ago(pr.ageSeconds)} ago`);
+  parts.push("provider review unknown");
   return parts.join(", ");
 }
 
@@ -1045,7 +1053,7 @@ function itemLine(item: ThreadSnapshotItem): string[] {
   } else if (item.pullRequest) {
     const pr = item.pullRequest;
     lines.push(`- PR ${pr.title ? `${pr.title} — ` : ""}${pullRequestWords(pr)}; linked to ${pr.linkedTo.join(", ")}`);
-    lines.push(`    provider review unknown (not in the saved copy)${pr.linked.length > 0 ? `; in Staple: ${pr.linked.map((r) => `${r.identifier} ${REVIEW_WORDS[r.review ?? "none"]}`).join("; ")}` : ""}`);
+    if (pr.linked.length > 0) lines.push(`    in Staple: ${pr.linked.map((r) => `${r.identifier} ${REVIEW_WORDS[r.review ?? "none"]}`).join("; ")}`);
   }
   if (item.read.state === "baseline") lines.push("    first read: changes are counted from now");
   else if (item.read.state === "unknown") lines.push("    the last read position is not readable; marking it read starts afresh");

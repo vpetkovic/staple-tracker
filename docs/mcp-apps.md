@@ -358,7 +358,9 @@ the same `thread` (or `refs` for a one-off list) as `thread_snapshot`.
   questions, decisions, breakdown and acceptance (the last three folded). Each open
   question has **Answer**, also on the idea's row in the list: your answer is
   recorded as a decision ("Answered by Mira Lane from the thread card: …") and the
-  question is resolved, in one write. **Ask** adds a question. Marking an idea
+  question is resolved, in one write; sending the same answer again adds nothing.
+  **Ask** adds a question. A dropped or delivered idea takes neither, and its page
+  says so. Marking an idea
   shaped, scheduling it and its dates stay yours in Staple's Plan, which the
   idea's **Open** button takes you to. An idea that became an epic keeps its idea
   number on its page, with **Review the plan** a click away.

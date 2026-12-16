@@ -135,6 +135,10 @@ describe("planning from the card", () => {
     const answer = first.structuredContent as { idea: { id: string; number: string }; captured: boolean; by: string; thread: { tracked: boolean; added: boolean; collection: string } };
     expect(answer).toMatchObject({ captured: true, by: PERSON, thread: { tracked: true, added: true } });
     expect(withStore((store) => store.getIssue(answer.idea.id).createdBy)).toBe(PERSON);
+    // Its capture event says it came from the card.
+    const captured = withStore((store) => store.db.prepare("SELECT actor, payload FROM events WHERE issue_id = ? AND kind = 'idea_captured'").get(answer.idea.id) as { actor: string; payload: string });
+    expect(captured.actor).toBe(PERSON);
+    expect(JSON.parse(captured.payload)).toMatchObject({ via: "thread_card" });
     const again = await call("capture_idea_from_view", { title: "Pause sync on metered networks", thread: { binding: "conv-a" }, key: KEY });
     expect(again.structuredContent).toMatchObject({ captured: false, idea: { id: answer.idea.id }, thread: { tracked: true, added: false } });
     expect(ideaCount()).toBe(before + 1);
@@ -170,10 +174,18 @@ describe("planning from the card", () => {
     expect(docs.questions[0]).toMatchObject({ text: "Keep excluded folders visible in the tree?", resolved: true });
     expect(docs.questions[1]).toMatchObject({ resolved: false });
     expect(docs.decisions.at(-1)).toMatch(/Answered by Mira Lane from the thread card: “Keep excluded folders visible in the tree\?” Yes, greyed out\.$/);
-    // A second click, or a stale card, records nothing more.
+    // A retry of the same answer (its first response lost) says it is recorded and adds nothing;
+    // another answer to an answered question, or a stale card, is refused.
     const again = await call("answer_question_from_view", { ref: idea, position: 1, question: "Keep excluded folders visible in the tree?", answer: "Yes, greyed out." });
-    expect(again.isError).toBe(true);
-    expect(text(again)).toContain("already answered");
+    expect(again.isError, text(again)).toBeFalsy();
+    expect(again.structuredContent).toMatchObject({ answered: { position: 1, already: true } });
+    expect(planDocs(idea)).toEqual(docs);
+    const other = await call("answer_question_from_view", { ref: idea, position: 1, question: "Keep excluded folders visible in the tree?", answer: "No." });
+    expect(other.isError).toBe(true);
+    expect(text(other)).toContain("already answered");
+    // The question's revision says where the write came from.
+    const summary = withStore((store) => (store.db.prepare("SELECT v.change_summary AS s FROM document_revisions v JOIN documents d ON d.issue_id = v.issue_id AND d.key = v.key AND d.current_revision = v.revision WHERE d.key = 'questions' AND d.issue_id = ?").get(store.getIssue(idea).id) as { s: string }).s);
+    expect(summary).toBe("question resolved from the thread card");
     const moved = await call("answer_question_from_view", { ref: idea, position: 2, question: "Keep excluded folders visible in the tree?", answer: "No." });
     expect(moved.isError).toBe(true);
     expect(text(moved)).toContain("moved or changed");

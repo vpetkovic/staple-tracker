@@ -347,13 +347,13 @@ describe("related records", () => {
     const e = itemOf(snapshot, epic.id);
     expect(e.children).toMatchObject({ count: 10, resolved: 2 });
     expect(e.children!.items).toHaveLength(8);
-    expect(e.children!.items[0]).toEqual({ id: kids[0]!.id, identifier: kids[0]!.identifier, title: "Step 1", kind: "task", status: "done", statusCategory: "done" });
+    expect(e.children!.items[0]).toEqual({ id: kids[0]!.id, identifier: kids[0]!.identifier, ideaNumber: null, title: "Step 1", kind: "task", status: "done", statusCategory: "done" });
     const b = itemOf(snapshot, blocked.id);
     // Only what still holds it back: the resolved blocker is gone from both.
     expect(b.blockedBy).toEqual({
       count: 1,
       identifiers: [blocker.identifier],
-      items: [{ id: blocker.id, identifier: blocker.identifier, title: "Storage quota API", kind: "task", status: "todo", statusCategory: "ready" }],
+      items: [{ id: blocker.id, identifier: blocker.identifier, ideaNumber: null, title: "Storage quota API", kind: "task", status: "todo", statusCategory: "ready" }],
     });
     expect(itemOf(snapshot, plain.id).children).toBeNull();
     const text = threadSnapshotText(snapshot);
@@ -400,8 +400,19 @@ describe("related records", () => {
     ]);
     expect(followed.checks).toBeNull();
     const text = threadSnapshotText(snapshot);
-    expect(text).toContain("team/repo#9, open, checks unknown, read 1h ago");
-    expect(text).toContain(`provider review unknown (not in the saved copy); in Staple: ${reviewed.identifier} approval waiting; ${other.identifier} in review`);
+    expect(text).toContain("team/repo#9, open, checks unknown, read 1h ago, provider review unknown");
+    expect(text).toContain(`in Staple: ${reviewed.identifier} approval waiting; ${other.identifier} in review`);
+  });
+
+  it("a dropped idea's open questions need nobody", () => {
+    const store = workspace("app");
+    const sel = selections("app");
+    const idea = store.plan().capture({ title: "Gift wrap" }, "agent");
+    store.plan().addQuestion(idea.id, "Which carriers?", "agent");
+    store.plan().update(idea.id, { maturity: "dropped" }, "vp", { person: { via: "plan_view" } });
+    const { key } = sel.create([issue(idea.id)]);
+    const item = itemOf(snap(store, sel, key, clock().now), idea.id);
+    expect(item).toMatchObject({ needsYou: [], openQuestions: { count: 1 } });
   });
 
   it("names an idea's number, and an epic promoted from it keeps it", () => {
