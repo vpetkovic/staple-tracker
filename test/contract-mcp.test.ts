@@ -336,9 +336,12 @@ describe("tool inventory", () => {
   // set_branch: 88 -> 89. The one-call handoff added checkpoint: 89 -> 90. Creating an idea from a
   // file added import_idea: 91 -> 92. Following work in a conversation added follow_items,
   // unfollow_items and list_thread: 92 -> 95. What changed since the last read added
-  // thread_snapshot and mark_thread_read: 95 -> 97. The In this thread card added show_thread: 97 -> 98.
-  // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 98 -> 99.
-  it("exposes exactly these 99 tools with these annotations and output schemas", async () => {
+  // thread_snapshot and mark_thread_read: 95 -> 97. The In this thread card added show_thread: 97 -> 98. Planning from the card added the app-only
+  // capture_idea_from_view, ask_question_from_view and answer_question_from_view: 98 -> 101.
+  // A person's comment and edit from the In this thread card added the app-only comment_from_view
+  // and edit_from_view: 101 -> 103.
+  // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
+  it("exposes exactly these 104 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -565,6 +568,32 @@ describe("tool inventory", () => {
           readOnlyHint: false,
           destructiveHint: true,
           idempotentHint: false,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      /**
+       * A person's comment and edit from the In this thread card: app-only, recorded under the
+       * person. Idempotent: a comment names its retry key, an edit the values it started from.
+       */
+      {
+        name: "comment_from_view",
+        annotations: {
+          title: "Comment (from a view)",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      {
+        name: "edit_from_view",
+        annotations: {
+          title: "Edit (from a view)",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
           openWorldHint: false,
         },
         hasOutputSchema: true,
@@ -1187,6 +1216,26 @@ describe("tool inventory", () => {
         annotations: { title: "Mark thread read", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
       },
+      /**
+       * A person planning from the In this thread card: app-only, recorded under the machine's
+       * humanName, never STAPLE_AGENT. Capture and Ask are idempotent (a draft key, an open
+       * question); an answer names the question it answers and is refused once it is answered.
+       */
+      {
+        name: "capture_idea_from_view",
+        annotations: { title: "Capture idea (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+        hasOutputSchema: false,
+      },
+      {
+        name: "ask_question_from_view",
+        annotations: { title: "Ask a question (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+        hasOutputSchema: false,
+      },
+      {
+        name: "answer_question_from_view",
+        annotations: { title: "Answer a question (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
+        hasOutputSchema: false,
+      },
     ]);
   });
 
@@ -1385,6 +1434,10 @@ describe("tool response shapes (31/31)", () => {
           // CON-3 has no pull request of its own, and none in its subtree.
           pullRequests: [],
           subtreePullRequests: [],
+          // What the In this thread card shows and edits: the description, the comments, the person.
+          description: "Root of the contract fixture tree",
+          comments: { total: 0, latest: [] },
+          person: null,
           // When the card was read: the snapshot time its Refresh reads again.
           asOf: ISO,
         },
@@ -2114,6 +2167,10 @@ describe("tool response shapes (31/31)", () => {
       // visibility) and through the views in test/mcp-views-ticket.test.ts and -queue.test.ts.
       "approve_gate_from_view",
       "request_changes_from_view",
+      // A person's comment and edit from the In this thread card: pinned in
+      // test/mcp-view-thread-actions.test.ts (actor, retry, stale base, visibility).
+      "comment_from_view",
+      "edit_from_view",
       // Remember on this machine: pinned in test/mcp-view-actions.test.ts (config write, refusals, visibility).
       "set_open_destination_from_view",
       "list_statuses",
@@ -2202,6 +2259,11 @@ describe("tool response shapes (31/31)", () => {
       "mark_thread_read",
       // The In this thread card: pinned in test/mcp-views-thread.test.ts, shape, text and view.
       "show_thread",
+      // Planning from the card: pinned in test/mcp-plan-view-actions.test.ts (person, visibility,
+      // idempotence, refusals) and through the view in test/mcp-views-thread.test.ts.
+      "capture_idea_from_view",
+      "ask_question_from_view",
+      "answer_question_from_view",
     ]);
     expect([...covered].sort()).toEqual([...tools].sort());
   });

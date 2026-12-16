@@ -33,7 +33,7 @@ import type { LinkedPullRequest } from "./core/integrations/link-store.js";
 import { checksPhrase, type SubtreePullRequest, subtreePullRequests } from "./core/subtree-pull-requests.js";
 import { branchPointer, ticketBranch } from "./core/ticket-branch.js";
 import { nowIso, type GateDecision, type IssueGate, type QueuedBy } from "./core/types.js";
-import { DECISION_VIEWS } from "./mcp-view-actions.js";
+import { configuredHumanName, DECISION_VIEWS } from "./mcp-view-actions.js";
 import {
   destinationLines,
   destinationLinks,
@@ -91,8 +91,53 @@ export interface TicketCard {
   pullRequests: LinkedPullRequest[];
   /** A parent's pull requests and every descendant's (core/subtree-pull-requests.ts); null on a ticket with no children. */
   subtreePullRequests: SubtreePullRequest[] | null;
+  /** The ticket's description as stored (the edit form starts from it); null when it has none. */
+  description: string | null;
+  /** How many comments the ticket has, and the newest few, oldest first, each body capped. */
+  comments: { total: number; latest: TicketCardComment[] };
+  /**
+   * The person on this machine (config humanName) a click in a view is recorded under; null when
+   * unset: a gate decision then falls to the gate's owner, and a comment or edit is refused.
+   */
+  person: string | null;
   /** When this was read: the card's snapshot time, which its Refresh reads again. */
   asOf: string;
+}
+
+export interface TicketCardComment {
+  id: string;
+  author: string;
+  authorType: string;
+  body: string;
+  /** The body was longer than the card carries; the whole comment is in the web UI and list_comments. */
+  truncated: boolean;
+  at: string;
+}
+
+/** How many of the newest comments the card carries, and how much of each body. */
+export const CARD_COMMENTS = 5;
+export const CARD_COMMENT_CHARS = 2000;
+
+/** The newest comments, bounded: one count and one read of {@link CARD_COMMENTS} rows. */
+function cardComments(store: WorkspaceStore, issueId: string): TicketCard["comments"] {
+  const latest = store.latestComments(issueId, CARD_COMMENTS).map((comment) => ({
+    id: comment.id,
+    author: comment.author,
+    authorType: comment.authorType,
+    body: comment.body.length > CARD_COMMENT_CHARS ? comment.body.slice(0, CARD_COMMENT_CHARS) : comment.body,
+    truncated: comment.body.length > CARD_COMMENT_CHARS,
+    at: comment.createdAt,
+  }));
+  return { total: store.commentCount(issueId), latest };
+}
+
+/** The machine's humanName, or null when it is unset or config.json cannot be read (a read never fails on it). */
+function cardPerson(): string | null {
+  try {
+    return configuredHumanName();
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -228,6 +273,9 @@ export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestination
     actions: { approve: gate?.state === "pending", requestChanges: gate?.state === "pending" },
     pullRequests: store.externalLinks().pullRequests([issue.id]).get(issue.id) ?? [],
     subtreePullRequests: subtreePullRequests(store, issue.id),
+    description: issue.description && issue.description.trim() !== "" ? issue.description : null,
+    comments: cardComments(store, issue.id),
+    person: cardPerson(),
     asOf: now,
   };
 }
@@ -255,6 +303,12 @@ function decidedFrom(card: TicketCard): string {
   if (!via) return "";
   const known = (DECISION_VIEWS as Record<string, { phrase: string }>)[via];
   return ` from ${known ? known.phrase : via.replace(/_/g, " ")}`;
+}
+
+/** Text on one line, cut at `max` characters with an ellipsis. */
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
 /** The card as prose: the whole answer for a host without MCP Apps. */
@@ -292,6 +346,18 @@ export function ticketCardText(card: TicketCard): string {
         estimatedSeconds !== null ? `Estimate ${formatDuration(estimatedSeconds)}` : "No estimate",
         `ran ${formatDuration(elapsedSeconds ?? 0)}`,
       ].join(", ") + ".",
+    );
+  }
+  if (card.description) {
+    lines.push("Description:", ...card.description.split("\n").map((line) => `  ${line}`));
+  }
+  if (card.comments.total > 0) {
+    const shown = card.comments.latest.length;
+    lines.push(
+      `${card.comments.total} comment${card.comments.total === 1 ? "" : "s"}${shown < card.comments.total ? `, the newest ${shown}` : ""}:`,
+      ...card.comments.latest.map(
+        (comment) => `  ${comment.author} at ${comment.at.slice(0, 16).replace("T", " ")}: “${oneLine(comment.body, 300)}”${comment.truncated ? " (cut; list_comments has it all)" : ""}`,
+      ),
     );
   }
   if (card.criteria.length > 0) {

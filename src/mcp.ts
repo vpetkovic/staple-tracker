@@ -36,7 +36,7 @@ import { ticketCard, ticketCardText, type TicketCard } from "./mcp-ticket-card.j
 import { subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch } from "./core/ticket-branch.js";
 import { writeCheckpoint } from "./core/checkpoint.js";
-import { DECISION_VIEW_IDS, approvalComment, configuredHumanName, personFor, rememberOpenDestination, sendBackComment } from "./mcp-view-actions.js";
+import { DECISION_VIEW_IDS, approvalComment, configuredHumanName, personFor, personForWrite, rememberOpenDestination, sendBackComment } from "./mcp-view-actions.js";
 import { queueLanes, queueText, type QueueLanes } from "./mcp-queue.js";
 import {
   assertThreadInput,
@@ -76,6 +76,7 @@ import { Hub, notifyHubResolvedSafe } from "./core/hub.js";
 import { registerBudgetTools } from "./core/telemetry/mcp-tools.js";
 import { registerTelemetryReadTools } from "./core/telemetry/mcp-read-tools.js";
 import { registerThreadSnapshotTools } from "./mcp-thread-snapshot.js";
+import { registerPlanViewActions } from "./mcp-plan-view-actions.js";
 import type { PlanComparison, PlanSummary } from "./core/plan-rollup.js";
 import { takeRenumberNotices, withRenumberAcknowledged } from "./core/identifier-moves.js";
 import { PLAN_KINDS_MISSING_MESSAGE, publicOutput, publicValue } from "./core/plan.js";
@@ -1412,6 +1413,28 @@ const ticketCardShape = {
   actions: z.object({ approve: z.boolean(), requestChanges: z.boolean() }),
   pullRequests: z.array(linkedPullRequestShape).describe("The ticket's own linked pull requests, newest link last; [] when none"),
   subtreePullRequests: z.array(subtreePullRequestShape).nullable().describe(`${subtreePullRequestsDescription}; null on a ticket with no children`),
+  description: z.string().nullable().describe("The ticket's description as stored; null when it has none"),
+  comments: z
+    .object({
+      total: z.number().int().describe("How many comments the ticket has"),
+      latest: z
+        .array(
+          z.object({
+            id: z.string(),
+            author: z.string(),
+            authorType: z.string(),
+            body: z.string().describe("The comment, cut at 2000 characters"),
+            truncated: z.boolean().describe("The body was cut; list_comments has the whole comment"),
+            at: z.string(),
+          }),
+        )
+        .describe("The newest 5 comments, oldest first"),
+    })
+    .describe("The ticket's comments: the count and the newest few"),
+  person: z
+    .string()
+    .nullable()
+    .describe("The person on this machine (config humanName) a click in a view is recorded under; null when unset: a gate decision then falls to the gate's owner, a comment or edit from a view is refused"),
   asOf: z.string().describe("When the card was read: the snapshot time the card shows as its Refresh control"),
 };
 type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof ticketCardShape>>>, Published<TicketCard>>>;
@@ -2476,17 +2499,27 @@ const decisionShape = {
   ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it, so the card redraws without reading it back"),
 };
 const appOnly = { ui: { visibility: ["app"] } };
-const viewSchema = z.enum(DECISION_VIEW_IDS).describe("The view the person clicked in: ticket_card or queue");
+const viewSchema = z.enum(DECISION_VIEW_IDS).describe("The view the person clicked in: ticket_card, queue or thread");
+const expectedGateSchema = z
+  .enum(["pending", "changes_requested"])
+  .optional()
+  .describe("The gate state the view showed. When the gate stands otherwise (decided since, a second click, a retry after a lost answer) the call is refused with conflict and nothing is written");
+const expectedGateRequestedAtSchema = z
+  .string()
+  .optional()
+  .describe("With expected_gate_state: when the gate the view showed was requested. A gate requested again since (decided, then re-gated) is another gate: refused with conflict, nothing written");
 
 server.registerTool(
   "approve_gate_from_view",
   {
     description:
-      "App-only: the Approve button on the ticket card and the queue view. Approves the whole gate on `ref` and records it under the person on this machine (config humanName, else the gate's owner), never the agent. Hosts hide it from the model; an agent approves with approve_task.",
+      "App-only: the Approve button on the ticket card, the queue view and the In this thread card. Approves the whole gate on `ref` and records it under the person on this machine (config humanName, else the gate's owner), never the agent. Hosts hide it from the model; an agent approves with approve_task.",
     inputSchema: {
       ref: refSchema,
       view: viewSchema,
       scope: z.string().optional().describe("The queue view's scope, so the lanes it gets back match the ones on screen"),
+      expected_gate_state: expectedGateSchema,
+      expected_gate_requested_at: expectedGateRequestedAtSchema,
       ws: wsSchema,
     },
     outputSchema: {
@@ -2505,13 +2538,13 @@ server.registerTool(
     },
     _meta: appOnly,
   },
-  ({ ref, view, scope, ws }) =>
+  ({ ref, view, scope, expected_gate_state, expected_gate_requested_at, ws }) =>
     run(() => {
       const store = storeFor(ws);
       const person = personFor(store, ref);
       const issue = store.approveGate(
         ref,
-        { comment: approvalComment(person.name, view), person: { via: view } },
+        { comment: approvalComment(person.name, view), person: { via: view }, expectGateState: expected_gate_state, expectGateRequestedAt: expected_gate_requested_at },
         person.name,
       );
       return {
@@ -2528,11 +2561,13 @@ server.registerTool(
   "request_changes_from_view",
   {
     description:
-      "App-only: Request changes on the ticket card. Sends the gate on `ref` back with the person's note and records it under the person on this machine (config humanName, else the gate's owner), never the agent. Hosts hide it from the model; an agent sends back with request_changes.",
+      "App-only: Request changes on the ticket card and the In this thread card. Sends the gate on `ref` back with the person's note and records it under the person on this machine (config humanName, else the gate's owner), never the agent. Hosts hide it from the model; an agent sends back with request_changes.",
     inputSchema: {
       ref: refSchema,
       comment: z.string().describe("The person's note to the next agent. Required."),
       view: viewSchema,
+      expected_gate_state: expectedGateSchema,
+      expected_gate_requested_at: expectedGateRequestedAtSchema,
       ws: wsSchema,
     },
     outputSchema: decisionShape,
@@ -2545,7 +2580,7 @@ server.registerTool(
     },
     _meta: appOnly,
   },
-  ({ ref, comment, view, ws }) =>
+  ({ ref, comment, view, expected_gate_state, expected_gate_requested_at, ws }) =>
     run(() => {
       const store = storeFor(ws);
       if (!comment?.trim()) {
@@ -2554,7 +2589,7 @@ server.registerTool(
       const person = personFor(store, ref);
       const issue = store.requestChanges(
         ref,
-        { comment: sendBackComment(comment, person.name, view), person: { via: view } },
+        { comment: sendBackComment(comment, person.name, view), person: { via: view }, expectGateState: expected_gate_state, expectGateRequestedAt: expected_gate_requested_at },
         person.name,
       );
       return {
@@ -2567,8 +2602,123 @@ server.registerTool(
 );
 
 /**
- * "Remember on this machine" in a card's Open in Staple chooser. APP-ONLY, like the two above:
- * a person's pick in a view, never the model's. It writes this machine's openDestination
+ * A person's comment and edit from the In this thread card. App-only like the gate tools above,
+ * and recorded under the machine's humanName (refused while it is unset: there is no gate owner to
+ * fall back on), never STAPLE_AGENT. Both are safe to retry: a comment names an idempotency key, so
+ * a retry after a lost answer replays it; an edit names the values the card showed, so a retry that
+ * finds them already saved writes nothing, and one that finds somebody else's change is refused.
+ */
+server.registerTool(
+  "comment_from_view",
+  {
+    description:
+      "App-only: Comment on a ticket from the In this thread card. Records the comment under the person on this machine (config humanName; refused while unset), never the agent. idempotency_key is required: a retry with the same key replays the first comment (replayed: true) instead of posting twice. Hosts hide it from the model; an agent comments with add_comment.",
+    inputSchema: {
+      ref: refSchema,
+      body: z.string().describe("The person's comment"),
+      idempotency_key: z.string().min(8).max(200).describe("The card's token for this one comment: a retry sends the same one"),
+      view: viewSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      comment: z.object(commentShape),
+      ...replayedShape,
+      by: z.string().describe("The person the comment is recorded under"),
+      via: z.enum(DECISION_VIEW_IDS),
+      ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it"),
+    },
+    annotations: {
+      title: "Comment (from a view)",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: appOnly,
+  },
+  ({ ref, body, idempotency_key, view, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      if (!body?.trim()) throw new StapleError("validation", "A comment needs some text. Nothing was written.");
+      const person = personForWrite();
+      // The person's words as they wrote them: a leading indent may be a code block.
+      const { comment, replayed } = store.addCommentResult(ref, body, person, "user", {
+        idempotencyKey: idempotency_key,
+        person: { via: view },
+      });
+      // A replay answers with whoever the first comment is recorded under.
+      return { comment, replayed, by: comment.author, via: view, ticket: ticketCard(store, ref) };
+    }),
+);
+
+server.registerTool(
+  "edit_from_view",
+  {
+    description:
+      "App-only: Edit a ticket's title or description from the In this thread card, recorded under the person on this machine (config humanName; refused while unset), never the agent. `base` is what the card showed for each field it changes: a field still at its base is written; a field already at the new value is left (a retry after a lost answer writes nothing, changed: false); a field somebody changed since is refused with conflict and nothing is written. Hosts hide it from the model; an agent edits with update_task.",
+    inputSchema: {
+      ref: refSchema,
+      title: z.string().optional().describe("The new title"),
+      description: z.string().optional().describe("The new description; an empty string clears it"),
+      base: z
+        .object({ title: z.string().optional(), description: z.string().nullable().optional() })
+        .describe("What the card showed for each field it changes (null or empty: no description)"),
+      view: viewSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      changed: z.array(z.enum(["title", "description"])).describe("The fields this call wrote; [] when they already stood at the new values"),
+      by: z.string().describe("The person the edit is recorded under"),
+      via: z.enum(DECISION_VIEW_IDS),
+      ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it"),
+    },
+    annotations: {
+      title: "Edit (from a view)",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: appOnly,
+  },
+  ({ ref, title, description, base, view, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      if (title === undefined && description === undefined) throw new StapleError("validation", "Nothing to edit: send a title, a description or both.");
+      if (title !== undefined && title.trim() === "") throw new StapleError("validation", "A title cannot be empty. Nothing was written.");
+      const person = personForWrite();
+      // The compare and the write are one transaction: nobody's edit lands between them.
+      const changed = store.journaled(() => {
+        const current = store.getIssue(ref);
+        const text = (value: string | null | undefined) => (value ?? "").trim();
+        const fields = [
+          title === undefined ? null : { name: "title" as const, now: text(current.title), next: text(title), base: base.title },
+          description === undefined ? null : { name: "description" as const, now: text(current.description), next: text(description), base: base.description, raw: description },
+        ].filter((field) => field !== null);
+        const stale = fields.filter((field) => field.now !== field.next && (field.base === undefined || field.now !== text(field.base)));
+        if (stale.length > 0) {
+          throw new StapleError(
+            "conflict",
+            `${current.identifier}'s ${stale.map((field) => field.name).join(" and ")} changed since the card read it. Nothing was written; read it again and reapply your edit.`,
+            { identifier: current.identifier, fields: stale.map((field) => field.name) },
+          );
+        }
+        const write = fields.filter((field) => field.now !== field.next);
+        if (write.length > 0) {
+          // Compared trimmed; a description is stored as the person wrote it.
+          const patch: { title?: string; description?: string; person: { via: string } } = { person: { via: view } };
+          for (const field of write) patch[field.name] = field.name === "description" && "raw" in field ? field.raw : field.next;
+          store.updateIssue(ref, patch, person);
+        }
+        return write.map((field) => field.name);
+      });
+      return { changed, by: person, via: view, ticket: ticketCard(store, ref) };
+    }),
+);
+
+/**
+ * "Remember on this machine" in a card's Open in Staple chooser. APP-ONLY, like the view tools
+ * above: a person's pick in a view, never the model's. It writes this machine's openDestination
  * (config.json), nothing in the workspace, and refuses a destination with no address here.
  */
 server.registerTool(
@@ -5166,6 +5316,7 @@ server.registerTool(
 registerBudgetTools(server, { run });
 registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
 registerThreadSnapshotTools(server, { storeFor, wsSchema, fail, destinationsShape: openDestinationsShape });
+registerPlanViewActions(server, { storeFor, wsSchema, refSchema, run, runTracked });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

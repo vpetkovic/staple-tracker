@@ -1,13 +1,15 @@
 /**
  * Gate decisions a PERSON makes by clicking in a Staple view inside an agent's thread.
  *
- * The ticket card's Approve and Request changes, and the queue's Approve, call two APP-ONLY
- * tools (`approve_gate_from_view`, `request_changes_from_view`). They declare MCP Apps
+ * The ticket card's Approve and Request changes, the queue's Approve and the In this thread card's
+ * Approve, Request changes, Comment and Edit call APP-ONLY tools (`approve_gate_from_view`,
+ * `request_changes_from_view`, `comment_from_view`, `edit_from_view`). They declare MCP Apps
  * `_meta.ui.visibility: ["app"]`, so a host offers them to the view and never to the model,
  * and they record the decision under the person's name instead of the server's agent:
  *
  *   1. the machine's `humanName` (`staple config set humanName "<name>"`, config.json), else
- *   2. the gate's owner, the person the gate was waiting on.
+ *   2. for a gate decision, the gate's owner, the person the gate was waiting on. A comment or an
+ *      edit has no such person to fall back on, so it is refused until humanName is set.
  *
  * Never `STAPLE_AGENT`, and never a name the caller passes: the tools take no `actor`. The
  * comment the decision writes is the person's (author type `user`) and says which view it came
@@ -30,6 +32,7 @@ import { resolveUiDestinations, type OpenDestinationPreference } from "./core/ui
 export const DECISION_VIEWS = {
   ticket_card: { phrase: "the ticket card", short: "the card" },
   queue: { phrase: "the queue", short: "the queue" },
+  thread: { phrase: "the thread card", short: "the thread" },
 } as const;
 
 export type DecisionView = keyof typeof DECISION_VIEWS;
@@ -121,4 +124,19 @@ export function rememberOpenDestination(
   if (previous === destination) return { openDestination: destination, previous, changed: false };
   updateConfig(home, { openDestination: destination });
   return { openDestination: destination, previous, changed: true };
+}
+
+/**
+ * Who a comment or an edit from a view is recorded under: the machine's humanName. There is no
+ * gate owner to fall back on, so an unset name is refused with the command that sets it.
+ */
+export function personForWrite(configured: string | null = configuredHumanName()): string {
+  if (!configured) {
+    throw new StapleError(
+      "validation",
+      'A comment or edit from a card is recorded as yours, so it needs your name: run `staple config set humanName "Your Name"`. Nothing was written.',
+    );
+  }
+  assertNotReservedActor(configured);
+  return configured;
 }
