@@ -678,6 +678,25 @@ function defaultLabel(id: string): string {
 const GATE_QUEUEING_STATES: readonly GateState[] = ["pending", "changes_requested"];
 
 /** `gate` and `request-changes` and `approve` all act on a gate that is not yet finished. */
+const GATE_STATE_WORDS: Record<string, string> = { pending: "pending", approved: "approved", changes_requested: "sent back" };
+
+/**
+ * A decision made against the gate as the caller last saw it (`expectGateState`, a view's click):
+ * refused, with nothing written, once the gate stands otherwise. A second click, a stale card or a
+ * retry after a lost answer lands here instead of deciding twice.
+ */
+function assertExpectedGate(row: IssueRow, expected: string | undefined): void {
+  if (expected === undefined || row.gate_state === expected) return;
+  const now = row.gate_state ? GATE_STATE_WORDS[row.gate_state] ?? row.gate_state.replace(/_/g, " ") : null;
+  throw new StapleError(
+    "conflict",
+    now === null
+      ? `${row.identifier} has no gate any more. Nothing was written.`
+      : `${row.identifier}'s gate is no longer ${GATE_STATE_WORDS[expected] ?? expected}: it was ${now}${row.gate_resolved_by && row.gate_state !== "pending" ? ` by ${row.gate_resolved_by}` : ""}. Nothing was written.`,
+    { gateState: row.gate_state, expectedGateState: expected, resolvedBy: row.gate_resolved_by },
+  );
+}
+
 function isActiveGate(state: string | null): boolean {
   return state !== null && (GATE_QUEUEING_STATES as readonly string[]).includes(state);
 }
@@ -5218,13 +5237,14 @@ export class WorkspaceStore {
    */
   approveGate(
     ref: string,
-    opts: { children?: readonly string[]; comment?: string; person?: PersonDecision } = {},
+    opts: { children?: readonly string[]; comment?: string; person?: PersonDecision; expectGateState?: string } = {},
     actor?: string | null,
   ): Issue {
     const via = opts.person ? { via: opts.person.via } : {};
     const commentAuthorType = opts.person ? "user" : actor ? "agent" : "system";
     return this.journaled(() => {
       const row = this.requireTarget(ref);
+      assertExpectedGate(row, opts.expectGateState);
       if (!isActiveGate(row.gate_state)) {
         throw new StapleError(
           "conflict",
@@ -5395,7 +5415,7 @@ export class WorkspaceStore {
    * requested" is not "released", and draining the queue on an objection is the
    * opposite of what the reviewer asked for.
    */
-  requestChanges(ref: string, opts: { comment: string; person?: PersonDecision }, actor?: string | null): Issue {
+  requestChanges(ref: string, opts: { comment: string; person?: PersonDecision; expectGateState?: string }, actor?: string | null): Issue {
     const comment = opts.comment?.trim();
     if (!comment) {
       throw new StapleError(
@@ -5405,6 +5425,7 @@ export class WorkspaceStore {
     }
     return this.journaled(() => {
       const row = this.requireTarget(ref);
+      assertExpectedGate(row, opts.expectGateState);
       if (!isActiveGate(row.gate_state)) {
         throw new StapleError(
           "conflict",
@@ -8364,6 +8385,8 @@ export class WorkspaceStore {
     authorType: string,
     body: string,
     idempotencyKey: string | null = null,
+    /** The view a person wrote it from: on the comment_added event, as a gate event carries it. */
+    via: string | null = null,
   ): IssueComment {
     const id = newId();
     const now = this.journal.mutationAt();
@@ -8374,7 +8397,7 @@ export class WorkspaceStore {
       kind: "comment_added",
       issueId,
       actor: author,
-      payload: { commentId: id, preview: body.slice(0, 120) },
+      payload: { commentId: id, preview: body.slice(0, 120), ...(via ? { via } : {}) },
     });
     /**
      * The comment is its own entity, not a field of the issue. It is
@@ -8432,7 +8455,7 @@ export class WorkspaceStore {
     body: string,
     author = "user",
     authorType: "user" | "agent" | "system" = "user",
-    opts: { idempotencyKey?: string | null } = {},
+    opts: { idempotencyKey?: string | null; person?: PersonDecision } = {},
   ): AddCommentResult {
     if (!body?.trim()) throw new StapleError("validation", "Comment body is required");
     const key = opts.idempotencyKey?.trim() || null;
@@ -8443,7 +8466,7 @@ export class WorkspaceStore {
           .get(row.id, key) as CommentRow | undefined;
         if (existing) return { comment: rowToComment(existing), replayed: true };
       }
-      return { comment: this.insertComment(row.id, author, authorType, body, key), replayed: false };
+      return { comment: this.insertComment(row.id, author, authorType, body, key, opts.person?.via ?? null), replayed: false };
     });
   }
 
@@ -8462,6 +8485,13 @@ export class WorkspaceStore {
          ORDER BY created_at DESC, rowid DESC LIMIT ?`)
       .all(row.id, limit) as unknown as CommentRow[];
     return rows.reverse().map(rowToComment);
+  }
+
+  /** How many comments `ref` has (soft-deleted ones aside): one count, no rows read. */
+  commentCount(ref: string): number {
+    const row = this.requireRow(ref);
+    const counted = this.stmt("SELECT COUNT(*) AS n FROM comments WHERE issue_id = ? AND deleted_at IS NULL").get(row.id) as { n: number };
+    return Number(counted.n);
   }
 
   /** One page of listComments. Comments are append-only, so offsets stay stable. */
