@@ -33,12 +33,12 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
           className={cn(
             "relative w-[200px] shrink-0",
             open
-              ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:absolute @max-[620px]/plan:inset-0 @max-[620px]/plan:z-10 @max-[620px]/plan:flex @max-[620px]/plan:w-auto @max-[620px]/plan:items-center @max-[620px]/plan:bg-card @max-[620px]/plan:pr-12 @max-[620px]/plan:pl-gutter"
+              ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:absolute @max-[620px]/plan:inset-0 @max-[620px]/plan:z-10 @max-[620px]/plan:flex @max-[620px]/plan:w-auto @max-[620px]/plan:items-center @max-[620px]/plan:gap-1.5 @max-[620px]/plan:bg-card @max-[620px]/plan:px-2"
               : "@max-[1100px]/plan:hidden",
           )}
           data-plan-search-field=""
         >
-          <div className="relative w-full">
+          <div className="relative w-full min-w-0 flex-1">
             <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-tertiary" />
             <Input
               ref={input}
@@ -52,11 +52,17 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
               }}
             />
           </div>
+          {/* Over the line, the field carries its own way back; above 620px the line's button does. */}
+          {open ? (
+            <Button variant="outline" size="icon" className="relative hidden size-8 min-h-0 shrink-0 @max-[620px]/plan:inline-flex" aria-label="Close the filter" onClick={toggle} data-plan-search-close>
+              <X aria-hidden />
+            </Button>
+          ) : null}
         </div>
         <Button
           variant="outline"
           size="icon"
-          className={cn("relative hidden size-8 min-h-0 @max-[1100px]/plan:inline-flex", open && "@max-[620px]/plan:absolute @max-[620px]/plan:top-1/2 @max-[620px]/plan:right-gutter @max-[620px]/plan:z-20 @max-[620px]/plan:-translate-y-1/2")}
+          className={cn("relative hidden size-8 min-h-0 @max-[1100px]/plan:inline-flex", open && "@max-[620px]/plan:hidden")}
           aria-label={open ? "Close the filter" : label}
           aria-expanded={open}
           onClick={toggle}

@@ -16,6 +16,7 @@
       [data-milestone-goal-line],
       [data-member-actions],
       [data-plan-search-toggle],
+      [data-plan-search-close],
       [data-plan-import-open],
       [data-plan-capture-open],
       [data-plan-more],
@@ -44,6 +45,7 @@
       [data-milestone-goal-line],
       [data-member-actions],
       [data-plan-search-toggle],
+      [data-plan-search-close],
       [data-plan-import-open],
       [data-plan-capture-open],
       [data-plan-more],
@@ -74,7 +76,7 @@
     left: -6px;
     right: -6px;
   }
-  [data-touch-reach] [data-plan-search-toggle]::before {
+  [data-touch-reach] :is([data-plan-search-toggle], [data-plan-search-close])::before {
     left: -5px;
     right: -5px;
   }

@@ -260,8 +260,13 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
         expect(box!.y).toBeGreaterThanOrEqual(bar!.y - 1);
         expect(box!.y + box!.height).toBeLessThanOrEqual(bar!.y + bar!.height + 1);
         expect(box!.width).toBeGreaterThan(250);
-        await page.locator("[data-plan-search-toggle]").tap();
+        const close = await page.locator("[data-plan-search-close]").boundingBox();
+        expect(close!.x).toBeGreaterThanOrEqual(box!.x + box!.width);
+        expect(close!.x + close!.width).toBeLessThanOrEqual(390);
+        // Its close button is inside the field, and puts the line back.
+        await page.locator("[data-plan-search-close]").tap();
         await field.waitFor({ state: "hidden" });
+        await page.locator("[data-plan-search-toggle]").waitFor();
       } finally {
         await close();
       }
