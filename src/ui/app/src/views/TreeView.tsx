@@ -73,6 +73,7 @@ import { personActor } from "@/detail/parts/person";
 import { ViewState } from "./ViewChrome";
 import { tasksState } from "./tree/tasks-state";
 import { openMilestoneMarker } from "./tree/milestone-marker";
+import { hasRecordPage, openRecordPage } from "@/lib/record-page";
 import { MineToggle } from "@/components/members/MineToggle";
 import { otherMembersRule, partitionMine, useMembersCache, useMineToggle } from "@/lib/members";
 
@@ -451,6 +452,20 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
   const members = useMembersCache(membersWs, session.version, onAuthError as (error: Error) => void);
   /** Another member's ticket is never "Next" here, in Mine or in All: `queue next` skips it. */
   const isOtherMembers = useMemo(() => otherMembersRule(members, session.issues.data), [members, session.issues.data]);
+  /**
+   * The unified workflow's straight-to-the-page open (Cmd/Ctrl+Enter on a feature or a milestone,
+   * a "Part of" link naming one). A parent the list does not hold is looked up in the page's rows;
+   * one that is not a feature or a milestone opens the drawer, as it always did.
+   */
+  const rowsForKinds = session.issues.data;
+  const openPageOf = useCallback(
+    (workspace: string, identifier: string, kind: string | null) => {
+      const known = kind ?? rowsForKinds?.find((row) => row.workspace === workspace && row.issue.identifier === identifier)?.issue.kind ?? null;
+      if (known !== null && hasRecordPage(known)) openRecordPage(session, workspace, identifier);
+      else session.open(workspace, identifier);
+    },
+    [rowsForKinds, session],
+  );
 
   const cueIndex = useMemo(
     () => (wantCues && queue.data ? buildRowCueIndex(queue.data, milestoneTitles, isOtherMembers) : EMPTY_ROW_CUE_INDEX),
@@ -746,6 +761,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
                   showResolved
                   hiddenParents={orphanedBy}
                   onOpen={session.open}
+                  onOpenPage={unified ? openPageOf : undefined}
                   /*
                    * R4c (STA-188). The milestone marker's destination — the Milestones view,
                    * with that milestone focused. The routing is the session's, the same one the

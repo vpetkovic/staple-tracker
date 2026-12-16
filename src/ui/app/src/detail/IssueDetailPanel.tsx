@@ -73,7 +73,7 @@ import { MilestoneCrumb, MilestoneDue, MilestoneSentence, MilestoneValue, OpenPl
 import { offers, primaryItem, queueAheadOf, statusSentence } from "./plain-actions";
 import { HorizonSection, IdeaStatusLine, PlanOverflow, PlanPrimary } from "./PlanActions";
 import { hasNoNumber, horizonPlanOf, isIdeaDetail, planRecordOf } from "./plan-record";
-import { useUnifiedWorkflow } from "@/lib/unified-workflow";
+import { unifiedWorkflowOn, useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { detailFacts } from "./properties";
 import {
   anchorAfterScroll,
@@ -87,7 +87,8 @@ import {
 } from "./tab-scroll";
 import { DetailTabStrip } from "./tabs/DetailTabStrip";
 import { onOpenDetailTab, takeArrivalTab, visibleTabs } from "./tabs/registry";
-import { openPageFromDrawer } from "@/lib/record-page";
+import { hasRecordPage, openPageFromDrawer, openRecordPage } from "@/lib/record-page";
+import { CompactTrack } from "./record/CompactTrack";
 import { isTyping } from "@/lib/keyboard";
 import { recordKindOf } from "./record/record-model";
 
@@ -413,6 +414,8 @@ function DetailBar({
         <NavButton direction="prev" target={nav.prev} nav={nav} onNavigate={onNavigate} icon={<ChevronUp className="size-4" />} />
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-4" />} />
         <span aria-hidden className="mx-1 h-4 w-px bg-border" />
+        {/* A feature's or a milestone's drawer (unified workflow): its track, compact, beside Open page. */}
+        {onOpenPage && detail ? <CompactTrack detail={detail} /> : null}
         {onOpenPage ? (
           <Button
             variant="outline"
@@ -469,7 +472,11 @@ function Breadcrumb({ selection, detail, className }: { selection: Selection; de
           <button
             type="button"
             title={hasNoNumber(ancestor) ? ancestor.title : `${ancestor.identifier} · ${ancestor.title}`}
-            onClick={() => session.open(detail!.workspace, ancestor.identifier)}
+            onClick={() => {
+              // A feature above this one opens as its page (unified workflow), as a "Part of" link does everywhere.
+              if (unifiedWorkflowOn(session.labs) && hasRecordPage(ancestor.kind)) openRecordPage(session, detail!.workspace, ancestor.identifier);
+              else session.open(detail!.workspace, ancestor.identifier);
+            }}
             className="focus-ring max-w-[18rem] min-w-0 truncate rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:py-2"
           >
             {ancestor.title}

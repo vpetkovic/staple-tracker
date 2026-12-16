@@ -230,6 +230,18 @@ export function featureTrack(detail: IssueDetail, categoryOf: (status: string) =
   };
 }
 
+/** The compact track's words (the drawer's header): the state, and its figure when it has one. */
+export function compactTrackWords(model: FeatureTrackModel): { state: string; figure: string | null } {
+  const words = model.summary.replace(/^State: /, "");
+  const comma = words.indexOf(", ");
+  return comma < 0 ? { state: words, figure: null } : { state: words.slice(0, comma), figure: words.slice(comma + 2) };
+}
+
+/** A milestone's compact track: "2 of 5 checkpoints met", or that it has none. */
+export function compactCheckpointWords(model: CheckpointTrackModel): string {
+  return model.total === 0 ? "No checkpoints yet" : `${model.met} of ${model.total} checkpoint${model.total === 1 ? "" : "s"} met`;
+}
+
 /**
  * The track of a record known only by its state (a sub-feature's row, a Work section's header):
  * enough for the five-bar glyph and its words, nothing a popover would need.

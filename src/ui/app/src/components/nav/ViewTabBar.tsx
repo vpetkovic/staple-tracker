@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { BottomSheet } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
 import { AttentionMark, countBadgeClass, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
+import { openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 import { autopilotTabLabel, inboxTabLabel, liveDotTone, moreIsCurrent, moreSheetViews, tabBadgeText } from "./top-nav-model";
 
 const TAB_CLASS = cn(
@@ -470,7 +471,7 @@ export function MoreSheetBody({
         features={features}
         onOpenFeature={(feature) => {
           onClose();
-          session.open(feature.workspace, feature.ref);
+          openRecordPage(session, feature.workspace, feature.ref);
         }}
       />
       {/* While the unified workflow is on, projects are a filter of Tasks: the sheet lists none. */}
@@ -483,6 +484,7 @@ export function MoreSheetBody({
 export function ViewTabBar() {
   const session = useSessionNav();
   const unified = useUnifiedWorkflow();
+  const page = useRecordPage();
   const { waiting, unseen } = useInboxBadge();
   const connection = useConnection();
   const { live } = useRuns();
@@ -502,10 +504,12 @@ export function ViewTabBar() {
     closeMore();
     navigateTo(session, view);
   };
+  // A feature's or a milestone's page open over the view (unified workflow): its page is the current one.
+  const recordView = unified ? recordPageView(page) : null;
   return (
     <>
       <ViewTabs
-        view={session.view}
+        view={recordView ?? session.view}
         waiting={waiting}
         fresh={unseen > 0}
         stale={connection === "reconnecting"}

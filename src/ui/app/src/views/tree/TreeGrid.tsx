@@ -294,6 +294,7 @@ export function TreeGrid({
   showResolved,
   hiddenParents,
   onOpen,
+  onOpenPage,
   onOpenMilestone,
   rowActionsMenu,
   rowStatusMenu,
@@ -368,6 +369,12 @@ export function TreeGrid({
   /** V4's `hiddenParents()` — breadcrumbs for children whose parent a filter removed. */
   hiddenParents?: ReadonlyMap<string, Issue>;
   onOpen: (workspace: string, identifier: string) => void;
+  /**
+   * The unified workflow's page of a feature or a milestone (lib/record-page.ts): a breadcrumb
+   * ("Part of") naming one goes straight to it. Absent while the experiment is off, when it opens
+   * the drawer as it always did. `kind` is null: the view looks the parent up.
+   */
+  onOpenPage?: (workspace: string, identifier: string, kind: string | null) => void;
   /**
    * R4c (STA-188). What the milestone marker does: switch to the Milestones view with that
    * milestone focused. Optional, because a container without a view to route to still wants
@@ -798,8 +805,8 @@ export function TreeGrid({
    * what lets `TaskRowLine`'s memo skip every row a keystroke, a poll or a focus move did not
    * touch. Fresh closures per render made every row re-render on every one of those.
    */
-  const latest = useRef({ nav, navIndex, openIssue, onOpen, onOpenMilestone, expansion, toggleSelect, focus, handleKey, rowActionsMenu, rowStatusMenu });
-  latest.current = { nav, navIndex, openIssue, onOpen, onOpenMilestone, expansion, toggleSelect, focus, handleKey, rowActionsMenu, rowStatusMenu };
+  const latest = useRef({ nav, navIndex, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey, rowActionsMenu, rowStatusMenu });
+  latest.current = { nav, navIndex, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey, rowActionsMenu, rowStatusMenu };
   // The caller's milestone handler is often a fresh closure per render; the rows get one that is not.
   const openMilestone = useCallback(
     (identifier: string, workspace: string, horizon: boolean) => latest.current.onOpenMilestone?.(identifier, workspace, horizon),
@@ -821,7 +828,10 @@ export function TreeGrid({
       onOpen: withRow((row) => latest.current.openIssue(row)),
       onOpenParent: (identifier) => {
         const row = rowOf();
-        if (row) latest.current.onOpen(row.workspace, identifier);
+        if (!row) return;
+        // A "Part of" link names a feature: its page, once the view says whether the parent is one.
+        if (latest.current.onOpenPage) latest.current.onOpenPage(row.workspace, identifier, null);
+        else latest.current.onOpen(row.workspace, identifier);
       },
       onToggleExpand: withRow((row) => latest.current.expansion.toggleRow(row.issue, row.isExpanded)),
       onToggleSelect: withRow((row) => latest.current.toggleSelect(row.issue.id)),

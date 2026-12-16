@@ -10,11 +10,11 @@
  *   Shipped    What shipped, by sub-feature · Acceptance · Latest decisions
  *   Dropped    Why (the latest decisions) · Restore is the header's
  *
- * Process is a slot: it is drawn once a flow applies to the feature, and nothing says one does
- * yet, so it is not drawn.
+ * Process is a slot: it is drawn once a flow applies to the feature (`detail.process`, reserved for
+ * Flows), and nothing sends one yet, so it is not drawn.
  */
 import type { IdeaState } from "@/lib/plan-types";
-import type { IssueDetail, IssueRow, StatusCategory } from "@/lib/types";
+import type { FeatureProcess, IssueDetail, IssueRow, StatusCategory } from "@/lib/types";
 import { planRecordOf } from "../plan-record";
 import { featureFacts } from "./record-model";
 import type { WorkSection } from "./feature-work-model";
@@ -107,4 +107,15 @@ export function latestDecisions(detail: IssueDetail, count = 3): string[] {
 /** What shipped, by sub-feature: each with its finished tickets. The feature's own work comes first. */
 export function whatShipped(sections: readonly WorkSection[]): Array<{ id: string; title: string | null; done: IssueRow[] }> {
   return sections.filter((section) => section.done.length > 0).map((section) => ({ id: section.id, title: section.sub?.title ?? null, done: section.done }));
+}
+
+/** The Process card's words (DESIGN-SPEC §10 C6): "Build and review · v3", "Set on this feature", "3 tickets in the flow". */
+export function processWords(process: FeatureProcess): { title: string; source: string; foot: string } {
+  const version = process.version === null || process.version === undefined || process.version === "" ? null : String(process.version);
+  const tickets = process.stages.reduce((sum, stage) => sum + stage.count, 0);
+  return {
+    title: version ? `${process.flow} · ${/^v/i.test(version) ? version : `v${version}`}` : process.flow,
+    source: process.source === "feature" ? "Set on this feature" : "From the workspace",
+    foot: `${tickets} ticket${tickets === 1 ? "" : "s"} in the flow`,
+  };
 }

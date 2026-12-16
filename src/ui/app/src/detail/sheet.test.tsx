@@ -103,6 +103,12 @@ describe("the sheet's stylesheet — dvh, safe areas, momentum scroll", () => {
     expect(scroller).toMatch(/overscroll-behavior:\s*contain/);
   });
 
+  it("puts a record Map's zoom controls at the canvas's top on a phone, where they are on screen", () => {
+    const phone = /@media \(max-width: 767\.98px\)\s*{([\s\S]*?)}\s*}/.exec(CSS.slice(CSS.indexOf(".staple-map-canvas")))?.[1] ?? "";
+    expect(phone).toContain(".staple-map-canvas .react-flow__controls");
+    expect(phone).toMatch(/top:\s*0;\s*bottom:\s*auto/);
+  });
+
   it("scrolls the tab strip inside itself so the sheet never scrolls sideways", () => {
     expect(rule('.staple-detail-panel[data-mode="sheet"] .staple-detail-tabstrip')).toMatch(/overflow-x:\s*auto/);
   });

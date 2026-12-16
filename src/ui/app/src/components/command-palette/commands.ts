@@ -18,6 +18,7 @@ import { HANDOFF_RISKS, handoffRiskOf, type HandoffRisk } from "../../lib/filter
 import { readPageAddress, type SavedFilter } from "../../lib/saved-filters";
 import { UNLISTED_VIEWS, selectionTarget, viewLabel, viewUsesIssueFilters, type Selection, type ViewName } from "../../lib/session";
 import { SEED_SETTINGS } from "../../lib/settings";
+import { hasRecordPage } from "../../lib/record-page";
 import { navGroups } from "../nav/nav-model";
 import type { ProjectDialogRequest, WorkspaceDialogRequest } from "../../lib/shell-events";
 import { FEATURE_LENSES, FORMER_NAMES, featuresOffered, pageName, viewLabelFor, type FormerName } from "../../lib/unified-views";
@@ -47,7 +48,8 @@ const SEED_STATUSES: readonly { id: StatusId; label: string; category: StatusCat
 
 /** What running a command does. The React layer switches on `type`; nothing else does. */
 export type CommandAction =
-  | { type: "open"; workspace: string; ref: string }
+  /** `page`: a feature or a milestone, opened straight to its page (unified workflow). */
+  | { type: "open"; workspace: string; ref: string; page?: true }
   | { type: "status"; status: IssueStatus }
   | { type: "release" }
   /** Opens the agent-name page; the typed text becomes the checkout actor. */
@@ -207,15 +209,17 @@ export function rankIssues(rows: readonly IssueRow[], query: string, limit = 12)
   return ranked.slice(0, limit);
 }
 
-export function issueCommand(row: IssueRow, showWorkspace: boolean): PaletteCommand {
+export function issueCommand(row: IssueRow, showWorkspace: boolean, unified = false): PaletteCommand {
   const { issue } = row;
+  // A palette result goes straight to a feature's or a milestone's page (DESIGN-SPEC §3).
+  const page = unified && hasRecordPage(issue.kind);
   return {
     id: `open:${row.workspace}:${issue.identifier}`,
     group: "issue",
     label: `${issue.identifier} ${issue.title}`,
     hint: showWorkspace ? `${row.workspace} · ${issue.status}` : issue.status,
     keywords: `${issue.identifier} ${issue.title} ${issue.status} ${issue.assignee ?? ""}`,
-    action: { type: "open", workspace: row.workspace, ref: issue.identifier },
+    action: page ? { type: "open", workspace: row.workspace, ref: issue.identifier, page: true } : { type: "open", workspace: row.workspace, ref: issue.identifier },
   };
 }
 

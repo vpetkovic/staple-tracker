@@ -130,6 +130,8 @@ import { nodeTypes, type GraphFlowNode } from "./node-types";
 import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, type CanvasLanes } from "./graph-lanes";
 import { graphState } from "./graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
+import { clearMapReveal, useMapReveal } from "@/lib/map-reveal";
+import { DESK_QUERY } from "@/lib/use-media";
 import "@/styles/graph.css";
 
 /** Height is explicit because React Flow measures its container and the shell scrolls. */
@@ -316,6 +318,65 @@ export function canvasSelection(scope: GraphScope, picked: string | null, nodes:
   if (scope.kind === "tasks" || picked === null) return picked;
   if (picked === scope.root) return null;
   return nodes.some((candidate) => candidate.id === picked && !candidate.planned) ? picked : null;
+}
+
+/**
+ * Show on map (lib/map-reveal.ts): once the canvas has drawn the ticket asked for, frame it, after
+ * the canvas's own first fit. `target` is the node that ticket is drawn as (itself, or the folded
+ * epic that holds it). On a desk the ticket arrives open in the drawer beside the canvas; on a phone,
+ * where the ticket would be a sheet over the canvas, it arrives closed and is only framed.
+ */
+function RevealOnMap({ asked, selected, target }: { asked: string | null; selected: string | null; target: string | null }) {
+  const flow = useReactFlow();
+  // The person opened another ticket before this one was drawn: its framing is no longer asked for.
+  useEffect(() => {
+    if (asked !== null && selected !== null && selected !== asked) clearMapReveal();
+  }, [asked, selected]);
+  useEffect(() => {
+    if (asked === null || target === null || (selected !== null && selected !== asked)) return;
+    // Once the node has been measured (its box is what the frame is fitted to), a frame at a time, for about a second at most.
+    let frame = 0;
+    let tries = 0;
+    const attempt = () => {
+      const node = flow.getInternalNode(target);
+      if (!node?.measured?.width && tries < 60) {
+        tries += 1;
+        frame = requestAnimationFrame(attempt);
+        return;
+      }
+      const duration = prefersReducedMotionNow() ? 0 : 240;
+      if (!node?.measured?.width) void flow.fitView({ nodes: [{ id: target }], padding: 0.6, maxZoom: 1, duration });
+      else {
+        // Centred in the part of the canvas the drawer (desk) leaves in view, at reading size or as large as fits there.
+        const canvas = document.querySelector("[data-testid='graph-canvas']");
+        const covered = drawerCover(canvas);
+        const box = canvas?.getBoundingClientRect();
+        const width = node.measured.width;
+        const height = node.measured.height ?? 0;
+        const zoom = box ? Math.max(0.2, Math.min(1, ((box.width - covered) * 0.85) / width, (box.height * 0.8) / Math.max(1, height))) : 1;
+        const { x, y } = node.internals.positionAbsolute;
+        void flow.setCenter(x + width / 2 + covered / (2 * zoom), y + height / 2, { zoom, duration });
+      }
+      clearMapReveal();
+    };
+    frame = requestAnimationFrame(attempt);
+    return () => cancelAnimationFrame(frame);
+  }, [asked, selected, target, flow]);
+  return null;
+}
+
+/** The drawer's width over a canvas on a desk (the ticket arrives open there): how much of the canvas's right it covers. */
+const DRAWER_WIDTH = 736;
+function drawerCover(canvas: Element | null): number {
+  if (!canvas || typeof window === "undefined" || typeof window.matchMedia !== "function" || !window.matchMedia(DESK_QUERY).matches) return 0;
+  const box = canvas.getBoundingClientRect();
+  const covered = Math.max(0, box.right - (window.innerWidth - DRAWER_WIDTH));
+  // A canvas the drawer would all but hide is centred as it is.
+  return box.width - covered >= 320 ? covered : 0;
+}
+
+function prefersReducedMotionNow(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 /**
@@ -833,6 +894,12 @@ export function GraphCanvas({
 
   /** Path-to-target has nothing to answer about a target that is not on the canvas. */
   const hasTarget = target !== null && nodes.some((node) => node.id === target);
+  /** A ticket's Show on map, waiting for this canvas to frame it (Tasks › Graph only), and the node it is drawn as. */
+  const revealAsked = useMapReveal();
+  const revealNode = revealAsked === null ? null : selectionTarget(revealAsked, absorbed, containment.headers);
+  const revealTarget = revealNode !== null && nodes.some((node) => node.id === revealNode) ? revealNode : null;
+  /** A canvas that opens to frame a ticket does not frame the whole graph first: that fit would land after, and win. */
+  const fitOnArrival = useRef(revealAsked === null).current;
 
   const hoverLineage = useMemo<Lineage | null>(
     () => (hovered ? lineageFrom(index, hovered) : null),
@@ -1330,13 +1397,14 @@ export function GraphCanvas({
           // Only on the first arrangement: re-fitting after every poll would yank the
           // viewport out from under someone who had zoomed in on a corner.
           // A canvas inside another page frames itself (FitOnShape).
-          fitView={tasks}
+          fitView={tasks && fitOnArrival}
           // A phone frames the first screen of the graph at a readable zoom — phone-fit.ts.
           fitViewOptions={fitOptions}
         >
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />
           {/* A read-only canvas, and a Map inside another page, frame what they draw whenever its shape changes. */}
+          {tasks ? <RevealOnMap asked={revealAsked} selected={session.selection?.ref ?? null} target={revealTarget} /> : null}
           {!tasks ? <FitOnShape signature={lanes ? `${signature}|lanes:${lanes.lanes.length}:${lanes.checkpointEdges.length}` : signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} whole={lanes !== null} /> : null}
           {ticket ? null : (
           <MiniMap

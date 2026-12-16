@@ -729,6 +729,19 @@
 }
 
 /*
+ * On a phone a record's Map sits below the page header and fills most of the screen, so its
+ * bottom edge starts under the fold and a swipe on the canvas pans the graph, not the page.
+ * The zoom controls move to the canvas's top corner there, where they are on screen when the
+ * Map tab opens.
+ */
+@media (max-width: 767.98px) {
+  .staple-map-canvas .react-flow__controls {
+    top: 0;
+    bottom: auto;
+  }
+}
+
+/*
  * An unresolved blocker — a DIRECT blocker that is not done or cancelled, i.e. one of the
  * things actually stopping this ticket from starting.
  *
