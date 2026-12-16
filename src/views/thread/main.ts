@@ -881,7 +881,8 @@ function bar(lead: HTMLElement, snapshot: HTMLElement | null, open: HTMLElement 
  * the review is read with its ticket. Null for an item with nothing in Staple to open.
  */
 function itemLinks(card: Card, item: Item): { links: OpenLinks; what: string } | null {
-  if (item.issue) return { links: linksTo(card, { issue: item.issue.identifier, plan: item.issue.kind === "idea" }), what: item.issue.identifier };
+  // An idea with an idea number opens its Plan panel, as show_ticket's link for it does.
+  if (item.issue) return { links: linksTo(card, { issue: item.issue.identifier, plan: item.issue.kind === "idea" && /^I-[A-Z]+-\d+(\+\d+)?$/.test(item.issue.identifier) }), what: item.issue.identifier };
   const owner = item.pullRequest?.linkedTo[0];
   return owner ? { links: linksTo(card, { issue: owner }), what: owner } : null;
 }

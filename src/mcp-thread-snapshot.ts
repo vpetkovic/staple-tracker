@@ -77,6 +77,10 @@ export function threadCard(snapshot: ThreadSnapshot, ui = uiDestinations()): Thr
 /** The card as prose, for a host without views: the snapshot's facts, the links, and how to act on them. */
 export function threadCardText(card: ThreadCard): string {
   const lines = [threadSnapshotText(card), ...destinationLines(card.destinations)];
+  // The card opens each item at the same address: say how, so the text carries the same targets.
+  if (card.destinations.options.length > 0) {
+    lines.push("An item opens at the same address with &issue=<REF> (an idea's Plan panel adds &view=plan; a pull request opens the ticket it is linked on).");
+  }
   const first = card.items.find((item) => item.issue !== null)?.issue?.identifier;
   if (first) lines.push(`To inspect an item, ask for it ("show ${first}"); to stop following one, unfollow_items.`);
   return lines.join("\n");

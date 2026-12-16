@@ -138,8 +138,8 @@ segments, and the refusal never repeats it.
   tooltip and the note after opening.
 - **Local and tailnet, nobody chose** (`ask`, the default): **Open** with a caret
   asks where, in the card. Picking one opens it there. With **Remember on this
-  machine** ticked the card also asks your client to save the pick as this
-  machine's `openDestination` (the app-only `set_open_destination_from_view`, the
+  machine** ticked, and once your client has taken the open, the card also asks
+  it to save the pick as this machine's `openDestination` (the app-only `set_open_destination_from_view`, the
   same setting as `staple config set openDestination`), so every card and the
   text answers use it without asking from then on. Unticked, the pick holds for
   that card only. The text answer lists every link, and the payload's `url` is
@@ -151,7 +151,8 @@ segments, and the refusal never repeats it.
 After opening, the card says what it asked your client to do and where ("Asked
 the host to open REL-7 on the tailnet, studio.example.ts.net."), never that the
 page loaded. If your client declines, or cannot open links at all, the card
-says nothing loaded and shows the link as text to copy. Your browser signs in
+says nothing loaded and shows the link as text to copy. The `show_thread` text says how
+each item's link is formed from the workspace links it lists. Your browser signs in
 to Staple as it always does; nothing in the conversation authenticates.
 
 ## Your clicks are recorded as you

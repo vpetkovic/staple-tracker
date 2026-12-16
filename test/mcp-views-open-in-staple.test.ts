@@ -238,7 +238,9 @@ describe.skipIf(Boolean(reason))("Open in Staple in an MCP Apps host", () => {
     await expect.poll(() => destination()).toBe("tailnet");
     expect((await view.record()).toolCalls).toEqual(["set_open_destination_from_view"]);
     const note = f.locator("[data-open-note]");
-    await expect.poll(() => note.innerText()).toContain("Remembered on this machine");
+    await expect.poll(() => f.locator("[data-remember-note]").count()).toBe(1);
+    expect(await f.locator("[data-remember-note]").innerText()).toContain("Remembered on this machine: Open in Staple goes on the tailnet without asking.");
+    expect(await f.locator("[data-remember-note]").getAttribute("data-tone")).toBe("ok");
     expect(await note.innerText()).toContain(`Asked the host to open ${refs.ticket} on the tailnet, studio.example.ts.net.`);
     expect(await note.innerText()).not.toMatch(/\bloaded\b|\bopened in\b/i);
 
@@ -271,6 +273,12 @@ describe.skipIf(Boolean(reason))("Open in Staple in an MCP Apps host", () => {
       await view.page.keyboard.press("Escape");
       await expect.poll(() => f.locator("[data-open-chooser]").count()).toBe(0);
       expect(await f.evaluate(() => document.activeElement?.getAttribute("data-action"))).toBe("open-choose");
+      // Escape on the caret itself closes it too.
+      await view.page.keyboard.press("Enter");
+      await f.locator("[data-open-chooser]").waitFor();
+      await f.locator('[data-action="open-choose"]').focus();
+      await view.page.keyboard.press("Escape");
+      await expect.poll(() => f.locator("[data-open-chooser]").count()).toBe(0);
 
       await caret.click();
       await f.locator('[data-action="open-remember"]').uncheck();
@@ -339,6 +347,81 @@ describe.skipIf(Boolean(reason))("Open in Staple in an MCP Apps host", () => {
     await progress.frame.locator('[data-action="open-choice"][data-destination="tailnet"]').click();
     await expect.poll(async () => (await progress.record()).links).toEqual([ticketLink(TAILNET)]);
     expect((await queue.record()).toolCalls.concat((await progress.record()).toolCalls)).toEqual([]);
+  });
+
+  it("saves nothing when the host declines the open, and a refused save says so in plain words", async () => {
+    const declined = await show("show_ticket", { ref: refs.ticket });
+    await declined.page.evaluate(() => {
+      (window as unknown as { hostOpenLinkRefused: boolean }).hostOpenLinkRefused = true;
+    });
+    await declined.frame.locator('[data-action="open-choose"]').click();
+    await declined.frame.locator('[data-action="open-choice"][data-destination="tailnet"]').click();
+    await declined.frame.locator("[data-copy-link]").waitFor();
+    expect((await declined.record()).toolCalls).toEqual([]);
+    expect(destination()).toBe("ask");
+    expect(await declined.frame.locator("[data-remember-note]").count()).toBe(0);
+
+    // The tailnet address goes away after the card was drawn: the save is refused, and the card says why.
+    const view = await show("show_ticket", { ref: refs.ticket }, { theme: "dark" });
+    configure("ask", "");
+    await view.frame.locator('[data-action="open-choose"]').click();
+    await view.frame.locator('[data-action="open-choice"][data-destination="tailnet"]').click();
+    const remembered = view.frame.locator("[data-remember-note]");
+    await remembered.waitFor();
+    expect(await remembered.getAttribute("data-tone")).toBe("error");
+    expect(await remembered.innerText()).toBe("Not remembered: No tailnet address is set on this machine (staple config set tailnetUrl <url>), so Open in Staple cannot go there.");
+    expect(destination()).toBe("ask");
+  });
+
+  for (const theme of ["light", "dark"] as const) {
+    it(`keeps every card's header on one row at 360px with the split button (${theme})`, async () => {
+      configure("tailnet");
+      const setup = await connect({ apps: false });
+      await setup.callTool({ name: "follow_items", arguments: { thread: { binding: `conv-row-${theme}` }, refs: [refs.ticket] } });
+      for (const [tool, input] of [
+        ["show_thread", { thread: { binding: `conv-row-${theme}` } }],
+        ["show_queue", {}],
+        ["show_ticket", { ref: refs.ticket }],
+        ["show_progress", { ref: refs.ticket }],
+      ] as const) {
+        const view = await show(tool, input, { theme });
+        const rows = await view.frame.evaluate(() => {
+          const bar = document.querySelector(".card-bar")!;
+          const tops = [...bar.querySelectorAll(".card-name, .view-ref, [data-action]")].map((element) => Math.round(element.getBoundingClientRect().top));
+          return { spread: Math.max(...tops) - Math.min(...tops), height: Math.round(bar.getBoundingClientRect().height) };
+        });
+        expect(rows.spread, tool).toBeLessThanOrEqual(6);
+        expect(rows.height, tool).toBeLessThan(40);
+        expect(await view.frame.locator("[data-open-split]").count(), tool).toBe(1);
+      }
+    });
+  }
+
+  it("an idea opens its Plan panel from the standalone card and the thread card alike", async () => {
+    const client = await connect({ apps: false });
+    const answer = (await client.callTool({ name: "show_ticket", arguments: { ref: refs.idea } })) as CallToolResult;
+    const ticket = (answer.structuredContent as { ticket: { destinations: { options: Array<{ id: string; url: string }> } } }).ticket;
+    const plan = (base: string) => `${base}?ws=${SLUG}&issue=${refs.idea}&view=plan`;
+    expect(ticket.destinations.options.map((option) => option.url)).toEqual([plan(TAILNET), plan(LOCAL)]);
+    expect(text(answer)).toContain(`Open in Staple, tailnet: ${plan(TAILNET)}`);
+    // A ticket still opens its detail.
+    const work = (await client.callTool({ name: "show_progress", arguments: { ref: refs.ticket } })) as CallToolResult;
+    expect((work.structuredContent as { progress: { destinations: { options: Array<{ url: string }> } } }).progress.destinations.options[0]!.url).toBe(ticketLink(TAILNET));
+    await client.callTool({ name: "follow_items", arguments: { thread: { binding: "conv-idea" }, refs: [refs.idea] } });
+    const thread = (await client.callTool({ name: "show_thread", arguments: { thread: { binding: "conv-idea" } } })) as CallToolResult;
+    expect(text(thread)).toContain("An item opens at the same address with &issue=<REF> (an idea's Plan panel adds &view=plan; a pull request opens the ticket it is linked on).");
+
+    const view = await show("show_thread", { thread: { binding: "conv-idea" } });
+    await view.frame.locator('[data-action="inspect"]', { hasText: refs.idea }).click();
+    await view.frame.locator('[data-action="open-choose"]').click();
+    await view.frame.locator('[data-action="open-remember"]').uncheck();
+    await view.frame.locator('[data-action="open-choice"][data-destination="tailnet"]').click();
+    await expect.poll(async () => (await view.record()).links).toEqual([plan(TAILNET)]);
+    // Back and in again: the note about the last open does not come back.
+    await view.frame.locator('[data-action="back"]').click();
+    await view.frame.locator('[data-action="inspect"]', { hasText: refs.idea }).click();
+    await view.frame.locator('[data-action="back"]').waitFor();
+    expect(await view.frame.locator("[data-open-note]").count()).toBe(0);
   });
 
   it("the thread card opens each item's exact target on the picked destination, and a switch inside a detail holds on Back", async () => {

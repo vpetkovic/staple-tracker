@@ -6,8 +6,8 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 89 tools, grouped the same way as the
-[CLI reference](cli.md); three of them only its views call
+type for the same thing. The server offers 99 tools, grouped the same way as the
+[CLI reference](cli.md); four of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
 
@@ -225,7 +225,8 @@ tool list.
 | `request_changes_from_view` | Send the gate on `ref` back with the person's note, as that person | the card's Request changes (`view`: `ticket_card`) | yes |
 | `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
-They take no `actor`. The decision is recorded under `humanName` from the machine's
+None of them takes an `actor`. `set_open_destination_from_view` changes only this machine's
+config.json and records no decision. The two gate tools record theirs under `humanName` from the machine's
 config (`staple config set humanName "Mira Lane"`, see
 [Configuration](configuration.md#your-name-in-the-views)), or under the gate's owner while
 that is unset, never under `STAPLE_AGENT`. The comment they write is the person's (author

@@ -20,9 +20,11 @@
  * After opening, the note says what the card asked the host to do and where, never that the
  * page loaded. A host that declines, or that cannot open links at all, gets the link as plain
  * text to copy: workspace and item only, no credential (the server never puts one in a link).
+ * A pick is remembered only once the host took the open: a declined one saves nothing.
  *
  * `destinations` is read defensively: a server from before it existed sends only `url`.
  */
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { h, icon, resultText, type ViewHost } from "./runtime.js";
 
 export type DestinationId = "configured" | "local" | "tailnet";
@@ -122,8 +124,8 @@ interface Note {
   text: string;
   /** A link to copy, when the host did not open it. */
   url: string | null;
-  /** What saving the pick came to, after the open. */
-  after: string;
+  /** What saving the pick came to, after the open; null when nothing was saved. */
+  after: { tone: "ok" | "error"; text: string } | null;
 }
 
 /** What survives a re-render: this card's pick, the open chooser, the Remember box, the last note. */
@@ -134,8 +136,11 @@ const session = {
   saved: null as DestinationId | null,
   /** The control whose chooser is open. */
   choosing: null as string | null,
+  /** The control drawn last: another one (a page opened in the card, or Back) starts without a note or open chooser. */
+  shown: null as string | null,
   remember: true,
-  saving: false,
+  /** An open or a save is out with the host: the choices wait for it. */
+  busy: false,
   note: null as Note | null,
 };
 
@@ -159,6 +164,11 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
   const { host, what, rerender } = options;
   const key = options.key ?? what;
   if (options.live === false) return NONE;
+  if (session.shown !== key) {
+    session.shown = key;
+    session.choosing = null;
+    if (session.note?.key !== key) session.note = null;
+  }
   const { options: choices, preferred, reason } = readLinks(options.links);
   if (choices.length === 0) return NONE;
   const current = choices.find((option) => option.id === session.chosen) ?? choices.find((option) => option.id === preferred) ?? null;
@@ -172,13 +182,26 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
     focus(choosing ? "open:choose" : `open-choice:${(current ?? choices[0]!).id}`);
   };
   const pick = (option: Option): void => {
-    if (session.saving) return;
+    if (session.busy) return;
     session.chosen = option.id;
     session.choosing = null;
+    session.busy = true;
     const remember = canRemember && session.remember && option.id !== (session.saved ?? preferred);
-    void go(option, what, key, host, rerender).then(() => (remember ? save(option, key, host, rerender) : undefined));
+    void go(option, what, key, host, rerender)
+      .then((opened) => (opened && remember ? save(option, key, host, rerender) : undefined))
+      .finally(() => {
+        session.busy = false;
+        rerender();
+      });
     rerender();
     focus(current === null ? "open:choose" : "open:main");
+  };
+  const escape = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || !choosing) return;
+    event.preventDefault();
+    session.choosing = null;
+    rerender();
+    focus("open:choose");
   };
 
   const external = (): SVGSVGElement => icon("external");
@@ -193,7 +216,7 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
         "data-action": "open-choose",
         "data-focus-key": "open:choose",
         "aria-expanded": choosing ? "true" : "false",
-        "aria-controls": "open-choices",
+        "aria-controls": choosing ? "open-choices" : undefined,
         "aria-label": `Open ${what} in Staple: choose where`,
         title: `Choose where to open ${what}`,
       },
@@ -202,6 +225,7 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
       icon("caret"),
     );
     control.addEventListener("click", toggle);
+    control.addEventListener("keydown", escape);
   } else {
     const main = h(
       "button",
@@ -232,7 +256,7 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
           "data-action": "open-choose",
           "data-focus-key": "open:choose",
           "aria-expanded": choosing ? "true" : "false",
-          "aria-controls": "open-choices",
+          "aria-controls": choosing ? "open-choices" : undefined,
           "aria-label": `Destination: ${SHORT[current.id] || hostOf(current.url)}. Change`,
           title: `Destination: ${SHORT[current.id] || hostOf(current.url)}, ${hostOf(current.url)}. Change`,
         },
@@ -240,6 +264,7 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
         icon("caret"),
       );
       caret.addEventListener("click", toggle);
+      caret.addEventListener("keydown", escape);
       control = h("span", { class: "view-split", "data-open-split": "" }, main, caret);
     }
   }
@@ -249,7 +274,7 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
     const hints = choices.map((option) => (option.loopback ? `${NAMES[option.id]} works only on the computer running Staple.` : option.id === "tailnet" ? "Tailnet works from any device on your tailnet." : `${NAMES[option.id]} opens ${hostOf(option.url)}.`));
     const box = h("input", { type: "checkbox", "data-action": "open-remember", "data-focus-key": "open:remember" }) as HTMLInputElement;
     box.checked = session.remember;
-    box.disabled = session.saving;
+    box.disabled = session.busy;
     box.addEventListener("change", () => {
       session.remember = box.checked;
     });
@@ -276,7 +301,7 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
           inUse ? h("span", { class: "view-choice-current" }, "in use") : null,
           external(),
         );
-        (choice as HTMLButtonElement).disabled = session.saving;
+        (choice as HTMLButtonElement).disabled = session.busy;
         choice.addEventListener("click", () => pick(option));
         return choice;
       }),
@@ -288,13 +313,7 @@ export function openInStaple(options: { links: OpenLinks; what: string; key?: st
         ? h("label", { class: "view-check", title: "Saves where Open in Staple goes in this Staple's settings (openDestination). The host may ask first." }, box, " Remember on this machine")
         : null,
     );
-    chooser.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      session.choosing = null;
-      rerender();
-      focus("open:choose");
-    });
+    chooser.addEventListener("keydown", escape);
   }
 
   return { control, chooser, note: noteFor(key) };
@@ -305,12 +324,12 @@ function focus(focusKey: string): void {
   document.querySelector<HTMLElement>(`[data-focus-key="${focusKey}"]`)?.focus({ preventScroll: true });
 }
 
-/** Ask the host to open the link, then say what that came to. A refusal leaves the link to copy. */
-async function go(option: Option, what: string, key: string, host: ViewHost, rerender: () => void): Promise<void> {
+/** Ask the host to open the link, then say what that came to. A refusal leaves the link to copy. True when the host took it. */
+async function go(option: Option, what: string, key: string, host: ViewHost, rerender: () => void): Promise<boolean> {
   if (host.canOpenLinks === false) {
-    session.note = { key, tone: "error", text: "This host does not open links. Nothing was opened. Copy it instead:", url: option.url, after: "" };
+    session.note = { key, tone: "error", text: "This host does not open links. Nothing was opened. Copy it instead:", url: option.url, after: null };
     rerender();
-    return;
+    return false;
   }
   let why = "";
   let opened = false;
@@ -320,49 +339,50 @@ async function go(option: Option, what: string, key: string, host: ViewHost, rer
     why = error instanceof Error ? error.message : String(error);
   }
   session.note = opened
-    ? { key, tone: "ok", text: `Asked the host to open ${what}${where(option)}.`, url: null, after: "" }
-    : { key, tone: "error", text: `The host did not open the link${why ? ` (${why})` : ""}. Nothing loaded. Copy it instead:`, url: option.url, after: "" };
+    ? { key, tone: "ok", text: `Asked the host to open ${what}${where(option)}.`, url: null, after: null }
+    : { key, tone: "error", text: `The host did not open the link${why ? ` (${why})` : ""}. Nothing loaded. Copy it instead:`, url: option.url, after: null };
   rerender();
+  return opened;
+}
+
+/** A refused tool result's sentence: the error envelope's message, else its first line. */
+function refusal(result: CallToolResult): string {
+  const text = resultText(result);
+  try {
+    const message = (JSON.parse(text) as { error?: { message?: unknown } }).error?.message;
+    if (typeof message === "string" && message.trim() !== "") return message.trim();
+  } catch {
+    // Not the JSON envelope: the text as written.
+  }
+  return (text.split("\n", 1)[0] ?? "").replace(/^ERROR\([^)]*\):\s*/, "").trim() || "the host declined.";
 }
 
 /** Save the pick as this machine's preference, through the host. A refusal says so; the pick still holds for this card. */
 async function save(option: Option, key: string, host: ViewHost, rerender: () => void): Promise<void> {
   if (option.id === "configured") return;
-  session.saving = true;
-  rerender();
-  let after: string;
+  let after: NonNullable<Note["after"]>;
   try {
     const result = await host.callTool(REMEMBER_TOOL, { destination: option.id });
     if (result.isError) {
-      after = `Not remembered: ${(resultText(result) || "the host declined.").replace(/^ERROR\([^)]*\):\s*/, "")}`;
+      after = { tone: "error", text: `Not remembered: ${refusal(result)}` };
     } else {
       session.saved = option.id;
-      after = `Remembered on this machine: Open in Staple goes${PLACE[option.id]} without asking.`;
+      after = { tone: "ok", text: `Remembered on this machine: Open in Staple goes${PLACE[option.id]} without asking.` };
     }
   } catch (error) {
-    after = `Not remembered: ${error instanceof Error ? error.message : String(error)}`;
+    after = { tone: "error", text: `Not remembered: ${error instanceof Error ? error.message : String(error)}` };
   }
-  session.saving = false;
   if (session.note?.key === key) session.note = { ...session.note, after };
-  else session.note = { key, tone: "ok", text: "", url: null, after };
   rerender();
 }
 
 function noteFor(key: string): HTMLElement | null {
   const note = session.note;
   if (!note || note.key !== key) return null;
-  const words = [note.text, note.after].filter((part) => part !== "").join(" ");
-  return h(
-    "div",
-    {
-      class: "view-note view-open-note",
-      role: "status",
-      "data-open-note": "",
-      "data-tone": note.tone,
-      "data-focus-key": "open:note",
-      tabindex: "-1",
-    },
-    icon(note.tone === "error" ? "alert" : "check"),
-    h("div", {}, h("p", {}, words), note.url ? h("span", { class: "view-url view-mono", "data-copy-link": "" }, note.url) : null),
-  );
+  const line = (tone: "ok" | "error", text: string, extra: Record<string, string> = {}): HTMLElement =>
+    h("div", { class: "view-note view-open-note", role: "status", "data-tone": tone, ...extra }, icon(tone === "error" ? "alert" : "check"), h("div", {}, h("p", {}, text)));
+  const opened = line(note.tone, note.text, { "data-open-note": "", "data-focus-key": "open:note", tabindex: "-1" });
+  if (note.url) opened.lastElementChild!.append(h("span", { class: "view-url view-mono", "data-copy-link": "" }, note.url));
+  if (!note.after) return opened;
+  return h("div", { class: "view-open-notes" }, opened, line(note.after.tone, note.after.text, { "data-remember-note": "" }));
 }

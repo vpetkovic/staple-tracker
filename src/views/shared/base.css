@@ -956,9 +956,59 @@ textarea.view-field {
   }
 }
 
+/*
+ * A narrow card's toolbar is drawn tighter, so the card's name, the snapshot time and Open with
+ * its caret keep one row even when the host writes the time with AM or PM.
+ */
+@container card (max-width: 480px) {
+  .card-bar {
+    gap: 6px;
+  }
+
+  /* Touch keeps this gap too: each control's 44px target comes from its own invisible area. */
+  .card-tools {
+    gap: 4px;
+  }
+
+  .card-tools > .view-button,
+  .view-split > .view-open {
+    gap: 3px;
+    padding-inline: 7px;
+  }
+
+  .view-split > .view-dest {
+    padding-inline: 3px;
+  }
+}
+
+@media (pointer: coarse) {
+  @container card (max-width: 480px) {
+    .card-tools {
+      gap: 4px;
+    }
+
+    /* An icon tool keeps its drawn size; its 44px target is the invisible area. */
+    .card-tools > .view-button-icon {
+      width: 28px;
+    }
+  }
+
+  /* Stacked choices sit far enough apart that their 44px targets never overlap. */
+  .view-choose {
+    gap: 14px;
+  }
+}
+
 /* A note that took focus after its control went away. */
 [data-focus-fallback]:focus-visible {
   outline: 2px solid var(--view-ring);
   outline-offset: 2px;
   border-radius: 3px;
+}
+
+/* What an open came to, then what saving the pick came to, one under the other. */
+.view-open-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
