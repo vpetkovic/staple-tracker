@@ -17,7 +17,18 @@
  *     the ticket, its gate and the queue are untouched;
  *   - Mark read (`mark_thread_read`) acknowledges the changes the card shows. A refresh never
  *     clears a change: only Mark read or opening the item does;
- *   - Load more reads the next page (`show_thread` with `after`), one deliberate read.
+ *   - Load more reads the next page (`show_thread` with `after`), one deliberate read;
+ *   - a pending gate's row offers Approve, and a ticket's page Approve, Request changes with a
+ *     note, Comment, and Edit of the title and description (app-only `approve_gate_from_view`,
+ *     `request_changes_from_view`, `comment_from_view`, `edit_from_view`, recorded under the
+ *     person with `via: thread`). Each answer carries the ticket as it now stands, so the page and
+ *     its list row redraw from it: Back returns to the list with the row updated in place.
+ *
+ * A write is never reported done unless its answer says so, and never lands twice. A refusal or a
+ * declined prompt keeps what the person typed and says nothing changed. A lost answer is "not
+ * confirmed": a gate decision names the state it saw, so a repeat is refused and the next click
+ * reads the ticket first; a comment carries one retry key, so a repeat replays it; an edit names
+ * the values it started from, so a repeat finds them saved and somebody else's change is refused.
  *
  * A row opens its item inside the same card. The page draws at once from what the list already
  * holds (status, gate, blockers, open questions, milestone progress, pull requests and their
@@ -128,13 +139,20 @@ interface Card {
 interface TicketRead {
   identifier: string;
   title: string;
-  status: { label: string; category: string };
-  kind: { label: string };
+  status: { id?: string; label: string; category: string };
+  kind: { id?: string; label: string };
   priority: string;
   assignee: string | null;
   criteria: Array<{ text: string; mark: "met" | "unmet" | "open" }>;
-  gate: { state: string; owner: string; requestedBy: string | null; requestedAt: string } | null;
+  gate: { state: string; owner: string; requestedBy: string | null; requestedAt: string; resolvedBy?: string | null } | null;
   decision: { state: string; by: string | null; via: string | null; at: string } | null;
+  /** What the page offers on the gate; absent from an older server's card. */
+  actions?: { approve: boolean; requestChanges: boolean };
+  /** Absent from an older server's card: the page then offers no edit and no comments. */
+  description?: string | null;
+  comments?: { total: number; latest: Array<{ id: string; author: string; authorType: string; body: string; truncated: boolean; at: string }> };
+  /** Who a click is recorded under on this machine (humanName); null when unset. */
+  person?: string | null;
   attempt: { ordinal: number; agent: string; state: string; startedAt: string } | null;
   branch: { name: string; base: string | null } | null;
   timing: { estimatedSeconds: number | null; elapsedSeconds: number | null };
@@ -201,7 +219,35 @@ const state = {
   refreshFailed: null as { at: string; why: string } | null,
   /** The host closed the view: nothing can be called again. */
   tornDown: false,
+  /** The form open on an item page, one at a time: a send-back note, a comment or an edit. */
+  compose: null as Compose | null,
+  /** What a person typed on each item, kept across a refusal, a declined prompt or a lost answer. */
+  drafts: new Map<string, Draft>(),
+  /** What a person's own write did to an item, shown on its row and page until the next snapshot. */
+  outcomes: new Map<string, { kind: "decision" | "comment" | "edit"; text: string }>(),
+  /** Gate decisions whose answer never arrived (`decide:<key>`): the next click reads the ticket first. */
+  uncertain: new Set<string>(),
+  /** Items whose gate on screen a refusal said was already decided: no gate buttons until a fresh read. */
+  staleGate: new Set<string>(),
 };
+
+interface Compose {
+  key: string;
+  mode: "send-back" | "comment" | "edit";
+  /** Where the comment form opened: in the decision band, or at the foot of the page. */
+  at?: "band" | "foot";
+}
+
+interface Draft {
+  note: string;
+  comment: string;
+  /** The retry key of the comment being sent: kept until it is confirmed, dropped when the text changes. */
+  commentKey: string | null;
+  title: string;
+  description: string;
+  /** The title and description the edit started from: what `edit_from_view` compares against. */
+  base: { title: string; description: string } | null;
+}
 
 const keyOf = (item: Item): string => `${item.ref.kind}:${item.ref.id}`;
 
@@ -472,7 +518,8 @@ async function readDetail(host: ViewHost, item: Item): Promise<void> {
     const result = await host.callTool("show_ticket", { ref: item.issue.identifier, ...ws(host) });
     state.pending.delete(`read:${key}`);
     const ticket = result.isError ? null : readTicket(result);
-    state.details.set(key, ticket ? { state: "read", ticket, at: ticket.asOf ?? new Date().toISOString() } : { state: "denied", why: refusal(result) });
+    if (ticket) adopt(key, ticket);
+    else state.details.set(key, { state: "denied", why: refusal(result) });
   } catch (error) {
     state.pending.delete(`read:${key}`);
     state.details.set(key, { state: "denied", why: errorText(error) });
@@ -517,6 +564,215 @@ async function openLink(host: ViewHost, url: string): Promise<void> {
     if (!opened) say(host, `The host did not open the link. Copy it instead: ${url}`, "error");
   } catch (error) {
     say(host, `The host did not open the link (${errorText(error)}). Copy it instead: ${url}`, "error");
+  }
+}
+
+// ---------- a person's writes ----------
+
+const APPROVE_TOOL = "approve_gate_from_view";
+const SEND_BACK_TOOL = "request_changes_from_view";
+
+function draftFor(key: string): Draft {
+  let draft = state.drafts.get(key);
+  if (!draft) {
+    draft = { note: "", comment: "", commentKey: null, title: "", description: "", base: null };
+    state.drafts.set(key, draft);
+  }
+  return draft;
+}
+
+/** A fresh retry key for one comment (random; the frame may not be a secure context, so no randomUUID). */
+function retryKey(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return `thread-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** The refusal's error code, from its `ERROR(<code>):` prefix. */
+function refusalCode(result: CallToolResult): string | null {
+  return /^ERROR\(([^)]*)\)/.exec(resultText(result))?.[1] ?? null;
+}
+
+const nowTime = (host: ViewHost): string => clockTime(new Date().toISOString(), host);
+
+/**
+ * The ticket as an answer or a read now has it: its page shows it, and its row in the list is
+ * updated in place (title, status, gate), so Back shows what the person just did. The row keeps
+ * its place until a refresh; what changed for it is untouched.
+ */
+function adopt(key: string, ticket: TicketRead): void {
+  state.details.set(key, { state: "read", ticket, at: ticket.asOf ?? new Date().toISOString() });
+  state.staleGate.delete(key);
+  if (state.compose?.key === key && state.compose.mode === "edit") {
+    // A fresh read under an open edit: the edit now starts from what is there; the typing stays.
+    draftFor(key).base = { title: ticket.title, description: ticket.description ?? "" };
+  }
+  const index = state.items.findIndex((candidate) => keyOf(candidate) === key);
+  const item = state.items[index];
+  if (!item?.issue) return;
+  const gate = ticket.gate;
+  state.items[index] = {
+    ...item,
+    issue: {
+      ...item.issue,
+      title: ticket.title,
+      status: ticket.status.id ?? item.issue.status,
+      statusCategory: ticket.status.category,
+      gate: gate ? { state: gate.state, owner: gate.owner, requestedBy: gate.requestedBy, resolvedBy: gate.resolvedBy ?? null } : null,
+    },
+    needsYou: gate?.state === "pending" ? item.needsYou : item.needsYou.filter((need) => need !== "gate"),
+  };
+}
+
+/** `Approved by Mira Lane`, `Sent back by …`: the gate as a ticket now has it. */
+function gateWords(gate: TicketRead["gate"]): string {
+  if (!gate) return "it has no gate now";
+  const by = gate.resolvedBy ? ` by ${gate.resolvedBy}` : "";
+  return gate.state === "approved" ? `it was approved${by}` : gate.state === "changes_requested" ? `it was sent back${by}` : `it is ${words(gate.state)}`;
+}
+
+/** Approve, or send back with the note: once, against the pending gate the card showed. */
+async function decide(host: ViewHost, item: Item, tool: typeof APPROVE_TOOL | typeof SEND_BACK_TOOL): Promise<void> {
+  const key = keyOf(item);
+  const identifier = item.issue?.identifier;
+  const pendingKey = `decide:${key}`;
+  if (!identifier || state.pending.has(pendingKey) || !canCall(host)) return;
+  const approve = tool === APPROVE_TOOL;
+  const draft = draftFor(key);
+  const note = draft.note.trim();
+  if (!approve && note === "") return;
+  const kept = approve ? "" : " Your note is kept.";
+  state.pending.add(pendingKey);
+  say(host, approve ? `Asking the host to approve the gate on ${identifier}…` : `Asking the host to send ${identifier} back…`);
+  try {
+    if (state.uncertain.has(pendingKey)) {
+      // The last answer was lost: read what stands before deciding again.
+      const read = await host.callTool("show_ticket", { ref: identifier, ...ws(host) }).catch(() => null);
+      const ticket = read && !read.isError ? readTicket(read) : null;
+      if (ticket) {
+        adopt(key, ticket);
+        if (ticket.gate?.state !== "pending") {
+          state.pending.delete(pendingKey);
+          state.uncertain.delete(pendingKey);
+          if (state.compose?.key === key && state.compose.mode === "send-back") state.compose = null;
+          if (ticket.gate) state.outcomes.set(key, { kind: "decision", text: `${ticket.gate.state === "approved" ? "Approved" : "Sent back"}${ticket.gate.resolvedBy ? ` by ${ticket.gate.resolvedBy}` : ""}` });
+          say(host, `${identifier}'s gate is no longer pending: ${gateWords(ticket.gate)}. Nothing more was sent.${kept}`);
+          return;
+        }
+      }
+      // Still pending, or the read failed: the decision below names the pending gate, so it
+      // cannot land twice either way.
+    }
+    const result = await host.callTool(tool, {
+      ref: identifier,
+      view: "thread",
+      expected_gate_state: "pending",
+      ...(approve ? {} : { comment: note }),
+      ...ws(host),
+    });
+    state.pending.delete(pendingKey);
+    state.uncertain.delete(pendingKey);
+    if (result.isError) {
+      // Decided since the card read it: its buttons go until the ticket is read again.
+      if (refusalCode(result) === "conflict") state.staleGate.add(key);
+      say(host, `${sentence(refusal(result))}${refusalCode(result) === "conflict" ? " Refresh to see it as it stands." : " Nothing was changed."}${kept}`, "error");
+      return;
+    }
+    const decision = isRecord(result.structuredContent) && isRecord(result.structuredContent.decision) ? result.structuredContent.decision : {};
+    const by = typeof decision.by === "string" && decision.by !== "" ? decision.by : null;
+    if (!approve) draft.note = "";
+    if (state.compose?.key === key && state.compose.mode !== "edit") state.compose = null;
+    state.outcomes.set(key, { kind: "decision", text: `${approve ? "Approved" : "Sent back"}${by ? ` by ${by}` : ""} · ${nowTime(host)} · from the thread` });
+    const ticket = readTicket(result);
+    if (ticket) adopt(key, ticket);
+    else state.staleGate.add(key);
+    say(host, `${approve ? `Approved ${identifier}.` : `Sent ${identifier} back with your note.`}${by ? ` Recorded as ${by}.` : ""} Rows keep their place until you refresh.`);
+  } catch (error) {
+    state.pending.delete(pendingKey);
+    state.uncertain.add(pendingKey);
+    say(
+      host,
+      `${approve ? "Approve" : "Send back"} was not confirmed: ${sentence(errorText(error))}${kept} Trying again reads ${identifier} first, so it is never decided twice.`,
+      "error",
+    );
+  }
+}
+
+/** Post the person's comment once: its retry key makes a repeat after a lost answer a replay. */
+async function postComment(host: ViewHost, item: Item): Promise<void> {
+  const key = keyOf(item);
+  const identifier = item.issue?.identifier;
+  const pendingKey = `comment:${key}`;
+  const draft = draftFor(key);
+  const body = draft.comment.trim();
+  if (!identifier || body === "" || state.pending.has(pendingKey) || !canCall(host)) return;
+  draft.commentKey ??= retryKey();
+  state.pending.add(pendingKey);
+  say(host, `Asking the host to post your comment on ${identifier}…`);
+  try {
+    const result = await host.callTool("comment_from_view", { ref: identifier, body, idempotency_key: draft.commentKey, view: "thread", ...ws(host) });
+    state.pending.delete(pendingKey);
+    if (result.isError) {
+      say(host, `${sentence(refusal(result))} Your comment is kept.`, "error");
+      return;
+    }
+    const answer = isRecord(result.structuredContent) ? result.structuredContent : {};
+    const by = typeof answer.by === "string" && answer.by !== "" ? answer.by : null;
+    Object.assign(draft, { comment: "", commentKey: null });
+    if (state.compose?.key === key && state.compose.mode === "comment") state.compose = null;
+    const ticket = readTicket(result);
+    if (ticket) adopt(key, ticket);
+    state.outcomes.set(key, { kind: "comment", text: `Commented${by ? ` as ${by}` : ""} · ${nowTime(host)}` });
+    say(host, answer.replayed === true ? `Your comment on ${identifier} had already been posted; it was not posted twice.` : `Commented on ${identifier}${by ? ` as ${by}` : ""}.`);
+  } catch (error) {
+    state.pending.delete(pendingKey);
+    say(host, `Your comment was not confirmed: ${sentence(errorText(error))} It is kept; Comment again sends it once, never twice.`, "error");
+  }
+}
+
+/** Save the title and description against what the edit started from. */
+async function saveEdit(host: ViewHost, item: Item): Promise<void> {
+  const key = keyOf(item);
+  const identifier = item.issue?.identifier;
+  const pendingKey = `edit:${key}`;
+  const draft = draftFor(key);
+  const base = draft.base;
+  if (!identifier || base === null || state.pending.has(pendingKey) || !canCall(host)) return;
+  const patch: Record<string, string> = {};
+  if (draft.title.trim() !== base.title.trim()) patch.title = draft.title.trim();
+  if (draft.description.trim() !== base.description.trim()) patch.description = draft.description.trim();
+  if (draft.title.trim() === "") {
+    say(host, "A title cannot be empty.", "error");
+    return;
+  }
+  if (Object.keys(patch).length === 0) {
+    state.compose = null;
+    say(host, "Nothing changed; nothing was saved.");
+    return;
+  }
+  state.pending.add(pendingKey);
+  say(host, `Asking the host to save ${identifier}…`);
+  try {
+    const result = await host.callTool("edit_from_view", { ref: identifier, ...patch, base: { title: base.title, description: base.description }, view: "thread", ...ws(host) });
+    state.pending.delete(pendingKey);
+    if (result.isError) {
+      const stale = refusalCode(result) === "conflict";
+      say(host, `${sentence(refusal(result))}${stale ? " Your edit is kept: refresh this item (the time above) to see theirs, then save again." : " Your edit is kept."}`, "error");
+      return;
+    }
+    const answer = isRecord(result.structuredContent) ? result.structuredContent : {};
+    const by = typeof answer.by === "string" && answer.by !== "" ? answer.by : null;
+    const changed = Array.isArray(answer.changed) ? answer.changed.filter((field): field is string => typeof field === "string") : [];
+    state.compose = null;
+    draft.base = null;
+    const ticket = readTicket(result);
+    if (ticket) adopt(key, ticket);
+    state.outcomes.set(key, { kind: "edit", text: `Edited${by ? ` by ${by}` : ""} · ${nowTime(host)}` });
+    say(host, changed.length === 0 ? `${identifier} already read that way; nothing was written again.` : `Saved the ${changed.join(" and ")} of ${identifier}${by ? ` as ${by}` : ""}.`);
+    root.querySelector<HTMLElement>('[data-action="edit"]')?.focus({ preventScroll: true });
+  } catch (error) {
+    state.pending.delete(pendingKey);
+    say(host, `Your edit was not confirmed: ${sentence(errorText(error))} It is kept; Save again writes it once, and a save that already landed is not written twice.`, "error");
   }
 }
 
@@ -641,7 +897,12 @@ function rowMeta(item: Item): Array<Node | string> {
     return parts;
   }
   const issue = item.issue!;
-  if (item.needsYou.includes("gate") && issue.gate) {
+  const outcome = state.outcomes.get(keyOf(item));
+  if (outcome) add(h("strong", { "data-outcome": outcome.kind }, outcome.text));
+  if (outcome?.kind === "decision") {
+    // Decided here: what it is now, not what it waited on.
+    add(words(issue.status));
+  } else if (item.needsYou.includes("gate") && issue.gate) {
     add(h("strong", {}, "Approval"));
     parts.push(` waiting on ${issue.gate.owner ?? "a person"}${issue.gate.requestedBy ? `, asked by ${issue.gate.requestedBy}` : ""}`);
   } else if (item.needsYou.includes("questions") && item.openQuestions) {
@@ -691,6 +952,7 @@ function rowFor(host: ViewHost, item: Item, index: number, groupKey: string): HT
   link.addEventListener("click", () => inspect(host, item));
   const act: Array<HTMLElement | SVGSVGElement> = [];
   if (item.missing && savedThread() && canCall(host)) act.push(stopButton(host, item));
+  if (canApprove(host, item)) act.push(approveButton(host, item));
   act.push(icon("right", "view-icon view-chevron"));
   return h(
     "li",
@@ -708,6 +970,32 @@ function rowFor(host: ViewHost, item: Item, index: number, groupKey: string): HT
     h("p", { class: "view-row-meta" }, ...rowMeta(item)),
     h("div", { class: "view-row-act" }, ...act),
   );
+}
+
+/** A gate this card can decide: pending as last read, no refusal since, and a host that calls tools. */
+function canApprove(host: ViewHost, item: Item): boolean {
+  const key = keyOf(item);
+  const detail = state.details.get(key);
+  const gate = detail?.state === "read" ? detail.ticket.gate : item.issue?.gate;
+  return canCall(host) && !state.staleGate.has(key) && item.needsYou.includes("gate") && gate?.state === "pending";
+}
+
+function approveButton(host: ViewHost, item: Item): HTMLButtonElement {
+  const identifier = item.issue!.identifier;
+  const button = h(
+    "button",
+    {
+      class: "view-button view-button-primary",
+      type: "button",
+      "data-action": "approve",
+      "aria-label": `Approve the gate on ${identifier}`,
+      title: `Approve the gate on ${identifier}. The host asks first; it is recorded under your name on this machine, else the gate's owner.`,
+    },
+    "Approve",
+  );
+  button.disabled = state.pending.has(`decide:${keyOf(item)}`);
+  button.addEventListener("click", () => void decide(host, item, APPROVE_TOOL));
+  return button;
 }
 
 function stopButton(host: ViewHost, item: Item, label = "Stop tracking"): HTMLButtonElement {
@@ -1082,6 +1370,243 @@ function ticketSections(detail: Detail | undefined): Array<HTMLElement | null> {
   return out;
 }
 
+/** Who a click is recorded under, as the page says it before the person clicks. */
+function recordedAs(ticket: TicketRead): string {
+  if (ticket.person) return `Your click is recorded as ${ticket.person}.`;
+  return ticket.gate ? `Your click is recorded as ${ticket.gate.owner}, the gate's owner: no name is set on this machine.` : "";
+}
+
+/** A comment or an edit from the card needs the person's name on this machine; without it, say how. */
+function canWrite(host: ViewHost, ticket: TicketRead): boolean {
+  return canCall(host) && typeof ticket.person === "string" && ticket.person !== "" && ticket.comments !== undefined;
+}
+
+/** The pending gate's Approve, Request changes and Comment, or the note form a send-back opens. */
+function decisionControls(host: ViewHost, item: Item, ticket: TicketRead): HTMLElement[] {
+  if (!canApprove(host, item) || ticket.actions?.approve === false) return [];
+  const key = keyOf(item);
+  const busy = state.pending.has(`decide:${key}`);
+  const detail = recordedAs(ticket);
+  const said = detail ? h("p", { class: "view-band-detail", "data-recorded-as": "" }, detail) : null;
+  const compose = state.compose?.key === key ? state.compose : null;
+  if (compose?.mode === "send-back") {
+    const draft = draftFor(key);
+    const field = h("textarea", {
+      class: "view-field",
+      rows: "3",
+      "aria-label": "Note for the next agent",
+      placeholder: "What should change? This becomes a comment on the ticket.",
+      "data-focus-key": `note:${key}`,
+    });
+    field.value = draft.note;
+    field.disabled = busy;
+    const send = h("button", { class: "view-button view-button-primary", type: "button", "data-action": "send-back" }, busy ? "Sending…" : "Send back");
+    const cancel = h("button", { class: "view-button", type: "button", "data-action": "cancel-send-back" }, "Cancel");
+    send.disabled = busy || draft.note.trim() === "";
+    cancel.disabled = busy;
+    field.addEventListener("input", () => {
+      draft.note = field.value;
+      send.disabled = state.pending.has(`decide:${key}`) || field.value.trim() === "";
+    });
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") cancel.click();
+    });
+    send.addEventListener("click", () => void decide(host, item, SEND_BACK_TOOL));
+    cancel.addEventListener("click", () => {
+      state.compose = null;
+      draw(host);
+      root.querySelector<HTMLElement>('[data-action="request-changes"]')?.focus({ preventScroll: true });
+    });
+    return [h("p", { class: "view-band-line" }, h("span", {}, h("strong", {}, "Request changes"), ` · the note becomes a comment${ticket.assignee ? ` for ${ticket.assignee}` : ""}`)), field, h("div", { class: "view-buttons" }, send, cancel), said ?? h("span", { hidden: "" })];
+  }
+  if (compose?.mode === "comment" && compose.at === "band") return [commentForm(host, item, ticket), said ?? h("span", { hidden: "" })];
+  const approve = approveButton(host, item);
+  const request = h("button", { class: "view-button", type: "button", "data-action": "request-changes" }, "Request changes");
+  request.disabled = busy || ticket.actions?.requestChanges === false;
+  request.addEventListener("click", () => {
+    state.compose = { key, mode: "send-back" };
+    state.note = "";
+    draw(host);
+    root.querySelector<HTMLTextAreaElement>(`[data-focus-key="note:${CSS.escape(key)}"]`)?.focus();
+  });
+  const buttons: HTMLElement[] = [approve, request];
+  if (canWrite(host, ticket)) {
+    const comment = h("button", { class: "view-button view-button-quiet", type: "button", "data-action": "comment-band" }, "Comment");
+    comment.addEventListener("click", () => openComment(host, key, "band"));
+    buttons.push(comment);
+  }
+  return [h("div", { class: "view-buttons" }, ...buttons), said ?? h("span", { hidden: "" })];
+}
+
+function openComment(host: ViewHost, key: string, at: "band" | "foot"): void {
+  state.compose = { key, mode: "comment", at };
+  state.note = "";
+  draw(host);
+  root.querySelector<HTMLTextAreaElement>(`[data-focus-key="comment:${CSS.escape(key)}"]`)?.focus();
+}
+
+function commentForm(host: ViewHost, item: Item, ticket: TicketRead): HTMLElement {
+  const key = keyOf(item);
+  const draft = draftFor(key);
+  const busy = state.pending.has(`comment:${key}`);
+  const field = h("textarea", { class: "view-field", rows: "2", "aria-label": `Comment on ${ticket.identifier}`, placeholder: "Add a comment", "data-focus-key": `comment:${key}` });
+  field.value = draft.comment;
+  field.disabled = busy;
+  const post = h("button", { class: "view-button view-button-primary", type: "button", "data-action": "post-comment" }, busy ? "Posting…" : "Comment");
+  const cancel = h("button", { class: "view-button", type: "button", "data-action": "cancel-comment" }, "Cancel");
+  post.disabled = busy || draft.comment.trim() === "";
+  cancel.disabled = busy;
+  field.addEventListener("input", () => {
+    // Other words are another comment: the retry key belongs to the text it was sent with.
+    if (field.value.trim() !== draft.comment.trim()) draft.commentKey = null;
+    draft.comment = field.value;
+    post.disabled = state.pending.has(`comment:${key}`) || field.value.trim() === "";
+  });
+  field.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") cancel.click();
+  });
+  post.addEventListener("click", () => void postComment(host, item));
+  cancel.addEventListener("click", () => {
+    const at = state.compose?.at;
+    state.compose = null;
+    draw(host);
+    root.querySelector<HTMLElement>(`[data-action="${at === "band" ? "comment-band" : "comment"}"]`)?.focus({ preventScroll: true });
+  });
+  const gatePending = ticket.gate?.state === "pending";
+  return h(
+    "div",
+    { class: "thread-compose", "data-compose": "comment" },
+    h("p", { class: "view-band-line" }, icon("plus"), h("span", {}, h("strong", {}, "Comment"), ` · recorded as ${ticket.person ?? "you"}${gatePending ? "; the gate stays pending" : ""}`)),
+    field,
+    h("div", { class: "view-buttons" }, post, cancel),
+  );
+}
+
+function editForm(host: ViewHost, item: Item, ticket: TicketRead): HTMLElement {
+  const key = keyOf(item);
+  const draft = draftFor(key);
+  const busy = state.pending.has(`edit:${key}`);
+  const title = h("input", { class: "view-field", type: "text", "aria-label": "Title", "data-focus-key": `edit-title:${key}`, autocomplete: "off" });
+  title.value = draft.title;
+  const description = h("textarea", { class: "view-field", rows: "5", "aria-label": "Description", placeholder: "No description yet", "data-focus-key": `edit-description:${key}` });
+  description.value = draft.description;
+  title.disabled = busy;
+  description.disabled = busy;
+  const save = h("button", { class: "view-button view-button-primary", type: "button", "data-action": "save-edit" }, busy ? "Saving…" : "Save");
+  const cancel = h("button", { class: "view-button", type: "button", "data-action": "cancel-edit" }, "Cancel");
+  save.disabled = busy || draft.title.trim() === "";
+  cancel.disabled = busy;
+  title.addEventListener("input", () => {
+    draft.title = title.value;
+    save.disabled = state.pending.has(`edit:${key}`) || title.value.trim() === "";
+  });
+  description.addEventListener("input", () => {
+    draft.description = description.value;
+  });
+  for (const field of [title, description] as HTMLElement[]) {
+    field.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancel.click();
+      else if (event.key === "Enter" && field === title) {
+        event.preventDefault();
+        save.click();
+      }
+    });
+  }
+  save.addEventListener("click", () => void saveEdit(host, item));
+  cancel.addEventListener("click", () => {
+    state.compose = null;
+    draft.base = null;
+    draw(host);
+    root.querySelector<HTMLElement>('[data-action="edit"]')?.focus({ preventScroll: true });
+  });
+  return h(
+    "section",
+    { class: "thread-compose", "data-compose": "edit", "aria-label": `Edit ${ticket.identifier}` },
+    h("label", { class: "thread-label" }, "Title", title),
+    h("label", { class: "thread-label" }, "Description", description),
+    h("div", { class: "view-buttons" }, save, cancel),
+    h("p", { class: "view-band-detail" }, `Recorded as ${ticket.person ?? "you"}. If somebody changes it first, nothing is overwritten.`),
+  );
+}
+
+/** The ticket's description, folded: it opens without a call. */
+function descriptionSection(ticket: TicketRead): HTMLElement | null {
+  if (!ticket.description) return null;
+  const preview = ticket.description.replace(/\s+/g, " ").trim();
+  return disclosure({
+    key: `description:${ticket.identifier}`,
+    open: state.open,
+    attributes: { "data-description": "" },
+    summary: ["Description", h("span", { class: "view-aside" }, preview.length > 60 ? `${preview.slice(0, 59)}…` : preview)],
+    body: h("div", { class: "view-more-body" }, h("p", { class: "thread-text" }, ticket.description)),
+  });
+}
+
+/** The newest comments the card holds, folded, oldest first; the rest are in Staple. */
+function commentsSection(host: ViewHost, ticket: TicketRead): HTMLElement | null {
+  const comments = ticket.comments;
+  if (!comments || comments.total === 0) return null;
+  const latest = comments.latest[comments.latest.length - 1];
+  return disclosure({
+    key: `comments:${ticket.identifier}`,
+    open: state.open,
+    attributes: { "data-comments": String(comments.total) },
+    summary: [
+      "Comments",
+      h("span", { class: "view-count" }, String(comments.total)),
+      latest ? h("span", { class: "view-aside" }, `latest from ${latest.author} · ${clockTime(latest.at, host)}`) : null,
+    ],
+    body: h(
+      "div",
+      { class: "view-more-body" },
+      comments.total > comments.latest.length ? h("p", { class: "view-note" }, `${comments.total - comments.latest.length} earlier comment${comments.total - comments.latest.length === 1 ? "" : "s"} in Staple.`) : null,
+      h(
+        "ul",
+        { class: "thread-comments" },
+        ...comments.latest.map((comment) =>
+          h(
+            "li",
+            { "data-comment": comment.id },
+            h("p", { class: "thread-comment-by" }, h("strong", {}, comment.author), ` · ${formatAt(comment.at, host, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`),
+            h("p", { class: "thread-text" }, comment.body, comment.truncated ? h("span", { class: "view-muted" }, " … (cut here; the whole comment is in Staple)") : null),
+          ),
+        ),
+      ),
+    ),
+  });
+}
+
+/** Comment and Edit at the foot of a ticket's page, or why they are not offered. */
+function writeButtons(host: ViewHost, item: Item, ticket: TicketRead): HTMLElement[] {
+  if (!canCall(host) || ticket.comments === undefined) return [];
+  if (!canWrite(host, ticket)) {
+    return [h("p", { class: "view-band-detail", "data-needs-name": "" }, 'A comment or edit from this card is recorded under your name. Set it once: staple config set humanName "Your Name".')];
+  }
+  const key = keyOf(item);
+  const out: HTMLElement[] = [];
+  const commenting = state.compose?.key === key && state.compose.mode === "comment";
+  if (!commenting) {
+    const comment = h("button", { class: "view-button", type: "button", "data-action": "comment" }, "Comment");
+    comment.addEventListener("click", () => openComment(host, key, item.needsYou.includes("gate") && canApprove(host, item) ? "band" : "foot"));
+    out.push(comment);
+  }
+  // An idea's title and brief are edited in its plan; this card edits tickets.
+  if (ticket.kind.id !== "idea") {
+    const edit = h("button", { class: "view-button", type: "button", "data-action": "edit", title: `Edit the title or description of ${ticket.identifier}. The host asks first.` }, "Edit");
+    edit.addEventListener("click", () => {
+      const draft = draftFor(key);
+      // Reopening an edit a refusal or a lost answer left keeps what was typed.
+      if (draft.base === null) Object.assign(draft, { title: ticket.title, description: ticket.description ?? "", base: { title: ticket.title, description: ticket.description ?? "" } });
+      state.compose = { key, mode: "edit" };
+      state.note = "";
+      draw(host);
+      root.querySelector<HTMLInputElement>(`[data-focus-key="edit-title:${CSS.escape(key)}"]`)?.focus();
+    });
+    out.push(edit);
+  }
+  return out;
+}
+
 function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
   const key = keyOf(item);
   const detail = state.details.get(key);
@@ -1163,6 +1688,7 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
   if (item.issue?.gate && item.needsYou.includes("gate")) {
     const gate = item.issue.gate;
     needs.push(h("p", { class: "view-band-line" }, mark("gate", "decision", null), h("span", {}, h("strong", {}, "Approval"), ` waiting on ${gate.owner ?? "a person"}${gate.requestedBy ? `, asked by ${gate.requestedBy}` : ""}.`)));
+    if (ticket) needs.push(...decisionControls(host, item, ticket));
   }
   if (item.needsYou.includes("review")) needs.push(h("p", { class: "view-band-line" }, mark("review", "decision", null), h("span", {}, h("strong", {}, "Review"), " waiting.")));
   if (item.openQuestions && item.openQuestions.count > 0) {
@@ -1173,6 +1699,22 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
     );
   }
   if (needs.length > 0) blocks.push(h("div", { class: "view-band", "data-tone": "warning", "data-needs": item.needsYou.join(",") }, ...needs));
+  const outcome = state.outcomes.get(key);
+  if (ticket && outcome?.kind === "decision" && ticket.decision) {
+    const decision = ticket.decision;
+    blocks.push(
+      h(
+        "div",
+        { class: "view-band", "data-tone": decision.state === "approved" ? "success" : undefined, "data-decided": decision.state, role: "status" },
+        h(
+          "p",
+          { class: "view-band-line" },
+          icon(decision.state === "approved" ? "check" : "gate"),
+          h("span", {}, h("strong", {}, decision.state === "approved" ? "Gate approved" : "Changes requested"), `${decision.by ? ` by ${decision.by}` : ""}${decision.via ? ` · from ${decision.via === "thread" ? "the thread" : words(decision.via)}` : ""} · ${clockTime(decision.at, host)}`),
+        ),
+      ),
+    );
+  }
 
   if (item.changes.length > 0) {
     const acked = state.acked.has(key);
@@ -1224,6 +1766,10 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
   }
   if (detail?.state === "reading") blocks.push(h("p", { class: "view-note", role: "status", "data-reading": "" }, `Reading ${nameOf(item)} through the host…`));
   blocks.push(...ticketSections(detail));
+  if (ticket) blocks.push(descriptionSection(ticket), commentsSection(host, ticket));
+  if (ticket && state.compose?.key === key && state.compose.mode === "comment" && state.compose.at !== "band") blocks.push(commentForm(host, item, ticket));
+  const editing = ticket !== null && state.compose?.key === key && state.compose.mode === "edit";
+  const writes = ticket && !editing ? writeButtons(host, item, ticket) : [];
 
   return h(
     "article",
@@ -1232,13 +1778,14 @@ function drawItem(card: Card, host: ViewHost, item: Item): HTMLElement {
     ...(state.tornDown || host.canCallTools === false ? strips(card, host) : []),
     title ? h("h2", { class: "card-title", "data-item-title": "" }, title) : null,
     meta.length > 0 ? h("p", { class: "card-meta" }, ...meta.map((part) => (typeof part === "string" ? h("span", {}, part) : part))) : null,
+    editing ? editForm(host, item, ticket!) : null,
     ...blocks,
     // A band that already offers Stop tracking and Back leaves the footer to the note alone.
     item.missing || detail?.state === "denied"
       ? state.note
         ? h("footer", { class: "card-foot" }, noteElement())
         : null
-      : h("footer", { class: "card-foot" }, noteElement(), h("div", { class: "view-buttons" }, stop, backAgain())),
+      : h("footer", { class: "card-foot" }, noteElement(), h("div", { class: "view-buttons" }, ...writes, stop, backAgain())),
   );
 }
 
@@ -1260,6 +1807,9 @@ function render(card: Card, host: ViewHost): void {
     state.items = [...card.items];
     state.page = { total: card.page.total, next: card.page.next };
     state.acked.clear();
+    // The snapshot now says what the person's writes did; its rows replace the patched ones.
+    state.outcomes.clear();
+    state.staleGate.clear();
   }
   draw(host);
 }

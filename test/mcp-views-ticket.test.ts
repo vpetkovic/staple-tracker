@@ -215,6 +215,8 @@ describe("the ticket card over MCP", () => {
       "Attempt #1 by pat: running.",
       "Branch fix/payment-retry (base 9c41d07).",
       expect.stringMatching(/^Estimate 3h, ran \d+s\.$/),
+      // The newest comment, so a reader without the card sees the latest word too.
+      expect.stringMatching(/^1 comment; latest from pat at \d{4}-\d\d-\d\d \d\d:\d\d: “Branch pointer: branch fix\/payment-retry, base 9c41d07\.”$/),
       "Done when:",
       "  [ ] Retried once after 30 seconds",
       "  [ ] One clear message",

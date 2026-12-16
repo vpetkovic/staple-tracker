@@ -227,7 +227,7 @@ describe("the ticket card's comments, description and person", () => {
     expect(ticket.comments.latest.at(-1)!.body).toHaveLength(2000);
     expect(ticket.person).toBe("Mira Lane");
     expect(ticket.description).toBeNull();
-    expect(text(result)).toMatch(/7 comments; latest from codex at .*: “x+…”\./);
+    expect(text(result)).toMatch(/7 comments; latest from codex at .*: “x+…”$/m);
     const plain = await call("show_ticket", { ref: refs.plain });
     expect(text(plain)).toContain("Description: Back off 1s, 2s, 4s.");
   });

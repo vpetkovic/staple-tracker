@@ -334,7 +334,7 @@ export function ticketCardText(card: TicketCard): string {
   if (card.comments.total > 0) {
     const latest = card.comments.latest[card.comments.latest.length - 1];
     lines.push(
-      `${card.comments.total} comment${card.comments.total === 1 ? "" : "s"}${latest ? `; latest from ${latest.author} at ${latest.at.slice(0, 16).replace("T", " ")}: “${oneLine(latest.body, 200)}”` : ""}.`,
+      `${card.comments.total} comment${card.comments.total === 1 ? "" : "s"}${latest ? `; latest from ${latest.author} at ${latest.at.slice(0, 16).replace("T", " ")}: “${oneLine(latest.body, 200)}”` : "."}`,
     );
   }
   if (card.criteria.length > 0) {

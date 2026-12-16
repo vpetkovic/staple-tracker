@@ -179,6 +179,62 @@
   border-top: 1px solid var(--view-border);
 }
 
+/* A person's own forms on a ticket's page: a comment, an edit. Plain, not tinted: they are the person's, not a request. */
+.thread-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.thread-item > .thread-compose {
+  padding-top: 10px;
+  border-top: 1px solid var(--view-border);
+}
+
+.view-band .thread-compose .view-band-line {
+  font-size: inherit;
+}
+
+.thread-label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--view-text-muted);
+}
+
+/* Words a person wrote, as they wrote them. */
+.thread-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.thread-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thread-comments li + li {
+  padding-top: 8px;
+  border-top: 1px solid var(--view-border);
+}
+
+.thread-comment-by {
+  font-size: 12px;
+  color: var(--view-text-muted);
+}
+
+.thread-comment-by strong {
+  color: var(--view-text);
+  font-weight: 600;
+}
+
+.card-foot .view-buttons > .view-band-detail {
+  flex-basis: 100%;
+}
+
 /* Touch: the row-wide target and the icon button keep a 44px area. */
 @media (pointer: coarse) {
   .view-button-icon {
