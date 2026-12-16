@@ -16,9 +16,10 @@
  *      destination that is not configured picks nothing either, so a reader who asked for the
  *      tailnet is never quietly sent to a loopback address.
  *
- * Every address reaches the agent's context, so a base keeps only its scheme, host, port, path
- * and the approved routing field `view`: no user name or password, no fragment, no token, no
- * signed query.
+ * Every address reaches the agent's context, so a base keeps only its scheme, host, port, a
+ * plain path (segments of letters, digits and `.`, `_`, `~`, `-`; a proxy prefix at most) and the
+ * approved routing field `view`: no user name or password, no fragment, no token, no signed query,
+ * and no path parameter or escape that could carry one.
  */
 
 /** Which destination an option is. `configured` is the one `STAPLE_UI_URL` names. */
@@ -61,12 +62,16 @@ export interface UiDestinationInputs {
 
 const OFF_WORDS = /^(?:off|none|false|0)$/i;
 
+/** A path a base may have: `/`, or plain segments. No `;` parameter, no `%` escape, no `=` or `@`. */
+const PLAIN_PATH = /^(?:\/[A-Za-z0-9._~-]+)*\/?$/;
+
 /** The query fields a base may keep: the web UI's view word, nothing that could carry a secret. */
 const ROUTING_FIELDS: Record<string, RegExp> = { view: /^[a-z][a-z-]{0,39}$/i };
 
 /** True for a host that names the computer it is opened on: localhost, 127/8, ::1, 0.0.0.0, ::. */
 export function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  // `localhost.` is localhost: a fully qualified name's trailing dot changes nothing.
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (host === "::1" || host === "::" || host === "0.0.0.0") return true;
   if (/^127(?:\.\d{1,3}){3}$/.test(host)) return true;
@@ -76,8 +81,9 @@ export function isLoopbackHost(hostname: string): boolean {
 }
 
 /**
- * A web UI base the card may carry, or null when `raw` is not an http(s) address. Drops the
- * user name and password, the fragment and every query field but a well-formed `view`.
+ * A web UI base the card may carry, or null when `raw` is not an http(s) address with a plain
+ * path. Drops the user name and password, the fragment and every query field but a well-formed
+ * `view`.
  */
 export function sanitizeUiBase(raw: string): string | null {
   let url: URL;
@@ -87,7 +93,7 @@ export function sanitizeUiBase(raw: string): string | null {
     return null;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  if (url.hostname === "") return null;
+  if (url.hostname === "" || url.port === "0" || !PLAIN_PATH.test(url.pathname)) return null;
   url.username = "";
   url.password = "";
   url.hash = "";
@@ -102,8 +108,9 @@ export function sanitizeUiBase(raw: string): string | null {
 
 /**
  * Why `value` cannot be the tailnet base, or null when it can (empty means none). Stricter
- * than `sanitizeUiBase`: a stored address is refused rather than quietly trimmed, so what
- * `config show` prints is what the card links to.
+ * than `sanitizeUiBase`: a stored address is refused rather than quietly trimmed, and it must be
+ * written the way the card writes it, so what `config show` prints is what the card links to.
+ * The sentence never repeats the value.
  */
 export function tailnetUrlProblem(value: string): string | null {
   if (value === "") return null;
@@ -116,10 +123,13 @@ export function tailnetUrlProblem(value: string): string | null {
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return "an http:// or https:// address";
   if (url.hostname === "") return "an address with a host";
+  if (url.port === "0") return "an address with a usable port";
   if (url.username !== "" || url.password !== "") return "an address without a user name or password (the browser signs in)";
   if (url.search !== "" || value.includes("?")) return "an address without a query (no token or signed parameters)";
   if (url.hash !== "" || value.includes("#")) return "an address without a fragment";
+  if (!PLAIN_PATH.test(url.pathname)) return "an address whose path is plain segments (letters, digits, . _ ~ -), with no ; parameter or % escape";
   if (isLoopbackHost(url.hostname)) return "an address other computers can reach (not localhost or 127.0.0.1; that is the local destination)";
+  if (url.href !== value) return `written as the card writes it: ${url.href}`;
   return null;
 }
 

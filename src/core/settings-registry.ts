@@ -77,7 +77,15 @@ export type SettingSensitivity = "normal" | "sensitive";
 export type SettingSchema =
   | { type: "boolean" }
   | { type: "integer"; min?: number; max?: number }
-  | { type: "string"; pattern?: RegExp; patternHint?: string; /** A structured string: why the value is unacceptable, or null. */ validate?: (value: string) => string | null }
+  | {
+      type: "string";
+      pattern?: RegExp;
+      patternHint?: string;
+      /** A structured string: why the value is unacceptable, or null. */
+      validate?: (value: string) => string | null;
+      /** A refusal never repeats the value: a rejected one may hold a credential, and refusals reach MCP results. */
+      quiet?: true;
+    }
   | { type: "enum"; values: readonly string[] }
   | { type: "kindAppearance" }
   /**
@@ -549,7 +557,12 @@ const definitions: SettingDefinition[] = [
     key: "machine.tailnetUrl",
     category: "machine",
     scope: "global",
-    schema: { type: "string", validate: tailnetUrlProblem, patternHint: "empty, or an http(s) address other computers on your tailnet reach, without a token, query or fragment" },
+    schema: {
+      type: "string",
+      validate: tailnetUrlProblem,
+      patternHint: "empty, or an http(s) address other computers on your tailnet reach, without a token, query or fragment",
+      quiet: true,
+    },
     default: "",
     version: 1,
     sensitivity: "normal",
@@ -757,8 +770,9 @@ export function validateSettingValue<T>(
   field: string = definition.key,
 ): T {
   const schema = definition.schema;
+  const quiet = schema.type === "string" && schema.quiet === true;
   const refuse = (expected: string): never => {
-    throw new StapleError("validation", `${where}: "${field}" must be ${expected}, got ${JSON.stringify(value)}`);
+    throw new StapleError("validation", `${where}: "${field}" must be ${expected}${quiet ? " (the value is not repeated)" : `, got ${JSON.stringify(value)}`}`);
   };
   switch (schema.type) {
     case "boolean":

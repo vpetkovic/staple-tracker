@@ -41,6 +41,7 @@ import {
   resolveUiDestinations,
   sanitizeUiBase,
   type OpenDestinationLinks,
+  type OpenDestinationPreference,
   type UiDestinations,
 } from "./core/ui-destinations.js";
 
@@ -95,7 +96,7 @@ export interface TicketCard {
  * (core/ui-destinations.ts). A config.json that cannot be read offers nothing.
  */
 export function uiDestinations(env: NodeJS.ProcessEnv = process.env): UiDestinations {
-  let config: { port: number; tailnetUrl: string; openDestination: "ask" | "local" | "tailnet" } | null = null;
+  let config: { port: number; tailnetUrl: string; openDestination: OpenDestinationPreference } | null = null;
   if (!env.STAPLE_UI_URL?.trim()) {
     try {
       const loaded = readConfig(stapleHome()).config;

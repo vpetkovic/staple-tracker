@@ -404,6 +404,27 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
     }
   });
 
+  it("offers each destination as its own button when nobody chose, as the text answer does", async () => {
+    const tailnet = "https://studio.example.ts.net/";
+    updateConfig(process.env.STAPLE_HOME!, { port: 4998, tailnetUrl: tailnet });
+    try {
+      const client = await connect({ apps: true, uiUrl: "" });
+      const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.worked }), { theme: "dark", width: WIDTH });
+      try {
+        expectPainted(await measurePaint(view), "dark", WIDTH);
+        const buttons = view.frame.locator('[data-action="open"]');
+        expect(await buttons.allInnerTexts()).toEqual(["Open on tailnet ↗", "Open locally ↗"]);
+        expect(await buttons.nth(1).getAttribute("title")).toBe(`Opens ${refs.worked} at 127.0.0.1:4998, which works only on the computer running Staple`);
+        await view.frame.locator('[data-destination="tailnet"]').click();
+        await expect.poll(async () => (await view.record()).links).toEqual([`${tailnet}?ws=${slug}&issue=${refs.worked}`]);
+      } finally {
+        await view.context.close();
+      }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { port: 4400, tailnetUrl: "", openDestination: "ask" });
+    }
+  });
+
   it("renders the card from a checkout_task result, calling nothing back", async () => {
     const client = await connect({ apps: true });
     const source = await loadView(client, "checkout_task", { ref: refs.free });

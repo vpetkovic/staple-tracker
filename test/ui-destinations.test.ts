@@ -45,8 +45,15 @@ describe("sanitizeUiBase", () => {
     expect(sanitizeUiBase("http://h.example/?view=plan&view=tasks")).toBe("http://h.example/?view=plan");
   });
 
+  it("refuses a path that could carry a secret: a ; parameter, an escape, an = or an @", () => {
+    for (const raw of ["http://h.example/a;token=abc/", "http://h.example/p/%3Ftoken=abc", "http://h.example/t=abc/", "http://h.example/@me/", "http://h\\@evil.example/"]) {
+      expect(sanitizeUiBase(raw), raw).toBeNull();
+    }
+    expect(sanitizeUiBase("https://proxy.example/staple/ui/")).toBe("https://proxy.example/staple/ui/");
+  });
+
   it("refuses anything that is not an http or https address", () => {
-    for (const raw of ["", "not a url", "ftp://h.example/", "javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "//h.example/"]) {
+    for (const raw of ["", "not a url", "ftp://h.example/", "javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "//h.example/", "http://h.example:0/"]) {
       expect(sanitizeUiBase(raw), raw).toBeNull();
     }
   });
@@ -74,12 +81,25 @@ describe("tailnetUrlProblem", () => {
       "http://[::1]:4400/": /other computers can reach/,
       "http://0.0.0.0:4400/": /other computers can reach/,
       "http://app.localhost/": /other computers can reach/,
+      "http://localhost./": /other computers can reach/,
+      "http://app.localhost./": /other computers can reach/,
+      "https://studio.example.ts.net/a;token=abc/": /plain segments/,
+      "https://studio.example.ts.net/p%3Ftoken=def": /plain segments/,
+      "http://studio\\@evil.example/": /plain segments/,
+      "https://studio.example.ts.net:0/": /usable port/,
+      // Written differently from the link the card makes: refused with the form to use.
+      "https://studio.example.ts.net": /written as the card writes it: https:\/\/studio\.example\.ts\.net\/$/,
+      "HTTPS://Studio.example.ts.net/": /written as the card writes it: https:\/\/studio\.example\.ts\.net\/$/,
+      "http:studio.example.ts.net/": /written as the card writes it/,
+      "https://studio.example.ts.net/a\tb": /written as the card writes it/,
+      "https://studio.example.ts.net/a\nb": /written as the card writes it/,
+      "https://studio.example.ts.net/\n": /no spaces/,
     };
     for (const [value, problem] of Object.entries(refused)) expect(tailnetUrlProblem(value), value).toMatch(problem);
   });
 
   it("knows a loopback host when it sees one", () => {
-    for (const host of ["localhost", "127.0.0.1", "127.9.9.9", "[::1]", "::ffff:7f00:1", "0.0.0.0"]) expect(isLoopbackHost(host), host).toBe(true);
+    for (const host of ["localhost", "localhost.", "a.localhost..", "127.0.0.1", "127.9.9.9", "[::1]", "::ffff:7f00:1", "0.0.0.0"]) expect(isLoopbackHost(host), host).toBe(true);
     for (const host of ["studio.example.ts.net", "100.64.0.1", "10.0.0.1", "localhost.example"]) expect(isLoopbackHost(host), host).toBe(false);
   });
 });
@@ -224,6 +244,27 @@ describe("the destinations an MCP card carries", () => {
     }
     expect(() => updateConfig(join(home, ".staple"), { openDestination: "remote" as never })).toThrow(/openDestination/);
     expect(readConfig(join(home, ".staple")).config).toMatchObject({ tailnetUrl: TAILNET, openDestination: "ask" });
+  });
+
+  it("never repeats a refused tailnet address, so a credential in it stays out of every error", () => {
+    const dir = join(home, ".staple");
+    updateConfig(dir, {});
+    const secret = "https://admin:hunter2@studio.example.ts.net/?token=SECRET#frag";
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ schemaVersion: 1, tailnetUrl: secret }));
+    expect(() => readConfig(dir)).toThrow(/"tailnetUrl" must be an address without a user name or password/);
+    try {
+      readConfig(dir);
+    } catch (error) {
+      expect(String(error)).not.toMatch(/admin|hunter2|SECRET|frag/);
+    }
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ schemaVersion: 1 }));
+    try {
+      updateConfig(dir, { tailnetUrl: secret });
+      expect.unreachable();
+    } catch (error) {
+      expect(String(error)).toMatch(/the value is not repeated/);
+      expect(String(error)).not.toMatch(/admin|hunter2|SECRET|frag/);
+    }
   });
 
   it("offers nothing, rather than loopback, when config.json cannot be read", () => {

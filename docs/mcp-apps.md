@@ -44,12 +44,17 @@ on, and time spent against the estimate.
   `http://127.0.0.1:<port>/` with the port `staple ui` tries first
   (`staple config set port`), and `staple config set tailnetUrl <url>` adds the
   address other devices on your tailnet reach. With both, `staple config set
-  openDestination local|tailnet` picks the one the button uses; with `ask`, the
-  default, the payload's `url` is empty and `destinations` lists both for the
-  reader to choose, as the text answer does. A preferred tailnet with no tailnet
-  address set is never replaced by the local one. Links keep only the address,
-  its path and `view`: never a user name, password, token, signed query or
-  fragment.
+  openDestination local|tailnet` picks the one the button uses. With `ask`, the
+  default, nobody has chosen: the card shows **Open on tailnet** and **Open
+  locally** side by side (the local one says it works only on the computer
+  running Staple), the text answer lists both links, and the payload's `url` is
+  null with every link in `destinations`. A preferred tailnet with no tailnet
+  address set is never quietly replaced by the local one: the card labels the
+  local button for what it is. A tailnet address is refused when it is a
+  loopback address or carries a user name, password, query, fragment or anything
+  but plain path segments, and the refusal never repeats it. Links keep only
+  the address, a plain path and `view`: never a user name, password, token,
+  signed query or fragment.
 - The branch is the newest branch pointer comment on the ticket (`Branch pointer:
   branch feat/x, base 3f2a1bc.`, see [How an agent works a ticket](working-a-ticket.md)).
   The criteria show as met once the ticket is done; a milestone's show its goal
