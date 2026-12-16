@@ -334,9 +334,10 @@ describe("tool inventory", () => {
   // The queue view added show_queue: 72 -> 73. A person's click in a view added the app-only
   // approve_gate_from_view and request_changes_from_view: 73 -> 75. The ticket branch added
   // set_branch: 88 -> 89. The one-call handoff added checkpoint: 89 -> 90. Creating an idea from a
-  // file added import_idea: 91 -> 92. What changed since the last read added thread_snapshot and
-  // mark_thread_read: 92 -> 94.
-  it("exposes exactly these 94 tools with these annotations and output schemas", async () => {
+  // file added import_idea: 91 -> 92. Following work in a conversation added follow_items,
+  // unfollow_items and list_thread: 92 -> 95. What changed since the last read added
+  // thread_snapshot and mark_thread_read: 95 -> 97.
+  it("exposes exactly these 97 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -1077,6 +1078,26 @@ describe("tool inventory", () => {
         hasOutputSchema: true,
       },
       /**
+       * What a conversation follows, in this machine's hub. Following is not idempotent (without
+       * a thread each call saves a new selection); unfollowing removes rows from one selection,
+       * so it is destructive, and a second call removes nothing more. Listing is a read.
+       */
+      {
+        name: "follow_items",
+        annotations: { title: "Follow items", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "unfollow_items",
+        annotations: { title: "Unfollow items", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "list_thread",
+        annotations: { title: "List thread", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      /**
        * Budget ingestion writes one machine-local row per reading into hub.db. It is
        * idempotent (a replay stores nothing twice, by dedup key) and never destructive
        * (samples are only ever added).
@@ -1150,7 +1171,7 @@ describe("tool inventory", () => {
     ]);
   });
 
-  it("marks exactly the thirty-two read tools readOnlyHint: true", async () => {
+  it("marks exactly the thirty-six read tools readOnlyHint: true", async () => {
     const tools = await harness.listTools();
     const readOnly = tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name);
     expect(readOnly).toEqual([
@@ -1204,6 +1225,8 @@ describe("tool inventory", () => {
       "attention",
       // MCP Apps: the queue view reads the effective queue in lanes.
       "show_queue",
+      // What a conversation follows: a read of this machine's hub and the items' rows.
+      "list_thread",
       // Execution telemetry: reading attempts and this machine's budget writes nothing,
       // a stored orphan end included.
       "list_attempts",
@@ -2042,6 +2065,10 @@ describe("tool response shapes (31/31)", () => {
       "attention",
       // The queue view: pinned in test/mcp-views-queue.test.ts, against the resolver, text and view.
       "show_queue",
+      // What a conversation follows: pinned in test/mcp-thread-follow.test.ts, over a real server.
+      "follow_items",
+      "unfollow_items",
+      "list_thread",
       // Typed files: pinned in test/attachments.test.ts, against the store, the CLI and these tools.
       "list_files",
       "attach_file",

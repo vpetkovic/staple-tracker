@@ -182,17 +182,6 @@ them on or off: that is the person's, in Settings → Labs or with
 - Never set `STAPLE_LABS` for the server. It forces experiments for that one process
   only, and the person's setting stays what it was for everyone else.
 
-## What changed in a conversation
-
-A conversation can follow its own tickets, epics, milestones, ideas and linked pull
-requests. These read and acknowledge what changed on them; the selection itself
-lives on this machine.
-
-| Tool | What it does | CLI | Writes |
-|---|---|---|---|
-| `thread_snapshot` | One page of what a conversation follows: what needs you, what is blocked, and what changed since the last read. `refs` opens a one-off list with no read history | none | this machine only: an item's first read records its baseline |
-| `mark_thread_read` | Acknowledge items as a snapshot showed them, so their changes clear; an older card's position is refused as stale | none | this machine only |
-
 ## Views in the thread
 
 Some tools also have a view: a small page that a client supporting
@@ -248,6 +237,27 @@ itself, with no `via`.
 The client enforces the visibility, not staple: the server cannot tell a view's call from
 an agent's. A client that ignores `visibility` would let an agent call these tools under the
 person's name ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you)).
+
+## Following work in a conversation
+
+A conversation can follow the work it creates, claims or cares about, so you can ask it
+"where are we here?" later. What it follows is kept on this machine, in the hub, and never
+synchronizes. [Following work in a conversation](mcp-apps.md#following-work-in-a-conversation)
+says how a host identifies the conversation.
+
+| Tool | What it does | CLI | Writes |
+|---|---|---|---|
+| `follow_items` | Follow tickets, epics, milestones, ideas (by idea number) and linked pull requests (by URL) in a conversation. Without `thread` the items are saved as a new list whose key comes back | none | this machine only |
+| `unfollow_items` | Stop following items (`refs`), or clear the list (`all: true`). Tickets, gates, the queue and other conversations stay as they are | none | this machine only |
+| `list_thread` | One page of what a conversation follows, with each item's identifier, title, kind and status; or a one-off list from `refs`, saved nowhere | none | no |
+| `thread_snapshot` | One page of what a conversation follows: what needs you, what is blocked, and what changed since the last read. `refs` opens a one-off list with no read history | none | this machine only: an item's first read records its baseline |
+| `mark_thread_read` | Acknowledge items as a snapshot showed them, so their changes clear; an older card's position is refused as stale | none | this machine only |
+
+`create_task`, `capture_idea`, `import_idea`, `create_milestone` and `checkout_task` take
+the same `thread`, and follow the item they made or claimed. Their answer says what
+happened as `thread`: `added` for the one call that added it. A replayed create, a retried
+claim of an item already followed, a preview and a refusal add nothing. If following fails
+the write still stands, and `thread` gives the `follow_items` call that follows it anyway.
 
 ## When a tool refuses
 

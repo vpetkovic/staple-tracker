@@ -246,11 +246,45 @@ Once a person decides a gate from a view, the card's text says so:
 
 `show_progress` lists the status, the time and the milestones the same way.
 
+## Following work in a conversation
+
+Ask an agent "where are we here?" and it can answer from what this conversation
+followed, not the whole workspace: the tickets it created or claimed here and anything
+you asked it to follow. Two conversations about the same workspace keep separate lists.
+The list holds references only (no conversation text) and stays on the machine that runs
+`staple mcp`, in its hub. It never synchronizes to another device; there, reopen a list
+from the references themselves.
+
+How the conversation is named, on each call, as `thread`:
+
+- **`binding`**: the host's own stable identifier for the conversation, when the host gives
+  the agent one. staple stores only a digest of it. An agent name, a workspace path, the
+  MCP connection or a harness session is never a conversation identifier.
+- **`collection`**: the opaque key (`thr_…`) of a saved list. A host with no reliable
+  conversation identifier has the agent carry this key from the result that returned it.
+- **Neither**: nothing is followed. `list_thread` with `refs` opens a one-off list of
+  explicit references (`APP-12`, `I-APP-3`, a linked pull request's URL), saved nowhere and
+  with no read history; `follow_items` without `thread` saves it under a new key.
+
+A create or claim that carries `thread` (`create_task`, `capture_idea`, `import_idea`,
+`create_milestone`, `checkout_task`) adds its item once. A replayed create, a retried
+claim, a preview, a refusal, a read or a mention adds nothing. A claim that resumes work in
+a new conversation follows it there too. Removing an item with `unfollow_items` changes
+only that list: the ticket, its gate and its queue position stay. An item whose record has
+gone stays listed until you remove it, by the id the list shows.
+
+If following fails after the write (an unknown key, for example), the write still stands.
+The answer's `thread` says why and names the `follow_items` call that recovers, and its
+text carries the same note. A URL you pass is repeated in an answer without its query or
+fragment.
+
+Work done outside the MCP server, with the CLI or in the web UI, is not followed on its
+own. After it, the agent calls `follow_items` with the same `thread` and the references.
+
 ## What changed since the last read
 
-A conversation can follow its own tickets, epics, milestones, ideas and linked pull
-requests, apart from the workspace queue. `thread_snapshot` answers "where are we
-here?" for one page of them: what needs you (a pending gate, a review, an idea's open
+`thread_snapshot` answers "where are we here?" for one page of what a conversation
+follows (named by `thread` as above): what needs you (a pending gate, a review, an idea's open
 questions), what is blocked, what changed since you last read it, then the rest, and
 last anything that has gone. It has no view of its own yet; any client gets it as
 text. On a fictional demo workspace, after a gate, a status change, a late comment and
@@ -287,8 +321,8 @@ Changed since the last read:
 - **A one-off list keeps no history.** With `refs` instead of a saved selection, the
   snapshot shows the items as they are and records nothing.
 
-The selection and its read positions stay on this machine (`hub.db`); they never
-sync, and the tracker is not written.
+The read positions stay on this machine with the list; they never sync, and the
+tracker is not written.
 
 ## What a view can reach
 

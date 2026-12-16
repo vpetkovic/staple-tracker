@@ -684,6 +684,16 @@ describe("the MCP tools", () => {
     expect((foreign.content as Array<{ text: string }>)[0]!.text).toBe((guessed.content as Array<{ text: string }>)[0]!.text);
   });
 
+  it("reads what follow_items followed under the same binding", async () => {
+    seed();
+    const followed = await mcp.call("follow_items", { thread: { binding: "host-conversation-2" }, refs: [refs.a], ws: "app" });
+    expect(followed.isError).toBeFalsy();
+    const read = await mcp.call("thread_snapshot", { thread: { binding: "host-conversation-2" }, ws: "app" });
+    const snapshot = (read.structuredContent as { snapshot: ThreadSnapshot }).snapshot;
+    expect(snapshot).toMatchObject({ kind: "selection", page: { total: 1 } });
+    expect(snapshot.items[0]).toMatchObject({ ref: { kind: "issue", id: refs.aId }, source: "followed", read: { state: "baseline" } });
+  });
+
   it("opens a one-off list from references and answers an unfollowed binding with an empty list", async () => {
     seed();
     const list = await mcp.call("thread_snapshot", { refs: [refs.a, "APP-404"], ws: "app" });

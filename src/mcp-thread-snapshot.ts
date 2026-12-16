@@ -19,15 +19,9 @@ import {
   type ThreadCollection,
 } from "./core/thread-selections.js";
 import { StapleError } from "./core/types.js";
+import { assertThreadInput, threadInputSchema, type ThreadInput } from "./mcp-threads.js";
 
 type Fail = (error: unknown) => { content: Array<{ type: "text"; text: string }>; isError: true };
-
-export const threadSchema = z
-  .object({
-    binding: z.string().optional().describe("The host's own identity for this conversation, when it has a reliable one"),
-    collection: z.string().optional().describe("The opaque selection key a host without a binding carries"),
-  })
-  .describe("Which conversation's selection: exactly one of binding or collection");
 
 const changeShape = z.record(z.string(), z.unknown());
 
@@ -54,12 +48,12 @@ const snapshotShape = z.object({
 });
 
 /** The selection a `thread` input names in this scope, or null for a binding nothing is followed under yet. */
-function selectionFor(selections: ThreadSelections, thread: { binding?: string; collection?: string }): ThreadCollection | null {
+function selectionFor(selections: ThreadSelections, thread: ThreadInput): ThreadCollection | null {
+  assertThreadInput(thread);
   const binding = thread.binding?.trim();
-  const collection = thread.collection?.trim();
-  if (Boolean(binding) === Boolean(collection)) throw new StapleError("validation", "thread names exactly one of binding or collection.");
-  // A read never makes a selection: a binding with none has nothing followed yet.
-  return binding ? selections.findByBinding(binding) : selections.require(collection!);
+  // A read never makes a selection: a binding with none has nothing followed yet. A key that
+  // matches nothing in this scope is refused, with one answer whatever the reason.
+  return binding ? selections.findByBinding(binding) : selections.require(thread.collection!.trim());
 }
 
 export function registerThreadSnapshotTools(
@@ -72,9 +66,9 @@ export function registerThreadSnapshotTools(
     "thread_snapshot",
     {
       description:
-        "What a conversation follows and what changed on it since the reader last looked: one page of its tickets, epics, milestones, ideas and linked pull requests, ordered needs you (a pending gate, a review, an idea's open questions), blocked, changed, unchanged, then missing. Each item carries its status, gate, blockers, a milestone's progress, its pull requests' last-read checks with their age, and its changes since the last read: new comments (including ones synced in late), events, status, gate, progress and check changes. Name the selection with thread (binding or collection), or pass refs for a one-off list that keeps no read history. The first read of a saved item records where its history starts (a baseline on this machine); later reads never move it, so a refresh or an older card cannot clear a change: only mark_thread_read does. Reads the cached provider copy and makes no provider call. Paged: pass page.next back as after.",
+        "What a conversation follows and what changed on it since the reader last looked: one page of its tickets, epics, milestones, ideas and linked pull requests, ordered needs you (a pending gate, a review, an idea's open questions), blocked, changed, unchanged, then missing. Each item carries its status, gate, blockers, a milestone's progress, its pull requests' last-read checks with their age, and its changes since the last read: new comments (including ones synced in late), events, status, gate, progress and check changes. Name the selection with thread (binding or collection, as follow_items saved it), or pass refs for a one-off list that keeps no read history. list_thread lists what is followed; this adds what changed and what needs the person. The first read of a saved item records where its history starts (a baseline on this machine); later reads never move it, so a refresh or an older card cannot clear a change: only mark_thread_read does. Reads the cached provider copy and makes no provider call. Paged: pass page.next back as after.",
       inputSchema: {
-        thread: threadSchema.optional(),
+        thread: threadInputSchema.optional(),
         refs: z
           .array(z.string())
           .max(MAX_EXPLICIT_REFERENCES)
@@ -89,7 +83,7 @@ export function registerThreadSnapshotTools(
       // machine's hub, write-once and never moved by a read, so a host need not ask first.
       annotations: { title: "Thread snapshot", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    ({ thread, refs, after, limit, ws }: { thread?: { binding?: string; collection?: string }; refs?: string[]; after?: number; limit?: number; ws?: string }) => {
+    ({ thread, refs, after, limit, ws }: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number; ws?: string }) => {
       try {
         if ((thread === undefined) === (refs === undefined)) throw new StapleError("validation", "Pass exactly one of thread or refs.");
         const store = storeFor(ws);
@@ -121,7 +115,7 @@ export function registerThreadSnapshotTools(
       description:
         "Acknowledge that the reader saw these followed items as a thread_snapshot showed them: pass each item's ref and the position that snapshot returned. Clears their changes from later snapshots. A position only moves forward: one older than the recorded read (an older card) answers stale and changes nothing, the same position again answers unchanged, and an item the selection no longer holds answers not_held. A position from another item or conversation, one dated ahead of this machine's clock, or one counting from activity the item does not have is refused, and the call records nothing. Writes only this machine's read positions; the tracker is untouched.",
       inputSchema: {
-        thread: threadSchema,
+        thread: threadInputSchema,
         items: z
           .array(z.object({ kind: z.enum(["issue", "pull_request"]), id: z.string(), position: z.string() }))
           .min(1)
@@ -141,7 +135,7 @@ export function registerThreadSnapshotTools(
       },
       annotations: { title: "Mark thread read", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    ({ thread, items, ws }: { thread: { binding?: string; collection?: string }; items: Array<{ kind: "issue" | "pull_request"; id: string; position: string }>; ws?: string }) => {
+    ({ thread, items, ws }: { thread: ThreadInput; items: Array<{ kind: "issue" | "pull_request"; id: string; position: string }>; ws?: string }) => {
       try {
         const store = storeFor(ws);
         const selections = ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
