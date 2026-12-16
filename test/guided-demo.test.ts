@@ -9,6 +9,7 @@ import {analyticsReport} from '../src/core/analytics/metrics.js';
 import {nowMs} from '../src/core/types.js';
 import {DemoScenario} from '../scripts/demo/scenario.js';
 import {DEMO_ISSUE_URL, SKILL_COMMAND} from '../scripts/demo/fixtures.js';
+import {TOUR_STEPS} from '../scripts/demo/tour.js';
 
 const stores: WorkspaceStore[] = [];
 function fixture() {
@@ -67,7 +68,7 @@ describe('conversation-driven real workspace demo', () => {
 
   it('uses one realistic plan and adds the GitHub URL inline, retaining exactly that file on import', () => {
     const {store, demo} = fixture();
-    expect(demo.snapshot().replies.map(reply => reply.id)).toEqual(['markdown', 'ideas']);
+    expect(demo.snapshot().replies.map(reply => reply.id)).toEqual(['markdown', 'ideas', 'tour']);
     const draft = act(demo, 'markdown');
     expect(draft.files.map(file => file.name)).toEqual(['plan.md']);
     expect(draft.files[0]!.content).toContain('Who may invite is still open');
@@ -188,5 +189,58 @@ describe('conversation-driven real workspace demo', () => {
     expect(returned.replies).toEqual([]);
     expect(returned.stepNumber).toBe(returned.totalSteps);
     expect(final.canGoBack).toBe(true);
+  });
+
+  it('tours an idea, a feature page, Tasks in List and Graph and a milestone on seeded real records', () => {
+    const {store, demo} = fixture();
+    const started = act(demo, 'tour');
+    expect(started).toMatchObject({path: 'tour', stage: 'tour-idea', totalSteps: TOUR_STEPS, files: [], tab: null, activeFile: null});
+    const plan = store.plan();
+    const idea = plan.detail(started.idea!).idea;
+    expect(idea).toMatchObject({title: 'Weekly team digest', maturity: 'raw'});
+    expect(new URL(started.location, 'http://demo').searchParams.get('issue')).toBe(started.idea);
+    // Every feature state: shipped, started, shaped on Next, a planned sub-feature, raw, and an epic with no plan.
+    const features = plan.view().ideas.map(item => plan.detail(item.id).idea);
+    expect(features.map(feature => feature.maturity).sort()).toEqual(['raw', 'raw', 'shaped', 'shaped', 'shaped']);
+    expect(plan.plainEpics().map(epic => epic.title)).toEqual(['Onboarding checklist']);
+    const issues = store.listIssues({includeResolved: true});
+    const byTitle = (title: string) => issues.find(issue => issue.title === title)!;
+    expect(byTitle('Single sign-on').status).toBe('done');
+    expect(byTitle('Usage-based billing').status).toBe('in_progress');
+    expect(byTitle('Generate the monthly invoice')).toMatchObject({status: 'in_progress', checkoutAgent: 'claude'});
+    expect(issues.filter(issue => issue.kind === 'task')).toHaveLength(8);
+    expect(plan.view().horizons.filter(horizon => horizon.date !== null).map(horizon => horizon.name)).toEqual(['Now', 'Next']);
+    // The milestone gathers work from two features without moving it.
+    const milestone = store.milestones().get(byTitle('Spring release').id);
+    expect(milestone.members.map(member => member.identifier)).toEqual([byTitle('Usage-based billing').identifier, byTitle('Show the first-run checklist').identifier]);
+    expect(byTitle('Show the first-run checklist').parentId).toBe(byTitle('Onboarding checklist').id);
+    const written = store.listEvents(0, 10_000).length;
+    const addresses: Record<string, Record<string, string>> = {
+      'tour-roadmap': {view: 'plan', 'plan-lens': 'horizons'},
+      'tour-feature': {view: 'plan', 'plan-lens': 'horizons', issue: byTitle('Usage-based billing').identifier, page: 'full', tab: 'overview'},
+      'tour-work': {view: 'plan', 'plan-lens': 'horizons', issue: byTitle('Usage-based billing').identifier, page: 'full', tab: 'work'},
+      'tour-tasks': {view: 'tasks'},
+      'tour-graph': {view: 'tasks', lens: 'graph'},
+      'tour-milestones': {view: 'milestones'},
+      'tour-milestone': {view: 'milestones', issue: byTitle('Spring release').identifier, page: 'full', tab: 'overview'},
+      'tour-milestone-map': {view: 'milestones', issue: byTitle('Spring release').identifier, page: 'full', tab: 'map'},
+    };
+    const progress: string[] = [started.progress];
+    for (const [id, address] of Object.entries(addresses)) {
+      const before = demo.snapshot();
+      expect(before.replies.map(reply => reply.id)).toEqual([id]);
+      const step = act(demo, id);
+      expect(step.stage).toBe(id);
+      expect(Object.fromEntries(new URL(step.location, 'http://demo').searchParams)).toEqual(address);
+      progress.push(step.progress);
+    }
+    // Only the first mission writes: the rest navigate the same records.
+    expect(store.listEvents(0, 10_000)).toHaveLength(written);
+    expect(progress).toEqual(['Mission 1 of 4 · Capture an idea', 'Mission 2 of 4 · Features', 'Mission 2 of 4 · Features', 'Mission 2 of 4 · Features', 'Mission 3 of 4 · Tasks: List and Graph', 'Mission 3 of 4 · Tasks: List and Graph', 'Mission 4 of 4 · Milestones', 'Mission 4 of 4 · Milestones', 'Tour complete']);
+    const final = demo.snapshot();
+    expect(final.replies).toEqual([]);
+    expect(final.stepNumber).toBe(final.totalSteps);
+    expect(final.canGoBack).toBe(true);
+    expect(() => act(demo, 'analytics')).toThrow();
   });
 });

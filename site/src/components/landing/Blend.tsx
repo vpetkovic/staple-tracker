@@ -85,7 +85,7 @@ function Hero(): ReactNode {
 
 type TourFeature = FeatureSpec & {chapter: ChapterSpec; step: number};
 
-// The nine features in one list, each knowing the step it belongs to.
+// The ten features in one list, each knowing the step it belongs to.
 const FEATURES: TourFeature[] = CHAPTERS.flatMap((chapter, c) => chapter.features.map((feature) => ({...feature, chapter, step: c + 1})));
 
 const two = (n: number): string => String(n).padStart(2, '0');
@@ -178,7 +178,7 @@ let arrived = false;
 type Place = {feature: number} | {band: number; offset: number};
 
 /**
- * The walk-through. Its markup is a list of nine sections in reading order, which is
+ * The walk-through. Its markup is a list of ten sections in reading order, which is
  * what a phone shows. Where `PINNED` matches, it becomes a tall track with a frame
  * pinned under the navbar: the scroll position picks the feature, the index marks it,
  * and only that feature's section shows. The index is then a vertical tablist and the
@@ -432,7 +432,7 @@ function Tour(): ReactNode {
             <h2 id="blend-tour" className={clsx(styles.title, styles.tick, styles.indexTitle)}>
               One feature at a <em>time</em>.
             </h2>
-            <p className={styles.indexLede}>Nine features, in the order a plan meets them.</p>
+            <p className={styles.indexLede}>Ten features, in the order a plan meets them.</p>
           </div>
           {/* A list of links to the features, or, where the frame is pinned, the tabs that show them. */}
           <div className={styles.indexNav} role={pinned ? undefined : 'navigation'} aria-label={pinned ? undefined : 'Features'}>

@@ -12,7 +12,9 @@ export interface StaticDemoNode {
 export function demoReadKey(path: string, body?: {action?: unknown; ref?: unknown}): string {
   const url = new URL(path, 'https://demo.invalid');
   const params = new URLSearchParams();
-  for (const key of ['ref', 'id', 'key', 'roleId', 'documents', 'parent', 'revision', 'issue']) {
+  // `root` selects one record's graph; `scope` and `summary` select the plan's other answers.
+  const selectors = ['ref', 'id', 'key', 'roleId', 'documents', 'parent', 'revision', 'issue', 'root', ...(url.pathname === '/api/plan' ? ['scope', 'summary'] : [])];
+  for (const key of selectors) {
     const value = url.searchParams.get(key);
     if (value !== null) params.set(key, value);
   }

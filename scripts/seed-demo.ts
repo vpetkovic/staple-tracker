@@ -1,11 +1,15 @@
 /**
  * Seed a demo hub with staple's own build plan (dogfood) across two
- * workspaces, including a cross-workspace dependency.
+ * workspaces, including a cross-workspace dependency, and a third, launchpad,
+ * with the guided tour's features, horizons and release milestone. The unified
+ * workflow (Tasks, Features, Milestones) is switched on in this demo home.
  * Run with STAPLE_HOME pointing somewhere disposable:
  *   STAPLE_HOME=/tmp/staple-demo npx tsx scripts/seed-demo.ts
  */
 import { initWorkspace } from "../src/core/workspace.js";
 import { Hub } from "../src/core/hub.js";
+import { enableDemoLabs } from "./demo/labs.js";
+import { seedTour } from "./demo/tour.js";
 
 if (!process.env.STAPLE_HOME) {
   console.error("Refusing to seed into your real ~/.staple — set STAPLE_HOME to a demo dir first.");
@@ -148,6 +152,13 @@ const migrate = w.createIssue({
 });
 w.setBlockedBy(migrate.id, [adopt.id]);
 
+// --- launchpad workspace: features in every state and a release milestone ---
+const launchpad = initWorkspace({ global: true, slug: "launchpad" });
+const l = launchpad.store;
+l.plan().upgradeRecords();
+l.journaled(() => seedTour(l));
+enableDemoLabs(process.env.STAPLE_HOME);
+
 const hub = Hub.open();
 hub.addCrossLink(ui.identifier, adopt.identifier); // staple UI must land before workshop adopts
 hub.close();
@@ -155,8 +166,11 @@ hub.close();
 console.log(`Seeded:
   staple   (${s.prefix})  — ${s.listIssues({ includeResolved: true }).length} issues
   workshop (${w.prefix})  — ${w.listIssues({ includeResolved: true }).length} issues
+  launchpad (${l.prefix}) — ${l.listIssues({ includeResolved: true }).length} issues, ${l.plan().view().ideas.length} ideas
   cross-link: ${ui.identifier} blocks ${adopt.identifier}
+Labs: unified workflow on in this home
 Hub home: ${process.env.STAPLE_HOME}`);
 
 s.db.close();
 w.db.close();
+l.db.close();

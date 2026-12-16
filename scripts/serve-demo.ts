@@ -11,6 +11,7 @@ for (const key of Object.keys(process.env)) if (key.startsWith('STAPLE_')) delet
 process.env.STAPLE_HOME = join(root, 'home');
 const here = dirname(fileURLToPath(import.meta.url));
 await build({entryPoints: [join(here, 'demo/client.ts')], outdir: join(root, 'assets'), bundle: true, format: 'esm', target: 'es2022'});
+(await import('./demo/labs.js')).enableDemoLabs();
 const {startDemoGateway} = await import('./demo/gateway.js');
 const port = Number(process.env.PREVIEW_PORT ?? '4600');
 const host = process.env.PREVIEW_HOST ?? '127.0.0.1';

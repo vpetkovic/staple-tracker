@@ -5,15 +5,16 @@ import {writeMapping} from '../../src/core/integrations/mapping.js';
 import {DEMO_GITHUB_TARGET} from './fixtures.js';
 import {ExternalLinkStore} from '../../src/core/integrations/link-store.js';
 import {StapleError} from '../../src/core/types.js';
-import type {DemoSnapshot, DemoPath, DemoEstimate, Message, Reply, Stage} from './protocol.js';
+import type {DemoSnapshot, DemoPath, DemoEstimate, Message, Reply, Stage, TourStage} from './protocol.js';
 
 import {invitationPlan, invitationFiles} from './invitation.js';
+import {TOUR_REPLIES, TOUR_STEPS, tourLocation, tourProgress, tourStep, type TourRefs} from './tour.js';
 
 import {DEMO_ISSUE, DEMO_ISSUE_URL, SKILL_COMMAND} from './fixtures.js';
 
 const PERSON = {person: {via: 'plan_view'}} as const;
 const REPLIES: Record<Stage, Reply[]> = {
-  welcome: [{id: 'markdown', text: 'I already plan with my agent in Markdown.'}, {id: 'ideas', text: 'I have two ideas to capture in Staple.'}],
+  welcome: [{id: 'markdown', text: 'I already plan with my agent in Markdown.'}, {id: 'ideas', text: 'I have two ideas to capture in Staple.'}, {id: 'tour', text: 'Tour Tasks, Features and Milestones in a sample workspace.'}],
   'md-brief': [{id: 'brainstorm', text: "Let's brainstorm the scope first."}],
   'md-files': [{id: 'resume', text: 'Start a fresh agent session. Continue from this plan.'}],
   'md-resume': [{id: 'source', text: 'Add the GitHub issue URL to this plan.'}],
@@ -39,7 +40,9 @@ const REPLIES: Record<Stage, Reply[]> = {
   analytics: [{id: 'history', text: 'Simulate three months of work to explore Analytics.'}],
   'analytics-history': [{id: 'analytics-return', text: 'Show how the Return table explains the value and costs.'}],
   'analytics-return': [],
+  ...TOUR_REPLIES,
 };
+const isTour = (stage: Stage): stage is TourStage => stage.startsWith('tour-');
 
 /** Bounded simulation of the agent; every consequence uses the real core store. */
 export class DemoScenario {
@@ -55,15 +58,17 @@ export class DemoScenario {
   private task: string | null = null;
   private milestone: string | null = null;
   private run: string | null = null;
+  private tour: (TourRefs & {idea: string}) | null = null;
   private permissions = 'Only team owners';
   private changed = 'A fresh workspace, ready for your idea.';
-  private messages: Message[] = [{role: 'agent', text: "How do you start work with your agent? Continue a team-invitations plan in one Markdown file, or capture two ideas directly in Staple. Both paths take an agreed plan through execution, review and epic completion."}];
+  private messages: Message[] = [{role: 'agent', text: "How do you start work with your agent? Continue a team-invitations plan in one Markdown file, or capture two ideas directly in Staple. Both paths take an agreed plan through execution, review and epic completion. Or take a short tour of Tasks, Features and Milestones in a sample workspace."}];
 
   constructor(readonly store: WorkspaceStore, private revision = 0) { store.plan().upgradeRecords(); }
 
   get mockGitHubConnected(): boolean { return this.githubConnected; }
 
   snapshot(): DemoSnapshot {
+    if (isTour(this.stage)) return this.tourSnapshot(this.stage);
     const markdown = this.path === 'markdown' && !this.idea;
     const complete = !['welcome', 'md-brief', 'permissions', 'expiry'].includes(this.stage);
     const permissions = ['md-brief', 'permissions'].includes(this.stage) ? null : this.permissions;
@@ -72,7 +77,12 @@ export class DemoScenario {
     const views: Partial<Record<Stage, string>> = {queued: 'queue', working: 'tasks', scaffolded: 'tasks', 'github-ready': 'tasks', linked: 'tasks', estimated: 'tasks', inbox: 'inbox', 'inbox-approved': 'inbox', milestone: 'milestones', autopilot: 'autopilot', 'epic-review': 'tasks', closed: 'milestones', analytics: 'analytics', 'analytics-history': 'analytics', 'analytics-return': 'analytics'};
     const view = views[this.stage] ?? 'plan';
     const params = new URLSearchParams({view});
-    if (['milestone', 'closed'].includes(this.stage) && this.milestone) params.set('focus', this.store.getIssue(this.milestone).identifier);
+    // The unified workflow opens a milestone on its own page; `focus` keeps the index's row in view behind it.
+    if (['milestone', 'closed'].includes(this.stage) && this.milestone) {
+      const identifier = this.store.getIssue(this.milestone).identifier;
+      params.set('focus', identifier);
+      params.set('issue', identifier); params.set('page', 'full'); params.set('tab', 'overview');
+    }
     if (this.stage === 'autopilot' && this.run) params.set('run', this.run);
     const ref = ['working'].includes(this.stage) ? this.task : this.idea;
     if (ref && ['plan', 'tasks'].includes(view)) params.set('issue', ref);
@@ -83,6 +93,12 @@ export class DemoScenario {
     return {estimate: this.estimate, path: this.path, files, progress, stepNumber: this.steps + 1, totalSteps: this.path === null ? null : this.path === 'markdown' ? 25 : 22, revision: this.revision, stage: this.stage, messages: this.messages.map(item => ({...item})), replies: (this.stage === 'plan' && !this.skillInstalled ? [{id: 'skill', text: 'Install the Staple skill with npx before we continue.'}] : this.stage === 'skilled' && this.path === 'ideas' ? REPLIES.plan : REPLIES[this.stage]).map(item => ({...item})), idea: this.idea, task: this.task, location: `/app/?${params}`, tab, activeFile: markdown ? 'plan.md' : null, canGoBack: this.steps > 0, skillInstalled: this.skillInstalled, changed: this.changed};
   }
 
+  /** The tour's position: its mission, the page it opened, and no files, estimates or tabs. */
+  private tourSnapshot(stage: TourStage): DemoSnapshot {
+    const params = tourLocation(stage, this.tour!, this.store);
+    return {estimate: null, path: 'tour', files: [], progress: tourProgress(stage), stepNumber: this.steps + 1, totalSteps: TOUR_STEPS, revision: this.revision, stage, messages: this.messages.map(item => ({...item})), replies: REPLIES[stage].map(item => ({...item})), idea: this.tour!.idea, task: this.tour!.task, location: `/app/?${params}`, tab: null, activeFile: null, canGoBack: this.steps > 0, skillInstalled: this.skillInstalled, changed: this.changed};
+  }
+
   act(id: string, revision: number): DemoSnapshot {
     if (revision !== this.revision) throw new StapleError('conflict', 'This conversation has advanced. Reload its latest state.');
     const reply = this.snapshot().replies.find(item => item.id === id);
@@ -90,7 +106,8 @@ export class DemoScenario {
     const plan = this.store.plan();
     // All DB effects in a step either commit together or roll back. Stage and
     // transcript update only after success, so a failure is safe to retry.
-    const execute = (): {stage: Stage; changed: string; messages: Message[]; idea?: string; task?: string; path?: DemoPath; expiry?: string; estimate?: DemoEstimate; milestone?: string; run?: string; sourceUrl?: string; skillInstalled?: boolean; githubConnected?: boolean} => {
+    const execute = (): {stage: Stage; changed: string; messages: Message[]; tour?: TourRefs & {idea: string}; idea?: string; task?: string; path?: DemoPath; expiry?: string; estimate?: DemoEstimate; milestone?: string; run?: string; sourceUrl?: string; skillInstalled?: boolean; githubConnected?: boolean} => {
+      if (id === 'tour' || isTour(this.stage)) return {...tourStep(id, this.store, this.tour), ...(id === 'tour' ? {path: 'tour' as const} : {})};
       if (id === 'markdown') {
         return {stage: 'md-brief', path: 'markdown', changed: 'One draft plan.md is open with context and two unresolved questions.', messages: [
           {role: 'files', text: 'read → plan.md'},
@@ -100,9 +117,9 @@ export class DemoScenario {
       if (id === 'ideas') {
         const idea = plan.capture({title: 'Team invitations', brief: 'Let people invite teammates to Launchpad. Clarify permissions and expiry before implementation.'}, 'claude');
         const other = plan.capture({title: 'Workspace activity digest', brief: 'Summarize team activity weekly. Keep this idea for later.'}, 'claude');
-        return {stage: 'captured', path: 'ideas', idea: idea.id, changed: 'Two raw ideas are saved directly in Plan. No Markdown files are created.', messages: [
+        return {stage: 'captured', path: 'ideas', idea: idea.id, changed: 'Two raw ideas are saved directly in Features. No Markdown files are created.', messages: [
           {role: 'staple', text: `capture_idea → ${idea.number} · Team invitations\ncapture_idea → ${other.number} · Workspace activity digest`},
-          {role: 'agent', text: 'Both ideas are in Plan. Team invitations is open; the activity digest stays raw for later. Let’s explore invitations and save your answers directly on the idea.'},
+          {role: 'agent', text: 'Both ideas are in Features, under Ideas. Team invitations is open; the activity digest stays raw for later. Let’s explore invitations and save your answers directly on the idea.'},
         ]};
       }
       if (id === 'source') return {stage: 'source', sourceUrl: DEMO_ISSUE_URL, changed: 'The GitHub URL is now inline in plan.md. No separate issue file is created.', messages: [
@@ -312,6 +329,7 @@ export class DemoScenario {
     this.steps += 1;
     this.milestone = result.milestone ?? this.milestone;
     this.run = result.run ?? this.run;
+    this.tour = result.tour ?? this.tour;
     this.estimate = result.estimate ?? this.estimate;
     this.path = result.path ?? this.path;
     this.expiry = result.expiry ?? this.expiry;

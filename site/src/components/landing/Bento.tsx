@@ -4,7 +4,7 @@ import Link from '@docusaurus/Link';
 import Layout from '@theme/Layout';
 import Button, {ButtonRow} from '@site/src/components/Button';
 import CopyCommand from '@site/src/components/CopyCommand';
-import {ApprovalGate, AutopilotRun, Budget, Handoff, MilestoneGoal, OneStore, PlanToTickets, QueuePickup, TicketContext, TrackerSync} from '@site/src/components/scenes';
+import {ApprovalGate, AutopilotRun, Budget, Handoff, MilestoneGoal, OneStore, PlanToTickets, QueuePickup, TicketContext, TrackerSync, UnifiedWork} from '@site/src/components/scenes';
 import CompareTable, {Planned} from './parts/CompareTable';
 import PlanFolder from './parts/PlanFolder';
 import SerifFont from './parts/SerifFont';
@@ -254,6 +254,10 @@ export default function Bento(): ReactNode {
             <div className={styles.stack}>
               <Cell title="Set the order once" scene={<QueuePickup fade="none" />} cut="row">
                 The pickup queue is the order agents take work in. Rank never lifts a blocker or a live claim.
+              </Cell>
+              <Cell title="Tasks, Features, Milestones" scene={<UnifiedWork fade="none" />}>
+                In Labs: tasks in a list or a graph, a page for each feature from idea to shipped, and milestones that
+                gather work for a date.
               </Cell>
               <Cell title="You decide. You don’t babysit." scene={<ApprovalGate fade="none" />}>
                 An approval gate parks a parent, such as an epic, on a person: the tickets under it wait until you
