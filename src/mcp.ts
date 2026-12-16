@@ -38,6 +38,20 @@ import { setTicketBranch } from "./core/ticket-branch.js";
 import { writeCheckpoint } from "./core/checkpoint.js";
 import { DECISION_VIEW_IDS, approvalComment, configuredHumanName, personFor, sendBackComment } from "./mcp-view-actions.js";
 import { queueLanes, queueText, type QueueLanes } from "./mcp-queue.js";
+import {
+  assertThreadInput,
+  followItems,
+  followOutputShape,
+  listThread,
+  threadInputSchema,
+  threadListOutputShape,
+  threadRefsSchema,
+  threadTrackingSchema,
+  trackWrite,
+  trackingNote,
+  unfollowItems,
+  unfollowOutputShape,
+} from "./mcp-threads.js";
 import { ATTENTION_KINDS, attentionList, attentionText, hubAttentionSources } from "./core/attention.js";
 import { progressText, ticketProgress, type TicketProgress } from "./mcp-progress.js";
 import {
@@ -282,7 +296,8 @@ const autoSync = new SurfaceAutoSync({
  * failure as `isError` rather than by throwing, so the check is on the value.
  */
 // `start_run` is not here: a goal run gates its milestone at start, a write that replicates.
-const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sample", "stop_run", "pause_run", "resume_run"]);
+// Following and unfollowing write a conversation's selection in hub.db, never the workspace.
+const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sample", "stop_run", "pause_run", "resume_run", "follow_items", "unfollow_items"]);
 {
   type ToolConfig = {
     description?: string;
@@ -495,6 +510,18 @@ function run(fn: () => unknown): ToolResult {
   } catch (error) {
     return fail(error);
   }
+}
+
+/**
+ * `run` for a write that may follow its item in a conversation (`mcp-threads.ts`): a tracking
+ * failure keeps the write's result and adds a text note with the recovering call, so a reader
+ * of the text alone sees it too.
+ */
+function runTracked(fn: () => { thread?: Parameters<typeof trackingNote>[0] } & object): ToolResult {
+  const result = run(fn);
+  if (!("structuredContent" in result)) return result;
+  const note = trackingNote((result.structuredContent as { thread?: Parameters<typeof trackingNote>[0] }).thread);
+  return note === null ? result : { ...result, content: [...result.content, { type: "text" as const, text: note }] };
 }
 
 function notifyHubIfResolved(store: WorkspaceStore, ref: string, status?: string) {
@@ -1853,10 +1880,11 @@ server.registerTool(
       estimate_seconds: estimateSchema,
       idempotency_key: z.string().optional(),
       allow_duplicate: z.boolean().optional(),
+      thread: threadInputSchema.optional(),
       actor: actorSchema,
       ws: wsSchema,
     },
-    outputSchema: { ...issueShape, ...replayedShape },
+    outputSchema: { ...issueShape, ...replayedShape, thread: threadTrackingSchema },
     annotations: {
       title: "Create task",
       readOnlyHint: false,
@@ -1866,8 +1894,10 @@ server.registerTool(
     },
   },
   (input) =>
-    run(() => {
-      const { issue, replayed } = storeFor(input.ws).createIssueResult({
+    runTracked(() => {
+      assertThreadInput(input.thread);
+      const store = storeFor(input.ws);
+      const { issue, replayed } = store.createIssueResult({
         title: input.title,
         description: input.description,
         status: input.status,
@@ -1886,7 +1916,9 @@ server.registerTool(
         allowDuplicate: input.allow_duplicate,
         createdBy: requireActor(input.actor),
       });
-      return { ...issue, replayed };
+      // A replay is the original write answered again: it follows nothing new.
+      const thread = trackWrite(store, input.thread, issue, "created", replayed ? "replayed" : undefined);
+      return { ...issue, replayed, ...(thread ? { thread } : {}) };
     }),
 );
 
@@ -2140,6 +2172,7 @@ server.registerTool(
           "HUMAN OVERRIDE — do not send this on your own initiative. Takes a row out of turn under queue.policy = strict, recording who did it and why in a `queue_overridden` event. The reason is mandatory (an empty one is refused), it skips the out_of_order check and steps over a cross-repository blocker (`staple link`, recorded as `cross_blocker_overridden`), and it never bypasses a local blocker, a gate or a live claim. If you hit out_of_order, take `detail.expected[0]` instead; if a cross-repository blocker refuses you, pick a different task; either way let a human decide to override.",
         ),
       ...attemptOpenFields,
+      thread: threadInputSchema.optional(),
       ws: wsSchema,
     },
     outputSchema: {
@@ -2148,6 +2181,7 @@ server.registerTool(
       ...instructionsField,
       ...worklogField,
       ticket: z.object(ticketCardShape).describe("The claimed ticket as show_ticket would answer it: what the ticket card draws"),
+      thread: threadTrackingSchema,
     },
     /**
      * destructiveHint: TRUE since steal_if_idle_seconds exists. MCP defines the
@@ -2173,22 +2207,40 @@ server.registerTool(
     // the view never calls back through the host (hosts such as T3 Code confirm every call).
     _meta: viewToolMeta("ticket"),
   },
-  ({ ref, actor, agent, expected_statuses, steal_if_idle_seconds, override_reason, ws, ...attempt }) =>
-    run(() => {
+  ({ ref, actor, agent, expected_statuses, steal_if_idle_seconds, override_reason, thread: threadInput, ws, ...attempt }) =>
+    runTracked(() => {
+      assertThreadInput(threadInput);
       const store = storeFor(ws);
-      const issue = store.checkoutIssue(ref, requireActor(actor, agent), expected_statuses as IssueStatus[] | undefined, {
+      const claimant = requireActor(actor, agent);
+      // A claim this agent already held is a crash-recovery re-claim: a retry, which follows nothing new.
+      const before = threadInput === undefined ? null : heldBy(store, ref);
+      const issue = store.checkoutIssue(ref, claimant, expected_statuses as IssueStatus[] | undefined, {
         stealIfIdleSeconds: steal_if_idle_seconds,
         overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt),
       });
+      const reclaimed = before !== null && before.id === issue.id && before.agent === claimant;
+      const thread = trackWrite(store, threadInput, issue, "claimed", reclaimed ? "reclaimed" : undefined);
       return {
         ...withAttemptResult(store, issue),
         instructions: store.instructions(issue.id),
         ...worklogNudge(store, issue.identifier, issue.checkoutAgent),
         ticket: ticketCard(store, issue.identifier),
+        ...(thread ? { thread } : {}),
       };
     }),
 );
+
+/** Who holds an issue in active work before a claim, read so a re-claim is told from a fresh one. */
+function heldBy(store: WorkspaceStore, ref: string): { id: string; agent: string } | null {
+  try {
+    const issue = store.getIssue(ref);
+    return issue.checkoutAgent !== null && store.isActiveStatus(issue.status) ? { id: issue.id, agent: issue.checkoutAgent } : null;
+  } catch {
+    // The claim itself answers an unknown reference.
+    return null;
+  }
+}
 
 server.registerTool(
   "release_task",
@@ -3378,20 +3430,26 @@ server.registerTool(
       start_date: dateSchema,
       from_epic: refSchema.optional().describe("The epic to plan; it becomes the one member"),
       preview: z.boolean().optional().describe("Return the plan and write nothing"),
+      thread: threadInputSchema.optional().describe("The conversation to follow the new milestone in: exactly one of binding or collection. A preview follows nothing."),
       actor: actorSchema,
       ws: wsSchema,
     },
     annotations: { title: "Create milestone", ...milestoneWriteAnnotations },
   },
-  ({ title, description, acceptance_criteria, target_date, start_date, from_epic, preview, actor, ws }) =>
-    run(() =>
-      storeFor(ws)
+  ({ title, description, acceptance_criteria, target_date, start_date, from_epic, preview, thread: threadInput, actor, ws }) =>
+    runTracked(() => {
+      assertThreadInput(threadInput);
+      const store = storeFor(ws);
+      const created = store
         .milestones()
         .create(
           { title, description, acceptanceCriteria: acceptance_criteria, targetDate: target_date, startDate: start_date, fromEpic: from_epic, preview },
           requireActor(actor),
-        ),
-    ),
+        );
+      if (created.preview) return created;
+      const thread = trackWrite(store, threadInput, created.milestone, "created");
+      return { ...created, ...(thread ? { thread } : {}) };
+    }),
 );
 
 server.registerTool(
@@ -3596,15 +3654,21 @@ server.registerTool(
       sparked_by: refSchema
         .optional()
         .describe("The ticket whose work turned this idea up (a new, unplanned capability found while working it). Kept on the idea and listed on the ticket as an idea it sparked"),
+      thread: threadInputSchema.optional().describe("The conversation to follow the new idea in: exactly one of binding or collection."),
       actor: actorSchema,
       ws: wsSchema,
     },
     annotations: { title: "Capture idea", ...milestoneWriteAnnotations },
   },
-  ({ title, brief, parent, sparked_by, actor, ws }) =>
-    run(() => {
-      const plan = storeFor(ws).plan();
-      return plan.detail(plan.capture({ title, brief: brief ?? null, parent: parent ?? null, sparkedBy: sparked_by ?? null }, requireActor(actor)).id);
+  ({ title, brief, parent, sparked_by, thread: threadInput, actor, ws }) =>
+    runTracked(() => {
+      assertThreadInput(threadInput);
+      const store = storeFor(ws);
+      const plan = store.plan();
+      const captured = plan.capture({ title, brief: brief ?? null, parent: parent ?? null, sparkedBy: sparked_by ?? null }, requireActor(actor));
+      const detail = plan.detail(captured.id);
+      const thread = trackWrite(store, threadInput, { id: captured.id, identifier: captured.number ?? captured.id }, "created");
+      return { ...detail, ...(thread ? { thread } : {}) };
     }),
 );
 
@@ -4986,6 +5050,57 @@ server.registerTool(
       return fail(error);
     }
   },
+);
+
+/**
+ * What a conversation follows (`mcp-threads.ts`): a person or agent follows existing work, stops
+ * following it, and resumes or opens the list. Machine-local: these never write the workspace.
+ */
+server.registerTool(
+  "follow_items",
+  {
+    description:
+      "Follow existing work in this conversation: tickets, epics, milestones, ideas (by idea number) and pull requests linked to a record here (by URL). Pass thread with the host's conversation identifier (binding) or a selection key (collection); without thread the items are saved as a new selection and its key comes back for you to carry as thread.collection. Following an item already followed changes nothing. A reference that names nothing comes back in missing and adds nothing. Use it after work you did outside this server (the CLI, the web UI) that this conversation should follow; create_task, capture_idea, create_milestone and checkout_task follow their item themselves when they carry thread. Changes no ticket, gate or queue order.",
+    inputSchema: { thread: threadInputSchema.optional(), refs: threadRefsSchema, ws: wsSchema },
+    outputSchema: followOutputShape,
+    annotations: { title: "Follow items", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  ({ thread, refs, ws }) => run(() => followItems(storeFor(ws), thread, refs)),
+);
+
+server.registerTool(
+  "unfollow_items",
+  {
+    description:
+      "Stop following items in one conversation's selection: refs removes those, all: true clears the selection and keeps its key. Only the selection changes: the tickets, their gates, the queue order and every other conversation's selection stay as they are. Removing an item that is not followed changes nothing.",
+    inputSchema: {
+      thread: threadInputSchema,
+      refs: threadRefsSchema.optional(),
+      all: z.boolean().optional().describe("Clear the whole selection instead of naming refs"),
+      ws: wsSchema,
+    },
+    outputSchema: unfollowOutputShape,
+    annotations: { title: "Unfollow items", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ thread, refs, all, ws }) => run(() => unfollowItems(storeFor(ws), thread, refs, all === true)),
+);
+
+server.registerTool(
+  "list_thread",
+  {
+    description:
+      "What this conversation follows, one page at a time: each item's identifier, title, kind and status (a pull request's key, URL and ticket), and how it was added. Pass thread (binding or collection) to resume a saved selection, or refs to open a one-off list for a host with no conversation identifier; a one-off list is not saved and has no read history until follow_items saves it. A read: a binding nothing was followed under yet answers an empty list. An item whose record has gone stays listed with available: false.",
+    inputSchema: {
+      thread: threadInputSchema.optional(),
+      refs: threadRefsSchema.optional(),
+      after: z.number().int().nonnegative().optional().describe("The next of an earlier page"),
+      limit: z.number().int().positive().optional().describe("Page size, default 50, at most 200"),
+      ws: wsSchema,
+    },
+    outputSchema: threadListOutputShape,
+    annotations: { title: "List thread", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ thread, refs, after, limit, ws }) => run(() => listThread(storeFor(ws), { thread, refs, after, limit })),
 );
 
 registerBudgetTools(server, { run });

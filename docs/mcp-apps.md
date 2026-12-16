@@ -210,6 +210,38 @@ Once a person decides a gate from a view, the card's text says so:
 
 `show_progress` lists the status, the time and the milestones the same way.
 
+## Following work in a conversation
+
+Ask an agent "where are we here?" and it can answer from what this conversation
+followed, not the whole workspace: the tickets it created or claimed here and anything
+you asked it to follow. Two conversations about the same workspace keep separate lists.
+The list holds references only (no conversation text) and stays on the machine that runs
+`staple mcp`, in its hub. It never synchronizes to another device; there, reopen a list
+from the references themselves.
+
+How the conversation is named, on each call, as `thread`:
+
+- **`binding`**: the host's own stable identifier for the conversation, when the host gives
+  the agent one. staple stores only a digest of it. An agent name, a workspace path, the
+  MCP connection or a harness session is never a conversation identifier.
+- **`collection`**: the opaque key (`thr_…`) of a saved list. A host with no reliable
+  conversation identifier has the agent carry this key from the result that returned it.
+- **Neither**: nothing is followed. `list_thread` with `refs` opens a one-off list of
+  explicit references (`APP-12`, `I-APP-3`, a linked pull request's URL), saved nowhere and
+  with no read history; `follow_items` without `thread` saves it under a new key.
+
+A create or claim that carries `thread` (`create_task`, `capture_idea`,
+`create_milestone`, `checkout_task`) adds its item once. A replayed create, a re-claim, a
+preview, a refusal, a read or a mention adds nothing. Removing an item with
+`unfollow_items` changes only that list: the ticket, its gate and its queue position stay.
+
+If following fails after the write (an unknown key, for example), the write still stands.
+The answer's `thread` says why and names the `follow_items` call that recovers, and its
+text carries the same note.
+
+Work done outside the MCP server, with the CLI or in the web UI, is not followed on its
+own. After it, the agent calls `follow_items` with the same `thread` and the references.
+
 ## What a view can reach
 
 Each view is one HTML file with its script and styles inside, served as a
