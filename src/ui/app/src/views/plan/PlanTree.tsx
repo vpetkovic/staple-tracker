@@ -19,6 +19,7 @@ import { Amber, Flag, IdeaNumber, PLAN_WIDTH, SegmentedBar, StateGlyph, planInco
 import { dayLabel } from "./plan-model";
 import { outlineEntries, outlineKey, type OutlineEntry } from "./plan-outline";
 import type { TreeRow } from "./plan-tree";
+import { TrackGlyph } from "./TrackGlyph";
 
 export { SegmentedBar } from "./plan-parts";
 
@@ -26,9 +27,11 @@ export { SegmentedBar } from "./plan-parts";
 export type TreeOpener = { onOpen: (id: string) => void } | { workspace: string };
 
 /** The grid every line of the outline shares: two columns on a compact tree, four from 760px, five from 1040px. */
-const GRID =
+export const OUTLINE_GRID =
   "grid grid-cols-[minmax(0,1fr)_36px] items-center gap-x-2 px-3 @min-[760px]/tree:grid-cols-[minmax(0,1fr)_130px_200px_28px] @min-[760px]/tree:gap-x-4 @min-[760px]/tree:px-4 @min-[1040px]/tree:grid-cols-[minmax(0,1fr)_150px_250px_140px_28px]";
-const LINE = "relative min-h-9 cursor-pointer border-b border-border/60 outline-none hover:bg-surface-hover focus-ring-inset";
+export const OUTLINE_LINE = "relative min-h-9 cursor-pointer border-b border-border/60 outline-none hover:bg-surface-hover focus-ring-inset";
+const GRID = OUTLINE_GRID;
+const LINE = OUTLINE_LINE;
 
 /**
  * The tree's rows. `menu` draws a row's `⋯` (the lens's move menu; never on a reserved or dimmed
@@ -44,6 +47,7 @@ export function PlanTree({
   menu,
   onDrag,
   label = "Ideas",
+  track = false,
 }: {
   rows: TreeRow[];
   opener: TreeOpener;
@@ -53,6 +57,8 @@ export function PlanTree({
   menu?: (row: TreeRow, tabIndex: number) => ReactNode;
   onDrag?: (idea: IdeaData | null) => void;
   label?: string;
+  /** Features › Roadmap (unified workflow): each row leads with the track glyph, and the first column is "Feature". */
+  track?: boolean;
 }) {
   const { ref, width } = useElementWidth<HTMLDivElement>();
   const desk = useIsDesk();
@@ -108,7 +114,7 @@ export function PlanTree({
     <div ref={ref} className="@container/tree min-w-0">
       <div role="treegrid" aria-label={label} className="min-w-0" data-plan-tree="" onKeyDown={onKeyDown}>
         <div aria-hidden className={cn(GRID, "hidden border-b bg-surface-sunken py-1.5 text-caption text-text-tertiary @min-[760px]/tree:grid")}>
-          <span>Idea</span>
+          <span>{track ? "Feature" : "Idea"}</span>
           <span>Progress</span>
           <span>Next</span>
           <span className="hidden text-right @min-[1040px]/tree:block">Planned</span>
@@ -130,6 +136,7 @@ export function PlanTree({
               selected={selected === row.idea.id}
               drag={drag && delivery && !compact && fine ? onDrag ?? (() => {}) : null}
               menu={menu && delivery ? menu(row, tabIndex) : null}
+              track={track}
               onFocus={focus}
               onToggle={() => toggle(row.idea.id)}
               onActivate={(line) => activate(row.idea.id, line)}
@@ -149,6 +156,7 @@ function OutlineRow({
   selected,
   drag,
   menu,
+  track,
   onFocus,
   onToggle,
   onActivate,
@@ -161,6 +169,7 @@ function OutlineRow({
   selected: boolean;
   drag: ((idea: IdeaData | null) => void) | null;
   menu: ReactNode;
+  track: boolean;
   onFocus: () => void;
   onToggle: () => void;
   onActivate: (line: HTMLElement) => void;
@@ -238,7 +247,7 @@ function OutlineRow({
             {open ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
           </button>
         )}
-        <StateGlyph state={idea.state} percent={idea.percent} className="@max-[760px]/tree:mt-[3px]" />
+        {track ? <TrackGlyph state={idea.state} className="@max-[760px]/tree:mt-[7px]" /> : <StateGlyph state={idea.state} percent={idea.percent} className="@max-[760px]/tree:mt-[3px]" />}
         <IdeaNumber idea={idea} className="@max-[760px]/tree:mt-[2px]" />
         <RowTitle idea={idea} opener={opener} strong={depth === 0} shipped={shipped} />
         {depth === 0 && row.parentTitle ? <span className="max-w-[30%] shrink truncate text-caption text-text-tertiary @max-[760px]/tree:hidden">in {row.parentTitle}</span> : null}

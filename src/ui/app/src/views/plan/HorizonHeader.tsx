@@ -60,6 +60,7 @@ export function HorizonHeader({
   folded,
   onFold,
   drop,
+  noun = "idea",
 }: {
   horizon: HorizonData;
   today: string;
@@ -70,6 +71,8 @@ export function HorizonHeader({
   /** Null while a focus or filter is on: the section shows every match and cannot fold. */
   onFold: (() => void) | null;
   drop: DropMark;
+  /** What its counts call a record: "feature" on Features › Roadmap. */
+  noun?: string;
 }) {
   const [running, setRunning] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -219,7 +222,7 @@ export function HorizonHeader({
       </div>
       {/* The bar beside it says the percent from 760px; under that the first line does. */}
       <div className={cn("mt-1.5 @max-[760px]/plan:mt-0 @max-[760px]/plan:border-b @max-[760px]/plan:bg-card @max-[760px]/plan:px-3 @max-[760px]/plan:pb-2.5", drop !== null && RING_BLOCK, over)}>
-        <HorizonSummary horizon={horizon} today={today} heading={null} className="[&>div:first-child]:mt-0 @max-[760px]/plan:[&_[data-plan-tree-bar]>span]:hidden" />
+        <HorizonSummary horizon={horizon} today={today} heading={null} noun={noun} className="[&>div:first-child]:mt-0 @max-[760px]/plan:[&_[data-plan-tree-bar]>span]:hidden" />
         {dateLink ? <div className="mt-1 hidden text-caption text-text-tertiary @max-[760px]/plan:flex">{dateLink}</div> : null}
       </div>
       {running ? <RunSettingDialog horizon={horizon} write={write} onClose={() => setRunning(false)} /> : null}
