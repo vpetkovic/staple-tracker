@@ -232,7 +232,7 @@ request.
 
 ## Show your work in the thread
 
-With staple's MCP server connected, three tools show the person what is going
+With staple's MCP server connected, four tools show the person what is going
 on, inside the conversation. In a client that supports MCP Apps each one draws a
 small view in the thread; any other client shows the same answer as text. They
 are display only: they change nothing and need no identity. They are MCP tools,
@@ -244,6 +244,7 @@ and so on. Call them at these moments:
 | right after you claim with the CLI, \`staple checkout ${ref}\` (not after \`checkout_task\`, which drew the card) | \`show_ticket\` with the ref, once | the ticket card: status, criteria, gate, branch, time against the estimate |
 | after you record a milestone (\`staple attempt milestone ${ref} -m "…"\`, MCP \`record_attempt_event\`) | \`show_progress\` with the ref | the attempt's milestones as of now, with a Refresh button |
 | a person asks what is next, what is queued, or what waits on them | \`show_queue\` (\`scope\` for one epic or milestone) | the queue in lanes: Ready, Gated, In progress |
+| a person asks what this conversation is tracking, what changed, or what needs them here | \`show_thread\` with this conversation's \`thread\` | the In this thread card: decisions and blockers, what changed since their last read, the rest |
 
 - **One card per claim.** \`checkout_task\` draws the ticket card by itself, so
   do not follow \`checkout_task\` with \`show_ticket\`: the claim already drew it.
@@ -257,6 +258,17 @@ and so on. Call them at these moments:
   \`staple queue next\` (MCP \`next_task\`), as below.
 - **\`Work ${ref}\` is a request.** The queue view's Take button posts that
   message as the person's. Take the ticket it names the usual way.
+- **Carry the conversation.** Pass the same \`thread\` on \`create_task\`,
+  \`capture_idea\`, \`import_idea\`, \`create_milestone\` and \`checkout_task\`:
+  \`binding\` when the host gives you a stable conversation identifier, otherwise the
+  \`collection\` key (\`thr_…\`) the first \`follow_items\` returned, kept in the
+  conversation. With neither yet, \`follow_items\` without \`thread\` saves the first
+  refs and answers with the key. Work you did with the CLI is not followed on its own:
+  call \`follow_items\` with its refs.
+  Never use your agent name, a path or a session id as the binding.
+- **\`show_thread\` answers a person.** Do not show it after each create or claim,
+  and never call it to refresh. Without a binding or key, pass the refs the person
+  named; that list keeps no read history.
 - **No staple MCP server in this session?** Skip this section. The CLI has no
   views.
 
@@ -794,8 +806,9 @@ pickup queue, \`checkout_task\` (with \`steal_if_idle_seconds\` and
 \`override_reason\`), \`put_document\`, \`add_comment\`, \`set_estimate\`, \`update_task\`,
 \`release_task\` (with \`if_idle_seconds\`), \`record_attempt_event\`, \`events_since\`, \`list_statuses\`,
 \`list_kinds\`, \`update_statuses\`, \`update_kinds\`, the gate verbs
-\`gate_task\` / \`approve_task\` / \`request_changes\`, and the views
-\`show_ticket\`, \`show_progress\` and \`show_queue\`. When a person asks what is
+\`gate_task\` / \`approve_task\` / \`request_changes\`, the views
+\`show_ticket\`, \`show_progress\`, \`show_queue\` and \`show_thread\`, and
+\`follow_items\` / \`unfollow_items\` for what a conversation follows. When a person asks what is
 waiting on them, \`attention\` (\`staple attention\`) lists it; it is not where you
 pick work. Writes require an
 identity — pass \`actor\` or set \`STAPLE_AGENT\`; there is no silent default.
