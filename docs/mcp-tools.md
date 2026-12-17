@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 104 tools, grouped the same way as the
+type for the same thing. The server offers 109 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -37,6 +37,7 @@ The loop an agent follows, described in
 |---|---|---|---|
 | `inbox` | What is ready, waiting on a person, or blocked, in pickup order | `staple inbox` | no |
 | `attention` | The work waiting on a person, as rows: gates, resubmitted gates, person-owned blockers, reviews, pull requests with failing checks, tickets made ready by closed cross-workspace blockers, stopped runs, live runs whose driver stopped, silent claims and sync conflicts. Each row names its workspace, age and one action. `hub: true` covers every workspace | `staple attention` | no |
+| `dismiss_attention` | Take a dismissible row (`unblocked` or `run_stopped`) off the attention list without acting on it, recording an `attention_dismissed` event. Non-dismissible rows (gates, reviews, blockers, failing PRs, silent claims, incoming external issues and sync conflicts) are refused | `staple attention dismiss` | yes |
 | `list_tasks` | List tickets by status, kind, assignee or text | `staple ls` | no |
 | `get_task` | One ticket with claim, time, gate, blockers, attempts and file metadata. Completed tasks without sub-tasks include [predictions at checkout](budget-and-estimates.md#2-compare-with-what-it-took) in `predictionsAtStart`. `foundIn` names the ticket a finding was filed from, and `findings` lists what was found in this one; each carries `disposition`, `blocker` or `follow-up`. With planning on, `scaffoldedFrom` names the idea (`ideaNumber`) and breakdown row (`rowKey`, null once the row was removed) a scaffolded ticket came from, `sparkedBy` the ticket that sparked an idea or the epic it became, and `sparked` the ideas this ticket's work sparked; null and `[]` while planning is off. `scaffoldedFrom.parentUnsettled` flags an open ticket whose idea has an idea above it that went back to exploring or was dropped since it was scaffolded (the ticket stays; null otherwise). On a parent, `subtreePullRequests` lists the pull requests of the parent and all its descendants, each once with `own` and the `tickets` it is linked on (each with `childId`, the parent's direct child it sits under) | `staple show` | no |
 | `create_task` | File a ticket, with parent, blockers and estimate. For a review finding, `found_in` names the ticket it was found in, and `blocks` (`true`, or a parent, ancestor or milestone of that ticket) blocks it in the same write. With planning on, its description routes a brainstorm or a new, unplanned capability found while working a ticket to `capture_idea` instead ([Idea or ticket](plan.md#idea-or-ticket)) | `staple new --found-in` | yes |
@@ -49,6 +50,7 @@ The loop an agent follows, described in
 | `list_comments` | A ticket's comments, oldest first | `staple show` | no |
 | `put_document` | Store a plan, worklog or other document on a ticket. `instructions: true` makes it an instruction document for everything beneath the ticket | `staple doc --put` | yes |
 | `get_document` | Read a document, latest or by revision | `staple doc` | no |
+| `list_document_revisions` | Revision history of one document on a ticket, newest revision first | `staple doc --revisions` | no |
 | `list_files` | A ticket's files: type, size, and hash. Never the bytes | `staple file ls` | no |
 | `attach_file` | Attach a file from a path or from base64. The type is sniffed from the bytes | `staple file attach` | yes |
 | `export_file` | Write one file's bytes to a path | `staple file get` | yes |
@@ -146,6 +148,7 @@ tool. They are a person's decisions.
 | `get_attempt` | One attempt and any matching [ACP session readings](budget-and-estimates.md#usage-from-acp-agents) | `staple attempt <id>` | no |
 | `get_budget` | Each account's usage limits and pace | `staple budget` | no |
 | `list_budget_samples` | One account's usage readings | `staple budget history` | no |
+| `list_acp_usage` | ACP session usage snapshots recorded on this machine by `staple acp` (optional `session_refs` filter), newest first | `staple acp usage` | no |
 | `record_budget_sample` | Record usage with capture enabled. For `source: "provider"`, use `provider`, `account`, `limit_key`, `used` (account percentage) and optional `resets_at`, `observed_at`, `window_seconds`, `harness` and `harness_session` | `staple budget ingest` | yes |
 | `forget_budget_samples` | Remove wrong readings; previews unless `confirm: true` | `staple budget forget` | yes |
 
@@ -157,6 +160,8 @@ Turning budget capture on is a person's decision and has no tool
 | Tool | What it does | CLI | Writes |
 |---|---|---|---|
 | `init` | Create a workspace when a tool reports there is none. A new one is set up for planning, with the horizons Now and Next | `staple init` | yes |
+| `check_guide` | Compare a repository workspace's `AGENTS.md` guide against the installed template without modifying files (`current`, `different`, or `missing`, with a unified diff) | `staple guide` | no |
+| `list_settings` | Every registered workspace setting with its effective value and provenance (`default`, `workspace`, or `env`) | `staple settings ls` | no |
 | `get_setting` | Read a workspace setting, such as `queue.policy`, or a workspace Labs experiment, `labs.<id>`. `source` is `default`, `workspace`, or `env` when this server's `STAPLE_LABS` forces it (with `lockedBy` and the `stored` value) | `staple settings get` | no |
 | `set_setting` | Change a workspace setting. A `labs.<id>` experiment, or any other person-only setting, is always refused here | `staple settings set` | yes |
 | `list_statuses` | This workspace's statuses | `staple statuses ls` | no |
