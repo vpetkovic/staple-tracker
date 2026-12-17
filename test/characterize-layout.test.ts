@@ -15,11 +15,18 @@
  *
  * All paths are relative to a temporary root, so the goldens are literal.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { diskTree, removeDir, runCliAt, tempDir } from "./fixtures/characterize-support.js";
+
+// Pin the input to the 0644 snapshots. The CLI inherits this worker's mask,
+// which can otherwise grant group write access on a shared development host.
+beforeAll(() => {
+  const previous = process.umask(0o022);
+  return () => { process.umask(previous); };
+});
 
 const created: string[] = [];
 

@@ -152,6 +152,22 @@ describe("walk-up resolution in a linked git worktree", () => {
     expect(findMigrationRoot(worktree)).toBe(main.repo);
   });
 
+  it("compares the linked checkout's own guide using the main workspace identity", () => {
+    const { main, worktree } = fixture("wt-guide");
+    const guidePath = join(worktree, ".staple", "AGENTS.md");
+    const nested = join(worktree, "src");
+    mkdirSync(nested);
+    mkdirSync(join(worktree, ".staple"));
+    writeFileSync(guidePath, "# Local branch guidance\n");
+    const result = runCliAt(nested, ["guide", "--json"], main.env);
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.guidePath).toBe(guidePath);
+    expect(report.diff).toContain("-# Local branch guidance");
+    expect(report.slug).toMatch(/wt-guide-main/);
+    expect(report.diff).toContain(report.slug);
+  });
+
   it("serves the CLI from inside the worktree without --ws", () => {
     const { main, decoy, worktree } = fixture("wt-cli");
     expect(cli(main, ["new", "owned by the main checkout"]).status).toBe(0);

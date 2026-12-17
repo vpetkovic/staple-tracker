@@ -200,15 +200,16 @@ is what says a person clicked.
 
 ## When an agent shows each view
 
-The views are display only: they change nothing. The protocol `staple init` writes
-into `.staple/AGENTS.md` still keeps agents to these moments, so a conversation is
-not buried in cards:
+Opening a view leaves tickets unchanged. A saved thread records a local baseline
+on the first read of each item. For everything waiting on you in the workspace,
+use `attention` (CLI `staple attention --json`). The protocol in `.staple/AGENTS.md`
+calls for a card at these moments.
 
 | When | The agent calls | You see |
 |---|---|---|
 | right after it claims a ticket with `staple checkout` | `show_ticket`, once | the card of the ticket it took |
 | after it records a milestone (`staple attempt milestone`, `record_attempt_event`) | `show_progress` | its progress, which then follows every later milestone |
-| you ask what is next, what is queued, or what waits on you | `show_queue` | the lanes |
+| you ask what is next or queued | `show_queue` | the lanes |
 | it hands a ticket on for review, or gates a parent | `show_ticket` | the card, with Approve and Request changes while the gate is pending |
 | you ask what this conversation is tracking, what changed, or what needs you here | `show_thread` with this conversation's `thread` | the [In this thread card](#the-in-this-thread-card) |
 

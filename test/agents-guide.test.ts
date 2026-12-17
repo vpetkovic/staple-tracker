@@ -12,7 +12,7 @@
  * `init` tool, because the ticket's promise is that they behave the same.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -546,7 +546,10 @@ function sectionOf(text: string, heading: string): string {
 // This repository keeps its own guide, edited by hand alongside the template. A rule the template
 // gains has to reach it too, or the repo that ships the rule is the one place agents never read it.
 describe("this repository's own guide", () => {
-  it.each([ROUTING_HEADING, PLANS_HEADING, FINDINGS_HEADING])("carries the template's %s section word for word", (heading) => {
+  it.each([
+    ROUTING_HEADING, PLANS_HEADING, FINDINGS_HEADING, "## Show your work in the thread",
+    "## Report your attempt", "## Labs experiments — read them, never switch them",
+  ])("carries the template's %s section word for word", (heading) => {
     const own = readFileSync(join(import.meta.dirname, "..", ".staple", "AGENTS.md"), "utf8");
     expect(sectionOf(own, heading)).toBe(sectionOf(renderAgentsGuide({ slug: "staple", prefix: "STA" }), heading));
   });
@@ -621,6 +624,86 @@ describe("the filing tools carry the routing and the maturity rules", () => {
   }, 60_000);
 });
 
+describe("the guide in a repository", () => {
+  it("keeps workspace selection portable and checkpointing ahead of completion in both guides", () => {
+    const own = readFileSync(join(import.meta.dirname, "..", ".staple", "AGENTS.md"), "utf8");
+    for (const body of [own, renderAgentsGuide({ slug: "staple", prefix: "STA" })]) {
+      expect(body).not.toMatch(/STAPLE_DB=|\/Users\/|\/home\//);
+      expect(body).toContain("staple hub ls --json");
+      expect(body).toContain("--ws staple");
+      const loop = sectionOf(body, "## The loop");
+      expect(loop).toMatch(/staple estimate STA-42[\s\S]+staple checkout STA-42[\s\S]+staple checkpoint STA-42[\s\S]+staple done STA-42/);
+    }
+  });
+
+  it("follows the printed order and keeps the first estimate through completion", () => {
+    const dir = scratch("loop");
+    const run = (...args: string[]) => {
+      const result = cliIn(dir, ...args, "--agent", "guide-test", "--json");
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const { prefix, guidePath } = run("init");
+    const { identifier } = run("new", "Try the protocol");
+    const loop = sectionOf(readFileSync(guidePath, "utf8"), "## The loop");
+    // Run the two examples in the order a cold reader encounters them.
+    const steps = loop.match(/staple (?:estimate \S+ 2h|checkout \S+?)(?=`)/g) ?? [];
+    expect(steps).toHaveLength(2);
+    for (const step of steps) run(...step.replace(`${prefix}-42`, identifier).split(" ").slice(1));
+    run("checkpoint", identifier, "--done", "Checked", "--next", "none", "--files", "none");
+    run("done", identifier, "-m", "Checked");
+    expect(run("show", identifier).predictionsAtStart.estimateSeconds).toBe(7200);
+  });
+
+  it("compares the stamped workspace guide and exports a separate candidate without replacing either file", () => {
+    const dir = scratch("refresh");
+    const { guidePath, prefix } = JSON.parse(cliIn(dir, "init", "--slug", "review-guide", "--json").stdout);
+    const fresh = readFileSync(guidePath, "utf8");
+    expect(fresh).toBe(renderAgentsGuide({ slug: "review-guide", prefix }));
+    const current = cliIn(dir, "guide", "--json");
+    expect(current.status, current.stderr).toBe(0);
+    expect(JSON.parse(current.stdout)).toMatchObject({ guidePath, status: "current", diff: "", exportedTo: null });
+
+    writeFileSync(guidePath, fresh.replaceAll("\n", "\r\n"));
+    expect(JSON.parse(cliIn(dir, "guide", "--json").stdout).status).toBe("current");
+    const local = "# Team rules\n";
+    writeFileSync(guidePath, local);
+    const before = readdirSync(join(dir, ".staple"));
+    const preview = cliIn(dir, "guide");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain("-# Team rules");
+    expect(preview.stdout).toContain("+# Working this repo with staple");
+    expect(readdirSync(join(dir, ".staple"))).toEqual(before);
+    const candidate = join(dir, "candidate.md");
+    const result = cliIn(dir, "guide", "--export", "candidate.md", "--json");
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "different", exportedTo: candidate });
+    expect(readFileSync(candidate, "utf8")).toBe(fresh);
+    writeFileSync(candidate, "manual merge in progress");
+    for (const target of [candidate, guidePath]) {
+      expect(cliIn(dir, "guide", "--export", target).status).toBe(4);
+    }
+    expect(readFileSync(candidate, "utf8")).toBe("manual merge in progress");
+    expect(readFileSync(guidePath, "utf8")).toBe(local);
+  });
+
+  it("never initializes a workspace or follows a guide symlink during comparison", () => {
+    const dir = scratch("absent");
+    expect(cliIn(dir, "guide").status).toBe(3);
+    expect(readdirSync(dir)).toEqual([]);
+    const { guidePath } = JSON.parse(cliIn(dir, "init", "--json").stdout);
+    rmSync(guidePath);
+    expect(JSON.parse(cliIn(dir, "guide", "--json").stdout).status).toBe("missing");
+    expect(existsSync(guidePath)).toBe(false);
+    const other = join(dir, "other.md");
+    writeFileSync(other, "private instructions");
+    symlinkSync(other, guidePath);
+    const result = cliIn(dir, "guide", "--json");
+    expect(result.status).toBe(2);
+    expect(result.stdout + result.stderr).not.toContain("private instructions");
+  });
+});
+
 // ------------------------------------------------------------- never clobber
 
 describe("writeAgentsGuide", () => {
@@ -630,6 +713,14 @@ describe("writeAgentsGuide", () => {
     expect(result.written).toBe(true);
     expect(result.path).toBe(join(dir, "AGENTS.md"));
     expect(readFileSync(result.path, "utf8")).toContain("Working this repo with staple");
+  });
+
+  it("leaves a dangling guide symlink and its target alone", () => {
+    const dir = scratch("dangling");
+    const target = join(dir, "missing.md");
+    symlinkSync(target, join(dir, "AGENTS.md"));
+    expect(writeAgentsGuide(dir, { slug: "demo", prefix: "DEM" }).written).toBe(false);
+    expect(existsSync(target)).toBe(false);
   });
 
   it("keeps an existing file byte for byte", () => {

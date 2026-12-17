@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -75,11 +75,20 @@ export function renderAgentsGuide({ slug, prefix }: AgentsGuideContext): string 
   return `# Working this repo with staple
 
 This repo tracks its work in **staple**, a local-first tracker. The workspace is
-\`${slug}\`; its tasks are identified \`${prefix}-1\`, \`${prefix}-2\`, …  State lives in
-\`.staple/staple.db\` next to this file. Nothing here is optional politeness — the
-protocol below is what makes an interrupted task resumable by whoever comes next.
+\`${slug}\`; its tasks are identified \`${prefix}-1\`, \`${prefix}-2\`, …
+The database is local to the workspace, normally at \`.staple/staple.db\`.
+The guide travels with the repository so that another session can resume the work.
 
-Read this before you touch the repo. It takes a minute.
+Use the installed \`staple\` CLI with \`--json\` or the configured MCP tools. Set
+\`STAPLE_AGENT\` or pass MCP \`actor\` before writing. Keep that identity for the session.
+Never open a live tracker with a source build or query its database directly.
+
+Staple normally finds the workspace from the working directory, including linked
+Git worktrees. If the target is unclear, check \`staple hub ls --json\` and use the
+registered slug or prefix (CLI \`--ws ${slug}\`, MCP \`ws: "${slug}"\`). Never guess a
+database path or create a second tracker to work around a missing registration.
+Diagnose a mismatch with
+\`staple doctor --ws ${slug} --json\`.
 
 ## Planning
 
@@ -162,10 +171,11 @@ repository.
 
 ## The loop
 
-1. \`staple inbox\` — what is ready, in pickup order. **READY is not a
+1. \`staple queue next --json\` (MCP \`next_task\`) selects the next authorized
+   pickup. \`staple inbox\` lists what is ready, in pickup order. **READY is not a
    suggestion: it is the effective queue** (see below). Blocked work is listed
-   separately with the blocker that must land first. Do not invent work that is
-   not a task; make a task.
+   separately with the blocker that must land first. For new work, follow
+   *Idea or ticket* above.
 
    The inbox has a third section, **QUEUED**, and it means something different
    from BLOCKED: a human has parked the parent above those tasks behind an
@@ -175,30 +185,32 @@ repository.
    \`--steal-if-stale\`. It clears when the named person runs \`staple approve\`.
    Take something from READY instead, and if there is nothing, say so rather
    than working around the gate.
+
+   **Estimate before the first worker checkout.** Use \`--estimate\` on
+   \`staple new\`. Keep an agreed estimate. If one is missing and you can size
+   the work, use \`staple estimate ${ref} 2h\` (MCP \`set_estimate\`) before claiming
+   or dispatching it. The first checkout saves the original estimate and any
+   available forecast for the accuracy report. Later estimates change only
+   the current plan. \`--clear\` removes the current estimate.
 2. \`staple checkout ${ref}\` — atomic claim, moves it to \`in_progress\`.
    **A conflict means pick a different task. Never retry the same one.** The
    claim is already held; retrying just burns turns. (Exit code 4 / \`conflict\`.)
+   Record the branch and base commit immediately (see *Branch pointer*).
    **Then show the person what you took:** call the MCP tool \`show_ticket\` with
    the ref, once. Skip it after \`checkout_task\`, which already showed that card,
    and in a session without staple's MCP tools (see *Show your work in the
    thread*).
 3. Write the plan: \`staple doc ${ref} plan --put plan.md\`. Documents are keyed
    and revisioned — this replaces a scratch \`plan.md\` nobody else can find.
-   **Record your estimate while you are planning** — \`staple estimate ${ref} 2h\`
-   (whatever the status; \`--clear\` removes one), or \`--estimate\` on
-   \`staple new\`. An estimate written after the work is a memory of how long it
-   took, not a prediction, and the whole estimate-vs-actual comparison is
-   worthless the moment it becomes one.
 4. Work. Leave progress as you go: \`staple comment ${ref} "…"\`.
-   **Your comments are the clock.** Time worked is measured as the span from your
-   claim to your newest event or comment — never to "now" — so a task you hold in
-   silence records nothing, and one you narrate records what you actually did.
-   That is deliberate: it means a crashed agent's ticket stops accruing instead
-   of billing the estimate for the weekend. Comment when you finish a step.
+   Comment when you finish a step so others can see progress and claim activity.
+   Checkpoint at each milestone and before handoff, including outside runs.
+   Use \`staple checkpoint ${ref} --done "..." --next "..." --files "..."\`.
+   Comments alone cannot satisfy the worklog check.
 5. \`staple done ${ref} -m "<evidence>"\` — evidence, not a victory lap. What you
    ran, what passed, what you deliberately left.
 6. \`staple events\` — see what your completion unblocked (\`blockers_resolved\`,
-   \`children_complete\`). Then go back to \`inbox\`.
+   \`children_complete\`). Return to \`queue next\` only for authorized work.
 
 ## Findings and rulings on open work
 
@@ -234,8 +246,8 @@ request.
 
 With staple's MCP server connected, four tools show the person what is going
 on, inside the conversation. In a client that supports MCP Apps each one draws a
-small view in the thread; any other client shows the same answer as text. They
-are display only: they change nothing and need no identity. They are MCP tools,
+small view in the thread. Other clients get text. These views need no actor
+and leave tickets unchanged. They are MCP tools,
 not CLI commands: Claude Code and Codex list them as \`mcp__staple__show_ticket\`
 and so on. Call them at these moments:
 
@@ -243,9 +255,11 @@ and so on. Call them at these moments:
 |---|---|---|
 | right after you claim with the CLI, \`staple checkout ${ref}\` (not after \`checkout_task\`, which drew the card) | \`show_ticket\` with the ref, once | the ticket card: status, criteria, gate, branch, time against the estimate |
 | after you record a milestone (\`staple attempt milestone ${ref} -m "…"\`, MCP \`record_attempt_event\`) | \`show_progress\` with the ref | the attempt's milestones as of now, with a Refresh button |
-| a person asks what is next, what is queued, or what waits on them | \`show_queue\` (\`scope\` for one epic or milestone) | the queue in lanes: Ready, Gated, In progress |
+| a person asks what is next or queued | \`show_queue\` (\`scope\` for one epic or milestone) | the queue in lanes: Ready, Gated, In progress |
 | a person asks what this conversation is tracking, what changed, or what needs them here | \`show_thread\` with this conversation's \`thread\` | the In this thread card: decisions and blockers, what changed since their last read, the rest |
 
+- For everything waiting on the person across this workspace, use \`attention\`
+  (CLI \`staple attention --json\`). Use \`show_thread\` for this conversation alone.
 - **One card per claim.** \`checkout_task\` draws the ticket card by itself, so
   do not follow \`checkout_task\` with \`show_ticket\`: the claim already drew it.
 - **One progress view per stretch of work.** The person refreshes it. After a
@@ -268,7 +282,9 @@ and so on. Call them at these moments:
   Never use your agent name, a path or a session id as the binding.
 - **\`show_thread\` answers a person.** Do not show it after each create or claim,
   and never call it to refresh. Without a binding or key, pass the refs the person
-  named; that list keeps no read history.
+  named. That list keeps no read history. The first read of a saved item sets
+  a baseline on this machine. Later reads leave it in place until marked read.
+  On another machine, use the refs again.
 - **No staple MCP server in this session?** Skip this section. The CLI has no
   views.
 
@@ -385,13 +401,17 @@ export STAPLE_AGENT=your-name
 ## Report your attempt
 
 Every claim you hold is an **attempt**, recorded for you: checkout opens one, and
-\`done\`, a status change or \`release\` ends it. Three things only you can add:
+\`done\`, a status change or \`release\` ends it. Keep the following details accurate.
 
 - **A per-session identity** is better than a shared one:
   \`STAPLE_AGENT=claude-<short session id>\`. Two sessions under one name cannot be
   told apart, so a crashed session's successor re-claims in silence. Staple still
   accepts a shared name.
-- **Your harness session**, on checkout:
+- **Session attribution.** With \`staple acp\`, the injected MCP server can
+  supply the harness, session and model automatically. Keep your writer
+  identity. Leave existing servers and usage capture settings alone. Supply
+  only known details on checkout. Never infer the billing provider or account
+  from a model. For example, to identify a session explicitly, use
   \`staple checkout ${ref} --harness claude_code --harness-session <session id>\`
   (Codex: the rollout's \`session_meta\` id). It is stored hashed.
 - **What happened**, when it is not a status change:
@@ -403,8 +423,8 @@ staple attempt interrupt ${ref} --reason harness_exit          # your previous s
 staple release ${ref} --outcome failed --reason "why"          # only when you conclude you cannot do it
 \`\`\`
 
-MCP: \`record_attempt_event\`, and \`harness\` / \`harness_session\` / \`outcome\` on the
-claim tools.
+MCP: \`record_attempt_event\` for attempt updates. On \`checkout_task\`, optional
+fields include \`harness\`, \`harness_session\`, \`model\`, \`provider\` and \`account\`.
 
 **A blocker appears while you work:** checkout refuses a blocked issue only on entry,
 so your attempt stays open and the wait would read as your work. Yield or pause:
@@ -451,7 +471,7 @@ staple doc ${ref} worklog --revisions  # the history, checkpoint by checkpoint
 
 \`staple checkpoint\` (MCP \`checkpoint\`) replaces the worklog with the three
 sections below in one call, and with \`--branch\` records the branch in the same
-write. A section you leave out is stored empty, which the run's check refuses.
+write. A section you leave out is stored empty, which prevents handoff.
 \`staple doc ${ref} worklog --put worklog.md\` writes the same document from a file.
 
 Three sections, always:
@@ -825,7 +845,8 @@ are recorded under the person's name, not yours. To decide a gate yourself, call
 ---
 
 *Generated by \`staple init\`. Edit it freely — re-running \`init\` will not
-overwrite your changes.*
+overwrite your changes. Use \`staple guide\` to compare with the installed
+template and \`staple guide --export <new-file>\` to review a separate copy.*
 `;
 }
 
@@ -843,7 +864,16 @@ export interface AgentsGuideResult {
  */
 export function writeAgentsGuide(workspaceDir: string, context: AgentsGuideContext): AgentsGuideResult {
   const path = join(workspaceDir, AGENTS_GUIDE_FILENAME);
-  if (existsSync(path)) return { path, written: false };
-  writeFileSync(path, renderAgentsGuide(context), "utf8");
-  return { path, written: true };
+  return { path, written: createGuideFile(path, renderAgentsGuide(context)) };
+}
+
+/** Exclusive creation protects local edits, including files created concurrently and dangling links. */
+export function createGuideFile(path: string, body: string): boolean {
+  try {
+    writeFileSync(path, body, { flag: "wx" });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
 }

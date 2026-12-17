@@ -998,6 +998,9 @@ Workspace
               a legacy .tasks repo is opened where it is unless --yes migrates it;
               refuses to create one in /, your home folder, the staple home
               or inside a .staple/.tasks folder (one already listed there opens)
+  guide [--export <new-file>] [--json]  compare this repository's AGENTS.md with
+              the installed template. Export a separate copy to merge by hand.
+              Existing files are always preserved.
   migrate [--dir p] [--yes]             move a legacy .tasks/tasks.db workspace to
               .staple/staple.db, or resume one a crash interrupted; previews and
               exits 2 without --yes; the legacy database is retained, never deleted
@@ -1700,6 +1703,11 @@ async function main() {
     case "acp": {
       const { runAcpCommand } = await import("./commands/acp.js");
       await runAcpCommand(rest);
+      break;
+    }
+    case "guide": {
+      const { runGuideCommand } = await import("./commands/guide.js");
+      runGuideCommand(rest);
       break;
     }
     case "init": {
