@@ -18,8 +18,9 @@ APP-1 "Add a health check endpoint" is ready, and APP-2 waits on it.
 `staple init` writes `.staple/AGENTS.md` into the repository. It teaches this loop and
 the rules around it with your workspace's own prefix, so any agent that arrives, in any
 harness, learns it from the repository instead of from whoever briefed the last one.
-You never have to explain the tracker in a prompt. Edit it freely; `init` never
-overwrites it.
+[Point your agent at the guide](connect-your-agent.md#3-point-the-agent-at-the-protocol).
+Edit it freely. `init` keeps your copy. Use `staple guide` to compare it with the
+installed template.
 
 ## The loop
 
@@ -29,6 +30,13 @@ ticket to take, and why it passed over any before it.
 ```text
 next     APP-1 (position 1) Add a health check endpoint
 ```
+
+**Estimate before the first worker checkout.** Set `--estimate` on `staple new`
+when planning the ticket. Keep an existing estimate. If it is missing and you can
+size the work, run `staple estimate APP-1 1h` (MCP `set_estimate`) before claiming
+or dispatching it. Staple saves the original estimate and any available forecast
+at first checkout for [accuracy at completion](budget-and-estimates.md).
+Later edits change only the current plan.
 
 **2. Claim it.** `staple start APP-1` (MCP `checkout_task`) moves the ticket to
 `in_progress` under the agent's name. The claim is atomic: when two agents race for
@@ -54,18 +62,10 @@ as a card: `checkout_task` draws it, and an agent that claimed with the CLI call
 `show_ticket`. When it records a milestone, it shows its progress with
 `show_progress`, which then follows the work by itself.
 
-**3. Write the plan and an estimate.** The plan is stored on the ticket as a document,
-not in a scratch file nobody else can find. The estimate is recorded now, before the
-work, so it can be compared with what the work took.
+**3. Write the plan.** Store the plan on the ticket so the next session can read it.
 
 ```bash
 staple doc APP-1 plan --put plan.md     # MCP put_document, key "plan"
-staple estimate APP-1 1h                # MCP set_estimate
-```
-
-```text
-plan @ revision 1
-◐  APP-1     in_progress Add a health check endpoint @claude  est none -> 1h
 ```
 
 **4. Work, and checkpoint as it goes.** Short progress notes go in comments (MCP

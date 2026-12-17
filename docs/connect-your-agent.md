@@ -119,6 +119,23 @@ This repository tracks its work in staple. Read .staple/AGENTS.md before you sta
 
 [How an agent works a ticket](working-a-ticket.md) explains what the protocol asks.
 
+### Review updates to the guide
+
+After updating Staple, run these commands inside the initialized repository.
+
+```bash
+staple guide
+staple guide --export AGENTS.candidate.md
+```
+
+The first command shows a local diff from the repository guide to the installed
+template, rendered with this workspace's slug and prefix. A difference can be a
+team rule you want to keep. The second command writes the template to a new
+file and refuses an existing destination. Compare the files in your editor,
+merge the changes you want into `.staple/AGENTS.md`, then remove the candidate.
+Keep the root instruction pointing at the guide. Neither upgrades nor a repeat
+`staple init` replace your edits.
+
 ### Install the reusable Staple skill
 
 The public skill lives at

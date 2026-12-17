@@ -117,6 +117,10 @@ An idea's maturity is raw, exploring or shaped (or dropped):
    Use `bug` for observed incorrect behavior, `chore` for upkeep, `spike` for
    investigation and `task` for other defined outcomes.
    An epic groups independently completable tickets; agents claim its leaves.
+   Keep an agreed estimate. If one is missing and you can size the work, use
+   `set_estimate` before the first worker checkout or dispatch. That checkout
+   saves the original estimate and any available forecast for accuracy reporting.
+   Later edits change only the current plan.
 2. For queue pickup, use `next_task` and respect its order. Read the candidate's
    full context, blockers, instructions and existing worklog before claiming it
    once with `checkout_task`. A named task still has to satisfy the claim guards.

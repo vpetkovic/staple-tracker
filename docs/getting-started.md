@@ -49,6 +49,8 @@ Everything lives in a new `.staple/` folder:
 - **Your tickets**, in one local file that git ignores.
 - **`AGENTS.md`**, the working protocol for agents in this repository. Commit it.
   [How an agent works a ticket](working-a-ticket.md) explains what it is for.
+  After upgrading, use [`staple guide`](connect-your-agent.md#review-updates-to-the-guide)
+  to check for changes while keeping your team’s rules.
 - **`repository.json`**, which lets [cloud sync](cloud-sync.md) recognise the
   repository on another machine. Commit it.
 

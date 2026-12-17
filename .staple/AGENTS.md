@@ -1,26 +1,22 @@
 # Working this repo with staple
 
 This repo tracks its work in **staple**, a local-first tracker. The workspace is
-`staple`; its tasks are identified `STA-1`, `STA-2`, …  State lives in
-`.staple/staple.db` next to this file. Nothing here is optional politeness — the
-protocol below is what makes an interrupted task resumable by whoever comes next.
-
-Read this before you touch the repo. It takes a minute.
+`staple`; its tasks are identified `STA-1`, `STA-2`, …
+The database normally lives in the main checkout at `.staple/staple.db`.
+This guide travels with the repository so another session can resume the work.
 
 ## Supported runtime and recovery
 
-Use the installed `~/.local/bin/staple` for live work. It is deployed from this
-repository's `master` and is the runtime whose schema is known to match the
-live workspace. Do not run a checkout through `npx tsx` against the live database;
-a branch can contain an unreleased migration. The old prototype checkout is
-retired and its `.tasks/tasks.db` is not this workspace.
+Use the installed `staple` on PATH for live work. Check `staple --version`.
+Never use a source checkout against the live database. A branch may contain
+an unreleased migration. The old prototype database is retired.
 
-From this repository's main checkout, the default database is
-`/Users/vpetkovic/VPDrive/Workshop/personal/projects/oss-libs/staple-tracker/.staple/staple.db`.
-From a worktree, pass `--ws staple` (or that absolute path as `--db`), before or
-after the command. Use `--json` for every live tracker read and write.
+The main checkout and linked Git worktrees normally resolve the same workspace.
+Check `staple hub ls --json` on this machine. From a worktree, explicitly target
+this repository using CLI `--ws staple` or MCP `ws: "STA"`. Use `--json` with
+the CLI. Never guess a path or create a second tracker to resolve a mismatch.
 
-If the runtime and database disagree, run `~/.local/bin/staple doctor --ws staple --json`
+If the runtime and database disagree, run `staple doctor --ws staple --json`
 from anywhere, worktrees included. Doctor is read-only.
 Read the `schema` check's `data.database`, `data.running`, `data.selected`, and
 `data.repair` fields. When `data.repair.command` is present, use that exact
@@ -150,34 +146,54 @@ can be decided now, or whether the work belongs in the idea flow. Do not execute
 the row as written, and never brief a worker to commit plan files to the
 repository.
 
-### Features and Milestones in the web UI
+## Labs experiments — read them, never switch them
 
-The person may turn on the web UI's **unified workflow** (`unifiedWorkflow`, a Labs
-experiment on their computer; only a person turns it on or off). It changes only how
-their web UI is organised: there, *Features* are ideas and epics (an epic created
-directly reads *No plan*), *Milestones* are milestones that are not horizons, and Graph
-is a lens of Tasks. Kinds, commands and tools are the same either way (with it on, a
-person may also schedule a plain epic on a horizon, which agents are refused), so keep
-using `idea`, `epic` and `milestone` on the CLI and over MCP, and read
-*feature* in a person's request as an idea or an epic.
+Some staple features are **experiments** a person turns on before they are part of
+staple for everybody. Each is on this computer or in this workspace, and **only a
+person turns one on or off**, in Settings → Labs or with
+`staple labs on|off <id> --person`.
+
+- **Read them** with `show_about` (its `labs` list), `get_setting` with
+  `labs.<id>`, or `staple labs --json`.
+- **Never toggle one.** Do not pass `--person` to `staple labs` or to
+  `staple settings set labs.<id>`: that flag says a person decided. MCP
+  `set_setting` refuses every `labs.*` key.
+- **Never set `STAPLE_LABS`.** It forces experiments for one process only; the
+  person's setting stays what it was for every other member and device.
+- **On `feature_off` (exit 22), stop and tell the person.** The command or tool
+  belongs to an experiment that is off here. Do not retry it and do not work around it.
+  Name the experiment and the exact enable path from `detail.enable`, for example
+  `staple labs on exampleFlag --ws staple --person`, or Settings → Labs.
+
+The person may turn on the web UI's **unified workflow** (`unifiedWorkflow`, on their
+computer). It changes only how their web UI is organised: there, *Features* are ideas
+and epics (an epic created directly reads *No plan*), *Milestones* are milestones that
+are not horizons, and Graph is a lens of Tasks. Kinds, commands and tools are
+the same either way (with it on, a person may also schedule a plain epic on a horizon,
+which agents are refused), so keep using `idea`, `epic` and `milestone`
+on the CLI and over MCP, and read *feature* in a person's request as an idea or an epic.
 
 ## The loop
 
 1. `staple queue next --actor <name> --json` — the one actionable leaf, in
-   pickup order. Blocked and gated work is skipped with a reason. Do not invent
-   work that is not a task; make a task.
-2. `staple show STA-42 --json`, then `staple checkout STA-42 --json` — verify
-   the leaf and claim it atomically, moving it to `in_progress`.
+   pickup order. Check the leaf and its instructions with `staple show STA-42 --json`.
+   Estimate at creation with `--estimate` on `staple new`. Keep an agreed estimate.
+   If missing and you can size the work, use `staple estimate STA-42 2h --json`
+   before the first worker checkout or dispatch. That checkout saves the original
+   estimate and any available forecast. Later edits change only the current plan.
+2. `staple checkout STA-42 --json` claims the leaf atomically and moves it to `in_progress`.
    **A conflict means pick a different task. Never retry the same one.** The
    claim is already held; retrying just burns turns. (Exit code 4 / `conflict`.)
 3. Record a branch pointer comment immediately. Write the plan with
    `staple doc STA-42 plan --put plan.md --json`. Documents are keyed
    and revisioned — this replaces a scratch `plan.md` nobody else can find.
 4. Work. Leave progress as you go: `staple comment STA-42 "…" --json`.
+   Checkpoint at each milestone and before handoff, including outside runs.
+   Use `staple checkpoint STA-42 --done "..." --next "..." --files "..." --json`.
 5. `staple done STA-42 -m "<evidence>" --json` — evidence, not a victory lap. What you
    ran, what passed, what you deliberately left.
 6. `staple events --json` — see what your completion unblocked
-   (`blockers_resolved`, `children_complete`). Then go back to `queue next`.
+   (`blockers_resolved`, `children_complete`). Return to `queue next` only for authorized work.
 
 ## Findings and rulings on open work
 
@@ -209,6 +225,52 @@ ticket. A person's ruling on an open ticket never gets its own ticket: record it
 as a comment on that ticket and make the change in the same branch and pull
 request.
 
+## Show your work in the thread
+
+With staple's MCP server connected, four tools show the person what is going
+on, inside the conversation. In a client that supports MCP Apps each one draws a
+small view in the thread. Other clients get text. These views need no actor
+and leave tickets unchanged. They are MCP tools,
+not CLI commands: Claude Code and Codex list them as `mcp__staple__show_ticket`
+and so on. Call them at these moments:
+
+| When | Call | The person sees |
+|---|---|---|
+| right after you claim with the CLI, `staple checkout STA-42` (not after `checkout_task`, which drew the card) | `show_ticket` with the ref, once | the ticket card: status, criteria, gate, branch, time against the estimate |
+| after you record a milestone (`staple attempt milestone STA-42 -m "…"`, MCP `record_attempt_event`) | `show_progress` with the ref | the attempt's milestones as of now, with a Refresh button |
+| a person asks what is next or queued | `show_queue` (`scope` for one epic or milestone) | the queue in lanes: Ready, Gated, In progress |
+| a person asks what this conversation is tracking, what changed, or what needs them here | `show_thread` with this conversation's `thread` | the In this thread card: decisions and blockers, what changed since their last read, the rest |
+
+- For everything waiting on the person across this workspace, use `attention`
+  (CLI `staple attention --json`). Use `show_thread` for this conversation alone.
+- **One card per claim.** `checkout_task` draws the ticket card by itself, so
+  do not follow `checkout_task` with `show_ticket`: the claim already drew it.
+- **One progress view per stretch of work.** The person refreshes it. After a
+  milestone, call `show_progress` only if you have not shown that ticket's progress
+  since the person last wrote. Never call it in a loop.
+- **Show what waits on the person.** When you hand a ticket on for review, or
+  gate a parent, call `show_ticket` on it: the card's Approve and Request
+  changes buttons answer the gate.
+- **`show_queue` answers a person.** To choose work for yourself, ask
+  `staple queue next` (MCP `next_task`), as below.
+- **`Work STA-42` is a request.** The queue view's Take button posts that
+  message as the person's. Take the ticket it names the usual way.
+- **Carry the conversation.** Pass the same `thread` on `create_task`,
+  `capture_idea`, `import_idea`, `create_milestone` and `checkout_task`:
+  `binding` when the host gives you a stable conversation identifier, otherwise the
+  `collection` key (`thr_…`) the first `follow_items` returned, kept in the
+  conversation. With neither yet, `follow_items` without `thread` saves the first
+  refs and answers with the key. Work you did with the CLI is not followed on its own:
+  call `follow_items` with its refs.
+  Never use your agent name, a path or a session id as the binding.
+- **`show_thread` answers a person.** Do not show it after each create or claim,
+  and never call it to refresh. Without a binding or key, pass the refs the person
+  named. That list keeps no read history. The first read of a saved item sets
+  a baseline on this machine. Later reads leave it in place until marked read.
+  On another machine, use the refs again.
+- **No staple MCP server in this session?** Skip this section. The CLI has no
+  views.
+
 ## Act under one identity, all session
 
 Set `STAPLE_AGENT` (or pass `--agent`, which every write accepts before or after the
@@ -223,10 +285,70 @@ stealable to the next agent that walks past. Set it once, at the top:
 export STAPLE_AGENT=your-name
 ```
 
+## Report your attempt
+
+Every claim you hold is an **attempt**, recorded for you: checkout opens one, and
+`done`, a status change or `release` ends it. Keep the following details accurate.
+
+- **A per-session identity** is better than a shared one:
+  `STAPLE_AGENT=claude-<short session id>`. Two sessions under one name cannot be
+  told apart, so a crashed session's successor re-claims in silence. Staple still
+  accepts a shared name.
+- **Session attribution.** With `staple acp`, the injected MCP server can
+  supply the harness, session and model automatically. Keep your writer
+  identity. Leave existing servers and usage capture settings alone. Supply
+  only known details on checkout. Never infer the billing provider or account
+  from a model. For example, to identify a session explicitly, use
+  `staple checkout STA-42 --harness claude_code --harness-session <session id>`
+  (Codex: the rollout's `session_meta` id). It is stored hashed.
+- **What happened**, when it is not a status change:
+
+```bash
+staple attempt pause STA-42 --reason checkpoint_before_reset   # after the worklog, before a usage-limit reset
+staple attempt resume STA-42
+staple attempt interrupt STA-42 --reason harness_exit          # your previous session died; then check out again
+staple release STA-42 --outcome failed --reason "why"          # only when you conclude you cannot do it
+```
+
+MCP: `record_attempt_event` for attempt updates. On `checkout_task`, optional
+fields include `harness`, `harness_session`, `model`, `provider` and `account`.
+
+**A blocker appears while you work:** checkout refuses a blocked issue only on entry,
+so your attempt stays open and the wait would read as your work. Yield or pause:
+
+```bash
+staple release STA-42                                          # yield: the wait reads as blocked, not as your work
+staple attempt pause STA-42 --reason awaiting_input            # or pause, if you keep the claim and wait
+```
+
+**Coordinating, not claiming:** an orchestrator (dispatching, reviewing a result,
+merging) opens its own lane on the issue it coordinates, usually the parent or
+epic, and never checks out work it only coordinates. That time is orchestration,
+reported apart from agent work:
+
+```bash
+staple attempt open <epic> --role orchestrator    # at the start of a coordination session
+staple attempt end <epic> --role orchestrator     # when you hand off; opening another one also ends it
+```
+
+MCP: `record_attempt_event` with `event: "open"` or `"end"` and `role: "orchestrator"`.
+If you hold a worker attempt and an orchestrator attempt on the same issue, pass
+`--role` on `attempt pause|resume|milestone|heartbeat|interrupt`.
+
 ## The worklog protocol — checkpoint as you go
 
 Keep a document keyed `worklog` on every task you hold, and **revise it at every
 milestone**, not at the end.
+
+Handing on is checked, in a run or not. While you hold the ticket, moving it out
+of active work (to review, done, blocked, todo or backlog; a cancel is exempt),
+or releasing it, is refused (exit 2, `validation`) until the worklog was
+written since you took it, has content under Done, Next and Files touched, and
+you have not kept working for an hour past it. Your comments, documents and
+milestones answer with a `worklog` field (a `worklog …` line on stderr in
+the terminal) while it is not: checkpoint then, not at the end. Automated runs
+also require it to be written during the current session. Write "none" when a
+section has nothing to report. Comments alone do not satisfy this check.
 
 ```bash
 staple checkpoint STA-42 --done "..." --next "..." --files "..." [--branch <name>] --json
@@ -236,7 +358,7 @@ staple doc STA-42 worklog --revisions --json  # checkpoint history
 
 `staple checkpoint` (MCP `checkpoint`) replaces the worklog with the three
 sections below in one call, and with `--branch` records the branch in the same
-write. A section you leave out is stored empty, which the run's check refuses.
+write. A section you leave out is stored empty, which prevents handoff.
 `staple doc STA-42 worklog --put worklog.md --json` writes the same document from a file.
 
 Three sections, always:
@@ -435,19 +557,19 @@ The rules, whichever way the run is worked:
 
 ## Wiring
 
+Use the installed CLI for MCP. Leave the database unpinned so the same server
+can serve multiple repositories. Set the actor on each write.
+
 ```bash
-claude mcp add staple \
-  -e STAPLE_AGENT=your-name \
-  -e STAPLE_DB=/Users/vpetkovic/VPDrive/Workshop/personal/projects/oss-libs/staple-tracker/.staple/staple.db \
-  -- /Users/vpetkovic/.local/bin/staple mcp
+claude mcp add staple -s user -- staple mcp
+codex mcp add staple -- staple mcp
 ```
 
-The MCP tools mirror the CLI: `inbox`, `checkout_task` (with
-`steal_if_idle_seconds`), `put_document`, `add_comment`, `update_task`,
-`release_task` (with `if_idle_seconds`), `events_since`. Writes require an
-identity — pass `actor` or set `STAPLE_AGENT`; there is no silent default.
+Keep an existing registration. Use the workspace selector above and the same
+`actor` throughout the session. MCP writes need an explicit identity.
 
 ---
 
-*Generated by `staple init`. Edit it freely — re-running `init` will not
-overwrite your changes.*
+This repository maintains its own instructions. Use `staple guide` to compare
+with the installed template. Merge only relevant changes from a separate
+`staple guide --export <new-file>` copy. Re-running `init` keeps this file.

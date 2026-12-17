@@ -116,7 +116,8 @@ describe("only a person turns it on", () => {
     const tool = await mcp.call("set_setting", { ws: WS, key: "labs.unifiedWorkflow", value: true });
     expect(tool.isError).toBe(true);
     expect(configLabs()?.unifiedWorkflow).toBeUndefined();
-    const report = await cliJson("labs");
+    // The CLI runs in the checkout, which may resolve a real workspace through its main worktree.
+    const report = await cliJson("labs", "--ws", WS);
     expect(report.computer.flags.find((flag: { id: string }) => flag.id === UNIFIED_WORKFLOW)).toMatchObject({ effective: false, stored: null, source: "default" });
   });
 

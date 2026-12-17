@@ -75,6 +75,8 @@ export interface FoundWorkspace {
   layout: WorkspaceLayout;
   /** The directory that contains `.staple/` or `.tasks/`. */
   root: string;
+  /** Linked checkout where tracked files may differ from those beside the database. */
+  worktreeRoot?: string;
   /** Full layout detail for the directory that answered, for callers that need it. */
   report: LayoutReport;
 }
@@ -99,6 +101,7 @@ export interface FoundWorkspace {
  */
 export function findWorkspace(startDir: string): FoundWorkspace | null {
   let dir = resolve(startDir);
+  let worktreeRoot: string | undefined;
   for (let hops = 0; hops < 64; hops += 1) {
     const report = describeLayout(dir);
     if (report.currentPresent || report.legacyPresent) {
@@ -110,14 +113,17 @@ export function findWorkspace(startDir: string): FoundWorkspace | null {
         dbPath: layout === "current" ? report.currentPath : report.legacyPath,
         layout,
         root: dir,
+        ...(worktreeRoot && { worktreeRoot }),
         report,
       };
     }
     const main = linkedWorktreeMainCheckout(dir);
     if (main !== null) {
+      worktreeRoot = dir;
       dir = main;
       continue;
     }
+    worktreeRoot = undefined; // A workspace above the main checkout belongs to that ancestor.
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;

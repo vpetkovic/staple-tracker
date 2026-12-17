@@ -64,6 +64,7 @@ const COMMANDS: ReadonlyArray<{
   // `--dir` so a caller can name a project other than the cwd. `--db` and
   // `--ws` are still deliberately absent; see the KNOWN test below.
   { name: "init", strings: ["slug", "global", "dir"], booleans: ["yes", "json", "no-gitignore"], shorts: [] },
+  { name: "guide", strings: ["export"], booleans: ["json"], shorts: [] },
   // STA-81 added `--estimate` (a duration) and `--no-estimate` (the explicit
   // clear). Both are hand-added here because this inventory never goes red on
   // its own — a flag that exists in src/cli.ts and not in this table is exactly
@@ -224,7 +225,7 @@ const COMMAND_NAMES = COMMANDS.map((c) => c.name);
 describe("command inventory", () => {
   it("pins the exact set of command tokens the dispatcher answers to", () => {
     expect(COMMAND_NAMES).toEqual([
-      "init", "new", "ls", "show", "checkout", "start", "done", "cancel",
+      "init", "guide", "new", "ls", "show", "checkout", "start", "done", "cancel",
       "status", "estimate", "release", "block", "blocked-by", "wait", "link", "comment",
       "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
       "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
@@ -249,7 +250,7 @@ describe("command inventory", () => {
     // certified plan of named issues. 38 with `timing`, the timing quality read.
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
     // `run`, autopilot runs. 42 with `labs`, the person's experiments.
-    expect(COMMAND_NAMES).toHaveLength(42);
+    expect(COMMAND_NAMES).toHaveLength(43);
   });
 
   it.each(COMMANDS.map((c) => c.name))(
