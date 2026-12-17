@@ -331,7 +331,7 @@ const matchStatus = (row: IssueRow, value: string) => row.issue.status === value
 export const BLOCKED_VALUE = "blocked";
 export function isBlockedRow(row: IssueRow): boolean {
   if (isResolvedStatus(row.issue.status)) return false;
-  return statusCategory(row.issue.status) === "blocked" || (row.deps?.blockedBy.length ?? 0) > 0;
+  return !!row.issue.pickupHold || statusCategory(row.issue.status) === "blocked" || (row.deps?.blockedBy.length ?? 0) > 0;
 }
 const matchBlocked = (row: IssueRow, value: string) => value === BLOCKED_VALUE && isBlockedRow(row);
 const BLOCKED_LABEL = "Blocked or waiting on another task";

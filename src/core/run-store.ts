@@ -821,8 +821,8 @@ export class RunStore {
       else waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: row.eligibility, reason: row.reason });
     }
 
-    const unresolved = (this.store.stmt("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, unblock_owner, unblock_action FROM issues ORDER BY identifier")
-      .all() as Array<{ id: string; identifier: string; status: string; gate_state: string | null; gate_owner: string | null; gate_requested_by: string | null; unblock_owner: string | null; unblock_action: string | null }>)
+    const unresolved = (this.store.stmt("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, pickup_hold, unblock_owner, unblock_action FROM issues ORDER BY identifier")
+      .all() as Array<{ id: string; identifier: string; status: string; gate_state: string | null; gate_owner: string | null; gate_requested_by: string | null; pickup_hold: string | null; unblock_owner: string | null; unblock_action: string | null }>)
       .filter((row) => inScope(row.id) && !this.store.isResolvedStatus(row.status));
     // A goal run's gate on this goal run's milestone holds the close for review; it is not a stop.
     const ownGoalGate = (row: (typeof unresolved)[number]): boolean => row.id === rootId && run.goal !== null && isGoalRunGate(row.gate_requested_by);
@@ -834,9 +834,14 @@ export class RunStore {
     const pendingGates = unresolved
       .filter((row) => (row.gate_state === "pending" || (row.gate_state === "changes_requested" && !isGoalRunGate(row.gate_requested_by))) && !ownGoalGate(row))
       .map((row) => ({ issueId: row.id, identifier: row.identifier, owner: row.gate_owner, state: row.gate_state! }));
-    const personBlocks = unresolved
-      .filter((row) => this.store.categoryOf(row.status) === "blocked" && (row.unblock_owner ?? "").trim() !== "")
-      .map((row) => ({ issueId: row.id, identifier: row.identifier, owner: row.unblock_owner!, action: row.unblock_action }));
+    const personBlocks: RunFacts["personBlocks"] = [];
+    for (const row of unresolved) {
+      const hold = row.pickup_hold ? this.store.getIssue(row.id).pickupHold : undefined;
+      if (hold || (this.store.categoryOf(row.status) === "blocked" && row.unblock_owner?.trim())) {
+        personBlocks.push({ issueId: row.id, identifier: row.identifier,
+          owner: hold?.owner ?? row.unblock_owner!, action: hold?.action ?? row.unblock_action });
+      }
+    }
 
     return {
       now,

@@ -143,6 +143,7 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   gateRequestedAt: col("gate_requested_at"),
   gateResolvedBy: col("gate_resolved_by"),
   gateResolvedAt: col("gate_resolved_at"),
+  pickupHold: col("pickup_hold", "json"),
   gateReleased: col("gate_released", "bool"),
   startedAt: col("started_at"),
   // When the issue entered its current blocked cycle: written with the transition, and
@@ -200,6 +201,7 @@ export const SPARSE_ISSUE_FIELDS: ReadonlySet<string> = new Set([
   "planIdeaNumber",
   "planTicketNumber",
   "planExplored",
+  "pickupHold",
 ]);
 
 export const COMMENT_FIELDS: Record<string, Column> = {

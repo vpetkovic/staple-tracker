@@ -44,6 +44,7 @@ const EXCLUDED: Record<string, string> = {
   checkout_at: "as checkout_agent",
   blocked_transition_at:
     "null at create; every transition into or out of a blocked status journals it (test/cloud-blocked-transition.test.ts)",
+  pickup_hold: "null at create; hold and resolution journal the owner and action (test/pickup-hold.test.ts)",
   completed_at: "null at create by construction; set by the status transition that journals it",
   cancelled_at: "as completed_at",
   gate_state: "null at create; every gate transition journals its own update",

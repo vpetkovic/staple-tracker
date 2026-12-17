@@ -62,3 +62,21 @@ describe("update_task and the unblock descriptor", () => {
     expect(left).toMatchObject({ unblockOwner: null, unblockAction: null });
   });
 });
+
+it("shows a CLI pickup hold through MCP and requires an explicit decision to clear it", async () => {
+  const { identifier: ref } = await mcpCall("create_task", { title: "Held for review" });
+  const cli = (...args: string[]) => runCliAsync([...args, "--ws", WS, "--json"], { STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT });
+  const hold = { owner: "Reviewer", action: "Check dates" };
+  expect((await cli("block", ref, "--hold", "--owner", hold.owner, "--action", hold.action)).status).toBe(0);
+  expect((await mcpCall("get_task", { ref })).issue.pickupHold).toEqual(hold);
+  expect((await mcp.call("checkout_task", { ref, ws: WS })).isError).toBe(true);
+  const waited = await cli("wait", ref, "--timeout", "0.1");
+  expect(waited.status).not.toBe(0);
+  expect(JSON.parse(waited.stderr).detail.pickupHold).toEqual(hold);
+  expect((await cli("block", ref, "--resolve")).status).toBe(2);
+  await mcpCall("update_task", { ref, pickup_hold: null, comment: "First review complete" });
+  await mcpCall("update_task", { ref, pickup_hold: hold });
+  expect((await cli("checkout", ref)).status).toBe(4);
+  expect((await cli("block", ref, "--resolve", "-m", "Second review complete")).status).toBe(0);
+  expect((await cli("checkout", ref)).status).toBe(0);
+});

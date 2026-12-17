@@ -521,7 +521,7 @@ export class QueueStore {
    */
   private unestimatedLeaves(issueId: string): string[] {
     // `nodes()` and the estimates in one scan of `issues`.
-    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, assignee, estimated_seconds FROM issues")
+    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, estimated_seconds FROM issues")
       .all() as unknown as Array<IssueNode & { estimated_seconds: number | null }>;
     const nodes = new Map<string, IssueNode>();
     const estimates = new Map<string, number | null>();
@@ -731,7 +731,7 @@ export class QueueStore {
   /** Every issue in the file, keyed by id: the tree the expansion walks. */
   private nodes(): ReadonlyMap<string, IssueNode> {
     return this.store.inScope("queue.nodes", () => {
-      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, assignee FROM issues")
+      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee FROM issues")
         .all() as unknown as IssueNode[];
       // The resolver never sees a plan: no idea or horizon is ever an effective row.
       return new Map(rows.filter((row) => !isPlanKind(row.kind)).map((row) => [row.id, row]));
@@ -960,6 +960,11 @@ export class QueueStore {
           ? `${node.identifier} is queued behind ${gate.identifier}, awaiting approval by ${gate.owner}.`
           : `${node.identifier} is awaiting approval.`;
         detail = gate ? { queuedBy: { identifier: gate.identifier, owner: gate.owner } } : { status: node.status };
+      } else if (node.pickup_hold) {
+        const pickupHold = JSON.parse(node.pickup_hold) as NonNullable<Issue["pickupHold"]>;
+        eligibility = "blocked";
+        reason = `${node.identifier} is on hold for ${pickupHold.owner}: ${pickupHold.action}.`;
+        detail = { pickupHold };
       } else if (local.length > 0 || cross.length > 0 || category === "blocked") {
         eligibility = "blocked";
         const named = [...local, ...cross.map(describeCrossBlocker)];
@@ -1402,5 +1407,6 @@ interface IssueNode {
   status: string;
   parent_id: string | null;
   checkout_agent: string | null;
+  pickup_hold: string | null;
   assignee: string | null;
 }

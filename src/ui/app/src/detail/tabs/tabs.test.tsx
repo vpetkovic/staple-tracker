@@ -350,3 +350,10 @@ it("discloses when the timeline contains only the latest comments", () => {
   const html = render(ActivityTab, detail({ comments, commentPage: { total: 25, before: 5 } }));
   expect(html).toContain("Showing the latest 20 of 25 comments");
 });
+
+it("names the pickup hold owner and decision even when the ticket is still to do", () => {
+  const html = render(OverviewTab, detail({ issue: issue({ status: "todo", pickupHold: { owner: "Reviewer", action: "Check dates" } }) }));
+  expect(html).toContain("Pickup on hold for");
+  expect(html).toContain("Reviewer");
+  expect(html).toContain("Check dates");
+});

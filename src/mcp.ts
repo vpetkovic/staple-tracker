@@ -701,6 +701,7 @@ const issueShape = {
   labels: z.array(z.string()),
   acceptanceCriteria: z.array(z.string()).nullable(),
   blockParentUntilDone: z.boolean(),
+  pickupHold: z.object({ owner: z.string(), action: z.string() }).optional(),
   unblockOwner: z.string().nullable(),
   unblockAction: z.string().nullable(),
   originKind: z.string(),
@@ -2015,6 +2016,8 @@ server.registerTool(
         .describe("Remove criteria by 1-based position in the list as it stands now."),
       unblock_owner: z.string().nullable().optional(),
       unblock_action: z.string().nullable().optional(),
+      pickup_hold: z.object({ owner: z.string(), action: z.string() }).nullable().optional()
+        .describe("Stop pickup of an open, unclaimed leaf. Pass null with a resolution comment to lift the hold."),
       /**
        * Its own description: update_task still takes an estimate beside other fields, but
        * an estimate-only change has one documented form, set_estimate.
@@ -2058,6 +2061,7 @@ server.registerTool(
           removeCriteria: input.remove_criteria,
           unblockOwner: input.unblock_owner,
           unblockAction: input.unblock_action,
+          pickupHold: input.pickup_hold,
           estimatedSeconds: input.estimate_seconds,
           expectedStatusVersion: input.expected_status_version,
           comment: input.comment,

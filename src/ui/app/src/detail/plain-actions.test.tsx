@@ -440,3 +440,11 @@ describe("no offered write can meet a hold-back the page ignores", () => {
     }
   }
 });
+
+it("explains a pickup hold on both ways to start work", () => {
+  const c = ctx(detail({ issue: issue({ status: "todo", assignee: "Team", pickupHold: { owner: "Reviewer", action: "Confirm cost" } }) }));
+  for (const item of [primaryItem(c), statusItems(c).find(i => i.status === "in_progress")]) {
+    expect(item?.disabledReason).toBe("On hold for Reviewer: Confirm cost");
+    expect(item?.call).toBeUndefined();
+  }
+});
