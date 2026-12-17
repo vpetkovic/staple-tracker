@@ -114,8 +114,9 @@ try {
   // this thread card added show_thread: 98, planning from the card added the app-only
   // capture_idea_from_view, ask_question_from_view and answer_question_from_view: 101, and its
   // app-only comment_from_view and edit_from_view: 103. Open in Staple's Remember on this machine
-  // added the app-only set_open_destination_from_view: 104.
-  assert(tools.tools.length === 104, `tools/list exposes ${tools.tools.length} tools`);
+  // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
+  // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
+  assert(tools.tools.length === 109, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -124,7 +125,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 38 &&
+    readOnly.length === 42 &&
       [
         "integration_read",
         "inbox",
@@ -132,18 +133,22 @@ try {
         "get_task",
         "list_comments",
         "get_document",
+        "list_document_revisions",
         "list_files",
         "events_since",
         // STA-140: reading the workspace vocabulary is as read-only as reading a task.
         "list_statuses",
         "list_kinds",
         "hub_overview",
+        // Comparing the repository's AGENTS.md guide against the installed template is read-only.
+        "check_guide",
         // The attention list reads what waits on a person; it changes nothing.
         "attention",
         // STA-172: reading a plan is as read-only as reading a task.
         "list_milestones",
         "get_milestone",
-        // R6d (STA-179): so is reading a registered setting.
+        // R6d (STA-179): so is reading registered settings.
+        "list_settings",
         "get_setting",
         // R2c (STA-168): reading the plan, and asking what to take next, write
         // nothing — next_task resolves the order, it never claims anything.
@@ -156,11 +161,12 @@ try {
         // cloud one is emphatically so — it makes no request and cannot be made to.
         "cloud_status",
         "conflict_list",
-        // Execution telemetry: reading attempts, and this machine's budget, writes nothing.
+        // Execution telemetry: reading attempts, this machine's budget and ACP usage writes nothing.
         "list_attempts",
         "get_attempt",
         "get_budget",
         "list_budget_samples",
+        "list_acp_usage",
         // Comparing the certified plans of named issues writes nothing.
         "compare_plans",
         // Nor does reading how much of a population's timing can be trusted.
@@ -188,7 +194,7 @@ try {
         // The In this thread card: the same read, drawn as a view.
         "show_thread",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 38 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 42 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1002,7 +1008,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 104,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 109,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1045,7 +1051,9 @@ try {
   // show_thread draws one workspace's conversation as the In this thread card, 88. The card's
   // capture_idea_from_view, ask_question_from_view and answer_question_from_view plan in one, 91,
   // and its app-only comment_from_view and edit_from_view write one workspace's ticket, 93.
-  assert(wsTargetable.length === 93, `93 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // CLI/MCP parity added list_document_revisions, check_guide, list_settings and dismiss_attention, 97
+  // (list_acp_usage reads this machine's hub.db and takes no ws).
+  assert(wsTargetable.length === 97, `97 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1067,9 +1075,10 @@ try {
   assert(
     !coldByName.get("get_budget").inputSchema.properties?.ws &&
       !coldByName.get("list_budget_samples").inputSchema.properties?.ws &&
+      !coldByName.get("list_acp_usage").inputSchema.properties?.ws &&
       !coldByName.get("record_budget_sample").inputSchema.properties?.ws &&
       !coldByName.get("forget_budget_samples").inputSchema.properties?.ws,
-    "machine-level budget tools (get_budget, list_budget_samples, record_budget_sample, forget_budget_samples) take no ws",
+    "machine-level telemetry tools (get_budget, list_budget_samples, list_acp_usage, record_budget_sample, forget_budget_samples) take no ws",
   );
   assert(
     !coldByName.get("cross_link").inputSchema.properties?.ws &&
@@ -1276,6 +1285,8 @@ try {
         // STA-168: a queue mutation is an actor-attributed event, which is what
         // makes an agent that reorders VISIBLE rather than forbidden.
         "dequeue_task",
+        // Dismissing a row on the attention list records an attention_dismissed event with actor.
+        "dismiss_attention",
         "enqueue_task",
         "gate_task",
         // Importing an idea from a file names who imported it, on the idea and its attached file.

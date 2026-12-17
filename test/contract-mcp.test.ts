@@ -341,7 +341,8 @@ describe("tool inventory", () => {
   // A person's comment and edit from the In this thread card added the app-only comment_from_view
   // and edit_from_view: 101 -> 103.
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
-  it("exposes exactly these 104 tools with these annotations and output schemas", async () => {
+  // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
+  it("exposes exactly these 109 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -654,6 +655,11 @@ describe("tool inventory", () => {
         hasOutputSchema: false,
       },
       {
+        name: "list_document_revisions",
+        annotations: { title: "List document revisions", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
         name: "list_files",
         annotations: { title: "List files", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
@@ -796,6 +802,11 @@ describe("tool inventory", () => {
         },
         hasOutputSchema: true,
       },
+      {
+        name: "check_guide",
+        annotations: { title: "Check agent guide", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
       // ------ milestones (STA-172) ------
       {
         name: "list_milestones",
@@ -912,6 +923,11 @@ describe("tool inventory", () => {
         hasOutputSchema: false,
       })),
       // ------ registered workspace settings (R6d, STA-179) ------
+      {
+        name: "list_settings",
+        annotations: { title: "List settings", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
       {
         name: "get_setting",
         annotations: { title: "Get setting", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -1115,6 +1131,17 @@ describe("tool inventory", () => {
         hasOutputSchema: true,
       },
       {
+        name: "dismiss_attention",
+        annotations: {
+          title: "Dismiss attention item",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      {
         name: "show_queue",
         annotations: { title: "Show queue", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
@@ -1195,6 +1222,11 @@ describe("tool inventory", () => {
         annotations: { title: "List budget samples", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
       },
+      {
+        name: "list_acp_usage",
+        annotations: { title: "List ACP usage", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
       /**
        * What changed on a conversation's followed items since the last read. The snapshot never
        * writes the tracker; a saved item's first read records its baseline in this machine's hub,
@@ -1239,7 +1271,7 @@ describe("tool inventory", () => {
     ]);
   });
 
-  it("marks exactly the thirty-eight read tools readOnlyHint: true", async () => {
+  it("marks exactly the forty-two read tools readOnlyHint: true", async () => {
     const tools = await harness.listTools();
     const readOnly = tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name);
     expect(readOnly).toEqual([
@@ -1257,12 +1289,15 @@ describe("tool inventory", () => {
       "forecast",
       "list_comments",
       "get_document",
+      "list_document_revisions",
       "list_files",
       "events_since",
       // STA-140: reading the workspace vocabulary is as read-only as reading a task.
       "list_statuses",
       "list_kinds",
       "hub_overview",
+      // Comparing the repository's AGENTS.md guide against the installed template is read-only.
+      "check_guide",
       // STA-172: reading a plan is as read-only as reading a task.
       "list_milestones",
       "get_milestone",
@@ -1270,7 +1305,8 @@ describe("tool inventory", () => {
       "list_ideas",
       "get_idea",
       "list_horizons",
-      // R6d (STA-179): so is reading a registered setting.
+      // R6d (STA-179): so is reading registered settings.
+      "list_settings",
       "get_setting",
       // R2c (STA-168): reading the plan, and asking what to take next, write
       // nothing — `next_task` resolves the order, it does not claim anything.
@@ -1301,6 +1337,7 @@ describe("tool inventory", () => {
       "get_attempt",
       "get_budget",
       "list_budget_samples",
+      "list_acp_usage",
       // What changed on a conversation's followed items: the tracker is never written.
       "thread_snapshot",
       // MCP Apps: the In this thread card reads the same page as thread_snapshot.
@@ -2264,6 +2301,12 @@ describe("tool response shapes (31/31)", () => {
       "capture_idea_from_view",
       "ask_question_from_view",
       "answer_question_from_view",
+      // CLI/MCP parity tools: pinned in test/mcp-cli-parity.test.ts against their CLI `--json` outputs.
+      "list_document_revisions",
+      "check_guide",
+      "list_settings",
+      "dismiss_attention",
+      "list_acp_usage",
     ]);
     expect([...covered].sort()).toEqual([...tools].sort());
   });
