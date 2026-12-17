@@ -1020,6 +1020,9 @@ export const requestGate = (target: { ws?: string; ref: string; owner: string; c
 export const approveGate = (target: { ws?: string; ref: string; children?: string[]; comment?: string }) =>
   gate("approve", target);
 
+export const recallGate = (target: { ws: string; ref: string; children: string[]; requestedAt: string }) =>
+  gate("recall", target);
+
 /** Send it back. The comment is mandatory — the store refuses an empty one. */
 export const requestGateChanges = (target: { ws?: string; ref: string; comment: string }) =>
   gate("request-changes", target);

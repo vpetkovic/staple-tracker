@@ -183,10 +183,10 @@ describe("a fresh repo-local `staple init`", () => {
       // 016-milestone-goals, to "17" by 017-derived-status, to "18" by
       // 018-attachments, to "19" by 019-instruction-documents, to "20" by 020-plan-fields and to
       // "21" by 021-plan-delivered, then "22" by 022-external-links, "23" by 023, "24" by
-      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes and "32" by 032-pickup-hold; the TEXT
+      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold and "33" by 033-gate-recall; the TEXT
       // typing is the characterization, the number
       // just tracks the migration list.
-      { key: "schema_version", value: "32" },
+      { key: "schema_version", value: "33" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "metarepo" },
     ]);
@@ -563,9 +563,9 @@ describe("global workspaces", () => {
       { key: "milestone_status_rederived", value: "1" },
       { key: "next_issue_number", value: "3" },
       { key: "prefix", value: "SOL" },
-      // WORKSPACE_SCHEMA_VERSION — 32 since 032-pickup-hold. The hub beside it
+      // WORKSPACE_SCHEMA_VERSION — 33 since 033-gate-recall. The hub beside it
       // is still 8; the two databases version independently.
-      { key: "schema_version", value: "32" },
+      { key: "schema_version", value: "33" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "solo" },
     ]);

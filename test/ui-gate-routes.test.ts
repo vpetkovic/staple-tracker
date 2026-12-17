@@ -50,7 +50,7 @@ interface Envelope {
 
 /** POST a gate route the way the browser does: same-origin, JSON, token header. */
 async function gate(
-  route: "request" | "approve" | "request-changes",
+  route: "request" | "approve" | "request-changes" | "recall",
   body: Record<string, unknown>,
   init: { origin?: string | null; method?: string } = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -353,4 +353,19 @@ describe("/api/issue carries what the checklist needs, and /api/agent-context do
     expect(context).not.toHaveProperty("workspace");
     expect(context).toHaveProperty("gate");
   });
+});
+
+it("recalls exactly the selected release from the gate the reviewer saw", async () => {
+  const { epic: ref, a, b } = scenario("recall");
+  const start = await gate("request", { ref, owner: "Reviewer" });
+  const { requestedAt } = start.body.gate as { requestedAt: string };
+  const approved = await gate("approve", { ref, children: [a, b] });
+  expect(approved.body.gateReleases).toMatchObject([{ identifier: a }, { identifier: b }]);
+  expect((await gate("recall", { ref, requestedAt, children: [a, ""] })).status).toBe(409);
+  expect((await gate("recall", { ref, requestedAt: "stale", children: [a] })).status).toBe(409);
+  const change = await gate("recall", { ref, requestedAt, children: [a], actor: "Reviewer" });
+  expect(change.status).toBe(200);
+  expect(change.body.gateReleases).toMatchObject([{ identifier: b }]);
+  expect((await detail(a)).queuedBy).toMatchObject({ identifier: ref });
+  expect((await detail(b)).queuedBy).toBeNull();
 });

@@ -118,6 +118,25 @@ and gates the epic again for your second look:
 staple gate APP-1 --owner VP -m "Tokens are hashed now"
 ```
 
+Selective approvals survive a request for changes and resubmission. Check the
+output of `staple gate`, run `staple show APP-1`, or open the Approval panel.
+Each gate lists the tickets it released, including work approved through a
+parent. A nested gate has its own list. Other gates and pickup holds still apply.
+
+To pause an unstarted ticket, choose **Recall** beside it or name the tickets
+in one command.
+
+```bash
+staple gate APP-1 --recall APP-6
+```
+
+The selected tickets return to the review queue and checkout waits for approval.
+Other releases stay in place. If any selection is invalid, claimed, previously
+started or finished, the whole request is refused. Review active claims separately.
+Use `staple approve APP-1 --children APP-6` to release the ticket again.
+MCP clients can read `gateReleases` from `get_task` and pass `recall` with the
+current `owner` and `expected_requested_at` to `gate_task`.
+
 Approving that gate ends the cycle. A new gate can go on the same epic any time
 later, for the next review.
 

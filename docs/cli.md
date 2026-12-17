@@ -160,8 +160,9 @@ Guide: [Approval gates](approval-gates.md).
 | Command | What it does |
 |---|---|
 | `staple gate <ref> --owner O [-m text]` | Hold an epic for a person's review. Its open tickets wait until they approve. |
+| `staple gate <ref> --recall R1,R2` | Return selected unstarted tickets to this gate. See surviving approvals with `staple show <ref>`. |
 | `staple approve <ref>` | Release the whole epic. `--children R1,R2` releases only those. |
-| `staple request-changes <ref> -m text` | Send it back with a note. The tickets under it stay held. |
+| `staple request-changes <ref> -m text` | Send it back with a note. Existing selective approvals survive resubmission. |
 
 ### The pickup queue
 

@@ -1339,6 +1339,7 @@ export interface IssueDetail {
    * own route — the same line `deps` draws on `/api/issues`.
    */
   childrenQueued: GateQueueEntry[];
+  gateReleases?: GateRelease[];
   /**
    * The milestone this issue counts toward: its own membership, else the nearest
    * ancestor's, which `via` then names. Optional on the type so fixtures need not care.
@@ -1393,6 +1394,15 @@ export interface EffectiveMilestone {
   status: string;
   targetDate: string | null;
   via: { identifier: string; title: string } | null;
+}
+
+export interface GateRelease {
+  id: string;
+  identifier: string;
+  title: string;
+  inherited: boolean;
+  state: "unstarted" | "claimed" | "started" | "completed";
+  claimedBy: string | null;
 }
 
 /**

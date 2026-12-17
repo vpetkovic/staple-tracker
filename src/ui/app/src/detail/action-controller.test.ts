@@ -35,7 +35,7 @@ function harness(names: Names = { worker: null, person: null }, answers: Array<s
     return {};
   };
   const deps: ControllerDeps = {
-    post: { action: record("action"), requestGate: record("requestGate"), approveGate: record("approveGate"), requestGateChanges: record("requestGateChanges"), planWrite: record("planWrite") },
+    post: { action: record("action"), requestGate: record("requestGate"), approveGate: record("approveGate"), recallGate: record("recallGate"), requestGateChanges: record("requestGateChanges"), planWrite: record("planWrite") },
     ask: (prompt, prefill) => {
       asked.push({ prompt, prefill });
       return answers.shift() ?? null;
@@ -170,7 +170,7 @@ describe("the name on a write", () => {
 
   it("a refusal comes back as refused, with the error", async () => {
     const deps: ControllerDeps = {
-      post: { action: () => Promise.reject(new Error("409")), requestGate: async () => ({}), approveGate: async () => ({}), requestGateChanges: async () => ({}), planWrite: async () => ({}) },
+      post: { action: () => Promise.reject(new Error("409")), requestGate: async () => ({}), approveGate: async () => ({}), recallGate: async () => ({}), requestGateChanges: async () => ({}), planWrite: async () => ({}) },
       ask: () => null,
       names: () => ({ worker: null, person: null }),
       remember: () => {},
@@ -178,4 +178,11 @@ describe("the name on a write", () => {
     const outcome = await createActionController(deps).run(statusItems(ctx()).find((i) => i.call)!.call!);
     expect(outcome.kind).toBe("refused");
   });
+});
+
+it("sends a signed recall with the displayed gate request time and stable child id", async () => {
+  const h = harness({ worker: null, person: null }, ["Reviewer"]);
+  const at = "2026-08-01T12:00:00.000Z";
+  await gateHandlers({ ws: "demo", issue: issue() }, h.run).recall(["child-id"], at);
+  expect(h.sent).toEqual([{ fn: "recallGate", args: [{ ws: "demo", ref: "uuid-1", children: ["child-id"], requestedAt: at, actor: "Reviewer" }] }]);
 });

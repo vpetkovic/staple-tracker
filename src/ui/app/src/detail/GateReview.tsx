@@ -89,7 +89,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { formatAgo } from "@/lib/claim";
 import { impliedSelection, selectionRoots, subtreeOf } from "@/lib/derived-queued";
-import type { GateQueueEntry, IssueGate } from "@/lib/types";
+import type { GateQueueEntry, GateRelease, IssueGate } from "@/lib/types";
 
 /**
  * ══ WHAT "SEND BACK" DOES, IN ONE SENTENCE ═══════════════════════════════════════════
@@ -246,6 +246,8 @@ export function GateReview({
   identifier,
   gate,
   queue,
+  releases = [],
+  onRecall,
   outcome = { open: 0, noun: "task", kind: "task" },
   busy,
   now = new Date(),
@@ -263,6 +265,8 @@ export function GateReview({
    * `lib/derived-queued.ts` on why the browser does not re-derive eligibility.
    */
   queue: readonly GateQueueEntry[];
+  releases?: readonly GateRelease[];
+  onRecall?: (id: string) => void;
   /** What approving does when the queue is empty (`GateOutcome`). */
   outcome?: GateOutcome;
   busy: boolean;
@@ -301,13 +305,11 @@ export function GateReview({
    * saying "Approve selected (1)" with nothing ticked on screen, and clicking it would
    * send a child the gate has already released.
    *
-   * DERIVED AT RENDER rather than cleared in the success handler. Clearing on success
-   * fixes the case this was found in and none of the others; intersecting is true no
-   * matter WHY a child left the list, and it needs no effect to keep two pieces of state
-   * in step. The stale identifiers stay in `selected` and are simply never read — the set
-   * is not authoritative, `queue` is.
+   * Forget approvals that left the queue. A recalled ticket can reappear in
+   * this very panel and must require an explicit new selection.
    */
   const ticked = new Set(queue.filter((row) => selected.has(row.identifier)).map((r) => r.identifier));
+  if (ticked.size !== selected.size) setSelected(ticked);
   /** Ticked plus everything underneath: what the click actually releases. */
   const releasing = impliedSelection(queue, ticked);
   /** What goes on the wire — the store propagates a release down a subtree by itself. */
@@ -320,6 +322,36 @@ export function GateReview({
         <h3 className="staple-gate-eyebrow m-0">Approval</h3>
         {showState ? <span className="staple-gate-state">{gateStateSummary(gate, now)}</span> : null}
       </div>
+
+      {releases.length > 0 ? (
+        <div className="max-h-64 space-y-3 overflow-y-auto">
+          {(["unstarted", "claimed", "started", "completed"] as const).map(state => {
+            const rows = releases.filter(row => row.state === state);
+            if (!rows.length) return null;
+            const heading = { unstarted: "Approved here · unstarted", claimed: "Active claims", started: "Previously started", completed: "Finished" }[state];
+            return (
+              <section key={state} aria-label={heading}>
+                <h4 className="staple-gate-legend">{heading} ({rows.length})</h4>
+                <ul className="m-0 list-none p-0">
+                  {rows.map(row => (
+                    <li key={row.id} className="flex items-center justify-between gap-2 py-1 text-body">
+                      <span className="min-w-0 wrap-anywhere">
+                        <span className="font-mono text-label text-text-secondary">{row.identifier}</span> {row.title}
+                        {row.inherited ? " · inherited" : null}
+                        {row.claimedBy ? ` · ${row.claimedBy}` : null}
+                      </span>
+                      {state === "unstarted" && onRecall ? (
+                        <Button size="sm" variant="outline" disabled={busy} aria-label={`Recall approval for ${row.identifier}`}
+                          onClick={() => onRecall(row.id)}>Recall</Button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
+      ) : null}
 
       {count > 0 ? (
         <fieldset className="staple-gate-fieldset">

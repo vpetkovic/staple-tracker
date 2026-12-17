@@ -75,7 +75,7 @@ const READS: Record<StoreName, readonly string[]> = {
     "kindUsageCount", "kindUsageCounts", "getSetting", "settingValue", "settingValues", "unknownSettingKeys", "labFlagState", "labFlagStates", "assertLabFlag", "ignoredPlanFiles", "movedOff", "removedByRestore", "getIssue", "issuesById", "listGraphNodes", "presentationOrder",
     "readScope", "inScope", "stmt",
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
-    "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "queuedBy", "claimActivity",
+    "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
     "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage",
     "getDocument", "listDocuments", "listDocumentRevisions", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
     "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget",
@@ -310,6 +310,7 @@ const SCENARIOS: readonly Scenario[] = [
     run: (w) => void w.a.store.gateIssue(w.ids["Gated epic"]!, { owner: "VP", comment: "Hold" }, "alice"),
   },
   { method: "WorkspaceStore.approveGate", name: "approve one child of a gate", run: (w) => void w.a.store.approveGate(w.ids["Gated epic"]!, { children: [w.ids["Gated child one"]!] }, "VP") },
+  { method: "WorkspaceStore.recallGate", name: "recall one child of a gate", run: (w) => void w.a.store.recallGate(w.ids["Gated epic"]!, [w.ids["Gated child one"]!], "VP") },
   { method: "WorkspaceStore.approveGate", name: "approve a gate", run: (w) => void w.a.store.approveGate(w.ids["Gated epic"]!, {}, "VP") },
   {
     method: "WorkspaceStore.requestChanges",

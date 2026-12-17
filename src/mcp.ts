@@ -1081,6 +1081,11 @@ const timingField = {
  * hour ago" is exactly what a caller re-reading a ticket needs, and a gate that
  * disappeared the moment it was answered would leave no trace of the review.
  */
+const gateReleasesSchema = z.array(z.object({
+  id: z.string(), identifier: z.string(), title: z.string(), inherited: z.boolean(),
+  state: z.enum(["unstarted", "claimed", "started", "completed"]), claimedBy: z.string().nullable(),
+})).optional();
+
 const gateShape = {
   state: z.enum(GATE_STATES).describe("pending = parked and queueing; approved / changes_requested = resolved"),
   owner: z.string().describe("The human who must act (or did)"),
@@ -1724,6 +1729,7 @@ server.registerTool(
         .array(z.object(sparkedIdeaShape))
         .describe("The ideas this ticket's work sparked, oldest first; [] while planning is not set up"),
       comments: z.array(z.object(commentShape)),
+      gateReleases: gateReleasesSchema,
       commentPage: z.object({ total: z.number(), before: z.number() }).optional(),
       documents: z.array(z.object(documentMetaShape)),
       attachments: z
@@ -2380,17 +2386,19 @@ server.registerTool(
   "gate_task",
   {
     description:
-      "Park a PARENT behind a human review gate. It moves to awaiting_approval, its claim is cleared (nobody is working it), and every open descendant becomes QUEUED: they leave the inbox `ready` bucket and checkout_task on them is refused with code `gated`. Only OPEN work is queued — done and cancelled issues are never queued, and neither is a parent that has nothing open left underneath it, because there is nothing there to release. Refused on an issue with no children (use status in_review for a leaf awaiting a human) and while a gate is already pending. A milestone with members is gateable: its gate holds the milestone's own close for review and queues nothing through membership (members stay workable; only issues parented under it are queued). Re-gating after request_changes is how you resubmit for a second read. Then show_ticket on the parent shows the person the gate, with Approve and Request changes.",
+      "Park a PARENT behind a human review gate. It moves to awaiting_approval, its claim is cleared (nobody is working it), and open descendants without prior approval become QUEUED: they leave the inbox `ready` bucket and checkout_task on them is refused with code `gated`. Only OPEN work is queued — done and cancelled issues are never queued, and neither is a parent that has nothing open left underneath it, because there is nothing there to release. Refused on an issue with no children (use status in_review for a leaf awaiting a human) and while a gate is already pending. A milestone with members is gateable: its gate holds the milestone's own close for review and queues nothing through membership (members stay workable; only issues parented under it are queued). Re-gating after request_changes is how you resubmit for a second read. Then show_ticket on the parent shows the person the gate, with Approve and Request changes. Surviving releases appear in gateReleases. To withdraw selected unstarted approvals on the existing gate, provide recall and the current owner.",
     inputSchema: {
       ref: refSchema,
       owner: z
         .string()
         .describe("The human who must approve. Required — a gate with nobody to chase is a dead end."),
+      recall: z.array(refSchema).min(1).optional().describe("Withdraw only these unstarted releases from the current gate."),
+      expected_requested_at: z.string().optional().describe("For recall, the gate requestedAt from get_task."),
       comment: z.string().optional().describe("Optional note stored as a comment on the issue"),
       actor: actorSchema,
       ws: wsSchema,
     },
-    outputSchema: { ...issueShape, gate: z.object(gateShape).nullable() },
+    outputSchema: { ...issueShape, gateReleases: gateReleasesSchema, gate: z.object(gateShape).nullable() },
     /**
      * destructiveHint: TRUE. Gating clears the parent's claim and takes an
      * entire subtree out of circulation — the opposite of an additive update,
@@ -2406,11 +2414,17 @@ server.registerTool(
       openWorldHint: false,
     },
   },
-  ({ ref, owner, comment, actor, ws }) =>
+  ({ ref, owner, comment, recall, expected_requested_at, actor, ws }) =>
     run(() => {
       const store = storeFor(ws);
-      const issue = store.gateIssue(ref, { owner, comment }, requireActor(actor));
-      return { ...issue, gate: store.gate(issue.id) };
+      if ((recall && comment !== undefined) || (!recall && expected_requested_at !== undefined)) {
+        throw new StapleError("validation", "Use recall with the current owner and optional expected_requested_at only.");
+      }
+      const issue = recall
+        ? store.recallGate(ref, recall, requireActor(actor), expected_requested_at, owner)
+        : store.gateIssue(ref, { owner, comment }, requireActor(actor));
+      const gateReleases = store.gateReleasesOf(issue.id);
+      return { ...issue, gate: store.gate(issue.id), ...(gateReleases.length ? { gateReleases } : {}) };
     }),
 );
 

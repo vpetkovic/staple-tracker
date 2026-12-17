@@ -653,6 +653,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
        */
       "/api/fs/list",
       "/api/gate/approve",
+      "/api/gate/recall",
       "/api/gate/request",
       "/api/gate/request-changes",
       "/api/glyph/sanitize",

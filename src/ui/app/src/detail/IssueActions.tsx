@@ -18,7 +18,7 @@ import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { action, approveGate, planWrite, requestGate, requestGateChanges } from "@/lib/api";
+import { action, approveGate, recallGate, planWrite, requestGate, requestGateChanges } from "@/lib/api";
 import { isStaleClaim } from "@/lib/claim";
 import { useOptionalSession, type StapleSession } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
@@ -149,7 +149,7 @@ export function useIssueActions(refresh: () => void, extras: ContextExtras = {})
       createActionController({
         // The gate helpers accept the actor in their body; passed as a value, the name rides
         // along without widening their declared shapes in lib/.
-        post: { action, requestGate, approveGate, requestGateChanges, planWrite },
+        post: { action, requestGate, approveGate, recallGate, requestGateChanges, planWrite },
         ask: (prompt, prefill) => window.prompt(prompt, prefill),
         names: () => namesRef.current,
         remember: (which, name) => {
@@ -557,6 +557,8 @@ export function GateSection({
         showState={showState}
         // Straight through from `/api/issue`, unfiltered: eligibility lives in the store.
         queue={childrenQueued}
+        releases={detail.gateReleases}
+        onRecall={(id) => void handlers.recall([id], gate.requestedAt)}
         outcome={outcome}
         busy={controller.busy}
         onApproveAll={(comment) => void handlers.approveAll(comment)}
