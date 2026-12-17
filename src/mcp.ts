@@ -1685,7 +1685,7 @@ server.registerTool(
   "get_task",
   {
     description:
-      "Full context for one issue: the issue, ancestors (the why), children, blockers/dependents, latest comments, document list, file metadata, and cross-workspace blockers from the hub (same view the web UI shows). Pass include_documents to inline document bodies. File bytes are never included.",
+      "Full context for one issue: the issue, ancestors (the why), children, blockers/dependents, latest 20 comments (when commentPage is present, use list_comments for history), document list, file metadata, and cross-workspace blockers from the hub (same view the web UI shows). Pass include_documents to inline document bodies. File bytes are never included.",
     inputSchema: {
       ref: refSchema,
       include_documents: z
@@ -1723,6 +1723,7 @@ server.registerTool(
         .array(z.object(sparkedIdeaShape))
         .describe("The ideas this ticket's work sparked, oldest first; [] while planning is not set up"),
       comments: z.array(z.object(commentShape)),
+      commentPage: z.object({ total: z.number(), before: z.number() }).optional(),
       documents: z.array(z.object(documentMetaShape)),
       attachments: z
         .array(z.object(attachmentMetaShape))

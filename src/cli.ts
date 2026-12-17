@@ -1144,7 +1144,7 @@ Tasks
   ls [--status s1,s2] [--kind k1,k2] [--assignee A] [-q text] [--all] [--mine]
               --mine: in a shared workspace, leave out work assigned to another
               member (yours, unassigned and agents' stay) and say how much it hid
-  show <ref>                            full context (ancestry, relations, comments, docs)
+  show <ref> [--comments-before N]      context with the newest 20 comments or an earlier page
   tree [ref]                            subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
               of each named issue, side by side, with no tree dump: every planned
@@ -1831,10 +1831,20 @@ async function main() {
     }
 
     case "show": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, run: { type: "string" } } });
+      const { values, positionals } = parseArgs({
+        args: rest, allowPositionals: true,
+        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" } },
+      });
       const ref = requireRef(positionals[0], "show");
+      const raw = values["comments-before"];
+      if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
+        throw new StapleError("validation", "--comments-before requires a positive integer");
+      }
       const { store } = getStore(values);
-      const ctx = store.context(ref, { runId: instructionRunId(store, ref, values.run) });
+      const ctx = store.context(ref, {
+        runId: instructionRunId(store, ref, values.run),
+        commentsBefore: raw === undefined ? undefined : Number(raw),
+      });
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -2068,7 +2078,9 @@ async function main() {
         }
       }
       if (ctx.comments.length) {
-        console.log("\ncomments:");
+        const page = ctx.commentPage;
+        console.log(page ? `\ncomments ${page.before + 1}–${page.before + ctx.comments.length} of ${page.total}:` : "\ncomments:");
+        if (page?.before) console.log(`  Older comments: rerun with --comments-before ${page.before}`);
         for (const c of ctx.comments) {
           console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType}): ${c.body}`);
         }

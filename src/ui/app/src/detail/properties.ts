@@ -102,7 +102,7 @@ export function detailFacts(detail: IssueDetail, mode: UiMode): DetailFact[] {
       ? [{ id: "documents", label: "Documents", value: String(detail.documents.length) }]
       : []),
     ...(detail.comments.length > 0
-      ? [{ id: "comments", label: "Comments", value: String(detail.comments.length) }]
+      ? [{ id: "comments", label: "Comments", value: String(detail.commentPage?.total ?? detail.comments.length) }]
       : []),
     { id: "internalId", label: "Internal id", value: issue.id, mono: true },
   ];

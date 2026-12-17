@@ -419,6 +419,11 @@ export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProp
       {events.error ? <ErrorState error={events.error} /> : null}
       {revisions.error ? <ErrorState error={revisions.error} /> : null}
 
+      {detail.commentPage ? (
+        <p className="text-body text-text-secondary">
+          Showing the latest {detail.comments.length} of {detail.commentPage.total} comments.
+        </p>
+      ) : null}
       {loading ? <LoadingState rows={3} /> : null}
 
       {!loading && timeline.length === 0 ? (
