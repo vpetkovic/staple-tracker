@@ -1,3 +1,4 @@
+import type { ContainerKind, ExternalItem, ExternalSearch, ResolvedExternalItem } from "./contracts.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -112,4 +113,28 @@ export function resolveScope(current: WorkspaceHandle | null, all: WorkspaceHand
   const targets = [...byKey.values()];
   if (!targets.length) return { mode: "none", workspaces: [], targets: [] };
   return { mode: allWorkspaces || !current ? "all" : "configured", workspaces, targets };
+}
+
+function byProject(target:{providerId:string;kind:ContainerKind}):boolean {
+  return target.kind==="project" && (target.providerId==="linear" || target.providerId==="jira");
+}
+
+/** Whether an item lies in a mapped target: its repository, team or Azure DevOps project, for a Linear project its project, for a monday.com board the board it is on. */
+export function contains(target:MappingTarget,item:ResolvedExternalItem):boolean {
+  const ref=item.ref;
+  if (ref.providerId!==target.providerId || ref.host!==target.host || ref.scopeId!==target.scopeId) return false;
+  if (target.kind==="space") return (item as ExternalItem).spaceId===target.containerId;
+  if (target.kind==="list") return (item as ExternalItem).listIds?.includes(target.containerId)===true;
+  if (target.kind==="board") return (item as ExternalItem).boardId===target.containerId;
+  return byProject(target) ? (item as ExternalItem).projectId===target.containerId : ref.containerId===target.containerId;
+}
+
+/** Search and discovery must narrow the same mapped scope. */
+export function targetFilter(target: MappingTarget): Omit<ExternalSearch, "text"> {
+  const id = target.containerId;
+  if (byProject(target)) return { projectId: id };
+  if (target.kind === "space") return { spaceId: id };
+  if (target.kind === "list") return { listId: id };
+  if (target.kind === "board") return { boardId: id };
+  return { containerId: id };
 }

@@ -21,11 +21,15 @@ const identity = { viewer: z.object({ id: uuid, name: z.string().max(256).option
 const team = z.object({ id: uuid, key: slug, name: z.string().max(8192), organization: z.object({ id: uuid }) });
 const issue = z.object({ id: uuid, identifier: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*-[1-9][0-9]*$/),
   title: z.string().max(8192), description: z.string().max(1_000_000).nullable(), url: z.string().max(8192),
+  createdAt: z.string().datetime({ offset: true }).optional(), archivedAt: z.string().datetime({ offset: true }).nullish(),
+  labels: z.object({ nodes: z.array(z.object({ name: z.string() })), pageInfo: z.object({ hasNextPage: z.boolean() }) }).optional(),
   state: z.object({ id: uuid, name: z.string().max(8192), type: z.unknown().optional() }), team, project: z.object({ id: uuid }).nullable().optional() });
 const project = z.object({ id: uuid, name: z.string().max(8192), url: z.string().max(8192) });
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().min(1).max(2048).nullable() });
 const IDENTITY = "viewer { id name } organization { id urlKey name }";
-const FIELDS = "id identifier title description url state { id name type } team { id key name organization { id } } project { id }";
+const SUMMARY = "id identifier title url state { id name type } team { id key name organization { id } } project { id }";
+const FIELDS = SUMMARY + " description";
+const DISCOVERY_FIELDS = SUMMARY + " createdAt archivedAt labels(first: 25) { nodes { name } pageInfo { hasNextPage } }";
 const PAGE_SIZE = 50;
 const MAX_BYTES = 2_000_000;
 const TIMEOUT_MS = 15_000;
@@ -116,7 +120,10 @@ export class LinearApiAdapter implements IntegrationAdapter {
     if (search.containerId !== undefined) this.checkUuid(search.containerId);
     if (search.projectId !== undefined) this.checkUuid(search.projectId);
     if (search.containerId !== undefined && search.projectId !== undefined) throw new StapleError("validation", "Search a Linear team or a project, not both");
-    const binding = JSON.stringify(["issues", search.text, search.containerId ?? null, search.projectId ?? null]);
+    const discovery = search.updatedSince !== undefined;
+    if (discovery && (search.text || (!search.containerId && !search.projectId) || !z.string().datetime({ offset: true }).safeParse(search.updatedSince).success))
+      throw new StapleError("validation", "Issue discovery requires a Linear team or project and a valid update time");
+    const binding = JSON.stringify(["issues", search.text, search.containerId ?? null, search.projectId ?? null, ...(discovery ? [search.updatedSince] : [])]);
     const after = this.after(search.cursor, binding);
     const text = search.text.trim();
     // Linear's search requires non-empty text; the issues connection supports browsing a team.
@@ -124,14 +131,25 @@ export class LinearApiAdapter implements IntegrationAdapter {
     const byProject = search.projectId ? { project: { id: { eq: search.projectId } } } : null;
     const selection = text
       ? `searchIssues(term: $text, teamId: $team${byProject ? ", filter: $filter" : ""}, first: 50, after: $after) { nodes { ${FIELDS} } pageInfo { hasNextPage endCursor } }`
-      : `issues(filter: $filter, orderBy: updatedAt, first: 50, after: $after) { nodes { ${FIELDS} } pageInfo { hasNextPage endCursor } }`;
+      : `issues(filter: $filter, orderBy: updatedAt, first: 50, after: $after${discovery ? ", includeArchived: true" : ""}) { nodes { ${discovery ? DISCOVERY_FIELDS : FIELDS} } pageInfo { hasNextPage endCursor } }`;
+    const filter = byProject ?? (search.containerId ? { team: { id: { eq: search.containerId } } } : {});
     const variables = text ? { text, team: search.containerId ?? null, ...(byProject ? { filter: byProject } : {}), after }
-      : { filter: byProject ?? (search.containerId ? { team: { id: { eq: search.containerId } } } : {}), after };
-    const data = await this.query(selection, variables, z.object({ [field]: z.object({ nodes: z.array(issue).max(PAGE_SIZE), pageInfo }) }), options,
+      : { filter: discovery ? { ...filter, updatedAt: { gte: search.updatedSince } } : filter, after };
+    const data = await this.query(selection, variables, z.object({ [field]: z.object({ nodes: z.array(discovery ? issue.extend({ description: z.null().catch(null) }) : issue).max(PAGE_SIZE), pageInfo }) }), options,
       text ? `$text: String!, $team: String${byProject ? ", $filter: IssueFilter" : ""}, $after: String` : "$filter: IssueFilter, $after: String");
     const page = data[field]!;
     if (search.projectId && page.nodes.some(n => n.project?.id !== search.projectId)) throw new StapleError("unavailable", "Linear returned an issue outside the selected project");
-    const items = page.nodes.map(i => this.item(i, data.organization));
+    const items = page.nodes.map(i => {
+      const item = this.item(i, data.organization);
+      if (discovery) {
+        if (!i.createdAt) throw new StapleError("unavailable", "Linear returned an issue without its opening time");
+        const type = i.state.type;
+        // A novel workflow type or partial labels still allow review, never automation.
+        const labels = isExternalStatusCategory(type) && i.labels && !i.labels.pageInfo.hasNextPage ? i.labels.nodes.map(label => label.name) : undefined;
+        item.discovery = { openedAt: i.createdAt, active: !i.archivedAt && type !== "completed" && type !== "canceled" && type !== "duplicate", labels };
+      }
+      return item;
+    });
     if (search.containerId && items.some(i => i.ref.containerId !== search.containerId)) throw new StapleError("unavailable", "Linear returned an issue outside the selected team");
     return { items, nextCursor: this.next(page.pageInfo, binding, after) };
   }

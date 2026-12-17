@@ -9,7 +9,7 @@ import { createGhRunner, type GhRunner } from "./gh-process.js";
 import { GitHubCliAdapter, parseGhAuthStatus } from "./github-cli.js";
 import { HEALTH_POLL_INTERVAL_SECONDS, healthFromError, isConnectionFailure, missingSnapshot, processCaches, snapshot, type ProbeCache } from "./health.js";
 import { IntegrationConnections, type ProviderConnection } from "./connections.js";
-import { present, resolveScope, storedMapping, TargetNames, writeMapping, type MappingTarget, type SearchScope, type WorkspaceHandle } from "./mapping.js";
+import { contains, targetFilter, present, resolveScope, storedMapping, TargetNames, writeMapping, type MappingTarget, type SearchScope, type WorkspaceHandle } from "./mapping.js";
 import { MAPPING_LIMIT, targetKey, type StoredTarget } from "./mapping-format.js";
 import { ExternalWork } from "./external-work.js";
 import { ClickUpApiAdapter, discoverClickUp, type ClickUpIdentity } from "./clickup-api.js";
@@ -490,8 +490,7 @@ export class IntegrationOperations {
         const reader=readers.get(connection.id) ?? this.readerFor(connection);
         readers.set(connection.id,reader);
         const page:ExternalPage<ExternalItem>=await reader.search(kind,{text,cursor:parts?.[target.key],
-          ...(byProject(target) ? {projectId:target.containerId} : target.kind==="space" ? {spaceId:target.containerId}
-            : target.kind==="list" ? {listId:target.containerId} : target.kind==="board" ? {boardId:target.containerId} : {containerId:target.containerId})});
+          ...targetFilter(target)});
         if (this.caches.health.peek(this.healthKey(connection))?.state!=="ready") this.caches.health.delete(this.healthKey(connection));
         return {target,page};
       } catch (error) {
@@ -582,24 +581,6 @@ function storedTarget(connection:ProviderConnection,kind:ContainerKind,container
   return connection.providerId==="github"
     ? {providerId:"github",host:connection.host,scopeId:"host",kind:"repository",containerId:container.id,name:container.name,url:container.url}
     : {providerId:"linear",host:"linear.app",scopeId:connection.scopeId,kind:kind==="project" ? "project":"team",containerId:container.id.toLowerCase(),name:container.name,url:container.url};
-}
-
-/**
- * A Linear project narrows search by project across teams, and a Jira project holds issues whose
- * container is the site; every other target is the item's own container.
- */
-function byProject(target:{providerId:string;kind:ContainerKind}):boolean {
-  return target.kind==="project" && (target.providerId==="linear" || target.providerId==="jira");
-}
-
-/** Whether an item lies in a mapped target: its repository, team or Azure DevOps project, for a Linear project its project, for a monday.com board the board it is on. */
-function contains(target:MappingTarget,item:ResolvedExternalItem):boolean {
-  const ref=item.ref;
-  if (ref.providerId!==target.providerId || ref.host!==target.host || ref.scopeId!==target.scopeId) return false;
-  if (target.kind==="space") return (item as ExternalItem).spaceId===target.containerId;
-  if (target.kind==="list") return (item as ExternalItem).listIds?.includes(target.containerId)===true;
-  if (target.kind==="board") return (item as ExternalItem).boardId===target.containerId;
-  return byProject(target) ? (item as ExternalItem).projectId===target.containerId : ref.containerId===target.containerId;
 }
 
 /** What to offer mapping when an item is outside scope: its repository, team, ClickUp space or monday.com board. */

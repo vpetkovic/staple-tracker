@@ -13,6 +13,10 @@ const sourceIssue = z.object({
   number: identifier, title: z.string(), body: z.string().nullable(), state: z.enum(["open", "closed"]), draft: z.boolean().optional(),
   html_url: z.string(), pull_request: z.object({ merged_at: z.string().nullable().optional() }).optional(), repository_url: z.string().optional(),
 });
+const issueDetails = sourceIssue.extend({
+  created_at: z.string().datetime({ offset: true }).optional(),
+  labels: z.array(z.union([z.string(), z.object({ name: z.string() })])).optional(),
+});
 /** A pull request as `repos/{repo}/pulls` answers it: what an issue read lacks is the head. */
 const sourcePull = z.object({
   number: identifier, title: z.string(), body: z.string().nullable(), state: z.enum(["open", "closed"]), draft: z.boolean().optional(),
@@ -29,7 +33,7 @@ const commitStatuses = z.object({
   statuses: z.array(z.object({ context: z.string().max(512), state: z.string(), updated_at: z.string().nullable().optional() })),
 });
 type Repository = z.infer<typeof repository>;
-type SourceIssue = z.infer<typeof sourceIssue>;
+type SourceIssue = z.infer<typeof issueDetails>;
 type SourcePull = z.infer<typeof sourcePull>;
 /** Conclusions that mean the check did not pass. `neutral` and `skipped` are not failures. */
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
@@ -108,7 +112,10 @@ export class GitHubCliAdapter implements IntegrationAdapter {
     }
   }
 
-  searchIssues(query: ExternalSearch, options?: ProviderReadOptions) { return this.search("issue", query, options); }
+  searchIssues(query: ExternalSearch, options?: ProviderReadOptions) {
+    if (query.updatedSince !== undefined) return this.discoverIssues(query, query.updatedSince, options);
+    return this.search("issue", query, options);
+  }
   readIssue(ref: ExternalItemRef, options?: ProviderReadOptions) { return this.read(ref, "issue", options); }
 
   async resolve(locator: ExternalLocator, options?: ProviderReadOptions) {
@@ -141,9 +148,32 @@ export class GitHubCliAdapter implements IntegrationAdapter {
     await this.checkConnection(options);
     const repo = await this.get(`repositories/${ref.containerId}`, repository, options);
     if (String(repo.id) !== ref.containerId) throw new StapleError("unavailable", "GitHub returned a different repository");
-    const result = this.item(repo, await this.get(`repos/${repo.full_name}/issues/${ref.id}`, sourceIssue, options));
+    const result = this.item(repo, await this.get(`repos/${repo.full_name}/issues/${ref.id}`, issueDetails, options));
     if (result.ref.kind !== kind || result.ref.id !== ref.id) throw new StapleError("unavailable", "GitHub returned a different issue or pull request");
     return result;
+  }
+
+  /** Repository listing avoids GitHub Search's indexing delay and 1,000-result ceiling. */
+  private async discoverIssues(query: ExternalSearch, updatedSince: string, options?: ProviderReadOptions): Promise<ExternalPage<ExternalItem>> {
+    if (!query.containerId || query.projectId !== undefined || query.text || !z.string().datetime({ offset: true }).safeParse(updatedSince).success)
+      throw new StapleError("validation", "Issue discovery requires a GitHub repository and a valid update time");
+    this.numeric(query.containerId);
+    const binding = JSON.stringify(["discovery", query.containerId, updatedSince]);
+    const page = this.page(query.cursor, binding);
+    await this.checkConnection(options);
+    const repo = await this.get(`repositories/${query.containerId}`, repository, options);
+    if (String(repo.id) !== query.containerId) throw new StapleError("unavailable", "GitHub returned a different repository");
+    // Since is exclusive and GitHub timestamps have second precision. Overlap the boundary
+    // and sort by creation, so an edit cannot reorder admitted records during pagination.
+    const since = new Date(Date.parse(updatedSince) - 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const params = new URLSearchParams({ since, state: "all", sort: "created", direction: "asc", per_page: String(PAGE_SIZE), page: String(page) });
+    const rows = await this.get(`repos/${repo.full_name}/issues?${params}`, z.array(issueDetails).max(PAGE_SIZE), options);
+    const items = rows.filter(row => !row.pull_request).map(row => {
+      if (!row.created_at) throw new StapleError("unavailable", "GitHub returned an issue without its opening time");
+      return this.item(repo, row);
+    });
+    // Pull requests occupy real slots in the repository listing, even an entire page.
+    return { items, nextCursor: rows.length === PAGE_SIZE ? this.cursor(page + 1, binding) : null };
   }
 
   private async search(kind: ExternalItemKind, query: ExternalSearch, options?: ProviderReadOptions): Promise<ExternalPage<ExternalItem>> {
@@ -336,6 +366,10 @@ export class GitHubCliAdapter implements IntegrationAdapter {
       ref: { ...this.scope, containerId: String(repo.id), id: String(source.number), kind },
       key: `${repo.full_name}#${source.number}`, url, title: source.title, body: source.body,
       status: { id: state, name: state }, fetchedAt: this.now().toISOString(),
+      ...(kind === "issue" && source.created_at ? { discovery: {
+        openedAt: source.created_at, active: state === "open",
+        labels: source.labels?.map(label => typeof label === "string" ? label : label.name),
+      } } : {}),
     };
   }
 

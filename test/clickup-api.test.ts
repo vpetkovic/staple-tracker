@@ -115,6 +115,61 @@ describe("read-only ClickUp API adapter", () => {
     await expect(adapter.searchIssues({ text: "", cursor: "not-a-cursor" })).rejects.toMatchObject({ code: "cursor_invalid" });
   });
 
+  it("discovers updates inclusively across pages with native timestamps, tag names and terminal types", async () => {
+    const updatedSince = "2026-06-01T00:00:00.000Z";
+    const date_created = String(Date.parse("2026-05-31T12:34:56.789Z"));
+    const report = { ...task, date_created, date_updated: String(Date.parse(updatedSince)), tags: [{ name: "triaged" }] };
+    const { reader, fetch } = setup(tasksRoute([
+      { tasks: [report], last_page: false },
+      { tasks: ["done", "closed"].map((type, i) => ({ ...report, id: `86done${i}`, status: { status: "Finished", type } })), last_page: true },
+    ]));
+    const query = { text: "", spaceId, updatedSince };
+    const first = await reader.search("issue", query);
+    expect(first.items[0]?.discovery).toEqual({ openedAt: "2026-05-31T12:34:56.789Z", active: true, labels: ["triaged"] });
+    expect(first.items[0]?.body).toBeNull();
+    const second = await reader.search("issue", { ...query, cursor: first.nextCursor! });
+    expect(second.items.map(i => [i.ref.id, i.discovery?.active])).toEqual([["86done0", false], ["86done1", false]]);
+    expect(second.nextCursor).toBeNull();
+    for (const [url] of fetch.mock.calls) {
+      expect(Object.fromEntries(new URL(String(url)).searchParams)).toMatchObject({
+        date_updated_gt: String(Date.parse(updatedSince) - 1), include_closed: "true", "space_ids[]": spaceId,
+      });
+    }
+    await expect(reader.search("issue", { ...query, updatedSince: "2026-06-02T00:00:00Z", cursor: first.nextCursor! }))
+      .rejects.toMatchObject({ code: "cursor_invalid" });
+  });
+
+  it("rejects discovery without a mapped ClickUp space or list, or without a precise checkpoint", async () => {
+    const { reader, fetch } = setup(tasksRoute([]));
+    const updatedSince = "2026-06-01T00:00:00Z";
+    for (const query of [{ text: "", updatedSince }, { text: "", spaceId, updatedSince: "2026-06-01" }, { text: "abc123", spaceId, updatedSince }]) {
+      await expect(reader.search("issue", query)).rejects.toMatchObject({ code: "validation" });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps one ClickUp identity across its home space and secondary list without guessing tag availability", async () => {
+    const listId = "901700555";
+    const source = { ...task, date_created: "1740463200000", date_updated: "1740463200000", locations: [{ id: listId }] };
+    const { reader } = setup(tasksRoute([{ tasks: [source, source] }]));
+    const query = { text: "", updatedSince: "2025-02-25T06:00:00Z" };
+    const a = await reader.search("issue", { ...query, spaceId });
+    const b = await reader.search("issue", { ...query, listId });
+    expect(a.items).toHaveLength(1);
+    expect(b.items.map(i => i.ref)).toEqual([a.items[0]!.ref]);
+    expect(b.items[0]?.discovery).toMatchObject({ active: true });
+    expect(b.items[0]?.discovery?.labels).toBeUndefined();
+  });
+
+  it("does not advance discovery over missing creation time or unknown state, but preserves ordinary search", async () => {
+    for (const source of [task, { ...task, date_created: "1740463200000", status: { status: "Unclear" } }]) {
+      const { reader } = setup(tasksRoute([{ tasks: [source] }]));
+      await expect(reader.search("issue", { text: "", spaceId, updatedSince: "2025-02-25T06:00:00Z" }))
+        .rejects.toMatchObject({ code: "unavailable" });
+      expect((await reader.search("issue", { text: "", spaceId })).items[0]?.discovery).toBeUndefined();
+    }
+  });
+
   it("ends pagination on a short page when last_page is absent", async () => {
     const full = Array.from({ length: 100 }, (_, i) => ({ ...task, id: `86p${String(i).padStart(4, "0")}`, custom_id: null }));
     const { reader } = setup(tasksRoute([{ tasks: full }, { tasks: [task] }]));

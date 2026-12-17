@@ -38,6 +38,61 @@ integrationReadContract("GitHub gh", () => {
 });
 
 describe("GitHub CLI adapter", () => {
+  it("discovers tied issue updates across a PR-only page and returns closures with their actual opening dates", async () => {
+    const { reader, run } = fixture();
+    const base = run.getMockImplementation()!;
+    const updatedSince = "2026-11-19T12:00:00Z";
+    const pages: URLSearchParams[] = [];
+    run.mockImplementation(async (command, options) => {
+      if (command.kind !== "get" || !command.endpoint.startsWith("repos/team/project/issues?")) return base(command, options);
+      const params = new URL(command.endpoint, "https://github.example.com").searchParams;
+      pages.push(params);
+      const size = Number(params.get("per_page"));
+      const page = Number(params.get("page"));
+      const rows = Array.from({ length: page === 3 ? 1 : size }, (_, i) => {
+        const number = (page - 1) * size + i + 1;
+        const row = { ...issue(number), created_at: updatedSince, updated_at: updatedSince, labels: [{ name: "triaged" }] };
+        if (page === 1) return { ...row, pull_request: {}, html_url: `${repo.html_url}/pull/${number}` };
+        if (page === 3) return { ...row, state: "closed", labels: [] };
+        return row;
+      });
+      return response(rows);
+    });
+    const query = { text: "", containerId: "42", updatedSince };
+    const first = await reader.search("issue", query);
+    expect(first.items).toEqual([]);
+    expect(first.nextCursor).toBeTruthy();
+    await expect(reader.search("issue", { ...query, updatedSince: "2026-11-18T12:00:00Z", cursor: first.nextCursor! }))
+      .rejects.toMatchObject({ code: "cursor_invalid" });
+    const second = await reader.search("issue", { ...query, cursor: first.nextCursor! });
+    const third = await reader.search("issue", { ...query, cursor: second.nextCursor! });
+    expect(pages.map(p => p.get("page"))).toEqual(["1", "2", "3"]);
+    expect(pages.every(p => p.get("state") === "all" && p.get("since") === "2026-11-19T11:59:59Z")).toBe(true);
+    const size = Number(pages[0]!.get("per_page"));
+    expect(second.items).toHaveLength(size);
+    expect(second.items[0]).toMatchObject({ ref: { id: String(size + 1), kind: "issue", containerId: "42" },
+      discovery: { openedAt: updatedSince, active: true, labels: ["triaged"] } });
+    expect(third.items).toMatchObject([{ ref: { id: String(2 * size + 1) }, discovery: { openedAt: updatedSince, active: false, labels: [] } }]);
+    expect(third.nextCursor).toBeNull();
+  });
+
+  it("requires a mapped repository and real creation time for discovery, including direct issue lookups when available", async () => {
+    const { adapter, run } = fixture();
+    const base = run.getMockImplementation()!;
+    const query = { text: "", updatedSince: "2026-11-19T12:00:00Z" };
+    await expect(adapter.searchIssues(query)).rejects.toMatchObject({ code: "validation" });
+    expect(run).not.toHaveBeenCalled();
+    run.mockImplementation(async (command, options) => {
+      if (command.kind === "get" && command.endpoint.startsWith("repos/team/project/issues?")) return response([issue()]);
+      if (command.kind === "get" && command.endpoint === "repos/team/project/issues/1")
+        return response({ ...issue(), created_at: "2026-11-01T00:00:00Z", labels: ["docs", { name: "help wanted" }] });
+      return base(command, options);
+    });
+    await expect(adapter.searchIssues({ ...query, containerId: "42" })).rejects.toMatchObject({ code: "unavailable" });
+    const item = await adapter.readIssue({ ...adapter.scope, id: "1", containerId: "42", kind: "issue" });
+    expect(item.discovery).toEqual({ openedAt: "2026-11-01T00:00:00Z", active: true, labels: ["docs", "help wanted"] });
+  });
+
   it("checks the effective account before every read, without changing authentication", async () => {
     const { run, adapter } = fixture();
     await adapter.listContainers();

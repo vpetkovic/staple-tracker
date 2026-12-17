@@ -112,6 +112,66 @@ describe("read-only Azure DevOps adapter", () => {
     expect(calls.every(c => c.method === "GET" || c.path.endsWith("/wiql") || c.path.endsWith("/workitemsbatch"))).toBe(true);
   });
 
+  it("discovers tied Azure changes across ID pages using original creation time, tags and the project's state categories", async () => {
+    const updatedSince = "2026-11-24T12:22:33.456Z", openedAt = "2026-11-23T04:05:06.000Z";
+    const query = { containerId: projectId, text: "", updatedSince };
+    const { reader, calls } = setup(call => {
+      if (call.path.endsWith("/wiql")) return json({ workItems: (String(call.body!.query).includes("[System.Id] < 2")
+        ? [1] : Array.from({ length: 51 }, (_, i) => 51 - i)).map(id => ({ id })) });
+      if (call.path.endsWith("/workitemsbatch")) return json({ value: (call.body!.ids as number[]).map(id => item(id, "Fabrikam Web", {
+        "System.CreatedDate": openedAt, "System.State": id === 1 ? "Shipped" : id === 2 ? "Unmapped" : "Ready to test",
+        "System.Tags": "Urgent; triaged ;", "System.WorkItemType": "Customer Bug", "System.Description": "private",
+      })) });
+      if (call.path === `/acme/${projectId}/_apis/wit/workitemtypes/Customer%20Bug/states`) return json({ value: [
+        { name: "Shipped", category: "Completed" }, { name: "Ready to test", category: "Resolved" },
+      ] });
+    });
+    const first = await reader.search("issue", query);
+    const second = await reader.search("issue", { ...query, cursor: first.nextCursor! });
+    expect(first.items[0]!.body).toBeNull();
+    expect(first.items[0]!.discovery).toEqual({ openedAt, active: true, labels: ["Urgent", "triaged"] });
+    expect(first.items.at(-1)!.discovery).toEqual({ openedAt, active: true });
+    expect(second.items).toMatchObject([{ ref: { id: "1" }, discovery: { openedAt, active: false } }]);
+    expect(second.nextCursor).toBeNull();
+    expect(calls.filter(c => c.path.endsWith("/states"))).toHaveLength(1);
+    expect(calls.find(c => c.path.endsWith("/states"))!.query.get("api-version")).toBe("7.1");
+    for (const call of calls.filter(c => c.path.endsWith("/wiql"))) {
+      expect(call.body!.query).toContain(`[System.ChangedDate] >= '${updatedSince}'`);
+      expect(call.query.get("timePrecision")).toBe("true");
+    }
+    const fields = calls.find(c => c.path.endsWith("/workitemsbatch"))!.body!.fields;
+    expect(fields).not.toContain("System.Description");
+    expect(fields).toEqual(expect.arrayContaining(["System.CreatedDate", "System.Tags", "System.WorkItemType"]));
+    await expect(reader.search("issue", { ...query, updatedSince: openedAt, cursor: first.nextCursor! })).rejects.toMatchObject({ code: "cursor_invalid" });
+  });
+
+  it("uses the Server 2019 preview API only when reading work item state categories", async () => {
+    const updatedSince = "2026-11-24T12:22:33Z";
+    const { fetch, calls } = setup(call => {
+      if (call.path === "/DefaultCollection/_apis/connectionData") return json({ authenticatedUser: { id: account }, instanceId: org });
+      if (call.path === `/DefaultCollection/_apis/projects/${projectId}`) return json(projects[projectId]);
+      if (call.path.endsWith("/wiql")) return json({ workItems: [{ id: 12 }] });
+      if (call.path.endsWith("/workitemsbatch")) return json({ value: [item(12, "Fabrikam Web", { "System.CreatedDate": updatedSince })] });
+      if (call.path === `/DefaultCollection/${projectId}/_apis/wit/workitemtypes/Bug/states`) {
+        return call.query.get("api-version") === "5.0-preview.1"
+          ? json({ value: [{ name: "Active", category: "InProgress" }] }) : new Response(null, { status: 400 });
+      }
+    });
+    const adapter = new AzureDevOpsApiAdapter({ ...config, host: "tfs.example.com", organization: "DefaultCollection" },
+      { fetch: fetch as typeof globalThis.fetch, credential: () => PAT });
+    const page = await adapter.searchIssues({ containerId: projectId, text: "", updatedSince });
+    expect(page.items[0]?.discovery?.active).toBe(true);
+    expect(calls.filter(c => c.path.includes("/wit/")).map(c => c.query.get("api-version"))).toEqual(["5.0", "5.0", "5.0-preview.1"]);
+  });
+
+  it("fails discovery on incomplete batches or missing creation time instead of advancing past an issue", async () => {
+    for (const value of [[], [item(12)], [item(12, "Fabrikam Web", { "System.CreatedDate": "2026-11-23T04:05:06-99:99" })]]) {
+      const { reader } = setup(call => call.path.endsWith("/wiql") ? json({ workItems: [{ id: 12 }] })
+        : call.path.endsWith("/workitemsbatch") ? json({ value }) : undefined);
+      await expect(reader.search("issue", { containerId: projectId, text: "", updatedSince: "2026-11-24T12:22:33Z" })).rejects.toMatchObject({ code: "unavailable" });
+    }
+  });
+
   it("matches a typed number by id as well as title, and browses newest first with no text", async () => {
     const { reader, calls } = setup(call => {
       if (call.path.endsWith("/_apis/wit/wiql")) return json({ workItems: [] });

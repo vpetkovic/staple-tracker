@@ -20,6 +20,64 @@ function setup(respond: (body: {query:string;variables:Record<string,unknown>}) 
   return {adapter,fetch,reader:new IntegrationReader(adapter)};
 }
 describe("read-only Linear API adapter",()=>{
+  it("discovers tied updates in a project, keeping the issue's original opening time and scoped identity", async () => {
+    const projectId = "66666666-6666-4666-8666-666666666666";
+    const updatedSince = "2026-11-23T11:00:00.000Z";
+    const createdAt = "2026-11-01T10:00:00.000Z";
+    const firstIssue = { ...issue, createdAt, updatedAt: updatedSince, project: { id: projectId },
+      labels: { nodes: [{ name: "triaged" }], pageInfo } };
+    const closed = { ...firstIssue, id: other, identifier: "ENG-13", url: "https://linear.app/acme/issue/ENG-13",
+      state: { ...issue.state, name: "Released", type: "completed" } };
+    const { reader, fetch } = setup(({ variables }) => ({ issues: variables.after
+      ? { nodes: [closed], pageInfo }
+      : { nodes: [firstIssue], pageInfo: { hasNextPage: true, endCursor: "next" } } }));
+    const query = { text: "", projectId, updatedSince };
+    const first = await reader.search("issue", query);
+    expect(first.items).toMatchObject([{ ref: { id: issueId, containerId: teamId }, projectId,
+      discovery: { openedAt: createdAt, active: true, labels: ["triaged"] } }]);
+    await expect(reader.search("issue", { ...query, updatedSince: createdAt, cursor: first.nextCursor! }))
+      .rejects.toMatchObject({ code: "cursor_invalid" });
+    const last = await reader.search("issue", { ...query, cursor: first.nextCursor! });
+    expect(last.items).toMatchObject([{ ref: { id: other }, discovery: { openedAt: createdAt, active: false } }]);
+    expect(last.nextCursor).toBeNull();
+    const requests = fetch.mock.calls.map(([, request]) => JSON.parse(request!.body as string));
+    expect(requests.map(r => r.variables.after)).toEqual([null, "next"]);
+    for (const request of requests) {
+      expect(request.variables.filter).toEqual({ project: { id: { eq: projectId } }, updatedAt: { gte: updatedSince } });
+      expect(request.query).toContain("createdAt");
+      expect(request.query).toContain("labels(");
+    }
+  });
+  it("discovers only mapped teams or projects, rejects missing opening time and withholds incomplete label sets", async () => {
+    const updatedSince = "2026-11-23T11:00:00.000Z";
+    const query = { text: "", containerId: teamId, updatedSince };
+    const { adapter, fetch } = setup(() => ({ issues: { nodes: [issue], pageInfo } }));
+    await expect(adapter.searchIssues({ text: "", updatedSince })).rejects.toMatchObject({ code: "validation" });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(adapter.searchIssues(query)).rejects.toMatchObject({ code: "unavailable" });
+    const partial = { ...issue, createdAt: updatedSince, labels: { nodes: [{ name: "triaged" }], pageInfo: { hasNextPage: true } } };
+    const page = setup(() => ({ issues: { nodes: [partial], pageInfo } }));
+    const result = await page.reader.search("issue", query);
+    expect(result.items[0]?.discovery).toEqual({ openedAt: updatedSince, active: true });
+    expect(JSON.parse(page.fetch.mock.calls[0]![1]!.body as string).variables.filter)
+      .toEqual({ team: { id: { eq: teamId } }, updatedAt: { gte: updatedSince } });
+  });
+  it.each(["canceled", "duplicate"])("recognizes Linear's terminal %s state independently of display name", async type => {
+    const updatedSince = "2026-11-23T11:00:00.000Z";
+    const { reader } = setup(() => ({ issues: { nodes: [{ ...issue, createdAt: updatedSince, state: { ...issue.state, type } }], pageInfo } }));
+    const page = await reader.search("issue", { text: "", containerId: teamId, updatedSince });
+    expect(page.items[0]?.discovery?.active).toBe(false);
+  });
+  it("includes archived issues to retire Inbox rows and withholds rule inputs for unfamiliar workflow types", async () => {
+    const updatedSince = "2026-11-23T11:00:00.000Z";
+    const archived = { ...issue, createdAt: updatedSince, archivedAt: updatedSince, labels: { nodes: [], pageInfo } };
+    const unfamiliar = { ...archived, id: other, archivedAt: null, state: { ...issue.state, type: "custom" } };
+    const { reader, fetch } = setup(() => ({ issues: { nodes: [archived, unfamiliar], pageInfo } }));
+    const page = await reader.search("issue", { text: "", containerId: teamId, updatedSince });
+    expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string).query).toContain("includeArchived: true");
+    expect(page.items[0]?.discovery).toEqual({ openedAt: updatedSince, active: false, labels: [] });
+    expect(page.items[1]?.discovery).toEqual({ openedAt: updatedSince, active: true });
+  });
   it("discovers teams, searches with variables, and uses immutable scoped UUIDs and native states",async()=>{
     const {reader,fetch}=setup(body=>body.query.includes("teams(") ? {teams:{nodes:[team],pageInfo}}
       : {searchIssues:{nodes:[issue],pageInfo}});

@@ -134,6 +134,94 @@ describe("read-only monday.com API adapter", () => {
     await expect(reader.search("issue", { text: "other", boardId: BOARD, cursor: typed.nextCursor! })).rejects.toMatchObject({ code: "cursor_invalid" });
   });
 
+  it("keeps tied updates and pages past older rows to discover changes in the next board group", async () => {
+    const updatedSince = "2026-06-01T00:00:00Z";
+    const dates = { created_at: "2026-05-31T12:34:56Z", updated_at: updatedSince };
+    const active = item({ ...dates, column_values: [
+      column("status", "status", "Status", "Ready", { label: "Ready", is_done: false }),
+      column("tags", "tags", "Tags", null, { tags: [{ name: "triaged" }, { name: "needs, review" }] }),
+    ] });
+    const { reader, sent } = setup(s => {
+      if (s.variables.cursor === "next-group") return data({ next_items_page: { cursor: null, items: [
+        item({ ...dates, id: "1900000053", updated_at: "2026-06-01T00:02:00Z" }),
+      ] } });
+      if (s.query.includes("next_items_page")) return data({ next_items_page: { cursor: "next-group", items: [
+        item({ ...dates, id: "1900000050" }),
+        item({ ...dates, id: "1900000051", updated_at: "2026-05-31T23:59:59Z" }),
+        item({ ...dates, id: "1900000052", updated_at: "2026-06-01T00:03:00Z" }),
+      ] } });
+      return data({ boards: [{ id: BOARD, items_page: { cursor: "more", items: [active] } }] });
+    });
+    const query = { text: "", boardId: BOARD, updatedSince };
+    const first = await reader.search("issue", query);
+    expect(first.items[0]?.discovery).toEqual({ openedAt: "2026-05-31T12:34:56.000Z", active: true, labels: ["triaged", "needs, review"] });
+    expect(first.items[0]?.body).toBeNull();
+    expect(sent[0]?.variables.query).toEqual({ order_by: [{ column_id: "__last_updated__", direction: "desc" }] });
+    const second = await reader.search("issue", { ...query, cursor: first.nextCursor! });
+    expect(second.items.map(i => [i.ref.id, i.discovery?.active])).toEqual([["1900000050", false], ["1900000052", false]]);
+    expect(second.nextCursor).toBeTruthy();
+    expect(sent[1]?.variables).toEqual({ cursor: "more", limit: 25 });
+    const third = await reader.search("issue", { ...query, cursor: second.nextCursor! });
+    expect(third.items.map(i => i.ref.id)).toEqual(["1900000053"]);
+    expect(third.nextCursor).toBeNull();
+    expect(sent[2]?.variables).toEqual({ cursor: "next-group", limit: 25 });
+    for (const request of sent) {
+      expect(request.query).toContain("created_at");
+      expect(request.query).toContain("updated_at");
+      expect(request.query).toContain("TagsValue");
+    }
+    await expect(reader.search("issue", { ...query, updatedSince: "2026-06-02T00:00:00Z", cursor: first.nextCursor! }))
+      .rejects.toMatchObject({ code: "cursor_invalid" });
+  });
+
+  it("keeps uncertain completion in review without exposing matching tags to automation", async () => {
+    const updatedSince = "2026-06-01T00:00:00Z";
+    const items = [null, undefined].map((is_done, i) => item({
+      id: `190000005${i}`, created_at: updatedSince, updated_at: updatedSince,
+      column_values: [
+        column("status", "status", "Status", "Done", { label: "Done", is_done }),
+        column("tags", "tags", "Tags", null, { tags: [{ name: "triaged" }] }),
+      ],
+    }));
+    const { reader } = setup(() => data({ boards: [{ id: BOARD, items_page: { cursor: null, items } }] }));
+    const page = await reader.search("issue", { text: "", boardId: BOARD, updatedSince });
+    expect(page.items.map(i => [i.discovery?.active, i.discovery?.labels])).toEqual([[true, undefined], [true, undefined]]);
+  });
+
+  it("rejects date-only or typed monday.com discovery before reading the board", async () => {
+    const { reader, sent } = setup(() => data({}));
+    for (const query of [{ text: "", updatedSince: "2026-06-01" }, { text: "name", updatedSince: "2026-06-01T00:00:00Z" }]) {
+      await expect(reader.search("issue", { ...query, boardId: BOARD })).rejects.toMatchObject({ code: "validation" });
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  it("treats a board without a status as active and an absent tag column as unsupported", async () => {
+    const dates = { created_at: "2026-06-01T00:00:00Z", updated_at: "2026-06-01T00:00:00Z" };
+    const active = item({ ...dates, column_values: [] });
+    const { reader } = setup(() => data({ boards: [{ id: BOARD, items_page: { cursor: null, items: [active] } }] }));
+    const page = await reader.search("issue", { text: "", boardId: BOARD, updatedSince: dates.updated_at });
+    expect(page.items[0]?.discovery).toMatchObject({ active: true });
+    expect(page.items[0]?.discovery?.labels).toBeUndefined();
+  });
+
+  it("refuses an incomplete board discovery page without affecting ordinary searches", async () => {
+    const { reader } = setup(() => data({ boards: [{ id: BOARD, items_page: { cursor: null, items: [item()] } }] }));
+    await expect(reader.search("issue", { text: "", boardId: BOARD, updatedSince: "2026-06-01T00:00:00Z" }))
+      .rejects.toMatchObject({ code: "unavailable" });
+    expect((await reader.search("issue", { text: "", boardId: BOARD })).items[0]?.discovery).toBeUndefined();
+  });
+
+  it("stops before advancing a checkpoint when the provider substitutes a different board", async () => {
+    const updatedSince = "2026-06-01T00:00:00Z";
+    const dates = { created_at: updatedSince, updated_at: updatedSince };
+    for (const [id, board] of [[BOARD, OTHER_BOARD], [OTHER_BOARD, BOARD]]) {
+      const source = item({ ...dates, board: { id: board, name: "Elsewhere" } });
+      const { reader } = setup(() => data({ boards: [{ id, items_page: { cursor: null, items: [source] } }] }));
+      await expect(reader.search("issue", { text: "", boardId: BOARD, updatedSince })).rejects.toMatchObject({ code: "unavailable" });
+    }
+  });
+
   it("lists a board's items without a filter when no text is typed, and needs a board", async () => {
     const { reader, sent } = setup(() => data({ boards: [{ id: BOARD, items_page: { cursor: null, items: [item()] } }] }));
     expect((await reader.search("issue", { text: "", boardId: BOARD })).items).toHaveLength(1);
