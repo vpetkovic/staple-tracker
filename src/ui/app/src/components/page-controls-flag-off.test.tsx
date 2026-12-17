@@ -8,7 +8,7 @@
  */
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppShell } from "@/components/AppShell";
 import { FilterChipStrip } from "@/components/filters/FilterChips";
 import { MineToggle } from "@/components/members/MineToggle";
@@ -117,6 +117,15 @@ function offBothWays(draw: (over: Partial<StapleSession>) => string): string {
 }
 
 describe("with the unified workflow off", () => {
+  // The snapshots were written on this day; the Milestones index words its due line from today ("46 days ago").
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-16T12:00:00.000Z"));
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
   for (const width of [390, 1440]) {
     it(`draws the shell's header and toolbar as before on every page, ${width}px`, () => {
       for (const view of VIEWS) {
