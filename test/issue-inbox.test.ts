@@ -1,3 +1,4 @@
+import { IncomingIssues } from "../src/ui/incoming.js";
 import { it, expect, vi, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,4 +98,51 @@ it("preserves the receiver when disabling another source and keeps the nominated
   inbox.configure("beta", key, { mode: "auto", route: "everywhere", label: "bug", destination: "beta", reader: "local" });
   inbox.configure("alpha", key, { mode: "show", route: "everywhere", reader: "local" });
   expect(inbox.sources().find(s => s.slug === "beta")?.policy?.automaticTarget).toBe(true);
+});
+
+it("reads only explicitly selected historical IDs, resumes a partial attempt and never reimports them", async () => {
+  const { inbox, adapter, issue, refresh, counts } = setup(1);
+  const old = "2022-01-01T00:00:00Z";
+  issue.discovery!.openedAt = old;
+  let first = true;
+  adapter.readIssue = vi.fn(async ref => {
+    if (ref.id === "387" && first) { first = false; throw new Error("offline"); }
+    return { ...issue, ref, key: "#" + ref.id, url: "https://github.com/example/app/issues/" + ref.id,
+      discovery: { openedAt: old, active: ref.id !== "389" } };
+  });
+  inbox.configure("alpha", key, { reader: "local", mode: "show", selected: ["386", "387", "388", "389"] });
+  await refresh.refresh();
+  expect(counts()).toEqual([2]);
+  expect(adapter.searchIssues).toHaveBeenCalledTimes(1);
+  await refresh.refresh();
+  await refresh.refresh();
+  expect(counts()).toEqual([3]);
+  expect(adapter.readIssue).toHaveBeenCalledTimes(5);
+});
+
+it("persists only preset intervals and refuses settings mutations on a read request", async () => {
+  const { inbox } = setup(1);
+  const session = new IncomingIssues(inbox);
+  expect(session.preferences()).toEqual({ minutes: 15, position: "first" });
+  const update = (minutes: number, write = true) => session.execute("incomingPreferences", {
+    preferences: { minutes, position: "last" },
+  }, undefined, write);
+  await expect(update(7)).rejects.toThrow();
+  await expect(update(5, false)).rejects.toThrow();
+  await update(10);
+  expect(new IncomingIssues(inbox).preferences()).toEqual({ minutes: 10, position: "last" });
+  session.refresh.close();
+});
+
+it("rejects a historical selection for a different receiving workspace", () => {
+  const { inbox } = setup();
+  expect(() => inbox.configure("alpha", key, { reader: "local", mode: "show", selected: ["386"], destination: "beta" })).toThrow(/receiving/);
+});
+
+it("uses the machine registry for detection but cannot configure peers from a single-workspace server", () => {
+  const { inbox, handles } = setup();
+  const single = new IssueInbox(() => handles.slice(0,1), inbox.ops, () => handles);
+  expect(single.jobs()).toHaveLength(0);
+  expect(() => single.configure("alpha", key, { mode: "show", reader: "local" })).toThrow(/All workspaces/);
+  expect(inbox.sources()[1]?.policy).toBeNull();
 });

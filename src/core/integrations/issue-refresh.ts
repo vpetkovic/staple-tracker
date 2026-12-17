@@ -52,6 +52,10 @@ export class IssueRefresh {
     clearInterval(this.timer);
     this.controller.abort();
   }
+  async changed(): Promise<void> {
+    if (this.pending) await this.pending.catch(() => {});
+    return this.refresh();
+  }
   refresh(): Promise<void> {
     if (this.controller.signal.aborted) return Promise.resolve();
     return this.pending ??= Promise.resolve().then(() => this.run()).finally(() => { this.pending = undefined; });

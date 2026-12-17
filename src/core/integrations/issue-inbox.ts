@@ -44,7 +44,7 @@ export function pendingReports(store: WorkspaceStore, handles: WorkspaceHandle[]
 }
 
 export class IssueInbox {
-  constructor(readonly workspaces: () => WorkspaceHandle[], readonly ops: IntegrationOperations) {}
+  constructor(readonly workspaces: () => WorkspaceHandle[], readonly ops: IntegrationOperations, private readonly registry = workspaces) {}
 
   sources(): Source[] {
     const connections = this.ops.connections.list();
@@ -60,9 +60,19 @@ export class IssueInbox {
   /** Existing local mappings begin on launch. Sharing always requires an explicit owner decision. */
   initialize() {
     const sources = this.sources();
+    if (!sources.length) return;
+    const registry = this.registry();
     for (const source of sources) {
-      if (source.policy || source.records.access().shared) continue;
-      const peers = sources.filter(s => s.target.key === source.target.key);
+      if (source.records.access().shared) continue;
+      const peers = registry.filter(h => storedMapping(h.store).some(t => targetKey(t) === source.target.key));
+      if (source.policy) {
+        if (source.policy.route === "single" && source.policy.receives &&
+            peers.some(p => p.store !== source.store && new InboxRecords(p.store).config(source.target.key)?.receives)) {
+          const { reader, mode, label } = source.policy;
+          source.records.configure(source.target.key, { reader, mode, label, route: "single", receives: false });
+        }
+        continue;
+      }
       source.records.configure(source.target.key, { reader: "local", mode: "show", route: "single", receives: peers.length === 1 });
     }
   }
@@ -70,9 +80,18 @@ export class IssueInbox {
   configure(slug: string, key: string, input: z.infer<typeof sourceInput>) {
     this.initialize();
     const peers = this.sources().filter(s => s.target.key === key);
+    if (this.registry().some(h => !peers.some(p => p.store === h.store) && storedMapping(h.store).some(t => targetKey(t) === key))) {
+      throw new StapleError("validation", "Open All workspaces to configure this shared source.");
+    }
     const here = peers.find(s => s.slug === slug);
     if (!here) throw new StapleError("not_found", "Map this source in the workspace first.");
     const { destination, route = "single", ...settings } = sourceInput.parse(input);
+    if (settings.selected?.length && (here.target.providerId !== "github" ||
+        new Set(settings.selected).size !== settings.selected.length ||
+        here.policy?.selected && String(here.policy.selected) !== String(settings.selected))) {
+      throw new StapleError("validation", "Choose up to four distinct GitHub issue numbers once per source.");
+    }
+    if (settings.mode === "auto" && !settings.label) throw new StapleError("validation", "Enter one label for the rule.");
     if (settings.mode === "off") {
       here.records.configure(key, { ...settings, route, receives: false, automaticTarget: false });
       return;
@@ -80,6 +99,9 @@ export class IssueInbox {
     const current = peers.find(s => s.policy?.route === route && (route === "single"
       ? s.policy.receives : s.policy.mode === "auto" && s.policy.automaticTarget));
     const receiver = destination ?? current?.slug ?? (peers.length === 1 ? slug : undefined);
+    if (settings.selected?.length && route === "single" && receiver !== slug) {
+      throw new StapleError("validation", "Select existing issues in the receiving workspace.");
+    }
     if (settings.mode === "auto" && route !== "independent" && receiver !== slug) {
       throw new StapleError("validation", "Edit the automatic rule in the receiving workspace.");
     }
@@ -126,24 +148,45 @@ export class IssueInbox {
     const connection = target.connectionId!;
     const activation = group.map(s => s.policy.activation).sort()[0]!;
     const audience = group.map(s => [s.slug, s.policy.generation]).sort();
+    let selectionIncomplete = false;
     let reader: ReturnType<IntegrationOperations["reader"]> | undefined;
     return {
       key: JSON.stringify([target.key, connection, audience]), connection, activation,
       page: async (updatedSince, cursor, signal) => {
         reader ??= this.ops.reader(connection);
-        const result = await discoverIssuePage(reader, target, { activatedAt: activation, updatedSince, cursor }, { signal });
+        if (!cursor) for (const s of group) {
+          if (!s.policy.selected?.length) continue;
+          const known = new Set(s.records.reports(target.key).map(r => r.ref.id));
+          for (const id of s.policy.selected) {
+            if (known.has(id)) continue;
+            const { providerId, host, scopeId, containerId } = target;
+            const item = await reader.read({ providerId, host, scopeId, containerId, kind: "issue", id }, { signal }).catch(error => {
+              if (signal.aborted || error instanceof StapleError && ["rate_limited", "auth"].includes(error.code)) throw error;
+              return null;
+            });
+            signal.throwIfAborted();
+            this.check(s);
+            if (!item?.discovery) {
+              selectionIncomplete = true;
+              continue;
+            }
+            s.records.publish(target.key, s.policy, summarize({ ...item, discovery: item.discovery }));
+          }
+        }
+        const activatedAt = group.some(s => s.policy.selected?.length) ? new Date(0).toISOString() : activation;
+        const result = await discoverIssuePage(reader, target, { activatedAt, updatedSince, cursor }, { signal });
         signal.throwIfAborted();
         for (const source of group) {
           this.check(source);
           for (const item of result.items) {
-            if (Date.parse(item.discovery.openedAt) < Date.parse(source.policy.activation)) continue;
+            if (Date.parse(item.discovery.openedAt) < Date.parse(source.policy.activation) && !source.policy.selected?.includes(item.ref.id)) continue;
             source.records.publish(target.key, source.policy, summarize(item));
           }
         }
         return result.nextCursor;
       },
       status: state => {
-        for (const s of group) s.records.heartbeat(target.key, s.policy, state);
+        for (const s of group) s.records.heartbeat(target.key, s.policy, selectionIncomplete && state === "current" ? "catching-up" : state);
       },
     };
   }
