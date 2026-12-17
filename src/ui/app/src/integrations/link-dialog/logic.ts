@@ -7,7 +7,7 @@ import { canonicalAzureDevOpsUrl, isServices, servesUrl } from "../../../../../c
 import type { Issue } from "@/lib/types";
 import type { ConnectionHealthSnapshot } from "../../../../../core/integrations/contracts";
 import { connectionStatus, type ConnectionView } from "../connection-status";
-import { containerLabel, providerName, savedAge } from "../link-state";
+import { containerLabel, linkTone, providerName, savedAge, stateLabel, toneRank, type LinkTone } from "../link-state";
 import { resourceKey, uniqueHits, type MappingTarget, type MixedResults, type SearchFailure, type SearchHit, type SearchScope, type SourceItem } from "../model";
 import type { KindFilter } from "./last-kind";
 
@@ -224,4 +224,149 @@ export function connectionLabel(connection: ConnectionView, all: readonly Connec
     : connection.providerId === "github" ? connection.account
     : connection.health?.identity?.organization ?? null;
   return place ? `${name} · ${place}` : name;
+}
+
+// ---- the default list's status filter and sort
+
+/**
+ * A provider status the default list can be filtered by. Keyed by provider and the status's
+ * name, so GitHub's Open and Linear's In Progress never merge, and one picked earlier is still
+ * known (to list and untick) after the items that had it are gone from the list.
+ */
+export interface StatusChoice {
+  key: string;
+  providerId: string;
+  label: string;
+  tone: LinkTone;
+}
+
+/** The status an item can be filtered by; null when no state was read. */
+export function statusChoice(item: SourceItem): StatusChoice | null {
+  const label = stateLabel(item);
+  if (!label) return null;
+  return { key: `${item.ref.providerId}:${label.toLowerCase()}`, providerId: item.ref.providerId, label, tone: linkTone(item) };
+}
+
+export interface StatusOption extends StatusChoice {
+  /** Loaded items with this status. */
+  count: number;
+}
+
+export interface StatusOptionGroup {
+  providerId: string;
+  options: StatusOption[];
+}
+
+/**
+ * The filter's options: every status across the loaded items, by provider (in the order the
+ * providers first appear), earliest workflow stage first, then in order of appearance. A
+ * status still picked but no longer loaded stays, with a count of 0, so it can be unticked.
+ */
+export function statusOptions(groups: readonly ResultGroup[], picked: readonly StatusChoice[]): StatusOptionGroup[] {
+  const byKey = new Map<string, StatusOption>();
+  for (const hit of groups.flatMap((g) => g.hits)) {
+    const choice = statusChoice(hit.item);
+    if (!choice) continue;
+    const seen = byKey.get(choice.key);
+    if (seen) seen.count += 1;
+    else byKey.set(choice.key, { ...choice, count: 1 });
+  }
+  for (const choice of picked) if (!byKey.has(choice.key)) byKey.set(choice.key, { ...choice, count: 0 });
+  const providers = new Map<string, StatusOption[]>();
+  for (const option of byKey.values()) {
+    const list = providers.get(option.providerId) ?? [];
+    list.push(option);
+    providers.set(option.providerId, list);
+  }
+  return [...providers].map(([providerId, options]) => ({
+    providerId,
+    // Array sort is stable: equal ranks keep the order they appeared in.
+    options: [...options].sort((a, b) => toneRank(a.tone) - toneRank(b.tone)),
+  }));
+}
+
+export type ResultSortMode = "recent" | "id" | "status";
+export interface ResultSort {
+  mode: ResultSortMode;
+  direction: "asc" | "desc";
+}
+export const DEFAULT_RESULT_SORT: ResultSort = { mode: "recent", direction: "asc" };
+
+export const RESULT_SORT_MODES: ReadonlyArray<{ id: ResultSortMode; label: string; hint: string; directions?: { asc: string; desc: string } }> = [
+  { id: "recent", label: "Recently updated", hint: "The order each source returns" },
+  { id: "id", label: "ID", hint: "By number, within each source", directions: { asc: "Lowest first", desc: "Highest first" } },
+  { id: "status", label: "Status", hint: "By workflow stage, within each source", directions: { asc: "Open first", desc: "Closed first" } },
+];
+
+/** The number a key ends with (`#104`, `ENG-131`, `owner/repo#10`), or null. */
+export function trailingNumber(key: string): number | null {
+  const match = /(\d+)\D*$/.exec(key);
+  return match ? Number(match[1]) : null;
+}
+
+/** Natural key order: by the trailing number when both have one, else case-insensitively. */
+export function compareKeys(a: string, b: string): number {
+  const na = trailingNumber(a);
+  const nb = trailingNumber(b);
+  if (na !== null && nb !== null && na !== nb) return na - nb;
+  if (na !== null && nb !== null) return 0;
+  return a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+}
+
+/**
+ * The default list as the filter and sort say: hits without a picked status drop (picked
+ * statuses OR), empty groups drop, and each group sorts on its own, keeping the groups' order.
+ * Ties keep the server's order, which is most recently updated first.
+ */
+export function arrangeResults(groups: readonly ResultGroup[], picked: readonly StatusChoice[], sort: ResultSort): ResultGroup[] {
+  const keys = new Set(picked.map((p) => p.key));
+  const sign = sort.direction === "asc" ? 1 : -1;
+  const compare = (a: SearchHit, b: SearchHit) =>
+    sort.mode === "id" ? sign * compareKeys(a.item.key, b.item.key)
+    : sort.mode === "status" ? sign * (toneRank(linkTone(a.item)) - toneRank(linkTone(b.item)))
+    : 0;
+  const out: ResultGroup[] = [];
+  for (const group of groups) {
+    let hits = keys.size ? group.hits.filter((h) => keys.has(statusChoice(h.item)?.key ?? "")) : group.hits;
+    if (!hits.length) continue;
+    if (sort.mode !== "recent") hits = [...hits].sort(compare);
+    out.push(hits === group.hits ? group : { ...group, hits });
+  }
+  return out;
+}
+
+export const countHits = (groups: readonly ResultGroup[]) => groups.reduce((n, g) => n + g.hits.length, 0);
+
+/** The Filter trigger's accessible name: the whole state. */
+export function filterTriggerName(picked: readonly StatusChoice[]): string {
+  return picked.length ? `Filter: status ${picked.map((p) => p.label).join(", ")}` : "Filter by status";
+}
+
+/** The Sort trigger's visible words. */
+export function sortTriggerText(sort: ResultSort): string {
+  return sort.mode === "recent" ? "Sort" : `Sort: ${RESULT_SORT_MODES.find((m) => m.id === sort.mode)!.label}`;
+}
+
+/** The Sort trigger's accessible name: the mode and the reading of its direction. */
+export function sortTriggerName(sort: ResultSort): string {
+  const mode = RESULT_SORT_MODES.find((m) => m.id === sort.mode)!;
+  return mode.directions ? `Sort: ${mode.label}, ${mode.directions[sort.direction].toLowerCase()}` : `Sort: ${mode.label}`;
+}
+
+/** What the empty list says when the filter left nothing of what is loaded. */
+export function filteredEmpty(picked: number, total: number, kind: KindFilter): { heading: string; note: string } {
+  const [one, many] = kind === "issue" ? ["issue", "issues"] : kind === "pull_request" ? ["pull request", "pull requests"] : ["item", "items"];
+  return {
+    heading: picked === 1 ? "Nothing loaded has this status." : "Nothing loaded has these statuses.",
+    note: `The filter covers the ${total} ${total === 1 ? one : many} loaded so far.`,
+  };
+}
+
+/**
+ * The least height a folded description keeps when the preview is short: all of a short one
+ * (60px or less), else about three lines. Taken from the text's own height, never the clip's,
+ * so the floor cannot change what it is measured from. Before the first measurement, the full floor.
+ */
+export function descriptionFloor(proseHeight: number | null): number {
+  return proseHeight !== null && proseHeight <= 60 ? proseHeight : 80;
 }

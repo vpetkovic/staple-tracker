@@ -50,6 +50,23 @@ export function ItemGlyph({ item, className }: { item: SourceItem; className?: s
   return <LinkGlyph kind={item.ref.kind} tone={linkTone(item)} className={className} />;
 }
 
+/**
+ * An 8px dot in a state's tone, for a status named beside it (the filter's options and chips).
+ * Hued tones are filled, a draft or unclassified state is a ring, a closed one a grey fill.
+ */
+export function ToneDot({ tone, className }: { tone: LinkTone; className?: string }) {
+  const ring = tone === "draft" || tone === "neutral";
+  const color = `var(--status-task-icon-${TONE_STATUS[tone]})`;
+  return (
+    <span
+      aria-hidden
+      data-tone-dot={tone}
+      className={cn("inline-block size-2 shrink-0 rounded-full", ring && "border-[1.5px]", className)}
+      style={ring ? { borderColor: color } : { backgroundColor: color }}
+    />
+  );
+}
+
 const PILL = "status-chip inline-flex h-5 shrink-0 items-center gap-1 rounded-full border px-2 text-caption leading-none font-medium whitespace-nowrap";
 
 /** The provider's own state word in the state's hue. Renders nothing when no state was read. */

@@ -30,8 +30,11 @@ import {
 import { workspaceNames } from "./link-state";
 import { loadKindFilter, saveKindFilter, type KindFilter } from "./link-dialog/last-kind";
 import {
+  DEFAULT_RESULT_SORT,
   answerFor,
+  arrangeResults,
   connectionFor,
+  countHits,
   createLatest,
   groupResults,
   keepSelection,
@@ -41,8 +44,11 @@ import {
   queryKind,
   scopeFromMapping,
   searchKinds,
+  statusOptions,
   type ItemKind,
   type MappingAnswer,
+  type ResultSort,
+  type StatusChoice,
 } from "./link-dialog/logic";
 import { LinkDialogView, type CreateState, type LinkDialogActions, type LinkDialogState } from "./link-dialog/LinkDialogView";
 
@@ -163,6 +169,9 @@ export function PickerBody({
   const [create, setCreate] = useState<CreateState | null>(null);
   const [sessionLinks, setSessionLinks] = useState<ReadonlySet<string>>(new Set());
   const [mappingVersion, setMappingVersion] = useState(0);
+  // The default list's filter and sort: kept for the dialog's life, applied whenever the field is empty.
+  const [statuses, setStatuses] = useState<StatusChoice[]>([]);
+  const [sort, setSort] = useState<ResultSort>(DEFAULT_RESULT_SORT);
   const connections = useConnections(searchWs);
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -311,13 +320,20 @@ export function PickerBody({
     return scope?.mode === "none" ? [] : groupResults(answers, targets, workspaceNames(connections.connections));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [answer, targets, scope?.mode, connections.connections]);
-  const hits = groups?.flatMap((g) => g.hits) ?? [];
-  const keys = hits.map((h) => resourceKey(h.item));
+  // Only the default list is filtered and sorted; a search or a pasted link shows the answer as it came.
+  const defaultList = answer?.mode === "search" && text.trim() === "" && scope?.mode !== "none" && !!groups;
+  const shownGroups = useMemo(
+    () => (defaultList && groups ? arrangeResults(groups, statuses, sort) : groups),
+    [defaultList, groups, statuses, sort],
+  );
+  const allHits = groups?.flatMap((g) => g.hits) ?? [];
+  // The keyboard walks the rows on screen, and a selection the filter hid moves to the first one shown.
+  const keys = (shownGroups ?? []).flatMap((g) => g.hits).map((h) => resourceKey(h.item));
   const selected = keepSelection(keys, chosen);
-  const hitFor = (key: string) => hits.find((h) => resourceKey(h.item) === key) ?? null;
+  const hitFor = (key: string) => allHits.find((h) => resourceKey(h.item) === key) ?? null;
   const linkedHere = useMemo(() => {
     const set = new Set<string>();
-    for (const h of hits) {
+    for (const h of allHits) {
       const key = resourceKey(h.item);
       if (targetLinks ? targetLinks.has(key) : !!targetId && h.associations.some((a) => a.id === targetId)) set.add(key);
     }
@@ -545,6 +561,11 @@ export function PickerBody({
       setTargetWs(ws);
       setTargetRef("");
     },
+    onStatuses: (next) => {
+      setStatuses(next);
+      resetFor();
+    },
+    onSort: (next) => setSort(next),
     onTarget: (identifier) => {
       setTargetRef(rows.find((r) => r.issue.identifier === identifier)?.issue.id ?? identifier);
       resetFor();
@@ -567,7 +588,11 @@ export function PickerBody({
     containerKey,
     connections: connections.connections.filter((c) => served.has(c.id)),
     failures: mergeFailures(answers),
-    groups,
+    groups: shownGroups,
+    controls:
+      defaultList && groups
+        ? { picked: statuses, options: statusOptions(groups, statuses), sort, shown: countHits(shownGroups ?? []), total: countHits(groups) }
+        : null,
     pasted: answer?.mode === "paste",
     searching,
     searchError,
