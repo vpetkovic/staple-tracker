@@ -18,7 +18,7 @@
  * names changes no focus, so it also asks for a landing (`landing-requests.ts`) and lands again.
  */
 import { Milestone, Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -68,6 +68,7 @@ export function MilestonesOutline({
   onAuthError,
   lens = null,
   onLens,
+  lensControl,
 }: {
   workspace: string;
   /** Every milestone, finished ones included, in `sortMilestones` order. */
@@ -85,6 +86,8 @@ export function MilestonesOutline({
   lens?: MilestonesLens | null;
   /** Switch the lens for the visit: a link to a milestone the lens does not show lands on the other one. */
   onLens?: (lens: MilestonesLens) => void;
+  /** The unified workflow's Open | Shipped, leading the toolbar line on a desk (`MilestonesLensTabs`). */
+  lensControl?: ReactNode;
 }) {
   const session = useSession();
   const desk = useIsDesk();
@@ -214,7 +217,7 @@ export function MilestonesOutline({
         </div>
       ) : (
         <>
-          <MilestonesToolbar open={open.length} finished={finished.length} foldAll={foldAll} slot={slot} reach={lens !== null} />
+          <MilestonesToolbar open={open.length} finished={finished.length} foldAll={foldAll} slot={slot} reach={lens !== null} lead={lensControl} />
           <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-6" data-milestones-outline="">
             {measured ? (
               <div data-milestones-content="">
@@ -288,14 +291,16 @@ export function MilestonesOutline({
 }
 
 /** While the list loads: two sections shaped like the header, as Plan's lens skeleton is. */
-export function MilestonesSkeleton() {
+/** `lead`: the unified workflow's Open | Shipped, leading the toolbar line as it will once the list is read. */
+export function MilestonesSkeleton({ lead }: { lead?: ReactNode } = {}) {
   return (
     <div className="@container/ms flex h-full min-h-0 flex-col" aria-busy="true" data-milestones-loading="">
       <span role="status" className="sr-only">
         Loading the milestones
       </span>
-      <div className="flex items-center gap-2 border-b px-gutter py-2 @max-[760px]/ms:hidden">
-        <Skeleton className="h-3.5 w-32" />
+      {/* With the lens it leads, the row is drawn at every width, as the toolbar it stands for is. */}
+      <div className={lead ? "flex items-center gap-2 border-b px-gutter py-2" : "flex items-center gap-2 border-b px-gutter py-2 @max-[760px]/ms:hidden"}>
+        {lead ?? <Skeleton className="h-3.5 w-32" />}
         <span className="ms-auto" />
         <Skeleton className="h-8 w-28" />
         <Skeleton className="h-8 w-24" />

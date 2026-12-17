@@ -16,8 +16,10 @@
       [data-milestone-goal-line],
       [data-member-actions],
       [data-plan-search-toggle],
+      [data-plan-search-close],
       [data-plan-import-open],
       [data-plan-capture-open],
+      [data-plan-more],
       [data-plan-fold-all],
       [data-plan-horizon-fold],
       [data-plan-ready-fold],
@@ -43,8 +45,10 @@
       [data-milestone-goal-line],
       [data-member-actions],
       [data-plan-search-toggle],
+      [data-plan-search-close],
       [data-plan-import-open],
       [data-plan-capture-open],
+      [data-plan-more],
       [data-plan-fold-all],
       [data-plan-horizon-fold],
       [data-plan-ready-fold],
@@ -72,11 +76,11 @@
     left: -6px;
     right: -6px;
   }
-  [data-touch-reach] [data-plan-search-toggle]::before {
+  [data-touch-reach] :is([data-plan-search-toggle], [data-plan-search-close])::before {
     left: -5px;
     right: -5px;
   }
-  [data-touch-reach] :is([data-milestone-menu], [data-member-actions], [data-plan-import-open], [data-plan-capture-open])::before {
+  [data-touch-reach] :is([data-milestone-menu], [data-member-actions], [data-plan-import-open], [data-plan-capture-open], [data-plan-more])::before {
     left: -4px;
     right: -4px;
   }
@@ -88,13 +92,6 @@
   [data-touch-reach] :is([data-milestone-open], [data-plan-horizon-line] h2 > button) {
     padding-block: calc((44px - 1lh) / 2);
     margin-block: calc((1lh - 44px) / 2);
-  }
-
-  /* Features' first outline line holds Collapse all at the top of its scroller: 44px, so the reach fits. */
-  [data-touch-reach] div:has(> span > [data-plan-fold-all]) {
-    min-height: 44px;
-    align-items: center;
-    padding-block: 0;
   }
 
   /* A feature's "n done" fold is a 44px row: above the reach of the row under it, which would take its lower edge. */

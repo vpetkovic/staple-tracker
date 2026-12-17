@@ -104,12 +104,14 @@ const PAGE = "[data-record-page]";
 const tabLabels = (p: Page) => p.locator(`${PAGE} [data-record-tabs] [role="tab"]`).evaluateAll((tabs) => tabs.map((tab) => (tab.textContent ?? "").replace(/\d+$/, "").trim()));
 
 describe.skipIf(Boolean(reason))("the Milestones index", () => {
-  it("has Open | Shipped beside the page name on one workspace, without horizons, and remembers the lens", async () => {
+  it("has Open | Shipped on the toolbar line on one workspace, without horizons, and remembers the lens", async () => {
     setUnified(true);
     const context = browser.newContext(DESK);
     const { page, errors, close } = await open("/?ws=acme&view=milestones", DESK, context);
-    const lens = page.locator('[data-top-bar-lens-slot] [aria-label="Milestones views"]');
+    // On one workspace the lens leads the toolbar line, beside the page's actions, not the top bar.
+    const lens = page.locator('[data-milestones-toolbar] [aria-label="Milestones views"]');
     await lens.waitFor();
+    expect(await page.locator('[data-top-bar-lens-slot] [aria-label="Milestones views"]').count()).toBe(0);
     expect(await lens.locator('[role="tab"]').allTextContents()).toEqual(["Open1", "Shipped1"]);
     await page.locator(`[data-milestone-section="${refs.open}"]`).waitFor();
     expect(await page.locator(`[data-milestone-section="${refs.horizon}"]`).count()).toBe(0);
@@ -123,8 +125,8 @@ describe.skipIf(Boolean(reason))("the Milestones index", () => {
     // Remembered: the next visit opens on Shipped.
     await page.reload();
     await page.locator(`[data-milestones-shipped] [data-milestone-finished-line="${refs.shipped}"]`).waitFor();
-    expect(await page.locator('[data-top-bar-lens-slot] [data-lens="shipped"]').getAttribute("aria-selected")).toBe("true");
-    await page.locator('[data-top-bar-lens-slot] [data-lens="open"]').click();
+    expect(await page.locator('[data-milestones-toolbar] [data-lens="shipped"]').getAttribute("aria-selected")).toBe("true");
+    await page.locator('[data-milestones-toolbar] [data-lens="open"]').click();
     await page.locator(`[data-milestone-section="${refs.open}"]`).waitFor();
     expect(errors).toEqual([]);
     await close();
@@ -343,14 +345,14 @@ describe.skipIf(Boolean(reason))("the index's lens across a visit", () => {
     await close();
   });
 
-  it("keeps the lens beside the page name after a page goes back to its drawer", async () => {
+  it("keeps the lens on the toolbar line after a page goes back to its drawer", async () => {
     setUnified(true);
     const { page, close } = await open(`/?ws=acme&view=milestones&issue=${refs.open}`);
     await page.locator("[data-detail-open-page]").click();
     await page.locator(`${PAGE}[data-record-page="milestone"]`).waitFor();
     await page.goBack();
     await page.locator(`${PAGE}`).waitFor({ state: "detached" });
-    await page.locator('[data-top-bar-lens-slot] [aria-label="Milestones views"]').waitFor();
+    await page.locator('[data-milestones-toolbar] [aria-label="Milestones views"]').waitFor();
     await close();
   });
 });

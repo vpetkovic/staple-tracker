@@ -1328,14 +1328,29 @@ export function GraphCanvas({
     </Button>
   ) : null;
 
+  /*
+    On a phone (unified workflow) the legend and the canvas's controls are ONE line that scrolls
+    sideways, as the quick filters do, rather than wrapping into rows that each hold a control or
+    two beside empty space; a fade at its end says there is more. Its buttons keep their desk size
+    (32px) and reach 44px through an invisible area (7px round a bordered one's padding box), which
+    the line's 8px of padding leaves unclipped.
+  */
+  const oneLine = unified && !desk;
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div
+        className={
+          oneLine
+            ? "staple-momentum staple-no-scrollbar flex shrink-0 flex-nowrap items-center gap-3 overflow-x-auto py-2 pr-6 [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] [&>*]:shrink-0 [&_button]:relative [&_button]:min-h-0 [&_button]:before:absolute [&_button]:before:-inset-y-[7px] [&_button]:before:inset-x-0 [&_button]:before:content-['']"
+            : "flex shrink-0 flex-wrap items-center justify-between gap-2"
+        }
+        data-graph-controls-line={oneLine ? "" : undefined}
+      >
         {legend}
         {ticket ? (
           <div className="flex flex-wrap items-center gap-1.5">{listToggle}</div>
         ) : (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className={oneLine ? "flex flex-nowrap items-center gap-1.5" : "flex flex-wrap items-center gap-1.5"}>
           <GraphToolbar
             mode={mode}
             onMode={setMode}

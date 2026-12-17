@@ -2,8 +2,8 @@
 /// <reference lib="dom.iterable" />
 /**
  * THE LENS CONTROL AND THE CREATE MENU (unified workflow), in a real browser against the real
- * server and the built app: Tasks' List | Graph sits in the top bar's lens slot on a desk and in the
- * phone header's slot on a phone, follows `lens=` in the address through a pick, Back, Forward and
+ * server and the built app: Tasks' List | Graph sits in the top bar's lens slot on a desk and leads
+ * the quick-filter line on a phone, follows `lens=` in the address through a pick, Back, Forward and
  * a reload; New task still creates in one click and C, and its caret's menu (and Alt+Down, E and I)
  * opens New epic, New idea and New milestone. With the experiment off none of it is drawn and E and
  * I do nothing.
@@ -78,6 +78,8 @@ const param = (p: Page, name: string) => new URL(p.url()).searchParams.get(name)
 const chosen = (p: Page, scope: string) => p.locator(`${scope} [data-lens-control] [role="tab"][aria-selected="true"]`).getAttribute("data-lens");
 const DESK_SLOT = "[data-top-bar-lens-slot]";
 const PHONE_SLOT = "[data-phone-header-slot]";
+/** The phone's one controls line under the name: the quick-filter strip, which the lens leads. */
+const PHONE_LINE = "[data-filter-chips]";
 
 describe.skipIf(Boolean(reason))("the lens control", () => {
   it("sits after the page name on a desk and follows lens= through a pick, Back, Forward and a reload", async () => {
@@ -124,13 +126,15 @@ describe.skipIf(Boolean(reason))("the lens control", () => {
     await close();
   }, 60_000);
 
-  it("sits in the phone header's slot at desk size with a 44px tap area, and a tap goes to the lens", async () => {
+  it("leads the phone's quick-filter line at desk size with a 44px tap area, and a tap goes to the lens", async () => {
     setUnified(true);
     const { page, errors, close } = await open("/?view=tasks", PHONE);
-    await page.locator(`${PHONE_SLOT} [data-lens-control]`).waitFor();
+    await page.locator(`${PHONE_LINE} [data-lens-control]`).waitFor();
     expect(await page.locator(DESK_SLOT).count()).toBe(0);
+    // One controls line under the name: the header's slot keeps no row of its own for the lens.
+    expect(await page.locator(`${PHONE_SLOT} [data-lens-control]`).count()).toBe(0);
     expect(await page.locator("header h1").first().innerText()).toBe("Tasks");
-    const sizes = await page.locator(`${PHONE_SLOT} [data-lens="graph"]`).evaluate((segment) => {
+    const sizes = await page.locator(`${PHONE_LINE} [data-lens="graph"]`).evaluate((segment) => {
       const box = segment.getBoundingClientRect();
       const tap = getComputedStyle(segment, "::before");
       return { height: box.height, tap: parseFloat(tap.top), list: segment.parentElement!.getBoundingClientRect().height };
@@ -139,7 +143,7 @@ describe.skipIf(Boolean(reason))("the lens control", () => {
     expect(Math.round(sizes.list)).toBe(28);
     // 11px above and below the 22px inside a 24px segment's border: 44px to hit.
     expect(sizes.tap).toBe(-11);
-    const hits = await page.locator(`${PHONE_SLOT} [data-lens="graph"]`).evaluate((segment) => {
+    const hits = await page.locator(`${PHONE_LINE} [data-lens="graph"]`).evaluate((segment) => {
       const box = segment.getBoundingClientRect();
       const x = box.left + box.width / 2;
       const at = (y: number) => segment.contains(document.elementFromPoint(x, y));
@@ -150,15 +154,15 @@ describe.skipIf(Boolean(reason))("the lens control", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     for (const lens of ["list", "graph"]) {
       if (lens === "graph") {
-        await page.locator(`${PHONE_SLOT} [data-lens="graph"]`).tap();
-        await expect.poll(() => chosen(page, PHONE_SLOT)).toBe("graph");
+        await page.locator(`${PHONE_LINE} [data-lens="graph"]`).tap();
+        await expect.poll(() => chosen(page, PHONE_LINE)).toBe("graph");
       }
       const clash = await page.evaluate(() => {
         const name = document.querySelector("header h1")!.getBoundingClientRect();
-        const control = document.querySelector("[data-phone-header-slot] [role=tablist]")!.getBoundingClientRect();
+        const control = document.querySelector("[data-filter-chips] [role=tablist]")!.getBoundingClientRect();
         const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
         // The header's other controls (the FilterBar's), each where it was.
-        const others = [...document.querySelectorAll("header button")].filter((button) => !button.closest("[data-phone-header-slot]"));
+        const others = [...document.querySelectorAll("header button")].filter((button) => !button.closest("[data-filter-chips]"));
         return { name: overlap(name, control), bar: others.some((button) => overlap(button.getBoundingClientRect(), control)), others: others.length, left: control.left };
       });
       expect(clash.others, lens).toBeGreaterThan(0);
@@ -166,15 +170,15 @@ describe.skipIf(Boolean(reason))("the lens control", () => {
       expect(clash.left, lens).toBeGreaterThanOrEqual(0);
     }
     await page.goBack();
-    await expect.poll(() => chosen(page, PHONE_SLOT)).toBe("list");
-    await page.locator(`${PHONE_SLOT} [data-lens="graph"]`).tap();
+    await expect.poll(() => chosen(page, PHONE_LINE)).toBe("list");
+    await page.locator(`${PHONE_LINE} [data-lens="graph"]`).tap();
     await expect.poll(() => param(page, "lens")).toBe("graph");
-    await expect.poll(() => chosen(page, PHONE_SLOT)).toBe("graph");
+    await expect.poll(() => chosen(page, PHONE_LINE)).toBe("graph");
     // The heading names the page; the lens is the control's (and the heading's, for a screen reader only).
     expect(await page.locator("header h1").first().evaluate((h1) => h1.firstChild?.textContent)).toBe("Tasks");
     expect(await page.locator("header h1 .sr-only").first().textContent()).toBe(" › Graph");
     await page.goBack();
-    await expect.poll(() => chosen(page, PHONE_SLOT)).toBe("list");
+    await expect.poll(() => chosen(page, PHONE_LINE)).toBe("list");
     expect(errors).toEqual([]);
     await close();
   }, 60_000);

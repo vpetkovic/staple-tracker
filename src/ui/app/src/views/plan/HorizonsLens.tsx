@@ -100,6 +100,7 @@ export function FoldAll({
   filtering,
   quiet = false,
   roadmap = false,
+  shrink = false,
 }: {
   plan: PlanData;
   folded: Record<string, boolean>;
@@ -108,6 +109,8 @@ export function FoldAll({
   filtering: boolean;
   quiet?: boolean;
   roadmap?: boolean;
+  /** Features' line (unified workflow): an icon under 900px of the page, never a row of its own; `"icon"` always an icon (a phone's title row). */
+  shrink?: boolean | "icon";
 }) {
   const choice = foldAll(plan, folded, visit, roadmap);
   const collapse = choice?.collapse ?? false;
@@ -119,14 +122,15 @@ export function FoldAll({
       <Button
         variant={quiet ? "ghost" : "outline"}
         size="sm"
-        className={quiet ? "relative -my-1.5 -mr-2 h-7 min-h-0 gap-1 px-2 text-label text-text-secondary before:absolute before:-inset-y-0.5 before:inset-x-0 before:content-['']" : "h-8"}
+        className={quiet ? "relative -my-1.5 -mr-2 h-7 min-h-0 gap-1 px-2 text-label text-text-secondary before:absolute before:-inset-y-0.5 before:inset-x-0 before:content-['']" : shrink === "icon" ? "size-8 px-0" : shrink ? "h-8 @max-[900px]/plan:w-8 @max-[900px]/plan:px-0" : "h-8"}
         disabled={filtering || choice === null}
-        title={why}
+        title={why ?? (shrink ? (collapse ? "Collapse all" : "Expand all") : undefined)}
+        aria-label={shrink ? (collapse ? "Collapse all" : "Expand all") : undefined}
         onClick={() => choice && onFold(choice.changes)}
         data-plan-fold-all
       >
         <Icon aria-hidden />
-        {collapse ? "Collapse all" : "Expand all"}
+        {shrink === "icon" ? null : shrink ? <span className="@max-[900px]/plan:hidden">{collapse ? "Collapse all" : "Expand all"}</span> : collapse ? "Collapse all" : "Expand all"}
       </Button>
     </span>
   );
@@ -169,14 +173,8 @@ export function HorizonsBoard({ plan, write, onOpen, selected, filtering = false
     <div className="relative flex h-full min-h-0 flex-col">
       {dragging ? <DropRail lens={lens} /> : null}
       <div ref={board} className="min-h-0 flex-1 overflow-y-auto pb-6" data-plan-board data-plan-roadmap={roadmap ? "" : undefined}>
-        {/* On the Roadmap, Not scheduled is the last section, not the first; under 900px Collapse all takes its own line at the top. */}
-        {roadmap ? (
-          <div className="hidden border-b px-4 py-1.5 @max-[900px]/plan:flex @max-[760px]/plan:px-3">
-            <FoldAll plan={plan} folded={folded} visit={visit} onFold={onFold} filtering={filtering} quiet roadmap />
-          </div>
-        ) : (
-          <ReadySection lens={lens} column={columns[0]!} />
-        )}
+        {/* On the Roadmap, Not scheduled is the last section, not the first; Collapse all stays on Features' line at every width. */}
+        {roadmap ? null : <ReadySection lens={lens} column={columns[0]!} />}
         {columns.slice(1).map((column) => (
           <HorizonSection key={column.key} lens={lens} column={column} />
         ))}

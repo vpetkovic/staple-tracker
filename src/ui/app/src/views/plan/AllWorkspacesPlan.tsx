@@ -19,6 +19,7 @@
  */
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { EmptyState } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -31,6 +32,8 @@ import { namesIdeaNumber, type AllWorkspacesPlanData, type HorizonData, type Pla
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { onPlanLensRequest } from "@/lib/shell-events";
+import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
+import { useMediaQuery } from "@/lib/use-media";
 import { useResource } from "@/lib/useStaple";
 import { ErrorState } from "@/views/ViewChrome";
 import { FeaturesLensControl } from "./FeaturesLensControl";
@@ -104,6 +107,8 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
     [session],
   );
 
+  const phoneSlot = usePhoneHeaderSlot();
+  const roomy = useMediaQuery("(min-width: 352px)", true);
   const data = resource.data;
   const ideas = useMemo(() => (data ? data.workspaces.reduce((sum, { plan }) => sum + (plan.enabled ? plan.ideas.filter((idea) => inIdeasLens(plan, idea)).length : 0), 0) : null), [data]);
   const filtering = focusing("all", text);
@@ -127,11 +132,31 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
   };
   return (
     <div className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={ALL_WORKSPACES} data-plan-all="" data-touch-reach="">
-      <div className="flex min-h-[49px] flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-gutter py-2 @min-[620px]/plan:flex-nowrap" data-plan-bar>
+      {phoneSlot ? (
+        // A phone: the lens and the filter beside the page name (as Milestones' do), no line under it; an open filter takes the name's row over.
+        // Under 352px they do not both fit beside the name: the lens fills a line of its own under it, as a single workspace's does with no pill.
+        <>
+          {createPortal(
+            <div className="flex min-w-0 items-center gap-2.5 [&:has(>[data-plan-search-field][data-open])>:not([data-plan-search-field])]:invisible" data-touch-reach="" data-plan-header-controls="">
+              {roomy ? <FeaturesLensControl lens={lens} onLens={setLens} ideas={ideas} /> : null}
+              <PlanSearch text={text} onText={setText} label="Filter features" overlay="header" />
+            </div>,
+            phoneSlot,
+          )}
+          {roomy ? null : (
+            <div className="flex min-w-0 items-center border-b px-gutter py-2" data-plan-bar data-plan-bar-line="" data-plan-phone-line="">
+              <FeaturesLensControl lens={lens} onLens={setLens} ideas={ideas} fill />
+            </div>
+          )}
+        </>
+      ) : (
+      /* Features' one controls line: the lens on the left, the filter on the right. */
+      <div className="relative flex min-h-[49px] flex-nowrap items-center gap-x-2 border-b px-gutter py-2 @max-[620px]/plan:min-h-0 @max-[620px]/plan:gap-x-1 @max-[620px]/plan:pt-1.5 @max-[620px]/plan:pb-[5px] @max-[620px]/plan:[&:has(>[data-plan-search-field][data-open])>:not([data-plan-search-field])]:invisible" data-plan-bar data-plan-bar-line="">
         <FeaturesLensControl lens={lens} onLens={setLens} ideas={ideas} />
         <span aria-hidden className="ms-auto" />
-        <PlanSearch text={text} onText={setText} label="Filter features" />
+        <PlanSearch text={text} onText={setText} label="Filter features" overlay />
       </div>
+      )}
       {refusal ? (
         <div className="px-gutter pt-2" data-plan-refusal>
           <GuardRefusal refusal={refusal} onDismiss={() => setRefusal(null)} />
