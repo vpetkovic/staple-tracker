@@ -400,6 +400,27 @@ function viewOf(
   const clockEnd = lastActivityAt;
   const pausedSeconds = pausedSecondsOf(transitions, attempt.startedAt, clockEnd);
   const activeSeconds = Math.max(0, seconds(attempt.startedAt, clockEnd) - pausedSeconds);
+  // Enrich the read model only. The checkout record and its predictions are immutable.
+  const hooks = transitions.filter(t => t.kind === "attempt_session_added" && t.detail.source === "hook");
+  const identity = hooks[0]?.detail;
+  let harness = attempt.harness;
+  let providerBinding = attempt.providerBinding;
+  if (identity && typeof identity.harness === "string" && typeof identity.sessionRef === "string") {
+    harness = {
+      name: harness?.name ?? identity.harness, sessionRef: harness?.sessionRef ?? identity.sessionRef,
+      version: harness?.version ?? null, model: harness?.model ?? (typeof identity.model === "string" ? identity.model : null),
+      provenance: "self_reported",
+    };
+    delete missing.harness;
+    delete missing["harness.sessionRef"];
+    if (harness.model) delete missing["harness.model"];
+    const binding = hooks.find(t => t.detail.providerBinding)?.detail.providerBinding;
+    if (!providerBinding && binding && typeof binding === "object" && "accountRef" in binding && typeof binding.accountRef === "string" &&
+        "provider" in binding && typeof binding.provider === "string") {
+      providerBinding = { provider: binding.provider, accountRef: binding.accountRef, source: "machine_binding" };
+      delete missing.providerBinding;
+    }
+  }
   if (orphaned) missing.endedAt = "end_not_observed";
   return {
     id: attempt.id,
@@ -422,8 +443,8 @@ function viewOf(
     ...(orphaned ? { endedAtBound: lastActivityAt } : {}),
     deviceId: attempt.deviceId,
     claim: attempt.claim,
-    harness: attempt.harness,
-    providerBinding: attempt.providerBinding,
+    harness,
+    providerBinding,
     estimateAtStart: attempt.estimateAtStart,
     idempotencyKey: attempt.idempotencyKey,
     provenance: attempt.provenance,

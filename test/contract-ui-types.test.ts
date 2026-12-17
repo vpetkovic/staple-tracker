@@ -254,7 +254,8 @@ type _ForecastReportMatches = Expect<Equals<Omit<ForecastReport, "method">, Omit
  * those codes are a public contract that is never renamed; a mirror that drifted would put
  * a reason on screen the server can never send, or miss one it does.
  */
-type _RunEntryMatches = Expect<Equals<RunStatus, Omit<UiRunEntry, "workspace" | "title" | "issues" | "scopeProgress">>>;
+type _RunEntryMatches = Expect<Equals<RunStatus, Omit<UiRunEntry, "workspace" | "title" | "issues" | "scopeProgress" | "agentSession">>>;
+type _HookSessionMatches = Expect<Equals<ReturnType<typeof import("../src/core/hook-pairing.js").taskSession>, UiRunEntry["agentSession"]>>;
 type _ScopeProgressMatches = Expect<Equals<ScopeProgress | null, UiRunEntry["scopeProgress"]>>;
 /** The run's name and the issues it names (core/run-references.ts), which the page draws as ticket chips. */
 type _RunReferencesMatch = Expect<Equals<RunReferences, Pick<UiRunEntry, "title" | "issues">>>;
@@ -332,6 +333,7 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _CalibrationReportMatches,
       true satisfies _ForecastReportMatches,
       true satisfies _RunEntryMatches,
+      true satisfies _HookSessionMatches,
       true satisfies _ScopeProgressMatches,
       true satisfies _RunReferencesMatch,
       true satisfies _MilestoneGoalMatches,
@@ -372,8 +374,8 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by Autopilot initiative progress: 20 -> 21. The current ticket counts for a scope.
     // GOLDEN, moved by the Add workspace dialog: 21 -> 24. The folder listing, the verdict and the Find job; see the comment above them.
     // GOLDEN, moved by the unified workflow's feature reads: 24 -> 27. A plain epic as a feature, a rail row and the rail's read; see the comment above them.
-    // GOLDEN, moved by a plain epic's not-started state: 27 -> 28. The plain epic's derived state; see the comment above it.
-    expect(proofs).toHaveLength(28);
+    // 29 proofs, including the task and run session projection.
+    expect(proofs).toHaveLength(29);
   });
 
   it("names the same seventeen workspace verdicts as core, in the same order", () => {

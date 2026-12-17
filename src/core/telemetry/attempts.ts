@@ -26,6 +26,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../../config/file.js";
 import { stapleHome } from "../../config/home.js";
+import { sessionHasOtherWorker } from "./attempt-link.js";
 import { assertHarness, assertProvider } from "./formats.js";
 import { claudeBindingFor, claudeConfigDir, codexBindingFor, codexHome } from "./bindings.js";
 import { DEFAULT_TELEMETRY, isKnownBinding, type KnownBinding, type TelemetryConfig } from "./config.js";
@@ -49,6 +50,7 @@ import {
   readAttempt,
   sessionRefOf,
   storedOpenAttempts,
+  transitionsOf,
   transitionPayload,
   writeEnd,
   type AttemptClaim,
@@ -141,6 +143,19 @@ function bindingFor(config: TelemetryConfig, harness: string): KnownBinding | nu
   if (harness === "claude_code") return claudeBindingFor(config, claudeConfigDir());
   if (harness === "codex") return codexBindingFor(config, codexHome());
   return null;
+}
+
+/** The Stop process can run under a different provider home than the pairing shell.
+ * Retain only a digest. Attribution requires the same binding and consent at both ends. */
+function bindingDigest(harness: string, binding: KnownBinding): string {
+  const dir = binding.source === "claude_code_statusline" ? binding.configDir : binding.home;
+  return sessionRefOf(harness, JSON.stringify([binding.source, dir, binding.provider, binding.accountRef]));
+}
+
+export function observedBinding(harness: string): string | null {
+  const config = telemetryConfig();
+  const binding = config.budgetCapture ? bindingFor(config, harness) : null;
+  return binding && bindingDigest(harness, binding);
 }
 
 /** Validate what an agent reported. Refused as `validation` before anything is written. */
@@ -483,6 +498,54 @@ export class AttemptLedger {
     this.open(issue, agent, "steal", opts, undefined, issue.updated_at, "worker", before);
   }
 
+  /** Unlike reclaim this can never create or restart an attempt. Called inside the claim check. */
+  attachSession(issueId: string, attemptId: string, actor: string, harness: string, sessionRef: string, model?: string, observed?: string | null): boolean {
+    assertHarness(harness);
+    if (!/^[a-f0-9]{16}$/.test(sessionRef)) throw new StapleError("validation", "Expected a hashed session reference.");
+    const workers = effectivelyOpen(this.db, issueId, "read");
+    const worker = workers[0];
+    if (workers.length !== 1 || !worker || worker.id !== attemptId || worker.agent !== actor ||
+        worker.state !== "running" || !openedHere(this.db, worker, this.deviceId()) ||
+        worker.claim.fencingToken !== this.host.claimOf(issueId).fencingToken) {
+      throw new StapleError("conflict", "Select a running local attempt held by this actor.");
+    }
+    if (worker.harness && worker.harness.name !== harness) throw new StapleError("conflict", "Different agent at checkout.");
+    const otherWorkers = stmt(this.db, `SELECT a.id FROM attempts a
+      WHERE a.id <> ? AND a.state <> 'ended' AND COALESCE(a.role, 'worker') = 'worker'
+        AND (json_extract(a.harness, '$.sessionRef') = ? OR EXISTS (
+          SELECT 1 FROM attempt_transitions t WHERE t.attempt_id = a.id
+            AND t.kind = 'attempt_session_added' AND json_extract(t.detail, '$.sessionRef') = ?))`)
+      .all(attemptId, sessionRef, sessionRef) as Array<{ id: string }>;
+    if (otherWorkers.some(other => viewAttempt(this.db, other.id)?.state !== "ended") ||
+        sessionHasOtherWorker(stapleHome(), sessionRef, attemptId)) {
+      throw new StapleError("conflict", "Session may belong to another active worker. Verify its workspace and release the old claim first.");
+    }
+    const config = telemetryConfig();
+    const binding = config.budgetCapture && observed
+      ? config.bindings.filter(isKnownBinding).find(candidate => bindingDigest(harness, candidate) === observed)
+      : null;
+    const bound = viewAttempt(this.db, worker.id)?.providerBinding;
+    if (bound && binding && (bound.accountRef !== binding.accountRef || (bound.provider && bound.provider !== binding.provider))) {
+      throw new StapleError("conflict", "The configured account differs from checkout.");
+    }
+    const sessions = transitionsOf(this.db, worker.id).filter(t => t.kind === "attempt_session_added");
+    if (worker.harness?.sessionRef === sessionRef || sessions.some(t => t.detail.sessionRef === sessionRef && t.detail.harness === harness)) return false;
+    if (worker.harness?.sessionRef || sessions.some(t => t.detail.harness !== harness)) {
+      throw new StapleError("conflict", "The checkout already identifies a different session.");
+    }
+    this.transition(worker, {
+      kind: "attempt_session_added", at: this.host.journal.mutationAt(), actor, detection: "reported",
+      reason: null, detail: {
+        sessionRef, harness, source: "hook",
+        ...(model ? { model } : {}),
+        ...(!bound && binding ? {
+          providerBinding: { accountRef: binding.accountRef, provider: binding.provider, source: "machine_binding" },
+        } : {}),
+      },
+    });
+    return true;
+  }
+
   /**
    * The holder re-claimed an issue it already holds (the crash-recovery path). An open
    * attempt stays open — gaining an `attempt_session_added` when the harness session
@@ -505,7 +568,8 @@ export class AttemptLedger {
     if (opts.harness === undefined) return;
     const sessionRef = opts.harnessSession !== undefined ? sessionRefOf(opts.harness, opts.harnessSession) : opts.sessionRef;
     if (!sessionRef) return;
-    if (open.harness?.sessionRef === sessionRef) return;
+    if (open.harness?.sessionRef === sessionRef ||
+        transitionsOf(this.db, open.id).some(t => t.kind === "attempt_session_added" && t.detail.sessionRef === sessionRef)) return;
     this.transition(open, {
       kind: "attempt_session_added",
       at: this.host.journal.mutationAt(),

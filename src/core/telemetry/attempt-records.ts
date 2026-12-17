@@ -77,6 +77,14 @@ export interface ProviderBinding {
   readonly source: string;
 }
 
+/** For queries over attempts AS a. A verified session can fill a missing binding
+ * once. Never reinterpret old work using today's machine settings. */
+export const EFFECTIVE_BINDING = `COALESCE(a.provider_binding, (
+  SELECT json_extract(t.detail, '$.providerBinding') FROM attempt_transitions t
+   WHERE t.attempt_id = a.id AND t.kind = 'attempt_session_added'
+     AND json_extract(t.detail, '$.source') = 'hook' AND json_type(t.detail, '$.providerBinding') = 'object'
+   ORDER BY t.at, t.id LIMIT 1))`;
+
 export interface EstimateReading {
   /** Calibrated expected work at first worker checkout. Older attempts and non-numeric forecasts omit it. */
   readonly forecastSeconds?: number;

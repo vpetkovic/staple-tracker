@@ -1,0 +1,201 @@
+---
+title: Agent hooks
+description: Check that a client sends stop events, pair a Claude Code or Codex session with a claimed task, and get a reminder before a handoff.
+---
+
+# Agent hooks
+
+A stop hook runs when an agent is about to end a turn. If the agent
+forgot to record its work, Staple can ask for a checkpoint while the
+session is still open. A stop can also mean the agent needs your input.
+Your usual [handoff checks](handoff.md) and review still apply, even if
+the client crashes or misses an event.
+
+## Choose what a stop should do
+
+- **Check delivery.** Install with `--observe` to record delivery times
+  and errors locally. Tickets and runs stay unchanged.
+- **Attach a session to a task.** Install with `--assist`, then pair a
+  recent session. Add `--remind` when pairing to request a missing checkpoint.
+- **Work through a queue.** Install without either flag and bind the
+  session to an [Autopilot run](runs.md#2-choose-how-it-is-driven).
+  The session can take the next ticket under the run’s rules.
+
+All seven clients support observation and Autopilot. **Claude Code and
+Codex CLI** also support task pairing and reminders. A client connected
+through [ACP or MCP](connect-your-agent.md) can still work tickets without
+a native hook.
+
+| Client | CLI name | Event |
+| --- | --- | --- |
+| Claude Code | `claude` | `Stop` |
+| Codex CLI | `codex` | `Stop` |
+| Gemini CLI | `gemini` | `AfterAgent` |
+| Cursor | `cursor` | `stop` |
+| GitHub Copilot CLI | `copilot` | `agentStop` |
+| Factory Droid | `droid` | `Stop` |
+| Qwen Code | `qwen` | `Stop` |
+
+## Check delivery
+
+Open **Settings → Usage → Agent hooks** on the machine running Staple.
+Expand a client for setup and recovery steps. The app shows user settings.
+From the repository, check user and project settings separately.
+
+```bash
+staple run hook status --check
+staple run hook status --project
+```
+
+The offline check exercises each adapter without sending an event, taking
+a ticket or advancing a run. To confirm delivery, end a real turn in the
+client and check **Last delivery**. Managed entries report delivery for that
+installation. Older Autopilot entries share the client’s delivery history.
+Trust remains unknown to Staple.
+In Codex, review the command in `/hooks` before trusting it.
+
+If you only want to test delivery, preview an observer for Gemini CLI.
+
+```bash
+staple run hook install gemini \
+  --user --observe --print
+```
+
+Review the proposed entry. Run the command without `--print` to install it.
+End a turn in Gemini, then run `staple run hook status gemini`. Look for
+`observed` and the time of that turn.
+
+## Pair a task and request reminders
+
+This example uses Codex. For Claude Code, replace `codex` with `claude`.
+Use one mode per installation. If you already installed an observer for
+that client, [remove it](#turn-it-off) before switching modes.
+
+### 1. Preview and install
+
+```bash
+staple run hook install codex \
+  --user --assist --print
+```
+
+Check the proposed entry, then apply it with the scoped installer.
+Pasting a managed preview into settings skips the local installation record.
+
+```bash
+staple run hook install codex \
+  --user --assist
+```
+
+Use `--project` in place of `--user` for a repository or `--local` for
+Claude’s local project settings. Managed entries belong to this machine.
+Keep the CLI and the client on the same [Staple home](configuration.md#agent-hooks).
+
+### 2. Find the right session
+
+Check out the ticket as usual or use the ticket your run already took.
+**Do not check it out again.** After checkout, finish a turn in the
+intended session and run the following command.
+
+```bash
+staple run hook status codex
+```
+
+Match the delivery time to your turn. Copy the eight characters after
+the ellipsis. If you cannot tell two sessions apart, end another turn in
+the intended session and check again. A directory alone cannot identify
+a task pairing.
+
+### 3. Pair within 15 minutes
+
+Replace `APP-9` and `1234abcd` with your ticket and code. Use the same
+workspace and actor that hold the checkout. Pass `--ws` and `--actor`
+if the current shell has different defaults.
+
+```bash
+staple run hook pair APP-9 \
+  --provider codex \
+  --code 1234abcd --remind
+```
+
+Omit `--remind` for identity alone. You can use an exact `--session` ID
+instead of `--code`. In a Claude tool shell that exports
+`CLAUDE_CODE_SESSION_ID`, `staple run hook pair APP-9 --remind` can use it.
+
+The pairing lasts up to 24 hours and applies only to this attempt.
+The original checkout time and saved forecast stay in place. If the
+ticket changes hands, the new holder pairs their own session.
+
+### 4. Check the next handoff
+
+Open **Task → Details** or the active **Autopilot** run. Check the
+masked code and **Reminders on**. The hook can prompt at the end of a
+turn if any of these conditions apply.
+
+- **Missing** means nobody has recorded a checkpoint since this checkout.
+- **Incomplete** means Done, Next or Files touched is empty or absent.
+- **Behind** means the holder kept updating the ticket an hour or more
+  after the checkpoint. A long, silent build alone does not count.
+
+Write what actually happened, including what remains. For example, after
+adding a test you might record the following checkpoint.
+
+```bash
+staple checkpoint APP-9 \
+  --done "Added a sign-in test" \
+  --next "Run the suite" \
+  --files "signin.test.ts"
+```
+
+A current checkpoint needs no prompt. Pausing the worker suspends
+reminders. They resume with the worker while the pairing is valid.
+By default the hook can ask twice in a row before it lets the session
+stop. It never writes evidence or marks a task done.
+
+A stop says nothing about remaining quota. Usage capture has its own
+controls. An [ACP session total](budget-and-estimates.md#usage-from-acp-agents)
+can include other tickets worked in the same session.
+
+## Troubleshoot a missed stop
+
+| What you see | What to do |
+| --- | --- |
+| **Not installed** or **Unavailable** | Check the scope. Only Claude supports `--local`. |
+| **Unverified** or **Stale** | Check trust, finish a turn and check the time again. Delivery older than a day is stale. |
+| **Observed** without a code | Check for `--assist`. End a fresh turn after checkout in the main session. Observation alone never offers a code. |
+| **Choose session** | Match the latest stop to your session. If two installations report the same session, keep one assist installation and end another turn. |
+| **Paired** without a reminder | Check the worklog, the reminder setting and whether the worker is paused. A driver handles its own sessions. |
+| **Check settings** or **Check delivery** | Expand the client, inspect its command and settings, and follow the suggested next step. Use `staple run hook status codex --json` for details. |
+| Pairing refused | Check the holder and attempt. If another workspace may own the session, make it reachable and check its worker before retrying. |
+
+If the client stopped unexpectedly, inspect the ticket with `staple show APP-9`.
+Follow [Handoff and resume](handoff.md) to recover the work. For a manually
+driven run, check `staple run status` before continuing. A driver still
+owns its own loop.
+
+## Turn it off
+
+- **Silence reminders** by pairing the same session again without
+  `--remind` after a fresh turn.
+- **End the pairing** with `staple run hook unpair --provider codex --code 1234abcd`.
+  This revokes the selected session across scopes and keeps attempt history.
+- **Clear delivery history** with `staple run hook clear codex`. It clears
+  timestamps and errors for that provider and keeps sessions and pairings.
+- **Detach an Autopilot session** with `staple run hook unbind --run <run-id>`.
+  The run itself stays in place.
+
+To remove an observation or assist installation, use the original scope.
+Preview the removal first.
+
+```bash
+staple run hook remove codex --user
+```
+
+If the preview identifies the entry you want to remove, confirm it.
+
+```bash
+staple run hook remove codex \
+  --user --yes
+```
+
+Staple backs up the settings file and removes only the managed entry.
+Review manual, edited or older Autopilot entries in the client’s settings.

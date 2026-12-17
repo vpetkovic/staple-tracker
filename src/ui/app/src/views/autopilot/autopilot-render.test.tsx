@@ -357,3 +357,20 @@ describe("states", () => {
   });
 });
 
+
+it("shows the current worker session, checkpoint and usage scope on wide and narrow runs", () => {
+  const current = workingEntry({ agentSession: {
+    provider: "Codex CLI", model: "demo-model", code: "abcd1234", state: "paired",
+    checkpoint: "missing", reminders: true, ref: "EXE-366", seen: null,
+    usage: { tokens: 1500, cost: null, observedAt: "2026-12-01T10:00:00Z" },
+  } });
+  for (const wide of [true, false]) {
+    const html = render({ entries: [current], wide, selectedRunId: current.run.id });
+    const session = text(part(html, "data-agent-session"));
+    expect(session).toContain("Codex CLI");
+    expect(session).toContain("demo-model");
+    expect(session).toContain("…abcd1234");
+    expect(session).toContain("staple checkpoint --help");
+    expect(session).toContain("ACP session total");
+  }
+});

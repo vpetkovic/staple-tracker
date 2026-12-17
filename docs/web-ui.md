@@ -284,6 +284,10 @@ its work is edited. The tabs:
 | **For agents** | Exactly what an agent sees when it opens this ticket, and its size in tokens |
 | **Time** | Estimate against actual work, and the forecast ([Budget and estimates](budget-and-estimates.md)) |
 
+For a [paired agent](agent-hooks.md), open **Details** to check its masked
+session code, last stop, reminders and checkpoint. **Last session** refers
+to an ended attempt. An ACP total can include work on other tickets.
+
 When a ticket waits on your approval, a *Review gate* block sits above the tabs:
 approve all, approve some children, or send it back with a note
 ([Approval gates](approval-gates.md)).
@@ -411,7 +415,9 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   on open* — defaulting to the last workspace this browser used, or settable to
   *All workspaces* or a specific workspace — and *Your name*, which Approve and
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
-  recorded under), *Integrations* and *Usage* (provider budget capture).
+  recorded under), *Integrations* and *Usage*. Open **Usage → Agent hooks**
+  to check delivery on this computer and expand a client for setup and
+  recovery. [Budget capture](budget-and-estimates.md) has separate controls.
 - **Experimental → Labs:** features you can try before they are part of staple for
   everybody ([Labs experiments](configuration.md#labs-experiments)). The page has two
   groups. *This computer* holds experiments stored on this computer only. *Workspace*

@@ -269,7 +269,7 @@ export function assertNoLiveDriver(dbFile: string, runId: string): void {
  * on a driver error (the store refusing, the provider not found on PATH, the disk).
  */
 export async function drive(options: DriveOptions): Promise<DriveResult> {
-  const { runs, store, dbFile, runId } = options;
+  const { dbFile, runId } = options;
   const lock = acquireDriverLock(dbFile, runId);
   if ("heldBy" in lock) {
     throw new StapleError("conflict", `Run ${runId} already has a driver: pid ${lock.heldBy.pid} on ${lock.heldBy.host}. Stop it first (staple run stop ${runId}).`, {

@@ -103,7 +103,7 @@ describe("every command answers --help and -h", () => {
     const hookPage = runCliAt(scratch, ["run", "hook", "--help"], env).stdout;
     const hooks = [...hookPage.matchAll(/staple run hook ([a-z]+-stop)/g)].map((match) => match[1]!);
     expect(hooks.length).toBeGreaterThanOrEqual(7);
-    for (const verb of ["install", "bind", "unbind", ...hooks]) argvs.add(`run hook ${verb}`);
+    for (const verb of ["install", "remove", "status", "clear", "pair", "unpair", "bind", "unbind", ...hooks]) argvs.add(`run hook ${verb}`);
     for (const sub of ["connect", "sync", "backup", "restore", "devices"]) argvs.add(`cloud ${sub}`);
     expect(argvs.size).toBeGreaterThan(50);
     const list = [...argvs];

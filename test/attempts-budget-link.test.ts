@@ -10,8 +10,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { WorkspaceStore } from "../src/core/store.js";
+import { observedBinding } from "../src/core/telemetry/attempts.js";
 import { attemptLinkerFor } from "../src/core/telemetry/attempt-link.js";
-import { attemptsOfIssue } from "../src/core/telemetry/attempt-records.js";
+import { recordAcpUsage } from "../src/core/telemetry/acp-usage.js";
+import { sessionRefOf, attemptsOfIssue } from "../src/core/telemetry/attempt-records.js";
 import { bindBudgetSource, setBudgetCapture } from "../src/core/telemetry/budget-config.js";
 import { ingestBudget } from "../src/core/telemetry/ingest.js";
 import { initWorkspace } from "../src/core/workspace.js";
@@ -242,5 +244,29 @@ describe("one linker, one ingestion call", () => {
     // The same call keeps what it read; the next call sees the release.
     expect(call(reading)).toEqual({ attemptId });
     expect(attemptLinkerFor(home)(reading)).toEqual({ reason: "no_matching_attempt" });
+  });
+});
+
+describe("hook readings", () => {
+  it("links the configured native source while keeping the same ACP session total separate from account quota", () => {
+    const store = workspace("alpha");
+    const harness = "claude_code";
+    const sessionRef = sessionRefOf(harness, STATUSLINE_SESSION_ID);
+    recordAcpUsage(home, harness, sessionRef, { usage: { totalTokens: 48, inputTokens: 40, outputTokens: 8 } });
+    for (const title of ["First", "Second"]) {
+      const issue = store.createIssue({ title, estimatedSeconds: 1800 });
+      store.checkoutIssue(issue.id, "bot");
+      const target = store.hookTarget(issue.id, "bot");
+      const before = store.getAttempt(target.attemptId).attempt;
+      store.attachHookSession(target, { harness, sessionRef, observedBinding: observedBinding(harness) });
+      store.attachHookSession(target, { harness, sessionRef, observedBinding: observedBinding(harness) });
+      expect(ingest().attemptId).toBe(target.attemptId);
+      const result = store.getAttempt(target.attemptId);
+      expect(result.attempt.estimateAtStart).toEqual(before.estimateAtStart);
+      expect(result.attempt.harness).toMatchObject({ name: harness, sessionRef, model: null });
+      expect(result.acpSessions).toEqual([expect.objectContaining({ totalTokens: 48, cost: null, reportedTurns: 1 })]);
+      expect(result.burn.accountRef).toBe("personal-max");
+      store.releaseIssue(issue.id);
+    }
   });
 });

@@ -219,6 +219,18 @@ Staple also sets variables for the commands it starts: `STAPLE_EVENT` for
 STAPLE_AGENT=codex-2 staple start APP-3
 ```
 
+## Agent hooks
+
+[Agent hooks](agent-hooks.md) are optional. The client runs the configured
+`staple` executable. Use `--staple` with its absolute path during installation
+if the client has a different search path. The CLI and the client need the
+same Staple home, normally `~/.staple`.
+
+The home holds installation records, delivery times and errors, and local
+pairings with a hashed session reference and workspace location. Hook
+diagnostics omit prompts, transcripts and raw event bodies. Existing
+settings files are backed up under `backups/hooks/` before changes.
+
 ## Budget capture
 
 Recording your provider's usage limits is off until you turn it on, and stays on

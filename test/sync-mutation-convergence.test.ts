@@ -82,7 +82,7 @@ const READS: Record<StoreName, readonly string[]> = {
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
     "attempts",
     // The attempt read surfaces: pure reads, which write no stored orphan end either.
-    "attemptSummary", "listAttempts", "getAttempt", "attemptTransitions",
+    "hookTarget", "attemptSummary", "listAttempts", "getAttempt", "attemptTransitions",
     // The orchestrator lane's read summary (`orchestration` on show/get_task).
     "orchestrationSummary",
     // The certified plan reads (`planSummary` on show/get_task, `staple compare`).
@@ -334,6 +334,14 @@ const SCENARIOS: readonly Scenario[] = [
         attempt: { harness: "claude_code", harnessSession: "session-1", model: "claude-test", account: "personal-max" },
       }),
     run: (w) => void w.a.store.checkoutIssue(w.ids["Attempted"]!, "agent-b", undefined, { stealIfIdleSeconds: 0 }),
+  },
+  {
+    method: "WorkspaceStore.attachHookSession",
+    name: "attach a verified session to the worker that took over",
+    run: (w) => {
+      const target = w.a.store.hookTarget(w.ids["Attempted"]!, "agent-b");
+      w.a.store.attachHookSession(target, { harness: "codex", sessionRef: "a001b002c003d004" });
+    },
   },
   { method: "WorkspaceStore.recordAttemptEvent", name: "pause an attempt", run: (w) => void w.a.store.recordAttemptEvent(w.ids["Attempted"]!, "pause", "agent-b", { reason: "checkpoint_before_reset" }) },
   { method: "WorkspaceStore.recordAttemptEvent", name: "resume an attempt", run: (w) => void w.a.store.recordAttemptEvent(w.ids["Attempted"]!, "resume", "agent-b") },

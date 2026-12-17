@@ -18,7 +18,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Working with agents',
       collapsible: false,
-      items: ['working-a-ticket', 'plans-to-tickets', 'handoff', 'mcp-apps'],
+      items: ['working-a-ticket', 'plans-to-tickets', 'handoff', 'agent-hooks', 'mcp-apps'],
     },
     {
       type: 'category',

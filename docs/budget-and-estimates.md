@@ -200,6 +200,13 @@ read and MCP `get_attempt` include matching `acpSessions` on this machine.
 Several tickets can share a session, so adding those sessions across tickets
 can count the same work twice.
 
+[Pairing a session](agent-hooks.md) can connect an existing attempt to
+its readings without restarting its timer or changing its saved forecast.
+The **ACP session total** in task and run details belongs to the whole
+session. Never subtract it from an account limit. Pairing leaves capture
+and polling settings unchanged. For native readings, the account binding
+and consent must match when the hook observes the session and when you pair it.
+
 | Reading | What it measures |
 |---|---|
 | Context | Latest tokens held in the context window and its capacity. Compaction can lower this value. ACP v2 can report or clear either figure independently. |
