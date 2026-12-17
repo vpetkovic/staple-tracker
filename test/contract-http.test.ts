@@ -855,6 +855,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/hub/workspaces/locate",
       "/api/inbox",
       "/api/integrations",
+      "/api/integrations/write",
       "/api/issue",
       "/api/issues",
       /**

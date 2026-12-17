@@ -51,8 +51,8 @@ export class IncomingIssues {
         const revision = this.inbox.ignore(ws, id, action === "incomingIgnore", typeof command.revision === "string" ? command.revision : undefined);
         return action === "incomingIgnore" ? { revision } : this.view();
       }
-      if (action === "incomingLink" && typeof command.ref === "string") {
-        return { task: this.inbox.link(ws, id, command.ref, command.confirmed === true) };
+      if (action === "incomingLink" && typeof command.ref === "string" && typeof command.taskId === "string") {
+        return { task: this.inbox.link(ws, id, command.ref, command.confirmed === true, command.taskId) };
       }
       if (action === "incomingCreate" && command.confirmed === true && typeof command.requestKey === "string" && typeof command.digest === "string") {
         return { task: await this.inbox.create(ws, id, command.requestKey, command.digest) };

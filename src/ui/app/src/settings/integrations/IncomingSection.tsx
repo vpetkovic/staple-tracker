@@ -117,7 +117,7 @@ function SourceEditor({ source, busy, save, cancel }: {
   async function previewRule() {
     try {
       const { create, remain } = await integrationRead<{ create: number; remain: number }>({ action: "incomingRulePreview", label, key: target.key }, slug);
-      setSample({ label, text: `${create} would create tasks · ${remain} would stay in Inbox` });
+      setSample({ label, text: `${create} ${create === 1 ? "task" : "tasks"} would be created · ${remain} would stay in Inbox` });
     } catch (e) { setSample({ label, text: e instanceof Error ? e.message : String(e) }); }
   }
   const onSave = () => save({ action: "incomingSource", key: target.key, settings: {

@@ -35,6 +35,49 @@ follow these sources:
 
 Search never covers all of GitHub.
 
+## Review new external issues
+
+Open **Settings → Integrations → Incoming issues**. In a local workspace, a mapped source
+starts showing newly opened issues when Staple first checks it. An edit to an older issue
+doesn't bring it into the Inbox. For a GitHub repository, **Include specific existing issues
+once** accepts up to four issue numbers for manual review. These never trigger automation.
+Choose **Off** to stop discovery while keeping manual search and linking available.
+
+In a shared workspace, an owner first chooses a **Discovery machine** with provider access.
+Everyone in that workspace can then see summaries, including private issue titles, links,
+states and opening times. Provider credentials and descriptions stay on the reader. A member
+without provider access can still review the summary and link an existing task. Creating
+a task copies the title and description into the shared backlog.
+
+**New external issues** appears first by default. Change its position to **After failing
+checks** or **Last** on this computer. Open a row to read the issue and mark it seen.
+The row also lets you link an existing task or open the original issue. In Preview, choose
+**Create task** or **Ignore for everyone**. Undo an ignore immediately or from **Recent
+activity** in integration settings. Ignoring an issue only affects that workspace.
+
+Linking a task or closing the external issue clears the row. Removing the last applicable
+link or reopening the issue can bring it back for manual review. When multiple workspaces
+map the same source, choose how to handle it from **All workspaces**.
+
+- **One receiving workspace** delivers issues to the workspace you select. This is the default.
+- **Handle separately** lets each workspace decide what to link.
+- **Clear everywhere on link** shows the issue in participating workspaces until any one
+  of them links it. A reader with access to those workspaces shares the result without
+  sharing the other workspace's task number.
+
+Staple checks on launch and every 15 minutes while the UI server runs. Choose 5, 10, 15,
+30 or 60 minutes, or use **Refresh now**. After downtime, discovery resumes from its last
+successful check. If a reader falls behind, check its access and last check time here.
+
+### Automatically create matching tasks
+
+Choose **Auto-create matching tasks**, enter one exact label or tag and use **Preview rule**.
+The preview samples pending issues using labels first seen on this computer. Saving the
+rule only affects future issues. A verified match creates a linked backlog task without
+assigning or queuing it. Nonmatches, possible duplicates and issues with missing labels
+stay in the Inbox. Adding a label later won't trigger the rule. Review outcomes in
+**Recent activity**.
+
 ## Link an issue or pull request
 
 Open the link dialog from a task's **Linked issues** or **Pull requests** row, the **External
@@ -204,7 +247,7 @@ skips Linear sources.
 
 Requests use the fixed `https://api.linear.app/graphql` endpoint, a 15-second timeout, a 2 MB
 response limit and 50 items per page. Cursors are bound to the connection and search. Authentication,
-permission, rate-limit and GraphQL failures return redacted messages. No provider writes, automatic
+permission, rate-limit and GraphQL failures return redacted messages. No provider writes, two-way
 synchronization or outbound projection are included.
 
 Sources: [GraphQL API](https://linear.app/developers/graphql), [TypeScript SDK](https://linear.app/developers/sdk).
@@ -282,7 +325,7 @@ directory, `https://app.vssps.visualstudio.com`. Search runs a fixed WIQL query 
 project and paged by work item id; there is no free-form WIQL, so every provider keeps the same
 single search box. Cursors are bound to the connection and search. A rate limit reports how long
 Azure DevOps asked to wait. Authentication, permission, rate-limit and server failures return
-redacted messages. No provider writes or automatic synchronization are included.
+redacted messages. No provider writes or two-way synchronization are included.
 
 Sources: [WIQL query](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql?view=azure-devops-rest-7.1),
 [work items batch](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/get-work-items-batch?view=azure-devops-rest-7.1),
@@ -340,7 +383,7 @@ the budget is nearly free, and otherwise reports **Rate limited** with ClickUp's
 (`Retry-After`, else `X-RateLimit-Reset`). A read that would need more requests than remain fails
 whole; it never returns a partial page. ClickUp answers an unknown task id with the same 401 it uses
 for a workspace the token cannot see, so that reads as not found, while a missing, invalid or revoked
-token reads as **Sign-in needed**. No provider writes, automatic synchronization or status and
+token reads as **Sign-in needed**. No provider writes, two-way synchronization or status and
 dependency projection are included.
 
 Sources: [API reference](https://developer.clickup.com/reference/getfilteredteamtasks),
@@ -405,7 +448,7 @@ wait of five seconds or less, and otherwise reports **Rate limited** with monday
 its message, so an unknown item or a board that is gone or hidden from the token reads as not found,
 an action the token's permissions refuse as **No access**, an expired search as start again, and a
 missing or revoked token as **Sign-in needed**. A response that carries any error fails whole, even
-when monday.com also returned part of the data. No provider writes, automatic synchronization or status
+when monday.com also returned part of the data. No provider writes, two-way synchronization or status
 projection are included.
 
 Sources: [API versioning](https://developer.monday.com/api-reference/docs/api-versioning),
@@ -491,7 +534,7 @@ context. Provider credentials and account bindings never enter workspace replica
 The UI calls this the saved copy. It shows the copy's age and marks one older than 24 hours.
 A failed refresh preserves the saved copy. A cloud-only session can show synced links and
 consented context, but live reads need a connection on the machine running Staple. There is no cloud-to-desktop execution bridge,
-hosted provider credential store or scheduled provider refresh in this version.
+hosted provider credential store or cloud scheduler. Incoming issue checks run on the designated computer.
 
 The **External links** tab lists a task's links by repository or team, one row each, with state,
 key and the age of the saved copy. A row opens in place for the description, **Stacked on**, the

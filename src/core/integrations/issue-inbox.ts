@@ -24,6 +24,14 @@ function linked(store: WorkspaceStore, id: string) {
   return !!store.stmt("SELECT 1 FROM external_links WHERE resource_id=? LIMIT 1").get(id);
 }
 
+function receivingPeers(store: WorkspaceStore, key: string, handles: WorkspaceHandle[]) {
+  return handles.filter(h => {
+    if (h.store === store || !storedMapping(h.store).some(t => targetKey(t) === key)) return false;
+    const policy = new InboxRecords(h.store).config(key);
+    return policy?.route === "everywhere" && policy.receives && policy.mode !== "off";
+  });
+}
+
 /** No live reads. Derive suppression from actual associations, including CLI, MCP and sync changes. */
 export function pendingReports(store: WorkspaceStore, handles: WorkspaceHandle[] = [], minutes = 15): IncomingReport[] {
   const records = new InboxRecords(store);
@@ -34,11 +42,11 @@ export function pendingReports(store: WorkspaceStore, handles: WorkspaceHandle[]
     if (!policy || !policy.receives || policy.mode === "off") continue;
     const status = records.status(source, policy);
     const stale = status?.state !== "current" || Date.now() - Date.parse(status.at) > minutes * 120_000;
-    const peers = policy.route !== "everywhere" ? [] : handles.filter(h => h.store !== store &&
-      storedMapping(h.store).some(t => targetKey(t) === source) && new InboxRecords(h.store).config(source)?.route === "everywhere");
+    const peers = policy.route === "everywhere" ? receivingPeers(store, source, handles) : [];
+    const incomplete = policy.route === "everywhere" && peers.length + 1 < (policy.destinations ?? 1);
     for (const item of records.reports(source)) {
       const id = externalResourceId(item.ref);
-      if (!item.active || records.ignored(id) || linked(store, id) || peers.some(h => linked(h.store, id))) continue;
+      if (!item.active || (incomplete && records.suppressed(source, policy, id)) || records.ignored(id) || linked(store, id) || peers.some(h => linked(h.store, id))) continue;
       pending.set(id, { ...item, id, source, stale });
     }
   }
@@ -124,12 +132,12 @@ export class IssueInbox {
       const access = s.records.access();
       if (!access.owner || !access.devices.some(d => d.id === reader)) throw new StapleError("forbidden", "Only an owner can change routing or readers.");
       const activeMode = mode === "auto" && (!receives || !automaticTarget) ? "show" : mode;
-      return { s, value: { reader, mode: activeMode, label, selected, receives, route, automaticTarget } };
+      return { s, value: { reader, mode: activeMode, label, selected, receives, route, automaticTarget, destinations: participating.length } };
     });
     for (const {s, value} of changes) {
       const policy = s.policy;
       if (policy && value.reader === policy.reader && value.mode === policy.mode && value.label === policy.label &&
-          value.receives === policy.receives && value.route === policy.route && value.automaticTarget === policy.automaticTarget &&
+          value.destinations === policy.destinations && value.receives === policy.receives && value.route === policy.route && value.automaticTarget === policy.automaticTarget &&
           (!value.selected || String(value.selected) === String(policy.selected))) continue;
       s.records.configure(key, value);
     }
@@ -185,18 +193,19 @@ export class IssueInbox {
     this.pending(slug, id);
     const matches = new ExternalWork(store).preview(report);
     const horizons = store.plan().horizonIds();
-    const tasks = store.listIssues({ includeResolved: true }).filter(t => !horizons.has(t.id) && t.kind !== "idea").map(({ identifier, title, status }) => ({ identifier, title, status }));
+    const tasks = store.listIssues({ includeResolved: true }).filter(t => !horizons.has(t.id) && t.kind !== "idea").map(({ id, identifier, title, status }) => ({ id, identifier, title, status }));
     const digest = item && sourceId(JSON.stringify([item.title, item.body]));
     const candidates = new Set(matches.candidates.map(c => c.issue.identifier));
     const duplicate = store.openSibling(item?.title ?? report.title);
     if (duplicate) candidates.add(duplicate.identifier);
     return { item, digest, tasks, candidates: [...candidates].filter(ref => tasks.some(t => t.identifier === ref)), truncated: matches.truncated };
   }
-  link(slug: string, id: string, ref: string, confirmed: boolean) {
+  link(slug: string, id: string, ref: string, confirmed: boolean, taskId: string) {
     const { store, report, records } = this.pending(slug, id);
-    const issue = store.getIssue(ref);
-    if (store.plan().horizonIds().has(issue.id) || issue.kind === "idea") throw new StapleError("validation", "Choose a task.");
     return store.journaled(() => {
+      const issue = store.getIssue(taskId);
+      if (issue.id !== taskId || issue.identifier !== ref) throw new StapleError("conflict", "The task changed. Choose it again.");
+      if (store.plan().horizonIds().has(issue.id) || issue.kind === "idea") throw new StapleError("validation", "Choose a task.");
       new ExternalWork(store).adopt(issue.id, { ref: report.ref, key: report.key, url: report.url }, confirmed, "user");
       records.record(report, "Linked to existing task", issue.identifier);
       return issue.identifier;
@@ -233,6 +242,7 @@ export class IssueInbox {
 
   private async observe(source: Enabled, item: DiscoveredIssue, signal: AbortSignal) {
     const { store, policy, records, target, slug } = source;
+    signal.throwIfAborted();
     const first = records.observe(target.key, policy, item);
     if (!first || !item.discovery.active || policy.mode !== "auto" || !policy.automaticTarget ||
         policy.selected?.includes(item.ref.id) || Date.parse(item.discovery.openedAt) <= Date.parse(policy.effective)) return;
@@ -245,10 +255,15 @@ export class IssueInbox {
     }
     const report = summarize(item);
     try {
+      this.check(source);
       const detail = await this.read(source, report, signal);
       signal.throwIfAborted();
       this.check(source);
       // Shared rules require recent sync and the same authority after the asynchronous read.
+      if (policy.route === "everywhere" && receivingPeers(store, target.key, this.registry()).length + 1 < (policy.destinations ?? 1)) {
+        records.record(report, "Destination unavailable · review manually");
+        return;
+      }
       const synced = readSyncState(store.db)?.lastSyncAt;
       if (records.access().shared && (!synced || !(Date.now() - Date.parse(synced) < 120_000))) {
         records.record(report, "Sync overdue · review manually");
@@ -276,8 +291,23 @@ export class IssueInbox {
     }
   }
 
+  /** Only the reader that can see all participating workspaces publishes the suppression bit. */
+  reconcile() {
+    const handles = this.registry();
+    for (const { store, target, records, policy } of this.sources()) {
+      if (policy?.route !== "everywhere" || !policy.receives || records.access().current !== policy.reader) continue;
+      const peers = receivingPeers(store, target.key, handles);
+      if (peers.length + 1 < (policy.destinations ?? 1)) continue;
+      for (const item of records.reports(target.key)) {
+        const id = externalResourceId(item.ref);
+        records.suppress(target.key, policy, id, peers.some(h => linked(h.store, id)));
+      }
+    }
+  }
+
   jobs(): RefreshJob[] {
     this.initialize();
+    this.reconcile();
     const groups = new Map<string, Enabled[]>();
     for (const source of this.sources()) {
       const { policy, records, target } = source;
@@ -303,12 +333,15 @@ export class IssueInbox {
     return {
       key: JSON.stringify([target.key, connection, audience]), connection, activation,
       page: async (updatedSince, cursor, signal) => {
+        signal.throwIfAborted();
+        for (const source of group) this.check(source);
         reader ??= this.ops.reader(connection);
         if (!cursor) for (const s of group) {
           if (!s.policy.selected?.length) continue;
           const known = new Set(s.records.reports(target.key).map(r => r.ref.id));
           for (const id of s.policy.selected) {
             if (known.has(id)) continue;
+            this.check(s);
             const { providerId, host, scopeId, containerId } = target;
             const item = await reader.read({ providerId, host, scopeId, containerId, kind: "issue", id }, { signal }).catch(error => {
               if (signal.aborted || error instanceof StapleError && ["rate_limited", "auth"].includes(error.code)) throw error;
@@ -324,6 +357,7 @@ export class IssueInbox {
           }
         }
         const activatedAt = group.some(s => s.policy.selected?.length) ? new Date(0).toISOString() : activation;
+        for (const source of group) this.check(source);
         const result = await discoverIssuePage(reader, target, { activatedAt, updatedSince, cursor }, { signal });
         signal.throwIfAborted();
         for (const source of group) {

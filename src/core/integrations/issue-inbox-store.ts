@@ -44,6 +44,7 @@ const instant = z.string().datetime({ offset: true });
 export const settingsSchema = z.object({
   reader: text, mode: z.enum(["off", "show", "auto"]), label: z.string().trim().max(128).optional(),
   route: z.enum(["single", "independent", "everywhere"]).optional(),
+  destinations: z.number().int().positive().optional(),
   receives: z.boolean().optional(), automaticTarget: z.boolean().optional(),
   selected: z.array(z.string().regex(/^[1-9]\d{0,9}$/)).max(4).optional(),
 }).strict();
@@ -94,6 +95,18 @@ export class InboxRecords {
         this.store.journal.record({ entity: "setting", entityId: "incoming." + key, verb: "update", payload: { value }, actor: "issue-inbox" });
       }
     });
+  }
+  retire(key: string) {
+    const previous = this.config(key);
+    if (!previous) return;
+    const access = this.access();
+    if (!access.shared) {
+      this.store.stmt("DELETE FROM meta WHERE key=?").run("local:incoming.config." + sourceId(key));
+      return;
+    }
+    if (!access.owner) throw new StapleError("forbidden", "Ask an owner to remove a source with shared issue settings.");
+    this.put("config." + sourceId(key), { reader: previous.reader, mode: "off", receives: false,
+      revision: randomUUID(), generation: randomUUID(), activation: previous.activation, effective: new Date().toISOString() });
   }
   hasPolicy(key: string) {
     return !!this.store.stmt("SELECT 1 FROM meta WHERE key=?").get(this.prefix() + "config." + sourceId(key));
@@ -165,6 +178,13 @@ export class InboxRecords {
   publish(key: string, config: SourcePolicy, item: IssueSummary) {
     this.assertReader(key, config);
     this.put(this.feed(key, config) + externalResourceId(item.ref), reportSchema.parse(item));
+  }
+  suppressed(key: string, config: SourcePolicy, id: string) {
+    return this.get(this.feed(key, config) + "linked." + id, z.boolean()) === true;
+  }
+  suppress(key: string, config: SourcePolicy, id: string, suppressed: boolean) {
+    this.assertReader(key, config);
+    if (suppressed !== this.suppressed(key, config, id)) this.put(this.feed(key, config) + "linked." + id, suppressed);
   }
   heartbeat(key: string, config: SourcePolicy, state: z.infer<typeof freshness>["state"]) {
     this.assertReader(key, config);

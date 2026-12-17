@@ -16,7 +16,7 @@ import { InlineError } from "@/settings/form/primitives";
 interface Preview {
   digest: string | null;
   item: ExternalItem | null;
-  tasks: Pick<Issue, "identifier" | "title" | "status">[];
+  tasks: Pick<Issue, "id" | "identifier" | "title" | "status">[];
   candidates: string[];
   truncated: boolean;
 }
@@ -85,7 +85,7 @@ function ReportDrawer({ report, close, complete }: {
     setBusy(true);
     setError("");
     try {
-      const result = await integrationWrite<{ task?: string; revision?: string }>({ action, digest: data?.digest, id: incoming.id, ref: selection, confirmed: true, requestKey }, row.workspace);
+      const result = await integrationWrite<{ task?: string; revision?: string }>({ action, digest: data?.digest, id: incoming.id, ref: selection, taskId: target?.id, confirmed: true, requestKey }, row.workspace);
       complete(row, result.task, result.revision);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }

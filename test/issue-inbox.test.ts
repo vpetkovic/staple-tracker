@@ -183,8 +183,8 @@ it("offers a summary without provider access, shared Ignore and Undo and a confi
   inbox.ignore("alpha", id, false, inbox.activity("alpha").find(a => a.ignored)!.revision);
   expect(counts()).toEqual([1]);
   const task = store.createIssue({ title: "Local work", createdBy: "a" });
-  expect(() => inbox.link("alpha", id, task.identifier, false)).toThrow();
-  inbox.link("alpha", id, task.identifier, true);
+  expect(() => inbox.link("alpha", id, task.identifier, false, task.id)).toThrow();
+  inbox.link("alpha", id, task.identifier, true, task.id);
   expect(counts()).toEqual([0]);
 });
 
@@ -211,7 +211,7 @@ it("rejects an unseen edit, a stale Undo, a horizon and a closed issue", async (
   const shown = await inbox.preview("alpha", id);
   expect(shown.tasks).toEqual([]);
   const horizon = [...store.plan().horizonIds()][0]!;
-  expect(() => inbox.link("alpha", id, horizon, true)).toThrow();
+  expect(() => inbox.link("alpha", id, store.getIssue(horizon).identifier, true, horizon)).toThrow();
   issue.body = "New private text";
   await expect(inbox.create("alpha", id, "first", shown.digest!)).rejects.toThrow(/changed/);
   const old = inbox.ignore("alpha", id, true);
@@ -284,4 +284,43 @@ it("does not reset a rule when another workspace saves an independent policy", (
   const before = inbox.sources()[0]!.policy;
   inbox.configure("beta", key, { mode: "show", reader: "local", route: "independent" });
   expect(inbox.sources()[0]!.policy).toEqual(before);
+});
+
+it("shares suppression as a boolean with members who only have the receiving workspace", async () => {
+  const { inbox, refresh, handles, store, issue } = setup();
+  inbox.configure("alpha", key, { mode: "show", reader: "local", route: "everywhere" });
+  await refresh.refresh();
+  const beta = handles[1]!.store;
+  const task = store.createIssue({ title: "Never disclose", createdBy: "a" });
+  store.externalLinks().link(task.id, issue, "a");
+  await refresh.refresh();
+  expect(pendingReports(beta)).toEqual([]);
+  const values = JSON.stringify(beta.db.prepare("SELECT value FROM meta WHERE key GLOB '*incoming.*'").all());
+  expect(values).not.toContain(task.identifier);
+  expect(values).not.toContain(task.title);
+  store.externalLinks().unlink(task.id, externalResourceId(issue.ref), "a");
+  await refresh.refresh();
+  expect(pendingReports(beta)).toHaveLength(1);
+});
+
+it("does not contact a provider when a queued source has since been disabled", async () => {
+  const { inbox, adapter } = setup(1);
+  inbox.configure("alpha", key, { reader: "local", mode: "show", selected: ["386"] });
+  const job = inbox.jobs()[0]!;
+  inbox.configure("alpha", key, { reader: "local", mode: "off" });
+  await expect(job.page(job.activation, undefined, new AbortController().signal)).rejects.toThrow();
+  expect(adapter.readIssue).not.toHaveBeenCalled();
+  expect(adapter.searchIssues).not.toHaveBeenCalled();
+});
+
+it("retires the old automatic rule on unmap and checks task identity in addition to its number", async () => {
+  const { store, inbox, refresh, issue } = setup(1);
+  inbox.configure("alpha", key, { mode: "auto", reader: "local", label: "bug" });
+  store.resetSetting("integrations.repositories", "a");
+  store.setSetting("integrations.repositories", key, "a");
+  await refresh.refresh();
+  expect(inbox.sources()[0]!.policy?.mode).toBe("show");
+  const a = store.createIssue({ title: "First", createdBy: "a" });
+  const b = store.createIssue({ title: "Other", createdBy: "a" });
+  expect(() => inbox.link("alpha", externalResourceId(issue.ref), a.identifier, true, b.id)).toThrow(/changed/);
 });
