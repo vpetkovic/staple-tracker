@@ -1,0 +1,100 @@
+import { it, expect, vi, afterEach } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { initWorkspace } from "../src/core/workspace.js";
+import { IssueInbox, pendingReports } from "../src/core/integrations/issue-inbox.js";
+import { IntegrationOperations } from "../src/core/integrations/operations.js";
+import { IssueRefresh } from "../src/core/integrations/issue-refresh.js";
+import { externalResourceId } from "../src/core/integrations/link-store.js";
+import type { ExternalItem, IntegrationAdapter } from "../src/core/integrations/contracts.js";
+
+const original = process.env.STAPLE_HOME;
+const clean: Array<() => void> = [];
+afterEach(() => {
+  clean.splice(0).reverse().forEach(fn => fn());
+  if (original) process.env.STAPLE_HOME = original;
+  else delete process.env.STAPLE_HOME;
+});
+const key = "github.com/12";
+function setup(count = 2) {
+  const home = process.env.STAPLE_HOME = mkdtempSync(join(tmpdir(), "routing-"));
+  clean.push(() => rmSync(home, { recursive: true, force: true }));
+  const handles = ["alpha", "beta"].slice(0, count).map(slug => {
+    const { store } = initWorkspace({ global: true, slug });
+    clean.push(() => store.db.close());
+    store.setSetting("integrations.repositories", key, "a");
+    return { slug, store };
+  });
+  const scope = { providerId: "github", host: "github.com", scopeId: "host" };
+  const at = new Date(Date.now() + 1000).toISOString();
+  const issue: ExternalItem = {
+    ref: { ...scope, kind: "issue", containerId: "12", id: "1" }, key: "example/app#1", title: "Lost report",
+    status: null, body: "Description", url: "https://github.com/example/app/issues/1", fetchedAt: at,
+    discovery: { active: true, openedAt: at, labels: ["bug"] },
+  };
+  const adapter: IntegrationAdapter = {
+    scope, connection: { id: "gh", mode: "cli" }, label: "Demo",
+    listContainers: async () => ({ items: [], nextCursor: null }), readContainer: async () => null,
+    validate: async () => ({ state: "ready", identity: { login: "a" } }), resolve: async () => issue,
+    searchIssues: vi.fn(async () => ({ items: [issue], nextCursor: null })), readIssue: vi.fn(async () => issue),
+  };
+  const ops = new IntegrationOperations(null, { home, factories: new Map([["github:cli", () => adapter]]) });
+  ops.connections.save({ id: "gh", mode: "cli", providerId: "github", host: "github.com", account: "a" });
+  const inbox = new IssueInbox(() => handles, ops);
+  const refresh = new IssueRefresh(home, () => inbox.jobs());
+  const counts = () => handles.map(h => pendingReports(h.store, handles).length);
+  return { inbox, refresh, counts, handles, adapter, issue, store: handles[0]!.store };
+}
+
+it("retains ambiguous activation, asks for a receiver and reads once across destinations", async () => {
+  const { inbox, refresh, counts, adapter } = setup();
+  await refresh.refresh();
+  expect(counts()).toEqual([0, 0]);
+  expect(adapter.searchIssues).not.toHaveBeenCalled();
+  inbox.configure("alpha", key, { mode: "show", reader: "local", route: "single", destination: "beta" });
+  await refresh.refresh();
+  expect(counts()).toEqual([0, 1]);
+  inbox.configure("alpha", key, { mode: "show", reader: "local", route: "independent" });
+  await refresh.refresh();
+  expect(counts()).toEqual([1, 1]);
+  expect(adapter.searchIssues).toHaveBeenCalledTimes(2);
+});
+
+it.each(["independent", "everywhere"] as const)("reconciles all link paths and native terminal states in %s mode", async route => {
+  const { inbox, store, refresh, issue, counts } = setup();
+  inbox.configure("alpha", key, { mode: "show", reader: "local", route });
+  await refresh.refresh();
+  const work = store.createIssue({ title: "Local", createdBy: "a" });
+  store.externalLinks().link(work.id, issue, "a");
+  expect(counts()).toEqual([0, route === "everywhere" ? 0 : 1]);
+  store.externalLinks().unlink(work.id, externalResourceId(issue.ref), "a");
+  expect(counts()).toEqual([1, 1]);
+  issue.discovery!.active = false;
+  await refresh.refresh();
+  expect(counts()).toEqual([0, 0]);
+  issue.discovery!.active = true;
+  await refresh.refresh();
+  expect(counts()).toEqual([1, 1]);
+});
+
+it("does not publish when a mapping is removed during an active read", async () => {
+  const { refresh, store, adapter, issue, counts } = setup(1);
+  adapter.searchIssues = async () => {
+    store.resetSetting("integrations.repositories", "a");
+    return { items: [issue], nextCursor: null };
+  };
+  await refresh.refresh();
+  store.setSetting("integrations.repositories", key, "a");
+  expect(counts()).toEqual([0]);
+});
+
+it("preserves the receiver when disabling another source and keeps the nominated automatic target", async () => {
+  const { inbox } = setup();
+  inbox.configure("alpha", key, { mode: "show", route: "single", destination: "beta", reader: "local" });
+  inbox.configure("alpha", key, { mode: "off", reader: "local" });
+  expect(inbox.jobs()).toHaveLength(1);
+  inbox.configure("beta", key, { mode: "auto", route: "everywhere", label: "bug", destination: "beta", reader: "local" });
+  inbox.configure("alpha", key, { mode: "show", route: "everywhere", reader: "local" });
+  expect(inbox.sources().find(s => s.slug === "beta")?.policy?.automaticTarget).toBe(true);
+});

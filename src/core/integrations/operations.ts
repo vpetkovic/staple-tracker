@@ -183,7 +183,7 @@ export class IntegrationOperations {
   private scope(c:IntegrationCommand):SearchScope {
     return resolveScope({slug:this.store.slug,store:this.store},this.workspaces(),c.allWorkspaces===true,this.connections.list(),this.names);
   }
-  private reader(connectionId:string):IntegrationReader {
+  reader(connectionId:string):IntegrationReader {
     const config=this.connections.resolve(connectionId);
     if (!config) throw new StapleError("not_found","Configure this provider connection on the machine running Staple");
     this.used=config;
