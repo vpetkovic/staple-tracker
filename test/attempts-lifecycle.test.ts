@@ -209,7 +209,7 @@ describe("how an attempt opens", () => {
   it("refuses what an agent cannot report: a session with no harness, a bad account, a failed checkout", () => {
     const issue = store.createIssue({ title: "Refused" });
     expect(refusal(() => store.checkoutIssue(issue.id, "a", undefined, { attempt: { harnessSession: "s" } })).code).toBe("validation");
-    expect(refusal(() => store.checkoutIssue(issue.id, "a", undefined, { attempt: { harness: "gemini" } })).code).toBe("validation");
+    expect(refusal(() => store.checkoutIssue(issue.id, "a", undefined, { attempt: { harness: "bad id" } })).code).toBe("validation");
     expect(refusal(() => store.checkoutIssue(issue.id, "a", undefined, { attempt: { account: "Personal Max" } })).code).toBe("validation");
     expect(refusal(() => store.checkoutIssue(issue.id, "a", undefined, { attempt: { outcome: "failed", reason: "x" } })).code).toBe("validation");
     expect(attempts(issue.id)).toEqual([]);

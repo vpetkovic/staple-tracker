@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a hub database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008, 009. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -178,4 +178,15 @@ CREATE TABLE thread_items (
 );
 
 CREATE UNIQUE INDEX thread_items_order_uq ON thread_items(collection_key, seq);
+
+CREATE TABLE acp_usage (
+  session_ref TEXT PRIMARY KEY,
+  harness TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  context TEXT,
+  cost TEXT,
+  last_turn TEXT,
+  reported_turns INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER
+);
 `;

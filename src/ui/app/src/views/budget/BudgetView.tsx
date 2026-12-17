@@ -480,6 +480,32 @@ export interface RefreshState {
   readonly finishedAt: number | null;
 }
 
+function SessionUsage({ sessions }: { sessions: NonNullable<BudgetPayload["acpSessions"]> }) {
+  const number = new Intl.NumberFormat("en-US");
+  const tokens = (value: number | null) => value === null ? "unknown" : number.format(value);
+  return (
+    <section aria-label="ACP sessions" className="space-y-2">
+      <h3 className="font-semibold">Recent ACP sessions</h3>
+      <p className="text-label text-text-secondary">Agent readings on this computer. Context shows how much of the conversation fits in the model’s window. Subscription limits are tracked separately.</p>
+      <ul className="divide-y divide-border rounded-xl border border-border bg-surface-raised text-label">
+        {sessions.map((row) => (
+          <li key={row.sessionRef} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <p className="break-all font-semibold">{row.harness}</p>
+              <p className="text-text-secondary">{row.sessionRef.slice(0, 8)} · <time dateTime={row.observedAt}>{clockText(row.observedAt)}</time></p>
+            </div>
+            <div className="flex flex-wrap gap-x-4 tabular-nums">
+              {row.totalTokens !== null && <span>{number.format(row.totalTokens)} tokens in {row.reportedTurns} reported {row.reportedTurns === 1 ? "turn" : "turns"}</span>}
+              {row.context && <span>Context {tokens(row.context.used)} / {tokens(row.context.size)}</span>}
+              {row.cost && <span>{row.cost.amount} {row.cost.currency}</span>}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** The whole view, from one payload and the seconds the page has held it. */
 export function BudgetReportView({
   view,
@@ -496,6 +522,8 @@ export function BudgetReportView({
 }) {
   const absent = machineAbsentText(view);
   const unsafe = view.accounts.flatMap((account) => account.limits).filter((limit) => limit.pressure.state === "unsafe").length;
+  const sessions = view.acpSessions?.length ? <SessionUsage sessions={view.acpSessions} /> : null;
+  if (absent && sessions) return sessions;
   if (absent) {
     // Nothing is collected on this computer: the page is its empty state, and nothing else.
     return (
@@ -587,6 +615,7 @@ export function BudgetReportView({
           </p>
         </ShowDetails>
       </header>
+      {sessions}
       {view.accounts.map((account) => (
         <AccountSection
           key={`${account.provider}:${account.accountRef}`}

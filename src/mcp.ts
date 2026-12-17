@@ -1061,6 +1061,10 @@ type _ComparePlansShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<type
  * scalar on the entity and genuinely answers "what is a 30m task I could take".
  */
 const timingField = {
+  predictionsAtStart: z.object({
+    estimateSeconds: z.number().positive().nullable(),
+    forecastSeconds: z.number().positive().nullable(),
+  }).optional().describe("Completed leaf only. Predictions saved at first worker checkout, null when unavailable. Compare with exact timing.workSeconds."),
   timing: z.object(timingShape).describe("Estimate vs actual for this issue, derived at read time"),
   childrenTiming: z
     .record(z.string(), z.object(timingShape))
@@ -2057,7 +2061,7 @@ server.registerTool(
           comment: input.comment,
         },
         actor,
-        attemptOptionsFromInput(input),
+        attemptOptionsFromInput(input, server.server.getClientVersion()?.name),
       );
       notifyHubIfResolved(store, input.ref, input.status);
       return withAttemptResult(store, {
@@ -2271,7 +2275,7 @@ server.registerTool(
       const issue = store.checkoutIssue(ref, requireActor(actor, agent), expected_statuses as IssueStatus[] | undefined, {
         stealIfIdleSeconds: steal_if_idle_seconds,
         overrideReason: override_reason,
-        attempt: attemptOptionsFromInput(attempt),
+        attempt: attemptOptionsFromInput(attempt, server.server.getClientVersion()?.name),
       });
       // A re-claim follows too: another conversation may be resuming the work, and a retry in
       // this one finds the item held and adds nothing.
@@ -2353,7 +2357,7 @@ server.registerTool(
     run(() => {
       const store = storeFor(ws);
       const who = requireActor(actor);
-      const attempt = recordAttemptEvent(store, ref, who, input);
+      const attempt = recordAttemptEvent(store, ref, who, input, server.server.getClientVersion()?.name);
       // A milestone is the protocol's moment to checkpoint: remind a holder whose worklog is not current.
       return input.event === "milestone" ? { ...(attempt as object), ...worklogNudge(store, ref, who) } : attempt;
     }),

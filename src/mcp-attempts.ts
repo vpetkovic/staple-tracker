@@ -4,6 +4,8 @@
  * `record_attempt_event` tool. Each calls the same store method the CLI does
  * (`src/commands/attempt.ts`), so the two cannot disagree.
  */
+import { agentName, bridgeIdentity } from "./core/acp.js";
+import { HARNESS_PATTERN, sessionRefOf } from "./core/telemetry/formats.js";
 import { z } from "zod";
 import type { WorkspaceStore } from "./core/store.js";
 import type { AttemptOptions } from "./core/telemetry/attempts.js";
@@ -21,7 +23,8 @@ export const attemptOpenFields = {
     .describe(
       "Your harness session id: the Claude Code session id, or for Codex the rollout's session_meta id (the rollout file name's tail). Stored only hashed with the harness name, the same hash a budget sample from that session carries. Needs `harness`.",
     ),
-  harness: z.enum(["claude_code", "codex", "other"]).optional().describe("Which agent harness is doing the work."),
+  harness: z.string().regex(HARNESS_PATTERN).optional().describe("Agent id, e.g. claude_code, codex, gemini, opencode or a local ACP id."),
+  provider: z.string().optional().describe("Billing provider slug for account, e.g. google. May differ from the agent."),
   model: z.string().optional().describe("The model doing the work, as the harness names it."),
   account: z
     .string()
@@ -50,16 +53,26 @@ export function attemptOptionsFromInput(input: {
   harness_session?: string;
   harness?: string;
   model?: string;
+  provider?: string;
   account?: string;
   attempt_idempotency_key?: string;
   outcome?: string;
   reason?: string;
-}): AttemptOptions | undefined {
+}, clientName?: string): AttemptOptions | undefined {
   refuseRole(input.role);
+  const bridge = clientName === undefined ? undefined : bridgeIdentity(process.env);
+  const harness = input.harness ?? bridge?.harness ?? agentName(clientName);
+  const same = bridge && bridge.harness === harness &&
+    (input.harness_session === undefined || sessionRefOf(bridge.harness, input.harness_session) === bridge.sessionRef) ? bridge : undefined;
+  const billing = same && (input.account === undefined || input.account === same.account) &&
+    (input.provider === undefined || input.provider === same.provider) ? same : undefined;
   const options: AttemptOptions = {
+    ...(billing ? { account: billing.account, provider: billing.provider } : {}),
+    ...(same ? { sessionRef: same.sessionRef, model: same.model } : {}),
     ...(input.harness_session !== undefined ? { harnessSession: input.harness_session } : {}),
-    ...(input.harness !== undefined ? { harness: input.harness } : {}),
+    ...(harness !== undefined ? { harness } : {}),
     ...(input.model !== undefined ? { model: input.model } : {}),
+    ...(input.provider !== undefined ? { provider: input.provider } : {}),
     ...(input.account !== undefined ? { account: input.account } : {}),
     ...(input.attempt_idempotency_key !== undefined ? { idempotencyKey: input.attempt_idempotency_key } : {}),
     ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
@@ -90,6 +103,7 @@ export const recordAttemptEventInput = {
   harness: attemptOpenFields.harness,
   model: attemptOpenFields.model,
   account: attemptOpenFields.account,
+  provider: attemptOpenFields.provider,
   attempt_idempotency_key: attemptOpenFields.attempt_idempotency_key,
   reason: z.string().optional(),
   label: z.string().optional().describe("The milestone's one-line label."),
@@ -114,13 +128,15 @@ export function recordAttemptEvent(
     harness_session?: string;
     harness?: string;
     model?: string;
+    provider?: string;
     account?: string;
     attempt_idempotency_key?: string;
   },
+  clientName?: string,
 ): unknown {
   if (input.event === "open") {
     const { role, event: _event, reason: _reason, label: _label, comment_id: _comment, document_key: _key, document_revision: _revision, attempt_id: _id, ...reported } = input;
-    return store.openOrchestratorAttempt(ref, actor, role, attemptOptionsFromInput(reported) ?? {});
+    return store.openOrchestratorAttempt(ref, actor, role, attemptOptionsFromInput(reported, clientName) ?? {});
   }
   if (input.event === "end") return store.endOrchestratorAttempt(ref, actor, input.role, input.attempt_id);
   return store.recordAttemptEvent(ref, input.event, actor, {

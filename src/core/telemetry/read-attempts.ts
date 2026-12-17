@@ -12,6 +12,7 @@ import { StapleError, nowIso } from "../types.js";
 import { openedHere, transitionsOf, type AttemptTransition } from "./attempt-records.js";
 import { resumeGapsOf, viewsOfIssue, type AttemptView } from "./attempt-derive.js";
 import { inferredEndsOf, issueEffort } from "./effort.js";
+import { readAcpUsage, type AcpUsage } from "./acp-usage.js";
 import { attemptBurn, type AttemptBurn } from "./read-budget.js";
 import { qualifyAttempts, type QualifiedAttempt } from "./attempt-quality.js";
 import { stmt } from "../db.js";
@@ -139,6 +140,7 @@ export interface AttemptDetail {
   readonly transitions: TelemetryPage<AttemptTransition>;
   readonly chain: ChainEntry[];
   readonly burn: AttemptBurn;
+  readonly acpSessions?: AcpUsage[];
 }
 
 const transitionKey = (transition: AttemptTransition): KeysetPosition => ({ at: transition.at, id: transition.id });
@@ -204,10 +206,15 @@ export function attemptDetail(
       resumeGapSeconds: resumeGaps.get(view.id) ?? null,
     }));
 
+  const local = openedHere(db, attempt, context.device);
   const burn = attemptBurn(context.home, attempt, {
-    openedHere: openedHere(db, attempt, context.device),
+    openedHere: local,
     transitions: all,
     now,
   });
-  return { attempt: qualifyAttempts(db, row.issue_id, [attempt])[0]!, transitions, chain, burn };
+  const refs = [attempt.harness?.sessionRef, ...all.filter((t) => t.kind === "attempt_session_added").map((t) => t.detail?.sessionRef)]
+    .filter((ref): ref is string => typeof ref === "string");
+  const sessions = local ? readAcpUsage(context.home, refs) : [];
+  return { attempt: qualifyAttempts(db, row.issue_id, [attempt])[0]!, transitions, chain, burn,
+    ...(sessions.length ? { acpSessions: sessions } : {}) };
 }

@@ -779,3 +779,34 @@ describe("the fixture session list the real-home guard hashes", () => {
     expect([...used].filter((id) => !FIXTURE_SESSION_IDS.includes(id))).toEqual([]);
   });
 });
+
+describe("provider account reports", () => {
+  const report = { source: "provider", account: "team", provider: "google", harness: "gemini",
+    harnessSession: "sensitive-session", used: 11.5, observedAt: T0, limitKey: "daily", windowSeconds: 86400, resetsAt: iso(FIVE_HOUR_RESET) } as const;
+  it("requires consent, keeps provider time on replay, and stores only a session hash", () => {
+    expect(refusal(() => ingestBudget(report, { home, operator: true })).detail).toMatchObject({ reason: "capture_disabled" });
+    optIn();
+    expect(ingest(report, after(T0, 60)).storedCount).toBe(1);
+    expect(ingest(report, after(T0, 600)).storedCount).toBe(0);
+    expect(samples()).toMatchObject([{ provider: "google", observedAt: T0, observedAtSource: "provider", windowSeconds: 86400,
+      source: { kind: "provider_report" }, sessionRef: expect.stringMatching(/^[0-9a-f]{16}$/), usedPercent: 11.5 }]);
+    expect(JSON.stringify(samples())).not.toContain("sensitive-session");
+  });
+
+  it("keeps equal observations on identically labelled accounts from different providers", () => {
+    optIn();
+    for (const provider of ["google", "github"]) {
+      expect(ingest({ ...report, provider, harnessSession: undefined }, T0).storedCount).toBe(1);
+    }
+    expect(samples().map((s) => s.provider).sort()).toEqual(["github", "google"]);
+  });
+
+  it("rejects invalid measurements, future times and ambiguous sessions before writing", () => {
+    optIn();
+    for (const change of [{ harness: undefined }, { windowSeconds: 1.2 }, { observedAt: after(T0, 5) },
+      { resetsAt: "5h" }, { used: -1 }, { provider: undefined }, { account: undefined }]) {
+      expect(refusal(() => ingest({ ...report, ...change }, T0)).code).toBe("validation");
+    }
+    expect(samples()).toEqual([]);
+  });
+});

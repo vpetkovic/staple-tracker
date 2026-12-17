@@ -66,13 +66,14 @@ export function registerTelemetryReadTools(
     "get_attempt",
     {
       description:
-        "One execution attempt by its id (the `id` of an attempt from list_attempts, get_task or a write's `attempt`): the attempt as it reads, its transitions (bounded, oldest first; limit and cursor page them), its `chain` (the attempts linked by resumesAttemptId, oldest first: every interruption boundary of one piece of work) and its `burn`: per limit of its provider account, the high-water usage delta over the attempt from THIS machine's budget samples, with `attribution` sole_known or shared (null with a reason when a concurrency count is unknown); `lowerBound` true means the burn is at least that much. A window with no reading inside the attempt counts as unknown (stale). Burn is null with a reason in `missing` when it cannot be known (no_provider_binding, not_on_this_device, no_sample_yet, source_unavailable, sliding_window), never 0. Same payload as `staple attempt <id> --json`.",
+        "One execution attempt by its id (the `id` of an attempt from list_attempts, get_task or a write's `attempt`): the attempt as it reads, its transitions (bounded, oldest first; limit and cursor page them), its `chain` (the attempts linked by resumesAttemptId, oldest first: every interruption boundary of one piece of work) and its `burn`: per limit of its provider account, the high-water usage delta over the attempt from THIS machine's budget samples, with `attribution` sole_known or shared (null with a reason when a concurrency count is unknown); `lowerBound` true means the burn is at least that much. A window with no reading inside the attempt counts as unknown (stale). Burn is null with a reason in `missing` when it cannot be known (no_provider_binding, not_on_this_device, no_sample_yet, source_unavailable, sliding_window), never 0. Optional acpSessions are session-wide context, cumulative cost and observed turn tokens, independent of account burn. Same payload as `staple attempt <id> --json`.",
       inputSchema: { attempt_id: z.string().describe("The attempt's id (a UUID)."), limit, cursor, ws: wsSchema },
       outputSchema: {
         attempt: z.record(z.string(), z.unknown()),
         transitions: z.object(pageShape),
         chain: z.array(z.record(z.string(), z.unknown())),
         burn: z.record(z.string(), z.unknown()),
+        acpSessions: z.array(z.record(z.unknown())).optional(),
       },
       annotations: { title: "Get attempt", ...READ },
     },

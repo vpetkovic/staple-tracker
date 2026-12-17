@@ -8,11 +8,26 @@ how much of that window is used). This page describes their identifiers, fields,
 units, timestamps, lifecycle, provenance and missingness, and the surfaces that
 write and read them.
 
+The [ACP bridge](../docs/connect-your-agent.md#use-an-installed-acp-agent)
+also keeps local session measurements in `hub.db` (`acp_usage`, migration
+009) when capture is enabled. Session setup creates a temporary link in the
+Staple home with the hashed reference and attempt defaults. The bridge removes
+it on session close or normal exit. A hard kill can leave a link behind.
+A new session setup always generates a new link key.
+
+ACP `usage_update` replaces the latest context and any reported cumulative
+cost. V1 prompt results and v2 idle updates contribute their reported
+`totalTokens` once per observed completion. The last breakdown preserves
+optional cache and reasoning fields. Summing those categories again would
+overcount. The bridge ignores replayed completions without an outstanding
+prompt. `acp usage` and the optional `acpSessions` on an attempt read these
+session-wide values. Only account-limit readings enter budget forecasts.
+
 ## In brief
 
 - **Attempts** open and end as side effects of the claim verbs: `checkout`
   (MCP `checkout_task`), `status`/`done` (`update_task`) and `release`
-  (`release_task`). Pass `--harness`, `--harness-session`, `--model` and
+  (`release_task`). Pass `--harness`, `--harness-session`, `--model`, `--provider` and
   `--account` to say which harness and account did the work.
 - An agent reports on the attempt it holds with `staple attempt
   pause|resume|milestone|heartbeat|interrupt` (MCP `record_attempt_event`). A coordinator
@@ -23,9 +38,9 @@ write and read them.
   (MCP `get_attempt`). The web UI's task detail shows them on its Analytics tab.
 - **Limit windows and budget samples** are machine-local, in the staple home's
   `hub.db`, and never replicate. Capture is off until `staple budget capture on`
-  and `staple budget bind`, or the single consent `staple budget setup --yes`.
+  with an explicit account or binding, or the single consent `staple budget setup --yes`.
 - Readings arrive through `staple budget ingest` (the Claude Code status line, a
-  Codex rollout file, or a typed reading; MCP `record_budget_sample`), through
+  Codex rollout file, a provider report or a typed reading; MCP `record_budget_sample`), through
   `staple budget collect` (the Codex watcher), and, with its own consent, through
   live polling of the provider's usage endpoint (`staple budget live on --yes`).
 - Read budget with `staple budget` (MCP `get_budget`, `GET /api/budget`),
@@ -173,7 +188,7 @@ Stored fields:
 | `endedAtSource` | `mutation` (the time of the ending mutation) or `last_activity` (an inferred end, dated at the agent's last activity rather than at the moment somebody noticed). |
 | `deviceId` | The sync device that opened the attempt, or `null` on an unconnected workspace. |
 | `claim` | `scope` (`local`, `lease` or `none`) and the lease's `fencingToken` when `scope` is `lease`, copied at open for correlation only. It proves nothing: the service checks fencing tokens on lease renew and release, not on push. `none` means the attempt was opened by a status write with no claim. |
-| `harness` | Optional and self-reported by the agent: harness `name` (a closed set: `claude_code`, `codex`, `other`), `version`, a hashed `sessionRef` ([Privacy](#privacy)) and `model`. `null` when not supplied, with a `missing` entry. Later harness sessions on the same attempt arrive as `attempt_session_added` transitions. |
+| `harness` | Optional agent metadata from a report, ACP session or recognized MCP client. Harness `name` is a stable id such as `claude_code`, `codex` or `opencode`, alongside `version`, a hashed `sessionRef` ([Privacy](#privacy)) and `model`. `null` when not supplied, with a `missing` entry. Later harness sessions on the same attempt arrive as `attempt_session_added` transitions. |
 | `providerBinding` | Which provider account the attempt spends from: `{provider, accountRef, source}`, where `source` is `flag` (passed explicitly) or `machine_binding` (resolved from the [source binding](#source-bindings-produce-the-account)). `null` when neither applies. The join key to limit windows. |
 | `estimateAtStart` | A reading of the issue's effective plan at open. See [The estimate reading](#the-estimate-reading). |
 | `idempotencyKey` | Optional retry key on the opening write, as on `new`. |
@@ -206,8 +221,21 @@ relate (`workSeconds` sums worker attempts); both stay derivable.
 
 `estimateAtStart` records what the issue's effective plan was when the attempt
 opened: `timing.subtreePlan.estimatedSeconds` and its `source` (`own`,
-`descendants`, `none`). It is a reading of the existing field at an instant,
-never written back, never used as the plan and never shown as an estimate.
+`descendants`, `none`). The reading stays fixed when the current plan changes.
+
+On a leaf’s first worker checkout, an own estimate and a calibrated point
+prediction also give the reading a `forecastSeconds` field. It holds expected
+total work in seconds from the exact calibration population at checkout,
+using the incoming model when known. A floor bound or missing prediction
+leaves the field absent. The reading travels with the attempt through sync.
+
+For a completed leaf, `show --json`, `get_task` and `/api/issue` return
+`predictionsAtStart` with `estimateSeconds` and `forecastSeconds` taken from
+that first worker reading. A missing value is null. The Time tab compares
+each positive prediction with exact `timing.workSeconds` across attempts.
+The relative error is (work − prediction) / prediction. Reopening or editing
+a task preserves the baseline. Historical forecasts are never reconstructed
+from later outcomes.
 
 It exists because the estimate is overwritten in place. `estimated_seconds`
 keeps only its newest value, and sync keeps only the newest write of a field.
@@ -913,7 +941,7 @@ Every sample says where its number came from:
 |---|---|---|
 | `method` | `observed` | The provider reported the value and staple read it verbatim. |
 | | `estimated` | A value computed from local evidence (for example, tokens against an assumed limit). Reads treat it as approximate and never as a measurement. No ingestion path in this build writes one: every source stores `observed`. |
-| `source.kind` | `claude_code_statusline`, `codex_rollout`, `usage_poll`, `operator_manual` | The ingestion path (`BudgetSourceKind` in `src/core/telemetry/formats.ts`). `usage_poll` is [live polling](#live-polling), the provider's own figure, asked for just before `observedAt`. `operator_manual` is `budget ingest --source manual`. |
+| `source.kind` | `claude_code_statusline`, `codex_rollout`, `usage_poll`, `operator_manual`, `provider_report` | The ingestion path (`BudgetSourceKind` in `src/core/telemetry/formats.ts`). `usage_poll` is [live polling](#live-polling), the provider's own figure, asked for just before `observedAt`. `operator_manual` is `budget ingest --source manual`. `provider_report` is an explicit quota observation from an adapter with capture enabled. |
 | `source.harnessVersion` | string or `null` | The harness build that produced the input, because field shapes change between builds. |
 | `source.field` | string | The path of the value inside its input. |
 | `confidence` | `high`, `medium`, `low` | Assigned by rule, never by judgement: `high` = observed through a surface its harness documents; `medium` = observed through an undocumented surface, or typed by an operator from a provider screen; `low` = estimated, or `resetsAt` derived from a relative value. |
@@ -1118,7 +1146,7 @@ that capture was running. With `observedAtSource: "capture"` it does not show a
 fresh provider observation, so coverage reports capture gaps and never presents
 heartbeats as measurements. `dedupKey` is the first 32 hex characters of
 `sha256` over the tuple `(source.kind, accountRef, limitKey, sessionRef,
-resetsAt, usedPercent, observedAt)`.
+resetsAt, usedPercent, observedAt)`. For `provider_report` only, insert `provider` immediately after `source.kind` to distinguish matching account labels and readings across providers.
 Replaying the same rollout file therefore stores nothing twice. Fork-copied lines
 never reach the key, because they are skipped, not deduplicated. Samples live
 in `hub.db`, not in the events table, so the key is a plain digest and not an
@@ -1395,7 +1423,7 @@ bound, partial, or a burn not known to be the attempt's alone; otherwise
 | Identifier | UUID v4 (`randomUUID()`) for attempts, transitions, windows and samples. Display handles (`ABC-42 attempt 3`, a window's `label`) are derived and never keys. |
 | Hash input | Every `sha256` on this page hashes UTF-8 bytes. A tuple is serialized as a compact JSON array in the order written (`JSON.stringify([...])`, no whitespace). Strings are JSON strings, instants are their ISO-8601 strings, numbers are JSON numbers exactly as stored, and a missing value is JSON `null`. A single value (a transition id) is hashed as its bare string. `sessionRef`'s `harness name + ":" + session id` is a plain string, not a tuple. |
 | Dedup key | Event keys for attempt transitions use the `ids.ts` level-triggered shape, `<kind>:<entityId>:<count>:<32 hex>` ([Lifecycle](#lifecycle)). Budget samples are not events, so their `dedupKey` is a bare 32-hex digest, the form the journal scope keys already take. |
-| Enum | Lowercase `snake_case`, a closed set per field (`harness.name` included: `claude_code`, `codex`, `other`). A value from a newer build is preserved and shown verbatim, never coerced, following the unknown-field rule in [sync.md](sync.md#the-operation-envelope). |
+| Enum | Lowercase `snake_case`, a closed set per field. The harness name is an open identifier matching `[a-z0-9][a-z0-9_.-]{0,95}`. A value from a newer build is preserved and shown verbatim, never coerced, following the unknown-field rule in [sync.md](sync.md#the-operation-envelope). |
 | `accountRef` | Operator-chosen slug, `[a-z0-9][a-z0-9-]{0,63}`. |
 
 Clocks: `startedAt`, `endedAt`, transition `at` and `recordedAt` come from the
@@ -1519,7 +1547,7 @@ and the attempt a write returns.
 | `staple attempt <attempt-id> [--limit N] [--cursor C]` | `get_attempt` | The attempt, its transitions (bounded), its `chain` and its derived burn |
 | `staple attempt pause\|resume\|milestone\|interrupt <ref> [--reason R] [-m label] [--role R \| --attempt ID]` | `record_attempt_event` | The updated attempt. `--role` or `--attempt` is required when the actor holds an attempt in each lane |
 | `staple attempt open\|end <ref> --role orchestrator` | `record_attempt_event` with `event: "open"`/`"end"`, `role: "orchestrator"` | The orchestrator attempt ([timing semantics](timing-semantics.md#the-orchestrator-lane)). The only way to set a role; `checkout`, `status`, `done`, `release` and the MCP claim tools refuse one |
-| `checkout`, `status`, `done` take optional `--harness-session`, `--harness claude_code\|codex\|other`, `--model`, `--account`, `--attempt-key K` (the attempt's idempotency key), and the claim-clearing verbs (`release`, `status`, `done`) take `--outcome failed --reason R` | the same fields on `checkout_task`, `release_task`, `update_task` (`harness_session`, `harness`, `model`, `account`, `attempt_idempotency_key`, `outcome`, `reason`) | Unchanged payloads, plus `attempt` |
+| `checkout`, `status`, `done` take optional `--harness-session`, `--harness ID`, `--model`, `--provider`, `--account`, `--attempt-key K` (the attempt's idempotency key), and the claim-clearing verbs (`release`, `status`, `done`) take `--outcome failed --reason R` | the same fields on `checkout_task`, `release_task`, `update_task` (`harness_session`, `harness`, `model`, `provider`, `account`, `attempt_idempotency_key`, `outcome`, `reason`) | Unchanged payloads, plus `attempt` |
 | `staple budget [--account A] [--reserve P]` (HTTP `GET /api/budget?account=&reserve=`) | `get_budget` | Per account, each current window with its latest sample, `status`, `missing`, and each limit's provisional [pressure](#pressure) |
 | `staple budget history --account A [--since T] [--limit N]` | `list_budget_samples` | `{items, truncated, nextCursor, coverage}` |
 | `staple budget forget <reading-id>... [--yes]` (HTTP `POST /api/budget/forget {ids, confirm?}`) | `forget_budget_samples {ids, confirm?}` | `{applied, asOf, readings, windows, limits, auditLog, warnings, note}`: without consent the [preview](#removing-a-reading), with it what was removed |
@@ -1650,7 +1678,7 @@ samples, "no change" still does not mean the provider measured again (see
   directories on this machine and stay in the staple home.
 - **Harness session ids are hashed.** `sessionRef` is the first 16 hex characters
   of `sha256(harness name + ":" + session id)`. The harness name is the
-  `harness.name` enum value. On a budget sample it comes from `source.kind`
+  `harness.name` identifier. A provider report supplies the harness alongside the session id. For native samples it comes from `source.kind`
   (`claude_code_statusline` → `claude_code`, `codex_rollout` → `codex`), so a
   sample's `sessionRef` equals the `sessionRef` of an attempt reported from the
   same session, and the two can be joined. It is enough to tell "same

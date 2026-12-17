@@ -22,6 +22,7 @@ export const ATTEMPT_OPEN_OPTIONS = {
   "harness-session": { type: "string" },
   harness: { type: "string" },
   model: { type: "string" },
+  provider: { type: "string" },
   account: { type: "string" },
   "attempt-key": { type: "string" },
 } as const;
@@ -41,6 +42,7 @@ export function attemptOptionsFrom(values: Record<string, unknown>): AttemptOpti
     ...(text("harness-session") !== undefined ? { harnessSession: text("harness-session") } : {}),
     ...(text("harness") !== undefined ? { harness: text("harness") } : {}),
     ...(text("model") !== undefined ? { model: text("model") } : {}),
+    ...(text("provider") !== undefined ? { provider: text("provider") } : {}),
     ...(text("account") !== undefined ? { account: text("account") } : {}),
     ...(text("attempt-key") !== undefined ? { idempotencyKey: text("attempt-key") } : {}),
     ...(text("outcome") !== undefined ? { outcome: text("outcome") } : {}),
@@ -81,7 +83,7 @@ const HELP = `staple attempt — report on the attempt you hold
   attempt interrupt <ref> --reason R     end the attempt as interrupted; R: provider_limit, harness_exit,
                                          operator_stop, unknown. The claim stays: resume with checkout.
   attempt open <ref> --role orchestrator open an orchestrator attempt on the issue you coordinate (usually
-                [--harness H --harness-session S --model M --account A --attempt-key K]
+                [--harness H --harness-session S --model M --account A --provider P --attempt-key K]
                                          the parent or epic). No claim, no status change; never agent work.
   attempt end <ref> --role orchestrator  end it (yielded, coordination_ended). Opening another one, or the
                                          issue resolving, also ends it at read time.
@@ -124,6 +126,7 @@ export function runAttemptCommand(rest: string[]): void {
       "harness-session": { type: "string" },
       harness: { type: "string" },
       model: { type: "string" },
+      provider: { type: "string" },
       account: { type: "string" },
       "attempt-key": { type: "string" },
     },

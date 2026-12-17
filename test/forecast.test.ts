@@ -47,12 +47,12 @@ afterEach(() => {
 });
 
 /** A leaf worked from checkout to done, commenting every 10 minutes so its work is exact. */
-function worked(minutes: number, estimate = min(60)): string {
+function worked(minutes: number, estimate = min(60), attempt?: { harness: string; model: string }): string {
   const from = clock;
   clock += minutes + 1;
   at(from);
   const issue = store.createIssue({ title: `sample ${minutes}m`, estimatedSeconds: estimate });
-  store.checkoutIssue(issue.id, "w", undefined, {});
+  store.checkoutIssue(issue.id, "w", undefined, { attempt });
   for (let m = from + 10; m < from + minutes; m += 10) (at(m), store.addComment(issue.id, "progress", "w", "agent"));
   at(from + minutes);
   store.updateIssue(issue.id, { status: "done" }, "w");
@@ -68,6 +68,17 @@ const forecast = (ref: string, minutes: number, extra: { reserve?: string } = {}
 const unit = (report: ForecastReport, ref: string) => report.completion.units.items.find((item) => item.ref === ref)!;
 
 describe("a leaf nobody has started", () => {
+  it("calibrates the selected model from work done through different ACP agents", () => {
+    for (let n = 0; n < 5; n++) {
+      worked(20, min(60), { harness: "gemini", model: "gemini-3" });
+      worked(40, min(60), { harness: "opencode", model: "deepseek-v3" });
+    }
+    at(clock);
+    const ref = store.createIssue({ title: "next", estimatedSeconds: min(120) }).identifier;
+    expect(store.forecast({ ref, model: "gemini-3" }, iso(clock), home).completion.labor.expectedSeconds).toBe(min(40));
+    expect(store.forecast({ ref, model: "deepseek-v3" }, iso(clock), home).completion.labor.expectedSeconds).toBe(min(80));
+  });
+
   it("is its own unit, forecast from the class calibrate --for reads, with draws only at the class's ratios", () => {
     fiveSamples();
     at(clock);
@@ -355,5 +366,44 @@ describe("the resampled path", () => {
     expect(Array.from({ length: 5 }, () => b())).toEqual(values);
     expect(streamSeed(FORECAST_SEED, "budget:x")).not.toBe(streamSeed(FORECAST_SEED, "completion"));
     expect(spreadOfDraws([5, 1, 4, 2, 3, 6])).toMatchObject({ mean: 3.5, p10: 1, p50: 3, p90: 5 });
+  });
+});
+
+describe("predictions at first checkout on a finished task", () => {
+  it("keeps the original model forecast and estimate across edits and later calibration", () => {
+    const attempt = { harness: "gemini", model: "gemini-3" };
+    for (let n = 0; n < 5; n++) {
+      worked(20, min(60), attempt);
+      worked(40, min(60), { harness: "opencode", model: "deepseek-v3" });
+    }
+    at(clock);
+    const { identifier: ref } = store.createIssue({ title: "actual", estimatedSeconds: min(60) });
+    const prediction = store.forecast({ ref, model: attempt.model }, iso(clock), home).completion.labor.expectedSeconds;
+    expect(prediction).toBe(min(20));
+    store.checkoutIssue(ref, "w", undefined, { attempt: { ...attempt, model: " gemini-3 " } });
+    expect(store.detailTiming(ref).predictionsAtStart).toBeUndefined();
+    at(clock + 10);
+    store.setEstimate(ref, min(120), "w");
+    at(clock + 25);
+    store.updateIssue(ref, { status: "done" }, "w");
+    clock += 26;
+    worked(100, min(60), attempt);
+    expect(store.detailTiming(ref)).toMatchObject({
+      timing: { workSeconds: min(25), estimatedSeconds: min(120) },
+      predictionsAtStart: { estimateSeconds: min(60), forecastSeconds: prediction },
+    });
+  });
+
+  it("never uses the first task as its own history or substitutes a late estimate", () => {
+    const first = worked(10);
+    expect(store.detailTiming(first).predictionsAtStart).toEqual({ estimateSeconds: min(60), forecastSeconds: null });
+    at(clock);
+    const task = store.createIssue({ title: "unplanned" });
+    store.checkoutIssue(task.id, "w");
+    at(clock + 5);
+    store.setEstimate(task.id, min(60), "w");
+    at(clock + 10);
+    store.updateIssue(task.id, { status: "done" }, "w");
+    expect(store.detailTiming(task.id).predictionsAtStart).toEqual({ estimateSeconds: null, forecastSeconds: null });
   });
 });

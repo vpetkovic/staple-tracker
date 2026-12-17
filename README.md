@@ -34,8 +34,8 @@ To have `staple` on your `PATH` instead of fetching it each time, run
 `~/.local/bin` on your `PATH`.
 
 [Install and first workspace](https://github.com/vpetkovic/staple-tracker/blob/master/docs/getting-started.md) walks through the
-first workspace, [Connect your agent](https://github.com/vpetkovic/staple-tracker/blob/master/docs/connect-your-agent.md) covers other
-MCP clients, and [How an agent works a ticket](https://github.com/vpetkovic/staple-tracker/blob/master/docs/working-a-ticket.md) is the
+first workspace, [Connect your agent](https://github.com/vpetkovic/staple-tracker/blob/master/docs/connect-your-agent.md) covers MCP clients
+and installed ACP agents, and [How an agent works a ticket](https://github.com/vpetkovic/staple-tracker/blob/master/docs/working-a-ticket.md) is the
 loop your agents follow.
 
 An optional [Staple skill](https://github.com/vpetkovic/staple-tracker/tree/master/skills/staple)

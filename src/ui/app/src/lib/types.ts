@@ -1248,6 +1248,8 @@ export interface IssueAttachment {
 
 /** GET /api/issue */
 export interface IssueDetail {
+  /** First worker checkout on a finished leaf. Absent on older servers. */
+  predictionsAtStart?: { estimateSeconds: number | null; forecastSeconds: number | null };
   externalLinks?: ExternalLink[];
   /** The branch the work lives on (`staple branch`), else the newest branch-pointer comment; null when neither. */
   branch?: TicketBranch | null;
@@ -1405,6 +1407,7 @@ export interface GateQueueEntry {
  * `include_documents`.
  */
 export interface AgentContext {
+  predictionsAtStart?: IssueDetail["predictionsAtStart"];
   issue: Issue;
   ancestors: Issue[];
   children: Issue[];
@@ -3584,6 +3587,16 @@ export interface BudgetAccountView {
 }
 
 export interface BudgetView {
+  /** Recent local sessions, only on the unfiltered Usage page. */
+  readonly acpSessions?: readonly {
+    harness: string;
+    sessionRef: string;
+    observedAt: string;
+    context: { used: number | null; size: number | null } | null;
+    cost: { amount: number; currency: string } | null;
+    reportedTurns: number;
+    totalTokens: number | null;
+  }[];
   readonly asOf: string;
   readonly budgetCapture: boolean;
   readonly reserve: { readonly percent: number; readonly source: ReserveSource; readonly note: string | null };

@@ -36,11 +36,11 @@ import { livePollingOn, type KnownBinding } from "./config.js";
 import { assertAccountRef, assertProvider, type BudgetSourceKind } from "./formats.js";
 import { parseClaudeStatusline } from "./sources/claude-statusline.js";
 import { scanCodexRollout, type RolloutScan, type SessionMeta } from "./sources/codex-rollout.js";
-import { parseManualReading } from "./sources/manual.js";
+import { parseManualReading, parseProviderReading } from "./sources/manual.js";
 import type { ParsedItem } from "./sources/types.js";
 
 /** The source tokens every surface spells the same way. */
-export const INGEST_SOURCES = ["claude-statusline", "codex-rollout", "manual"] as const;
+export const INGEST_SOURCES = ["claude-statusline", "codex-rollout", "manual", "provider"] as const;
 export type IngestSource = (typeof INGEST_SOURCES)[number];
 
 export interface IngestRequest {
@@ -59,11 +59,15 @@ export interface IngestRequest {
   readonly rolloutFrom?: { readonly offset: number; readonly meta: SessionMeta | null };
   readonly account?: string;
   readonly provider?: string;
-  /** manual: the provider's name for the limit. */
+  readonly harness?: string;
+  readonly harnessSession?: string;
+  readonly observedAt?: string;
+  readonly windowSeconds?: number;
+  /** manual or provider: the provider's name for the limit. */
   readonly limitKey?: string;
-  /** manual: percent used, 0-100 (above 100 is kept). */
+  /** manual or provider: percent used, 0-100 (above 100 is kept). */
   readonly used?: number | string;
-  /** manual: an instant, or a duration the screen showed. */
+  /** Both accept an instant. Only manual accepts a duration the screen showed. */
   readonly resetsAt?: string;
 }
 
@@ -106,6 +110,7 @@ const SOURCE_KIND: Readonly<Record<IngestSource, BudgetSourceKind>> = {
   "claude-statusline": "claude_code_statusline",
   "codex-rollout": "codex_rollout",
   manual: "operator_manual",
+  provider: "provider_report",
 };
 
 const noAttempt: AttemptLinker = () => ({ reason: "no_matching_attempt" });
@@ -170,12 +175,14 @@ export function ingestBudget(request: IngestRequest, deps: IngestDeps): IngestRe
       deps.onRolloutScan?.({ meta: scan.meta, completeBytes: scan.completeBytes, leadingRunEnded: scan.leadingRunEnded });
       break;
     }
+    case "provider":
     case "manual": {
-      const accountRef = requireField(request.account, "A manual reading needs --account: the label of the account the screen showed.");
+      const accountRef = requireField(request.account, "A reading needs --account: the label of the account the screen showed.");
+      if (request.source === "provider") requireField(request.provider, "A provider reading needs --provider.");
       const matching = telemetry.bindings.find(
         (binding) => (binding as { accountRef?: unknown }).accountRef === accountRef && typeof (binding as { provider?: unknown }).provider === "string",
       ) as { provider: string } | undefined;
-      const provider = request.provider ?? matching?.provider;
+      const provider = request.source === "provider" ? request.provider : request.provider ?? matching?.provider;
       if (provider === undefined) {
         throw new StapleError(
           "validation",
@@ -187,15 +194,16 @@ export function ingestBudget(request: IngestRequest, deps: IngestDeps): IngestRe
         accountRef: assertAccountRef(accountRef, "--account"),
         accountSource: "flag",
       };
-      items = parseManualReading(
-        {
-          provider: account.provider,
-          limitKey: requireField(request.limitKey, "A manual reading needs --limit-key: the provider's name for the limit (five_hour, seven_day, codex.primary)."),
-          used: requireField(request.used, "A manual reading needs --used: the percentage used, as the screen shows it."),
-          resetsAt: request.resetsAt,
-        },
-        capturedAt,
-      );
+      const input = {
+        provider: account.provider,
+        limitKey: requireField(request.limitKey, "A reading needs --limit-key: the provider's name for the limit (five_hour, seven_day, codex.primary)."),
+        used: requireField(request.used, "A reading needs --used: the percentage used, as the screen shows it."),
+        resetsAt: request.resetsAt,
+      };
+      items = request.source === "manual" ? parseManualReading(input, capturedAt) : parseProviderReading({
+        ...input, harness: request.harness, harnessSession: request.harnessSession,
+        observedAt: request.observedAt, windowSeconds: request.windowSeconds,
+      }, capturedAt);
       break;
     }
   }

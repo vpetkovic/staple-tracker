@@ -530,6 +530,7 @@ describe("help surface", () => {
       "Documents & events",
       "UI",
       // Provider budget telemetry is machine-level, like the UI: it sits after it.
+      "ACP agents",
       "Provider budget",
       "Workspace vocabulary",
     ]);

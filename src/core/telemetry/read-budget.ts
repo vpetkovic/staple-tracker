@@ -322,7 +322,7 @@ export function readBudget(home: string, query: { account?: string; now?: string
         return {
           provider: key.provider,
           accountRef: key.accountRef,
-          bound: boundAccounts(telemetry).some((bound) => bound.accountRef === key.accountRef),
+          bound: boundAccounts(telemetry).some((bound) => bound.accountRef === key.accountRef && bound.provider === key.provider),
           limits: store === null ? [] : limitKeys.map((limitKey) => limitReading(store, key.provider, key.accountRef, limitKey, now, reserve)),
           missing,
         };
@@ -504,9 +504,10 @@ function attributionOf(
     const other = hub
       .prepare(
         `SELECT 1 FROM attempt_presence
-          WHERE account_ref = ? AND attempt_id <> ? AND started_at <= ? AND (ended_at IS NULL OR ended_at > ?) LIMIT 1`,
+          WHERE account_ref = ? AND (provider IS NULL OR ? IS NULL OR provider = ?)
+            AND attempt_id <> ? AND started_at <= ? AND (ended_at IS NULL OR ended_at > ?) LIMIT 1`,
       )
-      .get(accountRef, attempt.id, to, from);
+      .get(accountRef, attempt.providerBinding?.provider ?? null, attempt.providerBinding?.provider ?? null, attempt.id, to, from);
     if (other !== undefined) return { value: "shared", reason: null };
   } else if (unknown === null) {
     unknown = "source_unavailable";
@@ -636,6 +637,9 @@ export function attemptBurn(
     const windows = store
       .listWindows({ accountRef: binding.accountRef }, now)
       .filter((window) => binding.provider === null || window.provider === binding.provider);
+    if (binding.provider === null && new Set(windows.map((window) => window.provider)).size > 1) {
+      return empty("no_provider_binding");
+    }
     const linkedSampleCount = (hub.prepare("SELECT COUNT(*) AS n FROM budget_samples WHERE attempt_id = ?").get(attempt.id) as { n: number }).n;
     if (windows.length === 0) {
       const reason = absentReason(telemetry, binding.accountRef);

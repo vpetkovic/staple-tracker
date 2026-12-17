@@ -126,6 +126,17 @@ export const NOT_STARTED = "No work recorded";
 
 // ------------------------------------------------------------------- the delta
 
+/** Keep subsecond predictions distinct from zero. Only round after calculating the error. */
+export function predictionDuration(seconds: number): string {
+  return seconds < 1 ? "less than a second" : spokenDuration(Math.round(seconds));
+}
+
+export function accuracyText(delta: Delta): string {
+  if (delta.direction === "on") return "Exact match";
+  const percent = Math.round(Math.abs(delta.ratio) * 100) || "<1";
+  return `${predictionDuration(Math.abs(delta.differenceSeconds))} ${delta.direction} (${percent}%)`;
+}
+
 export type DeltaDirection = "over" | "under" | "on";
 
 export interface Delta {

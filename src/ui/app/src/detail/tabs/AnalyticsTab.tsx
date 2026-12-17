@@ -50,6 +50,8 @@ import { forecastMode } from "@/lib/forecast-text";
 import { statusCategory, statusLabel } from "@/lib/settings";
 import { useResource } from "@/lib/useStaple";
 import {
+  accuracyText,
+  computeDelta,
   childQualityText,
   cohortLine,
   qualityText,
@@ -66,6 +68,7 @@ import {
   isAggregated,
   isStillRunning,
   plainDelta,
+  predictionDuration,
   shortDelta,
   spokenDuration,
   spokenSpent,
@@ -226,6 +229,42 @@ function QualityRow({ label, text, testId }: { label: string; text: string | nul
   );
 }
 
+function PredictionAccuracy({ detail }: Pick<TabProps, "detail">) {
+  const { predictionsAtStart: start, timing } = detail;
+  if (!start) return null;
+  const work = timing.quality.work.state === "exact" ? timing.workSeconds : null;
+  const predictions = [
+    ["Estimate", start.estimateSeconds, "No estimate saved"],
+    ["Forecast", start.forecastSeconds, "No forecast saved"],
+  ] as const;
+  return (
+    <section aria-label="Prediction accuracy">
+      <SectionHeading>Accuracy at completion</SectionHeading>
+      <div className="divide-y divide-border rounded-xl border border-border bg-surface-raised text-label">
+        <p className="px-3.5 py-2.5 text-text-secondary">
+          {work === null
+            ? "No exact work time to compare with the predictions at checkout."
+            : <>Compared with <strong className={FIGURE}>{spokenDuration(work)} of agent work</strong> across all attempts.</>}
+        </p>
+        <dl className="divide-y divide-border">
+          {predictions.map(([label, predicted, missing]) => {
+            const delta = computeDelta(predicted, work);
+            return (
+              <div key={label} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3.5 py-2.5">
+                <dt className="text-text-secondary">{label} at checkout</dt>
+                <dd className="flex flex-wrap items-baseline gap-x-3 tabular-nums">
+                  <span className={predicted === null ? PLACEHOLDER : FIGURE}>{predicted === null ? missing : predictionDuration(predicted)}</span>
+                  {delta && <span className={deltaTone(delta)}>{accuracyText(delta)}</span>}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      </div>
+    </section>
+  );
+}
+
 export function AnalyticsTab({ detail, workspace, onAuthError }: TabProps) {
   const { issue, timing, childrenTiming, children } = detail;
 
@@ -363,6 +402,8 @@ export function AnalyticsTab({ detail, workspace, onAuthError }: TabProps) {
           <p className="mt-2 text-label text-pretty text-text-secondary">{caveats.join(" ")}</p>
         ) : null}
       </section>
+
+      <PredictionAccuracy detail={detail} />
 
       {/* ---------------------------------------------- own versus children */}
       {breakdown.length > 0 ? (

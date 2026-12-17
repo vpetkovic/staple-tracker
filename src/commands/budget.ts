@@ -99,6 +99,9 @@ const HELP = `staple budget — provider budget telemetry on this machine (desig
   budget ingest --source manual --account A --limit-key K --used P [--resets-at T] [--provider P]
               a reading typed from /usage or /status; T is an instant or what the
               screen shows as a duration (3h), converted at capture
+  budget ingest --source provider --provider P --account A --limit-key K --used PERCENT
+              [--resets-at ISO] [--observed-at ISO] [--window-seconds N] [--harness H --harness-session ID]
+              an account quota reported by a provider, never context occupancy. Capture must be on.
   budget capture [on|off]               budget capture is opt-in and off by default
   budget bind --source claude-statusline|codex-rollout --account A [--provider P]
               [--config-dir D | --codex-home D] [--replace-source S [--replace-dir D]]
@@ -460,6 +463,10 @@ export function runBudgetCommand(argv: string[]): void {
       "codex-home": { type: "string" },
       "replace-source": { type: "string" },
       "replace-dir": { type: "string" },
+      harness: { type: "string" },
+      "harness-session": { type: "string" },
+      "window-seconds": { type: "string" },
+      "observed-at": { type: "string" },
       "limit-key": { type: "string" },
       used: { type: "string" },
       "resets-at": { type: "string" },
@@ -535,6 +542,10 @@ export function runBudgetCommand(argv: string[]): void {
           account: values.account,
           provider: values.provider,
           limitKey: values["limit-key"],
+          harness: values.harness,
+          harnessSession: values["harness-session"],
+          observedAt: values["observed-at"],
+          windowSeconds: values["window-seconds"] === undefined ? undefined : Number(values["window-seconds"]),
           used: values.used,
           resetsAt: values["resets-at"],
         },
