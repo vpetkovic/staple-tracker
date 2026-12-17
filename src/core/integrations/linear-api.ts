@@ -24,6 +24,14 @@ const issue = z.object({ id: uuid, identifier: z.string().regex(/^[A-Za-z][A-Za-
   createdAt: z.string().datetime({ offset: true }).optional(), archivedAt: z.string().datetime({ offset: true }).nullish(),
   labels: z.object({ nodes: z.array(z.object({ name: z.string() })), pageInfo: z.object({ hasNextPage: z.boolean() }) }).optional(),
   state: z.object({ id: uuid, name: z.string().max(8192), type: z.unknown().optional() }), team, project: z.object({ id: uuid }).nullable().optional() });
+function issueDiscovery(i: z.infer<typeof issue>) {
+  if (!i.createdAt) throw new StapleError("unavailable", "Linear returned an issue without its opening time");
+  const type = i.state.type;
+  // A novel workflow type or partial labels still allow review, never automation.
+  const labels = isExternalStatusCategory(type) && i.labels && !i.labels.pageInfo.hasNextPage ? i.labels.nodes.map(label => label.name) : undefined;
+  return { openedAt: i.createdAt, active: !i.archivedAt && type !== "completed" && type !== "canceled" && type !== "duplicate", labels };
+}
+
 const project = z.object({ id: uuid, name: z.string().max(8192), url: z.string().max(8192) });
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().min(1).max(2048).nullable() });
 const IDENTITY = "viewer { id name } organization { id urlKey name }";
@@ -141,13 +149,7 @@ export class LinearApiAdapter implements IntegrationAdapter {
     if (search.projectId && page.nodes.some(n => n.project?.id !== search.projectId)) throw new StapleError("unavailable", "Linear returned an issue outside the selected project");
     const items = page.nodes.map(i => {
       const item = this.item(i, data.organization);
-      if (discovery) {
-        if (!i.createdAt) throw new StapleError("unavailable", "Linear returned an issue without its opening time");
-        const type = i.state.type;
-        // A novel workflow type or partial labels still allow review, never automation.
-        const labels = isExternalStatusCategory(type) && i.labels && !i.labels.pageInfo.hasNextPage ? i.labels.nodes.map(label => label.name) : undefined;
-        item.discovery = { openedAt: i.createdAt, active: !i.archivedAt && type !== "completed" && type !== "canceled" && type !== "duplicate", labels };
-      }
+      if (discovery) item.discovery = issueDiscovery(i);
       return item;
     });
     if (search.containerId && items.some(i => i.ref.containerId !== search.containerId)) throw new StapleError("unavailable", "Linear returned an issue outside the selected team");
@@ -184,11 +186,13 @@ export class LinearApiAdapter implements IntegrationAdapter {
     this.checkUuid(ref.containerId); this.checkUuid(ref.id);
     const data = await this.getIssue(ref.id, options);
     const item = this.item(data.issue, data.organization);
+    if (options?.verifyIssue) item.discovery = issueDiscovery(data.issue);
     if (item.ref.id !== ref.id || item.ref.containerId !== ref.containerId) throw new StapleError("unavailable", "Linear issue moved teams or returned a different identity; resolve its current URL again");
     return item;
   }
   private getIssue(id: string, options?: ProviderReadOptions) {
-    return this.query(`issue(id: $id) { ${FIELDS} }`, { id }, z.object({ issue }), options, "$id: String!");
+    const fields = options?.verifyIssue ? DISCOVERY_FIELDS + " description" : FIELDS;
+    return this.query(`issue(id: $id) { ${fields} }`, { id }, z.object({ issue }), options, "$id: String!");
   }
   private item(source: z.infer<typeof issue>, org: z.infer<typeof organization>): ExternalItem {
     this.checkTeam(source.team);

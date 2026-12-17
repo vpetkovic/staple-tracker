@@ -364,9 +364,12 @@ export class AzureDevOpsApiAdapter implements IntegrationAdapter {
 
   private async readById(id: number, options?: ProviderReadOptions): Promise<ExternalItem> {
     await this.verify(options);
-    const [source] = await this.batch([id], options);
+    const [source] = await this.batch([id], options, options?.verifyIssue ? [...new Set([...FIELDS, ...DISCOVERY_FIELDS])] : FIELDS);
     if (!source) throw new StapleError("not_found", "Azure DevOps work item was not found or is inaccessible");
-    return this.item(source, await this.projectNamed(source.fields["System.TeamProject"], options));
+    const owner = await this.projectNamed(source.fields["System.TeamProject"], options);
+    const item = this.item(source, owner);
+    if (options?.verifyIssue) item.discovery = await this.discovery(source, owner, options);
+    return item;
   }
 
   /** At most 200 ids per call; missing or inaccessible items are omitted, and the order is the ids' order. */

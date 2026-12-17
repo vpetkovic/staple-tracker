@@ -85,6 +85,16 @@ export function IncomingSection({ mapping }: { mapping: unknown }) {
           {open && error && <div className="px-3 pb-3"><InlineError>{error}</InlineError></div>}
         </li>;
       })}</ListFrame> : <p className={hint}>Map a source below to start receiving issues.</p>}
+      {view.activity.length > 0 && <details className="text-body" data-incoming-activity="">
+        <summary className="cursor-pointer py-2 font-medium">Recent activity</summary>
+        <ListFrame>{view.activity.map(entry => <li key={entry.slug + entry.id + entry.at + entry.reason} className="flex flex-wrap items-center gap-2 p-3">
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-medium">{entry.key} · {entry.slug}</p>
+            <p className={hint}>{entry.reason} {entry.task} · {new Date(entry.at).toLocaleString()}</p>
+          </div>
+          {entry.ignored && <Button size="sm" variant="outline" disabled={busy} onClick={() => void save({ action: "incomingUndo", revision: entry.revision, id: entry.id }, entry.slug)}>Undo</Button>}
+        </li>)}</ListFrame>
+      </details>}
     </>}
     {error && !expanded && <InlineError>{error}</InlineError>}
     {notice && <p className={hint} role="status">{notice}</p>}

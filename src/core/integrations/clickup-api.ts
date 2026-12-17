@@ -273,6 +273,7 @@ export class ClickUpApiAdapter implements IntegrationAdapter {
     try { where = await this.list(source.list.id, options); }
     catch (error) { if (!(error instanceof StapleError) || (error.code !== "forbidden" && error.code !== "validation")) throw error; }
     const item = this.item(source, where);
+    if (options?.verifyIssue) item.body = taskBody(source, where);
     if (item.ref.id !== ref.id) throw new StapleError("unavailable", "ClickUp returned a different task; resolve its current URL again");
     return item;
   }
@@ -280,7 +281,7 @@ export class ClickUpApiAdapter implements IntegrationAdapter {
   private task(id: string, custom: boolean, options?: ProviderReadOptions): Promise<Task> {
     const params = new URLSearchParams({ include_subtasks: "true", include_markdown_description: "true" });
     if (custom) { params.set("custom_task_ids", "true"); params.set("team_id", this.scope.scopeId); }
-    return this.get(`/task/${encodeURIComponent(id)}`, params, task, options);
+    return this.get(`/task/${encodeURIComponent(id)}`, params, options?.verifyIssue ? discoveryTask : task, options);
   }
 
   /** A list's place and its ordered statuses; null when it is gone or invisible to the token. */

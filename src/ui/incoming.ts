@@ -27,7 +27,9 @@ export class IncomingIssues {
 
   view() {
     const sources = this.inbox.sources();
-    return { ...this.preferences(), sources: sources.map(({ slug, target, records, policy }) => {
+    const activity = this.inbox.workspaces().flatMap(h => this.inbox.activity(h.slug).map(entry => ({ ...entry, slug: h.slug })))
+      .sort((a,b) => b.at.localeCompare(a.at));
+    return { ...this.preferences(), activity, sources: sources.map(({ slug, target, records, policy }) => {
       const peers = sources.filter(s => s.target.key === target.key);
       const receiver = peers.find(s => s.policy?.mode !== "off" && s.policy?.receives &&
         (s.policy.route === "single" || s.policy.mode === "auto" && s.policy.automaticTarget));
@@ -38,7 +40,21 @@ export class IncomingIssues {
 
   async execute(action: string, command: Record<string, unknown>, ws: string | undefined, write: boolean) {
     if (action === "incoming") return this.view();
+    const id = typeof command.id === "string" ? command.id : "";
+    if (ws && id && action === "incomingPreview") return this.inbox.preview(ws, id, command.summaryOnly === true);
     if (!write) throw new StapleError("validation", "Incoming issue changes require the write route.");
+    if (ws && id) {
+      if (action === "incomingIgnore" || action === "incomingUndo") {
+        const revision = this.inbox.ignore(ws, id, action === "incomingIgnore", typeof command.revision === "string" ? command.revision : undefined);
+        return action === "incomingIgnore" ? { revision } : this.view();
+      }
+      if (action === "incomingLink" && typeof command.ref === "string") {
+        return { task: this.inbox.link(ws, id, command.ref, command.confirmed === true) };
+      }
+      if (action === "incomingCreate" && command.confirmed === true && typeof command.requestKey === "string" && typeof command.digest === "string") {
+        return { task: await this.inbox.create(ws, id, command.requestKey, command.digest) };
+      }
+    }
     if (action === "incomingPreferences") {
       const result = preferences.safeParse(command.preferences);
       if (!result.success) throw new StapleError("validation", "Choose a listed refresh interval and position.");

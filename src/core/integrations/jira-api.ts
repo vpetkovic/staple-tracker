@@ -268,9 +268,11 @@ export class JiraApiAdapter implements IntegrationAdapter {
       throw new StapleError("validation", "Reference belongs to a different Jira site");
     }
     if (!numericId.safeParse(ref.id).success) throw new StapleError("validation", "Jira issue ids are numbers");
-    const source = await this.get(`/issue/${ref.id}`, new URLSearchParams({ fields: FIELDS }), issue, options);
+    const source = await this.get(`/issue/${ref.id}`, new URLSearchParams({ fields: options?.verifyIssue ? FIELDS + ",created" : FIELDS }), issue, options);
     if (source.id !== ref.id) throw new StapleError("unavailable", "Jira returned a different issue; resolve its current URL again");
-    return this.item(source);
+    const result = this.item(source);
+    if (options?.verifyIssue) result.discovery = this.item(source, true).discovery;
+    return result;
   }
 
   /** An issue by key; Jira follows a moved issue's old key. Null when it is not there or not visible. */

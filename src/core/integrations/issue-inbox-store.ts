@@ -35,6 +35,10 @@ export function readerAccess(store: WorkspaceStore, home = stapleHome()): Reader
   return { shared: true, owner: self.isOwner, current: connection.deviceId, devices };
 }
 
+const activityEntry = z.object({
+  id: z.string().regex(/^[a-f0-9]{64}$/), key: z.string(), at: z.string().datetime(),
+  revision: z.string().uuid(), reason: z.string(), ignored: z.boolean(), task: z.string().optional(),
+});
 const text = z.string().min(1).max(8192);
 const instant = z.string().datetime({ offset: true });
 export const settingsSchema = z.object({
@@ -93,6 +97,25 @@ export class InboxRecords {
   }
   hasPolicy(key: string) {
     return !!this.store.stmt("SELECT 1 FROM meta WHERE key=?").get(this.prefix() + "config." + sourceId(key));
+  }
+  ignored(id: string) {
+    return this.get("ignore." + id, activityEntry)?.ignored === true;
+  }
+  record(item: IssueSummary, reason: string, task?: string, ignored?: boolean) {
+    const id = externalResourceId(item.ref);
+    const key = ignored === undefined ? "activity." : "ignore.";
+    const revision = randomUUID();
+    this.put(key + id, { id, revision, key: item.key, at: new Date().toISOString(), reason, task, ignored: ignored === true });
+    return revision;
+  }
+  activity() {
+    if (!this.access().current) return [];
+    const prefix = this.prefix();
+    const rows = this.store.stmt("SELECT value FROM meta WHERE key GLOB ? OR key GLOB ?")
+      .all(prefix + "activity.*", prefix + "ignore.*") as {value: string}[];
+    return rows.flatMap(row => {
+      try { return [activityEntry.parse(JSON.parse(row.value).value)]; } catch { return []; }
+    }).sort((a,b) => b.at.localeCompare(a.at));
   }
   config(key: string) {
     return this.get("config." + sourceId(key), policySchema);

@@ -253,12 +253,14 @@ export class MondayApiAdapter implements IntegrationAdapter {
     const source = await this.items(ref.id, options);
     if (!source?.board) throw new StapleError("not_found", "monday.com could not find this item, or the token cannot see it");
     const found = this.item(source);
+    if (options?.verifyIssue) found.discovery = this.item(source, true).discovery;
     if (found.ref.id !== ref.id) throw new StapleError("unavailable", "monday.com returned a different item; resolve its current URL again");
     return found;
   }
 
   private async items(id: string, options?: ProviderReadOptions): Promise<Item | null> {
-    const { items } = await this.query(`items(ids: $id) { ${ITEM} }`, "($id: [ID!])", { id: [id] }, z.object({ items: z.array(item).max(1) }), options);
+    const fields = options?.verifyIssue ? ITEM.replace("is_done }", "is_done } ... on TagsValue { tags { name } }") + " created_at updated_at" : ITEM;
+    const { items } = await this.query(`items(ids: $id) { ${fields} }`, "($id: [ID!])", { id: [id] }, z.object({ items: z.array(item).max(1) }), options);
     return items[0] ?? null;
   }
 

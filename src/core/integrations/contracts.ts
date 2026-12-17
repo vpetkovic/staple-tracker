@@ -97,6 +97,8 @@ export interface ExternalPage<T> {
 }
 
 export interface ProviderReadOptions {
+  /** Read the current creation time, status and labels alongside a description before copying. */
+  verifyIssue?: boolean;
   signal?: AbortSignal;
 }
 

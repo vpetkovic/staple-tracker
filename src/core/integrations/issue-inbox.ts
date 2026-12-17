@@ -2,10 +2,11 @@ import { z } from "zod";
 import { StapleError } from "../types.js";
 import type { WorkspaceStore } from "../store.js";
 import { discoverIssuePage } from "./issue-discovery.js";
-import { InboxRecords, settingsSchema, summarize, type IssueSummary, type SourcePolicy } from "./issue-inbox-store.js";
+import { InboxRecords, settingsSchema, sourceId, summarize, type IssueSummary, type SourcePolicy } from "./issue-inbox-store.js";
 import type { RefreshJob } from "./issue-refresh.js";
 import { externalResourceId } from "./link-store.js";
-import { present, storedMapping, type MappingTarget, type WorkspaceHandle } from "./mapping.js";
+import { ExternalWork } from "./external-work.js";
+import { contains, present, storedMapping, type MappingTarget, type WorkspaceHandle } from "./mapping.js";
 import { targetKey } from "./mapping-format.js";
 import type { IntegrationOperations } from "./operations.js";
 
@@ -36,7 +37,7 @@ export function pendingReports(store: WorkspaceStore, handles: WorkspaceHandle[]
       storedMapping(h.store).some(t => targetKey(t) === source) && new InboxRecords(h.store).config(source)?.route === "everywhere");
     for (const item of records.reports(source)) {
       const id = externalResourceId(item.ref);
-      if (!item.active || linked(store, id) || peers.some(h => linked(h.store, id))) continue;
+      if (!item.active || records.ignored(id) || linked(store, id) || peers.some(h => linked(h.store, id))) continue;
       pending.set(id, { ...item, id, source, stale });
     }
   }
@@ -125,6 +126,85 @@ export class IssueInbox {
       return { s, value: { reader, mode: activeMode, label, selected, receives, route, automaticTarget } };
     });
     for (const {s, value} of changes) s.records.configure(key, value);
+  }
+
+  private workspace(slug: string) {
+    const handle = this.workspaces().find(h => h.slug === slug);
+    if (!handle) throw new StapleError("not_found", "Workspace unavailable.");
+    return handle.store;
+  }
+  private pending(slug: string, id: string) {
+    const store = this.workspace(slug);
+    const report = pendingReports(store, this.registry()).find(r => r.id === id);
+    if (!report) throw new StapleError("conflict", "This issue is no longer waiting in this Inbox.");
+    const source = this.sources().find(s => s.store === store && s.target.key === report.source);
+    if (!source?.policy) throw new StapleError("conflict", "The source changed. Reopen the issue.");
+    return { report, store, source, records: source.records };
+  }
+  activity(slug: string) {
+    return new InboxRecords(this.workspace(slug)).activity();
+  }
+  ignore(slug: string, id: string, ignored: boolean, revision?: string) {
+    if (ignored) {
+      const { report, records } = this.pending(slug, id);
+      return records.record(report, "Ignored for everyone", undefined, true);
+    } else {
+      const records = new InboxRecords(this.workspace(slug));
+      const current = records.activity().find(a => a.id === id && a.ignored);
+      if (!current) return;
+      if (current.revision !== revision) throw new StapleError("conflict", "This issue was ignored again. Check recent activity.");
+      for (const source of this.sources().filter(s => s.slug === slug)) {
+        const report = records.reports(source.target.key).find(r => externalResourceId(r.ref) === id);
+        if (report) return records.record(report, "Ignore undone", undefined, false);
+      }
+      throw new StapleError("conflict", "Restore this source before undoing Ignore.");
+    }
+  }
+  private async read(source: Source, report: IssueSummary) {
+    const connection = source.target.connectionId;
+    if (!connection) throw new StapleError("unavailable", "Connect this provider to read the description.");
+    const item = await this.ops.reader(connection).read(report.ref, { verifyIssue: true });
+    if (!contains(source.target, item) || !item.discovery?.active || item.status?.category === "completed" || item.status?.category === "canceled") {
+      throw new StapleError("conflict", "This issue has closed or moved. Refresh the Inbox.");
+    }
+    return item;
+  }
+  async preview(slug: string, id: string, summaryOnly = false) {
+    const { report, store, source } = this.pending(slug, id);
+    const item = summaryOnly ? null : await this.read(source, report).catch(error => {
+      if (error instanceof StapleError && error.code === "conflict") throw error;
+      return null;
+    });
+    this.pending(slug, id);
+    const matches = new ExternalWork(store).preview(report);
+    const horizons = store.plan().horizonIds();
+    const tasks = store.listIssues({ includeResolved: true }).filter(t => !horizons.has(t.id) && t.kind !== "idea").map(({ identifier, title, status }) => ({ identifier, title, status }));
+    const digest = item && sourceId(JSON.stringify([item.title, item.body]));
+    return { item, digest, tasks, candidates: matches.candidates.map(c => c.issue.identifier), truncated: matches.truncated };
+  }
+  link(slug: string, id: string, ref: string, confirmed: boolean) {
+    const { store, report, records } = this.pending(slug, id);
+    const issue = store.getIssue(ref);
+    if (store.plan().horizonIds().has(issue.id) || issue.kind === "idea") throw new StapleError("validation", "Choose a task.");
+    return store.journaled(() => {
+      new ExternalWork(store).adopt(issue.id, { ref: report.ref, key: report.key, url: report.url }, confirmed, "user");
+      records.record(report, "Linked to existing task", issue.identifier);
+      return issue.identifier;
+    });
+  }
+  async create(slug: string, id: string, requestKey: string, digest: string) {
+    const { store, report, source, records } = this.pending(slug, id);
+    const item = await this.read(source, report);
+    if (digest !== sourceId(JSON.stringify([item.title, item.body]))) {
+      throw new StapleError("conflict", "The issue changed. Reopen Preview to review it before sharing.");
+    }
+    return store.journaled(() => {
+      this.pending(slug, id);
+      const result = new ExternalWork(store).create(item, { actor: "user", requestKey });
+      if (!result.link) throw new StapleError("conflict", "This task was unlinked. Choose an existing task.");
+      records.record(report, "Created backlog task", result.issue.identifier);
+      return result.issue.identifier;
+    });
   }
 
   jobs(): RefreshJob[] {

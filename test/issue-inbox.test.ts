@@ -168,3 +168,57 @@ it("isolates an unreadable policy without replacing it or failing the whole Inbo
   expect(inbox.jobs()).toEqual([]);
   expect(attentionList(handles).failed).toEqual([]);
 });
+
+it("offers a summary without provider access, shared Ignore and Undo and a confirmed local link", async () => {
+  const { inbox, store, refresh, adapter, counts } = setup(1);
+  await refresh.refresh();
+  const id = pendingReports(store)[0]!.id;
+  const digest = (await inbox.preview("alpha", id)).digest!;
+  adapter.readIssue = async () => { throw new Error("do not disclose"); };
+  expect((await inbox.preview("alpha", id)).item).toBeNull();
+  await expect(inbox.create("alpha", id, "try", digest)).rejects.toThrow();
+  inbox.ignore("alpha", id, true);
+  expect(counts()).toEqual([0]);
+  expect(inbox.activity("alpha")[0]?.ignored).toBe(true);
+  inbox.ignore("alpha", id, false, inbox.activity("alpha").find(a => a.ignored)!.revision);
+  expect(counts()).toEqual([1]);
+  const task = store.createIssue({ title: "Local work", createdBy: "a" });
+  expect(() => inbox.link("alpha", id, task.identifier, false)).toThrow();
+  inbox.link("alpha", id, task.identifier, true);
+  expect(counts()).toEqual([0]);
+});
+
+it("copies text once and prevents races against a manual link or shared ignore", async () => {
+  const { inbox, refresh, store, adapter, issue, counts } = setup(1);
+  await refresh.refresh();
+  const id = pendingReports(store)[0]!.id;
+  const digest = (await inbox.preview("alpha", id)).digest!;
+  adapter.readIssue = async () => { inbox.ignore("alpha", id, true); return issue; };
+  await expect(inbox.create("alpha", id, "try", digest)).rejects.toThrow();
+  expect(store.listIssues().filter(i => i.originKind === "integration")).toHaveLength(0);
+  inbox.ignore("alpha", id, false, inbox.activity("alpha").find(a => a.ignored)!.revision);
+  adapter.readIssue = async () => issue;
+  const result = await Promise.allSettled([inbox.create("alpha", id, "try", digest), inbox.create("alpha", id, "try", digest)]);
+  expect(result.some(r => r.status === "fulfilled")).toBe(true);
+  expect(store.listIssues().filter(i => i.originKind === "integration")).toMatchObject([{ title: "Lost report", description: "Description", assignee: null }]);
+  expect(counts()).toEqual([0]);
+});
+
+it("rejects an unseen edit, a stale Undo, a horizon and a closed issue", async () => {
+  const { inbox, store, refresh, issue } = setup(1);
+  await refresh.refresh();
+  const id = pendingReports(store)[0]!.id;
+  const shown = await inbox.preview("alpha", id);
+  expect(shown.tasks).toEqual([]);
+  const horizon = [...store.plan().horizonIds()][0]!;
+  expect(() => inbox.link("alpha", id, horizon, true)).toThrow();
+  issue.body = "New private text";
+  await expect(inbox.create("alpha", id, "first", shown.digest!)).rejects.toThrow(/changed/);
+  const old = inbox.ignore("alpha", id, true);
+  inbox.ignore("alpha", id, false, old);
+  const fresh = inbox.ignore("alpha", id, true);
+  expect(() => inbox.ignore("alpha", id, false, old)).toThrow(/again/);
+  inbox.ignore("alpha", id, false, fresh);
+  issue.discovery!.active = false;
+  await expect(inbox.preview("alpha", id)).rejects.toThrow(/closed/);
+});
