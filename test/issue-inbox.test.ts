@@ -1,3 +1,4 @@
+import { attentionList, sortAttention } from "../src/core/attention.js";
 import { IncomingIssues } from "../src/ui/incoming.js";
 import { it, expect, vi, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -145,4 +146,25 @@ it("uses the machine registry for detection but cannot configure peers from a si
   expect(single.jobs()).toHaveLength(0);
   expect(() => single.configure("alpha", key, { mode: "show", reader: "local" })).toThrow(/All workspaces/);
   expect(inbox.sources()[1]?.policy).toBeNull();
+});
+
+it("places the external group first, after checks or last and never includes descriptions", async () => {
+  const { handles, refresh } = setup(1);
+  await refresh.refresh();
+  const list = attentionList(handles);
+  const row = list.rows[0]!;
+  expect(row.kind).toBe("external_issue");
+  expect(JSON.stringify(list)).not.toContain("Description");
+  const other = [{ ...row, kind: "pr_checks_failing" as const }, { ...row, kind: "claim_silent" as const }];
+  expect(sortAttention([...other, row])[0]).toBe(row);
+  expect(sortAttention([...other, row], "checks")[1]).toBe(row);
+  expect(sortAttention([...other, row], "last")[2]).toBe(row);
+});
+
+it("isolates an unreadable policy without replacing it or failing the whole Inbox", () => {
+  const { inbox, store, handles } = setup(1);
+  inbox.initialize();
+  store.db.exec("UPDATE meta SET value='{}' WHERE key GLOB 'local:incoming.config.*'");
+  expect(inbox.jobs()).toEqual([]);
+  expect(attentionList(handles).failed).toEqual([]);
 });

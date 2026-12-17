@@ -132,6 +132,7 @@ export function AttentionLists({
   }, [order]);
   const rowHandlers: AttentionHandlers = {
     act: handlers.act,
+    link: handlers.link,
     resolve: (row, take) => {
       leaving.current = row.key;
       handlers.resolve(row, take);

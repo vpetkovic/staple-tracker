@@ -35,6 +35,7 @@ import { afterRowLeft, attentionGo, inboxOrder, rowStopKey } from "./attention-m
 
 export interface AttentionHandlers {
   act: (row: AttentionRow) => void;
+  link?: (row: AttentionRow) => void;
   resolve: (row: AttentionRow, take: "local" | "remote") => void;
   dismiss: (row: AttentionRow) => void;
 }
@@ -69,13 +70,17 @@ export function useAttention(): AttentionState {
 
   // New rows: remembered for this visit, seen as soon as they are shown.
   const seen = useInboxSeen();
-  const [fresh, setFresh] = useState<ReadonlySet<string>>(() => new Set());
+  const [shownFresh, setFresh] = useState<ReadonlySet<string>>(() => new Set());
   const unseen = useMemo(() => (scoped ? unseenKeys(scoped.list, seen) : []), [scoped, seen]);
+  const externalKeys = useMemo(() => new Set(scoped?.list.rows.filter(row => row.incoming).map(row => row.key)), [scoped]);
   useEffect(() => {
-    if (unseen.length === 0) return;
-    setFresh((current) => new Set([...current, ...unseen]));
-    markInboxSeen(unseen);
-  }, [unseen]);
+    const visible = unseen.filter(key => !externalKeys.has(key));
+    if (!visible.length) return;
+    setFresh(current => new Set([...current, ...visible]));
+    markInboxSeen(visible);
+  }, [unseen, externalKeys]);
+  // External issues stay unread until their preview opens.
+  const fresh = new Set([...shownFresh, ...unseen]);
 
   // The drawer walks the Inbox, and moves on when the open ticket's row leaves it.
   const rows = useMemo(() => scoped?.list.rows ?? [], [scoped]);

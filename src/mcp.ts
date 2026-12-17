@@ -52,7 +52,7 @@ import {
   unfollowItems,
   unfollowOutputShape,
 } from "./mcp-threads.js";
-import { ATTENTION_KINDS, attentionList, attentionText, hubAttentionSources } from "./core/attention.js";
+import { ATTENTION_KINDS, attentionList, scopedAttention, attentionText, hubAttentionSources } from "./core/attention.js";
 import { progressText, ticketProgress, type TicketProgress } from "./mcp-progress.js";
 import {
   attemptEndFields,
@@ -5231,7 +5231,7 @@ server.registerTool(
   ({ hub, ws }) => {
     try {
       if (hub && ws) throw new StapleError("validation", "hub reads every workspace; it does not combine with ws.");
-      const list = hub ? attentionList(hubAttentionSources(storeFor)) : (() => { const store = storeFor(ws); return attentionList([{ slug: store.slug, store }]); })();
+      const list = hub ? attentionList(hubAttentionSources(storeFor)) : (() => { const store = storeFor(ws); return scopedAttention(store, storeFor); })();
       return { content: [{ type: "text" as const, text: attentionText(list) }], structuredContent: { ...list } };
     } catch (error) {
       return fail(error);

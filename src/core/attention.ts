@@ -43,6 +43,11 @@
  * person dismisses it. A dismissal is an `attention_dismissed` event naming the row's key, a
  * local fact like the `cross_blockers_resolved` event it answers.
  */
+import { pendingReports, type IncomingReport } from "./integrations/issue-inbox.js";
+import { InboxRecords } from "./integrations/issue-inbox-store.js";
+import { storedMapping } from "./integrations/mapping.js";
+import { targetKey } from "./integrations/mapping-format.js";
+import type { WorkspaceHandle } from "./integrations/mapping.js";
 import { userInfo } from "node:os";
 import { readConfig } from "../config/file.js";
 import { stapleHome } from "../config/home.js";
@@ -78,6 +83,7 @@ export interface AttentionAction {
 }
 
 export interface AttentionRow {
+  incoming?: IncomingReport;
   /** Stable across reads: `<workspace>/<kind>/<id>`. What a dismissal and a notification key on. */
   key: string;
   workspace: string;
@@ -112,7 +118,16 @@ export interface AttentionConflict {
 }
 
 /** What a kind's collector gets: one workspace, read at one instant. */
+interface AttentionOptions {
+  home?: string;
+  now?: string;
+  position?: "first" | "checks" | "last";
+  minutes?: number;
+  peers?: WorkspaceHandle[];
+}
+
 export interface AttentionContext {
+  options: AttentionOptions;
   store: WorkspaceStore;
   workspace: string;
   now: string;
@@ -267,6 +282,16 @@ const scopeKey = (run: Run): string => (run.scope.kind === "queue" ? "queue" : r
  * THE KINDS, in presentation order. Gates and blockers owned by a person come first.
  */
 export const ATTENTION_KINDS = [
+  {
+    kind: "external_issue",
+    label: "New external issues",
+    dismissible: false,
+    collect: ({ store, options }) => pendingReports(store, options.peers, options.minutes).map(incoming => ({
+      id: incoming.id, incoming, ref: null, title: incoming.title, since: incoming.openedAt,
+      detail: [incoming.key, incoming.state, incoming.stale && "Check overdue"].filter(Boolean).join(" · "),
+      action: { verb: "open" as const, label: "Preview", command: incoming.url },
+    })),
+  },
   {
     kind: "gate_pending",
     label: "Gates waiting on approval",
@@ -569,7 +594,7 @@ export function attentionSubject(row: Pick<AttentionRow, "ref" | "runId">): stri
 export function workspaceAttention(
   store: WorkspaceStore,
   workspace: string = store.slug,
-  options: { now?: string; home?: string } = {},
+  options: AttentionOptions = {},
 ): AttentionRow[] {
   return store.readScope(() => workspaceAttentionInScope(store, workspace, options));
 }
@@ -577,12 +602,13 @@ export function workspaceAttention(
 function workspaceAttentionInScope(
   store: WorkspaceStore,
   workspace: string,
-  options: { now?: string; home?: string },
+  options: AttentionOptions,
 ): AttentionRow[] {
   const now = options.now ?? nowIso();
   const home = options.home ?? stapleHome();
   let isPerson: ((name: string) => boolean) | undefined;
   const context: AttentionContext = {
+    options,
     store,
     workspace,
     now,
@@ -609,14 +635,16 @@ function workspaceAttentionInScope(
       });
     }
   }
-  return sortAttention(rows);
+  return sortAttention(rows, options.position);
 }
 
 /** Kind order first; within a kind the longest waiting first. */
-export function sortAttention(rows: AttentionRow[]): AttentionRow[] {
+export function sortAttention(rows: AttentionRow[], position: AttentionOptions["position"] = "first"): AttentionRow[] {
+  const rank = (kind: AttentionKind) => kind !== "external_issue" ? KIND_RANK.get(kind)! :
+    position === "last" ? ATTENTION_KINDS.length : position === "checks" ? KIND_RANK.get("pr_checks_failing")! + 0.5 : 0;
   return [...rows].sort(
     (a, b) =>
-      KIND_RANK.get(a.kind)! - KIND_RANK.get(b.kind)! ||
+      rank(a.kind) - rank(b.kind) ||
       b.ageSeconds - a.ageSeconds ||
       a.workspace.localeCompare(b.workspace) ||
       a.key.localeCompare(b.key),
@@ -648,20 +676,40 @@ export function hubAttentionSources(open: (slug: string) => WorkspaceStore): Att
   }
 }
 
+/** A narrowed query still needs applicable links in peers, never the foreign tickets. */
+export function scopedAttention(store: WorkspaceStore, open: (slug: string) => WorkspaceStore): AttentionList {
+  const scoped = [{ store, slug: store.slug }];
+  const records = new InboxRecords(store);
+  if (!storedMapping(store).some(t => records.config(targetKey(t))?.route === "everywhere")) return attentionList(scoped);
+  const peers = hubAttentionSources(open).flatMap(source => {
+    if (source.slug === store.slug) return [];
+    try { return [{ slug: source.slug, store: "store" in source ? source.store : source.open() }]; }
+    catch { return []; }
+  });
+  return attentionList(scoped, { peers });
+}
+
 /** Every given workspace's rows, merged into one list in presentation order. */
-export function attentionList(sources: ReadonlyArray<AttentionSource>, options: { now?: string; home?: string } = {}): AttentionList {
+export function attentionList(sources: ReadonlyArray<AttentionSource>, options: AttentionOptions = {}): AttentionList {
   const now = options.now ?? nowIso();
   const rows: AttentionRow[] = [];
   const failed: AttentionList["failed"] = [];
+  const opened: WorkspaceHandle[] = [];
   for (const source of sources) {
     try {
-      const store = "store" in source ? source.store : source.open();
-      rows.push(...workspaceAttention(store, source.slug, { ...options, now }));
+      opened.push({ slug: source.slug, store: "store" in source ? source.store : source.open() });
     } catch (error) {
       failed.push({ workspace: source.slug, message: error instanceof Error ? error.message : String(error) });
     }
   }
-  return { rows: sortAttention(rows), workspaces: sources.map((source) => source.slug), failed, now };
+  for (const source of opened) {
+    try {
+      rows.push(...workspaceAttention(source.store, source.slug, { ...options, now, peers: options.peers ?? opened }));
+    } catch (error) {
+      failed.push({ workspace: source.slug, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { rows: sortAttention(rows, options.position), workspaces: sources.map((source) => source.slug), failed, now };
 }
 
 /**

@@ -76,7 +76,7 @@ export class InboxRecords {
   get<T>(key: string, schema: z.ZodType<T>): T | null {
     const row = this.store.stmt("SELECT value FROM meta WHERE key=?").get(this.prefix() + key) as { value: string } | undefined;
     if (!row) return null;
-    return schema.parse(JSON.parse(row.value).value);
+    try { return schema.parse(JSON.parse(row.value).value); } catch { return null; }
   }
   private put(key: string, value: unknown) {
     const access = this.access();
@@ -90,6 +90,9 @@ export class InboxRecords {
         this.store.journal.record({ entity: "setting", entityId: "incoming." + key, verb: "update", payload: { value }, actor: "issue-inbox" });
       }
     });
+  }
+  hasPolicy(key: string) {
+    return !!this.store.stmt("SELECT 1 FROM meta WHERE key=?").get(this.prefix() + "config." + sourceId(key));
   }
   config(key: string) {
     return this.get("config." + sourceId(key), policySchema);
@@ -137,6 +140,8 @@ export class InboxRecords {
     if (!config || config.mode === "off" || !this.access().current) return [];
     const prefix = this.prefix() + this.feed(key, config);
     const rows = this.store.stmt("SELECT key,value FROM meta WHERE key>=? AND key<?").all(prefix, prefix + "g") as { key: string; value: string }[];
-    return rows.map(row => reportSchema.parse(JSON.parse(row.value).value));
+    return rows.flatMap(row => {
+      try { return [reportSchema.parse(JSON.parse(row.value).value)]; } catch { return []; }
+    });
   }
 }

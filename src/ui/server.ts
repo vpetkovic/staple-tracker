@@ -1594,7 +1594,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
         .join("|") +
-      configFingerprint() +
+      configFingerprint() + incoming.preferences().position +
       // The list itself: a workspace gone missing or moved changes no served database.
       (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
@@ -6350,7 +6350,7 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (url.pathname === "/api/attention") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
-        json(res, 200, attentionList(targets.map((h) => ({ slug: h.slug, store: h.store }))));
+        json(res, 200, attentionList(targets.map((h) => ({ slug: h.slug, store: h.store })), { ...incoming.preferences(), peers: integrationWorkspaces() }));
         return;
       }
 

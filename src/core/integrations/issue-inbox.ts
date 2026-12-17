@@ -73,6 +73,7 @@ export class IssueInbox {
         }
         continue;
       }
+      if (source.records.hasPolicy(source.target.key)) continue;
       source.records.configure(source.target.key, { reader: "local", mode: "show", route: "single", receives: peers.length === 1 });
     }
   }
