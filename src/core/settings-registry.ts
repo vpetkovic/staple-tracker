@@ -394,6 +394,21 @@ const definitions: SettingDefinition[] = [
       order: 30,
     },
   },
+  {
+    key: "queue.preserveAssignee",
+    category: "queue",
+    scope: "workspace",
+    schema: { type: "boolean" },
+    default: false,
+    version: 1,
+    sensitivity: "normal",
+    ui: {
+      label: "Keep the assignee during checkout",
+      description: "Keep the assigned team or person when someone else takes the ticket. The claim shows who is working on it.",
+      control: "toggle",
+      order: 35,
+    },
+  },
   ...(Object.entries(COST_MODEL_KEYS) as Array<[CostModelPart, string]>).map(
     ([part, key], index): SettingDefinition => ({
       key,

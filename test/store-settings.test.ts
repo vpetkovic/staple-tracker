@@ -558,6 +558,7 @@ describe("registered workspace settings", () => {
       { key: "queue.policy", scope: "workspace", value: "advisory", source: "default", version: 1 },
       { key: "queue.silentClaimMinutes", scope: "workspace", value: 30, source: "default", version: 1 },
       { key: "queue.requireEstimate", scope: "workspace", value: false, source: "default", version: 1 },
+      { key: "queue.preserveAssignee", scope: "workspace", value: false, source: "default", version: 1 },
       ...ANALYTICS_DEFAULTS,
       { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
@@ -626,6 +627,7 @@ describe("registered workspace settings", () => {
       "queue.policy",
       "queue.silentClaimMinutes",
       "queue.requireEstimate",
+      "queue.preserveAssignee",
       ...ANALYTICS_DEFAULTS.map((value) => value.key),
       "plan.discoveryPaths",
       "filters.saved",
@@ -733,6 +735,7 @@ describe("registered workspace settings", () => {
       { key: "queue.policy", scope: "workspace", value: "advisory", source: "default", version: 1 },
       { key: "queue.silentClaimMinutes", scope: "workspace", value: 30, source: "default", version: 1 },
       { key: "queue.requireEstimate", scope: "workspace", value: false, source: "default", version: 1 },
+      { key: "queue.preserveAssignee", scope: "workspace", value: false, source: "default", version: 1 },
       ...ANALYTICS_DEFAULTS,
       { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
@@ -896,5 +899,28 @@ describe("custom glyphs", () => {
       .run(JSON.stringify({ v: 1, value: { epic: { source: "svg", value: hostile, fallback: "s" } } }));
     expect(() => store.getKindsWithAppearance()).toThrow(/"kinds\.appearance" must be an SVG without <script> elements/);
     expect(() => store.kindAppearance("epic")).toThrow(/<script>/);
+  });
+});
+
+describe("stable team assignment", () => {
+  it("preserves the assigned team through temporary work and an explicit reassignment through takeover", () => {
+    const { id } = store.createIssue({ title: "Team handoff", assignee: "Team A" });
+    store.setSetting("queue.preserveAssignee", true, "Reviewer");
+    expect(store.checkoutIssue(id, "Worker")).toMatchObject({ assignee: "Team A", checkoutAgent: "Worker" });
+    expect(store.releaseIssue(id, "Worker")).toMatchObject({ assignee: "Team A", checkoutAgent: null });
+    store.checkoutIssue(id, "Worker");
+    store.updateIssue(id, { assignee: "Team C" });
+    expect(store.checkoutIssue(id, "Replacement", undefined, { stealIfIdleSeconds: 0 }))
+      .toMatchObject({ assignee: "Team C", checkoutAgent: "Replacement" });
+    expect(store.releaseIssue(id, "Replacement")).toMatchObject({ assignee: "Team C", checkoutAgent: null });
+    expect(store.listIssues({ assignee: "Team C" }).map(row => row.id)).toContain(id);
+    store.resetSetting("queue.preserveAssignee");
+    expect(store.checkoutIssue(id, "Next").assignee).toBe("Next");
+  });
+
+  it("still assigns previously unassigned tickets to their first worker", () => {
+    store.setSetting("queue.preserveAssignee", true);
+    const { id } = store.createIssue({ title: "Unassigned" });
+    expect(store.checkoutIssue(id, "First")).toMatchObject({ assignee: "First", checkoutAgent: "First" });
   });
 });

@@ -81,6 +81,7 @@ describe("the registered set", () => {
       "queue.policy",
       "queue.silentClaimMinutes",
       "queue.requireEstimate",
+      "queue.preserveAssignee",
       // The Analytics cost model (STA-575): five parts, edited on the ROI page.
       "analytics.roles",
       "analytics.roleMapping",
@@ -327,6 +328,7 @@ describe("wire views", () => {
       "queue.silentClaimMinutes",
       "machine.setupComplete",
       "queue.requireEstimate",
+      "queue.preserveAssignee",
       "machine.humanName",
       "machine.attentionNotifications",
       "machine.openScope",

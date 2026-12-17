@@ -1337,8 +1337,9 @@ export class WorkspaceStore {
   /**
    * What a claim (checkout, or a steal) writes into `assignee`.
    *
-   * Without a member list, or when the current assignee names no current member, the
-   * claiming agent: exactly what a claim always wrote. In a shared workspace a ticket
+   * Unless the workspace preserves free-text assignments, a claim replaces them.
+   * Only the claim path does this: release keeps even a mid-claim reassignment.
+   * In a shared workspace a ticket
    * assigned to a member stays theirs while an agent works it, because `checkout_agent`
    * already says who holds it ("@VP · held by claude-ab12"). Overwriting the member with
    * the agent would lose whose work it is, and once released the ticket would read as
@@ -1348,7 +1349,8 @@ export class WorkspaceStore {
   private assigneeOnClaim(current: string | null, agent: string): string {
     if (current === null || current.trim() === "") return agent;
     const member = this.members()?.memberNamed(current) ?? null;
-    return member !== null && !member.removed ? current : agent;
+    if (member) return member.removed ? agent : current;
+    return this.getSetting("queue.preserveAssignee") === true ? current : agent;
   }
 
   /**
@@ -8364,7 +8366,7 @@ export class WorkspaceStore {
                   entity: "issue",
                   entityId: row.id,
                   verb: "update",
-                  payload: { ...this.movedColumns(stolen), assignee: stolen.assignee, previousHolder: claim.heldBy },
+                  payload: { ...this.movedColumns(stolen), previousHolder: claim.heldBy },
                   actor: agent,
                 });
                 emitOverride();
@@ -8419,7 +8421,9 @@ export class WorkspaceStore {
         entity: "issue",
         entityId: row.id,
         verb: "update",
-        payload: { ...this.movedColumns(claimed), assignee: claimed.assignee },
+        // Row capture includes an assignee only when it changed. Reasserting an
+        // unchanged team would compete with an explicit reassignment on another device.
+        payload: this.movedColumns(claimed),
         actor: agent,
       });
       emitOverride();
