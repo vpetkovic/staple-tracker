@@ -283,6 +283,7 @@ export interface UpdateIssueInput {
   removeCriteria?: number[];
   unblockOwner?: string | null;
   unblockAction?: string | null;
+  pickupHold?: Issue["pickupHold"] | null;
   expectedStatusVersion?: number;
   comment?: string;
   /**
@@ -450,6 +451,7 @@ interface IssueRow {
   labels: string;
   acceptance_criteria: string | null;
   block_parent_until_done: number;
+  pickup_hold: string | null;
   unblock_owner: string | null;
   unblock_action: string | null;
   origin_kind: string;
@@ -508,6 +510,7 @@ function rowToIssue(row: IssueRow): Issue {
       ? (JSON.parse(row.acceptance_criteria) as string[])
       : null,
     blockParentUntilDone: row.block_parent_until_done === 1,
+    ...(row.pickup_hold ? { pickupHold: JSON.parse(row.pickup_hold) as Issue["pickupHold"] } : {}),
     unblockOwner: row.unblock_owner,
     unblockAction: row.unblock_action,
     originKind: row.origin_kind,
@@ -3375,6 +3378,7 @@ export class WorkspaceStore {
       let parent: IssueRow | null = null;
       if (input.parent) {
         parent = this.requireTarget(input.parent);
+        if (parent.pickup_hold) throw new StapleError("conflict", "Resolve the pickup hold before adding children.");
         if (parent.depth + 1 > MAX_TREE_DEPTH) {
           throw new StapleError("validation", `Tree depth cap (${MAX_TREE_DEPTH}) exceeded`);
         }
@@ -4532,7 +4536,7 @@ export class WorkspaceStore {
      * log happens to hold, and a rule nobody can see is a rule that gets
      * refactored away.
      */
-    if (this.categoryOf(ancestor.status) === "gated") return false;
+    if (ancestor.pickup_hold || this.categoryOf(ancestor.status) === "gated") return false;
 
     const inputs = this.derivationInputs(ancestor);
     let target = this.isHorizon(ancestor.id) ? this.deriveHorizonStatus(ancestor.id, inputs) : this.deriveStatusFromChildren(inputs);
@@ -5702,6 +5706,7 @@ export class WorkspaceStore {
       // documented exception (design/milestones.md): a milestone that still owns
       // members or dates cannot stop being one.
       if (patch.kind !== undefined && patch.kind !== row.kind) {
+        if (row.pickup_hold && patch.kind === MILESTONE_KIND) throw new StapleError("conflict", "Resolve the pickup hold before converting to a milestone.");
         assertPlanRekind(row, patch.kind);
         assertRekindAllowed(this.db, row, patch.kind);
       }
@@ -5747,6 +5752,33 @@ export class WorkspaceStore {
         );
       }
       const descriptor = wholeUnblockDescriptor(patch.unblockOwner, patch.unblockAction);
+      // A human hold is independent of status and of any inherited approval.
+      // Clearing it and recording the decision are one journaled operation.
+      if (patch.pickupHold !== undefined) {
+        if (patch.pickupHold === null) {
+          if (!row.pickup_hold) throw new StapleError("conflict", "There is no pickup hold to resolve.");
+          if (!patch.comment?.trim()) throw new StapleError("validation", "Record a resolution comment to lift the hold.");
+          next.pickup_hold = null;
+        } else {
+          if (row.pickup_hold) throw new StapleError("conflict", "Resolve the existing pickup hold first.");
+          if (row.checkout_agent || categoryAfter === "active" || this.isActiveStatus(row.status)) {
+            throw new StapleError("conflict", "A pickup hold cannot interrupt claimed or active work.");
+          }
+          if (this.isResolvedStatus(statusAfter) || categoryAfter === "gated" ||
+              this.isPlanIssue(row.kind) || (patch.kind ?? row.kind) === MILESTONE_KIND ||
+              this.stmt("SELECT 1 FROM issues WHERE parent_id = ? LIMIT 1").get(row.id)) {
+            throw new StapleError("validation", "Only an open individual ticket can be put on hold.");
+          }
+          const hold = wholeUnblockDescriptor(patch.pickupHold.owner, patch.pickupHold.action);
+          if (!hold) throw new StapleError("validation", "A pickup hold requires an owner and action.");
+          next.pickup_hold = JSON.stringify(hold);
+        }
+        next.status_version = row.status_version + 1;
+      }
+      if (row.pickup_hold && patch.pickupHold !== null && statusChanging &&
+          (categoryAfter === "active" || this.isResolvedStatus(statusAfter))) {
+        throw new StapleError("conflict", "Resolve the pickup hold before starting or closing this ticket.");
+      }
 
       if (statusChanging) {
         /**
@@ -5867,6 +5899,14 @@ export class WorkspaceStore {
        * The estimate has no history of its own — it is overwritten in place — so a change says
        * what it was and what it became (`design/execution-telemetry.md`, "The estimate reading").
        */
+      if (patch.pickupHold !== undefined) {
+        this.emitEvent({
+          kind: patch.pickupHold ? "pickup_hold_set" : "pickup_hold_resolved",
+          issueId: row.id, actor,
+          payload: { identifier: row.identifier, hold: this.toIssue(patch.pickupHold ? updated : row).pickupHold,
+            resolution: patch.pickupHold ? undefined : patch.comment },
+        });
+      }
       const marks = criteria?.changed ? this.followMarks(row, criteria, actor ?? null) : null;
       if (criteria?.changed) {
         this.emitEvent({
@@ -6037,6 +6077,7 @@ export class WorkspaceStore {
   ): { from: IssueRow | null; to: IssueRow | null; changed: boolean } {
     // The parent rule speaks first, naming the idea, even while planning is hidden.
     const to = parentRef === null ? null : this.requireRow(parentRef);
+    if (to?.pickup_hold) throw new StapleError("conflict", "Resolve the pickup hold before adding children.");
     assertPlanParent({ kind: kind ?? row.kind }, to === null ? null : { ...to, planRecord: to.plan_maturity !== null });
     const from = row.parent_id === null ? null : this.requireRow(row.parent_id);
     if ((to?.id ?? null) === row.parent_id) return { from, to: from, changed: false };
@@ -8055,6 +8096,12 @@ export class WorkspaceStore {
       const row = this.requireTarget(ref);
       // Ideas and horizons are plans, never work an agent holds (design/plan.md, "Guards").
       if (this.isPlanIssue(row.kind)) throw planKindRefusal(row, "checked out");
+      if (row.pickup_hold) {
+        const pickupHold = this.toIssue(row).pickupHold!;
+        throw new StapleError("conflict",
+          `${row.identifier} is on hold for ${pickupHold.owner}: ${pickupHold.action}. Resolve the hold before checkout.`,
+          { pickupHold, currentStatus: row.status });
+      }
       if (this.isActiveStatus(row.status) && row.checkout_agent === agent) {
         // crash-recovery re-claim: the open attempt stays open, or a new one resumes an ended one
         this.attempts().reclaimed(row, agent, opts.attempt);
@@ -9297,7 +9344,7 @@ export class WorkspaceStore {
        */
       const category = this.categoryOf(issue.status);
       if (entry.queuedBy || category === "gated") queued.push(entry);
-      else if (category === "blocked" || unresolved.length > 0) blocked.push(entry);
+      else if (issue.pickupHold || category === "blocked" || unresolved.length > 0) blocked.push(entry);
       else ready.push(entry);
     }
     // Stable by construction: equal ranks fall back to the index `issuesQuery`
@@ -9580,6 +9627,7 @@ export class WorkspaceStore {
     this.assertConfiguredKind(IDEA_KIND);
     return this.journaled(() => {
       let row = this.requireRow(issueId);
+      if (row.pickup_hold) throw new StapleError("conflict", "Resolve the pickup hold before converting to an idea.");
       const parent = row.parent_id === null ? null : this.requireRow(row.parent_id);
       if (parent !== null && !isPlanKind(parent.kind) && parent.plan_maturity === null) {
         this.updateIssueResult(row.id, { parent: null }, actor, undefined, { plan: true });

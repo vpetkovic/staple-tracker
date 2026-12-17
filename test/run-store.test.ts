@@ -84,7 +84,7 @@ describe("workspace migration 015", () => {
         const objects = (): string[] =>
           (db.prepare("SELECT type || ':' || name AS n FROM sqlite_master ORDER BY n").all() as Array<{ n: string }>).map((row) => row.n);
         const before = objects();
-        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]);
         runMigrations(db, { ...WORKSPACE_TARGET, migrations: WORKSPACE_TARGET.migrations.filter((m) => m.version <= 15) });
         expect(describeSchema(db, WORKSPACE_TARGET).current).toBe(15);
         expect(objects().filter((name) => !before.includes(name))).toEqual([
@@ -754,6 +754,18 @@ describe("stop rules over a real store", () => {
     // Its member epic is not under the gate: a gate holds nothing through membership.
     expect(runs.status(run.id).facts!.workable).toHaveLength(2);
     expect(decisionOf(run.id)).toMatchObject({ stop: true, reason: "gate_pending", detail: { gates: [expect.objectContaining({ identifier: milestone, owner: "VP" })] } });
+  });
+
+  it("skips a pickup hold while work remains and stops for its owner when nothing else is left", () => {
+    const { epic, a, b } = epicWithTwo();
+    const run = runs.start({ actor: BOT, scope: epic });
+    store.updateIssue(a, { pickupHold: { owner: "Reviewer", action: "Check cost" } });
+    expect(runs.status(run.id).facts?.workable.map(x => x.identifier)).toEqual([b]);
+    store.updateIssue(b, { status: "done" });
+    expect(decisionOf(run.id)).toMatchObject({
+      stop: true, reason: "vp_blocked",
+      detail: { blocks: [{ identifier: a, owner: "Reviewer", action: "Check cost" }] },
+    });
   });
 
   it("vp_blocked: nothing workable and a person-owned block in scope", () => {

@@ -471,6 +471,7 @@ export interface Issue {
   labels: string[];
   acceptanceCriteria: string[] | null;
   blockParentUntilDone: boolean;
+  pickupHold?: { owner: string; action: string };
   unblockOwner: string | null;
   unblockAction: string | null;
   originKind: string;

@@ -310,15 +310,15 @@ export const ATTENTION_KINDS = [
     dismissible: false,
     collect: (context) =>
       context.issues
-        .filter((issue) => context.store.categoryOf(issue.status) === "blocked")
-        .filter((issue) => (issue.unblockOwner ?? "").trim() !== "" && context.isPerson(issue.unblockOwner!))
+        .filter((issue) => issue.pickupHold || (context.store.categoryOf(issue.status) === "blocked"
+          && (issue.unblockOwner ?? "").trim() !== "" && context.isPerson(issue.unblockOwner!)))
         .map((issue) => ({
           id: issue.identifier,
           ref: issue.identifier,
           title: issue.title,
-          detail: `waiting on ${issue.unblockOwner}`,
+          detail: `waiting on ${issue.pickupHold?.owner ?? issue.unblockOwner}`,
           since: issue.blockedTransitionAt ?? issue.updatedAt,
-          action: { verb: "unblock", label: issue.unblockAction?.trim() || "Unblock", command: `staple show ${issue.identifier} ${ws(context)}` },
+          action: { verb: "unblock", label: issue.pickupHold?.action || issue.unblockAction?.trim() || "Unblock", command: `staple show ${issue.identifier} ${ws(context)}` },
         })),
   },
   {

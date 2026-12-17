@@ -290,6 +290,14 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
       {/* The rules an agent works this ticket under, and where each comes from. */}
       <InstructionsSection instructions={detail.instructions ?? []} issueKind={issue.kind} issueRef={issue.identifier} workspace={workspace} />
 
+      {issue.pickupHold ? (
+        <Note tone="blocked" icon={Hourglass}>
+          <span className="wrap-anywhere">
+            Pickup on hold for <strong className="font-medium">{issue.pickupHold.owner}</strong> · {issue.pickupHold.action}
+          </span>
+        </Note>
+      ) : null}
+
       {issue.status === "blocked" && (issue.unblockOwner || issue.unblockAction) ? (
         <Note tone="blocked" icon={Hourglass} data-unblock="">
           <span className="wrap-anywhere">

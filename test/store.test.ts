@@ -535,6 +535,7 @@ describe("schema migration against a live database", () => {
       legacyDb.exec("DROP INDEX IF EXISTS issues_plan_ticket_number");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_ticket_number");
       // 029's column.
+      legacyDb.exec("ALTER TABLE issues DROP COLUMN pickup_hold");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_explored");
       // 030's table.
       legacyDb.exec("DROP TABLE IF EXISTS plan_blockers");

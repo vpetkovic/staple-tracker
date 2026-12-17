@@ -107,7 +107,7 @@ export function firstStatusIn(
 export interface ActionContext {
   /** The workspace the detail was loaded from: every write carries it (hub mode needs it). */
   ws: string;
-  issue: Pick<Issue, "id" | "identifier" | "status" | "checkoutAgent" | "assignee">;
+  issue: Pick<Issue, "id" | "identifier" | "status" | "checkoutAgent" | "assignee" | "pickupHold">;
   claim: ClaimActivity | null;
   gate: IssueGate | null;
   queuedBy: QueuedBy | null;
@@ -269,6 +269,8 @@ const queueReason = (ahead: { identifier: string; title: string }) => `${ahead.t
  * waits on (unreachable first, since that never finishes on its own), then the strict queue.
  */
 function startBlocker(ctx: ActionContext): string | null {
+  const hold = ctx.issue.pickupHold;
+  if (hold) return `On hold for ${hold.owner}: ${hold.action}`;
   if (ctx.queuedBy) return queuedReason(ctx.queuedBy);
   if (ctx.unreachable.length > 0) return `Waiting on ${unreachablePhrase(ctx.unreachable)}.`;
   if (ctx.openBlockers > 0) return blockedReason(ctx.openBlockers);
@@ -329,7 +331,7 @@ export function primaryItem(ctx: ActionContext): ActionItem {
       ? { id: "reopen", label: ACTION_WORDS.reopen, call: statusCall(ctx, status) }
       : { id: "reopen", label: ACTION_WORDS.reopen, disabledReason: "This workspace has no status to reopen into." };
   }
-  if (ctx.queuedBy) return startItem(ctx);
+  if (ctx.queuedBy || ctx.issue.pickupHold) return startItem(ctx);
   if (ctx.stale && ctx.claim) return takeOverItem(ctx, ctx.claim.heldBy);
   if (ctx.issue.checkoutAgent || category === "active" || category === "review") {
     return doneItem(ctx) ?? { id: "done", label: ACTION_WORDS.done, disabledReason: "This workspace has no finished status." };
@@ -354,7 +356,7 @@ export function overflowItems(ctx: ActionContext): ActionItem[] {
   const resolved = category === "done" || category === "cancelled";
   const items: ActionItem[] = [];
 
-  if (primary.id !== "done" && !resolved && category !== "gated") {
+  if (!ctx.issue.pickupHold && primary.id !== "done" && !resolved && category !== "gated") {
     const done = doneItem(ctx);
     if (done) items.push(done);
   }
@@ -423,6 +425,7 @@ export function statusItems(ctx: ActionContext): StatusItem[] {
     // reason Start work is, so the menu never offers a way round a gate, a blocker or the queue.
     const cannotStart = category === "active" ? startBlocker(ctx) : null;
     if (currentCategory === "gated") item.disabledReason = "Approve it or send it back first.";
+    else if (ctx.issue.pickupHold && (category === "done" || category === "cancelled")) item.disabledReason = "Resolve the pickup hold first.";
     else if (cannotStart) item.disabledReason = cannotStart;
     else if (category === "active" && !ctx.issue.assignee) item.disabledReason = "Use Start work, so the tracker knows who is on it.";
     else item.call = statusCall(ctx, status);
@@ -449,7 +452,7 @@ export interface StatusSentence {
 export interface SentenceInput {
   issue: Pick<
     Issue,
-    "status" | "checkoutAgent" | "checkoutAt" | "startedAt" | "completedAt" | "cancelledAt" | "createdAt" | "updatedAt" | "unblockOwner" | "unblockAction"
+    "status" | "checkoutAgent" | "checkoutAt" | "startedAt" | "completedAt" | "cancelledAt" | "createdAt" | "updatedAt" | "unblockOwner" | "unblockAction" | "pickupHold"
   >;
   claim: ClaimActivity | null;
   gate: IssueGate | null;
@@ -483,6 +486,9 @@ export function statusSentence(input: SentenceInput, categoryOf: (status: string
   }
   if (category === "done") return { lead: "Finished", atPrefix: "", at: issue.completedAt ?? issue.updatedAt, tone: "normal" };
   if (category === "cancelled") return { lead: "Cancelled", atPrefix: "", at: issue.cancelledAt ?? issue.updatedAt, tone: "normal" };
+  if (issue.pickupHold) {
+    return { lead: "On hold for", person: { name: issue.pickupHold.owner, kind: "human" }, tail: issue.pickupHold.action, tone: "attention" };
+  }
   if (input.queuedBy) {
     const what = input.queuedByParent ? "the parent task" : input.queuedByTitle ? `“${input.queuedByTitle}”` : "the task above this one";
     return { lead: "Waiting for", person: { name: input.queuedBy.owner, kind: "human" }, tail: `to approve ${what}`, tone: "attention" };

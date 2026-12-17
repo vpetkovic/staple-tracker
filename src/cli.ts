@@ -1232,6 +1232,8 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               under a day ago — this writes to whatever holds it now. Or use the id
   block <ref> --owner O --action TEXT   mark blocked with an unblock descriptor; both
               are required and non-blank (exit 2 otherwise), and a re-run replaces both
+  block <ref> --hold --owner O --action TEXT   prevent pickup until explicitly resolved
+  block <ref> --resolve -m TEXT          lift a pickup hold and record the decision
   blocked-by <ref> R1,R2 | --none       replace the dependency set; only --none clears
               it, and a missing or empty list is refused (exit 2)
   criteria <ref> [--set "a;b" | --clear | --rm 2,3 --add "c"] [--agent A]
@@ -1996,6 +1998,7 @@ async function main() {
         console.log("\ninstructions (follow these while you work it):");
         console.log(indentBlock(renderInstructions(ctx.instructions), "  "));
       }
+      if (i.pickupHold) console.log(`\non hold for ${i.pickupHold.owner}: ${i.pickupHold.action}`);
       if (i.status === "blocked" && (i.unblockOwner || i.unblockAction)) {
         console.log(`\nunblock: ${i.unblockOwner ?? "?"} must ${i.unblockAction ?? "?"}`);
       }
@@ -2402,9 +2405,22 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, owner: { type: "string" }, action: { type: "string" } },
+        options: {
+          ...common, owner: { type: "string" }, action: { type: "string" },
+          hold: { type: "boolean" }, resolve: { type: "boolean" }, message: { type: "string", short: "m" },
+        },
       });
       const ref = requireRef(positionals[0], "block");
+      if (values.resolve) {
+        if (values.hold || values.owner !== undefined || values.action !== undefined || !values.message?.trim()) {
+          throw new StapleError("validation", "Use block <ref> --resolve -m TEXT to record the resolution alone.");
+        }
+        const issue = getStore(values).store.updateIssue(ref, { pickupHold: null, comment: values.message }, agentName());
+        if (values.json) outJson(issue);
+        else console.log(line(issue, "  [pickup hold resolved]"));
+        break;
+      }
+      if (values.message !== undefined) throw new StapleError("validation", "Use -m only with --resolve.");
       // Both halves, every time: a block says who must act and what they must do, and a
       // re-run replaces the whole descriptor. Refused before anything is read or written.
       const missing = [
@@ -2418,6 +2434,13 @@ async function main() {
         );
       }
       const { store } = getStore(values);
+      if (values.hold) {
+        const pickupHold = { owner: values.owner!.trim(), action: values.action!.trim() };
+        const issue = store.updateIssue(ref, { pickupHold }, agentName());
+        if (values.json) outJson(issue);
+        else console.log(line(issue, `  [on hold for ${pickupHold.owner}: ${pickupHold.action}]`));
+        break;
+      }
       assertHandoffStatus(store, ref, "blocked", agentName());
       const issue = store.updateIssue(
         ref,
@@ -2571,7 +2594,7 @@ async function main() {
          * not "wait forever", it is "do not call a gate ready".
          */
         const category = store.categoryOf(issue.status);
-        const parked = category === "blocked" || category === "gated";
+        const parked = issue.pickupHold !== undefined || category === "blocked" || category === "gated";
         const queuedBy = store.queuedBy(issue.id);
         return {
           issue,
@@ -2608,17 +2631,20 @@ async function main() {
         // Name the gate when there is one: "timed out waiting for STA-113" with
         // no further explanation is the least useful thing this can say when the
         // real answer is that a named human never answered.
+        const hold = snapshot.issue.pickupHold;
+        const holdWhy = hold ? `; on hold for ${hold.owner}: ${hold.action}` : "";
         const gateWhy = snapshot.queuedBy
           ? `; queued behind ${snapshot.queuedBy.identifier}, awaiting approval by ${snapshot.queuedBy.owner}`
           : "";
         const envelope = {
           code: "timeout",
-          message: `Timed out after ${timeoutMs! / 1000}s waiting for ${snapshot.issue.identifier} (${snapshot.issue.status})${blockers.length ? `; unresolved blockers: ${blockers.join(", ")}` : ""}${gateWhy}`,
+          message: `Timed out after ${timeoutMs! / 1000}s waiting for ${snapshot.issue.identifier} (${snapshot.issue.status})${blockers.length ? `; unresolved blockers: ${blockers.join(", ")}` : ""}${gateWhy}${holdWhy}`,
           detail: {
             identifier: snapshot.issue.identifier,
             status: snapshot.issue.status,
             unresolvedBlockers: blockers,
             queuedBy: snapshot.queuedBy,
+            ...(hold ? { pickupHold: hold } : {}),
             waitedMs,
             timeoutSeconds: timeoutMs! / 1000,
           },
@@ -2832,8 +2858,9 @@ async function main() {
                   .map((c) => `waiting on ${c.unblockOwner ?? "?"}${c.unblockAction ? `: ${c.unblockAction}` : ""}`)
                   .join(" · ")
               : "";
-          const why =
-            issue.unresolvedBlockers.length > 0
+          const why = issue.pickupHold
+            ? `on hold for ${issue.pickupHold.owner}: ${issue.pickupHold.action}`
+            : issue.unresolvedBlockers.length > 0
               ? `waiting on ${issue.unresolvedBlockers.join(", ")}`
               : borrowed || `${issue.unblockOwner ?? "?"} must ${issue.unblockAction ?? "act"}`;
           console.log(`  ${line(issue, `  [${why}]`)}`);
