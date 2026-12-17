@@ -101,7 +101,7 @@ export interface AttemptHost {
   readonly db: DatabaseSync;
   readonly journal: Journal;
   /** `timing.subtreePlan` of the issue, read now. */
-  estimateReading(issueId: string): EstimateReading;
+  estimateReading(issueId: string, firstWorker: boolean, model: string | null, at: string): EstimateReading;
   /** The claim's scope and fencing token as the claim payload reports them. */
   claimOf(issueId: string): AttemptClaim;
 }
@@ -290,7 +290,8 @@ export class AttemptLedger {
     const now = mutationAt ?? this.host.journal.mutationAt();
     const at = latest !== null && now <= latest ? new Date(Date.parse(latest) + 1).toISOString() : now;
     // The resume rule is the worker lane's: an orchestrator attempt resumes nothing.
-    const resume = role === "worker" ? this.resumeFor(issue.id, before) : { id: null, contested: false };
+    const workers = role === "worker" ? attemptsOfIssue(this.db, issue.id).filter(isWorkerAttempt) : [];
+    const resume = this.resumeFor(issue.id, workers, before);
     const missing: Record<string, string> = {};
     let harness: AttemptHarness | null = null;
     if (opts.harness !== undefined) {
@@ -342,7 +343,12 @@ export class AttemptLedger {
       claim: claim ?? this.host.claimOf(issue.id),
       harness,
       providerBinding,
-      estimateAtStart: this.host.estimateReading(issue.id),
+      estimateAtStart: this.host.estimateReading(
+        issue.id,
+        role === "worker" && workers.length === 0,
+        harness?.model ?? null,
+        at,
+      ),
       idempotencyKey: opts.idempotencyKey ?? null,
       provenance: "recorded",
       missing,
@@ -367,9 +373,8 @@ export class AttemptLedger {
    * effectively ended `interrupted` or `orphaned`, the new attempt names it. Evaluated by
    * the opening device and stored, so it never changes afterwards.
    */
-  private resumeFor(issueId: string, before?: IssueFacts): { id: string | null; contested: boolean } {
+  private resumeFor(issueId: string, attempts: AttemptRecord[], before?: IssueFacts): { id: string | null; contested: boolean } {
     // "The latest attempt" is the latest WORKER attempt (`design/timing-semantics.md`).
-    const attempts = attemptsOfIssue(this.db, issueId).filter(isWorkerAttempt);
     const latest = attempts[attempts.length - 1];
     if (!latest) return { id: null, contested: false };
     const evaluation = evaluateIssue(attempts, before ?? issueFacts(this.db, issueId), "read").get(latest.id)!;

@@ -1248,6 +1248,8 @@ export interface IssueAttachment {
 
 /** GET /api/issue */
 export interface IssueDetail {
+  /** First worker checkout on a finished leaf. Absent on older servers. */
+  predictionsAtStart?: { estimateSeconds: number | null; forecastSeconds: number | null };
   externalLinks?: ExternalLink[];
   /** The branch the work lives on (`staple branch`), else the newest branch-pointer comment; null when neither. */
   branch?: TicketBranch | null;
@@ -1405,6 +1407,7 @@ export interface GateQueueEntry {
  * `include_documents`.
  */
 export interface AgentContext {
+  predictionsAtStart?: IssueDetail["predictionsAtStart"];
   issue: Issue;
   ancestors: Issue[];
   children: Issue[];

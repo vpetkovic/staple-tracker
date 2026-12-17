@@ -221,8 +221,21 @@ relate (`workSeconds` sums worker attempts); both stay derivable.
 
 `estimateAtStart` records what the issue's effective plan was when the attempt
 opened: `timing.subtreePlan.estimatedSeconds` and its `source` (`own`,
-`descendants`, `none`). It is a reading of the existing field at an instant,
-never written back, never used as the plan and never shown as an estimate.
+`descendants`, `none`). The reading stays fixed when the current plan changes.
+
+On a leaf’s first worker checkout, an own estimate and a calibrated point
+prediction also give the reading a `forecastSeconds` field. It holds expected
+total work in seconds from the exact calibration population at checkout,
+using the incoming model when known. A floor bound or missing prediction
+leaves the field absent. The reading travels with the attempt through sync.
+
+For a completed leaf, `show --json`, `get_task` and `/api/issue` return
+`predictionsAtStart` with `estimateSeconds` and `forecastSeconds` taken from
+that first worker reading. A missing value is null. The Time tab compares
+each positive prediction with exact `timing.workSeconds` across attempts.
+The relative error is (work − prediction) / prediction. Reopening or editing
+a task preserves the baseline. Historical forecasts are never reconstructed
+from later outcomes.
 
 It exists because the estimate is overwritten in place. `estimated_seconds`
 keeps only its newest value, and sync keeps only the newest write of a field.

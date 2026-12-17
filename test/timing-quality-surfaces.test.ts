@@ -266,11 +266,16 @@ describe("timing quality over a mixed population, on every surface", () => {
 
 describe("the per-record state rides the existing surfaces", () => {
   it("show --json, get_task and /api/issue carry the same work and wall state and reasons", async () => {
-    const viaCli = (await cliJson("show", refs.quick!)).timing.quality;
-    expect(viaCli.work).toMatchObject({ state: "timing-floor", reasons: ["timing_floor"] });
-    expect(viaCli.wall.state).not.toBeNull();
-    expect((await tool("get_task", { ref: refs.quick })).timing.quality).toEqual(viaCli);
-    expect((await http(`/api/issue?ws=${WS}&ref=${refs.quick}`)).body.timing.quality).toEqual(viaCli);
+    const viaCli = await cliJson("show", refs.quick!);
+    expect(viaCli.timing.quality.work).toMatchObject({ state: "timing-floor", reasons: ["timing_floor"] });
+    expect(viaCli.timing.quality.wall.state).not.toBeNull();
+    expect(viaCli.predictionsAtStart).toEqual({ estimateSeconds: 3600, forecastSeconds: null });
+    const viaMcp = await tool("get_task", { ref: refs.quick });
+    const viaHttp = (await http(`/api/issue?ws=${WS}&ref=${refs.quick}`)).body;
+    for (const detail of [viaMcp, viaHttp]) {
+      expect(detail.timing.quality).toEqual(viaCli.timing.quality);
+      expect(detail.predictionsAtStart).toEqual(viaCli.predictionsAtStart);
+    }
   });
 
   it("attempts --json and list_attempts carry each attempt's effort and its state", async () => {

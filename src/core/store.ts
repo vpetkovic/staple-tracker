@@ -152,7 +152,7 @@ import { WORK_ORDER, cohortKey, cohortReport, type CohortMember, type TimingQual
 import { parseSince } from "./telemetry/read-budget.js";
 import { qualifyAttempt, qualifyAttempts, type QualifiedAttempt } from "./telemetry/attempt-quality.js";
 import { intersect, partition, union, type CoverageAttempt, type PathEntry } from "./telemetry/wall.js";
-import { readAttempt, transitionsOf, type AttemptRecord, type AttemptTransition } from "./telemetry/attempt-records.js";
+import { attemptsOfIssue, isWorkerAttempt, readAttempt, transitionsOf, type AttemptRecord, type AttemptTransition } from "./telemetry/attempt-records.js";
 import {
   ANY,
   CALIBRATION_ALGORITHM,
@@ -1400,9 +1400,21 @@ export class WorkspaceStore {
       get journal() {
         return store.journal;
       },
-      estimateReading: (issueId) => {
-        const plan = this.timingFor([issueId], undefined, { telemetry: false }).get(issueId)?.subtreePlan;
-        return { estimatedSeconds: plan?.estimatedSeconds ?? null, source: plan?.source ?? "none" };
+      estimateReading: (issueId, firstWorker, model, at) => {
+        const timing = this.timingFor([issueId], at, { telemetry: false }).get(issueId);
+        const plan = timing?.subtreePlan;
+        const reading = { estimatedSeconds: plan?.estimatedSeconds ?? null, source: plan?.source ?? "none" };
+        if (!firstWorker || timing?.childCount !== 0 || reading.source !== "own" || !reading.estimatedSeconds) return reading;
+        // Freeze the same whole-task expectation as forecast --model, before any work
+        // contributes. A timing-floor bound is never a point prediction.
+        const row = this.requireRow(issueId);
+        const duration = forecastDuration("exact", {
+          identifier: row.identifier, title: row.title, status: row.status, estimateSeconds: reading.estimatedSeconds,
+          dimensions: this.forecastKeyOf(row, new Map(), model?.trim() || null),
+        }, this.forecastPopulation(at));
+        return duration.state === "ratio" && duration.expected
+          ? { ...reading, forecastSeconds: duration.expected.seconds }
+          : reading;
       },
       claimOf: (issueId) => {
         const scopes = claimScopeResolver(this.db);
@@ -7163,6 +7175,7 @@ export class WorkspaceStore {
    * DIRECT children only — see `timingFor` for why depth-1 is the honest rollup.
    */
   detailTiming(ref: string): {
+    predictionsAtStart?: { estimateSeconds: number | null; forecastSeconds: number | null };
     timing: IssueTiming;
     childrenTiming: Record<string, IssueTiming>;
   } {
@@ -7175,7 +7188,17 @@ export class WorkspaceStore {
       const timing = all.get(child.id);
       if (timing) childrenTiming[child.identifier] = timing;
     }
-    return { timing: all.get(row.id) ?? this.emptyTiming(), childrenTiming };
+    const timing = all.get(row.id) ?? this.emptyTiming();
+    if (children.length || this.categoryOf(row.status) !== "done") return { timing, childrenTiming };
+    // Reopened tasks keep the first worker's baseline. Never substitute a later edit
+    // or a forecast calibrated on the very outcome being scored.
+    const start = attemptsOfIssue(this.db, row.id).find(isWorkerAttempt)?.estimateAtStart;
+    const positive = (seconds?: number | null) => typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+    const predictionsAtStart = {
+      estimateSeconds: start?.source === "own" ? positive(start.estimatedSeconds) : null,
+      forecastSeconds: positive(start?.forecastSeconds),
+    };
+    return { timing, childrenTiming, predictionsAtStart };
   }
 
   /**

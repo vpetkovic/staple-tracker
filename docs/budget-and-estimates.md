@@ -54,8 +54,21 @@ the ticket, from their checkout to their `done`, with pauses and orchestration
 left out. Each figure carries a quality word. `exact` can be trusted;
 `timing-floor` (under a minute, as here), `approximate` and `missing` are shown
 but kept out of what staple learns from, and `reconstructed` (rebuilt from older
-history) is used only when you ask for it. The **Time** tab of a ticket in the
-[web UI](web-ui.md) shows the same comparison as a bar.
+history) is used only when you ask for it.
+
+Open a finished task’s **Time** tab in the [web UI](web-ui.md) and look under
+**Accuracy at completion**. The bar above compares the current plan with time
+in progress. Accuracy compares measured agent work across attempts with two
+values saved at the first worker checkout, the original estimate and Staple’s
+calibrated forecast. For example, 25 minutes of work is 35 minutes under a
+one-hour estimate (58%) and 5 minutes over a 20-minute forecast (25%).
+Each percentage uses its own prediction as the baseline.
+
+Later edits and new calibration samples leave those predictions unchanged.
+Older tasks may have only an estimate. No forecast is saved when there is
+no estimate or the available history yields no numeric prediction. Staple
+shows differences only for exact work time. Tasks with sub-tasks keep their
+rollup because the work comes from multiple tasks.
 
 `staple timing quality` (MCP `timing_quality`) counts how many finished tickets
 in the workspace have trustworthy figures.

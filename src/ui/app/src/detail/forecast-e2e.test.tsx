@@ -36,7 +36,8 @@ import {
   rangeWords,
   setSummaryText,
 } from "@/lib/plain-language";
-import type { CalibrationCohort, CalibrationReport, ForecastReport } from "@/lib/types";
+import { AnalyticsTab } from "./tabs/AnalyticsTab";
+import type { IssueDetail, CalibrationCohort, CalibrationReport, ForecastReport } from "@/lib/types";
 import { CalibrationReportView, calibrationRequest } from "@/views/calibration/CalibrationView";
 import { AwaitingForecast, ForecastReportView } from "./ForecastSection";
 import { EMPTY_WS, FORECAST_WS, seedForecastScenario, type ForecastScenario } from "../../../../../test/fixtures/forecast-scenario.ts";
@@ -138,6 +139,16 @@ const text = (html: string): string =>
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"');
+
+it("shows the original estimate and forecast in Time from the completed task response", async () => {
+  const detail = await get<IssueDetail>(`/api/issue?ws=${FORECAST_WS}&ref=${scenario.done}`);
+  expect(detail.predictionsAtStart).toEqual({ estimateSeconds: 3600, forecastSeconds: 3150 });
+  const html = renderToStaticMarkup(<AnalyticsTab detail={detail} workspace={FORECAST_WS} onAuthError={() => {}} refresh={() => {}} />);
+  const accuracy = text(section(html, 'aria-label="Prediction accuracy"'));
+  expect(accuracy).toContain("40 minutes of agent work");
+  expect(accuracy).toContain("20 minutes under (33%)");
+  expect(accuracy).toContain("13 minutes under (24%)");
+});
 
 // ------------------------------------------------------------------ the epic
 

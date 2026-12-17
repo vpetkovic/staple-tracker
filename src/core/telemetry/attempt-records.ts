@@ -78,6 +78,8 @@ export interface ProviderBinding {
 }
 
 export interface EstimateReading {
+  /** Calibrated expected work at first worker checkout. Older attempts and non-numeric forecasts omit it. */
+  readonly forecastSeconds?: number;
   readonly estimatedSeconds: number | null;
   /** `own`, `descendants` or `none` — `timing.subtreePlan.source`. */
   readonly source: string;

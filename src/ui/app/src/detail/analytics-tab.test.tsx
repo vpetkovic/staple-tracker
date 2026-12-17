@@ -661,3 +661,41 @@ describe("each record says how far it can be trusted", () => {
     expect(html.indexOf('aria-label="Per child"')).toBeLessThan(html.indexOf('aria-label="Measurement quality"'));
   });
 });
+
+describe("finished task accuracy", () => {
+  function finished(state: "exact" | "timing-floor" | "approximate" = "exact"): IssueDetail {
+    return {
+      ...detail({ status: "done" }, timing({
+        activeSeconds: 3600, workSeconds: state === "timing-floor" ? 30 : 1500,
+        quality: { ...timing().quality, work: { ...timing().quality.work, state } },
+      })),
+      predictionsAtStart: { estimateSeconds: 3600, forecastSeconds: 1200 },
+    };
+  }
+
+  it("compares both predictions against work, independently of elapsed time", () => {
+    const html = render(finished());
+    expect(html).toContain("25 minutes of agent work");
+    expect(html).toContain("35 minutes under (58%)");
+    expect(html).toContain("5 minutes over (25%)");
+  });
+
+  it("uses the unrounded forecast as the percentage baseline", () => {
+    const task = finished();
+    task.timing.workSeconds = 60;
+    const html = render({ ...task, predictionsAtStart: { estimateSeconds: 15, forecastSeconds: 0.25 } });
+    expect(html).toContain("less than a second");
+    expect(html).toContain("23900%");
+  });
+
+  it("distinguishes a match from missing history and avoids scoring uncertain work", () => {
+    expect(render({ ...finished(), predictionsAtStart: { estimateSeconds: 1500, forecastSeconds: null } })).toContain("Exact match");
+    expect(render({ ...finished(), predictionsAtStart: { estimateSeconds: null, forecastSeconds: null } })).toContain("No forecast saved");
+    for (const state of ["timing-floor", "approximate"] as const) {
+      const html = render(finished(state));
+      expect(html).toContain("No exact work time");
+      expect(html).not.toContain("over (");
+      expect(html).not.toContain("under (");
+    }
+  });
+});

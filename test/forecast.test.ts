@@ -368,3 +368,42 @@ describe("the resampled path", () => {
     expect(spreadOfDraws([5, 1, 4, 2, 3, 6])).toMatchObject({ mean: 3.5, p10: 1, p50: 3, p90: 5 });
   });
 });
+
+describe("predictions at first checkout on a finished task", () => {
+  it("keeps the original model forecast and estimate across edits and later calibration", () => {
+    const attempt = { harness: "gemini", model: "gemini-3" };
+    for (let n = 0; n < 5; n++) {
+      worked(20, min(60), attempt);
+      worked(40, min(60), { harness: "opencode", model: "deepseek-v3" });
+    }
+    at(clock);
+    const { identifier: ref } = store.createIssue({ title: "actual", estimatedSeconds: min(60) });
+    const prediction = store.forecast({ ref, model: attempt.model }, iso(clock), home).completion.labor.expectedSeconds;
+    expect(prediction).toBe(min(20));
+    store.checkoutIssue(ref, "w", undefined, { attempt: { ...attempt, model: " gemini-3 " } });
+    expect(store.detailTiming(ref).predictionsAtStart).toBeUndefined();
+    at(clock + 10);
+    store.setEstimate(ref, min(120), "w");
+    at(clock + 25);
+    store.updateIssue(ref, { status: "done" }, "w");
+    clock += 26;
+    worked(100, min(60), attempt);
+    expect(store.detailTiming(ref)).toMatchObject({
+      timing: { workSeconds: min(25), estimatedSeconds: min(120) },
+      predictionsAtStart: { estimateSeconds: min(60), forecastSeconds: prediction },
+    });
+  });
+
+  it("never uses the first task as its own history or substitutes a late estimate", () => {
+    const first = worked(10);
+    expect(store.detailTiming(first).predictionsAtStart).toEqual({ estimateSeconds: min(60), forecastSeconds: null });
+    at(clock);
+    const task = store.createIssue({ title: "unplanned" });
+    store.checkoutIssue(task.id, "w");
+    at(clock + 5);
+    store.setEstimate(task.id, min(60), "w");
+    at(clock + 10);
+    store.updateIssue(task.id, { status: "done" }, "w");
+    expect(store.detailTiming(task.id).predictionsAtStart).toEqual({ estimateSeconds: null, forecastSeconds: null });
+  });
+});

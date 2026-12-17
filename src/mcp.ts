@@ -1061,6 +1061,10 @@ type _ComparePlansShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<type
  * scalar on the entity and genuinely answers "what is a 30m task I could take".
  */
 const timingField = {
+  predictionsAtStart: z.object({
+    estimateSeconds: z.number().positive().nullable(),
+    forecastSeconds: z.number().positive().nullable(),
+  }).optional().describe("Completed leaf only. Predictions saved at first worker checkout, null when unavailable. Compare with exact timing.workSeconds."),
   timing: z.object(timingShape).describe("Estimate vs actual for this issue, derived at read time"),
   childrenTiming: z
     .record(z.string(), z.object(timingShape))
