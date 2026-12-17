@@ -19,8 +19,9 @@ import { IntegrationOperations, integrationCommandSchema, INTEGRATION_READ_ACTIO
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { initWorkspace, resolveWorkspace } from "./core/workspace.js";
+import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } from "./core/workspace.js";
 import type { OpenedWorkspace } from "./core/workspace.js";
+import { compareWorkspaceGuide } from "./core/guide-check.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
 import { CRITERION_VERDICTS, PACE_VERDICTS } from "./core/milestone-goal.js";
@@ -52,7 +53,7 @@ import {
   unfollowItems,
   unfollowOutputShape,
 } from "./mcp-threads.js";
-import { ATTENTION_KINDS, attentionList, scopedAttention, attentionText, hubAttentionSources } from "./core/attention.js";
+import { ATTENTION_KINDS, attentionList, scopedAttention, attentionText, dismissAttention, hubAttentionSources } from "./core/attention.js";
 import { progressText, ticketProgress, type TicketProgress } from "./mcp-progress.js";
 import {
   attemptEndFields,
@@ -2887,6 +2888,35 @@ server.registerTool(
 );
 
 server.registerTool(
+  "list_document_revisions",
+  {
+    description:
+      "Revision history of one keyed document on an issue, newest revision first (revision number, author, change summary, timestamp). Pass a revision number to get_document to read that revision. An unknown document key returns an empty list, not an error. Same rows as `staple doc <ref> <key> --revisions --json`.",
+    inputSchema: {
+      ref: refSchema,
+      key: z.string().describe("Document key (e.g. 'plan', 'worklog', 'notes')"),
+      ws: wsSchema,
+    },
+    outputSchema: {
+      revisions: z.array(
+        z.object({
+          revision: z.number().int(),
+          author: z.string().nullable(),
+          changeSummary: z.string().nullable(),
+          createdAt: z.string(),
+        }),
+      ),
+    },
+    annotations: { title: "List document revisions", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ref, key, ws }) =>
+    run(() => {
+      if (!key.trim()) throw new StapleError("validation", "list_document_revisions needs a document key.");
+      return { revisions: storeFor(ws).listDocumentRevisions(ref, key) };
+    }),
+);
+
+server.registerTool(
   "list_files",
   {
     description:
@@ -3428,6 +3458,57 @@ server.registerTool(
       opened.store.db.close();
       resetWorkspaceCache();
       return summary;
+    }),
+);
+
+function guideTargetFor(ws?: string): { dbPath: string; worktreeRoot?: string } {
+  if (!ws && !process.env.STAPLE_DB && !process.env.STAPLE_WS) {
+    let found: ReturnType<typeof findLaunchWorkspace>;
+    try {
+      found = findLaunchWorkspace(process.cwd());
+    } catch (error) {
+      throw asMcpResolutionError(error, undefined);
+    }
+    if (!found) {
+      throw asMcpResolutionError(
+        new StapleError("not_found", "No staple workspace found at or above this server's working directory."),
+        undefined,
+      );
+    }
+    return { dbPath: found.dbPath, worktreeRoot: found.worktreeRoot };
+  }
+  const opened = workspaceFor(ws);
+  let worktreeRoot: string | undefined;
+  try {
+    const launch = findLaunchWorkspace(process.cwd());
+    if (launch && normalizePath(launch.dbPath) === normalizePath(opened.dbPath)) {
+      worktreeRoot = launch.worktreeRoot;
+    }
+  } catch {
+    // Explicit ws / STAPLE_DB / STAPLE_WS already resolved; ignore an unrelated cwd problem.
+  }
+  return { dbPath: opened.dbPath, worktreeRoot };
+}
+
+server.registerTool(
+  "check_guide",
+  {
+    description:
+      "Compare a repository workspace's AGENTS.md protocol guide against the installed template without modifying files or running migrations. Reports status (`current`, `different`, or `missing`) and a unified diff when `different` or `missing` (keep local repo rules when updating; a removed line may be a local rule). Refused on global workspaces, which have no AGENTS.md file. Same comparison as `staple guide --json`.",
+    inputSchema: { ws: wsSchema },
+    outputSchema: {
+      guidePath: z.string(),
+      slug: z.string(),
+      prefix: z.string(),
+      status: z.enum(["current", "different", "missing"]),
+      diff: z.string(),
+    },
+    annotations: { title: "Check agent guide", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws }) =>
+    run(() => {
+      const { guidePath, slug, prefix, status, diff } = compareWorkspaceGuide(guideTargetFor(ws));
+      return { guidePath, slug, prefix, status, diff };
     }),
 );
 
@@ -4137,12 +4218,24 @@ server.registerTool(
 );
 
 /**
- * Registered workspace settings (R6d, STA-179). `get_setting` / `set_setting`
- * are the MCP face of `staple settings get|set` and of `/api/settings` `values`:
- * all three answer the store's `SettingValueView`, so an agent, a shell and the
+ * Registered workspace settings (R6d, STA-179). `list_settings` / `get_setting` /
+ * `set_setting` are the MCP face of `staple settings ls|get|set` and of `/api/settings`
+ * `values`: all three answer the store's `SettingValueView`, so an agent, a shell and the
  * page never disagree about a value or where it came from. A global key is
  * refused by the store with the sentence naming `staple config set`.
  */
+server.registerTool(
+  "list_settings",
+  {
+    description:
+      "Every registered workspace setting with its effective value and provenance (`default`, `workspace`, or `env` for a `labs.<id>` experiment forced by STAPLE_LABS). Global machine preferences are not listed here. Same entries as `staple settings ls --json`.",
+    inputSchema: { ws: wsSchema },
+    outputSchema: { settings: z.array(z.object(settingValueShape)) },
+    annotations: { title: "List settings", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws }) => run(() => ({ settings: storeFor(ws).settingValues() })),
+);
+
 server.registerTool(
   "get_setting",
   {
@@ -5238,6 +5331,36 @@ server.registerTool(
       return fail(error);
     }
   },
+);
+
+server.registerTool(
+  "dismiss_attention",
+  {
+    description:
+      "Take a dismissible row off the attention list without acting on it, recording an `attention_dismissed` event. Only a ticket made ready because its cross-workspace blockers closed (`unblocked`) and a stopped autopilot run (`run_stopped`) can be dismissed; gates, reviews, blockers, failing pull requests, silent claims, incoming external issues and sync conflicts are refused with validation because they leave the list when someone acts on them. Same payload as `staple attention dismiss --json`.",
+    inputSchema: {
+      target: z.string().describe("The ticket ref, run id, or row key from `attention`"),
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      dismissed: z.object(attentionRowShape),
+    },
+    annotations: {
+      title: "Dismiss attention item",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  ({ target, actor, ws }) =>
+    run(() => {
+      if (!target.trim()) {
+        throw new StapleError("validation", "dismiss_attention needs a ticket ref, a run id, or a row key.");
+      }
+      return { dismissed: dismissAttention(storeFor(ws), target, requireActor(actor), { home: stapleHome() }) };
+    }),
 );
 
 server.registerTool(
