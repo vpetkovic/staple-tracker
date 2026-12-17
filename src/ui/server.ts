@@ -54,6 +54,7 @@ import { sanitizeSvg } from "../core/svg-sanitize.js";
 import { MILESTONE_KIND, assertNotReservedActor } from "../core/milestones.js";
 import type { CriterionVerdict } from "../core/milestone-goal.js";
 import { readStoredRepositoryId } from "../core/repo-identity.js";
+import { readAcpUsage } from "../core/telemetry/acp-usage.js";
 import { readBudget } from "../core/telemetry/read-budget.js";
 import { forgetBudgetSamples } from "../core/telemetry/budget-forget.js";
 import { SurfaceAutoSync, type SurfaceAutoSyncOptions } from "../core/cloud/auto-triggers.js";
@@ -5483,14 +5484,13 @@ export function startUiServer(options: UiOptions): UiHandle {
        * and reads no workspace. `account` narrows to one account, `reserve` is a percent.
        */
       if (url.pathname === "/api/budget") {
-        json(
-          res,
-          200,
-          readBudget(stapleHome(), {
-            account: url.searchParams.get("account") ?? undefined,
-            reserve: url.searchParams.get("reserve") ?? undefined,
-          }),
-        );
+        const home = stapleHome();
+        const account = url.searchParams.get("account") ?? undefined;
+        const budget = readBudget(home, { account, reserve: url.searchParams.get("reserve") ?? undefined });
+        // Session measurements are independent of subscription limits and cannot
+        // be assigned to a filtered account. Keep the overview bounded.
+        const acpSessions = account ? [] : readAcpUsage(home).slice(0, 10);
+        json(res, 200, acpSessions.length ? { ...budget, acpSessions } : budget);
         return;
       }
 

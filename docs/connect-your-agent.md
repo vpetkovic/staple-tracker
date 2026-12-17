@@ -1,6 +1,6 @@
 ---
 title: Connect your agent
-description: Wire Claude Code, Codex or any MCP client to staple, name the agent, and point it at the protocol.
+description: Connect an installed ACP agent or any MCP client to staple, name the agent, and point it at the protocol.
 ---
 
 # Connect your agent
@@ -54,6 +54,58 @@ The server starts from any directory and uses the workspace above the agent's wo
 directory. Outside a repository with staple, its tools answer with instructions
 instead of failing, and its `init` tool sets a repository up.
 
+### Use an installed ACP agent
+
+An [Agent Client Protocol](https://agentclientprotocol.com/protocol/schema) host
+starts a coding agent. The agent starts MCP servers to get tools. To give the
+agent Staple tools and capture the measurements it reports, put `staple acp`
+between the host and the agent.
+
+For example, in [T3 Code's local ACP command settings](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-acp.md),
+choose the installed `staple` executable. Enter each argument after `staple`
+on its own line. For an installed OpenCode using a Google billing account,
+the full command looks like this.
+
+```bash
+staple acp --harness opencode --provider google --account studio -- opencode acp
+```
+
+Replace everything after `--` with the executable and literal arguments
+your agent uses for ACP over stdio. Install and sign in to that agent first.
+Staple does no shell expansion, installation or sign-in. The host still
+handles permissions and cancellation.
+
+- `--harness` sets a stable agent id. Omit it to use the agent's initialization
+  name. Supply it for agents that omit their name or share one. Use up to 96
+  lowercase letters, digits, dots, dashes or underscores, starting with a
+  letter or digit.
+- `--provider` and `--account` identify who bills this work and which local
+  account label to use. Omit both if unknown. A model name alone cannot
+  tell you who bills it. `--model` supplies a fallback when the agent does
+  not report its selection.
+- Staple adds its stdio MCP server on session creation, load, resume or fork.
+  ACP v2 agents must advertise stdio MCP support. Without it, the wrapper
+  still observes usage and leaves MCP setup to the host.
+  **An existing server named `staple` is left alone.** To get automatic
+  session attribution, let the wrapper supply this server for that agent.
+  If the host supplies its own server or the agent ignores MCP configuration,
+  use the explicit fields below. The agent still needs to identify the
+  writer with `actor` or `STAPLE_AGENT`.
+
+The injected server reads the active model and hashed session identity when
+opening an attempt. Direct MCP clients with recognizable names can supply
+the harness automatically. A generic client name leaves the harness open.
+You can always give `checkout_task` the fields `harness`, `harness_session`,
+`model`, `provider` and `account`. The equivalent CLI call is
+
+```bash
+staple checkout APP-4 --harness opencode --harness-session "$SESSION_ID" \
+  --model "$MODEL_ID" --provider google --account studio
+```
+
+See [Budget and estimates](budget-and-estimates.md#usage-from-acp-agents)
+for opt-in usage capture and the limits of each reading.
+
 ## 3. Point the agent at the protocol
 
 `staple init` wrote `.staple/AGENTS.md`, the rules agents follow in this repository.
@@ -95,6 +147,22 @@ refusals across repositories. `.staple/AGENTS.md` carries each repository's prot
 and stays authoritative. Keep the root instruction above even with a skill installed;
 the skill is optional, and MCP alone does not load its instructions. The public skill
 contains no Workshop paths or machine-specific configuration.
+
+### When to use hooks
+
+Use a native hook for a specific event the agent reliably emits. A bound
+[Autopilot stop hook](runs.md#2-choose-how-it-is-driven) asks Staple whether
+to continue at the end of a turn, even when the agent forgets to ask.
+Staple supports Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot CLI,
+Factory Droid and Qwen Code. Preview a hook with
+`staple run hook install gemini --print`.
+
+A stop event can mean the agent needs input. It does not prove the work is
+complete or reveal how much quota remains. Hooks also depend on installation,
+trust and session binding. A crash can bypass the hook, and an error lets
+the session stop. Use ACP events for measurements, keep claim and checkpoint
+checks in Staple, and use repository instructions and skills for decisions
+and for clients without hooks.
 
 ## 4. Check it works
 

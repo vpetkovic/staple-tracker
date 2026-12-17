@@ -24,6 +24,8 @@ import type { BudgetLimitReading, BudgetView } from "@/lib/types";
 import { BudgetReportView } from "./BudgetView";
 import { PRESSURE_ACCOUNTS, seedBudgetPressureScenario } from "../../../../../../test/fixtures/budget-pressure-scenario.ts";
 import { setClock } from "../../../../../core/types.ts";
+import { setBudgetCapture } from "../../../../../core/telemetry/budget-config.ts";
+import { recordAcpUsage } from "../../../../../core/telemetry/acp-usage.ts";
 import { startUiServer } from "../../../../server.ts";
 
 const T0 = Date.parse("2026-09-25T10:00:00.000Z");
@@ -323,4 +325,26 @@ describe("the plain-language layer of the Budget view", () => {
     expect(text(section(on, 'data-testid="budget-refresh"'))).toBe("Refresh");
     expect(on).not.toContain("Open usage settings");
   });
+});
+
+it("shows ACP sessions without implying an account quota when no provider limit was reported", async () => {
+  const acpHome = mkdtempSync(join(tmpdir(), "staple-usage-acp-"));
+  try {
+    setBudgetCapture(acpHome, true);
+    const session = "123456789abcdef0";
+    recordAcpUsage(acpHome, "opencode", session, { usage: { totalTokens: 123, inputTokens: 100, outputTokens: 23 } });
+    recordAcpUsage(acpHome, "opencode", session, { snapshot: { used: 45, size: 8000, cost: { amount: 0.15, currency: "USD" } } });
+    const payload = await get<BudgetView>("/api/budget", acpHome);
+    expect(payload.accounts).toEqual([]);
+    const html = render(payload);
+    expect(html).toContain("opencode");
+    expect(html).toContain("123 tokens");
+    expect(html).toContain("0.15 USD");
+    expect(html).toContain("Context 45 / 8,000");
+    expect(html).not.toContain("No usage readings yet");
+    expect(await get("/api/budget?account=other", acpHome)).not.toHaveProperty("acpSessions");
+  } finally {
+    process.env.STAPLE_HOME = home;
+    rmSync(acpHome, { recursive: true, force: true });
+  }
 });

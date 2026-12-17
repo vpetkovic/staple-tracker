@@ -321,11 +321,13 @@ Guide: [Budget and estimates](budget-and-estimates.md).
 | `staple attempts <ref>` | Every agent session on a ticket. `staple attempt <id>` shows one. |
 | `staple attempt pause <ref> --reason R` | Report a pause on the ticket you hold. `resume`, `milestone -m label` and `interrupt` too. |
 | `staple attempt heartbeat <ref>` | Say the session on the ticket you hold is still alive, so the claim does not read as silent while you work without writing. Machine-local: no event, nothing synced. |
+| `staple acp [--harness ID] [--model M] [--provider P --account A] -- <command> [args...]` | [Connect an installed ACP agent](connect-your-agent.md#use-an-installed-acp-agent) over stdio. |
+| `staple acp usage [--json]` | Latest 100 local sessions with reported context, cumulative cost or turn tokens. |
 | `staple budget` | Each account's usage limits: what is left, when it resets, and your pace. |
 | `staple budget setup --claude-account A --yes` | Turn on capture of Claude Code and Codex usage in one step. Without `--yes` it shows the plan. `budget unsetup --yes` reverses it. |
 | `staple budget status` | Whether capture is working, and what is missing. |
 | `staple budget capture on\|off` | Turn capture on or off by hand. `budget bind` names the account a harness spends from; `budget bindings` lists them and `budget unbind` removes one. |
-| `staple budget ingest --source S` | Record a reading by hand (`manual`), from a Claude Code status line, or from a Codex session file. `budget setup` wires this up for you. |
+| `staple budget ingest --source S` | Record a reading by hand (`manual`), from a Claude Code status line, a Codex session file or a [provider limit report](budget-and-estimates.md#report-a-provider-limit) (`provider`). |
 | `staple budget collect` | Read new Codex session files now; setup runs it every few minutes. |
 | `staple budget live on --yes` | Also ask the provider for current usage. Off by default. |
 | `staple budget history --account A` | One account's readings. `budget forget <id> --yes` removes a wrong one. |
@@ -341,7 +343,7 @@ APP-1 · Password reset (epic, in_progress)
   remaining path 2h30m · APP-3 > APP-4
 ```
 
-Checkout, `status` and `done` also take `--harness`, `--model` and `--account`, so
+Checkout, `status` and `done` also take `--harness`, `--harness-session`, `--model`, `--provider` and `--account`, so
 time and usage land under the right model and account.
 
 Going deeper: [the CLI in detail](../design/cli.md) has every command's JSON

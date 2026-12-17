@@ -11,11 +11,18 @@
 import { createHash } from "node:crypto";
 import { StapleError } from "../types.js";
 
-/** `harness.name`: the closed set a sessionRef is namespaced by. */
-export type HarnessName = "claude_code" | "codex" | "other";
+/** Local and registry agent ids share the same namespace as the original harness names. */
+export const HARNESS_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,95}$/;
+
+export function assertHarness(name: string): string {
+  if (!HARNESS_PATTERN.test(name)) {
+    throw new StapleError("validation", "--harness needs a lowercase agent id such as claude_code, codex, gemini or opencode (up to 96 letters, digits, dots, underscores and dashes).");
+  }
+  return name;
+}
 
 /** `source.kind` values an ingestion path in this build writes. */
-export type BudgetSourceKind = "claude_code_statusline" | "codex_rollout" | "operator_manual" | "usage_poll";
+export type BudgetSourceKind = "claude_code_statusline" | "codex_rollout" | "operator_manual" | "usage_poll" | "provider_report";
 
 /**
  * Sources whose reading is the provider's own account-wide figure at the instant it was
@@ -27,7 +34,7 @@ export type BudgetSourceKind = "claude_code_statusline" | "codex_rollout" | "ope
 export const AUTHORITATIVE_SOURCE_KINDS: ReadonlySet<string> = new Set(["usage_poll"]);
 
 /** The harness a sample's sessionRef belongs to, from its `source.kind` (Privacy). */
-export const HARNESS_OF_SOURCE: Readonly<Record<string, HarnessName>> = {
+export const HARNESS_OF_SOURCE: Readonly<Record<string, string>> = {
   claude_code_statusline: "claude_code",
   codex_rollout: "codex",
 };
@@ -43,13 +50,14 @@ function sha256Hex(text: string): string {
  * from the same session carries, so the two can be joined without the raw id (which
  * names a transcript file) ever being stored.
  */
-export function sessionRefOf(harness: HarnessName, sessionId: string): string {
+export function sessionRefOf(harness: string, sessionId: string): string {
   return sha256Hex(`${harness}:${sessionId}`).slice(0, 16);
 }
 
 /** The fields of a sample the dedup key covers, in the contract's order. */
 export interface DedupKeyInput {
   readonly sourceKind: string;
+  readonly provider: string;
   readonly accountRef: string;
   readonly limitKey: string;
   readonly sessionRef: string | null;
@@ -66,6 +74,8 @@ export interface DedupKeyInput {
 export function budgetDedupKey(input: DedupKeyInput): string {
   const tuple = JSON.stringify([
     input.sourceKind,
+    // The generic source spans billing providers. Preserve older sources' replay and forget keys.
+    ...(input.sourceKind === "provider_report" ? [input.provider] : []),
     input.accountRef,
     input.limitKey,
     input.sessionRef,

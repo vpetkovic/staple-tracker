@@ -143,10 +143,10 @@ tool. They are a person's decisions.
 | `calibration_cohorts` | How long each kind of work takes against its estimate | `staple calibrate` | no |
 | `timing_quality` | How much of the recorded time can be trusted | `staple timing quality` | no |
 | `list_attempts` | Every agent session on a ticket | `staple attempts` | no |
-| `get_attempt` | One session in detail | `staple attempt <id>` | no |
+| `get_attempt` | One attempt and any matching [ACP session readings](budget-and-estimates.md#usage-from-acp-agents) | `staple attempt <id>` | no |
 | `get_budget` | Each account's usage limits and pace | `staple budget` | no |
 | `list_budget_samples` | One account's usage readings | `staple budget history` | no |
-| `record_budget_sample` | Record a usage reading; refused until a person turns capture on | `staple budget ingest` | yes |
+| `record_budget_sample` | Record usage with capture enabled. For `source: "provider"`, use `provider`, `account`, `limit_key`, `used` (account percentage) and optional `resets_at`, `observed_at`, `window_seconds`, `harness` and `harness_session` | `staple budget ingest` | yes |
 | `forget_budget_samples` | Remove wrong readings; previews unless `confirm: true` | `staple budget forget` | yes |
 
 Turning budget capture on is a person's decision and has no tool

@@ -26,12 +26,12 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../../config/file.js";
 import { stapleHome } from "../../config/home.js";
+import { assertHarness, assertProvider } from "./formats.js";
 import { claudeBindingFor, claudeConfigDir, codexBindingFor, codexHome } from "./bindings.js";
 import { DEFAULT_TELEMETRY, isKnownBinding, type KnownBinding, type TelemetryConfig } from "./config.js";
 import type { Journal } from "../journal.js";
 import { StapleError } from "../types.js";
 import {
-  HARNESS_NAMES,
   INFERRED_INTERRUPT_REASONS,
   PAUSE_REASONS,
   REPORTED_INTERRUPT_REASONS,
@@ -81,11 +81,14 @@ import { stmt } from "../db.js";
 export interface AttemptOptions {
   /** The raw harness session id; stored only as its hashed `sessionRef`. */
   readonly harnessSession?: string;
+  /** Already hashed by the local ACP bridge. */
+  readonly sessionRef?: string;
   readonly harness?: string;
   readonly harnessVersion?: string;
   readonly model?: string;
   /** The provider account (`accountRef`) this attempt spends from. */
   readonly account?: string;
+  readonly provider?: string;
   /** The attempt's idempotency key: a replay returns the original attempt. */
   readonly idempotencyKey?: string;
   /** `failed`, on the claim-clearing mutation that accompanies it. */
@@ -106,7 +109,7 @@ export interface AttemptHost {
 /** The machine-wide half of the concurrency context (`presence.ts`). */
 export interface PresenceCounts {
   /** Attempts opened on this machine the index holds as open, excluding `exclude`, with the split by lane. */
-  count(exclude: string, accountRef: string | null): { all: number; account: number | null; worker?: number; orchestrator?: number } | null;
+  count(exclude: string, accountRef: string | null, provider: string | null): { all: number; account: number | null; worker?: number; orchestrator?: number } | null;
 }
 
 /** After a committed change to an attempt this machine opened: the presence index, best effort. */
@@ -118,7 +121,7 @@ const ACCOUNT_REF = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ONE_LINE = /^[^\r\n]*$/;
 
 /** The provider a harness spends from, when nothing more specific says. */
-const HARNESS_PROVIDER: Readonly<Record<string, string>> = { claude_code: "anthropic", codex: "openai" };
+const HARNESS_PROVIDER = new Map([["claude_code", "anthropic"], ["codex", "openai"]]);
 /** This machine's telemetry config, or the default when it cannot be read. */
 function telemetryConfig(): TelemetryConfig {
   try {
@@ -143,8 +146,10 @@ function bindingFor(config: TelemetryConfig, harness: string): KnownBinding | nu
 /** Validate what an agent reported. Refused as `validation` before anything is written. */
 export function assertAttemptOptions(opts: AttemptOptions | undefined): void {
   if (!opts) return;
-  if (opts.harness !== undefined && !(HARNESS_NAMES as readonly string[]).includes(opts.harness)) {
-    throw new StapleError("validation", `--harness must be one of ${HARNESS_NAMES.join(", ")}; got "${opts.harness}".`);
+  if (opts.harness !== undefined) assertHarness(opts.harness);
+  if (opts.provider !== undefined) {
+    assertProvider(opts.provider, "--provider");
+    if (!opts.account) throw new StapleError("validation", "--provider needs --account to identify the billing account.");
   }
   if (opts.harnessSession !== undefined) {
     if (opts.harnessSession.trim() === "") throw new StapleError("validation", "--harness-session cannot be empty.");
@@ -292,7 +297,7 @@ export class AttemptLedger {
       harness = {
         name: opts.harness,
         version: opts.harnessVersion ?? null,
-        sessionRef: opts.harnessSession !== undefined ? sessionRefOf(opts.harness, opts.harnessSession) : null,
+        sessionRef: opts.harnessSession !== undefined ? sessionRefOf(opts.harness, opts.harnessSession) : opts.sessionRef ?? null,
         model: opts.model ?? null,
         provenance: "self_reported",
       };
@@ -306,14 +311,14 @@ export class AttemptLedger {
     if (opts.account !== undefined) {
       const bound = telemetryConfig().bindings.filter(isKnownBinding).find((binding) => binding.accountRef === opts.account);
       providerBinding = {
-        provider: bound?.provider ?? (opts.harness !== undefined ? (HARNESS_PROVIDER[opts.harness] ?? null) : null),
+        provider: opts.provider ?? bound?.provider ?? HARNESS_PROVIDER.get(opts.harness ?? "") ?? null,
         accountRef: opts.account,
         source: "flag",
       };
       if (providerBinding.provider === null) missing["providerBinding.provider"] = "not_supplied";
     } else if (opts.harness !== undefined) {
       const bound = bindingFor(telemetryConfig(), opts.harness);
-      if (bound) providerBinding = { provider: bound.provider ?? HARNESS_PROVIDER[opts.harness] ?? null, accountRef: bound.accountRef, source: "machine_binding" };
+      if (bound) providerBinding = { provider: bound.provider, accountRef: bound.accountRef, source: "machine_binding" };
       else missing.providerBinding = "no_binding_configured";
     } else {
       missing.providerBinding = "not_supplied";
@@ -492,8 +497,9 @@ export class AttemptLedger {
       return;
     }
     this.touched = open.id;
-    if (opts.harnessSession === undefined || opts.harness === undefined) return;
-    const sessionRef = sessionRefOf(opts.harness, opts.harnessSession);
+    if (opts.harness === undefined) return;
+    const sessionRef = opts.harnessSession !== undefined ? sessionRefOf(opts.harness, opts.harnessSession) : opts.sessionRef;
+    if (!sessionRef) return;
     if (open.harness?.sessionRef === sessionRef) return;
     this.transition(open, {
       kind: "attempt_session_added",
@@ -880,7 +886,7 @@ export class AttemptLedger {
     const accountRef = attempt.providerBinding?.accountRef ?? null;
     let counts: { all: number; account: number | null; worker?: number; orchestrator?: number } | null = null;
     try {
-      counts = presenceCounts()?.count(attempt.id, accountRef) ?? null;
+      counts = presenceCounts()?.count(attempt.id, accountRef, attempt.providerBinding?.provider ?? null) ?? null;
     } catch {
       counts = null;
     }

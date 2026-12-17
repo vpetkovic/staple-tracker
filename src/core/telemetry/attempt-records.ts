@@ -13,12 +13,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
-import { sessionRefOf as sessionRefOfHarness, type HarnessName as FormatHarness } from "./formats.js";
 import { stmt } from "../db.js";
-
-/** `harness.name`: a closed set; a newer build's value is preserved verbatim. */
-export const HARNESS_NAMES = ["claude_code", "codex", "other"] as const;
-export type HarnessName = (typeof HARNESS_NAMES)[number];
+export { sessionRefOf } from "./formats.js";
 
 /** What an agent may give as the reason for a pause. */
 export const PAUSE_REASONS = ["checkpoint_before_reset", "awaiting_reset", "awaiting_input", "operator", "other"] as const;
@@ -446,11 +442,6 @@ export function endFromPayload(held: AttemptEnd, payload: Record<string, unknown
 export function transitionEventKey(attemptId: string, transitionId: string): string {
   const digest = createHash("sha256").update(transitionId, "utf8").digest("hex").slice(0, 32);
   return `attempt_transition:${attemptId}:1:${digest}`;
-}
-
-/** `sessionRef` (Privacy): the one derivation, shared with budget samples so the two join. */
-export function sessionRefOf(harness: string, sessionId: string): string {
-  return sessionRefOfHarness(harness as FormatHarness, sessionId);
 }
 
 /**

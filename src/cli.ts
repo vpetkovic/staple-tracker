@@ -1214,8 +1214,8 @@ Flow
               --agent names who acts, as on checkout; else $STAPLE_AGENT, else $USER
 
 Execution attempts (one agent's tenure on one issue; opened and ended by the verbs above)
-  checkout|status|done ... [--harness claude_code|codex|other] [--harness-session ID]
-              [--model M] [--account A] [--attempt-key K]   self-reported, all optional
+  checkout|status|done ... [--harness ID] [--harness-session ID]
+              [--model M] [--account A [--provider P]] [--attempt-key K]   self-reported, all optional
   release|status|done ... --outcome failed --reason R   only the agent can say it failed
   attempt pause|resume|milestone|heartbeat|interrupt <ref> [--reason R] [-m label] [--role R | --attempt ID]
   attempt open|end <ref> --role orchestrator   coordinate an issue without claiming it
@@ -1487,10 +1487,16 @@ UI
               browser=auto|always|never
   ui [--port 4400] [--single]           compatibility alias for open
 
+ACP agents
+  acp [--harness ID] [--model M] [--provider P --account A] -- <executable> [args...]
+              pass ACP over stdio and add staple MCP to sessions that lack it.
+              Use an installed ACP command. Capture is opt-in with budget capture on.
+  acp usage [--json]   latest 100 sessions, context, cumulative cost and reported turn tokens
+
 Provider budget
-  budget ingest --source claude-statusline|codex-rollout|manual …
+  budget ingest --source claude-statusline|codex-rollout|manual|provider …
               record provider usage readings on this machine (opt-in: budget
-              capture on; accounts come from budget bind); staple budget --help
+              capture on; use --account or budget bind); staple budget --help
   budget [--account A] [--reserve P]    each account's current windows: latest reading,
               high-water remaining, status, and the provisional pressure (observed
               pace against the pace that keeps P% at the reset; default a
@@ -1669,6 +1675,7 @@ async function main() {
   assertNotReservedActor(process.env.STAPLE_AGENT);
   let named = invocation.agent !== undefined;
   for (const [index, arg] of rest.entries()) {
+    if (command === "acp" && arg === "--") break;
     const flag = /^--(actor|agent|author|by)(?:=(.*))?$/.exec(arg);
     if (flag) {
       named = true;
@@ -1690,6 +1697,11 @@ async function main() {
   };
 
   switch (command) {
+    case "acp": {
+      const { runAcpCommand } = await import("./commands/acp.js");
+      await runAcpCommand(rest);
+      break;
+    }
     case "init": {
       // Setup only — src/commands/init.ts does not import the UI server, so
       // "init never opens the UI" is structural rather than remembered.

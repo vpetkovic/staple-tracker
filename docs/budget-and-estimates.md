@@ -122,8 +122,8 @@ machine. The ticket's **Time** tab shows the same forecast.
 
 ## 6. Watch your provider budget
 
-Staple can record how much of your Claude or Codex usage limits you have used, on
-this machine only. The readings stay on this machine. It is off until you set it
+Staple records account limits from provider reports. Claude Code and Codex also
+have built-in collectors. The readings stay on this machine. It is off until you set it
 up, and setup shows its plan first:
 
 ```bash
@@ -168,6 +168,61 @@ the provider for your current usage. The **Usage** view in
 the web UI shows the same per limit, with a gauge and a plain verdict.
 [Autopilot runs](runs.md) can stop themselves at a ceiling with
 `run start --ceiling`.
+
+### Usage from ACP agents
+
+Once you [connect an ACP agent](connect-your-agent.md#use-an-installed-acp-agent),
+turn on capture on the machine running it. Skip this step if you only need
+attempt timing and model-based estimates.
+
+```bash
+staple budget capture on
+staple acp usage --json
+staple attempt <attempt-id> --json
+```
+
+The **Usage** page shows the ten most recent ACP sessions separately from
+account limits. `acp usage` lists the latest 100 sessions with measurements. The attempt
+read and MCP `get_attempt` include matching `acpSessions` on this machine.
+Several tickets can share a session, so adding those sessions across tickets
+can count the same work twice.
+
+| Reading | What it measures |
+|---|---|
+| Context | Latest tokens held in the context window and its capacity. Compaction can lower this value. ACP v2 can report or clear either figure independently. |
+| Cost | Last reported cumulative session cost and currency. Repeated updates replace the previous amount. |
+| Tokens | Sum of reported turn totals during capture, with a count of those turns and the last breakdown. Missing turns leave gaps. |
+| Account budget | Percentage of a provider limit used and its reset, supplied separately by a collector or adapter. |
+
+ACP usage fields are optional. Missing measurements stay unknown. Staple stores
+the readings locally, with a hashed session id. It discards prompts, tool
+content and arbitrary metadata. `staple budget capture off` stops collection
+and leaves existing readings in place.
+
+### Report a provider limit
+
+An adapter with an actual account percentage can call MCP
+`record_budget_sample` with `source: "provider"` or run the following command
+using the provider's values. Both paths require capture to be on.
+
+```bash
+staple budget ingest --source provider --provider google --account studio \
+  --limit-key daily --used "$USED_PERCENT" --resets-at "$RESET_ISO" \
+  --window-seconds 86400 --observed-at "$OBSERVED_ISO" \
+  --harness opencode --harness-session "$SESSION_ID"
+staple forecast APP-4 --account studio --model "$MODEL_ID"
+```
+
+Use the same provider, account and session as checkout. Use absolute timestamps
+with a time zone. Omit unknown optional values. The observation defaults to
+capture time. Include the original time for replay. Without a known reset,
+Staple cannot project the next window. Without a matching session, it cannot
+link a reading to one attempt with confidence.
+
+Duration forecasts learn from completed work with trustworthy timing and
+use the selected model when there are enough samples. Account forecasts need
+a measured rate of spending against that limit. A session with a half-full
+context window gives no evidence that half the subscription has been spent.
 
 ## Next
 

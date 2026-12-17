@@ -3584,6 +3584,16 @@ export interface BudgetAccountView {
 }
 
 export interface BudgetView {
+  /** Recent local sessions, only on the unfiltered Usage page. */
+  readonly acpSessions?: readonly {
+    harness: string;
+    sessionRef: string;
+    observedAt: string;
+    context: { used: number | null; size: number | null } | null;
+    cost: { amount: number; currency: string } | null;
+    reportedTurns: number;
+    totalTokens: number | null;
+  }[];
   readonly asOf: string;
   readonly budgetCapture: boolean;
   readonly reserve: { readonly percent: number; readonly source: ReserveSource; readonly note: string | null };

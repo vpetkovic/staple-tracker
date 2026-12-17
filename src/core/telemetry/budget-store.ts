@@ -417,6 +417,7 @@ export class BudgetStore {
 
     const dedupKey = budgetDedupKey({
       sourceKind: reading.source.kind,
+      provider,
       accountRef,
       limitKey: reading.limitKey,
       sessionRef: reading.sessionRef,

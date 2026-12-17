@@ -9,7 +9,7 @@
  */
 import { StapleError } from "../../types.js";
 import type { BudgetReading, Missing } from "../budget-store.js";
-import { addSeconds, normalizeInstant, parseRelativeSeconds } from "../formats.js";
+import { addSeconds, assertHarness, sessionRefOf, normalizeInstant, parseRelativeSeconds } from "../formats.js";
 import { DOCUMENTED_WINDOW_SECONDS, type ParsedItem } from "./types.js";
 
 /** Lowercase and dotted, as the provider names the limit: `five_hour`, `codex.primary`. */
@@ -23,6 +23,45 @@ export interface ManualReadingInput {
 }
 
 export function parseManualReading(input: ManualReadingInput, capturedAt: string): ParsedItem[] {
+  return [{ kind: "reading", reading: percentageReading(input, capturedAt) }];
+}
+
+interface ProviderReadingInput extends ManualReadingInput {
+  harness?: string;
+  harnessSession?: string;
+  observedAt?: string;
+  windowSeconds?: number;
+}
+
+/** An adapter can report an actual account limit, independent of the transport or harness. */
+export function parseProviderReading(input: ProviderReadingInput, capturedAt: string): ParsedItem[] {
+  const observedAt = input.observedAt === undefined ? capturedAt : normalizeInstant(input.observedAt);
+  if (observedAt === null || observedAt > capturedAt) throw new StapleError("validation", "--observed-at needs an ISO instant with a zone, no later than capture.");
+  if (input.windowSeconds !== undefined && (!Number.isSafeInteger(input.windowSeconds) || input.windowSeconds < 1 || input.windowSeconds > 8.64e12)) {
+    throw new StapleError("validation", "--window-seconds needs a positive whole number of seconds within the date range.");
+  }
+  if (input.resetsAt !== undefined && normalizeInstant(input.resetsAt) === null) {
+    throw new StapleError("validation", "A provider reset needs an absolute ISO instant with a zone.");
+  }
+  if (input.harness !== undefined) assertHarness(input.harness);
+  if (input.harnessSession !== undefined && (!input.harnessSession.trim() || !input.harness)) {
+    throw new StapleError("validation", "A non-empty --harness-session needs --harness.");
+  }
+  const reading = percentageReading(input, observedAt);
+  const missing = { ...reading.missing };
+  const sessionRef = input.harness && input.harnessSession ? sessionRefOf(input.harness, input.harnessSession) : null;
+  if (sessionRef !== null) delete missing.sessionRef;
+  if (input.windowSeconds !== undefined) delete missing.windowSeconds;
+  return [{ kind: "reading", reading: {
+    ...reading, missing, sessionRef,
+    windowSeconds: input.windowSeconds ?? reading.windowSeconds,
+    windowSecondsSource: input.windowSeconds === undefined ? reading.windowSecondsSource : "observed",
+    observedAtSource: input.observedAt === undefined ? "capture" : "provider",
+    source: { kind: "provider_report", harnessVersion: null, field: "used" },
+  } }];
+}
+
+function percentageReading(input: ManualReadingInput, capturedAt: string): BudgetReading {
   const limitKey = input.limitKey.trim().toLowerCase();
   if (!LIMIT_KEY_PATTERN.test(limitKey)) {
     throw new StapleError(
@@ -59,26 +98,21 @@ export function parseManualReading(input: ManualReadingInput, capturedAt: string
   const documented = DOCUMENTED_WINDOW_SECONDS[input.provider]?.[limitKey] ?? null;
   if (documented === null) missing.windowSeconds = "not_reported_by_source";
 
-  return [
-    {
-      kind: "reading",
-      reading: {
-        limitKey,
-        unit: "percent_of_limit",
-        usedPercent: used,
-        resetsAt,
-        resetsAtSource,
-        windowSeconds: documented,
-        windowSecondsSource: documented === null ? null : "documented",
-        planTier: null,
-        method: "observed",
-        confidence: resetsAtSource === "derived_from_relative" ? "low" : "medium",
-        source: { kind: "operator_manual", harnessVersion: null, field: "used" },
-        observedAt: capturedAt,
-        observedAtSource: "capture",
-        sessionRef: null,
-        missing,
-      },
-    },
-  ];
+  return {
+    limitKey,
+    unit: "percent_of_limit",
+    usedPercent: used,
+    resetsAt,
+    resetsAtSource,
+    windowSeconds: documented,
+    windowSecondsSource: documented === null ? null : "documented",
+    planTier: null,
+    method: "observed",
+    confidence: resetsAtSource === "derived_from_relative" ? "low" : "medium",
+    source: { kind: "operator_manual", harnessVersion: null, field: "used" },
+    observedAt: capturedAt,
+    observedAtSource: "capture",
+    sessionRef: null,
+    missing,
+  };
 }

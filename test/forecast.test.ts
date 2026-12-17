@@ -47,12 +47,12 @@ afterEach(() => {
 });
 
 /** A leaf worked from checkout to done, commenting every 10 minutes so its work is exact. */
-function worked(minutes: number, estimate = min(60)): string {
+function worked(minutes: number, estimate = min(60), attempt?: { harness: string; model: string }): string {
   const from = clock;
   clock += minutes + 1;
   at(from);
   const issue = store.createIssue({ title: `sample ${minutes}m`, estimatedSeconds: estimate });
-  store.checkoutIssue(issue.id, "w", undefined, {});
+  store.checkoutIssue(issue.id, "w", undefined, { attempt });
   for (let m = from + 10; m < from + minutes; m += 10) (at(m), store.addComment(issue.id, "progress", "w", "agent"));
   at(from + minutes);
   store.updateIssue(issue.id, { status: "done" }, "w");
@@ -68,6 +68,17 @@ const forecast = (ref: string, minutes: number, extra: { reserve?: string } = {}
 const unit = (report: ForecastReport, ref: string) => report.completion.units.items.find((item) => item.ref === ref)!;
 
 describe("a leaf nobody has started", () => {
+  it("calibrates the selected model from work done through different ACP agents", () => {
+    for (let n = 0; n < 5; n++) {
+      worked(20, min(60), { harness: "gemini", model: "gemini-3" });
+      worked(40, min(60), { harness: "opencode", model: "deepseek-v3" });
+    }
+    at(clock);
+    const ref = store.createIssue({ title: "next", estimatedSeconds: min(120) }).identifier;
+    expect(store.forecast({ ref, model: "gemini-3" }, iso(clock), home).completion.labor.expectedSeconds).toBe(min(40));
+    expect(store.forecast({ ref, model: "deepseek-v3" }, iso(clock), home).completion.labor.expectedSeconds).toBe(min(80));
+  });
+
   it("is its own unit, forecast from the class calibrate --for reads, with draws only at the class's ratios", () => {
     fiveSamples();
     at(clock);

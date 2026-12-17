@@ -104,6 +104,15 @@ describe("the machine-wide counts", () => {
     });
   });
 
+  it("keeps different providers with the same local account label separate", () => {
+    const store = workspace("alpha");
+    for (const provider of ["google", "github"]) {
+      const issue = store.createIssue({ title: provider });
+      store.checkoutIssue(issue.id, provider, undefined, { attempt: { harness: "opencode", account: "work", provider } });
+      expect(lastConcurrency(store, issue.id)).toMatchObject({ storedOpenAttemptsOnAccountStartedHere: 1 });
+    }
+  });
+
   it("hold each attempt's lane, count both lanes, and report the split by role", () => {
     const one = workspace("alpha");
     const two = workspace("bravo");

@@ -24,7 +24,7 @@ let mcp: McpHarness;
 const WS = "surfaces";
 
 async function cli(...args: string[]): Promise<{ status: number; json: Record<string, unknown>; stderr: string }> {
-  const result = await spawnAsync(process.execPath, cliNodeArgs([...args, "--ws", WS, "--json"]), {
+  const result = await spawnAsync(process.execPath, cliNodeArgs([...args, ...(args[0] === "budget" ? [] : ["--ws", WS]), "--json"]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home, STAPLE_AGENT: "agent-cli" }),
     encoding: "utf8",
@@ -119,6 +119,45 @@ describe("staple attempt and the attempt flags", () => {
     expect(first.json).toMatchObject({ reconstructed: expect.any(Number), alreadyPresent: expect.any(Number) });
     expect((await cli("attempt", "reconstruct")).json).toMatchObject({ reconstructed: 0 });
   }, 60_000);
+});
+
+describe("ACP agents and provider limits", () => {
+  it("keeps the model and billing provider separate from the agent, across CLI, MCP and forecasts", async () => {
+    const ref = (await cli("new", "ACP work", "--estimate", "2h")).json.identifier as string;
+    const claimed = await cli("checkout", ref, "--harness", "opencode", "--harness-session", "private",
+      "--model", "gemini-3", "--provider", "google", "--account", "studio");
+    expect(claimed.status, claimed.stderr).toBe(0);
+    expect(claimed.json.attempt).toMatchObject({
+      harness: { name: "opencode", model: "gemini-3" },
+      providerBinding: { provider: "google", accountRef: "studio" },
+      estimateAtStart: { estimatedSeconds: 7200 },
+    });
+    expect(JSON.stringify(claimed.json.attempt)).not.toContain("private");
+    const sample = { source: "provider", provider: "google", account: "studio", harness: "opencode",
+      harness_session: "private", limit_key: "daily", used: 25, window_seconds: 86400, resets_at: new Date(Date.now() + 3600000).toISOString() };
+    expect((await mcp.call("record_budget_sample", sample)).isError).toBe(true);
+    expect((await cli("budget", "capture", "on")).status).toBe(0);
+    const reading = toolPayload(await mcp.call("record_budget_sample", sample));
+    expect(reading).toMatchObject({ storedCount: 1, outcomes: [{ sample: { attemptId: attemptOf(claimed.json).id, usedPercent: 25 } }] });
+    const forecast = toolPayload(await mcp.call("forecast", { ref, ws: WS, account: "studio", model: "gemini-3" }));
+    expect(forecast).toMatchObject({ filter: { model: "gemini-3" }, budget: { accounts: [
+      { provider: "google", accountRef: "studio", limits: [{ remainingPercent: 75 }] },
+    ] } });
+  }, 60000);
+
+  it("isolates the same session id across arbitrary harnesses and refuses malformed ids", async () => {
+    const refs = new Set();
+    for (const harness of ["gemini", "new.acp-client"]) {
+      const ref = (await cli("new", harness)).json.identifier;
+      const result = toolPayload(await mcp.call("checkout_task", { ref, ws: WS, harness, harness_session: "same", account: "personal", provider: "google" })) as Record<string, unknown>;
+      expect(result.attempt).toMatchObject({ harness: { name: harness }, providerBinding: { provider: "google" } });
+      refs.add((attemptOf(result).harness as Record<string, unknown>).sessionRef);
+    }
+    expect(refs.size).toBe(2);
+    const ref = (await cli("new", "Invalid")).json.identifier;
+    expect((await mcp.call("checkout_task", { ref, ws: WS, harness: "../file" })).isError).toBe(true);
+    expect((await mcp.call("checkout_task", { ref, ws: WS, provider: "google" })).isError).toBe(true);
+  }, 60000);
 });
 
 describe("history before capture, at the boundary", () => {

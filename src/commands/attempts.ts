@@ -5,6 +5,7 @@
  * and `get_attempt` call too, so `--json` and the tools answer one shape.
  */
 import { parseArgs } from "node:util";
+import { usageLine } from "./acp.js";
 import type { AttemptView } from "../core/telemetry/attempt-derive.js";
 import type { AttemptDetail } from "../core/telemetry/read-attempts.js";
 import type { TelemetryPage } from "../core/telemetry/read-page.js";
@@ -69,6 +70,7 @@ function sayDetail(detail: AttemptDetail): void {
     console.log(`  ${transition.at} ${transition.kind}${transition.reason ? ` (${transition.reason})` : ""}${transition.actor ? ` by ${transition.actor}` : ""}`);
   }
   if (detail.transitions.truncated) console.log(`  more transitions: --cursor ${detail.transitions.nextCursor}`);
+  for (const session of detail.acpSessions ?? []) console.log(`  ${usageLine(session)}`);
   const burn = detail.burn;
   if (burn.limits.length === 0) console.log(`  burn unknown (${Object.values(burn.missing)[0] ?? "no readings"})`);
   for (const limit of burn.limits) {

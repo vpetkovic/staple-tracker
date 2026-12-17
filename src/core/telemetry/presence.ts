@@ -203,7 +203,7 @@ export function presenceCounts(home: string = stapleHome()): PresenceCounts | nu
   const path = hubPath(home);
   if (!existsSync(path)) return null;
   return {
-    count(exclude, accountRef) {
+    count(exclude, accountRef, provider) {
       const hub = openSqlite(path, { readOnly: true });
       try {
         const table = hub.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempt_presence'").get();
@@ -212,11 +212,11 @@ export function presenceCounts(home: string = stapleHome()): PresenceCounts | nu
         const hasRole = (hub.prepare("SELECT 1 FROM pragma_table_info('attempt_presence') WHERE name = 'role'").get() ?? null) !== null;
         const rows = hub
           .prepare(
-            `SELECT p.account_ref AS account, w.path AS path, ${hasRole ? "p.role" : "'worker'"} AS role
+            `SELECT p.account_ref AS account, p.provider, w.path AS path, ${hasRole ? "p.role" : "'worker'"} AS role
                FROM attempt_presence p JOIN workspaces w ON w.slug = p.workspace
               WHERE p.ended_at IS NULL AND p.attempt_id <> ?`,
           )
-          .all(exclude) as Array<{ account: string | null; path: string; role: string }>;
+          .all(exclude) as Array<{ account: string | null; provider: string | null; path: string; role: string }>;
         const reachable = new Map<string, boolean>();
         const live = rows.filter((row) => {
           if (!reachable.has(row.path)) reachable.set(row.path, row.path !== "" && existsSync(row.path));
@@ -225,7 +225,7 @@ export function presenceCounts(home: string = stapleHome()): PresenceCounts | nu
         const orchestrator = live.filter((row) => row.role === "orchestrator").length;
         return {
           all: live.length,
-          account: accountRef === null ? null : live.filter((row) => row.account === accountRef).length,
+          account: accountRef === null ? null : live.filter((row) => row.account === accountRef && (!provider || !row.provider || row.provider === provider)).length,
           worker: live.length - orchestrator,
           orchestrator,
         };
