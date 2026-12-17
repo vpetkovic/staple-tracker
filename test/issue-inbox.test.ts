@@ -222,3 +222,66 @@ it("rejects an unseen edit, a stale Undo, a horizon and a closed issue", async (
   issue.discovery!.active = false;
   await expect(inbox.preview("alpha", id)).rejects.toThrow(/closed/);
 });
+
+it("previews a rule without writes and never replays it on existing reports or later label changes", async () => {
+  const { inbox, refresh, store, counts, issue } = setup(1);
+  await refresh.refresh();
+  const changes = store.db.prepare("SELECT total_changes()").get();
+  expect(inbox.rulePreview("alpha", key, "bug")).toMatchObject({ create: 1, remain: 0 });
+  expect(store.db.prepare("SELECT total_changes()").get()).toEqual(changes);
+  inbox.configure("alpha", key, { mode: "auto", reader: "local", label: "bug" });
+  await refresh.refresh();
+  expect(counts()).toEqual([1]);
+  issue.ref.id = "2";
+  issue.discovery!.labels = [];
+  await refresh.refresh();
+  issue.discovery!.labels = ["bug"];
+  await refresh.refresh();
+  expect(counts()).toEqual([2]);
+  expect(store.listIssues().filter(t => t.originKind === "integration")).toEqual([]);
+});
+
+it("creates one unassigned backlog task, without re-creating it after unlink", async () => {
+  const { inbox, refresh, store, issue, counts } = setup(1);
+  inbox.configure("alpha", key, { mode: "auto", reader: "local", label: "bug" });
+  await refresh.refresh();
+  await refresh.refresh();
+  const created = store.listIssues().filter(t => t.originKind === "integration");
+  expect(created).toMatchObject([{ status: "backlog", assignee: null, description: issue.body }]);
+  expect(counts()).toEqual([0]);
+  store.externalLinks().unlink(created[0]!.id, externalResourceId(issue.ref), "user");
+  await refresh.refresh();
+  expect(counts()).toEqual([1]);
+  expect(inbox.activity("alpha")[0]?.reason).toContain("Automatically");
+});
+
+it.each(["duplicate", "missing labels", "changed rule", "historical", "provider error"])("leaves %s for manual review", async reason => {
+  const { inbox, refresh, store, issue, counts, adapter } = setup(1);
+  if (reason === "duplicate") store.createIssue({ title: "Similar", description: issue.url, createdBy: "a" });
+  if (reason === "missing labels") issue.discovery!.labels = undefined;
+  if (reason === "historical") issue.discovery!.openedAt = "2025-01-01T00:00:00Z";
+  inbox.configure("alpha", key, { mode: "auto", reader: "local", label: "bug", selected: reason === "historical" ? ["1"] : undefined });
+  adapter.readIssue = async () => {
+    if (reason === "changed rule") inbox.configure("alpha", key, { mode: "auto", reader: "local", label: "different" });
+    if (reason === "provider error") throw new Error("failure");
+    return issue;
+  };
+  await refresh.refresh();
+  expect(store.listIssues().filter(t => t.originKind === "integration")).toEqual([]);
+  expect(counts()).toEqual([1]);
+});
+
+it("matches the normalized open-title duplicate guard during preview", async () => {
+  const { store, refresh, inbox } = setup(1);
+  store.createIssue({ title: "LOST   REPORT", createdBy: "a" });
+  await refresh.refresh();
+  expect(inbox.rulePreview("alpha", key, "bug")).toEqual({ create: 0, remain: 1 });
+});
+
+it("does not reset a rule when another workspace saves an independent policy", () => {
+  const { inbox } = setup();
+  inbox.configure("alpha", key, { mode: "auto", reader: "local", route: "independent", label: "bug" });
+  const before = inbox.sources()[0]!.policy;
+  inbox.configure("beta", key, { mode: "show", reader: "local", route: "independent" });
+  expect(inbox.sources()[0]!.policy).toEqual(before);
+});

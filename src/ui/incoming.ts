@@ -40,6 +40,9 @@ export class IncomingIssues {
 
   async execute(action: string, command: Record<string, unknown>, ws: string | undefined, write: boolean) {
     if (action === "incoming") return this.view();
+    if (action === "incomingRulePreview" && ws && typeof command.label === "string" && typeof command.key === "string") {
+      return this.inbox.rulePreview(ws, command.key, command.label);
+    }
     const id = typeof command.id === "string" ? command.id : "";
     if (ws && id && action === "incomingPreview") return this.inbox.preview(ws, id, command.summaryOnly === true);
     if (!write) throw new StapleError("validation", "Incoming issue changes require the write route.");

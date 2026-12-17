@@ -1853,6 +1853,13 @@ export class WorkspaceStore {
     );
   }
 
+  /** The same open-title check for previews and the transactional create guard. */
+  openSibling(title: string, parentId: string | null = null) {
+    return this.stmt(`SELECT identifier FROM issues WHERE normalized_title = ?
+      AND status NOT IN ${this.resolvedSql()} AND parent_id IS ?`)
+      .get(normalizeTitle(title), parentId) as { identifier: string } | undefined;
+  }
+
   /** `('done','cancelled')` for the seeded seven — configured ids otherwise. */
   private resolvedSql(): string {
     return sqlIdList(this.settings().resolved);
@@ -3324,13 +3331,7 @@ export class WorkspaceStore {
       // Duplicate guard: same normalized title among open siblings.
       const normalized = normalizeTitle(title);
       if (!input.allowDuplicate) {
-        const dup = this.db
-          .prepare(
-            `SELECT identifier FROM issues
-             WHERE normalized_title = ? AND status NOT IN ${this.resolvedSql()}
-               AND parent_id IS ?`,
-          )
-          .get(normalized, parent?.id ?? null) as { identifier: string } | undefined;
+        const dup = this.openSibling(title, parent?.id ?? null);
         if (dup) {
           throw new StapleError(
             "duplicate",

@@ -113,6 +113,13 @@ function SourceEditor({ source, busy, save, cancel }: {
   const [label, setLabel] = useState(policy?.label ?? "");
   const selected = numbers.trim() ? numbers.trim().split(/[,\s]+/).map(n => n.replace(/^#/, "")) : undefined;
   const automatic = mode === "auto";
+  const [sample, setSample] = useState<{ label: string; text: string }>();
+  async function previewRule() {
+    try {
+      const { create, remain } = await integrationRead<{ create: number; remain: number }>({ action: "incomingRulePreview", label, key: target.key }, slug);
+      setSample({ label, text: `${create} would create tasks · ${remain} would stay in Inbox` });
+    } catch (e) { setSample({ label, text: e instanceof Error ? e.message : String(e) }); }
+  }
   const onSave = () => save({ action: "incomingSource", key: target.key, settings: {
     reader, mode, route, destination: route === "independent" ? undefined : destination || undefined,
     selected: route === "single" && destination !== slug ? undefined : selected, label: automatic ? label.trim() : undefined,
@@ -149,6 +156,11 @@ function SourceEditor({ source, busy, save, cancel }: {
       </>}
       {automatic && <>
         <label className={field}>Issue has this label or tag<Input value={label} maxLength={128} onChange={e => setLabel(e.target.value)} placeholder="triaged" /></label>
+        <div className="space-y-2 rounded-lg bg-surface-sunken p-3">
+          <Button size="sm" variant="outline" disabled={!label.trim()} onClick={() => void previewRule()}>Preview rule</Button>
+          {sample?.label === label && <p role="status" className="text-body font-medium">{sample.text}</p>}
+          <p className={hint}>Sampled from pending issues on this computer. Only future issues can create tasks.</p>
+        </div>
         <p className={hint}>Matches copy the title and description to {slug}’s shared backlog. No assignment or pickup. Everything else stays in Inbox.</p>
       </>}
       {mode !== "off" && (route !== "single" || destination === slug) && target.providerId === "github" && !policy?.selected && <details className="text-label">

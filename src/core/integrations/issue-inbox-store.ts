@@ -98,6 +98,21 @@ export class InboxRecords {
   hasPolicy(key: string) {
     return !!this.store.stmt("SELECT 1 FROM meta WHERE key=?").get(this.prefix() + "config." + sourceId(key));
   }
+  /** Label samples and the first-observation latch are local; neither travels in the feed. */
+  observe(key: string, config: SourcePolicy, item: DiscoveredIssue) {
+    const summary = summarize(item);
+    const id = externalResourceId(item.ref);
+    return this.store.journaled(() => {
+      this.publish(key, config, summary);
+      const inserted = this.store.stmt("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)")
+        .run("local:incoming.seen." + id, JSON.stringify(item.discovery.labels ?? null));
+      return inserted.changes > 0;
+    });
+  }
+  labels(id: string): string[] | null {
+    const row = this.store.stmt("SELECT value FROM meta WHERE key=?").get("local:incoming.seen." + id) as {value: string} | undefined;
+    return row ? JSON.parse(row.value) : null;
+  }
   ignored(id: string) {
     return this.get("ignore." + id, activityEntry)?.ignored === true;
   }

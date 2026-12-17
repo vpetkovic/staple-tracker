@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { StapleError } from "../types.js";
 import type { WorkspaceStore } from "../store.js";
-import { discoverIssuePage } from "./issue-discovery.js";
+import { readSyncState } from "../cloud/sync-state.js";
+import { discoverIssuePage, type DiscoveredIssue } from "./issue-discovery.js";
 import { InboxRecords, settingsSchema, sourceId, summarize, type IssueSummary, type SourcePolicy } from "./issue-inbox-store.js";
 import type { RefreshJob } from "./issue-refresh.js";
 import { externalResourceId } from "./link-store.js";
@@ -125,7 +126,13 @@ export class IssueInbox {
       const activeMode = mode === "auto" && (!receives || !automaticTarget) ? "show" : mode;
       return { s, value: { reader, mode: activeMode, label, selected, receives, route, automaticTarget } };
     });
-    for (const {s, value} of changes) s.records.configure(key, value);
+    for (const {s, value} of changes) {
+      const policy = s.policy;
+      if (policy && value.reader === policy.reader && value.mode === policy.mode && value.label === policy.label &&
+          value.receives === policy.receives && value.route === policy.route && value.automaticTarget === policy.automaticTarget &&
+          (!value.selected || String(value.selected) === String(policy.selected))) continue;
+      s.records.configure(key, value);
+    }
   }
 
   private workspace(slug: string) {
@@ -160,10 +167,10 @@ export class IssueInbox {
       throw new StapleError("conflict", "Restore this source before undoing Ignore.");
     }
   }
-  private async read(source: Source, report: IssueSummary) {
+  private async read(source: Source, report: IssueSummary, signal?: AbortSignal) {
     const connection = source.target.connectionId;
     if (!connection) throw new StapleError("unavailable", "Connect this provider to read the description.");
-    const item = await this.ops.reader(connection).read(report.ref, { verifyIssue: true });
+    const item = await this.ops.reader(connection).read(report.ref, { verifyIssue: true, signal });
     if (!contains(source.target, item) || !item.discovery?.active || item.status?.category === "completed" || item.status?.category === "canceled") {
       throw new StapleError("conflict", "This issue has closed or moved. Refresh the Inbox.");
     }
@@ -180,7 +187,10 @@ export class IssueInbox {
     const horizons = store.plan().horizonIds();
     const tasks = store.listIssues({ includeResolved: true }).filter(t => !horizons.has(t.id) && t.kind !== "idea").map(({ identifier, title, status }) => ({ identifier, title, status }));
     const digest = item && sourceId(JSON.stringify([item.title, item.body]));
-    return { item, digest, tasks, candidates: matches.candidates.map(c => c.issue.identifier), truncated: matches.truncated };
+    const candidates = new Set(matches.candidates.map(c => c.issue.identifier));
+    const duplicate = store.openSibling(item?.title ?? report.title);
+    if (duplicate) candidates.add(duplicate.identifier);
+    return { item, digest, tasks, candidates: [...candidates].filter(ref => tasks.some(t => t.identifier === ref)), truncated: matches.truncated };
   }
   link(slug: string, id: string, ref: string, confirmed: boolean) {
     const { store, report, records } = this.pending(slug, id);
@@ -205,6 +215,65 @@ export class IssueInbox {
       records.record(report, "Created backlog task", result.issue.identifier);
       return result.issue.identifier;
     });
+  }
+
+  rulePreview(slug: string, key: string, label: string) {
+    const source = this.sources().find(s => s.slug === slug && s.target.key === key);
+    if (!source || !source.records.access().owner || !label.trim()) throw new StapleError("validation", "Choose a source and label.");
+    const reports = pendingReports(source.store, this.registry()).filter(r => r.source === key);
+    const work = new ExternalWork(source.store);
+    let create = 0;
+    for (const report of reports) {
+      if (source.policy?.selected?.includes(report.ref.id) || !source.records.labels(report.id)?.includes(label.trim())) continue;
+      const matches = work.preview(report);
+      if (!matches.candidates.length && !matches.truncated && !source.store.openSibling(report.title)) create++;
+    }
+    return { create, remain: reports.length - create };
+  }
+
+  private async observe(source: Enabled, item: DiscoveredIssue, signal: AbortSignal) {
+    const { store, policy, records, target, slug } = source;
+    const first = records.observe(target.key, policy, item);
+    if (!first || !item.discovery.active || policy.mode !== "auto" || !policy.automaticTarget ||
+        policy.selected?.includes(item.ref.id) || Date.parse(item.discovery.openedAt) <= Date.parse(policy.effective)) return;
+    const id = externalResourceId(item.ref);
+    if (records.ignored(id) || linked(store, id)) return;
+    const labels = item.discovery.labels;
+    if (!policy.label || !labels?.includes(policy.label)) {
+      records.record(summarize(item), labels ? "Label did not match" : "Labels unavailable · review manually");
+      return;
+    }
+    const report = summarize(item);
+    try {
+      const detail = await this.read(source, report, signal);
+      signal.throwIfAborted();
+      this.check(source);
+      // Shared rules require recent sync and the same authority after the asynchronous read.
+      const synced = readSyncState(store.db)?.lastSyncAt;
+      if (records.access().shared && (!synced || !(Date.now() - Date.parse(synced) < 120_000))) {
+        records.record(report, "Sync overdue · review manually");
+        return;
+      }
+      if (!detail.discovery?.labels?.includes(policy.label) ||
+          Date.parse(detail.discovery.openedAt) !== Date.parse(report.openedAt)) {
+        records.record(report, "Issue changed · review manually");
+        return;
+      }
+      store.journaled(() => {
+        this.check(source);
+        this.pending(slug, id);
+        const result = new ExternalWork(store).create(detail, { actor: "issue-inbox", requestKey: "incoming:" + id });
+        if (result.link) records.record(report, "Automatically created backlog task", result.issue.identifier);
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      this.check(source);
+      if (pendingReports(store, this.registry()).some(r => r.id === id)) {
+        records.record(report, error instanceof StapleError && error.code === "duplicate"
+          ? "Possible duplicate · review manually" : "Could not verify automatic creation · review manually");
+      }
+      if (error instanceof StapleError && error.code === "rate_limited") throw error;
+    }
   }
 
   jobs(): RefreshJob[] {
@@ -251,7 +320,7 @@ export class IssueInbox {
               selectionIncomplete = true;
               continue;
             }
-            s.records.publish(target.key, s.policy, summarize({ ...item, discovery: item.discovery }));
+            s.records.observe(target.key, s.policy, { ...item, discovery: item.discovery });
           }
         }
         const activatedAt = group.some(s => s.policy.selected?.length) ? new Date(0).toISOString() : activation;
@@ -261,7 +330,7 @@ export class IssueInbox {
           this.check(source);
           for (const item of result.items) {
             if (Date.parse(item.discovery.openedAt) < Date.parse(source.policy.activation) && !source.policy.selected?.includes(item.ref.id)) continue;
-            source.records.publish(target.key, source.policy, summarize(item));
+            await this.observe(source, item, signal);
           }
         }
         return result.nextCursor;
