@@ -477,6 +477,7 @@ describe("registered settings on /api/settings", () => {
       "queue.silentClaimMinutes:workspace",
       "machine.setupComplete:global",
       "queue.requireEstimate:workspace",
+      "queue.preserveAssignee:workspace",
       "machine.humanName:global",
       "machine.attentionNotifications:global",
       "machine.openScope:global",
@@ -495,6 +496,7 @@ describe("registered settings on /api/settings", () => {
       "queue.policy": { key: "queue.policy", scope: "workspace", value: "advisory", source: "default", version: 1 },
       "queue.silentClaimMinutes": { key: "queue.silentClaimMinutes", scope: "workspace", value: 30, source: "default", version: 1 },
       "queue.requireEstimate": { key: "queue.requireEstimate", scope: "workspace", value: false, source: "default", version: 1 },
+      "queue.preserveAssignee": { key: "queue.preserveAssignee", scope: "workspace", value: false, source: "default", version: 1 },
       // The Analytics cost model (STA-575): its values are served, its definitions are not (edited on the ROI page).
       ...Object.fromEntries(
         (["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => [
