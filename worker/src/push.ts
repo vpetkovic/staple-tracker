@@ -19,6 +19,7 @@
  * and writes, or does none of the three. See `applyBatch`.
  */
 
+import { memberContext } from "./members.js";
 import type { Session } from "./auth.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
@@ -51,6 +52,15 @@ export async function push(
 ): Promise<Response> {
   const body = await readJson(request);
   const { ops, vocabulary } = parseBatch(body, env, session, protocol);
+
+  const incoming = ops.filter(op => op.entity === "setting" && op.entityId.startsWith("incoming."));
+  if (incoming.some(op => op.entityId.startsWith("incoming.config.")) && !(await memberContext(env, session)).self?.isOwner) {
+    throw new SyncError("forbidden", "only the workspace owner can configure incoming issues");
+  }
+  const device = encodeURIComponent(session.deviceId).replaceAll(".", "%2E");
+  if (incoming.some(op => op.entityId.startsWith("incoming.feed.") && !op.entityId.startsWith(`incoming.feed.${device}.`))) {
+    throw new SyncError("forbidden", "cannot publish incoming issues for another device");
+  }
 
   // The epoch a client may optionally fence its push on. Additive and optional, which
   // a protocol version permits. When present it is checked here for a clean 409 AND
@@ -261,13 +271,24 @@ async function applyBatch(
 
   // [2..N+1] One insert per operation, each computing its own slot from the reserved
   //          window as (window_end - N) + j. `j` is a bound literal, so no statement
-  //          depends on a value that passed through JavaScript. 17 bound parameters,
+  //          depends on a value that passed through JavaScript. 19 bound parameters,
   //          against D1's cap of 100 per statement.
+  // A reader can be replaced while offline. Consume its sequence number so an obsolete
+  // outbox cannot wedge unrelated work, but never put its private payload in the log.
+  // Test the latest owner policy inside the batch, including changes earlier in this push.
   const insert = env.DB.prepare(
     `INSERT INTO ops (repo_id, seq, epoch, op_id, device_id, entity, entity_id, verb,
                       base_version, payload, actor, client_seq, schema_version,
                       created_at, server_ts)
-     SELECT ?1, r.last_seq - ?2 + ?3, r.epoch, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+     SELECT ?1, r.last_seq - ?2 + ?3, r.epoch, ?4, ?5, ?6, ?7, ?8, ?9,
+       CASE WHEN ?18 IS NULL THEN ?10
+            WHEN (SELECT json_extract(payload,'$.value.reader')=?5
+                     AND json_extract(payload,'$.value.generation')=?19
+                     AND json_extract(payload,'$.value.mode') IN ('show','auto')
+                    FROM ops WHERE repo_id=?1 AND epoch=?16 AND entity='setting'
+                     AND entity_id GLOB 'incoming.config.*' AND entity_id=?18 ORDER BY seq DESC LIMIT 1)
+            THEN ?10 ELSE '{}' END,
+       ?11, ?12, ?13, ?14, ?15
        FROM repos r
       WHERE r.repo_id = ?1
         AND r.epoch = ?16
@@ -280,6 +301,7 @@ async function applyBatch(
   );
 
   for (const [index, op] of ops.entries()) {
+    const feed = op.entity === "setting" && op.entityId.startsWith("incoming.feed.") ? op.entityId.split(".") : null;
     statements.push(
       insert.bind(
         session.repoId, // ?1  from the SESSION, never from the envelope
@@ -299,6 +321,8 @@ async function applyBatch(
         now,
         session.epoch, // ?16 the epoch `[1]` reserved in
         vocabulary, // ?17 the vocabulary `[1]` claimed or found
+        feed ? "incoming.config." + feed[3] : null,
+        feed?.[4] ?? null,
       ),
     );
   }

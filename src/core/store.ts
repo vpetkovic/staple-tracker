@@ -173,6 +173,9 @@ import {
   type EstimateAtStartMissing,
   type EvidenceSet,
 } from "./telemetry/calibration.js";
+import { InboxRecords } from "./integrations/issue-inbox-store.js";
+import { storedMapping, MAPPING_SETTING, LEGACY_MAPPING_SETTING } from "./integrations/mapping.js";
+import { targetKey } from "./integrations/mapping-format.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import { resumeGapsOf, viewsOfIssue } from "./telemetry/attempt-derive.js";
 import { attemptDetail, attemptSummary, inWorkerLane, listAttempts, type AttemptDetail, type AttemptSummary } from "./telemetry/read-attempts.js";
@@ -1890,6 +1893,13 @@ export class WorkspaceStore {
     );
   }
 
+  /** The same open-title check for previews and the transactional create guard. */
+  openSibling(title: string, parentId: string | null = null) {
+    return this.stmt(`SELECT identifier FROM issues WHERE normalized_title = ?
+      AND status NOT IN ${this.resolvedSql()} AND parent_id IS ?`)
+      .get(normalizeTitle(title), parentId) as { identifier: string } | undefined;
+  }
+
   /** `('done','cancelled')` for the seeded seven — configured ids otherwise. */
   private resolvedSql(): string {
     return sqlIdList(this.settings().resolved);
@@ -2746,6 +2756,17 @@ export class WorkspaceStore {
     return out;
   }
 
+  private intakeMapping(key: string) {
+    return key === MAPPING_SETTING || key === LEGACY_MAPPING_SETTING ? storedMapping(this).map(targetKey) : [];
+  }
+
+  private retireRemovedSources(previous: string[]) {
+    if (previous.length === 0) return;
+    const remaining = new Set(storedMapping(this).map(targetKey));
+    const records = new InboxRecords(this);
+    for (const key of previous) if (!remaining.has(key)) records.retire(key);
+  }
+
   /**
    * Persist a registered workspace value. The WRITE boundary: the registry
    * validates the shape, and the store adds the rules only it can check —
@@ -2764,10 +2785,12 @@ export class WorkspaceStore {
     return this.atomically(() => {
       if (next === true) this.assertLabRequirementsOn(key);
       const from = this.getSetting(key);
+      const mapped = this.intakeMapping(key);
       this.stmt(`INSERT INTO meta (key, value) VALUES (?, ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
         .run(settingMetaKey(key), encodeStoredSetting(definition, next));
       this.bumpSettingsRevision();
+      this.retireRemovedSources(mapped);
       this.emitEvent({
         kind: "setting_changed",
         actor: actor ?? null,
@@ -2846,8 +2869,10 @@ export class WorkspaceStore {
       const stored = snapshot.values.get(key);
       // An unreadable row can be reset: deleting it is the one repair this build can make.
       if (stored || snapshot.unreadable.has(key)) {
+        const mapped = this.intakeMapping(key);
         this.stmt("DELETE FROM meta WHERE key = ?").run(settingMetaKey(key));
         this.bumpSettingsRevision();
+        this.retireRemovedSources(mapped);
         this.emitEvent({
           kind: "setting_changed",
           actor: actor ?? null,
@@ -3361,13 +3386,7 @@ export class WorkspaceStore {
       // Duplicate guard: same normalized title among open siblings.
       const normalized = normalizeTitle(title);
       if (!input.allowDuplicate) {
-        const dup = this.db
-          .prepare(
-            `SELECT identifier FROM issues
-             WHERE normalized_title = ? AND status NOT IN ${this.resolvedSql()}
-               AND parent_id IS ?`,
-          )
-          .get(normalized, parent?.id ?? null) as { identifier: string } | undefined;
+        const dup = this.openSibling(title, parent?.id ?? null);
         if (dup) {
           throw new StapleError(
             "duplicate",

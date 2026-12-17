@@ -10,7 +10,7 @@
  * the one command that acts on it.
  */
 import { parseArgs } from "node:util";
-import { attentionKindLabel, attentionList, attentionText, dismissAttention, hubAttentionSources, type AttentionList } from "../core/attention.js";
+import { attentionKindLabel, attentionList, scopedAttention, attentionText, dismissAttention, hubAttentionSources, type AttentionList } from "../core/attention.js";
 import { hideDraftIdentifiers } from "../core/plan.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
@@ -75,7 +75,16 @@ export function runAttentionCommand(rest: string[]): void {
     }
   } else {
     const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
-    list = attentionList([{ slug: store.slug, store }]);
+    const peers: WorkspaceStore[] = [];
+    try {
+      list = scopedAttention(store, slug => {
+        const peer = resolveWorkspace({ ws: slug }).store;
+        peers.push(peer);
+        return peer;
+      });
+    } finally {
+      for (const peer of peers) peer.db.close();
+    }
   }
   if (values.json) return out(list);
   console.log(attentionText(list));

@@ -8,7 +8,7 @@
  */
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { OTHER_REPO, REPO, call, expectError, jsonOf, sha256Hex } from "./helpers.js";
+import { OTHER_REPO, REPO, call, envelope, expectError, jsonOf, sha256Hex } from "./helpers.js";
 
 let ipCounter = 0;
 let ip = "";
@@ -719,4 +719,35 @@ describe("the 0008 backfill, run from the shipped migration", () => {
     expect((await jsonOf(response)).self).toEqual({ memberId: owner.member_id, deviceId: "a" });
     await expectError(await connectWithSecret("c"), "forbidden", 403);
   });
+});
+
+it("reserves incoming issue policy for owners and binds publication to the authenticated device", async () => {
+  const owner = await workspaceWithOwner();
+  const member = await admit(owner, "Ana", "ana-laptop");
+  const send = (token: string, deviceId: string, entityId: string) => call(`/v1/repos/${REPO}/ops`, {
+    method: "POST", token, device: deviceId,
+    body: { ops: [envelope({ deviceId, entity: "setting", entityId, payload: { value: { reader: "ana-laptop" } } })] },
+  });
+  await expectError(await send(member.token, "ana-laptop", "incoming.config.source"), "forbidden", 403);
+  await expectError(await send(member.token, "ana-laptop", "incoming.feed.owner-laptop.source.generation.id"), "forbidden", 403);
+  expect((await send(owner.token, "owner-laptop", "incoming.config.source")).status).toBe(200);
+});
+
+it("consumes delayed publications without storing a private title after handoff", async () => {
+  const owner = await workspaceWithOwner();
+  const member = await admit(owner, "Ana", "ana-laptop");
+  async function send(token: string, deviceId: string, clientSeq: number, entityId: string, value: unknown) {
+    const response = await call(`/v1/repos/${REPO}/ops`, { method: "POST", token, device: deviceId,
+      body: { ops: [envelope({ deviceId, clientSeq, entity: "setting", entityId, payload: { value } })] } });
+    expect(response.status).toBe(200);
+  }
+  const config = "incoming.config.scope";
+  const id = "incoming.feed.ana-laptop.scope.first.issue";
+  await send(owner.token, "owner-laptop", 1, config, { reader: "ana-laptop", mode: "show", generation: "first" });
+  await send(member.token, "ana-laptop", 2, id, { title: "allowed" });
+  await send(owner.token, "owner-laptop", 3, config, { reader: "owner-laptop", mode: "show", generation: "next" });
+  await send(member.token, "ana-laptop", 4, id, { title: "obsolete" });
+  const rows = await env.DB.prepare("SELECT payload FROM ops WHERE repo_id=? AND entity_id=? ORDER BY seq").bind(REPO, id).all();
+  expect(JSON.stringify(rows.results)).toContain("allowed");
+  expect(JSON.stringify(rows.results)).not.toContain("obsolete");
 });

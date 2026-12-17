@@ -45,6 +45,13 @@ describe("bounded GitHub CLI process", () => {
     await expect(run({ ...read, endpoint: `${commit}/statuses` })).rejects.toMatchObject({ code: "validation" });
   });
 
+  it("allows repository issue discovery but not arbitrary issue subpaths", async () => {
+    const run = runner("console.log(JSON.stringify(process.argv.slice(2)))");
+    const endpoint = "repos/team/project/issues?state=all&since=2026-12-10T12%3A00%3A00Z";
+    expect(JSON.parse(await run({ ...read, endpoint })).at(-1)).toBe(endpoint);
+    await expect(run({ ...read, endpoint: "repos/team/project/issues/comments" })).rejects.toMatchObject({ code: "validation" });
+  });
+
   it("rejects arbitrary endpoints and hosts before execution", async () => {
     const run = runner("console.log('should not run')");
     for (const endpoint of ["https://evil.test/user", "../auth/token", "graphql", "repos/a/b/issues/1;touch x", "-XPOST"])

@@ -56,10 +56,12 @@ const columnValue = z.object({
   column: z.object({ title: z.string().max(1024) }).nullable().optional(),
   // StatusValue only.
   label: z.string().max(1024).nullable().optional(), index: z.number().int().nullable().optional(), is_done: z.boolean().nullable().optional(),
+  tags: z.array(z.object({ name })).max(1000).nullable().optional(),
 });
 type ColumnValue = z.infer<typeof columnValue>;
 const item = z.object({
   id: idish, name, state: z.string().max(32).nullable().optional(),
+  created_at: z.string().datetime({ offset: true }).optional(), updated_at: z.string().datetime({ offset: true }).optional(),
   board: z.object({ id: idish, name, workspace }).nullable().optional(),
   group: z.object({ id: z.string().max(256), title: name }).nullable().optional(),
   parent_item: z.object({ id: idish, name, board: z.object({ id: idish }).nullable().optional() }).nullable().optional(),
@@ -71,6 +73,8 @@ const ME = "me { id name account { id name slug } }";
 const BOARD = "id name type state workspace { id name }";
 const ITEM = "id name state board { id name workspace { id name } } group { id title } parent_item { id name board { id } } subitems { id name }"
   + " column_values { id type text column { title } ... on StatusValue { label index is_done } }";
+const DISCOVERY_ITEM = "id name state created_at updated_at board { id name } parent_item { id name board { id } }"
+  + " column_values(types: [status, tags]) { id type column { title } ... on StatusValue { label index is_done } ... on TagsValue { tags { name } } }";
 const itemsPage = z.object({ cursor: z.string().min(1).max(4096).nullable(), items: z.array(item).max(500) });
 
 /** Whose token a variable holds, for configure to bind. One identity-only query; the token goes only to monday.com. */
@@ -170,29 +174,41 @@ export class MondayApiAdapter implements IntegrationAdapter {
     if (boardId === undefined) throw new StapleError("validation", "Choose a monday.com board to search");
     if (!numericId.safeParse(boardId).success) throw new StapleError("validation", "monday.com board ids are numbers");
     const text = search.text.trim();
-    const binding = JSON.stringify(["items", text.toLowerCase(), boardId]);
+    if (search.updatedSince !== undefined && (search.text || !z.string().datetime({ offset: true }).safeParse(search.updatedSince).success))
+      throw new StapleError("validation", "monday.com discovery requires an ISO timestamp and no search text");
+    const since = search.updatedSince === undefined ? null : Date.parse(search.updatedSince);
+    const fields = since === null ? ITEM : DISCOVERY_ITEM;
+    const binding = JSON.stringify(["items", text.toLowerCase(), boardId, ...(search.updatedSince ? [search.updatedSince] : [])]);
     // The cursor carries the item the first page found by exact id, so a later page does not show it again.
     const position = z.tuple([z.string().min(1).max(4096), numericId.nullable()]);
     let page: z.infer<typeof itemsPage>;
     let shown: string | null = null;
     if (search.cursor === undefined) {
       // A first page filters; a cursor already carries the filter, and monday.com refuses both together.
-      const query = { rules: [{ column_id: "name", operator: "contains_text", compare_value: [text] }] };
-      const { boards } = await this.query(`boards(ids: $board) { id items_page(limit: $limit${text ? ", query_params: $query" : ""}) { cursor items { ${ITEM} } } }`,
-        `($board: [ID!], $limit: Int!${text ? ", $query: ItemsQuery" : ""})`, { board: [boardId], limit: PAGE_SIZE, ...(text ? { query } : {}) },
+      // Order is local to each group. A later page can still have updates even if this one has none.
+      const query = since !== null ? { order_by: [{ column_id: "__last_updated__", direction: "desc" }] }
+        : text ? { rules: [{ column_id: "name", operator: "contains_text", compare_value: [text] }] } : null;
+      const { boards } = await this.query(`boards(ids: $board) { id items_page(limit: $limit${query ? ", query_params: $query" : ""}) { cursor items { ${fields} } } }`,
+        `($board: [ID!], $limit: Int!${query ? ", $query: ItemsQuery" : ""})`, { board: [boardId], limit: PAGE_SIZE, ...(query ? { query } : {}) },
         z.object({ boards: z.array(z.object({ id: idish, items_page: itemsPage })).max(1) }), options);
       if (!boards[0]) throw new StapleError("not_found", "monday.com could not find this board, or the token cannot see it");
+      if (boards[0].id !== boardId) throw new StapleError("unavailable", "monday.com returned a different board");
       page = boards[0].items_page;
     } else {
       const [cursor, seen] = this.after(search.cursor, binding, position);
       shown = seen;
-      page = (await this.query(`next_items_page(cursor: $cursor, limit: $limit) { cursor items { ${ITEM} } }`, "($cursor: String!, $limit: Int!)",
+      page = (await this.query(`next_items_page(cursor: $cursor, limit: $limit) { cursor items { ${fields} } }`, "($cursor: String!, $limit: Int!)",
         { cursor, limit: PAGE_SIZE }, z.object({ next_items_page: itemsPage }), options)).next_items_page;
     }
     const items: ExternalItem[] = [];
     for (const source of page.items) {
+      if (since !== null) {
+        if (!source.updated_at || !source.board) throw new StapleError("unavailable", "monday.com returned an incomplete item");
+        if ((source.parent_item?.board?.id ?? source.board.id) !== boardId) throw new StapleError("unavailable", "monday.com returned an item outside the selected board");
+        if (Date.parse(source.updated_at) < since) continue;
+      }
       if (source.id === shown || !source.board) continue;
-      const found = this.item(source);
+      const found = this.item(source, since !== null);
       if (found.boardId === boardId && !items.some(i => i.ref.id === found.ref.id)) items.push(found);
     }
     const typed = ITEM_ID.exec(text)?.[1];
@@ -237,12 +253,14 @@ export class MondayApiAdapter implements IntegrationAdapter {
     const source = await this.items(ref.id, options);
     if (!source?.board) throw new StapleError("not_found", "monday.com could not find this item, or the token cannot see it");
     const found = this.item(source);
+    if (options?.verifyIssue) found.discovery = this.item(source, true).discovery;
     if (found.ref.id !== ref.id) throw new StapleError("unavailable", "monday.com returned a different item; resolve its current URL again");
     return found;
   }
 
   private async items(id: string, options?: ProviderReadOptions): Promise<Item | null> {
-    const { items } = await this.query(`items(ids: $id) { ${ITEM} }`, "($id: [ID!])", { id: [id] }, z.object({ items: z.array(item).max(1) }), options);
+    const fields = options?.verifyIssue ? ITEM.replace("is_done }", "is_done } ... on TagsValue { tags { name } }") + " created_at updated_at" : ITEM;
+    const { items } = await this.query(`items(ids: $id) { ${fields} }`, "($id: [ID!])", { id: [id] }, z.object({ items: z.array(item).max(1) }), options);
     return items[0] ?? null;
   }
 
@@ -262,15 +280,27 @@ export class MondayApiAdapter implements IntegrationAdapter {
     return { id: b.id, name: `${b.workspace?.name || "Main workspace"} / ${b.name}`, url: `https://${this.scope.host}/boards/${b.id}` };
   }
 
-  private item(source: Item): ExternalItem {
+  private item(source: Item, discovering = false): ExternalItem {
     const where = source.board!;
     const columns = source.column_values ?? [];
     const status = statusColumn(columns);
+    let discovery: ExternalItem["discovery"];
+    if (discovering) {
+      if (!source.created_at || !source.state || !source.column_values) throw new StapleError("unavailable", "monday.com returned an incomplete item");
+      const tagColumns = columns.filter(c => c.type === "tags");
+      // A missing completion signal on an existing status allows review, never automation.
+      const completionKnown = !status || typeof status.is_done === "boolean";
+      discovery = {
+        openedAt: new Date(source.created_at).toISOString(),
+        active: source.state === "active" && !status?.is_done,
+        labels: completionKnown && tagColumns.length && tagColumns.every(c => c.tags) ? tagColumns.flatMap(c => c.tags!.map(t => t.name)) : undefined,
+      };
+    }
     return {
       // The account is the container: an item moved to another board keeps its identity and links.
       ref: { ...this.scope, containerId: this.scope.scopeId, id: source.id, kind: "issue" },
       key: source.id, url: `https://${this.scope.host}/boards/${where.id}/pulses/${source.id}`,
-      title: source.name, body: itemBody(source, status),
+      title: source.name, ...(discovery ? { discovery, body: null } : { body: itemBody(source, status) }),
       status: status ? statusOf(status) : null,
       // A subitem sits on its parent's hidden subitems board; it belongs to the parent's board.
       fetchedAt: this.now().toISOString(), boardId: source.parent_item?.board?.id ?? where.id,

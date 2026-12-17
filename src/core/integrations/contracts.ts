@@ -42,6 +42,8 @@ export function isExternalStatusCategory(value: unknown): value is ExternalStatu
 export interface ExternalStatus { id: string; name: string; category?: ExternalStatusCategory }
 
 export interface ExternalItem extends ResolvedExternalItem {
+  /** Present on discovery reads. Missing labels means membership is unknown, never a rule match. */
+  discovery?: { openedAt: string; active: boolean; labels?: string[] };
   title: string;
   body: string | null;
   status: ExternalStatus | null;
@@ -95,10 +97,14 @@ export interface ExternalPage<T> {
 }
 
 export interface ProviderReadOptions {
+  /** Read the current creation time, status and labels alongside a description before copying. */
+  verifyIssue?: boolean;
   signal?: AbortSignal;
 }
 
 export interface ExternalSearch {
+  /** Discovery only: include changed and closed issues since this ISO instant. */
+  updatedSince?: string;
   text: string;
   containerId?: string;
   /** Linear: issues in this project, whatever their team. Exclusive with containerId. Jira: the project to search. */

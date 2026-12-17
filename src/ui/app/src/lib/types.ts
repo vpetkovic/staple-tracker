@@ -3965,6 +3965,7 @@ export interface CloudLinkJoinStarted extends CloudJoinStarted {
  * `label`, so a kind added to the core registry needs no change here.
  */
 export interface AttentionRow {
+  incoming?: import("../../../../core/integrations/issue-inbox.js").IncomingReport;
   key: string;
   workspace: string;
   kind: string;

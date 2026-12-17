@@ -252,3 +252,13 @@ describe("the model", () => {
     expect(ageText({ ageSeconds: 90 })).toBe("waiting 1m");
   });
 });
+
+it("shows the provider, Preview, Link existing and Open externally without a dismissal", () => {
+  const external = row({ kind: "external_issue", label: "New external issues", ref: null,
+    incoming: { key: "demo/app#386", id: "id", title: "Sample", source: "github.com/1", stale: false,
+      state: "open", active: true, openedAt: "2026-11-25T00:00:00Z", url: "https://github.com/demo/app/issues/386",
+      ref: { providerId: "github", host: "github.com", containerId: "1", scopeId: "host", kind: "issue", id: "386" } } });
+  const html = renderToStaticMarkup(<AttentionLists list={list([external])} busy={null} handlers={noop} allWorkspaces />);
+  for (const text of ["New external issues", 'data-provider="github"', "Preview", "Link existing", "Open externally"]) expect(html).toContain(text);
+  expect(html).not.toContain("data-attention-dismiss");
+});

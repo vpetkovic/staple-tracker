@@ -396,7 +396,9 @@ describe("fork is explicit, because a copy is indistinguishable from a clone", (
          VALUES ('c1', 'issue', 'e1', 'title', '2026-09-05T12:00:00.000Z')`,
       ).run();
 
+      db.exec("INSERT INTO meta(key,value) VALUES ('setting:incoming.feed.reader','private')");
       const result = forkRepositoryId(db, dir);
+      expect(db.prepare("SELECT key FROM meta WHERE key GLOB 'setting:incoming.*'").get()).toBeUndefined();
 
       expect(result.previousRepositoryId).toBe(before);
       expect(result.repositoryId).not.toBe(before);

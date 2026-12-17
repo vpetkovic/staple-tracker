@@ -70,7 +70,7 @@ export function withInboxSeen(state: InboxSeen, keys: readonly string[]): InboxS
  * keys of rows gone from the workspaces it read. The same object when nothing changes.
  */
 export function reconciledInboxSeen(state: InboxSeen, list: AttentionList): InboxSeen {
-  if (!state.started) return { started: true, seen: list.rows.map((row) => row.key) };
+  if (!state.started) return { started: true, seen: list.rows.filter(row => !row.incoming).map((row) => row.key) };
   const failed = new Set(list.failed.map((failure) => failure.workspace));
   const judged = new Set(list.workspaces.filter((workspace) => !failed.has(workspace)));
   const present = new Set(list.rows.map((row) => row.key));

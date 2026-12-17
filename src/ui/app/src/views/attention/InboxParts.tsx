@@ -12,6 +12,7 @@
  * the verb, the label and the flags carry everything a kind the registry adds tomorrow needs.
  */
 import {
+  Link2, ExternalLink,
   ArrowLeftRight,
   ArrowUpRight,
   Bot,
@@ -24,6 +25,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { type ReactNode, useId } from "react";
+import { ProviderMark } from "@/integrations/parts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { formatAgo } from "@/lib/claim";
@@ -85,7 +87,7 @@ export function actOnRow(
   handlers: AttentionHandlers,
   onExpand: (open: boolean) => void,
 ): void {
-  if (state.busy || attentionGo(row) === null) return;
+  if (state.busy || (!row.incoming && attentionGo(row) === null)) return;
   if (row.action.verb === "resolve") onExpand(!state.expanded);
   else handlers.act(row);
 }
@@ -122,7 +124,8 @@ export function InboxRow({
   rowRef?: (element: HTMLElement | null) => void;
 }) {
   const conflictId = useId();
-  const subject = rowSubject(row);
+  const incoming = row.incoming;
+  const subject = incoming ? incoming.key.split("#").at(-1) : rowSubject(row);
   const named = subject ? `${subject} ${row.title}` : row.title;
   const verb = row.action.verb;
   const resolves = verb === "resolve";
@@ -146,14 +149,17 @@ export function InboxRow({
       data-identifier={row.ref ?? undefined}
       onClick={(event) => {
         // The buttons and the conflict's own buttons do their own thing.
-        if ((event.target as HTMLElement).closest("button, [data-attention-conflict]")) return;
+        if ((event.target as HTMLElement).closest("button, a, [data-attention-conflict]")) return;
         actOnRow(row, { busy, expanded }, handlers, onExpand);
       }}
       className={cn(
         "group/row relative grid cursor-pointer items-start gap-x-2.5 gap-y-px border-b border-border/60 py-[9px] pr-2 pl-3 outline-none hover:bg-surface-hover focus-ring-inset",
         row.dismissible ? "grid-cols-[6px_minmax(0,1fr)_auto_auto]" : "grid-cols-[6px_minmax(0,1fr)_auto]",
         "@min-[860px]/inbox:min-h-[38px] @min-[860px]/inbox:items-center @min-[860px]/inbox:gap-x-3 @min-[860px]/inbox:gap-y-0 @min-[860px]/inbox:py-0 @min-[860px]/inbox:pr-3 @min-[860px]/inbox:pl-4",
-        allWorkspaces ? WIDE_GRID : WIDE_GRID_ONE_WS,
+        incoming ? (allWorkspaces
+          ? "@min-[860px]/inbox:grid-cols-[6px_90px_minmax(0,1.15fr)_minmax(0,0.85fr)_110px_36px_174px]"
+          : "@min-[860px]/inbox:grid-cols-[6px_90px_minmax(0,1.15fr)_minmax(0,0.85fr)_36px_174px]")
+          : allWorkspaces ? WIDE_GRID : WIDE_GRID_ONE_WS,
         selected && "bg-surface-selected hover:bg-surface-selected",
         busy && "opacity-60",
       )}
@@ -166,7 +172,10 @@ export function InboxRow({
         ) : null}
       </span>
       <span className="hidden truncate font-mono text-label text-text-tertiary @min-[860px]/inbox:block" title={subject ?? undefined}>
-        {subjectCell(row)}
+        {incoming ? <span className="flex items-center gap-1.5 text-foreground">
+          <ProviderMark providerId={incoming.ref.providerId} className="size-4 shrink-0" />
+          <span className="truncate">{incoming.ref.providerId === "github" ? "#" : ""}{subject}</span>
+        </span> : subjectCell(row)}
       </span>
       <span
         className={cn(
@@ -201,7 +210,8 @@ export function InboxRow({
         )}
       </span>
       <span className="col-start-2 row-start-3 mt-[3px] flex min-w-0 items-center gap-1.5 text-label text-text-tertiary @min-[860px]/inbox:hidden">
-        {subject ? (
+        {incoming && <ProviderMark providerId={incoming.ref.providerId} className="size-4 shrink-0" />}
+        {subject && !incoming ? (
           <>
             <span className="shrink-0 font-mono">{subject}</span>
             <span aria-hidden>·</span>
@@ -234,7 +244,17 @@ export function InboxRow({
         <span aria-hidden>{age}</span>
         <span className="sr-only">{ageText(row)}</span>
       </time>
-      <RowAction
+      {incoming ? (
+        <div className="col-start-3 row-[1/span_3] flex items-center justify-end gap-0.5 self-center text-text-secondary @min-[860px]/inbox:col-auto @min-[860px]/inbox:row-auto">
+          <Button variant="ghost" size="sm" tabIndex={tabIndex} className="hidden gap-1 @min-[860px]/inbox:inline-flex" onClick={() => handlers.act(row)}>
+            Preview <ChevronRight className="size-3" />
+          </Button>
+          <Button variant="ghost" size="icon" tabIndex={tabIndex} className="pointer-coarse:size-11" aria-label={`Link existing task to ${incoming.key}`} title="Link existing" onClick={() => handlers.link?.(row)}><Link2 /></Button>
+          <Button variant="ghost" size="icon" asChild className="pointer-coarse:size-11">
+            <a href={incoming.url} target="_blank" rel="noopener noreferrer" tabIndex={tabIndex} title="Open externally" aria-label={`Open externally · ${incoming.key}`}><ExternalLink /></a>
+          </Button>
+        </div>
+      ) : <RowAction
         row={row}
         label={`${actionWord(verb)} ${named}`}
         inert={inert}
@@ -244,7 +264,7 @@ export function InboxRow({
         tabIndex={tabIndex}
         handlers={handlers}
         onExpand={onExpand}
-      />
+      />}
       {row.dismissible ? (
         <button
           type="button"

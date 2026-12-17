@@ -237,6 +237,52 @@ describe("read-only Jira Cloud API adapter", () => {
     await expect(reader.search("issue", { text: "other", projectId: PROJECT, cursor: page.nextCursor! })).rejects.toMatchObject({ code: "cursor_invalid" });
   });
 
+  it("discovers tied Jira updates across pages with the original opening instant and workflow category", async () => {
+    const updatedSince = "2026-11-24T12:22:33.456Z", created = "2026-11-23T04:05:06.000-0500";
+    const query = { text: "", projectId: PROJECT, updatedSince };
+    const { reader, sent } = setup(s => {
+      if (!s.url.pathname.endsWith("/search/jql")) return fallthrough();
+      return Response.json(s.url.searchParams.get("nextPageToken")
+        ? { issues: [issue({}, { created, status: { id: "9", name: "Delivered", statusCategory: { key: "done" } } })], isLast: true }
+        : { issues: [issue({ id: "20044", key: "ENG-44" }, { created }), issue({ id: "20043", key: "ENG-43" }, { created, status: null })],
+            nextPageToken: "cursor", isLast: false });
+    });
+    const first = await reader.search("issue", query);
+    const second = await reader.search("issue", { ...query, cursor: first.nextCursor! });
+    const openedAt = "2026-11-23T09:05:06.000Z";
+    expect(first.items[0]!.body).toBeNull();
+    expect(first.items[0]!.discovery).toEqual({ openedAt, active: true, labels: ["importer", "q4"] });
+    expect(first.items[1]!.discovery).toEqual({ openedAt, active: true });
+    expect(second.items).toMatchObject([{ ref: { id: ISSUE }, discovery: { openedAt, active: false } }]);
+    expect(second.nextCursor).toBeNull();
+    for (const { url } of reads(sent)) {
+      expect(url.searchParams.get("jql")).toContain(`project = ${PROJECT} AND updated >= ${Date.parse(updatedSince)}`);
+      expect(url.searchParams.get("fields")).not.toContain("description");
+      expect(url.searchParams.get("fields")!.split(",")).toEqual(expect.arrayContaining(["created", "labels", "status"]));
+    }
+    await expect(reader.search("issue", { ...query, updatedSince: openedAt, cursor: first.nextCursor! })).rejects.toMatchObject({ code: "cursor_invalid" });
+  });
+
+  it("rejects Jira search warnings during discovery even on a successful last page", async () => {
+    const updatedSince = "2026-11-24T12:22:33Z";
+    const warnings = [{ type: "INGESTION_LIMIT_EXCEEDED", message: "Search results truncated." }];
+    const { reader } = setup(s => s.url.pathname.endsWith("/search/jql")
+      ? Response.json({ issues: [issue({}, { created: updatedSince })], isLast: true, warnings }) : fallthrough());
+    const query = { text: "", projectId: PROJECT };
+    await expect(reader.search("issue", { ...query, updatedSince })).rejects.toMatchObject({ code: "unavailable" });
+    expect((await reader.search("issue", query)).items).toHaveLength(1);
+    warnings.length = 0;
+    expect((await reader.search("issue", { ...query, updatedSince })).items).toHaveLength(1);
+  });
+
+  it("fails discovery on missing creation time or pagination token rather than advancing the checkpoint", async () => {
+    for (const page of [{ issues: [issue()], isLast: true }, { issues: [], isLast: false },
+      { issues: [issue({}, { created: "2026-11-23T04:05:06-9999" })], isLast: true }]) {
+      const { reader } = setup(s => s.url.pathname.endsWith("/search/jql") ? Response.json(page) : fallthrough());
+      await expect(reader.search("issue", { text: "", projectId: PROJECT, updatedSince: "2026-11-24T12:22:33Z" })).rejects.toMatchObject({ code: "unavailable" });
+    }
+  });
+
   it("strips JQL syntax from search text, searches everything with no text, and refuses other scopes", async () => {
     const { reader, sent } = setup(s => s.url.pathname.endsWith("/search/jql") ? Response.json({ issues: [], isLast: true }) : fallthrough());
     await reader.search("issue", { text: 'a "quoted" (x) OR y* \\ z', projectId: PROJECT });

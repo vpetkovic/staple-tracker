@@ -58,6 +58,19 @@ const task = z.object({
   subtasks: z.array(subtask).max(5000).optional(),
 });
 type Task = z.infer<typeof task>;
+const discoveryTask = task.extend({
+  date_created: z.string().regex(/^\d{1,15}$/),
+  status: status.extend({ type: z.enum(["open", "unstarted", "active", "custom", "done", "closed"]) }),
+  archived: z.boolean().optional(),
+  tags: z.array(z.object({ name })).max(1000).optional(),
+}).transform(t => ({
+  ...t,
+  discovery: {
+    openedAt: new Date(Number(t.date_created)).toISOString(),
+    active: !t.archived && t.status.type !== "done" && t.status.type !== "closed",
+    labels: t.tags?.map(tag => tag.name),
+  },
+}));
 const space = z.object({ id: idish, name });
 const list = z.object({ id: idish, name });
 const listDetail = z.object({
@@ -181,7 +194,10 @@ export class ClickUpApiAdapter implements IntegrationAdapter {
     if (search.projectId !== undefined) throw new StapleError("validation", "ClickUp has no projects");
     const typed = search.text.trim().replace(/^#/, "");
     const needle = typed.toLowerCase();
-    const binding = JSON.stringify(["tasks", needle, search.spaceId ?? null, search.listId ?? null]);
+    const since = search.updatedSince;
+    if (since !== undefined && (search.text || (!search.spaceId && !search.listId) || !z.string().datetime({ offset: true }).safeParse(since).success))
+      throw new StapleError("validation", "ClickUp discovery requires a space or list, an ISO timestamp and no search text");
+    const binding = JSON.stringify(["tasks", needle, search.spaceId ?? null, search.listId ?? null, ...(since ? [since] : [])]);
     // The cursor carries the task the first page found by exact id, so a later page does not show it again.
     let [page, shown] = search.cursor === undefined ? [0, null] : this.after(search.cursor, binding, z.tuple([z.number().int().nonnegative().max(MAX_PAGE), z.string().regex(TASK_ID).nullable()]));
     const inScope = (item: ExternalItem) => (!search.spaceId || item.spaceId === search.spaceId) && (!search.listId || !!item.listIds?.includes(search.listId));
@@ -189,10 +205,13 @@ export class ClickUpApiAdapter implements IntegrationAdapter {
     let last = false;
     for (let scanned = 0; !last && scanned < (needle ? SEARCH_PAGES : 1) && items.length < SEARCH_ENOUGH; scanned++) {
       if (page > MAX_PAGE) throw new StapleError("unavailable", "ClickUp search ran past its last page; narrow the search");
-      const params = new URLSearchParams({ page: String(page), order_by: "updated", include_closed: "true", subtasks: "true", include_markdown_description: "true" });
+      const params = new URLSearchParams({ page: String(page), order_by: "updated", include_closed: "true", subtasks: "true" });
+      // ClickUp's greater-than filter is exclusive, in milliseconds.
+      if (since) params.set("date_updated_gt", String(Date.parse(since) - 1));
+      else params.set("include_markdown_description", "true");
       if (search.spaceId) params.append("space_ids[]", search.spaceId);
       if (search.listId) params.append("list_ids[]", search.listId);
-      const data = await this.get(`/team/${this.scope.scopeId}/task`, params, z.object({ tasks: z.array(task).max(PAGE_SIZE), last_page: z.boolean().optional() }), options);
+      const data = await this.get(`/team/${this.scope.scopeId}/task`, params, z.object({ tasks: z.array(since ? discoveryTask : task).max(PAGE_SIZE), last_page: z.boolean().optional() }), options);
       for (const t of data.tasks) {
         if (t.id === shown || (needle && ![t.name, t.custom_id ?? "", t.id].some(v => v.toLowerCase().includes(needle)))) continue;
         const item = this.item(t);
@@ -254,6 +273,7 @@ export class ClickUpApiAdapter implements IntegrationAdapter {
     try { where = await this.list(source.list.id, options); }
     catch (error) { if (!(error instanceof StapleError) || (error.code !== "forbidden" && error.code !== "validation")) throw error; }
     const item = this.item(source, where);
+    if (options?.verifyIssue) item.body = taskBody(source, where);
     if (item.ref.id !== ref.id) throw new StapleError("unavailable", "ClickUp returned a different task; resolve its current URL again");
     return item;
   }
@@ -261,7 +281,7 @@ export class ClickUpApiAdapter implements IntegrationAdapter {
   private task(id: string, custom: boolean, options?: ProviderReadOptions): Promise<Task> {
     const params = new URLSearchParams({ include_subtasks: "true", include_markdown_description: "true" });
     if (custom) { params.set("custom_task_ids", "true"); params.set("team_id", this.scope.scopeId); }
-    return this.get(`/task/${encodeURIComponent(id)}`, params, task, options);
+    return this.get(`/task/${encodeURIComponent(id)}`, params, options?.verifyIssue ? discoveryTask : task, options);
   }
 
   /** A list's place and its ordered statuses; null when it is gone or invisible to the token. */
@@ -315,7 +335,7 @@ export class ClickUpApiAdapter implements IntegrationAdapter {
       (await this.get(`/team/${this.scope.scopeId}/space`, new URLSearchParams({ archived: "false" }), z.object({ spaces: z.array(space).max(1000) }), options)).spaces);
   }
 
-  private item(source: Task, where: ListDetail | null = null): ExternalItem {
+  private item(source: Task | z.infer<typeof discoveryTask>, where: ListDetail | null = null): ExternalItem {
     // A task id or URL carries no workspace, and one token can see several. A task elsewhere is a fact
     // about that task, not a fault in this connection, so it must not mark the connection forbidden.
     if (source.team_id !== this.scope.scopeId) throw new StapleError("validation", "The ClickUp task belongs to a different workspace; use a connection for that workspace", { reason: "other_workspace" });
@@ -323,7 +343,7 @@ export class ClickUpApiAdapter implements IntegrationAdapter {
     return {
       ref: { ...this.scope, containerId: this.scope.scopeId, id: source.id, kind: "issue" },
       key: source.custom_id || source.id, url: `https://${HOST}/t/${source.id}`,
-      title: source.name, body: taskBody(source, where),
+      title: source.name, ...("discovery" in source ? { discovery: source.discovery, body: null } : { body: taskBody(source, where) }),
       status: { id: source.status.id || source.status.status, name: source.status.status },
       fetchedAt: this.now().toISOString(), spaceId: source.space.id, listIds,
     };

@@ -1,6 +1,8 @@
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
+import { IncomingIssues } from "./incoming.js";
+import { IssueInbox } from "../core/integrations/issue-inbox.js";
 import { IntegrationOperations, INTEGRATION_READ_ACTIONS, INTEGRATION_WRITE_ACTIONS, INTEGRATION_CONFIG_ACTIONS, type AdapterFactory } from "../core/integrations/operations.js";
 import { branchDiscoveryNotice, DISCOVERY_ACTOR, type DiscoveryReport, discoveryOutcome, discoveryRuns, rowPullRequests } from "../core/integrations/pr-discovery.js";
 import { subtreePullRequestsField, subtreePullRequestsFor } from "../core/subtree-pull-requests.js";
@@ -1130,6 +1132,10 @@ export function startUiServer(options: UiOptions): UiHandle {
    * this server shows a single workspace, so an unmapped workspace inherits what the computer maps
    * exactly as the CLI and MCP do. The served workspace reuses its own handle.
    */
+  const incoming = new IncomingIssues(new IssueInbox(
+    () => allHandles().map(({ slug, store }) => ({ slug, store })),
+    new IntegrationOperations(null, { factories: options.discoveryFactories }), integrationWorkspaces,
+  ));
   const integrationStores = new Map<string, WorkspaceStore>();
   function integrationWorkspaces(): Array<{ slug: string; store: WorkspaceStore }> {
     if (options.hub) return allHandles().map((h) => ({ slug: h.slug, store: h.store }));
@@ -1590,7 +1596,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
         .join("|") +
-      configFingerprint() +
+      configFingerprint() + incoming.preferences().position +
       // The list itself: a workspace gone missing or moved changes no served database.
       (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
@@ -5017,11 +5023,16 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (["/api/integrations/read","/api/integrations/write","/api/integrations/configure"].includes(url.pathname)) {
         const body=await readBody(req);
         const {ws,...command}=body;
+        if (typeof command.action === "string" && command.action.startsWith("incoming") && url.pathname !== "/api/integrations/configure") {
+          json(res, 200, await incoming.execute(command.action, command, typeof ws === "string" ? ws : undefined, url.pathname === "/api/integrations/write"));
+          return;
+        }
         const allowed:readonly string[]=url.pathname==="/api/integrations/read" ? INTEGRATION_READ_ACTIONS
           : url.pathname==="/api/integrations/configure" ? INTEGRATION_CONFIG_ACTIONS : INTEGRATION_WRITE_ACTIONS;
         if(typeof command.action!=="string" || !allowed.includes(command.action)) throw new StapleError("validation","This operation belongs on a different integration route");
         const store=integrationStoreFor(typeof ws==="string" ? ws:url.searchParams.get("ws") ?? undefined);
         json(res,200,await new IntegrationOperations(store,{workspaces:integrationWorkspaces,factories:options.discoveryFactories}).execute({...command,actor:command.actor ?? "user"}));
+        if (command.action === "map" || command.action === "configure") incoming.inbox.initialize();
         // A connection or mapping just changed, or was checked again on request: what the last
         // discovery said about it may no longer hold, so the next poll looks again. A connection
         // is this computer's, so with no workspace named every served one looks again.
@@ -6345,7 +6356,7 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (url.pathname === "/api/attention") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
-        json(res, 200, attentionList(targets.map((h) => ({ slug: h.slug, store: h.store }))));
+        json(res, 200, attentionList(targets.map((h) => ({ slug: h.slug, store: h.store })), { ...incoming.preferences(), peers: integrationWorkspaces() }));
         return;
       }
 
@@ -6972,6 +6983,7 @@ export function startUiServer(options: UiOptions): UiHandle {
      */
     autoSync.startup();
     autoSync.startSession();
+    incoming.refresh.start(incoming.preferences().minutes);
     const mode = describeMode();
     // The token rides in the URL because that URL is the only way into the page.
     const path = options.hub && options.landing ? options.landing : "/";
@@ -6993,6 +7005,7 @@ export function startUiServer(options: UiOptions): UiHandle {
        * which a `close()` would leave a timer firing at a resolver whose stores
        * are gone.
        */
+      incoming.refresh.close();
       autoSync.stop();
       server.closeAllConnections();
       server.close();

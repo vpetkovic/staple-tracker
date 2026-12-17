@@ -5,6 +5,7 @@ import { healthFromError } from "./health.js";
 import type { ConnectionHealth, ContainerKind, ExternalContainer, ExternalItem, ExternalItemRef, ExternalLocator, ExternalPage, ExternalSearch, IntegrationAdapter, ProviderReadOptions } from "./contracts.js";
 import { canonicalAzureDevOpsUrl, isServices, placeProblem, placeUrl, SERVICES_HOST, type AzureDevOpsPlace } from "./azure-devops-url.js";
 
+const timestamp = z.string().datetime({ offset: true }).refine(value => Number.isFinite(Date.parse(value)));
 const uuid = z.string().uuid().toLowerCase();
 const CREDENTIAL_ENV = /^[A-Z][A-Z0-9_]{0,127}$/;
 export const azureDevOpsConnectionSchema = z.object({
@@ -36,6 +37,7 @@ const MAX_ID = 2_147_483_647;
 const FIELDS = ["System.Id", "System.Title", "System.State", "System.TeamProject", "System.WorkItemType", "System.Description",
   // Bugs in the Agile, Scrum and CMMI processes keep their text here; their form hides System.Description.
   "Microsoft.VSTS.TCM.ReproSteps"];
+const DISCOVERY_FIELDS = ["System.Id", "System.Title", "System.State", "System.TeamProject", "System.WorkItemType", "System.CreatedDate", "System.Tags"];
 
 const project = z.object({ id: uuid, name: z.string().min(1).max(256) });
 const connectionData = z.object({ authenticatedUser: z.object({ id: uuid, descriptor: z.string().max(512).optional(), providerDisplayName: z.string().max(256).optional() }), instanceId: uuid });
@@ -47,6 +49,9 @@ const workItem = z.object({
     "System.Title": z.string().max(8192),
     "System.TeamProject": z.string().min(1).max(256),
     "System.State": z.string().max(256).optional(),
+    "System.WorkItemType": z.string().min(1).max(256).optional(),
+    "System.CreatedDate": z.string().max(64).optional(),
+    "System.Tags": z.string().max(65536).optional(),
     "System.Description": z.string().max(1_000_000).optional(),
     "Microsoft.VSTS.TCM.ReproSteps": z.string().max(1_000_000).optional(),
   }),
@@ -197,6 +202,7 @@ export class AzureDevOpsApiAdapter implements IntegrationAdapter {
   private readonly client: AzureDevOpsClient;
   private bound: Promise<AzureDevOpsIdentity> | null = null;
   private readonly projects = new Map<string, Promise<Project>>();
+  private readonly stateCategories = new Map<string, Map<string, string>>();
   constructor(private readonly config: AzureDevOpsApiConnection, dependencies: AzureDevOpsDependencies = {}) {
     const parsed = azureDevOpsConnectionSchema.safeParse(config);
     if (!parsed.success || placeProblem(parsed.data)) throw new StapleError("validation", "Configure an Azure DevOps organization, its GUID, your user GUID and a credential environment variable");
@@ -251,27 +257,65 @@ export class AzureDevOpsApiAdapter implements IntegrationAdapter {
     if (text.length > 256 || /[\x00-\x1f\x7f]/.test(text)) throw new StapleError("validation", "Use at most 256 characters of search text");
     if (search.projectId !== undefined) throw new StapleError("validation", "Azure DevOps searches a project container");
     if (search.containerId !== undefined) this.checkUuid(search.containerId);
-    const binding = JSON.stringify(["work-items", text, search.containerId ?? null]);
+    const since = search.updatedSince;
+    if (since !== undefined && (text || !search.containerId || !timestamp.safeParse(since).success)) {
+      throw new StapleError("validation", "Azure DevOps discovery requires a project, an ISO timestamp and no search text");
+    }
+    const binding = JSON.stringify(["work-items", text, search.containerId ?? null, ...(since ? [since] : [])]);
     const before = this.after(search.cursor, binding);
     if (before !== null && !/^[1-9][0-9]{0,9}$/.test(before)) throw new StapleError("cursor_invalid", "Azure DevOps search changed; start again");
     await this.verify(options);
     const scoped = search.containerId ? await this.project(search.containerId, options) : null;
-    const conditions = [scoped ? "[System.TeamProject] = @project" : null, textCondition(text), before ? `[System.Id] < ${before}` : null].filter(Boolean);
+    const changed = since ? `[System.ChangedDate] >= '${new Date(since).toISOString()}'` : null;
+    const conditions = [scoped ? "[System.TeamProject] = @project" : null, changed, textCondition(text), before ? `[System.Id] < ${before}` : null].filter(Boolean);
     const query = `SELECT [System.Id] FROM WorkItems WHERE ${conditions.length ? conditions.join(" AND ") : "[System.Id] > 0"} ORDER BY [System.Id] DESC`;
     const { data } = await this.post(`${scoped ? `${scoped.id}/` : ""}_apis/wit/wiql`, { query },
-      z.object({ workItems: z.array(z.object({ id: z.number().int().positive().max(MAX_ID) })).max(PAGE_SIZE + 1) }), { $top: String(PAGE_SIZE + 1) }, options);
+      z.object({ workItems: z.array(z.object({ id: z.number().int().positive().max(MAX_ID) })).max(PAGE_SIZE + 1) }),
+      { $top: String(PAGE_SIZE + 1), ...(since ? { timePrecision: "true" } : {}) }, options);
     const ids = data.workItems.map(w => w.id);
     if (ids.some((id, i) => (i > 0 && id >= ids[i - 1]!) || (before !== null && id >= Number(before)))) {
       throw new StapleError("unavailable", "Azure DevOps returned results out of order; start the search again");
     }
     const shown = ids.slice(0, PAGE_SIZE);
     const items: ExternalItem[] = [];
-    for (const source of await this.batch(shown, options)) {
+    const batch = await this.batch(shown, options, since ? DISCOVERY_FIELDS : FIELDS);
+    if (since && batch.length !== shown.length) throw new StapleError("unavailable", "Azure DevOps returned an incomplete work item batch");
+    for (const source of batch) {
       const owner = await this.projectNamed(source.fields["System.TeamProject"], options);
       if (scoped && owner.id !== scoped.id) throw new StapleError("unavailable", "Azure DevOps returned a work item outside the selected project");
-      items.push(this.item(source, owner));
+      const discovery = since ? await this.discovery(source, owner, options) : undefined;
+      items.push(this.item(source, owner, discovery));
     }
     return { items, nextCursor: ids.length > PAGE_SIZE ? this.encode(binding, String(shown.at(-1))) : null };
+  }
+
+  /** Process-specific state names are editable. Only the workflow category determines closure. */
+  private async discovery(source: WorkItem, owner: Project, options?: ProviderReadOptions): Promise<NonNullable<ExternalItem["discovery"]>> {
+    const openedAt = source.fields["System.CreatedDate"];
+    if (!openedAt || !timestamp.safeParse(openedAt).success) {
+      throw new StapleError("unavailable", "Azure DevOps returned a missing or invalid work item creation time");
+    }
+    const type = source.fields["System.WorkItemType"];
+    const state = source.fields["System.State"];
+    let category: string | undefined;
+    if (type && state && type !== "." && type !== "..") {
+      const path = `${owner.id}/_apis/wit/workitemtypes/${encodeURIComponent(type)}/states`;
+      let categories = this.stateCategories.get(path);
+      if (!categories) {
+        // Server 2019 exposed the states endpoint only as a preview. Services uses its normal version.
+        const init = isServices(this.config.host) ? {} : { versioned: false, query: { "api-version": "5.0-preview.1" } };
+        const { data } = await this.client.request(path, z.object({ value: z.array(z.object({ name: z.string(), category: z.string() })) }), init, options);
+        categories = new Map(data.value.map(entry => [entry.name, entry.category]));
+        this.stateCategories.set(path, categories);
+      }
+      category = categories.get(state);
+    }
+    const active = category !== "Completed" && category !== "Removed";
+    // Unknown workflows remain visible for manual review but must never trigger a label rule.
+    const tags = source.fields["System.Tags"];
+    const labels = tags && (category === "Proposed" || category === "InProgress" || category === "Resolved")
+      ? tags.split(";").map(tag => tag.trim()).filter(Boolean) : undefined;
+    return { openedAt: new Date(openedAt).toISOString(), active, ...(labels ? { labels } : {}) };
   }
 
   async resolve(locator: ExternalLocator, options?: ProviderReadOptions) {
@@ -320,15 +364,18 @@ export class AzureDevOpsApiAdapter implements IntegrationAdapter {
 
   private async readById(id: number, options?: ProviderReadOptions): Promise<ExternalItem> {
     await this.verify(options);
-    const [source] = await this.batch([id], options);
+    const [source] = await this.batch([id], options, options?.verifyIssue ? [...new Set([...FIELDS, ...DISCOVERY_FIELDS])] : FIELDS);
     if (!source) throw new StapleError("not_found", "Azure DevOps work item was not found or is inaccessible");
-    return this.item(source, await this.projectNamed(source.fields["System.TeamProject"], options));
+    const owner = await this.projectNamed(source.fields["System.TeamProject"], options);
+    const item = this.item(source, owner);
+    if (options?.verifyIssue) item.discovery = await this.discovery(source, owner, options);
+    return item;
   }
 
   /** At most 200 ids per call; missing or inaccessible items are omitted, and the order is the ids' order. */
-  private async batch(ids: number[], options?: ProviderReadOptions): Promise<WorkItem[]> {
+  private async batch(ids: number[], options?: ProviderReadOptions, fields = FIELDS): Promise<WorkItem[]> {
     if (!ids.length) return [];
-    const { data } = await this.post("_apis/wit/workitemsbatch", { ids, fields: FIELDS, errorPolicy: "omit" },
+    const { data } = await this.post("_apis/wit/workitemsbatch", { ids, fields, errorPolicy: "omit" },
       z.object({ value: z.array(workItem.nullable()).max(ids.length) }), {}, options);
     const byId = new Map(data.value.flatMap(w => (w ? [[w.id, w] as const] : [])));
     return ids.flatMap(id => byId.get(id) ?? []);
@@ -356,15 +403,16 @@ export class AzureDevOpsApiAdapter implements IntegrationAdapter {
     return held;
   }
 
-  private item(source: WorkItem, owner: Project): ExternalItem {
+  private item(source: WorkItem, owner: Project, discovery?: ExternalItem["discovery"]): ExternalItem {
     const state = source.fields["System.State"]?.trim();
     const html = source.fields["System.Description"] || source.fields["Microsoft.VSTS.TCM.ReproSteps"];
-    const body = html ? plainText(html) : "";
+    const body = html && !discovery ? plainText(html) : "";
     return {
       ref: { ...this.scope, containerId: owner.id, id: String(source.id), kind: "issue" },
       key: `${owner.name}#${source.id}`,
       url: `${placeUrl(this.config)}/${encodeURIComponent(owner.name)}/_workitems/edit/${source.id}`,
       title: source.fields["System.Title"], body: body || null,
+      ...(discovery ? { discovery } : {}),
       status: state ? { id: state, name: state } : null, fetchedAt: this.client.now().toISOString(),
     };
   }

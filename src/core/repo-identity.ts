@@ -519,6 +519,8 @@ export function forkRepositoryId(db: DatabaseSync, workspaceDir: string): ForkRe
     "utf8",
   );
 
+  // A reader was authorized for the original membership only. Never seed its feed into the fork.
+  db.exec("DELETE FROM meta WHERE key GLOB 'setting:incoming.*' OR key GLOB 'local:incoming.*'");
   for (const table of ["sync_state", "sync_outbox", "sync_applied", "sync_leases", "sync_devices"]) {
     db.exec(`DELETE FROM ${table}`);
   }

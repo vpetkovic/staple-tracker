@@ -23,6 +23,7 @@
  * (and k, j) move, Home and End jump, Enter or Space acts, e dismisses, Right and Left open
  * and close a conflict. The focused row's buttons follow it in the tab order.
  */
+import { useIncomingPreview } from "./IncomingPreview";
 import { Inbox } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
@@ -43,12 +44,14 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
   // The rows, what each action does and the writes: use-attention.ts. This component renders.
   const { resource, elsewhere, fresh, busy, refusal, clearRefusal, handlers } = useAttention();
   const session = useSession();
+  const incoming = useIncomingPreview();
   const scroller = useRef<HTMLDivElement>(null);
 
   return (
     // The scroll padding keeps a row the keyboard focuses clear of the sticky section header.
     // Focusable from code only: a workspace switch made from inside the list lands here, not on the page.
     <div ref={scroller} tabIndex={-1} role="region" aria-label="Inbox" className="@container/inbox h-full scroll-pt-9 overflow-y-auto outline-none focus-ring-inset" data-attention-view="">
+      {incoming.content}
       {refusal ? <GuardRefusal refusal={refusal} onDismiss={clearRefusal} className="m-3" /> : null}
       {resource.error ? (
         resource.data === undefined ? (
@@ -67,7 +70,7 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
           key={session.ws}
           list={resource.data}
           busy={busy}
-          handlers={handlers}
+          handlers={{ ...handlers, act: row => row.incoming ? incoming.show(row) : handlers.act(row), link: row => incoming.show(row, true) }}
           allWorkspaces={session.ws === ""}
           selected={session.selection}
           isNew={(row) => fresh.has(row.key)}
@@ -131,7 +134,11 @@ export function AttentionLists({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order]);
   const rowHandlers: AttentionHandlers = {
-    act: handlers.act,
+    act: row => {
+      if (row.incoming) leaving.current = row.key;
+      handlers.act(row);
+    },
+    link: row => { leaving.current = row.key; handlers.link?.(row); },
     resolve: (row, take) => {
       leaving.current = row.key;
       handlers.resolve(row, take);

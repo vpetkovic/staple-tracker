@@ -13,6 +13,7 @@ import type { WorkspaceSettingsEnvelope } from "@/lib/settings";
 import { useConnections } from "@/integrations/useConnections";
 import type { ApplyTo } from "./CategoryContent";
 import { ConnectionsSection } from "./integrations/ConnectionsSection";
+import { IncomingSection } from "./integrations/IncomingSection";
 import { WorkspacesSection } from "./integrations/WorkspacesSection";
 import type { MappedTarget, WorkspaceMapping } from "./integrations/integrations-model";
 
@@ -57,6 +58,7 @@ export function IntegrationsSection({ ws, onDirtyChange }: {
   return (
     <div className="@container space-y-8" data-integrations>
       <ConnectionsSection state={state} ws={ws} onDirtyChange={onDirtyChange} />
+      <IncomingSection mapping={rows} />
       <WorkspacesSection
         rows={rows}
         error={mappingError}

@@ -414,7 +414,7 @@ describe("personRule", () => {
   it("keeps the registry one entry per kind", () => {
     const kinds = ATTENTION_KINDS.map((spec) => spec.kind);
     expect(new Set(kinds).size).toBe(kinds.length);
-    expect(kinds.slice(0, 3)).toEqual(["gate_pending", "gate_resubmitted", "person_blocked"]);
+    expect(kinds.slice(0, 4)).toEqual(["external_issue", "gate_pending", "gate_resubmitted", "person_blocked"]);
 
   });
 });

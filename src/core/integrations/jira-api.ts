@@ -8,6 +8,7 @@ import type { ConnectionHealth, ContainerKind, ExternalContainer, ExternalItem, 
 
 /** A Jira Cloud site's own address, where every issue URL lives. */
 export const JIRA_HOST = /^[a-z0-9][a-z0-9-]{0,62}\.atlassian\.net$/;
+const timestamp = z.string().datetime({ offset: true }).refine(value => Number.isFinite(Date.parse(value)));
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const numericId = z.string().regex(/^[1-9][0-9]{0,19}$/);
 /** Atlassian account ids: a legacy hex id, or `<number>:<uuid>`. */
@@ -74,6 +75,7 @@ const issue = z.object({
   id: numericId, key: z.string().regex(KEY),
   fields: z.object({
     summary: z.string().max(8192), description: z.unknown().optional(), status: status.nullable().optional(),
+    created: z.string().max(64).optional(),
     issuetype: named, priority: named, resolution: named, assignee: person, reporter: person,
     labels: z.array(z.string().max(512)).max(5000).nullable().optional(),
     components: z.array(z.object({ name: z.string().max(1024) })).max(5000).nullable().optional(),
@@ -195,21 +197,31 @@ export class JiraApiAdapter implements IntegrationAdapter {
     if (!numericId.safeParse(projectId).success) throw new StapleError("validation", "Jira project ids are numbers");
     // Words only: syntax characters go, and lower case keeps AND, OR and NOT from reading as operators.
     const words = search.text.replace(/[+\-&|!(){}[\]^~*?\\:"'/]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
-    const jql = `project = ${projectId}${words ? ` AND text ~ "${words}"` : ""} ORDER BY updated DESC`;
-    const binding = JSON.stringify(["issues", search.text.trim().toLowerCase(), projectId]);
+    const since = search.updatedSince;
+    if (since !== undefined && (search.text.trim() || !timestamp.safeParse(since).success)) {
+      throw new StapleError("validation", "Jira discovery requires an ISO timestamp and no search text");
+    }
+    // Unquoted JQL date numbers are epoch milliseconds, independent of the reader's Jira time zone.
+    const jql = since
+      ? `project = ${projectId} AND updated >= ${Date.parse(since)} ORDER BY updated DESC, key DESC`
+      : `project = ${projectId}${words ? ` AND text ~ "${words}"` : ""} ORDER BY updated DESC`;
+    const binding = JSON.stringify(["issues", search.text.trim().toLowerCase(), projectId, ...(since ? [since] : [])]);
     // The cursor carries Jira's page token and the issue the first page showed by exact key.
     const position = z.tuple([z.string().min(1).max(4096), numericId.nullable()]);
     let token: string | null = null;
     let shown: string | null = null;
     if (search.cursor !== undefined) [token, shown] = this.after(search.cursor, binding, position);
-    const params = new URLSearchParams({ jql, fields: FIELDS, maxResults: String(PAGE_SIZE) });
+    const params = new URLSearchParams({ jql, fields: since ? "summary,status,created,labels,project" : FIELDS, maxResults: String(PAGE_SIZE) });
     if (token) params.set("nextPageToken", token);
     const page = await this.get("/search/jql", params,
-      z.object({ issues: z.array(issue).max(PAGE_SIZE * 4), nextPageToken: z.string().min(1).max(4096).nullable().optional(), isLast: z.boolean().optional() }), options);
+      z.object({ issues: z.array(issue).max(PAGE_SIZE * 4), nextPageToken: z.string().min(1).max(4096).nullable().optional(),
+        isLast: z.boolean().optional(), warnings: z.array(z.unknown()).nullish() }), options);
+    // Jira can report truncated results alongside HTTP 200 and isLast=true.
+    if (since && page.warnings?.length) throw new StapleError("unavailable", "Jira warned that the issue search may be incomplete");
     const items: ExternalItem[] = [];
     for (const source of page.issues) {
       if (source.fields.project.id !== projectId) throw new StapleError("unavailable", "Jira returned an issue outside the selected project");
-      if (source.id !== shown && !items.some(i => i.ref.id === source.id)) items.push(this.item(source));
+      if (source.id !== shown && !items.some(i => i.ref.id === source.id)) items.push(this.item(source, !!since));
     }
     const typed = KEY.exec(search.text.trim().toUpperCase());
     if (search.cursor === undefined && typed) {
@@ -220,6 +232,9 @@ export class JiraApiAdapter implements IntegrationAdapter {
         items.unshift(this.item(exact));
         shown = exact.id;
       }
+    }
+    if (since && page.isLast !== true && (!page.nextPageToken || page.nextPageToken === token)) {
+      throw new StapleError("unavailable", "Jira returned incomplete issue pagination");
     }
     const more = page.nextPageToken && page.isLast !== true;
     return { items, nextCursor: more ? this.cursor(binding, [page.nextPageToken, shown]) : null };
@@ -253,9 +268,11 @@ export class JiraApiAdapter implements IntegrationAdapter {
       throw new StapleError("validation", "Reference belongs to a different Jira site");
     }
     if (!numericId.safeParse(ref.id).success) throw new StapleError("validation", "Jira issue ids are numbers");
-    const source = await this.get(`/issue/${ref.id}`, new URLSearchParams({ fields: FIELDS }), issue, options);
+    const source = await this.get(`/issue/${ref.id}`, new URLSearchParams({ fields: options?.verifyIssue ? FIELDS + ",created" : FIELDS }), issue, options);
     if (source.id !== ref.id) throw new StapleError("unavailable", "Jira returned a different issue; resolve its current URL again");
-    return this.item(source);
+    const result = this.item(source);
+    if (options?.verifyIssue) result.discovery = this.item(source, true).discovery;
+    return result;
   }
 
   /** An issue by key; Jira follows a moved issue's old key. Null when it is not there or not visible. */
@@ -293,13 +310,24 @@ export class JiraApiAdapter implements IntegrationAdapter {
     return { id: p.id, name: `${p.key} · ${p.name}`, url: `https://${this.scope.host}/browse/${encodeURIComponent(p.key)}` };
   }
 
-  private item(source: Issue): ExternalItem {
+  private item(source: Issue, discover = false): ExternalItem {
+    const status = source.fields.status ? statusOf(source.fields.status) : null;
+    let discovery: ExternalItem["discovery"];
+    if (discover) {
+      const created = source.fields.created;
+      if (!created || !timestamp.safeParse(created).success) {
+        throw new StapleError("unavailable", "Jira returned a missing or invalid issue creation time");
+      }
+      const labels = source.fields.labels;
+      discovery = { openedAt: new Date(created).toISOString(), active: status?.category !== "completed",
+        ...(labels && (status?.category === "started" || status?.category === "unstarted") ? { labels } : {}) };
+    }
     return {
       // The site is the container: an issue moved to another project keeps its id and its links.
       ref: { ...this.scope, containerId: this.scope.scopeId, id: source.id, kind: "issue" },
       key: source.key, url: `https://${this.scope.host}/browse/${source.key}`,
-      title: source.fields.summary, body: issueBody(source),
-      status: source.fields.status ? statusOf(source.fields.status) : null,
+      title: source.fields.summary, body: discover ? null : issueBody(source), status,
+      ...(discovery ? { discovery } : {}),
       fetchedAt: this.now().toISOString(), projectId: source.fields.project.id,
     };
   }
