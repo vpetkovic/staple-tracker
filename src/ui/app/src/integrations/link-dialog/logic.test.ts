@@ -3,7 +3,18 @@ import type { Issue } from "@/lib/types";
 import type { MappingTarget, SearchHit } from "../model";
 import {
   answerFor,
+  arrangeResults,
+  compareKeys,
   connectionFor,
+  countHits,
+  descriptionFloor,
+  filteredEmpty,
+  filterTriggerName,
+  sortTriggerName,
+  sortTriggerText,
+  statusChoice,
+  statusOptions,
+  trailingNumber,
   createLatest,
   failureLine,
   freshnessLine,
@@ -292,5 +303,136 @@ describe("a source's name", () => {
     expect(sourceName({ ...team, name: null })).toBe("Unnamed team");
     expect(failureLine({ connectionId: "gh", targetKeys: [repo.key], state: "offline", message: "x" }, [{ ...repo, name: null }]))
       .toBe("GitHub offline on this computer. Showing saved copies for Unnamed repository.");
+  });
+});
+
+/** A hit with a provider status, for the filter and sort. */
+function statusHit(id: string, status: { id: string; name: string; category?: string } | null, over: { providerId?: string; key?: string; kind?: "issue" | "pull_request" } = {}): SearchHit {
+  const base = hit(id, { kind: over.kind, key: over.key });
+  return {
+    ...base,
+    item: { ...base.item, ref: { ...base.item.ref, providerId: over.providerId ?? "github" }, status } as SearchHit["item"],
+  };
+}
+const group = (key: string, providerId: string, hits: SearchHit[]) => ({ key, label: key, providerId, hits });
+const ids = (groups: ReturnType<typeof arrangeResults>) => groups.map((g) => g.hits.map((h) => h.item.ref.id));
+
+describe("the default list's status filter", () => {
+  const gh = group("gh", "github", [
+    statusHit("1", { id: "open", name: "open" }),
+    statusHit("2", { id: "closed", name: "closed" }),
+    statusHit("3", { id: "open", name: "open" }),
+    statusHit("4", { id: "draft", name: "draft" }, { kind: "pull_request" }),
+    statusHit("5", { id: "merged", name: "merged" }, { kind: "pull_request" }),
+    statusHit("6", null),
+  ]);
+  const lin = group("lin", "linear", [
+    statusHit("a", { id: "s1", name: "Todo", category: "unstarted" }, { providerId: "linear", key: "ENG-1" }),
+    statusHit("b", { id: "s2", name: "In Progress", category: "started" }, { providerId: "linear", key: "ENG-2" }),
+    statusHit("c", { id: "s3", name: "Done", category: "completed" }, { providerId: "linear", key: "ENG-3" }),
+    statusHit("d", { id: "s4", name: "Backlog", category: "backlog" }, { providerId: "linear", key: "ENG-4" }),
+    statusHit("e", { id: "s2", name: "In Progress", category: "started" }, { providerId: "linear", key: "ENG-5" }),
+  ]);
+
+  it("keys a status by provider and name, so two providers' statuses never merge", () => {
+    expect(statusChoice(gh.hits[0]!.item)).toEqual({ key: "github:open", providerId: "github", label: "Open", tone: "open" });
+    expect(statusChoice(lin.hits[1]!.item)).toEqual({ key: "linear:in progress", providerId: "linear", label: "In Progress", tone: "active" });
+    expect(statusChoice(gh.hits[5]!.item)).toBeNull();
+  });
+
+  it("lists each provider's statuses by workflow stage with live counts, ties in order of appearance", () => {
+    const options = statusOptions([gh, lin], []);
+    expect(options.map((o) => o.providerId)).toEqual(["github", "linear"]);
+    expect(options[0]!.options.map((o) => [o.label, o.count])).toEqual([["Open", 2], ["Draft", 1], ["Merged", 1], ["Closed", 1]]);
+    expect(options[1]!.options.map((o) => [o.label, o.count])).toEqual([["In Progress", 2], ["Todo", 1], ["Backlog", 1], ["Done", 1]]);
+  });
+
+  it("keeps a picked status no longer loaded, at 0, so it can be unticked", () => {
+    const merged = statusChoice(gh.hits[4]!.item)!;
+    const options = statusOptions([lin], [merged]);
+    expect(options.map((o) => o.providerId)).toEqual(["linear", "github"]);
+    expect(options[1]!.options).toEqual([{ ...merged, count: 0 }]);
+  });
+
+  it("lets through any picked status, drops emptied groups and keeps the groups' order", () => {
+    const open = statusChoice(gh.hits[0]!.item)!;
+    const progress = statusChoice(lin.hits[1]!.item)!;
+    expect(ids(arrangeResults([gh, lin], [open, progress], { mode: "recent", direction: "asc" }))).toEqual([["1", "3"], ["b", "e"]]);
+    expect(ids(arrangeResults([gh, lin], [progress], { mode: "recent", direction: "asc" }))).toEqual([["b", "e"]]);
+    expect(arrangeResults([gh, lin], [], { mode: "recent", direction: "asc" })).toEqual([gh, lin]);
+    expect(countHits(arrangeResults([gh, lin], [open], { mode: "recent", direction: "asc" }))).toBe(2);
+    expect(countHits([gh, lin])).toBe(11);
+  });
+
+  it("names the whole filter on its trigger", () => {
+    expect(filterTriggerName([])).toBe("Filter by status");
+    expect(filterTriggerName([statusChoice(gh.hits[0]!.item)!, statusChoice(lin.hits[1]!.item)!])).toBe("Filter: status Open, In Progress");
+  });
+
+  it("says what the filter covered when it let nothing through", () => {
+    expect(filteredEmpty(1, 9, "issue")).toEqual({ heading: "Nothing loaded has this status.", note: "The filter covers the 9 issues loaded so far." });
+    expect(filteredEmpty(2, 1, "pull_request")).toEqual({ heading: "Nothing loaded has these statuses.", note: "The filter covers the 1 pull request loaded so far." });
+    expect(filteredEmpty(3, 13, "all").note).toBe("The filter covers the 13 items loaded so far.");
+  });
+});
+
+describe("the default list's sort", () => {
+  it("reads the number a key ends with", () => {
+    expect(trailingNumber("#12")).toBe(12);
+    expect(trailingNumber("ENG-131")).toBe(131);
+    expect(trailingNumber("owner/repo#10")).toBe(10);
+    expect(trailingNumber("NOPE")).toBeNull();
+  });
+
+  it("orders keys naturally, by number before text", () => {
+    expect(compareKeys("#12", "#104")).toBeLessThan(0);
+    expect(compareKeys("ENG-14", "ENG-131")).toBeLessThan(0);
+    expect(compareKeys("owner/repo#9", "owner/repo#10")).toBeLessThan(0);
+    expect(compareKeys("abc", "ABD")).toBeLessThan(0);
+    expect(compareKeys("#7", "other#7")).toBe(0);
+  });
+
+  const mixed = group("gh", "github", [
+    statusHit("104", { id: "closed", name: "closed" }),
+    statusHit("12", { id: "open", name: "open" }),
+    statusHit("9", { id: "merged", name: "merged" }, { kind: "pull_request" }),
+    statusHit("40", { id: "open", name: "open" }),
+    statusHit("10", null),
+  ]);
+  const other = group("lin", "linear", [
+    statusHit("x", null, { providerId: "linear", key: "ENG-131" }),
+    statusHit("y", null, { providerId: "linear", key: "ENG-14" }),
+  ]);
+
+  it("sorts by ID within each source, both ways, the groups keeping their order", () => {
+    expect(ids(arrangeResults([mixed, other], [], { mode: "id", direction: "asc" }))).toEqual([["9", "10", "12", "40", "104"], ["y", "x"]]);
+    expect(ids(arrangeResults([mixed, other], [], { mode: "id", direction: "desc" }))).toEqual([["104", "40", "12", "10", "9"], ["x", "y"]]);
+  });
+
+  it("sorts by workflow stage, ties keeping the server's order", () => {
+    expect(ids(arrangeResults([mixed], [], { mode: "status", direction: "asc" }))).toEqual([["12", "40", "10", "9", "104"]]);
+    expect(ids(arrangeResults([mixed], [], { mode: "status", direction: "desc" }))).toEqual([["104", "9", "10", "12", "40"]]);
+  });
+
+  it("leaves the server's order alone by default", () => {
+    expect(ids(arrangeResults([mixed], [], { mode: "recent", direction: "asc" }))).toEqual([["104", "12", "9", "40", "10"]]);
+  });
+
+  it("reads the sort on its trigger, with the direction in words for the accessible name", () => {
+    expect(sortTriggerText({ mode: "recent", direction: "asc" })).toBe("Sort");
+    expect(sortTriggerText({ mode: "id", direction: "desc" })).toBe("Sort: ID");
+    expect(sortTriggerName({ mode: "recent", direction: "asc" })).toBe("Sort: Recently updated");
+    expect(sortTriggerName({ mode: "id", direction: "asc" })).toBe("Sort: ID, lowest first");
+    expect(sortTriggerName({ mode: "status", direction: "desc" })).toBe("Sort: Status, closed first");
+  });
+});
+
+describe("the preview description's floor", () => {
+  it("keeps all of a short description and about three lines of a long one", () => {
+    expect(descriptionFloor(null)).toBe(80);
+    expect(descriptionFloor(40)).toBe(40);
+    expect(descriptionFloor(60)).toBe(60);
+    expect(descriptionFloor(61)).toBe(80);
+    expect(descriptionFloor(900)).toBe(80);
   });
 });

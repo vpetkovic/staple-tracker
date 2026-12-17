@@ -128,6 +128,9 @@ export function savedAge(item: SourceItem, now = Date.now()): SavedAge | null {
 // A state we cannot classify (neutral) may still be in motion, so it ranks ahead of everything finished.
 const TONE_RANK: Record<LinkTone, number> = { open: 0, active: 1, draft: 2, neutral: 3, merged: 4, done: 5, closed: 6 };
 
+/** A tone's place in the workflow, earliest first: the order "sort by status" and the status filter list use. */
+export const toneRank = (tone: LinkTone): number => TONE_RANK[tone];
+
 /** A badge that stands for several links wears the tone of the one most in motion. */
 export function leadingTone(tones: readonly LinkTone[]): LinkTone {
   return tones.reduce<LinkTone>((best, tone) => (TONE_RANK[tone] < TONE_RANK[best] ? tone : best), tones[0] ?? "neutral");

@@ -6,7 +6,7 @@
  * Layout: the root is a size container. At 720px and wider results and preview sit side by
  * side; narrower, the preview is a second page with a back button in the header's place.
  */
-import { useEffect, useId, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, Check, ChevronDown, ExternalLink, Loader2, Search, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -25,11 +25,12 @@ import { Markdown } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import type { Issue } from "@/lib/types";
 import type { ConnectionView } from "../connection-status";
-import { providerName, shortKey } from "../link-state";
+import { providerName, shortKey, stateLabel } from "../link-state";
 import { ConnectionDot, ItemGlyph, KindSegments, LINK_PROSE, LinkStatePill, ProviderMark } from "../parts";
 import { resourceKey, type MappingTarget, type SearchFailure, type SearchHit, type SearchScope } from "../model";
 import type { KindFilter } from "./last-kind";
-import { connectionLabel, failureLine, freshnessLine, linkTag, scopeLabel, scopeNote, sourceName, type ResultGroup } from "./logic";
+import { connectionLabel, descriptionFloor, failureLine, freshnessLine, linkTag, scopeLabel, scopeNote, sourceName, type ResultGroup } from "./logic";
+import { FilteredEmpty, ListHeader, type ListControlsActions, type ListControlsState } from "./ListControls";
 import { TargetPicker } from "./TargetPicker";
 
 export interface CreateState {
@@ -75,9 +76,11 @@ export interface LinkDialogState {
   stale: boolean;
   /** There is a workspace to create a task in. */
   canCreate: boolean;
+  /** The default list's status filter and sort; null while searching or on a pasted link. `groups` is already arranged by it. */
+  controls: ListControlsState | null;
 }
 
-export interface LinkDialogActions {
+export interface LinkDialogActions extends ListControlsActions {
   onText: (text: string) => void;
   onKey: (event: React.KeyboardEvent<HTMLInputElement>) => void;
   onKind: (kind: KindFilter) => void;
@@ -197,7 +200,7 @@ export function LinkDialogView({
       <div className="flex min-h-0 flex-1">
         <section
           aria-label="Results"
-          className={cn("staple-momentum min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain", "@min-[720px]:flex-none @min-[720px]:basis-[55%]", onPreview && "hidden @min-[720px]:block")}
+          className={cn("staple-momentum @container/results min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain", "@min-[720px]:flex-none @min-[720px]:basis-[55%]", onPreview && "hidden @min-[720px]:block")}
         >
           <Results state={state} actions={actions} listId={listId} optionId={optionId} />
         </section>
@@ -343,7 +346,9 @@ function Results({
     );
   }
 
-  const heading = state.pasted ? "Matched the pasted link" : state.text.trim() === "" ? "Recently updated" : null;
+  const controls = state.controls;
+  const heading = state.pasted ? "Matched the pasted link" : state.text.trim() === "" && !controls ? "Recently updated" : null;
+  const filteredOut = !!controls && controls.total > 0 && controls.shown === 0;
   return (
     <>
       {notices}
@@ -371,7 +376,7 @@ function Results({
             ))}
           </div>
         )
-      ) : state.groups.length === 0 ? (
+      ) : state.groups.length === 0 && !filteredOut ? (
         state.pasted || state.searchError ? null : (
           <div className="px-6 py-10 text-center">
             <p className="text-body">No issue or pull request matches “{state.text.trim()}”.</p>
@@ -379,7 +384,8 @@ function Results({
           </div>
         )
       ) : (
-        <div className="p-2">
+        <div className={cn("px-2 pb-2", !controls && "pt-2")}>
+          {controls ? <ListHeader controls={controls} actions={actions} /> : null}
           {heading ? <p className="px-2.5 pt-1 pb-1 text-label font-medium text-muted-foreground">{heading}</p> : null}
           <div role="listbox" id={listId} aria-label="Issues and pull requests" aria-busy={state.stale} className={cn(state.stale && "opacity-60")}>
             {state.groups.map((group) => (
@@ -392,12 +398,30 @@ function Results({
                   <span className="truncate" title={group.label}>{group.label}</span>
                 </div>
                 {group.hits.map((hit) => (
-                  <Row key={resourceKey(hit.item)} hit={hit} peers={group.hits} state={state} actions={actions} id={optionId(resourceKey(hit.item))} />
+                  <Row
+                    key={resourceKey(hit.item)}
+                    hit={hit}
+                    peers={group.hits}
+                    state={state}
+                    actions={actions}
+                    id={optionId(resourceKey(hit.item))}
+                    withStatus={controls?.sort.mode === "status"}
+                  />
                 ))}
               </div>
             ))}
           </div>
-          {state.hasMore ? (
+          {filteredOut ? (
+            <FilteredEmpty
+              controls={controls}
+              kind={state.kind}
+              hasMore={state.hasMore}
+              loading={state.searching || state.stale}
+              onClear={() => actions.onStatuses([])}
+              onMore={actions.onMore}
+            />
+          ) : null}
+          {state.hasMore && !filteredOut ? (
             <Button variant="ghost" size="sm" className="mt-1 w-full text-muted-foreground pointer-coarse:h-11" disabled={state.searching || state.stale} onClick={actions.onMore}>
               Show more
             </Button>
@@ -408,8 +432,25 @@ function Results({
   );
 }
 
-function Row({ hit, peers, state, actions, id }: { hit: SearchHit; peers: readonly SearchHit[]; state: LinkDialogState; actions: LinkDialogActions; id: string }) {
+function Row({
+  hit,
+  peers,
+  state,
+  actions,
+  id,
+  withStatus,
+}: {
+  hit: SearchHit;
+  peers: readonly SearchHit[];
+  state: LinkDialogState;
+  actions: LinkDialogActions;
+  id: string;
+  /** Sorted by status: the caption names each row's status, so the order can be read. */
+  withStatus: boolean;
+}) {
   const key = resourceKey(hit.item);
+  const status = withStatus ? stateLabel(hit.item) : null;
+  const caption = shortKey(hit.item, peers.map((peer) => peer.item));
   const selected = key === state.selected;
   const title = titleOf(hit);
   const tag = linkTag(hit.associations, state.target?.id ?? null, state.linkedHere.has(key));
@@ -455,7 +496,7 @@ function Row({ hit, peers, state, actions, id }: { hit: SearchHit; peers: readon
       <div className="min-w-0 flex-1">
         <div className="truncate text-body" title={title}>{title}</div>
         {/* Its group's heading already names the repository or team. */}
-        <div className="truncate text-caption text-text-tertiary" title={hit.item.key}>{shortKey(hit.item, peers.map((peer) => peer.item))}</div>
+        <div className="truncate text-caption text-text-tertiary" title={hit.item.key}>{status ? `${caption} · ${status}` : caption}</div>
       </div>
       {end ? <div className="flex max-w-[45%] shrink-0 items-center">{end}</div> : null}
     </div>
@@ -483,17 +524,31 @@ function Preview({
   const create = state.create?.key === key ? state.create : null;
   const provider = providerName(item.ref.providerId);
   const busy = state.linking === key || create?.phase === "checking" || create?.phase === "creating";
+  const scroller = useRef<HTMLDivElement>(null);
   return (
     <>
-      <div className="staple-momentum min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4">
-        <p className="flex min-w-0 items-center gap-1.5 text-label text-muted-foreground">
+      {/* The source line stays put while a long description scrolls under it. */}
+      <div className="flex shrink-0 items-center justify-between gap-2 px-5 pt-4 pb-2" data-preview-source="">
+        <p className="flex min-w-0 items-center gap-1.5 text-label text-muted-foreground" title={`${source?.label ?? provider} · ${item.key}`}>
           <ProviderMark providerId={item.ref.providerId} />
-          <span className="truncate" title={`${source?.label ?? provider} · ${item.key}`}>
-            {source?.label ?? provider} · {shortKey(item, [])}
+          <span className="flex min-w-0 items-center">
+            <span className="min-w-0 truncate">{source?.label ?? provider}</span>
+            <span className="shrink-0 whitespace-pre">{` · ${shortKey(item, [])}`}</span>
           </span>
         </p>
-        <h3 className="line-clamp-3 text-title font-semibold wrap-anywhere">{titleOf(hit)}</h3>
-        <div className="flex flex-wrap items-center gap-2">
+        <a
+          href={item.url}
+          target="_blank"
+          rel="noreferrer"
+          className="focus-ring relative inline-flex shrink-0 items-center gap-1 rounded text-label whitespace-nowrap text-muted-foreground hover:text-foreground pointer-coarse:before:absolute pointer-coarse:before:-inset-x-1 pointer-coarse:before:-inset-y-3.5 pointer-coarse:before:content-['']"
+        >
+          Open {item.ref.providerId === "github" ? "on" : "in"} {provider}
+          <ExternalLink aria-hidden className="size-3 shrink-0" />
+        </a>
+      </div>
+      <div ref={scroller} className="staple-momentum flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 pt-1 pb-4">
+        <h3 className="line-clamp-3 shrink-0 text-title font-semibold wrap-anywhere">{titleOf(hit)}</h3>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <LinkStatePill item={item} />
           <span className={cn("text-label", fresh.stale ? "" : "text-muted-foreground")} style={fresh.stale ? { color: "var(--status-task-icon-todo)" } : undefined}>
             {fresh.text}
@@ -501,15 +556,13 @@ function Preview({
         </div>
         {"body" in item ? (
           body ? (
-            <div className={cn(LINK_PROSE, "max-h-40 overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]")}>
-              <Markdown text={body} />
-            </div>
+            <PreviewDescription key={key} body={body} scroller={scroller} />
           ) : (
-            <p className="text-body text-text-tertiary">No description</p>
+            <p className="shrink-0 text-body text-text-tertiary">No description</p>
           )
         ) : null}
         {others.length ? (
-          <div className="rounded-lg bg-surface-sunken p-3">
+          <div className="shrink-0 rounded-lg bg-surface-sunken p-3">
             <p className="mb-1 text-label font-medium text-muted-foreground">Also linked to</p>
             <ul>
               {others.map((issue) => (
@@ -520,7 +573,9 @@ function Preview({
             </ul>
           </div>
         ) : null}
-        <Problem state={state} actions={actions} />
+        <div className="shrink-0 empty:hidden">
+          <Problem state={state} actions={actions} />
+        </div>
       </div>
       {create?.phase === "candidates" ? (
         <div className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-t px-5 py-3" role="group" aria-label="Possible duplicates">
@@ -543,7 +598,8 @@ function Preview({
           </div>
         </div>
       ) : (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t px-5 py-3">
+        // Task actions only; the provider link sits on the source line. Narrow, the two actions share the row.
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t px-5 py-3" data-preview-actions="">
           {here ? (
             <>
               <Button size="sm" variant="outline" disabled className="pointer-coarse:h-11 disabled:opacity-100">
@@ -551,30 +607,117 @@ function Preview({
                 Linked to {target?.identifier}
               </Button>
               {state.undoable.has(key) ? (
-                <Button size="sm" variant="ghost" className="pointer-coarse:h-11" onClick={() => actions.onUndo(key)}>
+                <Button size="sm" variant="ghost" className="pointer-coarse:h-11 @max-[719px]:ml-auto" onClick={() => actions.onUndo(key)}>
                   Undo
                 </Button>
               ) : null}
             </>
           ) : (
-            <Button size="sm" className="pointer-coarse:h-11" disabled={!target || busy || state.stale} onClick={() => actions.onLink(key)}>
+            <Button size="sm" className="pointer-coarse:h-11 @max-[719px]:flex-1" disabled={!target || busy || state.stale} onClick={() => actions.onLink(key)}>
               {!target ? "Choose a task first" : state.linking === key ? "Linking…" : `Link to ${target.identifier}`}
             </Button>
           )}
           {item.ref.kind === "issue" && !here && state.canCreate ? (
-            <Button size="sm" variant="outline" className="pointer-coarse:h-11" disabled={busy || state.stale} onClick={() => actions.onCreate(key, false)}>
+            <Button size="sm" variant="outline" className="pointer-coarse:h-11 @max-[719px]:flex-1" disabled={busy || state.stale} onClick={() => actions.onCreate(key, false)}>
               {create?.phase === "creating" ? "Creating…" : "Create task from this"}
             </Button>
           ) : null}
-          <Button asChild size="sm" variant="ghost" className="ml-auto text-muted-foreground pointer-coarse:h-11">
-            <a href={item.url} target="_blank" rel="noreferrer">
-              Open {item.ref.providerId === "github" ? "on" : "in"} {provider}
-              <ExternalLink aria-hidden className="size-3.5" />
-            </a>
-          </Button>
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * The selected result's description. Folded, it takes the height left between the status line
+ * and what follows (never less than a few lines, never more than it needs), fades and offers
+ * Show more only when cut. Unfolded it is whole and the preview scrolls. Keyed by the result,
+ * so choosing another folds it again.
+ */
+function PreviewDescription({ body, scroller }: { body: string; scroller: RefObject<HTMLDivElement | null> }) {
+  const [expanded, setExpanded] = useState(false);
+  const [long, setLong] = useState(false);
+  const [proseHeight, setProseHeight] = useState<number | null>(null);
+  const clip = useRef<HTMLDivElement>(null);
+  const prose = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = clip.current;
+    const inner = prose.current;
+    if (!box || !inner || expanded) return;
+    const measure = () => {
+      setProseHeight(inner.offsetHeight);
+      setLong(inner.offsetHeight > box.clientHeight + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [body, expanded]);
+  return (
+    <DescriptionView
+      body={body}
+      expanded={expanded}
+      long={long}
+      floor={descriptionFloor(proseHeight)}
+      clipRef={clip}
+      proseRef={prose}
+      onToggle={() => {
+        if (expanded && scroller.current) scroller.current.scrollTop = 0;
+        setExpanded(!expanded);
+      }}
+    />
+  );
+}
+
+/** The description as drawn from its state: the seam a server render can test. */
+export function DescriptionView({
+  body,
+  expanded,
+  long,
+  floor,
+  clipRef,
+  proseRef,
+  onToggle,
+}: {
+  body: string;
+  expanded: boolean;
+  long: boolean;
+  floor: number;
+  clipRef?: RefObject<HTMLDivElement | null>;
+  proseRef?: RefObject<HTMLDivElement | null>;
+  onToggle: () => void;
+}) {
+  const toggle = (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      onClick={onToggle}
+      className="focus-ring mt-1 shrink-0 self-start rounded text-label text-foreground hover:underline pointer-coarse:min-h-11"
+    >
+      {expanded ? "Show less" : "Show more"}
+    </button>
+  );
+  if (expanded)
+    return (
+      <div className="flex min-w-0 shrink-0 flex-col" data-description="expanded">
+        <div className={LINK_PROSE}>
+          <Markdown text={body} />
+        </div>
+        {toggle}
+      </div>
+    );
+  return (
+    // Shrinks to the room there is, never grows into a gap, and keeps a floor taken from the
+    // text alone so the measurement cannot feed back into itself.
+    <div className="flex min-w-0 shrink flex-col" style={{ minHeight: floor }} data-description="collapsed">
+      <div ref={clipRef} className={cn("min-h-0 shrink overflow-hidden", long && "[mask-image:linear-gradient(to_bottom,black_calc(100%-40px),transparent)]")}>
+        <div ref={proseRef} className={LINK_PROSE}>
+          <Markdown text={body} />
+        </div>
+      </div>
+      {long ? toggle : null}
+    </div>
   );
 }
 
