@@ -130,7 +130,7 @@ describe("a server started with no workspace in reach", () => {
     await client?.close();
   });
 
-  it("still connects and still lists all 104 tools", async () => {
+  it("still connects and still lists all 109 tools", async () => {
     const { tools } = await client.listTools();
     // The inventory does not shrink when there is nowhere to write: a harness
     // configured before the user ever ran `init` sees the full tool set.
@@ -162,7 +162,8 @@ describe("a server started with no workspace in reach", () => {
     // Planning from the card added capture_idea_from_view, ask_question_from_view and answer_question_from_view (101).
     // Comment and edit from the card added comment_from_view and edit_from_view (103).
     // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
-    expect(tools).toHaveLength(104);
+    // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
+    expect(tools).toHaveLength(109);
   });
 
   it("pins the not_found guidance a read tool returns instead of an empty result", async () => {

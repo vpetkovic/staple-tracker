@@ -1,17 +1,19 @@
 /**
  * The MCP half of the telemetry read surfaces (design/execution-telemetry.md, "Surfaces"):
- * `list_attempts`, `get_attempt`, `get_budget` and `list_budget_samples`. Each calls the
- * same method the CLI does — `WorkspaceStore.listAttempts` / `getAttempt`, `readBudget` /
- * `listBudgetSamples` — so `--json` and the tool answer one shape.
+ * `list_attempts`, `get_attempt`, `get_budget`, `list_budget_samples` and `list_acp_usage`.
+ * Each calls the same method the CLI does — `WorkspaceStore.listAttempts` / `getAttempt`,
+ * `readBudget` / `listBudgetSamples` / `readAcpUsage` — so `--json` and the tool answer
+ * one shape.
  *
  * The two attempt tools act on ONE workspace and take `ws` like every other workspace tool,
- * resolved by `src/mcp.ts`'s own `storeFor`. The two budget tools read this machine's
- * `hub.db`, not a workspace, and take no `ws`, like `record_budget_sample`.
+ * resolved by `src/mcp.ts`'s own `storeFor`. The budget and ACP usage tools read this
+ * machine's `hub.db`, not a workspace, and take no `ws`, like `record_budget_sample`.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z, type ZodTypeAny } from "zod";
 import { stapleHome } from "../../config/home.js";
 import type { WorkspaceStore } from "../store.js";
+import { readAcpUsage } from "./acp-usage.js";
 import { listBudgetSamples, readBudget } from "./read-budget.js";
 
 type Run = (fn: () => unknown) => { content: Array<{ type: "text"; text: string }>; isError?: true };
@@ -118,5 +120,44 @@ export function registerTelemetryReadTools(
     },
     ({ account, since, limit: size, cursor: position }: { account: string; since?: string; limit?: number; cursor?: string }) =>
       run(() => listBudgetSamples(stapleHome(), { account, since, limit: size, cursor: position })),
+  );
+
+  server.registerTool(
+    "list_acp_usage",
+    {
+      description:
+        "ACP session usage snapshots recorded on THIS machine by `staple acp` (context window, cumulative cost, last turn tokens, reported turns and total tokens), newest observation first, up to 100 sessions. Session-wide readings, independent of account burn. Machine-local (`hub.db`) and never synchronizes. Same rows as `staple acp usage --json`.",
+      inputSchema: {
+        session_refs: z
+          .array(z.string())
+          .optional()
+          .describe("Optional ACP session refs to filter to; omit for the latest 100 recorded sessions."),
+      },
+      outputSchema: {
+        sessions: z.array(
+          z.object({
+            harness: z.string(),
+            sessionRef: z.string(),
+            observedAt: z.string(),
+            context: z.object({ used: z.number().nullable(), size: z.number().nullable() }).nullable(),
+            cost: z.object({ amount: z.number(), currency: z.string() }).nullable(),
+            lastTurn: z
+              .object({
+                totalTokens: z.number(),
+                inputTokens: z.number(),
+                outputTokens: z.number(),
+                thoughtTokens: z.number().nullable().optional(),
+                cachedReadTokens: z.number().nullable().optional(),
+                cachedWriteTokens: z.number().nullable().optional(),
+              })
+              .nullable(),
+            reportedTurns: z.number(),
+            totalTokens: z.number().nullable(),
+          }),
+        ),
+      },
+      annotations: { title: "List ACP usage", ...READ },
+    },
+    ({ session_refs }: { session_refs?: string[] }) => run(() => ({ sessions: readAcpUsage(stapleHome(), session_refs) })),
   );
 }

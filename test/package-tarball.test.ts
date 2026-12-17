@@ -412,7 +412,8 @@ describe("the installed binary, run from outside this repository", () => {
     // Planning from the card added capture_idea_from_view, ask_question_from_view and answer_question_from_view (101).
     // Comment and edit from the card added comment_from_view and edit_from_view (103).
     // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
-      expect(tools).toHaveLength(104);
+    // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
+      expect(tools).toHaveLength(109);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.
