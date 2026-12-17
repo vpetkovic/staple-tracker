@@ -9330,7 +9330,7 @@ export class WorkspaceStore {
    */
   context(
     ref: string,
-    opts: { includeDocuments?: boolean; runId?: string | null } = {},
+    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number } = {},
   ): {
     issue: Issue;
     ancestors: Issue[];
@@ -9348,6 +9348,7 @@ export class WorkspaceStore {
     /** The ideas this ticket's work sparked, oldest first; empty while planning is not set up. */
     sparked: SparkedIdea[];
     comments: IssueComment[];
+    commentPage?: { total: number; before: number };
     documents: Array<IssueDocumentMeta & { body?: string }>;
     /** Metadata only. The bytes are never part of this payload. */
     attachments: AttachmentMeta[];
@@ -9379,6 +9380,12 @@ export class WorkspaceStore {
       status: r.status as IssueStatus,
     });
     const documents: Array<IssueDocumentMeta & { body?: string }> = this.listDocuments(row.id);
+    const pageSize = 20;
+    const total = this.commentCount(row.id);
+    // An exclusive, zero-based end keeps earlier pages stable as new comments arrive.
+    const end = Math.min(opts.commentsBefore ?? total, total);
+    const before = Math.max(0, end - pageSize);
+    const comments = this.listCommentsPage(row.id, { limit: end - before, offset: before }).items;
     return {
       issue: this.toIssue(row),
       ancestors,
@@ -9391,7 +9398,8 @@ export class WorkspaceStore {
       scaffoldedFrom: planningVisible ? this.flagScaffolded(scaffoldedFromOf(this.db, row), row) : null,
       sparkedBy: planningVisible ? sparkedByOf(this.db, row) : null,
       sparked: planningVisible ? sparkedIdeasOf(this.db, row.id) : [],
-      comments: this.listComments(row.id, 20),
+      comments,
+      ...(before > 0 || opts.commentsBefore !== undefined ? { commentPage: { total, before } } : {}),
       documents: opts.includeDocuments
         ? documents.map((doc) => ({ ...doc, body: this.getDocument(row.id, doc.key).body }))
         : documents,

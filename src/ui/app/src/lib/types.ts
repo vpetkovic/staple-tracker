@@ -1295,6 +1295,7 @@ export interface IssueDetail {
   /** The ideas this ticket's work sparked, oldest first. Absent from an older server. */
   sparked?: SparkedIdeaRef[];
   comments: IssueComment[];
+  commentPage?: { total: number; before: number };
   documents: IssueDocumentMeta[];
   /** File metadata. Empty when the ticket has no files. The bytes are a separate request. */
   attachments: IssueAttachment[];
@@ -1427,6 +1428,7 @@ export interface AgentContext {
   blockedBy: IssueRef[];
   blocks: IssueRef[];
   comments: IssueComment[];
+  commentPage?: { total: number; before: number };
   documents: IssueDocumentMeta[];
   /** get_task carries the instructions an agent works under, so the pane shows them too. */
   instructions: ResolvedInstruction[];

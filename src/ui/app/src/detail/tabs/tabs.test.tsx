@@ -344,3 +344,9 @@ describe("Files", () => {
     expect(html).not.toContain("<video");
   });
 });
+
+it("discloses when the timeline contains only the latest comments", () => {
+  const comments = Array.from({ length: 20 }, (_, i) => comment(String(i), "Reviewer", "user", "note"));
+  const html = render(ActivityTab, detail({ comments, commentPage: { total: 25, before: 5 } }));
+  expect(html).toContain("Showing the latest 20 of 25 comments");
+});
