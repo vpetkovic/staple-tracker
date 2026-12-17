@@ -22,6 +22,7 @@ export interface ControllerDeps {
   post: {
     action: (target: Extract<ApiRequest, { fn: "action" }>["target"], payload: Extract<ApiRequest, { fn: "action" }>["payload"]) => Promise<unknown>;
     requestGate: (body: Extract<ApiRequest, { fn: "requestGate" }>["body"]) => Promise<unknown>;
+    recallGate: (body: Extract<ApiRequest, { fn: "recallGate" }>["body"]) => Promise<unknown>;
     approveGate: (body: Extract<ApiRequest, { fn: "approveGate" }>["body"]) => Promise<unknown>;
     requestGateChanges: (body: Extract<ApiRequest, { fn: "requestGateChanges" }>["body"]) => Promise<unknown>;
     planWrite: (verb: string, body: Record<string, unknown>) => Promise<unknown>;
@@ -63,6 +64,8 @@ export function send(post: ControllerDeps["post"], request: ApiRequest): Promise
       return post.action(request.target, request.payload);
     case "requestGate":
       return post.requestGate(request.body);
+    case "recallGate":
+      return post.recallGate(request.body);
     case "approveGate":
       return post.approveGate(request.body);
     case "requestGateChanges":
@@ -128,6 +131,7 @@ export function primaryEntry<T extends { id: string; call?: WriteCall }>(item: T
 export function gateHandlers(ctx: Parameters<typeof gateCalls.request>[0], run: Run) {
   return {
     approveAll: (comment?: string) => run(gateCalls.approveAll(ctx, comment)),
+    recall: (ids: string[], requestedAt: string) => run(gateCalls.recall(ctx, ids, requestedAt)),
     approveSelected: (childIds: string[]) => run(gateCalls.approveSelected(ctx, childIds)),
     requestChanges: (comment: string) => run(gateCalls.requestChanges(ctx, comment)),
     requestApproval: (owner: string) => run(gateCalls.request(ctx, owner)),

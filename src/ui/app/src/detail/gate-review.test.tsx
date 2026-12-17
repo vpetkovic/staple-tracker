@@ -311,3 +311,18 @@ describe("the outcome, from the store's own inputs", () => {
     expect(gateOutcomeOf({ ...epic, children: [child("A-1", "done")] })).toMatchObject({ open: 0 });
   });
 });
+
+it("offers recall only on unstarted approvals and lists active workers separately", () => {
+  const releases = (["unstarted", "claimed", "started", "completed"] as const).map((state, i) => ({
+    id: String(i), identifier: `TEST-${i}`, title: "Review dates", state, inherited: true,
+    claimedBy: state === "claimed" ? "Worker" : null,
+  }));
+  const html = renderToStaticMarkup(
+    <GateReview identifier="TEST-5" gate={PENDING} queue={[]} busy={false} releases={releases}
+      onRecall={() => {}} onApproveAll={() => {}} onApproveSelected={() => {}} onRequestChanges={() => {}} />,
+  );
+  expect(html.match(/Recall approval for TEST-\d/g)).toEqual(["Recall approval for TEST-0"]);
+  expect(html).toContain("Active claims");
+  expect(html).toContain("Worker");
+  expect(html).toContain("inherited");
+});

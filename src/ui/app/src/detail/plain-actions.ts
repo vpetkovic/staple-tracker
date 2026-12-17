@@ -181,6 +181,7 @@ export type WriteCall =
   /** A plan write (`/api/plan/<verb>`). The page is the person, so it is sent under the person's name. */
   | { route: "plan"; ws: string; verb: string; body: Record<string, unknown>; actor: ActorSource }
   | { route: "gate-request"; ws: string; ref: string; owner: string; actor: ActorSource }
+  | { route: "gate-recall"; ws: string; ref: string; children: string[]; requestedAt: string; actor: ActorSource }
   | { route: "gate-approve"; ws: string; ref: string; children?: string[]; comment?: string; actor: ActorSource }
   | { route: "gate-changes"; ws: string; ref: string; comment: string; actor: ActorSource };
 
@@ -189,6 +190,7 @@ export type ApiRequest =
   | { fn: "action"; target: { ws: string; ref: string; actor?: string }; payload: ActionPayload }
   | { fn: "planWrite"; verb: string; body: Record<string, unknown> }
   | { fn: "requestGate"; body: { ws: string; ref: string; owner: string; actor?: string } }
+  | { fn: "recallGate"; body: { ws: string; ref: string; children: string[]; requestedAt: string; actor?: string } }
   | { fn: "approveGate"; body: { ws: string; ref: string; children?: string[]; comment?: string; actor?: string } }
   | { fn: "requestGateChanges"; body: { ws: string; ref: string; comment: string; actor?: string } };
 
@@ -201,6 +203,8 @@ export function toRequest(call: WriteCall, actor: string | null): ApiRequest {
       return { fn: "planWrite", verb: call.verb, body: { ws: call.ws, ...call.body, ...who } };
     case "gate-request":
       return { fn: "requestGate", body: { ws: call.ws, ref: call.ref, owner: call.owner, ...who } };
+    case "gate-recall":
+      return { fn: "recallGate", body: { ws: call.ws, ref: call.ref, children: call.children, requestedAt: call.requestedAt, ...who } };
     case "gate-approve":
       return {
         fn: "approveGate",
@@ -220,6 +224,7 @@ function statusCall(ctx: ActionContext, status: string): WriteCall {
 
 /** The confirmation each decision asks for, in words that fit what is being signed. */
 export const SIGN = {
+  recall: { from: "person-confirm", prompt: "Who is withdrawing approval? Type your own name.", need: "Recalling an approval needs your name." },
   approve: { from: "person-confirm", prompt: "Who is approving? Type your own name.", need: "Approving needs your name." },
   sendBack: { from: "person-confirm", prompt: "Who is sending it back? Type your own name.", need: "Sending it back needs your name." },
   ask: { from: "person-confirm", prompt: "Who is asking? Type your own name.", need: "Asking for approval needs your name." },
@@ -228,6 +233,8 @@ export const SIGN = {
 /** The gate writes, for GateReview and the "Ask for approval" form. Each is signed by a person. */
 export const gateCalls = {
   request: (ctx: Pick<ActionContext, "ws" | "issue">, owner: string): WriteCall => ({ route: "gate-request", ws: ctx.ws, ref: ctx.issue.id, owner, actor: SIGN.ask }),
+  recall: (ctx: Pick<ActionContext, "ws" | "issue">, children: string[], requestedAt: string): WriteCall =>
+    ({ route: "gate-recall", ws: ctx.ws, ref: ctx.issue.id, children, requestedAt, actor: SIGN.recall }),
   approveAll: (ctx: Pick<ActionContext, "ws" | "issue">, comment?: string): WriteCall => ({ route: "gate-approve", ws: ctx.ws, ref: ctx.issue.id, ...(comment ? { comment } : {}), actor: SIGN.approve }),
   approveSelected: (ctx: Pick<ActionContext, "ws" | "issue">, children: string[]): WriteCall => ({ route: "gate-approve", ws: ctx.ws, ref: ctx.issue.id, children, actor: SIGN.approve }),
   requestChanges: (ctx: Pick<ActionContext, "ws" | "issue">, comment: string): WriteCall => ({ route: "gate-changes", ws: ctx.ws, ref: ctx.issue.id, comment, actor: SIGN.sendBack }),

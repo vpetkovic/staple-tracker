@@ -60,6 +60,7 @@ import {
   formatDuration,
   type Issue,
   type IssueGate,
+  type GateRelease,
   type IssueStatus,
   type QueuedBy,
   type StapleEvent,
@@ -250,6 +251,17 @@ function line(issue: Issue, extra = ""): string {
   // rarest status in the system. A configured status can be longer still, and
   // the same answer applies: one row moves, not every row.
   return `${glyph(issue)} ${issue.identifier.padEnd(9)} ${issue.status.padEnd(11)} ${issue.title}${assignee}${kindSuffix(issue.kind)}${extra}`;
+}
+
+function printGateReleases(entries: readonly GateRelease[]): void {
+  for (const state of ["unstarted", "claimed", "started", "completed"] as const) {
+    const rows = entries.filter(entry => entry.state === state);
+    if (rows.length === 0) continue;
+    console.log(`Approved · ${state}${state === "unstarted" ? " (can recall)" : ""}:`);
+    for (const row of rows) {
+      console.log(`  ${row.identifier}  ${row.title}${row.inherited ? " (inherited)" : ""}${row.claimedBy ? " · held by " + row.claimedBy : ""}`);
+    }
+  }
 }
 
 /**
@@ -1254,6 +1266,7 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   comment <ref> <text> [--author A]
 
 Approval gates
+  gate <ref> --recall R1,R2              withdraw approval for selected unstarted tickets
   gate <ref> --owner O [-m text]        park a PARENT behind a human review: it goes
               awaiting_approval, its claim is cleared, and every open descendant is
               QUEUED — listed apart in inbox and refused at checkout (exit 9 / gated).
@@ -2021,6 +2034,7 @@ async function main() {
           `\ngate:  ${gate.state === "pending" ? `awaiting ${gate.owner}` : `${gate.owner}`}${resolved} (requested ${gate.requestedBy ?? "?"} ${gate.requestedAt.slice(0, 19)}Z)`,
         );
       }
+      if (ctx.gateReleases) printGateReleases(ctx.gateReleases);
       const queuedBy = store.queuedBy(i.id);
       if (queuedBy) {
         console.log(
@@ -2320,21 +2334,26 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, owner: { type: "string" }, message: { type: "string", short: "m" } },
+        options: { ...common, owner: { type: "string" }, message: { type: "string", short: "m" }, recall: { type: "string" } },
       });
       const ref = requireRef(positionals[0], "gate");
       const { store } = getStore(values);
-      const issue = store.gateIssue(
-        ref,
-        { owner: values.owner ?? "", comment: values.message },
-        agentName(),
-      );
+      const recall = values.recall?.split(",").map(r => r.trim());
+      if (recall && (recall.some(r => !r) || values.owner !== undefined || values.message !== undefined)) {
+        throw new StapleError("validation", "Use gate <ref> --recall R1,R2 with only the tickets to recall.");
+      }
+      const issue = recall
+        ? store.recallGate(ref, recall, agentName())
+        : store.gateIssue(ref, { owner: values.owner ?? "", comment: values.message }, agentName());
       const gate = store.gate(issue.id);
+      const gateReleases = store.gateReleasesOf(issue.id);
       if (values.json) {
-        outJson({ ...issue, gate });
+        outJson({ ...issue, gate, ...(gateReleases.length ? { gateReleases } : {}), ...(recall ? { recalled: recall } : {}) });
         break;
       }
       console.log(line(issue, gateCue(gate, null)));
+      if (recall) console.log(`Recalled: ${recall.join(", ")}`);
+      printGateReleases(gateReleases);
       break;
     }
 

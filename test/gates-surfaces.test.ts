@@ -335,3 +335,20 @@ describe("the MCP gate tools", () => {
     expect(String(envelope.message)).toContain("in_review");
   });
 });
+
+it("shows carried releases and supports explicit recall across CLI and MCP", async () => {
+  const { epic: ref, a, b } = freshEpic("Carry over");
+  const gate = (...args: string[]) => cli("gate", ref, "--ws", WS, ...args);
+  gate("--owner", "Reviewer");
+  cli("approve", ref, "--children", [a, b].join(","), "--ws", WS);
+  cli("request-changes", ref, "-m", "Review", "--ws", WS);
+  const resubmitted = await harness.call("gate_task", { ref, ws: WS, owner: "Reviewer" });
+  expect(resubmitted.structuredContent).toMatchObject({ gateReleases: [{ identifier: a }, { identifier: b }] });
+  expect(cli("show", ref, "--ws", WS).stdout).toContain("Approved · unstarted");
+  expect(gate("--recall", "").status).toBe(2);
+  expect(gate("--recall", a).stdout).toContain(`Recalled: ${a}`);
+  expect((await harness.call("get_task", { ref, ws: WS })).structuredContent)
+    .toMatchObject({ gateReleases: [{ identifier: b }] });
+  expect((await harness.call("gate_task", { ref, ws: WS, owner: "Reviewer", recall: [b] })).isError).toBeFalsy();
+  for (const id of [a, b]) expect(cli("checkout", id, "--ws", WS).status).toBe(CLI_EXIT_CODES.gated);
+});

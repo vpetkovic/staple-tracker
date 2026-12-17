@@ -389,6 +389,15 @@ export interface QueuedBy {
   owner: string;
 }
 
+export interface GateRelease {
+  id: string;
+  identifier: string;
+  title: string;
+  inherited: boolean;
+  state: "unstarted" | "claimed" | "started" | "completed";
+  claimedBy: string | null;
+}
+
 /**
  * ONE ROW OF THE QUEUE A GATE IS HOLDING — the reviewer's checklist (STA-154).
  *

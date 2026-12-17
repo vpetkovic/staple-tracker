@@ -54,6 +54,7 @@ const EXCLUDED: Record<string, string> = {
   gate_resolved_by: "as gate_state",
   gate_resolved_at: "as gate_state",
   gate_released: "0 at create; as gate_state",
+  gate_recalled_by: "null at create; recall and reapproval journal gate IDs (test/cloud-gate-recall.test.ts)",
   plan_maturity:
     "null on every issue but an idea or a horizon, and left out of a create while null; the plan layer's own writes journal it (test/cloud-plan-sync.test.ts)",
   plan_horizon_id: "as plan_maturity",

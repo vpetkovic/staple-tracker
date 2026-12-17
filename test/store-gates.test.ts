@@ -991,3 +991,104 @@ describe("every gate transition still leaves a replayable log", () => {
     expect(store.timing(epic).ownActiveSeconds ?? 0).toBe(0);
   });
 });
+
+describe("selective approval recall", () => {
+  it("lists surviving approvals on resubmission and returns only the recalled leaf to the gate", () => {
+    const root = store.createIssue({ title: "Root", kind: "epic" }).id;
+    const group = store.createChild(root, { title: "Group", kind: "epic" }).id;
+    const [a, b, c] = ["A", "B", "C"].map(title => store.createChild(group, { title }).id) as [string, string, string];
+    store.queue().enqueue(root, {}, "Planner");
+    store.gateIssue(root, { owner: "Reviewer" });
+    store.approveGate(root, { children: [a, c] });
+    store.requestChanges(root, { comment: "Revisit" });
+    store.gateIssue(root, { owner: "Reviewer" });
+    expect(store.context(root).gateReleases?.map(r => r.id)).toEqual([a, c]);
+    expect(() => store.recallGate(root, [a], "Reviewer", "stale")).toThrow(/again/);
+    expect(() => store.recallGate(root, [a, b], "Reviewer")).toThrow();
+    expect(store.queuedBy(a)).toBeNull();
+    store.recallGate(root, [a], "Reviewer");
+    expect(store.queue().effectiveQueue().rows.map(r => r.eligibility)).toEqual(["gated", "gated", "eligible"]);
+    expect(codeOf(() => store.checkoutIssue(a, "Worker"))).toBe("gated");
+    expect(store.queuedBy(b)?.owner).toBe("Reviewer");
+    expect(eventKinds(a)).toContain("gate_child_recalled");
+    expect(store.checkoutIssue(c, "Worker").checkoutAgent).toBe("Worker");
+  });
+
+  it("withdraws an inherited release without affecting siblings, active, started or finished work", () => {
+    const { epic, children: [group] } = epicWithChildren(1);
+    const work = ["Open", "Sibling", "Active", "Returned", "Finished"]
+      .map(title => store.createChild(group!, { title }).id);
+    const [open, sibling, active, returned, done] = work as [string, string, string, string, string];
+    store.gateIssue(epic, { owner: "Reviewer" });
+    store.approveGate(epic, { children: [group!] });
+    store.checkoutIssue(active, "Worker");
+    store.checkoutIssue(returned, "Worker");
+    store.releaseIssue(returned, "Worker");
+    store.updateIssue(done, { status: "done" });
+    expect(store.gateReleasesOf(epic).map(r => [r.id, r.state, r.inherited])).toEqual([
+      [open, "unstarted", true], [sibling, "unstarted", true], [active, "claimed", true],
+      [returned, "started", true], [done, "completed", true],
+    ]);
+    for (const id of [active, returned, done, group!]) {
+      expect(() => store.recallGate(epic, [id], "Reviewer")).toThrow();
+    }
+    store.recallGate(epic, [open], "Reviewer");
+    expect(store.queuedBy(open)?.owner).toBe("Reviewer");
+    expect(store.queuedBy(sibling)).toBeNull();
+    expect(store.getIssue(active).checkoutAgent).toBe("Worker");
+    expect(store.getIssue(done).status).toBe("done");
+    store.approveGate(epic, { children: [open] });
+    expect(store.queuedBy(open)).toBeNull();
+    store.recallGate(epic, [open], "Reviewer");
+    store.approveGate(epic, {});
+    store.gateIssue(epic, { owner: "Next reviewer" });
+    store.approveGate(epic, { children: [group!] });
+    expect(store.queuedBy(open)).toBeNull();
+  });
+
+  it("keeps new subtasks behind the recalled parent until explicitly approved", () => {
+    const { epic, children: [group] } = epicWithChildren(1);
+    const a = store.createChild(group!, { title: "A" }).id;
+    store.gateIssue(epic, { owner: "Reviewer" });
+    store.approveGate(epic, { children: [group!] });
+    store.recallGate(epic, [a], "Reviewer");
+    const t = store.createChild(a, { title: "New" }).id;
+    expect(store.gateReleasesOf(epic)).toEqual([]);
+    expect(codeOf(() => store.checkoutIssue(t, "Worker"))).toBe("gated");
+    store.approveGate(epic, { children: [t] });
+    expect(store.queuedBy(t)).toBeNull();
+    expect(store.gateReleasesOf(epic).map(r => r.id)).toEqual([t]);
+  });
+
+  it("retains the outer recall through an independent inner recall and reapproval", () => {
+    const { epic, children: [group] } = epicWithChildren(1);
+    const inner = store.createChild(group!, { title: "Inner" }).id;
+    const t = store.createChild(inner, { title: "Task" }).id;
+    store.gateIssue(epic, { owner: "Outer" });
+    store.approveGate(epic, { children: [group!] });
+    store.recallGate(epic, [t], "Outer");
+    store.gateIssue(inner, { owner: "Inner" });
+    store.approveGate(inner, { children: [t] });
+    store.recallGate(inner, [t], "Inner");
+    expect(store.queuedBy(t)?.owner).toBe("Inner");
+    store.approveGate(inner, { children: [t] });
+    expect(store.queuedBy(t)?.owner).toBe("Outer");
+    expect(codeOf(() => store.checkoutIssue(t, "Worker"))).toBe("gated");
+    store.approveGate(epic, { children: [group!] });
+    expect(store.queuedBy(t)).toBeNull();
+  });
+
+  it("never withdraws approval from another gate or for an empty selection", () => {
+    const { epic, children: [group] } = epicWithChildren(1);
+    const leaf = store.createChild(group!, { title: "Leaf" }).id;
+    store.gateIssue(epic, { owner: "Outer" });
+    store.gateIssue(group!, { owner: "Inner" });
+    store.approveGate(group!, { children: [leaf] });
+    expect(store.gateReleasesOf(epic)).toEqual([]);
+    expect(() => store.recallGate(epic, [leaf], "Outer")).toThrow();
+    expect(() => store.recallGate(group!, [], "Inner")).toThrow();
+    expect(store.queuedBy(leaf)?.owner).toBe("Outer");
+    store.recallGate(group!, [leaf], "Inner");
+    expect(store.queuedBy(leaf)?.owner).toBe("Inner");
+  });
+});

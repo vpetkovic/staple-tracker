@@ -38,6 +38,7 @@ import {
   type ClaimActivity,
   DEFAULT_ISSUE_KIND,
   type GateQueueEntry,
+  type GateRelease,
   type GateState,
   INBOX_PICKUP_CATEGORY_ORDER,
   type Issue,
@@ -740,6 +741,9 @@ interface GateWalkNode {
   /** A goal run's gate (`isGoalRunGate`): it holds its milestone's close, never the work beneath. */
   runGate: boolean;
   released: boolean;
+  recalledBy: readonly string[] | null;
+  startedAt: string | null;
+  claimedBy: string | null;
   hasChildren: boolean;
   /** Is any descendant of this row still open? False for a leaf. */
   hasOpenDescendant: boolean;
@@ -4866,7 +4870,7 @@ export class WorkspaceStore {
   }
 
   private readGateWalkIndex(): GateWalkIndex {
-    const rows = this.stmt("SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released FROM issues")
+    const rows = this.stmt("SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent FROM issues")
       .all() as Array<{
       id: string;
       parent_id: string | null;
@@ -4877,6 +4881,9 @@ export class WorkspaceStore {
       gate_owner: string | null;
       gate_requested_by: string | null;
       gate_released: number;
+      gate_recalled_by: string | null;
+      started_at: string | null;
+      checkout_agent: string | null;
       kind: string;
     }>;
     const nodes = new Map<string, GateWalkNode>(
@@ -4893,6 +4900,9 @@ export class WorkspaceStore {
           // Only on a milestone: that is the one row the run path gates (`RunStore.ensureGoalGate`).
           runGate: row.kind === MILESTONE_KIND && isGoalRunGate(row.gate_requested_by),
           released: row.gate_released === 1,
+          recalledBy: row.gate_recalled_by ? JSON.parse(row.gate_recalled_by) : null,
+          startedAt: row.started_at,
+          claimedBy: row.checkout_agent,
           hasChildren: false,
           hasOpenDescendant: false,
         },
@@ -5012,7 +5022,11 @@ export class WorkspaceStore {
     // Eligibility comes FIRST. A resolved row and an emptied-out parent are not
     // queued no matter what stands above them — see `isQueueEligible`.
     if (!this.isQueueEligible(self)) return null;
-    let released = self.released;
+    // The closest decision wins for each gate. A recalled leaf may later
+    // acquire children, and another gate may open below the original one.
+    let releaseDepth = self.released ? 0 : Infinity;
+    let recalls: Map<string, number> | undefined;
+    for (const gate of self.recalledBy ?? []) (recalls ??= new Map()).set(gate, 0);
     let cursor = self.parentId;
     const seen = new Set<string>([id]);
     let hops = 0;
@@ -5022,11 +5036,16 @@ export class WorkspaceStore {
       if (!node) break;
       // A goal run's gate holds its milestone's close for review, not the milestone's children.
       if (isActiveGate(node.gateState) && !node.runGate) {
-        if (!released) return { identifier: node.identifier, owner: node.gateOwner };
-        // Released from THIS gate only; keep climbing for an outer one.
-        released = false;
-      } else if (node.released) {
-        released = true;
+        if (releaseDepth >= (recalls?.get(node.id) ?? Infinity)) {
+          return { identifier: node.identifier, owner: node.gateOwner };
+        }
+        // Released from THIS gate only. Keep climbing for an outer one.
+        releaseDepth = Infinity;
+      } else if (node.released && releaseDepth === Infinity) {
+        releaseDepth = hops + 1;
+      }
+      for (const gate of node.recalledBy ?? []) {
+        if (!recalls?.has(gate)) (recalls ??= new Map()).set(gate, hops + 1);
       }
       cursor = node.parentId;
       hops += 1;
@@ -5089,6 +5108,87 @@ export class WorkspaceStore {
     };
     walk(row.id, 1);
     return out;
+  }
+
+  /** The leaves released by this gate. A nested gate owns its own release flags. */
+  gateReleasesOf(ref: string): GateRelease[] {
+    const gate = this.requireRow(ref);
+    if (!isActiveGate(gate.gate_state)) return [];
+    return this.gateReleasesIn(gate, this.gateWalkIndex());
+  }
+
+  private gateReleasesIn(gate: IssueRow, index: GateWalkIndex): GateRelease[] {
+    if (isGoalRunGate(gate.gate_requested_by)) return [];
+    const releases: GateRelease[] = [];
+    const visit = (parent: string, inherited: boolean, depth: number): void => {
+      if (depth > MAX_TREE_DEPTH) return;
+      for (const id of index.children.get(parent) ?? []) {
+        const node = index.nodes.get(id)!;
+        if (isActiveGate(node.gateState) && !node.runGate) continue;
+        const released = !node.recalledBy?.includes(gate.id) && (node.released || inherited);
+        if (node.hasChildren) {
+          visit(id, released, depth + 1);
+        } else if (released) {
+          const state = this.isResolvedStatus(node.status) ? "completed"
+            : node.claimedBy ? "claimed"
+            : node.startedAt || this.isActiveStatus(node.status) || this.categoryOf(node.status) === "review" ? "started"
+            : "unstarted";
+          releases.push({ id, identifier: node.identifier, title: node.title, inherited: !node.released,
+            state, claimedBy: node.claimedBy });
+        }
+      }
+    };
+    visit(gate.id, false, 1);
+    return releases;
+  }
+
+  /** Validate the entire selection under the same write lock as checkout. */
+  recallGate(ref: string, children: readonly string[], actor: string, expectedRequestedAt?: string, expectedOwner?: string): Issue {
+    return this.journaled(() => {
+      const gate = this.requireTarget(ref);
+      if (!isActiveGate(gate.gate_state)) throw new StapleError("conflict", "This gate is no longer active.");
+      assertExpectedGate(gate, gate.gate_state!, expectedRequestedAt);
+      if (expectedOwner !== undefined && gate.gate_owner !== expectedOwner) {
+        throw new StapleError("conflict", "The gate owner changed. Refresh before recalling approvals.");
+      }
+      if (children.length === 0) throw new StapleError("validation", "Select unstarted tickets to recall.");
+      // A read scope can predate a checkout committed by another connection.
+      const index = this.readGateWalkIndex();
+      const releases = new Map(this.gateReleasesIn(gate, index).map(entry => [entry.id, entry]));
+      const ids = new Set(children.map(child => this.requireTarget(child).id));
+      for (const id of ids) {
+        if (releases.get(id)?.state !== "unstarted") {
+          throw new StapleError("conflict", "Recall requires unstarted tickets released by this gate. Refresh the selection.");
+        }
+      }
+      const now = this.journal.mutationAt();
+      for (const id of ids) {
+        const entry = releases.get(id)!;
+        this.stmt("UPDATE issues SET gate_released = 0, gate_recalled_by = ?, updated_at = ? WHERE id = ?")
+          .run(JSON.stringify([...(index.nodes.get(id)!.recalledBy ?? []), gate.id]), now, id);
+        this.emitEvent({
+          kind: "gate_child_recalled", issueId: id, actor,
+          payload: { identifier: entry.identifier, gate: gate.identifier, owner: gate.gate_owner, inherited: entry.inherited },
+        });
+      }
+      return this.toIssue(gate);
+    });
+  }
+
+  /** Reapproval clears only this reviewer's exceptions, including inherited ones. */
+  private clearGateRecalls(gateId: string, now: string, roots?: readonly string[]): void {
+    const rows = this.stmt("SELECT id, gate_recalled_by FROM issues WHERE gate_recalled_by IS NOT NULL")
+      .all() as Array<{ id: string; gate_recalled_by: string }>;
+    if (!rows.length) return;
+    const selected = roots && new Set(roots.flatMap(root => [root, ...this.descendantIds(root)]));
+    for (const row of rows) {
+      if (selected && !selected.has(row.id)) continue;
+      const gates: string[] = JSON.parse(row.gate_recalled_by);
+      if (!gates.includes(gateId)) continue;
+      const remaining = gates.filter(id => id !== gateId);
+      this.stmt("UPDATE issues SET gate_recalled_by = ?, updated_at = ? WHERE id = ?")
+        .run(remaining.length ? JSON.stringify(remaining) : null, now, row.id);
+    }
   }
 
   /** Single-issue `queuedByFor`. Accepts any ref the rest of the store accepts. */
@@ -5345,6 +5445,7 @@ export class WorkspaceStore {
 
       if (opts.children && opts.children.length > 0) {
         const descendants = new Set(this.descendantIds(row.id));
+        const selectedIds: string[] = [];
         const released: string[] = [];
         for (const childRef of opts.children) {
           const child = this.requireTarget(childRef);
@@ -5357,6 +5458,7 @@ export class WorkspaceStore {
           }
           this.stmt("UPDATE issues SET gate_released = 1, updated_at = ? WHERE id = ?")
             .run(now, child.id);
+          selectedIds.push(child.id);
           released.push(child.identifier);
           this.emitEvent({
             kind: "gate_child_approved",
@@ -5365,6 +5467,7 @@ export class WorkspaceStore {
             payload: { identifier: child.identifier, gate: row.identifier, owner: row.gate_owner, ...via },
           });
         }
+        this.clearGateRecalls(row.id, now, selectedIds);
         if (opts.comment) {
           this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment);
         }
@@ -5374,6 +5477,7 @@ export class WorkspaceStore {
       }
 
       // ---- whole-gate approve ----
+      this.clearGateRecalls(row.id, now);
       const descendants = this.descendantIds(row.id);
       if (descendants.length > 0) {
         this.db
@@ -9400,6 +9504,7 @@ export class WorkspaceStore {
     sparked: SparkedIdea[];
     comments: IssueComment[];
     commentPage?: { total: number; before: number };
+    gateReleases?: GateRelease[];
     documents: Array<IssueDocumentMeta & { body?: string }>;
     /** Metadata only. The bytes are never part of this payload. */
     attachments: AttachmentMeta[];
@@ -9431,6 +9536,7 @@ export class WorkspaceStore {
       status: r.status as IssueStatus,
     });
     const documents: Array<IssueDocumentMeta & { body?: string }> = this.listDocuments(row.id);
+    const gateReleases = isActiveGate(row.gate_state) ? this.gateReleasesOf(row.id) : [];
     const pageSize = 20;
     const total = this.commentCount(row.id);
     // An exclusive, zero-based end keeps earlier pages stable as new comments arrive.
@@ -9450,6 +9556,7 @@ export class WorkspaceStore {
       sparkedBy: planningVisible ? sparkedByOf(this.db, row) : null,
       sparked: planningVisible ? sparkedIdeasOf(this.db, row.id) : [],
       comments,
+      ...(gateReleases.length ? { gateReleases } : {}),
       ...(before > 0 || opts.commentsBefore !== undefined ? { commentPage: { total, before } } : {}),
       documents: opts.includeDocuments
         ? documents.map((doc) => ({ ...doc, body: this.getDocument(row.id, doc.key).body }))

@@ -5673,6 +5673,15 @@ export function startUiServer(options: UiOptions): UiHandle {
               actor,
             );
             break;
+          case "/api/gate/recall": {
+            const children = stringList(body.children);
+            if (!children?.length || children.length !== (body.children as unknown[]).length ||
+                typeof body.requestedAt !== "string" || !body.requestedAt) {
+              throw new StapleError("validation", "Recall requires the gate request time and selected children.");
+            }
+            handle.store.recallGate(ref, children, actor, body.requestedAt);
+            break;
+          }
           case "/api/gate/approve":
             handle.store.approveGate(
               ref,
