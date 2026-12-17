@@ -54,6 +54,7 @@ content. Write "none" when appropriate. Comments do not substitute for a worklog
 A missing, older or incomplete checkpoint fails the session as `no_worklog`.
 Interactive run hooks ask for the same checkpoint before advancing, using the
 current ticket tenure as the cutoff. Human stop and loop-limit escapes still apply.
+
 While a session's process is alive, the driver sends a heartbeat on its ticket's attempt
 on every poll (at most every 10 seconds), so a session that reads and thinks for an hour
 without writing is never mistaken for a dead one and `checkout --steal-if-stale` refuses it.
@@ -61,6 +62,15 @@ When the process exits, the heartbeats stop and the claim goes quiet on its own.
 `--instructions <file>` adds your repository's rules. Sessions get the permissions your
 Claude Code or Codex setup allows, no more. `--dry-run` prints the next ticket, the
 command and the brief, and starts nothing.
+
+### Pairing a task or driving a run
+
+Use [`run hook pair`](agent-hooks.md#pair-a-task-and-request-reminders)
+with an assist installation to identify the session on an existing claim
+or request checkpoint prompts. Pairing leaves the current attempt and
+saved forecast in place. Use `run hook bind` with the default Autopilot
+installation to let a session advance a run. Observation and assistance
+leave pending run bindings alone.
 
 ### Scale workers within one initiative
 

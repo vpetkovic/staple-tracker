@@ -321,14 +321,13 @@ function strings(value: unknown): string[] {
 /**
  * Whether a settings entry is this provider's staple hook: a command that is exactly
  * `command`, or any staple executable followed by exactly `run hook <verb>` (a hook installed
- * with another `--staple`). `run hook claude-stop-old`, or the verb with arguments after it,
- * is somebody else's.
+ * with another `--staple`), including supported loop limits. Reject lookalike verbs.
  */
 function isStapleHook(provider: HookProvider, entry: unknown, command: string): boolean {
   return strings(entry).some((text) => {
     if (text.trim() === command) return true;
-    const words = text.trim().split(/\s+/);
-    return words.length === 4 && words[1] === "run" && words[2] === "hook" && words[3] === provider.command;
+    const match = text.trim().match(/^(?:'[^']+'|"[^"]+"|\S+)\s+run\s+hook\s+(\S+)((?:\s+--max-(?:blocks|repeats)(?:=|\s+)\d+)*)$/);
+    return match?.[1] === provider.command;
   });
 }
 

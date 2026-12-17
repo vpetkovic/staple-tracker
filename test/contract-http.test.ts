@@ -244,10 +244,11 @@ describe("transport denials keep the envelope shape", () => {
 // ------------------------------------------------------------ success shape
 
 describe("read shapes", () => {
-  it("/api/issue returns the get_task context plus the workspace slug", async () => {
+  it("/api/issue returns the get_task context plus workspace and session status", async () => {
     const body = normalize(await (await get("/api/issue?ref=CON-3")).json(), [home]);
     expect(body).toEqual({
       workspace: WS,
+      agentSession: { ref: "CON-3", state: "unpaired", checkpoint: "missing", provider: null, model: null, code: null, reminders: false, seen: null, usage: null },
       externalLinks: [],
       // The branch the work lives on (`staple branch`); none recorded and no pointer comment.
       branch: null,

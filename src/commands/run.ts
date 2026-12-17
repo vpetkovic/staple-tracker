@@ -74,7 +74,7 @@ until a stop rule, run by the tracker, says otherwise.
               loop continue headless: a fresh agent session per ticket, a
               brief each, logs under .staple/runs/<run-id>/; stoppable
               mid-ticket with run stop (staple run drive --help)
-  run hook install|bind|unbind|<provider>-stop
+  run hook status|install|remove|pair|unpair|clear|bind|unbind|<provider>-stop
               keep a session you are already in working a run: a stop hook
               asks continue whenever the agent would end its turn and hands it
               the next ticket (staple run hook --help)

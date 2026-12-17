@@ -116,7 +116,21 @@ export interface WatcherStatus {
   cronLine: string | null;
 }
 
+export interface HookHealth {
+  provider: string;
+  label: string;
+  event: string;
+  mode: "observe" | "assist" | "autopilot" | null;
+  state: string;
+  pairing: boolean;
+  sessionCount: number;
+  lastDelivery: string | null;
+  lastError: string | null;
+  next: string;
+}
+
 export interface CollectionStatus {
+  hooks?: HookHealth[];
   budgetCapture: boolean;
   platform: string;
   bindings: KnownBinding[];

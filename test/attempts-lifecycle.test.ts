@@ -618,3 +618,58 @@ describe("history before capture", () => {
     expect(attempts(issue.id)).toHaveLength(1);
   });
 });
+
+describe("verified session attachment", () => {
+  const session = { harness: "codex", sessionRef: "0123456789abcdef" };
+  it("adds identity only once to the existing worker without moving its baseline or claim", () => {
+    const task = store.createIssue({ title: "Work", estimatedSeconds: 1200 });
+    store.checkoutIssue(task.id, "worker");
+    const original = attempts(task.id)[0]!;
+    const target = { issueId: task.id, actor: "worker", attemptId: original.id, runId: null };
+    expect(store.attachHookSession(target, session)).toBe(true);
+    expect(store.attachHookSession(target, session)).toBe(false);
+    expect(kinds(original.id).filter(k => k === "attempt_session_added")).toHaveLength(1);
+    expect(attempts(task.id)).toEqual([original]);
+    expect(store.getIssue(task.id).checkoutAgent).toBe("worker");
+    store.releaseIssue(task.id);
+    store.checkoutIssue(task.id, "worker");
+    expect(refusal(() => store.attachHookSession(target, session)).code).toBe("conflict");
+    expect(kinds(attempts(task.id).find(a => a.id !== original.id)!.id)).not.toContain("attempt_session_added");
+  });
+
+  it("preserves explicit identity, rejects foreign agents and treats a matching initial session as a replay", () => {
+    const task = store.createIssue({ title: "Work" });
+    store.checkoutIssue(task.id, "worker", undefined, { attempt: session });
+    const target = { issueId: task.id, actor: "worker", attemptId: attempts(task.id)[0]!.id, runId: null };
+    expect(store.attachHookSession(target, session)).toBe(false);
+    expect(refusal(() => store.attachHookSession(target, { ...session, sessionRef: "aaaaaaaaaaaaaaaa" })).code).toBe("conflict");
+    expect(refusal(() => store.attachHookSession({ ...target, actor: "wrong" }, session)).code).toBe("conflict");
+    expect(kinds(target.attemptId)).not.toContain("attempt_session_added");
+  });
+
+  it("requires the same active run and never takes the next ticket", () => {
+    const scope = store.createIssue({ title: "Scope", kind: "epic" }).identifier;
+    const task = store.createIssue({ title: "Work", parent: scope });
+    const run = store.runs().start({ actor: "worker", scope });
+    store.runs().continue({ run: run.id });
+    const target = { issueId: task.id, actor: "worker", attemptId: attempts(task.id)[0]!.id, runId: run.id };
+    expect(refusal(() => store.attachHookSession({ ...target, runId: null }, session)).code).toBe("conflict");
+    expect(store.attachHookSession(target, session)).toBe(true);
+    expect(store.runs().get(run.id).tickets).toHaveLength(1);
+    store.runs().stop(run.id, "person");
+    expect(refusal(() => store.attachHookSession(target, session)).code).toBe("conflict");
+  });
+});
+
+it("declines a hook session already attributed to another open worker", () => {
+  const session = { harness: "codex", sessionRef: "0123456789abcdef" };
+  const first = store.createIssue({ title: "First" });
+  const second = store.createIssue({ title: "Second" });
+  store.checkoutIssue(first.id, "one", undefined, { attempt: session });
+  store.checkoutIssue(second.id, "two");
+  const target = store.hookTarget(second.id, "two");
+  expect(refusal(() => store.attachHookSession(target, session)).code).toBe("conflict");
+  expect(kinds(target.attemptId)).not.toContain("attempt_session_added");
+  store.releaseIssue(first.id);
+  expect(store.attachHookSession(target, session)).toBe(true);
+});

@@ -243,7 +243,6 @@ Guide: [Autopilot runs](runs.md).
 | `staple run pause` / `resume` | Hold a run without ending it, then let it go on. |
 | `staple run stop [-m why]` | End a run. |
 | `staple run drive --agent claude` | Drive a run headless: a fresh `claude`, `codex` or custom session per ticket. `--dry-run` shows the next brief. |
-| `staple run hook install claude --project` | Keep the session you are in working the run instead. `run hook bind` ties it to the run. |
 
 ```bash
 staple run start --scope APP-1 --max-tickets 5 --until 4h
@@ -257,6 +256,26 @@ take     APP-3 Reset email
 
 A run over a milestone works toward its goal criteria; `--gate-owner` and
 `--goal-cap` shape it.
+
+## Agent hooks
+
+Follow [Agent hooks](agent-hooks.md) for client names, trust and recovery.
+These commands are examples for separate operations. Use one installation
+mode at a time. Add `--json` for machine-readable results.
+
+| Command | What it does |
+| --- | --- |
+| `staple run hook status --check` | Inspect user settings and test all seven adapters offline. Add a client name to narrow the result. |
+| `staple run hook status codex --project` | Check a repository’s settings. Use `--dir` to name the directory. |
+| `staple run hook install gemini --user --observe --print` | Preview delivery logging. Omit `--print` to apply. |
+| `staple run hook install codex --user --assist --print` | Preview support for task pairing. Omit `--print` to apply. |
+| `staple run hook pair APP-9 --provider codex --code 1234abcd --remind` | Attach a recently observed session to your claim. Omit `--remind` for identity only. |
+| `staple run hook unpair --provider codex --code 1234abcd` | End the selected pairing without releasing the ticket. |
+| `staple run hook clear codex` | Clear delivery timestamps and errors while keeping session choices and pairings. |
+| `staple run hook remove codex --user` | Preview managed removal. Add `--yes` to apply it with a backup. |
+| `staple run hook install claude --project` | Install the default Autopilot hook. Without a scope the installer only prints the entry. |
+| `staple run hook bind --provider claude` | Bind the session to a live run. Supply `--run` to choose a run. |
+| `staple run hook unbind --run <run-id>` | Remove a run’s bindings without stopping it. |
 
 ## Cloud sync
 

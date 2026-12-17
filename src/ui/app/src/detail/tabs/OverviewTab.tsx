@@ -37,6 +37,7 @@
 import { ArrowUpRight, CircleAlert, CircleCheck, FileText, Hourglass } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import { StatusIcon, TaskList } from "@/components/task-list";
+import { AgentSessionStatus } from "@/components/AgentSessionStatus";
 import { Button } from "@/components/ui/button";
 import { childPullRequests, entriesByChild, subtreeEntries } from "@/integrations/pull-requests";
 import { getDocument } from "@/lib/api";
@@ -258,6 +259,8 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
           No description yet.
         </p>
       )}
+
+      {detail.agentSession ? <div className="mt-5"><AgentSessionStatus session={detail.agentSession} /></div> : null}
 
       {/* A milestone's criteria are its goal, and the goal check says where each one stands. */}
       {detail.milestonePlan ? <MilestoneGoalSection plan={detail.milestonePlan} gate={detail.gate} workspace={workspace} /> : null}

@@ -607,3 +607,14 @@ describe("from another device (the tailnet)", () => {
     expect(text(html(page))).toContain("Changes can only be made from this computer's browser.");
   });
 });
+
+it("shows agent hook readiness independently of budget consent and previews setup without edits", async () => {
+  const page = await section();
+  const markup = html(page);
+  expect(text(markup)).toContain("Agent hooks");
+  expect(text(markup)).toContain("staple run hook install codex --user --observe --print");
+  expect(text(markup)).toContain("Qwen Code");
+  expect(text(markup)).toContain("No delivery yet");
+  expect(markup).not.toContain("hook-pairings.json");
+  expect(page.get().status?.budgetCapture).toBe(false);
+});

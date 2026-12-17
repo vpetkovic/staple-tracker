@@ -1247,7 +1247,20 @@ export interface IssueAttachment {
 }
 
 /** GET /api/issue */
+export interface AgentSession {
+  provider: string | null;
+  model: string | null;
+  code: string | null;
+  state: "unpaired" | "paired" | "paused" | "ended";
+  ref: string;
+  checkpoint: "missing" | "incomplete" | "behind" | "current" | null;
+  reminders: boolean;
+  seen: string | null;
+  usage: { tokens: number | null; cost: { amount: number; currency: string } | null; observedAt: string } | null;
+}
+
 export interface IssueDetail {
+  agentSession?: AgentSession;
   /** First worker checkout on a finished leaf. Absent on older servers. */
   predictionsAtStart?: { estimateSeconds: number | null; forecastSeconds: number | null };
   externalLinks?: ExternalLink[];
@@ -3769,6 +3782,7 @@ export interface RunIssue {
 }
 
 export interface RunEntry {
+  agentSession?: AgentSession;
   scopeProgress: { total: number; done: number; active: number; review: number } | null;
   workspace: string;
   /** The run's name: its epic or milestone's title, or for a queue run the work it took ("Queue: …"). */

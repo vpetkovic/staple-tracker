@@ -126,6 +126,7 @@ import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
 import { QueueStore } from "./queue-store.js";
 import { type HubCrossBlocker, assertNoHubCycle, describeCrossBlocker, holdingCrossBlockers, localEdgesOf, readCrossBlockers } from "./hub-cross-blockers.js";
+import { databaseFile, readDriver } from "./run-attachment.js";
 import { RunStore } from "./run-store.js";
 /**
  * `scope.js`, NOT `status.js`. See the header of `cloud/scope.ts`: `status.ts`
@@ -152,7 +153,7 @@ import { WORK_ORDER, cohortKey, cohortReport, type CohortMember, type TimingQual
 import { parseSince } from "./telemetry/read-budget.js";
 import { qualifyAttempt, qualifyAttempts, type QualifiedAttempt } from "./telemetry/attempt-quality.js";
 import { intersect, partition, union, type CoverageAttempt, type PathEntry } from "./telemetry/wall.js";
-import { attemptsOfIssue, isWorkerAttempt, readAttempt, transitionsOf, type AttemptRecord, type AttemptTransition } from "./telemetry/attempt-records.js";
+import { EFFECTIVE_BINDING, attemptsOfIssue, isWorkerAttempt, readAttempt, transitionsOf, type AttemptRecord, type AttemptTransition } from "./telemetry/attempt-records.js";
 import {
   ANY,
   CALIBRATION_ALGORITHM,
@@ -1170,6 +1171,13 @@ export interface InboxBuckets {
   hasMore: boolean;
 }
 
+export interface HookTarget {
+  issueId: string;
+  actor: string;
+  attemptId: string;
+  runId: string | null;
+}
+
 export class WorkspaceStore {
   externalLinks(): ExternalLinkStore { return new ExternalLinkStore(this); }
 
@@ -1422,6 +1430,35 @@ export class WorkspaceStore {
       },
     });
     return this.ledger;
+  }
+
+  /** Resolve the run from the current take, never from the current directory. */
+  hookTarget(ref: string, actor: string): HookTarget {
+    const issue = this.getIssue(ref);
+    const current = this.attemptSummary(issue.id).current;
+    if (!actor || issue.checkoutAgent !== actor || current?.agent !== actor || current.state !== "running" || !this.isActiveStatus(issue.status)) {
+      throw new StapleError("conflict", "No running worker attempt for this claim.");
+    }
+    const runs = this.runs().list({ actor }).filter(run => run.tickets.some(t => t.issueId === issue.id && t.outcome === null));
+    const run = runs[0];
+    const take = run?.tickets.find(t => t.issueId === issue.id && t.outcome === null);
+    if (take && current.startedAt > take.takenAt) throw new StapleError("conflict", "The worker changed since this run took the ticket.");
+    const db = databaseFile(this.db);
+    const driver = run && db ? readDriver(db, run.id) : null;
+    if (runs.length > 1 || (run && run.state !== "active") || (driver && driver.alive !== false)) {
+      throw new StapleError("conflict", "The run is ambiguous, paused or controlled by a driver.");
+    }
+    return { issueId: issue.id, actor, attemptId: current.id, runId: run?.id ?? null };
+  }
+
+  attachHookSession(target: HookTarget, session: { harness: string; sessionRef: string; model?: string; observedBinding?: string | null }): boolean {
+    return this.journaled(() => {
+      const live = this.hookTarget(target.issueId, target.actor);
+      if (live.attemptId !== target.attemptId || live.runId !== target.runId) {
+        throw new StapleError("conflict", "The claim or run changed. Verify the session again.");
+      }
+      return this.attempts().attachSession(live.issueId, live.attemptId, live.actor, session.harness, session.sessionRef, session.model, session.observedBinding);
+    });
   }
 
   /**
@@ -7540,9 +7577,9 @@ export class WorkspaceStore {
     const accounts: BudgetAccountInput[] = view.accounts.map((account) => {
       const currentWindows = account.limits.filter((limit) => limit.status === "current" && limit.window !== null).map((limit) => limit.window!.id);
       const readings = windowReadings(home, currentWindows, asOf);
-      const attemptRows = this.stmt(`SELECT id, issue_id FROM attempts
-            WHERE provider_binding IS NOT NULL AND json_extract(provider_binding, '$.accountRef') = ?
-              AND (? IS NULL OR json_extract(provider_binding, '$.provider') = ?) AND started_at <= ?
+      const attemptRows = this.stmt(`SELECT id, issue_id FROM attempts AS a
+            WHERE json_extract(${EFFECTIVE_BINDING}, '$.accountRef') = ?
+              AND (? IS NULL OR json_extract(${EFFECTIVE_BINDING}, '$.provider') = ?) AND started_at <= ?
             ORDER BY started_at DESC, id DESC`)
         .all(account.accountRef, account.provider, account.provider, asOf) as Array<{ id: string; issue_id: string }>;
       const byIssue = new Map<string, Set<string>>();

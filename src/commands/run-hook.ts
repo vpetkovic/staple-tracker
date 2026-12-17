@@ -16,14 +16,38 @@
  * session id the provider exports to its tool shells (or the directory it runs in), which
  * an MCP server spawned once per session does not see change on `/clear`.
  */
+import { randomBytes } from "node:crypto";
+import { forgetInstall, installation, managedEntry, rememberInstall } from "../core/hook-installation.js";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { writeFileAtomic } from "../config/atomic.js";
 import { stapleHome } from "../config/home.js";
 import { openWorkspace } from "../core/open.js";
-import { DEFAULT_MAX_BLOCKS, DEFAULT_MAX_REPEATS, PENDING_BINDING_TTL_SECONDS, type HookVerdict, bindPending, bindSession, bindingPath, stopHook, unbindPending, unbindRun, unbindSession } from "../core/run-hook.js";
-import { HOOK_INSTALL_SCOPES, HOOK_PROVIDERS, type HookInstallScope, type HookProvider, hookStanza, mergeHook, providerByCommand } from "../core/run-hook-providers.js";
+import {
+  DEFAULT_MAX_BLOCKS,
+  DEFAULT_MAX_REPEATS,
+  PENDING_BINDING_TTL_SECONDS,
+  type HookVerdict,
+  bindPending,
+  bindSession,
+  bindingPath,
+  stopHook,
+  unbindPending,
+  unbindRun,
+  unbindSession,
+} from "../core/run-hook.js";
+import {
+  HOOK_INSTALL_SCOPES,
+  HOOK_PROVIDERS,
+  type HookInstallScope,
+  type HookProvider,
+  hookStanza,
+  mergeHook,
+  providerByCommand,
+} from "../core/run-hook-providers.js";
+import { assistStop, pairHook } from "../core/hook-pairing.js";
+import { clearHookHealth, hookOverview, recordDelivery, type HookFailure } from "../core/hook-health.js";
 import { shellQuote } from "../core/run-driver.js";
 import { scopeLabel } from "../core/run-store.js";
 import { editTarget } from "../core/telemetry/collection/statusline.js";
@@ -49,12 +73,25 @@ ${Object.values(HOOK_PROVIDERS)
   .map((provider) => `  ${provider.name.padEnd(8)} ${provider.label}, ${provider.event} hook: staple run hook ${provider.command}`)
   .join("\n")}
 
-  run hook install <provider> [--print] [--user | --project | --local]
+  run hook status [provider] [--user | --project | --local] [--check]
+              show configuration and provider delivery. --check tests the adapter offline.
+  run hook clear <provider>   clear delivery timestamps and errors, keeping session choices and pairings
+  run hook pair <ticket> [--provider claude|codex] [--session ID | --code CODE] [--remind]
+              after a verified assist event, link this session to your current attempt
+              for 24 hours. --remind prompts for missing checkpoints on stop.
+  run hook unpair [--provider claude|codex] [--session ID | --code CODE]
+              end the pairing immediately without changing history or run ownership
+  run hook remove <provider> --user|--project|--local [--yes]
+              preview removal of a managed entry. --yes applies it with a backup.
+  run hook install <provider> [--observe | --assist] [--print] [--user | --project | --local]
               print the settings stanza that installs the hook (the default),
               or add it to the user's, the project's or (claude) the project's
               local settings file, every other setting kept (a backup goes to
               <staple home>/backups/hooks/). --print with a scope prints the
-              file as it would be written. Installing twice changes nothing.
+              managed stanza only for --observe or --assist, otherwise the merged file.
+              Installing twice changes nothing.
+              --observe records delivery only. --assist enables explicit pairing
+              for Claude and Codex. Neither mode drives an Autopilot run.
               --staple CMD: the staple command the hook runs (default: staple)
               --dir DIR: the project for --project/--local (default: here)
   run hook bind [--run <run-id>] [--session <id>] [--provider <provider>]
@@ -81,7 +118,7 @@ A person ends the whole thing at any time with "staple run stop" (or the UI's
 Stop): the next stop hook then lets the session stop and says why.
 
   --actor A        who acts (bind without --run); else $STAPLE_AGENT, else $USER
-  --json           bind/unbind/install: the result as JSON`;
+  --json           machine-readable output for setup, status and session commands`;
 
 export function runHookCommand(rest: string[]): void {
   const verb = rest[0];
@@ -100,6 +137,12 @@ export function runHookCommand(rest: string[]): void {
       run: { type: "string" },
       session: { type: "string" },
       provider: { type: "string" },
+      remind: { type: "boolean" },
+      code: { type: "string" },
+      observe: { type: "boolean" },
+      assist: { type: "boolean" },
+      yes: { type: "boolean" },
+      check: { type: "boolean" },
       print: { type: "boolean" },
       user: { type: "boolean" },
       project: { type: "boolean" },
@@ -110,13 +153,60 @@ export function runHookCommand(rest: string[]): void {
   });
   const [sub, target] = positionals;
   if (values.help === true || sub === undefined || sub === "help") return console.log(HOOK_HELP);
-  if (sub === "install") return install(target, values);
-  if (sub !== "bind" && sub !== "unbind") {
-    throw new StapleError("validation", `Unknown run hook command "${sub}". Use: install, bind, unbind, ${HOOK_VERBS.join(", ")} (staple run hook --help)`);
+  if (sub === "status") {
+    const scopes = HOOK_INSTALL_SCOPES.filter((scope) => values[scope]);
+    if (scopes.length > 1) throw new StapleError("validation", "Select one scope.");
+    const providers = hookOverview(resolve(values.dir ?? process.cwd()), scopes[0], values.check, target ? providerNamed(target) : undefined);
+    if (values.json) return console.log(JSON.stringify({ providers }));
+    for (const row of providers) {
+      console.log(`${row.label} (${row.scope}, ${row.event}) — ${row.state}. Trust unknown. Pairing ${row.pairing ? "supported" : "unavailable"}.`);
+      for (const session of row.sessions)
+        console.log(`  …${session.code}  ${session.seen}  ${session.paired ? "paired" : "unpaired"}${session.reminders ? " · reminders on" : ""}`);
+      console.log(
+        `  Last ${row.deliveryScope} delivery ${row.lastDelivery ?? "never"}. Last error ${row.lastError ?? "none"}.${row.check ? " Offline check " + row.check + "." : ""} ${row.next}`,
+      );
+    }
+    return;
+  }
+  if (sub === "clear") {
+    const provider = providerNamed(target ?? "");
+    clearHookHealth(provider);
+    return console.log(values.json ? JSON.stringify({ cleared: provider.name }) : "Delivery log cleared. Session choices and pairings are unchanged.");
+  }
+  if (sub === "install" || sub === "remove") return install(target, values, sub === "remove");
+  if (!["bind", "unbind", "pair", "unpair"].includes(sub)) {
+    throw new StapleError(
+      "validation",
+      `Unknown run hook command "${sub}". Use: status, clear, install, remove, pair, unpair, bind, unbind, ${HOOK_VERBS.join(", ")} (staple run hook --help)`,
+    );
   }
   const provider = providerNamed(values.provider ?? "claude");
   const session = (values.session ?? (provider.sessionEnv === null ? "" : (process.env[provider.sessionEnv] ?? ""))).trim();
 
+  if (sub === "pair" || sub === "unpair") {
+    if (!["claude", "codex"].includes(provider.name)) throw new StapleError("validation", "Only Claude Code and Codex support task pairing.");
+    if (sub === "pair" && !target) throw new StapleError("validation", "Give a ticket to pair.");
+    if (values.session && values.code) throw new StapleError("validation", "Select one session.");
+    const result = pairHook(
+      provider,
+      { session: values.code ? undefined : session, code: values.code },
+      sub === "pair"
+        ? {
+            store: resolveWorkspace({ db: values.db, ws: values.ws }).store,
+            ref: target!,
+            actor: values.actor ?? process.env.STAPLE_AGENT ?? process.env.USER ?? "user",
+            remind: !!values.remind,
+          }
+        : undefined,
+    );
+    return console.log(
+      values.json
+        ? JSON.stringify(result)
+        : result.paired
+          ? `Paired …${result.code} to ${target}. Reminders ${result.reminders ? "on" : "off"}.`
+          : "Session unpaired.",
+    );
+  }
   if (sub === "unbind" && values.run !== undefined) {
     const run = resolveWorkspace({ db: values.db, ws: values.ws }).store.runs().get(values.run);
     const removed = unbindRun(run.id);
@@ -138,7 +228,9 @@ export function runHookCommand(rest: string[]): void {
   if (session === "") {
     const pending = bindPending({ store: opened.store, run, provider: provider.name, cwd: process.cwd() });
     if (values.json) return console.log(JSON.stringify({ ...pending, session: null, pending: true }));
-    console.log(`pending: the next ${provider.label} stop in ${pending.cwd} binds its session to run ${run.id} (${run.actor} over ${scopeLabel(run.scope)}), until ${pending.expiresAt}`);
+    console.log(
+      `pending: the next ${provider.label} stop in ${pending.cwd} binds its session to run ${run.id} (${run.actor} over ${scopeLabel(run.scope)}), until ${pending.expiresAt}`,
+    );
     console.log(`  end your turn now: the ${provider.command} hook claims it and hands this session the run's tickets (${showHook} shows the hook)`);
     return;
   }
@@ -150,7 +242,8 @@ export function runHookCommand(rest: string[]): void {
 
 function providerNamed(name: string): HookProvider {
   const provider = HOOK_PROVIDERS[name];
-  if (!provider) throw new StapleError("validation", `Unknown hook provider "${name}"; one of: ${PROVIDER_NAMES.join(", ")}.`);
+  if (!provider || !Object.hasOwn(HOOK_PROVIDERS, name))
+    throw new StapleError("validation", `Unknown hook provider "${name}"; one of: ${PROVIDER_NAMES.join(", ")}.`);
   return provider;
 }
 
@@ -158,30 +251,70 @@ function providerNamed(name: string): HookProvider {
 
 function runStopHook(provider: HookProvider, rest: string[]): void {
   let verdict: HookVerdict;
+  let delivered = false;
+  let stage: HookFailure = "options";
+  let id: string | undefined;
   try {
-    const { values } = parseArgs({ args: rest, options: { "max-repeats": { type: "string" }, "max-blocks": { type: "string" } } });
+    const { values } = parseArgs({
+      args: rest,
+      options: { observe: { type: "string" }, assist: { type: "string" }, "max-repeats": { type: "string" }, "max-blocks": { type: "string" } },
+    });
     const limits = {
       maxRepeats: positiveInteger(values["max-repeats"], "--max-repeats") ?? DEFAULT_MAX_REPEATS,
       maxBlocks: positiveInteger(values["max-blocks"], "--max-blocks") ?? DEFAULT_MAX_BLOCKS,
     };
+    id = values.observe ?? values.assist;
+    if (values.assist !== undefined && values.observe !== undefined) throw new Error("Select one mode.");
+    if (id !== undefined && !installation(provider, id, values.observe !== undefined ? "observe" : "assist")) {
+      process.stdout.write(provider.render({ action: "allow", why: "unbound", message: null }).stdout);
+      return;
+    }
+    stage = "payload";
     const payload = readPayload();
     const event = provider.parse(payload, process.env);
-    verdict =
-      event === null
-        ? { action: "allow", why: "unbound", message: null }
-        : stopHook({
-            provider: provider.name,
-            event,
-            limits,
-            env: process.env,
-            open: (db) => {
-              const { store } = openWorkspace(db);
-              return { store, runs: store.runs() };
-            },
-          });
+    // Legacy parsing accepts a missing event tag. Diagnostics need evidence of a real stop.
+    const tagged = payload.hook_event_name === provider.event ||
+      (provider.name === "copilot" && (payload.hook_event_name === "Stop" ||
+        (typeof payload.stopReason === "string" && typeof payload.sessionId === "string")));
+    delivered = tagged && !!event?.session && [payload.session_id, payload.sessionId, payload.conversation_id].includes(event.session);
+    if (values.assist !== undefined) {
+      const exported = provider.sessionEnv && process.env[provider.sessionEnv]?.trim();
+      delivered =
+        delivered &&
+        (!exported || exported === event?.session) &&
+        typeof payload.stop_hook_active === "boolean" &&
+        payload.agent_id == null &&
+        payload.hook_event_name === provider.event &&
+        payload.session_id === event?.session &&
+        !event?.subagent &&
+        !process.env.STAPLE_RUN_TICKET;
+    }
+    if (values.assist && delivered && event) {
+      stage = "pairing";
+      verdict = assistStop(provider, values.assist, event, limits, payload.model);
+    } else if (event === null || id !== undefined) {
+      verdict = { action: "allow", why: "unbound", message: null };
+    } else {
+      stage = "run";
+      verdict = stopHook({
+        provider: provider.name,
+        event,
+        limits,
+        env: process.env,
+        open: (db) => {
+          const { store } = openWorkspace(db);
+          return { store, runs: store.runs() };
+        },
+      });
+    }
   } catch (error) {
-    verdict = { action: "allow", why: "error", message: `staple run hook ${provider.command} failed, so the session may stop: ${(error as Error).message}` };
+    verdict = {
+      action: "allow",
+      why: "error",
+      message: `staple run hook ${provider.command} failed, so the session may stop: ${id || stage === "payload" ? "check hook status" : (error as Error).message}`,
+    };
   }
+  if (delivered || verdict.why === "error") recordDelivery(provider, id, verdict.why === "error" ? stage : undefined);
   const output = provider.render(verdict);
   process.stdout.write(output.stdout);
   process.exitCode = output.exitCode;
@@ -193,21 +326,44 @@ function readPayload(): Record<string, unknown> {
   const text = readFileSync(0, "utf8").trim();
   if (text === "") return {};
   const parsed = JSON.parse(text) as unknown;
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new StapleError("validation", "The hook payload on stdin is not a JSON object.");
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    throw new StapleError("validation", "The hook payload on stdin is not a JSON object.");
   return parsed as Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------- install
 
-function install(name: string | undefined, values: { print?: boolean; user?: boolean; project?: boolean; local?: boolean; staple?: string; dir?: string; json?: boolean }): void {
+function install(
+  name: string | undefined,
+  values: {
+    observe?: boolean;
+    assist?: boolean;
+    yes?: boolean;
+    print?: boolean;
+    user?: boolean;
+    project?: boolean;
+    local?: boolean;
+    staple?: string;
+    dir?: string;
+    json?: boolean;
+  },
+  remove: boolean,
+): void {
   if (name === undefined) throw new StapleError("validation", `run hook install needs a provider: ${PROVIDER_NAMES.join(", ")}.`);
   const provider = providerNamed(name);
   const scopes = HOOK_INSTALL_SCOPES.filter((scope) => values[scope] === true);
   if (scopes.length > 1) throw new StapleError("validation", "Pick one of --user, --project and --local.");
-  const command = `${commandWord(values.staple ?? "staple")} run hook ${provider.command}`;
+  if (remove && (values.observe || values.assist)) throw new StapleError("validation", "Removal selects the managed entry by scope. Omit mode flags.");
+  if (values.assist && (values.observe || !["claude", "codex"].includes(name)))
+    throw new StapleError("validation", "Use --assist alone with claude or codex.");
+  const mode = values.observe ? "observe" : values.assist ? "assist" : null;
+  let id = randomBytes(16).toString("hex");
+  let command = `${commandWord(values.staple ?? "staple")} run hook ${provider.command}`;
+  if (mode) command += ` --${mode} ${id}`;
   const scope: HookInstallScope | undefined = scopes[0];
 
   if (scope === undefined) {
+    if (remove) throw new StapleError("validation", "Select the installation scope to remove.");
     const stanza = hookStanza(provider, command);
     if (values.json) return console.log(JSON.stringify({ provider: provider.name, command, stanza, path: null, action: "print" }));
     return console.log(JSON.stringify(stanza, null, 2));
@@ -223,32 +379,70 @@ function install(name: string | undefined, values: { print?: boolean; user?: boo
     let parsed: unknown;
     try {
       parsed = text.trim() === "" ? {} : JSON.parse(text);
-    } catch (error) {
-      throw new StapleError("validation", `${target.path} is not valid JSON (${(error as Error).message}); nothing was written.`);
+    } catch {
+      throw new StapleError("validation", `${target.path} is not valid JSON; nothing was written.`);
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new StapleError("validation", `${target.path} does not hold a JSON object; nothing was written.`);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      throw new StapleError("validation", `${target.path} does not hold a JSON object; nothing was written.`);
     settings = parsed as Record<string, unknown>;
   }
-  const merged = mergeHook(provider, settings, command);
+  const existing = managedEntry(provider, path, settings);
+  if (remove) {
+    if (!existing || !values.yes || values.print) {
+      const action = existing ? "would_remove" : "absent";
+      return console.log(
+        values.json ? JSON.stringify({ provider: name, action }) : existing ? "Would remove the managed hook. Pass --yes to apply." : "No managed entry.",
+      );
+    }
+    existing.remove();
+  } else if (existing) {
+    if (mode !== existing.mode) throw new StapleError("conflict", "Remove the managed hook before changing modes.");
+    command = command.replace(id, existing.id);
+    id = existing.id;
+  }
+  const merged = remove ? settings : existing ? null : mergeHook(provider, settings, command);
+  if (mode && !existing && !merged) throw new StapleError("conflict", "An existing stop hook needs manual review before enabling a second mode.");
   const text = `${JSON.stringify(merged ?? settings, null, 2)}\n`;
   if (values.print === true) {
-    if (values.json) return console.log(JSON.stringify({ provider: provider.name, command, path: target.path, action: merged === null ? "already_installed" : "would_install", settings: merged ?? settings }));
-    return console.log(text.trimEnd());
+    // Managed setup is often previewed in an agent shell. Never dump unrelated settings.
+    const preview = mode ? hookStanza(provider, command) : merged ?? settings;
+    if (values.json)
+      return console.log(
+        JSON.stringify({
+          provider: provider.name,
+          command,
+          path: target.path,
+          action: merged === null ? "already_installed" : "would_install",
+          settings: preview,
+        }),
+      );
+    return console.log(JSON.stringify(preview, null, 2));
   }
   if (merged === null) {
-    if (values.json) return console.log(JSON.stringify({ provider: provider.name, command, path: target.path, action: "already_installed", backup: null }));
+    if (values.json)
+      return console.log(JSON.stringify({ provider: provider.name, command, path: target.path, action: "already_installed", backup: null }));
     return console.log(`already installed: ${target.path} runs "staple run hook ${provider.command}"`);
   }
   let backup: string | null = null;
-  let mode = 0o644;
+  let fileMode = 0o644;
   if (existsSync(target.path)) {
-    mode = statSync(target.path).mode & 0o777;
+    fileMode = statSync(target.path).mode & 0o777;
     const dir = join(stapleHome(), "backups", "hooks");
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     backup = join(dir, `${nowIso().replace(/[:.]/g, "-")}-${provider.name}-${scope}-${basename(target.path)}`);
     copyFileSync(target.path, backup);
   }
-  writeFileAtomic(target.path, text, { mode });
+  if (!remove && mode) rememberInstall(provider, id, mode, path, provider.entry(command));
+  try {
+    writeFileAtomic(target.path, text, { mode: fileMode });
+  } catch (error) {
+    if (!remove && mode) forgetInstall(id);
+    throw error;
+  }
+  if (remove && existing) {
+    forgetInstall(existing.id);
+    return console.log(values.json ? JSON.stringify({ provider: name, action: "removed", backup }) : "Managed hook removed.");
+  }
   if (values.json) return console.log(JSON.stringify({ provider: provider.name, command, path: target.path, action: "installed", backup }));
   console.log(`installed: ${target.path} now runs "${command}" on ${provider.event}${backup ? ` (backup ${backup})` : ""}`);
 }

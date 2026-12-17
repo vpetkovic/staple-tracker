@@ -45,6 +45,13 @@ Staple holds the holder to it, through the CLI and MCP alike:
   `release --if-stale`. A person who claimed the ticket through the CLI or MCP is its
   holder and checkpoints like an agent; the web UI's actions are not checked.
 
+### Get a reminder before the session stops
+
+With Claude Code or Codex, [pair the session with the ticket](agent-hooks.md#pair-a-task-and-request-reminders)
+and add `--remind` when pairing. A stop can then prompt the holder for
+a missing, incomplete or behind worklog. The agent still writes the
+checkpoint. If a session dies before the hook runs, use the steps below.
+
 ## 2. See which claims have gone quiet
 
 `staple ls` and `staple show` print how long each claim has been held, and how long

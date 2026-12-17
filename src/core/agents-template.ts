@@ -778,6 +778,12 @@ A run is worked in one of three ways:
 3. **C: these instructions.** No driver and no hook: call
    \`staple run continue --json\` yourself after every ticket you hand on.
 
+If the person enabled an assist hook, check \`staple run hook status\` for
+verified sessions. Pair only a known session to your existing checkout.
+Use \`--remind\` for checkpoint prompts when requested. Never guess a session
+from its directory or check out the task again to attach it. Observation and
+assist hooks leave continuation to the run's usual driver or manual commands.
+
 The rules, whichever way the run is worked:
 
 - **Finish before you ask.** Hand the ticket on (\`staple status ${ref} in_review\`

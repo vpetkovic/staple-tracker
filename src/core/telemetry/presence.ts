@@ -29,7 +29,7 @@ import { stapleHome } from "../../config/home.js";
 import { openDb } from "../db.js";
 import { journalFor, resolveDeviceId } from "../journal.js";
 import { migrateHub } from "../schema.js";
-import { openedHereBy } from "./attempt-records.js";
+import { EFFECTIVE_BINDING, openedHereBy } from "./attempt-records.js";
 import type { PresenceCounts } from "./attempts.js";
 import { assertInTestSandbox } from "../test-sandbox.js";
 
@@ -80,8 +80,8 @@ function ownAttempts(db: DatabaseSync, device: string | null): OwnAttempt[] {
   const role = db.prepare("SELECT 1 FROM pragma_table_info('attempts') WHERE name = 'role'").get() !== undefined ? "COALESCE(a.role, 'worker')" : "'worker'";
   const rows = db
     .prepare(
-      `SELECT a.id, a.device_id, json_extract(a.provider_binding, '$.provider') AS provider,
-              json_extract(a.provider_binding, '$.accountRef') AS account_ref,
+      `SELECT a.id, a.device_id, json_extract(${EFFECTIVE_BINDING}, '$.provider') AS provider,
+              json_extract(${EFFECTIVE_BINDING}, '$.accountRef') AS account_ref,
               (SELECT json_group_array(ref) FROM (
                  SELECT json_extract(a.harness, '$.sessionRef') AS ref
                  UNION

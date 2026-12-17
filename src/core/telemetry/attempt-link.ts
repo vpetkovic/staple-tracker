@@ -54,6 +54,41 @@ function readAttemptAt(path: string, attemptId: string): Reading | null {
   }
 }
 
+function sessionCandidates(home: string, sessionRef: string, account?: { provider: string; accountRef: string }): Candidate[] {
+  let found: Candidate[] = [];
+  const path = join(home, "hub.db");
+  if (existsSync(path)) {
+    const hub = openSqlite(path, { readOnly: true });
+    try {
+      if (hub.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempt_presence'").get()) {
+        const role = hub.prepare("SELECT 1 FROM pragma_table_info('attempt_presence') WHERE name = 'role'").get() !== undefined ? "p.role" : "'worker'";
+        found = (
+          hub
+            .prepare(
+              `SELECT p.attempt_id, w.path, ${role} AS role
+                 FROM attempt_presence p JOIN workspaces w ON w.slug = p.workspace
+                WHERE p.ended_at IS NULL ${account ? "AND p.provider = ? AND p.account_ref = ?" : ""}
+                  AND EXISTS (SELECT 1 FROM json_each(p.session_refs) s WHERE s.value = ?)`,
+            )
+            .all(...(account ? [account.provider, account.accountRef, sessionRef] : [sessionRef])) as Array<{ attempt_id: string; path: string; role: string }>
+        ).map((row) => ({ attemptId: row.attempt_id, path: row.path, role: row.role === "orchestrator" ? "orchestrator" : "worker" }));
+      }
+    } finally {
+      hub.close();
+    }
+  }
+  return found;
+}
+
+/** Session ownership is independent of budget capture. Recheck the cached candidates
+ * against their workspace to exclude ended workers and read-time orphans.
+ * An unreachable candidate still conflicts until we can verify it has ended. */
+export function sessionHasOtherWorker(home: string, sessionRef: string, attemptId: string): boolean {
+  return sessionCandidates(home, sessionRef).some(candidate =>
+    candidate.role === "worker" && candidate.attemptId !== attemptId && readAttemptAt(candidate.path, candidate.attemptId)?.open !== false,
+  );
+}
+
 /** A linker for one ingestion call against the staple home `home`. */
 export function attemptLinkerFor(home: string): AttemptLinker {
   const candidatesByKey = new Map<string, Candidate[]>();
@@ -63,28 +98,7 @@ export function attemptLinkerFor(home: string): AttemptLinker {
     const key = JSON.stringify([provider, accountRef, sessionRef]);
     const cached = candidatesByKey.get(key);
     if (cached) return cached;
-    let found: Candidate[] = [];
-    const path = join(home, "hub.db");
-    if (existsSync(path)) {
-      const hub = openSqlite(path, { readOnly: true });
-      try {
-        if (hub.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempt_presence'").get()) {
-          const role = hub.prepare("SELECT 1 FROM pragma_table_info('attempt_presence') WHERE name = 'role'").get() !== undefined ? "p.role" : "'worker'";
-          found = (
-            hub
-              .prepare(
-                `SELECT p.attempt_id, w.path, ${role} AS role
-                   FROM attempt_presence p JOIN workspaces w ON w.slug = p.workspace
-                  WHERE p.ended_at IS NULL AND p.provider = ? AND p.account_ref = ?
-                    AND EXISTS (SELECT 1 FROM json_each(p.session_refs) s WHERE s.value = ?)`,
-              )
-              .all(provider, accountRef, sessionRef) as Array<{ attempt_id: string; path: string; role: string }>
-          ).map((row) => ({ attemptId: row.attempt_id, path: row.path, role: row.role === "orchestrator" ? "orchestrator" : "worker" }));
-        }
-      } finally {
-        hub.close();
-      }
-    }
+    const found = sessionCandidates(home, sessionRef, { provider, accountRef });
     candidatesByKey.set(key, found);
     return found;
   };

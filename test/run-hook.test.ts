@@ -638,3 +638,199 @@ describe("end to end: a scripted session works a whole scope through the hook", 
     expect(bindingFiles()).toEqual([]);
   });
 });
+
+describe("hook health", () => {
+  it("separates the offline adapter check from delivery and reports all providers without touching a run", () => {
+    const { dir, epic } = workspace(["untouched"]);
+    const id = startAndBind(dir, epic);
+    const report = ok(dir, ["run", "hook", "status", "--check"]);
+    expect(report.providers).toHaveLength(7);
+    for (const row of report.providers) {
+      expect(row).toMatchObject({ check: "passed", state: "absent", lastDelivery: null, trust: "unknown" });
+      expect(row.next).toBeTruthy();
+    }
+    expect(runOf(dir, id).tickets).toEqual([]);
+    expect(JSON.stringify(report)).not.toContain(home);
+  });
+
+  it("reports invalid settings and records only redacted real deliveries and errors", () => {
+    const custom = join(home, "custom");
+    mkdirSync(custom);
+    const options = { env: { CLAUDE_CONFIG_DIR: custom } };
+    const status = () => ok(home, ["run", "hook", "status", "claude"], options).providers[0];
+    writeFileSync(join(custom, "settings.json"), "{private-data");
+    expect(status().state).toBe("invalid");
+    writeFileSync(join(custom, "settings.json"), "{}");
+    ok(home, ["run", "hook", "install", "claude", "--user"], options);
+    expect(status().state).toBe("unverified");
+    cli(home, ["run", "hook", "claude-stop"], { ...options, input: JSON.stringify(SAMPLE) });
+    expect(status()).toMatchObject({ state: "observed", lastDelivery: expect.any(String) });
+    cli(home, ["run", "hook", "claude-stop"], { ...options, input: "{private-data" });
+    const report = status();
+    expect(report.lastError).toBeTruthy();
+    expect(report.errorKind).toBe("payload");
+    expect(report.next).toContain("payload");
+    expect(JSON.stringify(report)).not.toMatch(/abc123|private-data|transcript|assistant_message/);
+    ok(home, ["run", "hook", "clear", "claude"], options);
+    expect(status()).toMatchObject({ lastDelivery: null, lastError: null });
+  });
+});
+
+describe("managed setup", () => {
+  it("refuses to touch an edited mode with a managed receipt", () => {
+    const args = ["run", "hook", "install", "codex", "--user", "--assist"];
+    const { path } = ok(home, args);
+    const edited = readFileSync(path, "utf8").replace("--assist", "--edited");
+    writeFileSync(path, edited);
+    expect(cli(home, ["run", "hook", "remove", "codex", "--user", "--yes"]).status).toBe(4);
+    expect(cli(home, args).status).toBe(4);
+    expect(readFileSync(path, "utf8")).toBe(edited);
+  });
+
+  it.each(["--observe", "--assist"])("requires a documented event to register delivery for %s", (mode) => {
+    const { command } = ok(home, ["run", "hook", "install", "claude", "--user", mode]);
+    const input = JSON.stringify({ session_id: "minimal", ...(mode === "--assist" ? { hook_event_name: "Stop" } : {}) });
+    cli(home, command.split(" ").slice(1), { input });
+    const row = ok(home, ["run", "hook", "status", "claude"]).providers[0];
+    expect(row.lastDelivery).toBeNull();
+    expect(row.sessions).toEqual([]);
+  });
+
+  it("previews a managed stanza without printing unrelated private settings", () => {
+    mkdirSync(join(home, ".claude"));
+    const file = join(home, ".claude", "settings.json");
+    const original = JSON.stringify({ env: { DEMO: "private-setting" } });
+    writeFileSync(file, original);
+    const args = ["run", "hook", "install", "claude", "--user", "--observe", "--print"];
+    for (const extra of [[], ["--json"]]) {
+      const { stdout } = cli(home, [...args, ...extra]);
+      expect(stdout).toContain("claude-stop");
+      expect(stdout).not.toContain("private-setting");
+    }
+    expect(readFileSync(file, "utf8")).toBe(original);
+  });
+
+  it("recognizes a manual stop hook with limits and refuses a competing observer", () => {
+    mkdirSync(join(home, ".claude"));
+    const file = join(home, ".claude", "settings.json");
+    const command = "'/opt/my staple' run hook claude-stop --max-blocks 1 --max-repeats=2";
+    const original = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } });
+    writeFileSync(file, original);
+    expect(ok(home, ["run","hook","status","claude"]).providers[0].mode).toBe("autopilot");
+    expect(cli(home, ["run","hook","install","claude","--observe","--user"]).status).toBe(4);
+    expect(readFileSync(file, "utf8")).toBe(original);
+  });
+
+  it("ignores a Stop that contradicts the exported Claude session", () => {
+    const args = ok(home, ["run","hook","install","claude","--assist","--user"]).command.split(" ").slice(4);
+    claudeStop(home, {}, { args, env: { CLAUDE_CODE_SESSION_ID: "other" } });
+    expect(ok(home, ["run","hook","status","claude"]).providers[0].sessions).toEqual([]);
+  });
+
+  it("observes without advancing a bound run and removes only the unchanged entry", () => {
+    const { dir, epic } = workspace(["untouched"]);
+    const run = startAndBind(dir, epic);
+    const args = ["run", "hook", "install", "claude", "--observe"];
+    expect(ok(dir, args).action).toBe("print");
+    const installed = ok(dir, [...args, "--user"]);
+    expect(ok(dir, [...args, "--user"]).action).toBe("already_installed");
+    const hook = installed.command.split(" ").slice(4);
+    expect(claudeStop(dir, {}, { args: hook }).answer).toBeNull();
+    expect(runOf(dir, run).tickets).toEqual([]);
+    expect(ok(dir, ["run","hook","status","claude"]).providers[0]).toMatchObject({ state: "observed", mode: "observe" });
+    const updated = JSON.parse(readFileSync(installed.path, "utf8"));
+    updated.hooks.Stop.push({ manual: true });
+    updated.extra = 1;
+    writeFileSync(installed.path, JSON.stringify(updated));
+    const remove = ["run", "hook", "remove", "claude", "--user"];
+    expect(ok(dir, remove).action).toBe("would_remove");
+    expect(ok(dir, [...remove, "--yes"]).action).toBe("removed");
+    expect(JSON.parse(readFileSync(installed.path, "utf8"))).toEqual({ hooks: { Stop: [{manual:true}] }, extra: 1 });
+    expect(ok(dir, [...remove, "--yes"]).action).toBe("absent");
+  });
+
+  it("leaves manual and edited hooks alone and keeps install consent explicit", () => {
+    const args = ["run", "hook", "install", "codex", "--user"];
+    const manual = ok(home, args);
+    expect(cli(home, [...args, "--assist"]).status).not.toBe(0);
+    expect(ok(home, ["run","hook","remove","codex","--user","--yes"]).action).toBe("absent");
+    expect(readFileSync(manual.path,"utf8")).toContain("codex-stop");
+    const managed = ok(home, ["run","hook","install","claude","--user","--assist"]);
+    const edited = readFileSync(managed.path,"utf8").replace('"timeout": 60','"timeout": 10');
+    writeFileSync(managed.path, edited);
+    expect(cli(home, ["run","hook","remove","claude","--user","--yes"]).status).not.toBe(0);
+    expect(readFileSync(managed.path,"utf8")).toBe(edited);
+  });
+});
+
+describe("assisted checkpoint", () => {
+  it("pairs only after real delivery and bounds prompts without changing the claim", () => {
+    const { dir, refs: [ref] } = workspace(["task"]);
+    ok(dir, ["checkout", ref!]);
+    const args = ok(dir, ["run","hook","install","claude","--assist","--user"]).command.split(" ").slice(4);
+    const pair = ["run","hook","pair",ref!,"--remind"];
+    const options = { env: { CLAUDE_CODE_SESSION_ID: "sess-1" } };
+    expect(cli(dir, pair, options).status).not.toBe(0);
+    expect(claudeStop(dir, {}, { args }).answer).toBeNull();
+    const report = ok(dir, pair, options);
+    expect(report).toMatchObject({ attached: true, reminders: true });
+    expect(JSON.stringify(report)).not.toContain("sess-1");
+    expect(ok(dir, pair, options).attached).toBe(false);
+    expect(claudeStop(dir, { agent_id: "sub" }, { args }).answer).toBeNull();
+    expect(claudeStop(dir, {}, { args, env: { STAPLE_RUN_TICKET: ref! } }).answer).toBeNull();
+    expect(claudeStop(dir, {}, { args }).answer?.reason).toContain("staple checkpoint");
+    expect(claudeStop(dir, { stop_hook_active: true }, { args }).answer?.decision).toBe("block");
+    expect(claudeStop(dir, { stop_hook_active: true }, { args }).answer).toBeNull();
+    checkpoint(dir, ref!);
+    expect(claudeStop(dir, {}, { args }).answer).toBeNull();
+    const shown = ok(dir, ["show", ref!]);
+    expect(shown.attempts.count).toBe(1);
+    expect(shown.issue.checkoutAgent).toBe(ACTOR);
+    ok(dir, ["release",ref!]);
+    ok(dir, ["checkout",ref!]);
+    expect(claudeStop(dir, {}, { args }).answer).toBeNull();
+    expect(ok(dir, ["show",ref!]).attempts.count).toBe(2);
+  });
+
+  it("keeps reminders opt-in and invalidates late calls after unpair", () => {
+    const { dir, refs: [ref] } = workspace(["task"]);
+    ok(dir, ["checkout",ref!]);
+    const args = ok(dir, ["run","hook","install","claude","--assist","--user"]).command.split(" ").slice(4);
+    const pair = ["run","hook","pair",ref!,"--session","sess-1"];
+    claudeStop(dir, {}, {args});
+    expect(ok(dir, pair).reminders).toBe(false);
+    expect(claudeStop(dir, {}, {args}).answer).toBeNull();
+    ok(dir, [...pair,"--remind"]);
+    ok(dir, ["run","hook","unpair","--session","sess-1"]);
+    expect(claudeStop(dir, {}, {args}).answer).toBeNull();
+  });
+});
+
+describe("Codex pairing", () => {
+  it("requires an explicit choice between sessions in one directory and ignores unknown events", () => {
+    const { dir, refs: [ref] } = workspace(["task"]);
+    ok(dir, ["checkout",ref!]);
+    const install = ok(dir, ["run","hook","install","codex","--user","--assist"]);
+    const status = () => ok(dir, ["run","hook","status","codex"]).providers[0];
+    expect(status().next).toContain("/hooks");
+    const stop = (session: string, event = "Stop") => cli(dir, install.command.split(" ").slice(1), {
+      input: JSON.stringify({ ...SAMPLE, cwd: dir, session_id: session, hook_event_name: event })
+    }).stdout;
+    stop("wrong","Other");
+    expect(status().sessions).toEqual([]);
+    stop("same-dir-one");
+    const chosen = status().sessions[0].code;
+    stop("same-dir-two");
+    expect(status()).toMatchObject({state:"ambiguous",trust:"unknown"});
+    const args = ["run","hook","pair",ref!,"--provider","codex","--remind"];
+    expect(cli(dir,args).status).not.toBe(0);
+    expect(ok(dir,[...args,"--code",chosen]).attached).toBe(true);
+    expect(stop("same-dir-two")).toBe("");
+    expect(stop("same-dir-one")).toContain("checkpoint");
+    expect(status().state).toBe("bound");
+    expect(JSON.stringify(status())).not.toContain("same-dir");
+    ok(dir, ["run","hook","remove","codex","--user","--yes"]);
+    expect(stop("same-dir-one")).not.toContain("checkpoint");
+    expect(status().sessions).toEqual([]);
+  });
+});

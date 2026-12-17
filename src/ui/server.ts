@@ -54,6 +54,8 @@ import { sanitizeSvg } from "../core/svg-sanitize.js";
 import { MILESTONE_KIND, assertNotReservedActor } from "../core/milestones.js";
 import type { CriterionVerdict } from "../core/milestone-goal.js";
 import { readStoredRepositoryId } from "../core/repo-identity.js";
+import { taskSession } from "../core/hook-pairing.js";
+import { hookOverview } from "../core/hook-health.js";
 import { readAcpUsage } from "../core/telemetry/acp-usage.js";
 import { readBudget } from "../core/telemetry/read-budget.js";
 import { forgetBudgetSamples } from "../core/telemetry/budget-forget.js";
@@ -1617,7 +1619,9 @@ export function startUiServer(options: UiOptions): UiHandle {
   function runEntry(h: StoreHandle, status: RunStatus): Record<string, unknown> {
     const { scope } = status.run;
     const scopeProgress = scope.kind === "queue" ? null : h.store.queue().scopeProgress(scope.issueId);
-    return { workspace: h.slug, ...status, ...runReferences(h.store, status), scopeProgress };
+    const ticket = status.run.tickets.find(t => t.outcome === null);
+    const agentSession = ticket ? taskSession(h.store, ticket.issueId, status.run.id) : undefined;
+    return { workspace: h.slug, ...status, ...runReferences(h.store, status), scopeProgress, agentSession };
   }
 
   /**
@@ -1714,6 +1718,7 @@ export function startUiServer(options: UiOptions): UiHandle {
       // Additive: the Analytics tab's whole payload, from the one store
       // method get_task also spreads, so the two cannot drift.
       ...handle.store.detailTiming(context.issue.id),
+      agentSession: taskSession(handle.store, context.issue.id),
       attempts: handle.store.attemptSummary(context.issue.id),
       orchestration: handle.store.orchestrationSummary(context.issue.id),
       planSummary: handle.store.planSummary(context.issue.id),
@@ -2807,7 +2812,8 @@ export function startUiServer(options: UiOptions): UiHandle {
        * here reads or writes a workspace, and nothing replicates.
        */
       if (url.pathname === "/api/budget/collection") {
-        json(res, 200, budgetCollectionStatus({ home: stapleHome() }));
+        const hooks = hookOverview(process.cwd()).map(({ sessions, ...row }) => ({ ...row, sessionCount: sessions.length }));
+        json(res, 200, { ...budgetCollectionStatus({ home: stapleHome() }), hooks });
         return;
       }
       /**

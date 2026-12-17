@@ -8,6 +8,7 @@ import { Check, ChevronLeft, TriangleAlert, X } from "lucide-react";
 import { useState } from "react";
 import { PauseResumeButton, RunStatePill, StopRunButton } from "@/components/autopilot/RunParts";
 import { issueOf, RefText, TicketChip } from "@/components/ticket/TicketChip";
+import { AgentSessionStatus } from "@/components/AgentSessionStatus";
 import { Button } from "@/components/ui/button";
 import { CriterionRow } from "@/detail/MilestoneGoal";
 import { attentionLabel, stopAttention } from "@/lib/run-stops";
@@ -364,6 +365,7 @@ export function RunDetail({
       <BackLink onBack={onBack} />
       <Header entry={entry} showWorkspace={showWorkspace} open={open} />
       {live ? <LiveNow entry={entry} open={open} now={now} /> : <EndedNow entry={entry} open={open} now={now} />}
+      {entry.agentSession ? <AgentSessionStatus session={entry.agentSession} /> : null}
       <StatTiles entry={entry} now={now} />
       <GoalBlock entry={entry} now={now} />
       <div className="flex flex-col gap-2">

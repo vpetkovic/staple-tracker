@@ -121,7 +121,8 @@ describe("GET /api/runs", () => {
     const { runId, epic, taken } = liveRun("reader");
     const entry = (await runs()).find((candidate) => candidate.run.id === runId)!;
     expect(entry).toBeDefined();
-    expect(Object.keys(entry).sort()).toEqual(["decision", "driver", "facts", "goal", "instructionsChanged", "issues", "run", "scopeProgress", "title", "workspace"]);
+    expect(Object.keys(entry).sort()).toEqual(["agentSession", "decision", "driver", "facts", "goal", "instructionsChanged", "issues", "run", "scopeProgress", "title", "workspace"]);
+    expect(entry).toMatchObject({ agentSession: { state: "unpaired", checkpoint: "missing", ref: taken, reminders: false } });
     // Named after its scope, and every issue it names with its status and title (core/run-references.ts).
     expect(entry.title).toBe("reader epic");
     expect(entry.issues.find((issue) => issue.identifier === taken)).toMatchObject({ title: expect.stringMatching(/^reader child /), category: "active" });

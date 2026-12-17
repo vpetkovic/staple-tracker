@@ -37,6 +37,7 @@ import {
 import type { BindingSourceFlag, KnownBinding, PlanStep } from "@/lib/telemetry-types";
 import { cn } from "@/lib/utils";
 import { DestructiveConfirm, InlineError } from "./form/primitives";
+import { HookHealthGroup } from "./HookHealthGroup";
 import { CONTROL, Details, EmptyState, Facts, ICON_BUTTON, Notice, PageGroup, Row, Rows, StateChip, TAP, type Tone } from "./page/blocks";
 import {
   createTelemetryController,
@@ -406,6 +407,8 @@ export function TelemetryPanel({ view, on }: { view: TelemetryView; on: Telemetr
           </Details>
         ) : null}
       </PageGroup>
+
+      {status.hooks && <HookHealthGroup hooks={status.hooks} />}
 
       <PageGroup title="Automatic collection" data-testid="telemetry-automatic">
         <Rows>

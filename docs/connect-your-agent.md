@@ -150,19 +150,18 @@ contains no Workshop paths or machine-specific configuration.
 
 ### When to use hooks
 
-Use a native hook for a specific event the agent reliably emits. A bound
-[Autopilot stop hook](runs.md#2-choose-how-it-is-driven) asks Staple whether
-to continue at the end of a turn, even when the agent forgets to ask.
-Staple supports Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot CLI,
-Factory Droid and Qwen Code. Preview a hook with
-`staple run hook install gemini --print`.
+Keep repository instructions and skills for decisions about the work.
+If your client can report the end of a turn, an optional hook can also
+check for a missing checkpoint or drive a bound [Autopilot run](runs.md).
+A crash can bypass the hook, so keep writing checkpoints as you work.
 
-A stop event can mean the agent needs input. It does not prove the work is
-complete or reveal how much quota remains. Hooks also depend on installation,
-trust and session binding. A crash can bypass the hook, and an error lets
-the session stop. Use ACP events for measurements, keep claim and checkpoint
-checks in Staple, and use repository instructions and skills for decisions
-and for clients without hooks.
+### Check hook delivery and pair a task
+
+Open **Settings → Usage → Agent hooks** to see the last delivery.
+Run `staple run hook status --check` to test the adapters offline.
+End a real turn to verify delivery.
+Follow [Agent hooks](agent-hooks.md) to choose a mode, pair Claude Code
+or Codex with a ticket you already hold, or remove an installation.
 
 ## 4. Check it works
 
