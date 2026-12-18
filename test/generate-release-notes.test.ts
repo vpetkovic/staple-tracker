@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_ANTHROPIC_EFFORT,
+  DEFAULT_ANTHROPIC_MODEL,
   assembleReleaseNotes,
   buildReleaseHeader,
   buildSummaryInput,
@@ -15,6 +17,11 @@ import {
 } from "../scripts/generate-release-notes.mjs";
 
 describe("release notes generation", () => {
+  it("defaults to Claude Sonnet 5.5 at medium effort", () => {
+    expect(DEFAULT_ANTHROPIC_MODEL).toBe("claude-sonnet-5-5");
+    expect(DEFAULT_ANTHROPIC_EFFORT).toBe("medium");
+  });
+
   it("extracts PR numbers from both squash commits and GitHub merge commits", () => {
     expect(extractPullRequestNumber("feat(mcp): close CLI parity gaps (#402)")).toBe(402);
     expect(

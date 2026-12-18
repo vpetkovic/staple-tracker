@@ -1,4 +1,5 @@
 export const DEFAULT_ANTHROPIC_MODEL: string;
+export const DEFAULT_ANTHROPIC_EFFORT: string;
 export const SUMMARY_INSTRUCTIONS: string;
 
 export interface ReleaseCommit {

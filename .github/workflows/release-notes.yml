@@ -27,10 +27,21 @@ on:
         type: boolean
         default: false
       model:
-        description: "Anthropic model override (optional; defaults to claude-sonnet-4-6)"
+        description: "Anthropic model override (optional; defaults to claude-sonnet-5-5)"
         required: false
         type: string
         default: ""
+      effort:
+        description: "Anthropic reasoning effort (defaults to medium)"
+        required: false
+        type: choice
+        default: "medium"
+        options:
+          - medium
+          - low
+          - high
+          - xhigh
+          - max
 
 concurrency:
   group: release-notes-${{ github.event.release.tag_name || inputs.tag }}
@@ -58,6 +69,7 @@ jobs:
           INPUT_PREVIOUS_TAG: ${{ inputs.previous_tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
           INPUT_MODEL: ${{ inputs.model }}
+          INPUT_EFFORT: ${{ inputs.effort }}
         run: |
           set -euo pipefail
 
@@ -78,11 +90,13 @@ jobs:
             previous_tag=""
             dry_run="false"
             model=""
+            effort="medium"
           else
             tag="${INPUT_TAG}"
             previous_tag="${INPUT_PREVIOUS_TAG}"
             dry_run="${INPUT_DRY_RUN}"
             model="${INPUT_MODEL}"
+            effort="${INPUT_EFFORT}"
           fi
 
           if [[ ! "${tag}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
@@ -98,6 +112,7 @@ jobs:
             echo "previous_tag=${previous_tag}"
             echo "dry_run=${dry_run}"
             echo "model=${model}"
+            echo "effort=${effort}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Checkout
@@ -124,6 +139,7 @@ jobs:
           TARGET_VERSION: ${{ steps.target.outputs.version }}
           PREVIOUS_TAG: ${{ steps.target.outputs.previous_tag }}
           ANTHROPIC_MODEL: ${{ steps.target.outputs.model }}
+          ANTHROPIC_EFFORT: ${{ steps.target.outputs.effort }}
         run: |
           set -euo pipefail
 
@@ -144,6 +160,9 @@ jobs:
           fi
           if [ -n "${ANTHROPIC_MODEL}" ]; then
             args+=(--model "${ANTHROPIC_MODEL}")
+          fi
+          if [ -n "${ANTHROPIC_EFFORT}" ]; then
+            args+=(--effort "${ANTHROPIC_EFFORT}")
           fi
 
           node scripts/generate-release-notes.mjs "${args[@]}"
