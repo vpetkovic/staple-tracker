@@ -26,6 +26,7 @@
 import { holdsLiveOrigin } from "../types.js";
 import { columnSpellingWins } from "./apply.js";
 import { settleAttemptEnd } from "./attempt-ends.js";
+import { coordinationPayload } from "./coordination-fields.js";
 import { withoutNarration } from "./narration.js";
 import { settleRevisionCreate } from "./revision-placement.js";
 import type { RemoteOperation, SnapshotEntity, SnapshotFieldWrite } from "./wire.js";
@@ -122,7 +123,7 @@ export class TailFold {
       // A payload in both spellings keeps the column's (`columnSpellingWins`, `apply.ts`).
       // An orphan end never overwrites a real end, and leaves no provenance when dropped (`attempt-ends.ts`).
       const spelled = columnSpellingWins(payload);
-      const carried = withoutNarration(op.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : spelled);
+      const carried = withoutNarration(op.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : coordinationPayload(op.entity, op.entityId, spelled));
       for (const field of Object.keys(carried)) {
         const other = otherSpelling(field);
         if (other !== field) {

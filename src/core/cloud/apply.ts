@@ -44,7 +44,8 @@
  * dropped"*: this build does not resurrect a newer build's field, but it also
  * cannot delete one, because it never writes a full row.
  */
-import { milestoneTables, typedEdges, writeMilestoneCoordination, writeTypedEdges } from "./coordination.js";
+import { coordinationPayload, typedEdges } from "./coordination-fields.js";
+import { milestoneTables, writeMilestoneCoordination, writeTypedEdges } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
 import { renumberedRanks } from "../milestones.js";
 import { criterionMarkFromValue, criterionMarkPosition, criterionMarkValue } from "../milestone-goal.js";
@@ -636,7 +637,7 @@ export function applyToDatabase(db: DatabaseSync, input: ApplyInput): boolean {
 
   switch (input.entity) {
     case "issue":
-      return applyIssue(db, input);
+      return applyIssue(db, { ...input, payload: coordinationPayload("issue", input.entityId, input.payload) });
     case "comment":
       return applyComment(db, input);
     case "documentRevision":
@@ -2182,7 +2183,8 @@ export function splitDocumentKey(entityId: string): [string, string] {
  */
 function applyRelation(db: DatabaseSync, input: ApplyInput): boolean {
   const blockedBy = input.payload.blockedBy;
-  const typed = typedEdges(input.payload.typed);
+  const typed = typedEdges(input.entityId, input.payload.typed);
+  if ("typed" in input.payload && !typed) return false;
   if (!Array.isArray(blockedBy) && !typed) return false;
   if (!issueExists(db, input.entityId)) throw new ReferentMissing(`issue ${input.entityId}`);
   // Defer the operation as a unit. A foreign endpoint need not be present here.
@@ -2583,6 +2585,7 @@ function applySetting(db: DatabaseSync, input: ApplyInput): boolean {
  * payload naming neither facet is a no-op rather than an eraser.
  */
 function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
+  input = { ...input, payload: coordinationPayload("milestone", input.entityId, input.payload) };
   const members = input.payload.members;
   const hasMembers = Array.isArray(members);
   const hasTarget = "targetDate" in input.payload;

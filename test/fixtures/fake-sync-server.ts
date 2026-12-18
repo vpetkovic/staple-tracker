@@ -48,6 +48,7 @@ import {
 import { countEscapes, parseWork, runWork, serveWork, writeWork } from "../../worker/src/fold-work.js";
 
 import { ORPHAN_END_REASONS, settleAttemptEnd } from "../../src/core/cloud/attempt-ends.js";
+import { coordinationPayload } from "../../src/core/cloud/coordination-fields.js";
 import { withoutNarration } from "../../src/core/cloud/narration.js";
 import { ORIGIN_RELEASING_STATUSES } from "../../src/core/types.js";
 
@@ -1651,7 +1652,7 @@ export class FakeSyncServer {
       const spelled = this.legacyFold ? (op.payload as Record<string, unknown>) : columnSpellingWins(op.payload as Record<string, unknown>);
       // An orphan end never overwrites a real end, and leaves no provenance when dropped —
       // `settleAttemptEnd`, as `worker/src/fold.ts` calls it.
-      const carried = withoutNarration(op.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : spelled);
+      const carried = withoutNarration(op.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : coordinationPayload(op.entity, op.entityId, spelled));
       for (const key of this.legacyFold ? [] : Object.keys(carried)) {
         const other = key.includes("_")
           ? key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())

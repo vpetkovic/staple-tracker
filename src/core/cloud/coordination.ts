@@ -1,49 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
-import { z } from "zod";
+import { milestoneFields, type TypedEdge } from "./coordination-fields.js";
 
-// Each array is a separate sync field. Missing means unchanged, [] explicitly clears it.
-// Validate the whole replacement before deleting anything, including duplicate natural keys.
-const text = z.string().min(1);
-const rank = z.number().int().safe();
-const portable = { repositoryId: text, issueId: text, identifier: text };
-const added = { addedBy: text, addedAt: text };
-const created = { createdBy: z.string().nullable(), createdAt: text };
-const reference = z.object({ ...portable, ...added, streamKey: text.nullish(), rank, note: z.string().nullish() });
-const stream = z.object({
-  key: text, name: text, kind: z.enum(["workspace", "epic"]), repositoryId: text,
-  epicIssueId: text.nullish(), epicIdentifier: text.nullish(), rank,
-});
-const checkpoint = z.object({ ...portable, ...added, criterionId: text, position: rank, criterionText: text });
-const edge = z.union([
-  z.object({ ...portable, ...created, id: text, type: z.enum(["blocks", "contract", "may-affect"]), scope: z.array(text).nullish() }),
-  // A malformed foreign edge must never fall back to a local issue with the same UUID.
-  z.object({ issueId: text, ...created, type: z.enum(["contract", "may-affect"]), repositoryId: z.undefined() }),
-]);
-
-function collection<T>(schema: z.ZodType<T>, value: unknown, key: (item: T) => string[]): T[] | undefined {
-  if (!Array.isArray(value)) return;
-  const parsed = schema.array().safeParse(value);
-  if (!parsed.success) return;
-  const keys = new Set(parsed.data.map((item) => JSON.stringify(key(item))));
-  if (keys.size === parsed.data.length) return parsed.data;
-}
-
-export function typedEdges(value: unknown) {
-  return collection(edge, value, (item) => item.repositoryId ? [item.repositoryId, item.issueId] : [item.issueId, item.type]);
-}
-
-export function localProducerIds(value: unknown): string[] {
-  return (typedEdges(value) ?? []).filter((item) => !item.repositoryId).map((item) => item.issueId);
-}
-
-export function writeTypedEdges(db: DatabaseSync, owner: string, edges: z.infer<typeof edge>[]): void {
-  const ids = new Set<string>();
-  const taken = db.prepare("SELECT 1 FROM foreign_relations WHERE id = ? AND local_issue_id <> ?");
-  for (const item of edges) {
-    if (!("id" in item)) continue;
-    if (ids.has(item.id) || taken.get(item.id, owner)) return;
-    ids.add(item.id);
-  }
+export function writeTypedEdges(db: DatabaseSync, owner: string, edges: TypedEdge[]): void {
   db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect')").run(owner);
   db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?").run(owner);
   const local = db.prepare("INSERT INTO relations (blocked_id, blocker_id, type, created_by, created_at) VALUES (?, ?, ?, ?, ?)");
@@ -51,7 +9,7 @@ export function writeTypedEdges(db: DatabaseSync, owner: string, edges: z.infer<
     (id, local_issue_id, other_repository_id, other_issue_id, other_identifier, type, scope, created_by, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   for (const item of edges) {
-    if ("id" in item) {
+    if (item.repositoryId !== undefined) {
       foreign.run(item.id, owner, item.repositoryId, item.issueId, item.identifier, item.type,
         item.scope == null ? null : JSON.stringify(item.scope), item.createdBy, item.createdAt);
     } else {
@@ -76,7 +34,7 @@ export const milestoneTables = {
 } as const;
 
 export function writeMilestoneCoordination(db: DatabaseSync, owner: string, payload: Record<string, unknown>): void {
-  const refs = collection(reference, payload.refs, (item) => [item.repositoryId, item.issueId]);
+  const refs = milestoneFields.refs(payload.refs);
   if (refs) {
     db.prepare("DELETE FROM milestone_refs WHERE milestone_id = ?").run(owner);
     const insert = db.prepare(`INSERT INTO milestone_refs
@@ -84,7 +42,7 @@ export function writeMilestoneCoordination(db: DatabaseSync, owner: string, payl
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const r of refs) insert.run(owner, r.repositoryId, r.issueId, r.identifier, r.streamKey ?? null, r.rank, r.addedBy, r.addedAt, r.note ?? null);
   }
-  const streams = collection(stream, payload.streams, (item) => [item.key]);
+  const streams = milestoneFields.streams(payload.streams);
   if (streams) {
     db.prepare("DELETE FROM milestone_streams WHERE milestone_id = ?").run(owner);
     const insert = db.prepare(`INSERT INTO milestone_streams
@@ -92,7 +50,7 @@ export function writeMilestoneCoordination(db: DatabaseSync, owner: string, payl
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const s of streams) insert.run(owner, s.key, s.name, s.kind, s.repositoryId, s.epicIssueId ?? null, s.epicIdentifier ?? null, s.rank);
   }
-  const links = collection(checkpoint, payload.checkpointLinks, (item) => [item.criterionId, item.repositoryId, item.issueId]);
+  const links = milestoneFields.checkpointLinks(payload.checkpointLinks);
   if (links) {
     db.prepare("DELETE FROM milestone_checkpoint_links WHERE milestone_id = ?").run(owner);
     const insert = db.prepare(`INSERT INTO milestone_checkpoint_links

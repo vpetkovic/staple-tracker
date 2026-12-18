@@ -47,7 +47,7 @@ export const migration: Migration = {
       );
 
       CREATE TABLE foreign_relations (
-        id TEXT PRIMARY KEY NOT NULL,
+        id TEXT NOT NULL,
         local_issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
         other_repository_id TEXT NOT NULL,
         other_issue_id TEXT NOT NULL,
@@ -56,6 +56,7 @@ export const migration: Migration = {
         scope TEXT,
         created_by TEXT,
         created_at TEXT NOT NULL,
+        PRIMARY KEY (local_issue_id, id),
         UNIQUE (local_issue_id, other_repository_id, other_issue_id)
       );
       CREATE INDEX foreign_relations_producer_idx ON foreign_relations(other_repository_id, other_issue_id);

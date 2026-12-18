@@ -31,7 +31,8 @@
  * under a build that did not reconcile: it notices after the upgrade, by the epoch it last
  * reconciled against (`sync_reconciled_epoch`).
  */
-import { holdsCollection, milestoneOwners, localProducerIds, milestoneTables, relationOwners } from "./coordination.js";
+import { typedEdges } from "./coordination-fields.js";
+import { holdsCollection, milestoneOwners, milestoneTables, relationOwners } from "./coordination.js";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
@@ -39,7 +40,7 @@ import type { Journal, SyncEntity } from "../journal.js";
 import { moveIdentifier, recordRemovedHolder } from "../identifier-moves.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
 import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, nowIso } from "../types.js";
-import { settingsMoved } from "./apply.js";
+import { applyToDatabase, settingsMoved, snapshotToInput } from "./apply.js";
 import { forgetRemovedIssueLease } from "./lease-store.js";
 import { localInventory } from "./seed.js";
 import { recordReconciledEpoch, withheldEntities } from "./sync-state.js";
@@ -130,6 +131,7 @@ export function narrateRewoundSets(db: DatabaseSync, before: ReadonlyMap<string,
 /** What the read before it decided, for the half after it. */
 export interface ReconcilePlan {
   readonly kept: ReadonlySet<Key>;
+  readonly initialBlockers: ReadonlySet<string>;
   readonly removed: number;
   readonly restoredBuiltins: number;
   readonly entities: readonly SnapshotEntity[];
@@ -205,31 +207,27 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
   const clearMilestone = Object.entries(milestoneTables).map(([field, table]) =>
     [field, db.prepare(`DELETE FROM ${table} WHERE milestone_id = ?`)] as const,
   );
-  for (const { entity, entityId, state } of entities) {
+  const initialBlockers = new Set<string>();
+  // A pending list can keep an entity absent from the backup. It keeps only
+  // the fields the device wrote, not unrelated values from the discarded epoch.
+  const absent = unsent.filter((op) => !placed(op.entity, op.id) && (op.entity === "relation" || op.entity === "milestone"))
+    .map((op) => ({ entity: op.entity, entityId: op.id, state: {} }));
+  for (const { entity, entityId, state } of [...entities, ...absent]) {
     const missing = (field: string) => !(field in state) && !pendingFields.has(JSON.stringify([entity, entityId, field]));
     if (entity === "issue" && missing("source")) clearSource.run(entityId);
+    if (entity === "relation" && missing("blockedBy")) initialBlockers.add(entityId);
     if (entity === "relation" && missing("typed")) {
       clearTyped.run(entityId);
       clearForeign.run(entityId);
     }
     if (entity === "milestone") {
       for (const [field, clear] of clearMilestone) if (missing(field)) clear.run(entityId);
+      // Dates or coordination alone imply no membership on a fresh device.
+      // An open editor should notice a removal, as it does in applyMilestone.
+      if (missing("members") && db.prepare("DELETE FROM milestone_members WHERE milestone_id = ?").run(entityId).changes) {
+        db.prepare("UPDATE milestone_meta SET members_revision = members_revision + 1 WHERE issue_id = ?").run(entityId);
+      }
     }
-  }
-
-  /**
-   * A milestone the epoch holds with no `members` key has had no membership written to the log:
-   * one made on a connected device goes out as its dates alone, and a restore stages what the
-   * fold held. A fresh device reading it holds no members, so neither does this one — unless its
-   * own unsent membership, the whole list it holds, is still to be sent. The plan and a blocker
-   * set have no such shape: each reaches the log only as its whole list.
-   */
-  const unsentMembership = new Set(unsent.filter((op) => op.entity === "milestone" && Array.isArray(parsedPayload(op.payload).members)).map((op) => op.id));
-  for (const entity of entities) {
-    if (entity.entity !== "milestone" || Array.isArray(entity.state.members) || unsentMembership.has(entity.entityId)) continue;
-    if (Number(db.prepare("DELETE FROM milestone_members WHERE milestone_id = ?").run(entity.entityId).changes) === 0) continue;
-    // An open editor's check notices, as it does for a membership applied (`applyMilestone`).
-    db.prepare("UPDATE milestone_meta SET members_revision = members_revision + 1 WHERE issue_id = ?").run(entity.entityId);
   }
 
   /**
@@ -348,7 +346,7 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
     if (placed(entity, id)) continue;
     if (reinstall(db, entity, id)) restoredBuiltins += 1;
   }
-  return { kept, removed, restoredBuiltins, entities, resendEnds };
+  return { kept, removed, restoredBuiltins, entities, resendEnds, initialBlockers };
 }
 
 /**
@@ -374,12 +372,41 @@ function epochAttemptEnd(state: Readonly<Record<string, unknown>>): AttemptEnd |
 }
 
 /**
+ * A typed-only relation never replaced the hard blockers. After rehydrating,
+ * rebuild them as a fresh device would: the issue's own create plus child and
+ * finding edges. A pending explicit blocker set always wins.
+ */
+function restoreInitialBlockers(db: DatabaseSync, plan: ReconcilePlan): void {
+  if (!plan.initialBlockers.size) return;
+  const issues = plan.entities.filter((e) => e.entity === "issue" && e.deletedAt === null);
+  const insert = db.prepare(`INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at)
+    SELECT id, ?, 'blocks', created_by, created_at FROM issues WHERE id = ? AND EXISTS (SELECT 1 FROM issues WHERE id = ?)`);
+  const children = db.prepare("SELECT id FROM issues WHERE parent_id = ? AND block_parent_until_done = 1");
+  for (const issue of issues) {
+    const id = issue.entityId;
+    if (!plan.initialBlockers.has(id) || !holds(db, "issue", id)) continue;
+    const input = snapshotToInput(issue, nowIso());
+    const { blockedBy = [], edges } = input.payload;
+    // A missing referent belongs to the normal hydration retry path. Do not
+    // turn it into a fatal error after the snapshot has already been read.
+    if (!Array.isArray(blockedBy) || blockedBy.some((target) => typeof target === "string" && !holds(db, "issue", target))) continue;
+    applyToDatabase(db, { ...input, entity: "relation", verb: "update", payload: { blockedBy, edges } });
+    for (const child of children.all(id) as Array<{ id: string }>) insert.run(id, child.id, id);
+  }
+  for (const issue of issues) {
+    const scope = issue.state.foundInBlocks ?? issue.state.found_in_blocks;
+    if (typeof scope === "string" && plan.initialBlockers.has(scope)) insert.run(scope, issue.entityId, scope);
+  }
+}
+
+/**
  * After the snapshot is applied: numbers the rewind freed go back to the issues waiting on
  * them, the vocabulary takes a fresh device's order, and what was kept is sent into the
  * epoch. Inside the read's transaction, outside the applier's suppressed scope: what it
  * sends is journaled like any mutation made here.
  */
 export function reconcileAfterRead(db: DatabaseSync, journal: Journal, plan: ReconcilePlan, epoch: number): ReconcileReport {
+  restoreInitialBlockers(db, plan);
   const givenBack = giveBackFreedNumbers(db);
   settleListRecords(db);
   for (const entity of ["status", "kind"] as const) freshOrder(db, entity, plan.entities, plan.kept);
@@ -500,7 +527,7 @@ function operationReferents(entity: string, entityId: string, payload: Record<st
     case "relation":
       issue(entityId);
       issues(payload.blockedBy);
-      issues(localProducerIds(payload.typed));
+      for (const edge of typedEdges(entityId, payload.typed) ?? []) if (!edge.repositoryId) issue(edge.issueId);
       break;
     case "milestone":
       issue(entityId);
@@ -578,7 +605,7 @@ function foldNeeds(entities: readonly SnapshotEntity[]): Set<Key> {
         break;
       case "relation":
         need("issue", entity.entityId);
-        for (const id of localProducerIds(state.typed)) need("issue", id);
+        for (const edge of typedEdges(entity.entityId, state.typed) ?? []) if (!edge.repositoryId) need("issue", edge.issueId);
         if (Array.isArray(state.blockedBy)) for (const id of state.blockedBy) need("issue", id);
         break;
       case "milestone":
@@ -693,9 +720,10 @@ function referents(db: DatabaseSync, entity: string, id: string): Array<readonly
     case "comment":
       return column("SELECT issue_id AS id FROM comments WHERE id = ?", id).map((issue) => ["issue", issue] as const);
     case "relation":
-      return [["issue", id], ...column("SELECT blocker_id AS id FROM relations WHERE blocked_id = ? AND type IN ('blocks', 'contract', 'may-affect')", id).map((issue) => ["issue", issue] as const)];
     case "milestone":
-      return [["issue", id], ...column("SELECT issue_id AS id FROM milestone_members WHERE milestone_id = ?", id).map((issue) => ["issue", issue] as const)];
+      // operationReferents keeps the producers and members the unsent operation
+      // names. Other fields may belong entirely to the discarded epoch.
+      return [["issue", id]];
     case "queue":
       return column("SELECT issue_id AS id FROM queue_entries").map((issue) => ["issue", issue] as const);
     case "attempt":

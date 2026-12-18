@@ -87,6 +87,7 @@
  */
 
 import { settleAttemptEnd } from "../../src/core/cloud/attempt-ends.js";
+import { coordinationPayload } from "../../src/core/cloud/coordination-fields.js";
 import { withoutNarration } from "../../src/core/cloud/narration.js";
 import { type FoldedRevisionEntry, settleRevisionCreate } from "../../src/core/cloud/revision-placement.js";
 import { entityKey } from "./cursor.js";
@@ -369,7 +370,7 @@ export async function foldLog(
        */
       const spelled = columnSpellingWins(payload as Record<string, unknown>);
       // What the operation narrates is not the entity's state (`src/core/cloud/narration.ts`).
-      const carried = withoutNarration(row.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : spelled);
+      const carried = withoutNarration(row.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : coordinationPayload(row.entity, row.entity_id, spelled));
       for (const key of Object.keys(carried)) {
         const other = otherSpelling(key);
         if (other !== key) {
@@ -564,7 +565,7 @@ export function foldRow(
    * when it is written, state and provenance alike, so the state holds the latest.
    */
   const spelled = columnSpellingWins(payload as Record<string, unknown>);
-  const carried = withoutNarration(row.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : spelled);
+  const carried = withoutNarration(row.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : coordinationPayload(row.entity, row.entity_id, spelled));
   for (const key of Object.keys(carried)) {
     const other = otherSpelling(key);
     if (other !== key) {

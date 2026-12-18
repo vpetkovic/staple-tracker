@@ -32,8 +32,8 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
     sql: "SELECT blocker_id, blocked_id, type, created_by, created_at FROM relations ORDER BY blocker_id, blocked_id, type",
   },
   foreign_relations: {
-    key: ["id"],
-    sql: "SELECT * FROM foreign_relations ORDER BY id",
+    key: ["local_issue_id", "id"],
+    sql: "SELECT * FROM foreign_relations ORDER BY local_issue_id, id",
   },
   milestone_refs: {
     key: ["milestone_id", "repository_id", "issue_id"],
