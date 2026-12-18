@@ -87,7 +87,7 @@
  */
 
 import { settleAttemptEnd } from "../../src/core/cloud/attempt-ends.js";
-import { coordinationPayload } from "../../src/core/cloud/coordination-fields.js";
+import { coordinationPayload, foldFields } from "../../src/core/cloud/coordination-fields.js";
 import { entityFields } from "../../src/core/cloud/narration.js";
 import { type FoldedRevisionEntry, settleRevisionCreate } from "../../src/core/cloud/revision-placement.js";
 import { entityKey } from "./cursor.js";
@@ -379,7 +379,7 @@ export async function foldLog(
         }
       }
       const statusBefore = entry.state.status;
-      Object.assign(entry.state, carried);
+      foldFields(entry.entity, entry.state, carried, spelled.streamContext);
       // So the merge is the same for every verb and only the RECORD of the verb differs.
       entry.superseded = row.verb === "replace";
 
@@ -574,7 +574,7 @@ export function foldRow(
     }
   }
   const statusBefore = entry.state.status;
-  Object.assign(entry.state, carried);
+  foldFields(entry.entity, entry.state, carried, spelled.streamContext);
   // So the merge is the same for every verb and only the RECORD of the verb differs.
   entry.superseded = row.verb === "replace";
 

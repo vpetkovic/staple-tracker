@@ -1322,6 +1322,13 @@ Milestones
               reference. Use --reference for a local ticket without moving it.
               Remove an offline reference by its issueId from show --json with --reference.
   milestone mv <ref> (--before R|--after R|--at N|--to <milestone>) [--base N]
+  milestone stream ls <milestone>
+  milestone stream add <milestone> (--epic <ref>|--workspace <slug>) --name <name> [--base N]
+  milestone stream mv <milestone> <stream> (--before S|--after S|--at N) [--base N]
+  milestone stream rm <milestone> <stream> [--base N]
+              With coordination enabled, group existing work by workspace or
+              named epic. The first matching epic wins. Select a stream by name
+              or key from stream ls --json. Removing a stream keeps its tickets.
   milestone reorder <milestone> <r1,r2,...> [--base N]
               --base N is the members revision "show" printed; a stale base is
               refused (exit 7) and the order stands. Membership never changes an

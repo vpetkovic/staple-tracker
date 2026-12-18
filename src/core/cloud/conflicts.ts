@@ -45,6 +45,11 @@
  * itself. It also stops two devices that made the *same* call about an open
  * conflict from forking a second time over their agreement.
  *
+ * For milestone lists, independent edits can advance two counters to the same
+ * value without either writer seeing the other list. When collectionBases is
+ * available, compare each list's observed predecessor to the held operation
+ * instead. Older clients continue to use the version check.
+ *
  * ## Condition (2) is evidence, and evidence has to outlive housekeeping
  *
  * That condition used to be read off `sync_outbox`, and the outbox is the wrong
@@ -103,8 +108,8 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
-import { blockerFacts, coordinationRows, milestoneReferences, readTypedEdges } from "./coordination.js";
-import { milestoneFields, observedBlockers, typedEdges } from "./coordination-fields.js";
+import { blockerFacts, coordinationRows, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
+import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
 import { WorkspaceStore } from "../store.js";
 import { writeEventRow } from "../event-row.js";
@@ -253,8 +258,8 @@ function policy(entity: string, key: string): FieldPolicy | null {
     case "relation":
       return key === "typed" ? named("typed") : null;
     case "milestone":
-      // References carry their own attribution and are independent of home membership.
-      if (key === "members" || key === "refs") return { name: key };
+      // Home membership, references and stream order are independent collections.
+      if (key === "members" || key === "refs" || key === "streams") return { name: key };
       if (key === "entries") return { name: key, derivedFrom: "members" };
       // One criterion's mark is one field, compared whole (`milestone-goal.ts`).
       if (criterionMarkPosition(key) !== null) return { name: key };
@@ -350,6 +355,7 @@ function readField(
     case "relation":
       return { present: true, value: name === "gates" ? relationGates(db, entityId) : readTypedEdges(db, entityId) };
     case "milestone":
+      if (name === "streams") return { present: true, value: milestoneStreams(db, entityId) };
       if (name === "refs") return { present: true, value: milestoneReferences(db, entityId) };
       if (name === "members") {
         return list(
@@ -544,6 +550,7 @@ export function conflictId(
 // --------------------------------------------------------------- detection
 
 interface LocalSide {
+  readonly deviceId?: string | null;
   readonly opId: string | null;
   readonly at: string | null;
   readonly baseValue: unknown;
@@ -606,13 +613,14 @@ function localFieldWrites(
 ): Map<string, LocalSide> {
   const rows = db
     .prepare(
-      `SELECT field, op_id, written_at FROM sync_field_writes
+      `SELECT field, op_id, device_id, written_at FROM sync_field_writes
         WHERE entity = ? AND entity_id = ? AND base_version >= ?
         ORDER BY base_version`,
     )
     .all(entity, entityId, baseVersion) as Array<{
     field: string;
     op_id: string | null;
+    device_id: string | null;
     written_at: string;
   }>;
 
@@ -625,7 +633,7 @@ function localFieldWrites(
     }
     const named = policy(entity, row.field);
     if (!named || named.bookkeeping || named.derivedFrom) continue;
-    writes.set(named.name, { opId: row.op_id, at: row.written_at, baseValue: undefined });
+    writes.set(named.name, { opId: row.op_id, deviceId: row.device_id, at: row.written_at, baseValue: undefined });
   }
   return writes;
 }
@@ -729,8 +737,8 @@ export function screenForConflicts(
   if (op.verb === "renumber" && op.actor === "staple") return input;
 
   const version = entityVersion(db, op.entity, op.entityId);
-  const kept =
-    op.baseVersion >= version ? input : contest(db, op, op.baseVersion, localDeviceId);
+  const bases = op.entity === "milestone" ? op.payload.collectionBases : null;
+  const kept = op.baseVersion >= version && !bases ? input : contest(db, op, op.baseVersion, localDeviceId);
 
   /**
    * Whatever survived is now a value this device holds, and it has to be
@@ -831,6 +839,31 @@ function contest(
 
   /** Canonical field name -> the newest write of it this device holds. */
   const localWrites = localFieldWrites(db, op.entity, op.entityId, baseVersion);
+  const bases = op.entity === "milestone" ? op.payload.collectionBases : null;
+  const observed = new Set<string>();
+  if (bases && typeof bases === "object") {
+    const held = localFieldWrites(db, op.entity, op.entityId, 0);
+    for (const field of ["members", "refs", "streams"]) {
+      if (!(field in op.payload) || !Object.hasOwn(bases, field)) continue;
+      const previous = (bases as Record<string, unknown>)[field];
+      if (previous !== null && typeof previous !== "string") continue;
+      observed.add(field);
+      const side = held.get(field);
+      if (!side || side.opId === previous || side.deviceId === op.deviceId) {
+        localWrites.delete(field);
+        continue;
+      }
+      localWrites.set(field, side);
+      // A run of offline edits replaces its earlier proposal. Only the two
+      // latest alternatives should need a decision, even across page breaks.
+      if (previous && side.opId) {
+        const earlier = conflictId(op.entity, op.entityId, field, side.opId, previous);
+        const removed = db.prepare(`DELETE FROM sync_conflicts WHERE id = ? AND resolved_at IS NULL
+          AND remote_device_id = ? AND remote_op_id = ?`).run(earlier, op.deviceId, previous);
+        if (removed.changes) db.prepare("DELETE FROM meta WHERE key = ?").run(entriesKey(earlier));
+      }
+    }
+  }
   const gates = op.entity === "relation" && competingGates(db, op, localWrites);
   if (gates) {
     const { side, local, remote } = gates;
@@ -884,13 +917,13 @@ function contest(
    */
   const heldList = wholeField === undefined ? null : readField(db, op.entity, op.entityId, wholeField);
   const nothingHeld = heldList !== null && Array.isArray(heldList.value) && heldList.value.length === 0;
-  if (wholeField !== undefined && !localWrites.has(wholeField) && !nothingHeld) {
+  if (wholeField !== undefined && !observed.has(wholeField) && !localWrites.has(wholeField) && !nothingHeld) {
     for (const key of Object.keys(op.payload)) {
       if (policy(op.entity, key)?.name !== wholeField) continue;
-      // A seed's initial membership has no field record. A later reference
+      // A seed's initial membership has no field record. A later reference or stream
       // write advances the same version without changing that list. An actual
       // concurrent member write would already be in localWrites above.
-      if (op.entity === "milestone" && baseVersion > 0 && localWrites.has("refs")) break;
+      if (op.entity === "milestone" && baseVersion > 0 && (localWrites.has("refs") || localWrites.has("streams"))) break;
       localWrites.set(wholeField, { opId: null, at: null, baseValue: undefined });
       break;
     }
@@ -931,6 +964,8 @@ function contest(
     if (contested.has(named.name)) continue;
     const side = localWrites.get(named.name);
     if (!side) continue;
+    // Older writers omit collectionBases. A sender still cannot race its own earlier edit.
+    if (op.entity === "milestone" && ["members", "refs", "streams"].includes(named.name) && side.deviceId === op.deviceId) continue;
 
     const local = readField(db, op.entity, op.entityId, named.name);
     if (!local.present) continue;
@@ -940,7 +975,7 @@ function contest(
     if (horizonDerived && DERIVATION_COMPANIONS.includes(named.name)) continue;
     const endUnit = op.entity === "attempt" && named.name === "end";
     const remoteValue = endUnit ? attemptEndValue({ ...(local.value as Record<string, unknown>), ...op.payload }) : carried;
-    if ((op.entity === "milestone" && named.name === "refs") || (op.entity === "relation" && named.name === "typed")) {
+    if ((op.entity === "milestone" && (named.name === "refs" || named.name === "streams")) || (op.entity === "relation" && named.name === "typed")) {
       if (sameValue(coordinationRows(local.value), coordinationRows(remoteValue))) continue;
     } else if (sameValue(local.value, remoteValue)) continue;
     // An orphan end and a real end, or an end and a state that is not one, are settled by the
@@ -965,12 +1000,14 @@ function contest(
       detectedAt,
     });
     if (op.entity === "issue" && named.name === "status") keepStatusOwners(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entityId, local.value, carried, op.payload);
-    if (named.name === wholeField) {
+    if (named.name === wholeField || (op.entity === "milestone" && named.name === "refs")) {
       keepEntries(
         db,
         conflictId(op.entity, op.entityId, named.name, side.opId, op.opId),
-        heldEntries(db, op.entity, op.entityId),
+        named.name === "refs" ? {} : heldEntries(db, op.entity, op.entityId),
         op.payload.entries,
+        op.entity === "milestone" ? { rules: milestoneFields.streams(op.payload.streamContext),
+          base: bases && typeof bases === "object" && "streams" in bases ? bases.streams : undefined } : undefined,
       );
     }
   }
@@ -1029,11 +1066,11 @@ function heldEntries(db: DatabaseSync, entity: string, entityId: string): Entrie
   return Object.fromEntries(rows.map((row) => [row.issue_id, { addedBy: row.added_by, addedAt: row.added_at, note: row.note }]));
 }
 
-function keepEntries(db: DatabaseSync, conflictId: string, local: Entries, remote: unknown): void {
+function keepEntries(db: DatabaseSync, conflictId: string, local: Entries, remote: unknown, streams?: unknown): void {
   const theirs = remote !== null && typeof remote === "object" && !Array.isArray(remote) ? remote : {};
   db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(
     entriesKey(conflictId),
-    JSON.stringify({ local, remote: theirs }),
+    JSON.stringify({ local, remote: theirs, streams }),
   );
 }
 
@@ -1446,6 +1483,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     if (conflict.entity === "relation" && conflict.field === "typed" && !typedEdges(conflict.entityId, chosen)) {
       throw new StapleError("validation", "Choose a valid list of typed relations.");
     }
+    if (conflict.entity === "milestone" && conflict.field === "streams" && !milestoneFields.streams(chosen)) {
+      throw new StapleError("validation", "Choose valid milestone streams with distinct keys and targets.");
+    }
     if (conflict.entity === "milestone" && conflict.field === "refs" && !milestoneFields.refs(chosen)) {
       throw new StapleError("validation", "Choose a valid list of milestone references with no duplicate tickets.");
     }
@@ -1500,6 +1540,37 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
      */
     const companions: Record<string, unknown> = {};
     if (entries !== null) companions.entries = entries;
+    if (conflict.entity === "milestone" && (conflict.field === "members" || conflict.field === "refs")) {
+      // Each writer may have pruned a different rule. Restore the definitions
+      // supported by the chosen list and send that same result to every reader.
+      const evidence = db.prepare("SELECT value FROM meta WHERE key = ?").get(entriesKey(conflict.id));
+      const context = evidence && JSON.parse(String(evidence.value)).streams;
+      const other = milestoneFields.streams(context?.rules);
+      const current = localFieldWrites(db, "milestone", conflict.entityId, 0).get("streams")?.opId ?? null;
+      if (other?.length && context.base === current) {
+        const rules = milestoneStreams(db, conflict.entityId);
+        const candidates = [...rules, ...other.filter(s => !rules.some(r => r.key === s.key))];
+        const supported = (value: unknown) => {
+          const state = {
+            streams: candidates,
+            members: readField(db, "milestone", conflict.entityId, "members").value,
+            refs: milestoneReferences(db, conflict.entityId),
+            [conflict.field]: value,
+          };
+          reconcileStreams(state, { [conflict.field]: value, streamContext: other });
+          return state.streams;
+        };
+        // Only replace the definitions if a writer actually lost a rule.
+        // Never resurrect an independent, explicit stream deletion.
+        const selected = supported(chosen);
+        const remote = new Set(supported(conflict.remoteValue).map(rule => rule.key));
+        if (selected.some(rule => !remote.has(rule.key) || !rules.some(r => r.key === rule.key))) {
+          companions.streams = selected;
+        } else {
+          companions.streamContext = selected;
+        }
+      }
+    }
     /**
      * A resolution is a write, and an entity that says when it last changed says so at the
      * decision. Until then each side held its own edit's time; without this they held them for
@@ -1845,6 +1916,10 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
   // and is written even where the value already stands.
   const companions: Record<string, unknown> = {
     ...(isEntries(payload.entries) ? { entries: payload.entries } : {}),
+    ...(entity === "milestone" && (field === "members" || field === "refs") && milestoneFields.streams(payload.streamContext)
+      ? { streamContext: payload.streamContext } : {}),
+    ...(entity === "milestone" && (field === "members" || field === "refs") && milestoneFields.streams(payload.streams)
+      ? { streams: payload.streams } : {}),
     ...(typeof payload.statusVersion === "number" ? { statusVersion: payload.statusVersion } : {}),
     ...(typeof payload.updatedAt === "string" ? { updatedAt: payload.updatedAt } : {}),
     ...(typeof payload.derivedStatus === "string" || payload.derivedStatus === null ? { derivedStatus: payload.derivedStatus } : {}),

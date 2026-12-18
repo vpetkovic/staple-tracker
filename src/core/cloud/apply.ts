@@ -45,7 +45,7 @@
  * cannot delete one, because it never writes a full row.
  */
 import { coordinationPayload, typedEdges } from "./coordination-fields.js";
-import { milestoneTables, writeMilestoneCoordination, writeTypedEdges } from "./coordination.js";
+import { milestoneStreams, milestoneTables, reconcileStoredStreams, writeMilestoneCoordination, writeTypedEdges } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
 import { renumberedRanks } from "../milestones.js";
 import { criterionMarkFromValue, criterionMarkPosition, criterionMarkValue } from "../milestone-goal.js";
@@ -2625,6 +2625,7 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
   if (!hasMembers && !hasTarget && !hasStart && !hasUpdated && fieldsOnly === 0) return false;
 
   if (!issueExists(db, input.entityId)) throw new ReferentMissing(`milestone ${input.entityId}`);
+  const priorStreams = Array.isArray(input.payload.streams) ? milestoneStreams(db, input.entityId) : undefined;
   if (coordinated) writeMilestoneCoordination(db, input.entityId, input.payload);
   for (const { key, position } of marks) {
     const value = input.payload[key];
@@ -2731,9 +2732,11 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
     );
   }
 
-  // Reference and membership edits share a local revision. Update it after any
+  if (hasMembers || coordinated) reconcileStoredStreams(db, input.entityId, input.payload, priorStreams);
+
+  // Stream, reference and membership edits share a local revision. Update it after any
   // metadata insert, once per edit, without giving a metadata-free owner a row.
-  if (!hasMembers && Array.isArray(input.payload.refs)) {
+  if (!hasMembers && (Array.isArray(input.payload.refs) || Array.isArray(input.payload.streams))) {
     db.prepare("UPDATE milestone_meta SET members_revision = members_revision + 1 WHERE issue_id = ?").run(input.entityId);
   }
 

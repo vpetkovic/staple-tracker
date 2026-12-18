@@ -946,11 +946,13 @@ describe("runCommandTrigger, on the everyday path", () => {
     await runCommandTrigger("doctor", ["--db", dbPath], options);
     await runCommandTrigger("cloud", ["sync", "--db", dbPath], options);
     await runCommandTrigger("link", ["A-1", "B-1", "--type", "contract", "--check", "--db", dbPath], options);
+    await runCommandTrigger("milestone", ["stream", "ls", "A-1", "--db", dbPath], options);
+    await runCommandTrigger("milestone", ["stream", "rm", "A-1", "SDK", "--db", dbPath], options);
     await runCommandTrigger("integrations", ["link", "--db", dbPath], options);
     for (const action of ["search", "connections", "configure", "remove", "health"]) {
       await runCommandTrigger("integrations", [action, "--db", dbPath], options);
     }
-    expect(fired).toEqual(["post-write", "startup", "post-write"]);
+    expect(fired).toEqual(["post-write", "startup", "post-write", "post-write"]);
   });
 
   it("closes the handle it opened, on every path", async () => {

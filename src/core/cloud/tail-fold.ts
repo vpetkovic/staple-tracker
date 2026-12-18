@@ -26,7 +26,7 @@
 import { holdsLiveOrigin } from "../types.js";
 import { columnSpellingWins } from "./apply.js";
 import { settleAttemptEnd } from "./attempt-ends.js";
-import { coordinationPayload } from "./coordination-fields.js";
+import { coordinationPayload, foldFields } from "./coordination-fields.js";
 import { entityFields } from "./narration.js";
 import { settleRevisionCreate } from "./revision-placement.js";
 import type { RemoteOperation, SnapshotEntity, SnapshotFieldWrite } from "./wire.js";
@@ -132,7 +132,7 @@ export class TailFold {
         }
       }
       const statusBefore = entry.state.status;
-      Object.assign(entry.state, carried);
+      foldFields(entry.entity, entry.state, carried, spelled.streamContext);
       entry.superseded = op.verb === "replace";
       if (op.verb !== "create") {
         const write = { baseVersion: entry.version - 1, opId: op.opId, at: op.createdAt, seq: op.seq };

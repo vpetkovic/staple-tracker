@@ -35,6 +35,7 @@ import { migration as m031 } from "./031-perf-indexes.js";
 import { migration as m032 } from "./032-pickup-hold.js";
 import { migration as m033 } from "./033-gate-recall.js";
 import { migration as m034 } from "./034-coordination.js";
+import { migration as m035 } from "./035-stream-matches.js";
 
 /**
  * The workspace database — the per-repo (or global) task store.
@@ -95,7 +96,7 @@ export const WORKSPACE_TARGET: MigrationTarget = {
   label: "workspace database",
   // `issues` has existed since version 1, so its absence means an empty file.
   sentinelTable: "issues",
-  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032, m033, m034],
+  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032, m033, m034, m035],
   consolidated: CONSOLIDATED_DDL,
 };
 

@@ -9,10 +9,23 @@ const added = { addedBy: text, addedAt: text };
 const created = { createdBy: z.string().nullable(), createdAt: text };
 export const observedBlockers = z.record(text, z.object(created));
 const reference = z.object({ ...portable, ...added, streamKey: text.nullish(), rank, note: z.string().nullish() });
+export const streamMatches = z.object({ members: z.array(text), refs: z.array(text) });
 const stream = z.object({
   key: text, name: text, kind: z.enum(["workspace", "epic"]), repositoryId: text,
-  epicIssueId: text.nullish(), epicIdentifier: text.nullish(), rank,
+  epicIssueId: text.nullish(), epicIdentifier: text.nullish(), rank, matches: streamMatches.optional(),
 });
+function streamList(value: unknown) {
+  const rows = collection(stream, value, item => [item.key]);
+  if (!rows) return;
+  const targets = new Set<string>();
+  for (const row of rows) {
+    if (!row.name.trim() || !row.key.trim()) return;
+    if (row.kind === "epic" ? !row.epicIssueId || !row.epicIdentifier : row.epicIssueId != null || row.epicIdentifier != null) return;
+    targets.add(JSON.stringify([row.repositoryId, row.epicIssueId ?? null]));
+  }
+  if (targets.size === rows.length) return rows;
+}
+
 const checkpoint = z.object({ ...portable, ...added, criterionId: text, position: rank, criterionText: text });
 const edge = z.union([
   z.object({ ...portable, ...created, id: text, type: z.enum(["blocks", "contract", "may-affect"]), scope: z.array(text).nullish() }),
@@ -52,7 +65,7 @@ export function typedEdges(owner: string, value: unknown): TypedEdge[] | undefin
 
 export const milestoneFields = {
   refs: (value: unknown) => collection(reference, value, (item) => [item.repositoryId, item.issueId]),
-  streams: (value: unknown) => collection(stream, value, (item) => [item.key]),
+  streams: streamList,
   checkpointLinks: (value: unknown) => collection(checkpoint, value, (item) => [item.criterionId, item.repositoryId, item.issueId]),
 };
 
@@ -77,4 +90,46 @@ export function coordinationPayload(entity: string, owner: string, payload: Reco
     }
   }
   return payload;
+}
+
+/**
+ * An automatic removal follows the membership decision. It must not be a
+ * competing edit of the stream list. A writer can supply newly observed
+ * matches, but only an explicit stream edit may change names and order.
+ * Used on both sides of sync, including when a stale rename arrives last.
+ */
+export function reconcileStreams(state: Record<string, unknown>, change: Record<string, unknown>, previous?: unknown) {
+  const original = state.streams;
+  if (!Array.isArray(original) || !("members" in change || "refs" in change || "streams" in change)) return;
+  const rules = streamList(original);
+  if (!rules?.length) return;
+  const members = new Set(Array.isArray(state.members) ? state.members : []);
+  const refs = new Set(milestoneFields.refs(state.refs)?.map(r => JSON.stringify([r.repositoryId, r.issueId])));
+  const observed = new Map(streamList(change.streamContext)?.map(s => [s.key, s]));
+  const prior = new Map(streamList(previous)?.map(s => [s.key, s]));
+  state.streams = rules.flatMap((rule, index) => {
+    if (!rule.matches) return [original[index]];
+    // A rename can race an addition. Carry forward the matches the other
+    // writer observed for this same target, then intersect with current work.
+    function matchesOf(snapshot: typeof rule | undefined) {
+      return snapshot?.repositoryId === rule.repositoryId && snapshot.epicIssueId === rule.epicIssueId ? snapshot.matches : undefined;
+    }
+    const held = matchesOf(prior.get(rule.key));
+    const extra = matchesOf(observed.get(rule.key));
+    const ids = (field: "members" | "refs") => [...new Set([
+      ...rule.matches![field], ...held?.[field] ?? [], ...(field in change ? extra?.[field] ?? [] : []),
+    ])].sort();
+    const matches = {
+      members: ids("members").filter(id => members.has(id)),
+      refs: ids("refs").filter(id => refs.has(JSON.stringify([rule.repositoryId, id]))),
+    };
+    return matches.members.length || matches.refs.length ? [{ ...original[index], matches }] : [];
+  });
+}
+
+/** Fold only validated fields, preserving unknown properties on surviving rules. */
+export function foldFields(entity: string, state: Record<string, unknown>, carried: Record<string, unknown>, context: unknown) {
+  const previous = state.streams;
+  Object.assign(state, carried);
+  if (entity === "milestone") reconcileStreams(state, { ...carried, streamContext: context }, previous);
 }

@@ -3642,11 +3642,19 @@ const milestoneRemainingShape = z
   })
   .describe("The work still open in the milestone, from its estimates; derived on every read");
 
+const milestoneStreamShape = z.object({
+  key: z.string(), name: z.string(), kind: z.enum(["workspace", "epic"]), repositoryId: z.string(),
+  epicIssueId: z.string().nullable(), epicIdentifier: z.string().nullable(), rank: z.number(),
+  workspace: z.string().nullable(), members: z.array(z.string()),
+});
+
 const milestoneViewShape = {
   milestone: z.object(milestoneSummaryShape),
   progress: z.object(milestoneProgressShape),
   revision: z.number().describe("The members revision; pass it back as base_revision to reorder safely"),
   members: z.array(z.object(milestoneMemberShape)),
+  inactiveStreams: z.array(milestoneStreamShape).optional().describe("Saved stream rules with no visible tickets."),
+  streams: z.array(milestoneStreamShape).optional().describe("Display groups in stream order, with member identifiers in each group. Membership and pickup order are unchanged."),
   references: z.array(z.object({
     repositoryId: z.string(), issueId: z.string(), identifier: z.string(),
     streamKey: z.string().nullable(), rank: z.number(), note: z.string().nullable(),

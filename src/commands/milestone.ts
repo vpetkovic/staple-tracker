@@ -28,7 +28,7 @@ import { resolveWorkspace } from "../core/workspace.js";
 import { StapleError } from "../core/types.js";
 import { percentText } from "../core/plan-accounting.js";
 
-const USAGE = "Use: ls, show, new, set, criterion, add, rm, mv, reorder";
+const USAGE = "Use: ls, show, new, set, criterion, add, rm, mv, reorder, stream";
 
 /** `--criteria "a;b"`, split as `staple new` splits it; absent leaves them alone, "" clears them. */
 function criteriaOption(raw: string | undefined): string[] | undefined {
@@ -73,6 +73,17 @@ function summaryLine(row: MilestoneListRow | MilestoneView): string {
   return `${m.identifier.padEnd(9)} ${m.state.padEnd(9)} ${(m.targetDate ?? "no target").padEnd(10)} ${progressCell(row).padEnd(10)} ${m.title}${next}`;
 }
 
+function printStreams(view: MilestoneView): void {
+  if (!view.streams?.length && !view.inactiveStreams?.length) return console.log("no streams");
+  for (const [i, row] of (view.streams ?? []).entries()) {
+    const source = [row.epicIdentifier, row.workspace ?? "Not on this computer"].filter(Boolean).join(" · ");
+    console.log(`  ${i + 1}. ${row.name} (${source})  ${row.members.join(", ")}`.trimEnd());
+  }
+  for (const row of view.inactiveStreams ?? []) {
+    console.log(`  –  ${row.name} (${row.workspace ?? "Not on this computer"})  no visible tickets`);
+  }
+}
+
 function printView(view: MilestoneView): void {
   const m = view.milestone;
   console.log(`${m.identifier} · ${m.title}`);
@@ -87,6 +98,10 @@ function printView(view: MilestoneView): void {
   }
   if (m.description) console.log(`about    ${m.description.split("\n")[0]}`);
   printGoal(view);
+  if (view.streams?.length || view.inactiveStreams?.length) {
+    console.log("streams");
+    printStreams(view);
+  }
   if (view.references?.length) {
     console.log("references");
     for (const row of view.references) {
@@ -134,6 +149,9 @@ export function runMilestoneCommand(rest: string[]): void {
       all: { type: "boolean" },
       preview: { type: "boolean" },
       reference: { type: "boolean" },
+      epic: { type: "string" },
+      workspace: { type: "string" },
+      name: { type: "string" },
       "ack-renumber": { type: "boolean" },
       target: { type: "string" },
       start: { type: "string" },
@@ -160,6 +178,9 @@ export function runMilestoneCommand(rest: string[]): void {
   if (values.reference && sub !== "add" && sub !== "rm") {
     throw new StapleError("validation", "Use --reference with milestone add or rm.");
   }
+  if (sub !== "stream" && [values.epic, values.workspace, values.name].some(v => v !== undefined)) {
+    throw new StapleError("validation", "Use --epic, --workspace and --name with milestone stream add.");
+  }
   const actor = process.env.STAPLE_AGENT ?? process.env.USER ?? "user";
   const need = (value: string | undefined, what: string): string => {
     if (!value) throw new StapleError("validation", `staple milestone ${sub} needs ${what}`);
@@ -181,6 +202,31 @@ export function runMilestoneCommand(rest: string[]): void {
       if (rows.length === 0) return console.log(values.all ? "no milestones" : "no open milestones");
       for (const row of rows) console.log(summaryLine(row));
       return;
+    }
+    case "stream": {
+      const action = need(first, "add, rm, ls or mv");
+      const milestone = need(second, "a milestone reference");
+      const options: Record<string, string[]> = {
+        ls: [], add: ["epic", "workspace", "name", "base", "ack-renumber"],
+        rm: ["base", "ack-renumber"], mv: ["base", "before", "after", "at", "ack-renumber"],
+      };
+      if (!Object.hasOwn(options, action)) throw new StapleError("validation", "Use milestone stream add, rm, ls or mv.");
+      const allowed = new Set(["db", "ws", "json", ...options[action]!]);
+      const invalid = Object.keys(values).find(key => !allowed.has(key));
+      if (invalid) throw new StapleError("validation", `Unexpected --${invalid} for milestone stream ${action}.`);
+      if (positionals.length > (action === "mv" || action === "rm" ? 4 : 3)) {
+        throw new StapleError("validation", `Too many arguments for milestone stream ${action}.`);
+      }
+      if (action === "ls") view = milestones.get(milestone);
+      else if (action === "add") {
+        const { epic, workspace, name } = values;
+        view = milestones.editStream(milestone, { action, epic, workspace, name, baseRevision }, actor);
+      } else {
+        const stream = need(positionals[3], "a stream name or key");
+        view = milestones.editStream(milestone, { action, stream, baseRevision, ...(action === "mv" ? position : {}) }, actor);
+      }
+      if (values.json) return console.log(JSON.stringify(view));
+      return printStreams(view);
     }
     case "show":
       view = milestones.get(need(first, "a milestone reference"));
