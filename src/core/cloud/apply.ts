@@ -2193,6 +2193,12 @@ function applyRelation(db: DatabaseSync, input: ApplyInput): boolean {
   }
   if (Array.isArray(blockedBy)) writeBlockers(db, input.entityId, blockedBy, input);
   if (typed) writeTypedEdges(db, input.entityId, typed);
+  // A folded snapshot can combine two offline choices before either writer
+  // has settled their conflict. Keep the stricter gate active until the
+  // resolution replaces both sets. Never suppress advisory edges.
+  db.prepare(`DELETE FROM relations WHERE blocked_id = ? AND type = 'contract'
+    AND blocker_id IN (SELECT blocker_id FROM relations WHERE blocked_id = ? AND type = 'blocks')`)
+    .run(input.entityId, input.entityId);
   return true;
 }
 

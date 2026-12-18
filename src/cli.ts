@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import { parseIdentifier } from "./core/ids.js";
 import { configuredHumanName } from "./mcp-view-actions.js";
 /**
  * staple CLI — the human/CI surface. Mirrors the MCP tools.
@@ -1263,6 +1264,9 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
   link <blocker> <blocked>              cross-workspace dependency (identifiers, via hub)
+  link <producer> <consumer> --type blocks|contract|may-affect
+                                        sync a dependency in the consumer workspace
+                                        [--check | --remove | --replace <old-type>]
   comment <ref> <text> [--author A]
 
 Approval gates
@@ -2697,10 +2701,29 @@ async function main() {
     }
 
     case "link": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
+      } });
       const [blocker, blocked] = positionals;
-      if (!blocker?.trim() || !blocked?.trim()) {
+      if (!blocker?.trim() || !blocked?.trim() || positionals.length !== 2) {
         throw new StapleError("validation", "staple link needs two issue references: staple link <blocker> <blocked>.");
+      }
+      if (values.type !== undefined || values.replace !== undefined || values.check || values.remove) {
+        if (!values.type || (values.check && values.remove)) {
+          throw new StapleError("validation", "Supply --type and choose at most one of --check and --remove.");
+        }
+        const ws = values.ws ?? (values.db ? undefined : parseIdentifier(blocked)?.prefix);
+        const { store } = getStore({ ...values, ws });
+        const action = values.check ? "check" : values.remove ? "remove" : "set";
+        const link = store.relation(action, {
+          producer: blocker, consumer: blocked, type: values.type, replace: values.replace,
+        }, agentName());
+        if (values.json) outJson(link);
+        else {
+          const outcome = values.check ? `existing: ${link.existing ?? "none"}` : values.remove ? "removed" : link.changed ? "saved" : "unchanged";
+          console.log(`${link.producer} → ${link.consumer} · ${link.type} · ${outcome}`);
+        }
+        break;
       }
       // Each end is a write through a number (`Hub.validateCrossLink`), acknowledged like any other.
       if (values["ack-renumber"] === true) acknowledgeRenumbers();

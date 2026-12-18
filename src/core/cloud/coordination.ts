@@ -18,12 +18,16 @@ export function writeTypedEdges(db: DatabaseSync, owner: string, edges: TypedEdg
   }
 }
 
-export function readTypedEdges(db: DatabaseSync, owner: string) {
+type ForeignEdge = Extract<TypedEdge, { repositoryId: string }>;
+type LocalEdge = Pick<Exclude<TypedEdge, ForeignEdge>, "issueId" | "type" | "createdAt" | "createdBy">;
+
+export function readTypedEdges(db: DatabaseSync, owner: string): TypedEdge[] {
   const local = db.prepare(`SELECT blocker_id AS issueId, type, created_by AS createdBy, created_at AS createdAt
-    FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect') ORDER BY blocker_id, type`).all(owner);
+    FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect') ORDER BY blocker_id, type`).all(owner) as LocalEdge[];
   const foreign = db.prepare(`SELECT id, other_repository_id AS repositoryId, other_issue_id AS issueId,
     other_identifier AS identifier, type, scope, created_by AS createdBy, created_at AS createdAt
-    FROM foreign_relations WHERE local_issue_id = ? ORDER BY other_repository_id, other_issue_id`).all(owner);
+    FROM foreign_relations WHERE local_issue_id = ? ORDER BY other_repository_id, other_issue_id`).all(owner) as
+    Array<Omit<ForeignEdge, "scope"> & { scope: string | null }>;
   return [...local, ...foreign.map((item) => ({ ...item, scope: typeof item.scope === "string" ? JSON.parse(item.scope) : null }))];
 }
 

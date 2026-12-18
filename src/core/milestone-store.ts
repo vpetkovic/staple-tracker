@@ -26,7 +26,8 @@
  * here, and it builds no view.
  */
 import { milestoneReferences } from "./cloud/coordination.js";
-import { foreignTicket, referenceView, type MilestoneReference } from "./milestone-references.js";
+import { foreignTicket } from "./workspace-tickets.js";
+import { referenceView, type MilestoneReference } from "./milestone-references.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import { trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";

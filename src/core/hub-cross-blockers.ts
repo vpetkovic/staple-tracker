@@ -1,6 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { RESOLVED_CATEGORIES, RESOLVED_STATUSES, StapleError } from "./types.js";
+import { parseIdentifier } from "./ids.js";
+import { readStoredRepositoryId } from "./repo-identity.js";
+import { readRegistered } from "./workspace-tickets.js";
 import { openReadOnly, withHub } from "./hub-read.js";
 
 /**
@@ -62,20 +65,6 @@ function workspacePath(hub: DatabaseSync, slug: string): string | null {
   return row?.path ?? null;
 }
 
-/** Each `[blocker, blocked]` identifier pair a workspace's local `blocks` edges hold. */
-export function localEdgesOf(db: DatabaseSync): Array<[string, string]> {
-  const rows = db
-    .prepare(
-      `SELECT b.identifier AS blocker, d.identifier AS blocked
-         FROM relations r
-         JOIN issues b ON b.id = r.blocker_id
-         JOIN issues d ON d.id = r.blocked_id
-        WHERE r.type = 'blocks'`,
-    )
-    .all() as Array<{ blocker: string; blocked: string }>;
-  return rows.map((row) => [row.blocker, row.blocked]);
-}
-
 /**
  * Every cross-repository blocker of every issue in workspace `slug`, keyed by the blocked
  * identifier. Empty when there is no hub, or no link ends in this workspace. Each blocker
@@ -134,83 +123,95 @@ export function describeCrossBlocker(blocker: { identifier: string; workspace?: 
   return blocker.unresolvable ? `${where} (cannot be resolved on this machine)` : where;
 }
 
-/**
- * Refuse a `blocks` edge that would close a loop through the hub: a cycle that mixes local
- * and cross-repository edges, which neither the workspace's own check (local edges only)
- * nor a check over the hub's links alone can see.
- *
- * The graph is every cross link, plus the local edges of every workspace a link names.
- * `own` replaces one workspace's local edges with the caller's: a store mid-write passes
- * the edges its own connection holds, which another connection would not see yet.
- * `proposed` are the edges being added, as `[blocker, blocked]` identifiers.
- */
-export function assertNoHubCycle(
-  proposed: ReadonlyArray<readonly [string, string]>,
-  options: { own?: { slug: string; edges: ReadonlyArray<readonly [string, string]> }; home?: string; hub?: DatabaseSync } = {},
-): void {
-  if (proposed.length === 0) return;
-  const check = (hub: DatabaseSync): void => {
-    const links = hub.prepare("SELECT * FROM cross_links ORDER BY id").all() as unknown as LinkRow[];
-    if (links.length === 0) return;
-    // A local edge can only close a loop through the hub if a link touches its workspace.
-    const own = options.own;
-    if (own && !links.some((link) => link.blocker_ws === own.slug || link.blocked_ws === own.slug)) return;
-    const adjacency = new Map<string, string[]>();
-    const add = (from: string, to: string): void => {
-      adjacency.set(from, [...(adjacency.get(from) ?? []), to]);
-    };
-    for (const link of links) add(link.blocker_identifier, link.blocked_identifier);
-    const slugs = new Set(links.flatMap((link) => [link.blocker_ws, link.blocked_ws]));
-    if (options.own) slugs.add(options.own.slug);
-    for (const slug of slugs) {
-      if (options.own && slug === options.own.slug) {
-        for (const [from, to] of options.own.edges) add(from, to);
-        continue;
-      }
-      const path = workspacePath(hub, slug);
-      const db = path === null ? null : openReadOnly(path);
-      if (db === null) continue;
-      try {
-        for (const [from, to] of localEdgesOf(db)) add(from, to);
-      } catch {
-        // A file this build cannot read contributes no edges; the link checks still run.
-      } finally {
-        db.close();
-      }
-    }
-    for (const [blocker, blocked] of proposed) {
-      // The new edge closes a loop iff the blocked issue already reaches its blocker.
-      const path = pathBetween(adjacency, blocked, blocker);
-      if (path !== null) {
-        throw new StapleError(
-          "cycle",
-          `Blocking relations cannot contain cycles: ${[blocker, ...path].join(" blocks ")} across repositories`,
-        );
-      }
-    }
-  };
-  if (options.hub) {
-    check(options.hub);
-    return;
-  }
-  withHub(options.home ?? stapleHome(), undefined, check);
+interface LocalGraph {
+  db: DatabaseSync;
+  prefix: string;
 }
 
-function pathBetween(adjacency: ReadonlyMap<string, readonly string[]>, from: string, to: string): string[] | null {
-  const previous = new Map<string, string | null>([[from, null]]);
-  const queue = [from];
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (current === to) {
-      const path: string[] = [];
-      for (let step: string | null = current; step !== null; step = previous.get(step) ?? null) path.unshift(step);
-      return path;
+/** Walk upstream from each producer. Only workspaces on that path need opening.
+ * Legacy hub links use numbers. A portable edge joins the walk at the current
+ * number of its UUID, never the number cached when it was first written. */
+export function assertNoHubCycle(
+  proposed: ReadonlyArray<readonly [string, string]>,
+  options: { own?: LocalGraph; hub?: DatabaseSync } = {},
+): void {
+  if (!proposed.length) return;
+  const { own } = options;
+  const check = (hub: DatabaseSync | null) => {
+    const parents = new Map<string, string[]>();
+    const add = (consumer: string, producer: string) => {
+      const list = parents.get(consumer) ?? [];
+      list.push(producer);
+      parents.set(consumer, list);
+    };
+    if (hub) {
+      for (const row of hub.prepare("SELECT * FROM cross_links ORDER BY id").all() as unknown as LinkRow[]) {
+        add(row.blocked_identifier, row.blocker_identifier);
+      }
     }
-    for (const next of adjacency.get(current) ?? []) {
-      if (previous.has(next)) continue;
-      previous.set(next, current);
-      queue.push(next);
+
+    const loaded = new Set<string>();
+    const ownId = own && readStoredRepositoryId(own.db);
+    const names = new Map<string, Map<string, string>>();
+    function producerName(repository: string, id: string) {
+      if (!names.has(repository)) {
+        const read = (db: DatabaseSync) => new Map(
+          (db.prepare("SELECT id, identifier FROM issues").all() as Array<{ id: string; identifier: string }>).map(row => [row.id, row.identifier]),
+        );
+        const found = own && ownId === repository ? read(own.db) : hub && readRegistered(hub, "repository_id", repository, read);
+        names.set(repository, found ?? new Map());
+      }
+      return names.get(repository)?.get(id);
     }
-  }
-  return null;
+    const load = (identifier: string) => {
+      const prefix = parseIdentifier(identifier.split("+")[0]!)?.prefix;
+      if (!prefix || loaded.has(prefix)) return;
+      loaded.add(prefix);
+      const read = (db: DatabaseSync) => {
+        const local = db.prepare(`SELECT b.identifier AS producer, d.identifier AS consumer
+          FROM relations r JOIN issues b ON b.id = r.blocker_id JOIN issues d ON d.id = r.blocked_id
+          WHERE r.type IN ('blocks', 'contract')`).all() as Array<{ producer: string; consumer: string }>;
+        for (const row of local) add(row.consumer, row.producer);
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'foreign_relations'").get()) return;
+        const foreign = db.prepare(`SELECT i.identifier AS consumer, r.other_repository_id AS repository, r.other_issue_id AS id
+          FROM foreign_relations r JOIN issues i ON i.id = r.local_issue_id WHERE r.type IN ('blocks', 'contract')`).all() as
+          Array<{ consumer: string; repository: string; id: string }>;
+        for (const row of foreign) {
+          const producer = producerName(row.repository, row.id);
+          if (!producer) continue;
+          if (options.hub && proposed.some(([from, to]) => from === producer && to === row.consumer)) {
+            throw new StapleError("conflict", "This pair already has a start dependency in the consumer workspace.");
+          }
+          add(row.consumer, producer);
+        }
+      };
+      if (own?.prefix === prefix) read(own.db);
+      else if (hub) readRegistered(hub, "prefix", prefix, read);
+    };
+
+    for (const [producer, consumer] of proposed) {
+      if (options.hub) load(consumer);
+      const previous = new Map<string, string>([[producer, consumer]]);
+      const queue = [producer];
+      for (const current of queue) {
+        load(current);
+        for (const parent of parents.get(current) ?? []) {
+          if (parent === consumer) {
+            const path = [producer, consumer];
+            for (let step = current; step !== producer; step = previous.get(step)!) path.push(step);
+            path.push(producer);
+            const crosses = new Set(path.map(id => id.split("-")[0])).size > 1;
+            throw new StapleError("cycle", `Blocking relations cannot contain cycles: ${path.join(" blocks ")}${crosses ? " across repositories" : ""}`);
+          }
+          if (!previous.has(parent)) {
+            previous.set(parent, current);
+            queue.push(parent);
+          }
+        }
+      }
+    }
+    return true;
+  };
+  if (options.hub) check(options.hub);
+  else if (!withHub(stapleHome(), false, check)) check(null);
 }

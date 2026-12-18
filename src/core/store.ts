@@ -1,3 +1,4 @@
+import { editRelation, type RelationAction } from "./typed-relations.js";
 import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
 import { existsSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
@@ -125,7 +126,7 @@ import { LISTED_HORIZON } from "./plan-members.js";
 import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
 import { QueueStore } from "./queue-store.js";
-import { type HubCrossBlocker, assertNoHubCycle, describeCrossBlocker, holdingCrossBlockers, localEdgesOf, readCrossBlockers } from "./hub-cross-blockers.js";
+import { type HubCrossBlocker, assertNoHubCycle, describeCrossBlocker, holdingCrossBlockers, readCrossBlockers } from "./hub-cross-blockers.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import { RunStore } from "./run-store.js";
 /**
@@ -3582,6 +3583,10 @@ export class WorkspaceStore {
 
   // ---------- relations ----------
 
+  relation(action: RelationAction, input: unknown, actor: string | null = null) {
+    return editRelation(this, action, input, actor);
+  }
+
   /**
    * Who made each of an issue's blocking edges and when, keyed by blocker id: the `edges`
    * a blocker set travels with, so every device holds the edges this one does rather than
@@ -3599,36 +3604,23 @@ export class WorkspaceStore {
       .run(blockerId, blockedId, createdBy, this.journal.mutationAt());
   }
 
-  /**
-   * BFS over the whole "blocks" graph: adding each proposed blocker may not
-   * create a path from the issue back to that blocker.
-   */
+  /** Include implicit child and finding edges in the same graph as explicit blockers.
+   * This connection can already see the new child and its own blockers mid-create. */
   private assertNoCycle(issueId: string, blockerIds: string[]): void {
     if (blockerIds.length === 0) return;
-    const edges = this.stmt("SELECT blocker_id, blocked_id FROM relations WHERE type = 'blocks'")
-      .all() as Array<{ blocker_id: string; blocked_id: string }>;
-    const adjacency = new Map<string, string[]>();
-    for (const edge of edges) {
-      const list = adjacency.get(edge.blocker_id) ?? [];
-      list.push(edge.blocked_id);
-      adjacency.set(edge.blocker_id, list);
-    }
-    for (const blockerId of blockerIds) {
-      if (blockerId === issueId) {
-        throw new StapleError("cycle", "Issue cannot be blocked by itself");
+    const target = this.requireRow(issueId);
+    const held = this.stmt("SELECT type FROM relations WHERE blocked_id = ? AND blocker_id = ? AND type IN ('blocks', 'contract')");
+    const added: Array<[string, string]> = [];
+    for (const id of blockerIds) {
+      if (id === issueId) throw new StapleError("cycle", "Issue cannot be blocked by itself");
+      const existing = held.get(issueId, id);
+      if (existing?.type === "contract") {
+        throw new StapleError("conflict", "A contract already guards this pair. Replace it explicitly before adding a blocker.");
       }
-      const queue = [...(adjacency.get(issueId) ?? [])];
-      const visited = new Set<string>([issueId]);
-      while (queue.length > 0) {
-        const current = queue.shift()!;
-        if (current === blockerId) {
-          throw new StapleError("cycle", "Blocking relations cannot contain cycles");
-        }
-        if (visited.has(current)) continue;
-        visited.add(current);
-        queue.push(...(adjacency.get(current) ?? []));
-      }
+      // Restating a set must not fail on a loop that already exists.
+      if (!existing) added.push([this.requireRow(id).identifier, target.identifier]);
     }
+    assertNoHubCycle(added, { own: this });
   }
 
   /**
@@ -3658,20 +3650,6 @@ export class WorkspaceStore {
       this.assertNoCycle(
         row.id,
         deduped.map((b) => b.id),
-      );
-      /**
-       * A loop can also close through another repository: this edge, then a link out, then
-       * back. Only the edges this write ADDS are checked, so restating a set never fails on a
-       * loop that already exists (one a link made while the other side was not on this machine).
-       */
-      const existing = new Set(
-        (this.stmt("SELECT blocker_id FROM relations WHERE blocked_id = ? AND type = 'blocks'").all(row.id) as Array<{ blocker_id: string }>).map(
-          (edge) => edge.blocker_id,
-        ),
-      );
-      assertNoHubCycle(
-        deduped.filter((b) => !existing.has(b.id)).map((b) => [b.identifier, row.identifier] as const),
-        { own: { slug: this.slug, edges: localEdgesOf(this.db) } },
       );
       /**
        * Only the edges that leave are deleted, and only the ones that arrive inserted: an edge
