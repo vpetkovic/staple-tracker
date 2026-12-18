@@ -192,6 +192,7 @@ export async function runCommandTrigger(
   argv: readonly string[],
   options: CommandTriggerOptions,
 ): Promise<AutoSyncOutcome> {
+  if (command === "link" && argv.includes("--check")) return { status: "skipped", reason: "no-connections" };
   if (command === "integrations" && !["link", "create", "unlink", "refresh", "stack", "share"].includes(argv[0] ?? "")) {
     return { status: "skipped", reason: "no-connections" };
   }

@@ -2540,6 +2540,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           url.pathname === "/api/glyph/sanitize" ||
           url.pathname.startsWith("/api/gate/") ||
           url.pathname.startsWith("/api/milestone/") ||
+          url.pathname.startsWith("/api/relations/") ||
           /**
            * The plan writes. The reads are `/api/plan` and `/api/plan-idea`, which do not
            * share this prefix, so the family admits no read.
@@ -2774,6 +2775,8 @@ export function startUiServer(options: UiOptions): UiHandle {
           !WORKSPACE_SETUP_POST_ROUTES.includes(url.pathname) &&
           // A run is machine-local and never synchronized (core/run-store.ts): nothing to send.
           !url.pathname.startsWith("/api/run/") &&
+          // A relation check takes a POST body but never changes the graph.
+          url.pathname !== "/api/relations/check" &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
           url.pathname !== "/api/attention/dismiss"
         ) {
@@ -6646,6 +6649,21 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (url.pathname === "/api/milestone") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         json(res, 200, handle.store.milestones().get(url.searchParams.get("ref") ?? ""));
+        return;
+      }
+
+      if (url.pathname.startsWith("/api/relations/")) {
+        const action = url.pathname.slice("/api/relations/".length);
+        if (action !== "check" && action !== "set" && action !== "remove") {
+          json(res, 404, { error: "not found" });
+          return;
+        }
+        const body = await readBody(req);
+        const { store } = handleFor(body.ws as string | undefined);
+        const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>
+          store.relation(action, body, bodyActor(body)),
+        );
+        json(res, 200, result);
         return;
       }
 

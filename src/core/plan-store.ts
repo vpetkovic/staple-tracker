@@ -2984,6 +2984,11 @@ export class PlanStore {
     const waits = named("SELECT i.identifier FROM relations r JOIN issues i ON i.id = r.blocker_id WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY i.identifier");
     if (blocks.length > 0) problems.push(`blocks ${blocks.join(", ")} (an idea neither blocks nor waits; remove the dependency first)`);
     if (waits.length > 0) problems.push(`waits on ${waits.join(", ")} (an idea neither blocks nor waits; remove the dependency first)`);
+    if (this.store.stmt(`SELECT 1 FROM relations WHERE type IN ('contract', 'may-affect')
+          AND (blocker_id = ? OR blocked_id = ?)
+        UNION ALL SELECT 1 FROM foreign_relations WHERE local_issue_id = ? LIMIT 1`).get(row.id, row.id, row.id)) {
+      problems.push("has a typed dependency (remove the relation first)");
+    }
     if (this.store.stmt("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(row.id)) problems.push("is in the pickup queue (dequeue it first)");
     const milestones = named("SELECT i.identifier FROM milestone_members m JOIN issues i ON i.id = m.milestone_id WHERE m.issue_id = ?");
     if (milestones.length > 0) problems.push(`is a member of milestone ${milestones.join(", ")} (remove it first)`);

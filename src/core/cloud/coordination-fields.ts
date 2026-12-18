@@ -7,6 +7,7 @@ const rank = z.number().int().safe();
 const portable = { repositoryId: text, issueId: text, identifier: text };
 const added = { addedBy: text, addedAt: text };
 const created = { createdBy: z.string().nullable(), createdAt: text };
+export const observedBlockers = z.record(text, z.object(created));
 const reference = z.object({ ...portable, ...added, streamKey: text.nullish(), rank, note: z.string().nullish() });
 const stream = z.object({
   key: text, name: text, kind: z.enum(["workspace", "epic"]), repositoryId: text,

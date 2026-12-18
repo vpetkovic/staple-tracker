@@ -117,7 +117,7 @@ it("keeps the last valid coordination value and its provenance in both folds", a
   await seedRepo();
   const typed = [{ issueId: "producer", type: "contract", createdBy: "sam", createdAt: "2026-10-02" }];
   await insertOps(env.DB, REPO, [
-    op(1, "relation", "consumer", "update", { typed, blockedBy: [] }),
+    op(1, "relation", "consumer", "update", { typed, blockedBy: [], observedBlockers: {} }),
     op(2, "relation", "consumer", "update", { typed: [...typed, ...typed], blockedBy: ["later"] }),
     op(3, "milestone", "goal", "update", { refs: [], future: 1 }),
     op(4, "milestone", "goal", "update", { refs: [{}], future: 2 }),
@@ -130,6 +130,9 @@ it("keeps the last valid coordination value and its provenance in both folds", a
   expect(page.entities.find(e => e.entity === "relation")).toMatchObject({
     state: { typed, blockedBy: [] }, fieldWrites: { typed: { seq: 1 } },
   });
+  const relation = page.entities.find(e => e.entity === "relation")!;
+  expect(relation.state).not.toHaveProperty("observedBlockers");
+  expect(relation.fieldWrites).not.toHaveProperty("observedBlockers");
   expect(page.entities.find(e => e.entity === "milestone")!.state).toEqual({ refs: [], future: 2 });
   expect(page.entities.find(e => e.entity === "issue")!.state).toMatchObject({ source: { kind: "manual" } });
 });

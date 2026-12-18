@@ -44,7 +44,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { NARRATION_KEY } from "./cloud/narration.js";
+import { isOperationContext } from "./cloud/narration.js";
 import { stapleHome } from "../config/home.js";
 import { connectionPath } from "./cloud/connection.js";
 import { readDeviceId } from "./cloud/device.js";
@@ -392,7 +392,7 @@ export function recordFieldWrites(db: DatabaseSync, record: FieldWriteRecord): v
   // A derived column is nobody's write, on every path that records one (`design/sync.md`, "Derived columns"),
   // and an operation's narration is not a field at all (`cloud/narration.ts`).
   const fields = (record.entity === "issue" ? record.fields.filter((field) => !DERIVED_ISSUE_KEYS.has(field)) : record.fields).filter(
-    (field) => field !== NARRATION_KEY,
+    (field) => !isOperationContext(record.entity, field),
   );
   if (fields.length === 0) return;
   const insert = db.prepare(
@@ -457,7 +457,7 @@ export function recordInheritedFieldWrites(
   priorVersion: number,
 ): void {
   if (entity === "issue") writes = writes.filter((write) => !DERIVED_ISSUE_KEYS.has(write.field));
-  writes = writes.filter((write) => write.field !== NARRATION_KEY);
+  writes = writes.filter((write) => !isOperationContext(entity, write.field));
   if (writes.length === 0) return;
   const insert = db.prepare(
     `INSERT INTO sync_field_writes

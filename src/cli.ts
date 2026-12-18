@@ -1,4 +1,8 @@
 import "./quiet-sqlite-warning.js";
+import { relationPrefix } from "./core/typed-relations.js";
+import { readWorkspaceIdentity } from "./core/discovery.js";
+import { withHub } from "./core/hub-read.js";
+import { readRegistered } from "./core/workspace-tickets.js";
 import { configuredHumanName } from "./mcp-view-actions.js";
 /**
  * staple CLI — the human/CI surface. Mirrors the MCP tools.
@@ -12,7 +16,7 @@ import { readInputFile } from "./core/input-file.js";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
-import { resolveWorkspace } from "./core/workspace.js";
+import { findWorkspaceDb, resolveWorkspace } from "./core/workspace.js";
 import { type NormalizedArgv, normalizeArgv } from "./cli-global-flags.js";
 import { assertNotReservedActor } from "./core/milestones.js";
 import { renderInstructions } from "./core/instructions.js";
@@ -1267,6 +1271,9 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
   link <blocker> <blocked>              cross-workspace dependency (identifiers, via hub)
+  link <producer> <consumer> --type blocks|contract|may-affect
+                                        sync a dependency in the consumer workspace
+                                        [--check | --remove | --replace <old-type>]
   comment <ref> <text> [--author A]
 
 Approval gates
@@ -2701,10 +2708,47 @@ async function main() {
     }
 
     case "link": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
+      } });
       const [blocker, blocked] = positionals;
-      if (!blocker?.trim() || !blocked?.trim()) {
+      if (!blocker?.trim() || !blocked?.trim() || positionals.length !== 2) {
         throw new StapleError("validation", "staple link needs two issue references: staple link <blocker> <blocked>.");
+      }
+      if (values.type !== undefined || values.replace !== undefined || values.check || values.remove) {
+        if (!values.type || (values.check && values.remove)) {
+          throw new StapleError("validation", "Supply --type and choose at most one of --check and --remove.");
+        }
+        // A pinned database or workspace takes precedence over hub inference.
+        // Verify the implicit consumer before opening a write-capable connection.
+        const prefix = relationPrefix(blocked);
+        if (prefix && !values.db && !values.ws && !process.env.STAPLE_DB) {
+          const path = withHub(stapleHome(), null, hub => {
+            if (!hub.prepare("SELECT 1 FROM workspaces WHERE prefix = ?").get(prefix)) return null;
+            const verified = readRegistered(hub, "prefix", prefix, (_, row) => row.path);
+            if (!verified) throw new StapleError("not_found", `Cannot verify the workspace for ${blocked}. Specify --ws or --db.`);
+            return verified;
+          });
+          if (path) values.db = path;
+          else {
+            // Let normal walk-up repair a missing registration only for the matching checkout.
+            const local = findWorkspaceDb(process.cwd());
+            if (!local || readWorkspaceIdentity(local).prefix !== prefix) {
+              throw new StapleError("not_found", `No workspace for ${blocked}. Specify --ws or --db.`);
+            }
+          }
+        }
+        const { store } = getStore(values);
+        const action = values.check ? "check" : values.remove ? "remove" : "set";
+        const link = store.relation(action, {
+          producer: blocker, consumer: blocked, type: values.type, replace: values.replace,
+        }, agentName());
+        if (values.json) outJson(link);
+        else {
+          const outcome = values.check ? `existing: ${link.existing ?? "none"}` : values.remove ? "removed" : link.changed ? "saved" : "unchanged";
+          console.log(`${link.producer} → ${link.consumer} · ${link.type} · ${outcome}`);
+        }
+        break;
       }
       // Each end is a write through a number (`Hub.validateCrossLink`), acknowledged like any other.
       if (values["ack-renumber"] === true) acknowledgeRenumbers();

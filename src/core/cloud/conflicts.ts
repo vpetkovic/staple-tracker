@@ -91,9 +91,8 @@
  * when their source is withheld — a row holding one device's title under the
  * other device's normalization is a corruption no user could explain.
  *
- * `documentRevision` and `relation` carry immutable rows; `events` are
- * re-derived and never transported. None of them can diverge, so none is
- * screened.
+ * Document revisions are immutable and events are re-derived. A consumer's
+ * typed relations, by contrast, travel together as a replaceable list.
  *
  * ## Ordered collections conflict whole
  *
@@ -104,8 +103,8 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
-import { coordinationRows, milestoneReferences } from "./coordination.js";
-import { milestoneFields } from "./coordination-fields.js";
+import { blockerFacts, coordinationRows, milestoneReferences, readTypedEdges } from "./coordination.js";
+import { milestoneFields, observedBlockers, typedEdges } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
 import { WorkspaceStore } from "../store.js";
 import { writeEventRow } from "../event-row.js";
@@ -251,6 +250,8 @@ function policy(entity: string, key: string): FieldPolicy | null {
       if (key === "title") return named("title");
       if (key === "updatedAt" || key === "updated_at") return named("updated_at");
       return null;
+    case "relation":
+      return key === "typed" ? named("typed") : null;
     case "milestone":
       // References carry their own attribution and are independent of home membership.
       if (key === "members" || key === "refs") return { name: key };
@@ -287,8 +288,7 @@ function policy(entity: string, key: string): FieldPolicy | null {
       return (ATTEMPT_END_FIELDS as readonly string[]).includes(key) ? { name: "end" } : null;
     /**
      * Not screened, and each for its own reason. `documentRevision` rows are
-     * *"immutable once written"*; a `relation` is an edge that exists or does
-     * not; a `lease` is arbitrated by the server's fencing token, not by this
+     * *"immutable once written"*; a `lease` is arbitrated by the server's fencing token, not by this
      * device; and a `conflict` operation is itself the resolution machinery.
      */
     default:
@@ -347,6 +347,8 @@ function readField(
         .get(issueId, key) as { v: unknown } | undefined;
       return row === undefined ? { present: false, value: null } : { present: true, value: row.v };
     }
+    case "relation":
+      return { present: true, value: name === "gates" ? relationGates(db, entityId) : readTypedEdges(db, entityId) };
     case "milestone":
       if (name === "refs") return { present: true, value: milestoneReferences(db, entityId) };
       if (name === "members") {
@@ -423,6 +425,11 @@ function attemptEndValue(fields: Readonly<Record<string, unknown>>): Record<stri
 function resolutionPayload(entity: string, field: string, value: unknown): Record<string, unknown> {
   if (entity === "attempt" && field === "end" && value !== null && typeof value === "object" && !Array.isArray(value)) {
     return attemptEndValue(value as Record<string, unknown>);
+  }
+  if (entity === "relation" && field === "gates") {
+    if (!value || typeof value !== "object") return {};
+    const { typed, blockedBy, edges } = value as Record<string, unknown>;
+    return Array.isArray(typed) && Array.isArray(blockedBy) ? { typed, blockedBy, edges } : {};
   }
   return { [wireKey(field)]: value };
 }
@@ -611,6 +618,11 @@ function localFieldWrites(
 
   const writes = new Map<string, LocalSide>();
   for (const row of rows) {
+    // Keep the legacy blocker writer for a cross-field collision with a contract.
+    if (entity === "relation" && row.field === "blockedBy") {
+      writes.set(row.field, { opId: row.op_id, at: row.written_at, baseValue: undefined });
+      continue;
+    }
     const named = policy(entity, row.field);
     if (!named || named.bookkeeping || named.derivedFrom) continue;
     writes.set(named.name, { opId: row.op_id, at: row.written_at, baseValue: undefined });
@@ -755,6 +767,51 @@ export function screenForConflicts(
   return kept;
 }
 
+function relationGates(db: DatabaseSync, owner: string) {
+  const edges = blockerFacts(db, owner);
+  return { blockedBy: Object.keys(edges), edges, typed: readTypedEdges(db, owner) };
+}
+
+/** A hard blocker and a contract for the same pair cannot both win. Retain the two
+ * valid choices, including attribution, and settle them with one relation update.
+ * Unrelated legacy blocker and typed edits continue to merge independently. */
+function competingGates(db: DatabaseSync, op: RemoteOperation, writes: Map<string, LocalSide>) {
+  const typed = typedEdges(op.entityId, op.payload.typed);
+  const blockers = Array.isArray(op.payload.blockedBy) ? op.payload.blockedBy : undefined;
+  const blockerWriter = typed && writes.get("blockedBy");
+  const typedWriter = blockers && writes.get("typed");
+  if (!blockerWriter && !typedWriter) return;
+  const local = relationGates(db, op.entityId);
+  // A competing typed list can withhold the replacement even if the two
+  // edits name different producers. Keep the switch atomic in both directions.
+  const writer = writes.get("typed");
+  const localSwitch = writer?.opId && writer.opId === blockerWriter?.opId;
+  if (typed && writer && (blockers || localSwitch) &&
+      !sameValue(coordinationRows(local.typed), coordinationRows(typed))) {
+    if (blockers) return { side: writer, local, remote: { typed, blockedBy: blockers, edges: op.payload.edges } };
+    const observed = observedBlockers.safeParse(op.payload.observedBlockers);
+    if (observed.success && !Object.hasOwn(observed.data, op.entityId)) {
+      const edges = observed.data;
+      return { side: writer, local, remote: { typed, blockedBy: Object.keys(edges), edges } };
+    }
+  }
+  // A switch carries both lists. Compare each against the other device's
+  // opposing list, never against the list sent in the same operation.
+  const contracts = new Set((typed ?? [])
+    .filter(edge => !edge.repositoryId && edge.type === "contract").map(edge => edge.issueId));
+  const displaced = (edge: typeof local.typed[number]) =>
+    !edge.repositoryId && edge.type === "contract" && blockers?.includes(edge.issueId);
+  const side = blockerWriter && local.blockedBy.some(id => contracts.has(id)) ? blockerWriter
+    : typedWriter && local.typed.some(displaced) ? typedWriter : undefined;
+  if (!side) return;
+  const remote = {
+    typed: typed ?? local.typed.filter(edge => !displaced(edge)),
+    blockedBy: blockers ?? local.blockedBy.filter(id => !contracts.has(id)),
+    edges: op.payload.edges ?? Object.fromEntries(Object.entries(local.edges).filter(([id]) => !contracts.has(id))),
+  };
+  return { side, local, remote };
+}
+
 /**
  * The screen proper: everything from here on knows the sender is behind.
  *
@@ -774,6 +831,18 @@ function contest(
 
   /** Canonical field name -> the newest write of it this device holds. */
   const localWrites = localFieldWrites(db, op.entity, op.entityId, baseVersion);
+  const gates = op.entity === "relation" && competingGates(db, op, localWrites);
+  if (gates) {
+    const { side, local, remote } = gates;
+    record(db, {
+      id: conflictId(op.entity, op.entityId, "gates", side.opId, op.opId),
+      entity: op.entity, entityId: op.entityId, field: "gates",
+      baseValue: undefined, localValue: local, remoteValue: remote,
+      localOpId: side.opId, remoteOpId: op.opId, localDeviceId, remoteDeviceId: op.deviceId,
+      localAt: side.at, remoteAt: op.createdAt, detectedAt: nowIso(),
+    });
+    return null;
+  }
 
   /**
    * A queue version only advances for the order. A milestone version can advance
@@ -871,7 +940,7 @@ function contest(
     if (horizonDerived && DERIVATION_COMPANIONS.includes(named.name)) continue;
     const endUnit = op.entity === "attempt" && named.name === "end";
     const remoteValue = endUnit ? attemptEndValue({ ...(local.value as Record<string, unknown>), ...op.payload }) : carried;
-    if (op.entity === "milestone" && named.name === "refs") {
+    if ((op.entity === "milestone" && named.name === "refs") || (op.entity === "relation" && named.name === "typed")) {
       if (sameValue(coordinationRows(local.value), coordinationRows(remoteValue))) continue;
     } else if (sameValue(local.value, remoteValue)) continue;
     // An orphan end and a real end, or an end and a state that is not one, are settled by the
@@ -1098,6 +1167,7 @@ export function withoutOpenContests(
     ).map((row) => row.field),
   );
   if (contested.size === 0) return { input, keeps: () => true };
+  if (input.entity === "relation" && contested.has("gates")) return { input: null, keeps: () => false };
   if (input.entity === "queue" && contested.has("order")) return { input: null, keeps: () => false };
   const keeps = (key: string): boolean => {
     const named = policy(input.entity, key);
@@ -1370,6 +1440,12 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     // A setting record from before the value was unwrapped holds the envelope; write the value.
     const chosen = conflict.entity === "setting" ? settingValueOf(chooseValue(conflict, request)) : chooseValue(conflict, request);
     if (conflict.entity === "setting") assertPersonOnlyChoice(conflict.entityId, chosen, request.person);
+    if (conflict.entity === "relation" && conflict.field === "gates" && request.choice === "custom") {
+      throw new StapleError("validation", "Choose the local or remote dependency set, then edit individual relations.");
+    }
+    if (conflict.entity === "relation" && conflict.field === "typed" && !typedEdges(conflict.entityId, chosen)) {
+      throw new StapleError("validation", "Choose a valid list of typed relations.");
+    }
     if (conflict.entity === "milestone" && conflict.field === "refs" && !milestoneFields.refs(chosen)) {
       throw new StapleError("validation", "Choose a valid list of milestone references with no duplicate tickets.");
     }

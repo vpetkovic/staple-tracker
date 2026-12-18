@@ -945,6 +945,7 @@ describe("runCommandTrigger, on the everyday path", () => {
     await runCommandTrigger("ls", ["--db", dbPath], options);
     await runCommandTrigger("doctor", ["--db", dbPath], options);
     await runCommandTrigger("cloud", ["sync", "--db", dbPath], options);
+    await runCommandTrigger("link", ["A-1", "B-1", "--type", "contract", "--check", "--db", dbPath], options);
     await runCommandTrigger("integrations", ["link", "--db", dbPath], options);
     for (const action of ["search", "connections", "configure", "remove", "health"]) {
       await runCommandTrigger("integrations", [action, "--db", dbPath], options);

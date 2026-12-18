@@ -83,9 +83,10 @@ it("preserves coordination fields through legacy replacements, claim settlement 
   }
   // This clear follows the observed edits. The fixture otherwise sends every update at version zero.
   const baseVersion = server.ops.filter((op) => op.entity === "milestone" && op.entityId === goal).length;
+  const relationVersion = server.ops.filter((op) => op.entity === "relation" && op.entityId === consumer).length;
   await writer.push([
     { entity: "milestone", entityId: goal, verb: "update", baseVersion, payload: { refs: [] } },
-    { entity: "relation", entityId: consumer, verb: "update", payload: { typed: [] } },
+    { entity: "relation", entityId: consumer, verb: "update", baseVersion: relationVersion, payload: { typed: [] } },
   ]);
   await a.sync();
   expect(inventory(a, "milestone", goal)).not.toHaveProperty("refs");
@@ -118,7 +119,7 @@ it("defers a missing local producer without removing a foreign edge, then retrie
   const local = { issueId: randomUUID(), ...created, type: "contract" };
   await writer.push([{ entity: "relation", entityId: id, verb: "update", payload: { typed: [foreign] } }]);
   await a.sync();
-  await writer.push([{ entity: "relation", entityId: id, verb: "update", payload: { typed: [local] } }]);
+  await writer.push([{ entity: "relation", entityId: id, verb: "update", baseVersion: 1, payload: { typed: [local] } }]);
   await a.sync();
   expect(countQuarantined(a.db)).toBe(1);
   expect(inventory(a, "relation", id)).toMatchObject({ typed: [foreign] });
@@ -144,7 +145,7 @@ it("restores the backed-up typed set and checkpoint links after later removals",
   await setBackupConsent(a.home, repo, true, { fetchImpl: server.fetch });
   const backup = await createBackup(a.home, repo, null, { fetchImpl: server.fetch });
   await writer.push([
-    { entity: "relation", entityId: id, verb: "update", payload: { typed: [] } },
+    { entity: "relation", entityId: id, verb: "update", baseVersion: 1, payload: { typed: [] } },
     { entity: "milestone", entityId: goal, verb: "update", payload: { checkpointLinks: [] } },
   ]);
   await a.sync();
