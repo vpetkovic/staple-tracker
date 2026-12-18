@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a workspace database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033, 034. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -47,7 +47,7 @@ CREATE TABLE issues (
   cancelled_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
-, estimated_seconds INTEGER, kind TEXT NOT NULL DEFAULT 'task', gate_state TEXT, gate_owner TEXT, gate_requested_by TEXT, gate_requested_at TEXT, gate_resolved_by TEXT, gate_resolved_at TEXT, gate_released INTEGER NOT NULL DEFAULT 0, project_id TEXT, derived_status TEXT, plan_maturity TEXT, plan_horizon_id TEXT, plan_start TEXT, plan_target TEXT, plan_baseline_start TEXT, plan_baseline_target TEXT, plan_rank INTEGER, plan_run_mode TEXT, plan_delivered_on TEXT, branch TEXT, base_commit TEXT, plan_idea_number TEXT, plan_ticket_number TEXT, plan_explored INTEGER, pickup_hold TEXT, gate_recalled_by TEXT);
+, estimated_seconds INTEGER, kind TEXT NOT NULL DEFAULT 'task', gate_state TEXT, gate_owner TEXT, gate_requested_by TEXT, gate_requested_at TEXT, gate_resolved_by TEXT, gate_resolved_at TEXT, gate_released INTEGER NOT NULL DEFAULT 0, project_id TEXT, derived_status TEXT, plan_maturity TEXT, plan_horizon_id TEXT, plan_start TEXT, plan_target TEXT, plan_baseline_start TEXT, plan_baseline_target TEXT, plan_rank INTEGER, plan_run_mode TEXT, plan_delivered_on TEXT, branch TEXT, base_commit TEXT, plan_idea_number TEXT, plan_ticket_number TEXT, plan_explored INTEGER, pickup_hold TEXT, gate_recalled_by TEXT, source TEXT);
 
 CREATE UNIQUE INDEX issues_idempotency_uq
   ON issues(idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -538,4 +538,57 @@ CREATE INDEX external_resources_url_idx ON external_resources(url);
 CREATE INDEX external_resources_kind_idx ON external_resources(kind);
 
 CREATE INDEX runs_state_scope_idx ON runs(state, scope_issue_id);
+
+CREATE TABLE milestone_refs (
+        milestone_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        repository_id TEXT NOT NULL,
+        issue_id TEXT NOT NULL,
+        identifier TEXT NOT NULL,
+        stream_key TEXT,
+        rank INTEGER NOT NULL,
+        added_by TEXT NOT NULL,
+        added_at TEXT NOT NULL,
+        note TEXT,
+        PRIMARY KEY (milestone_id, repository_id, issue_id)
+      );
+
+CREATE TABLE milestone_streams (
+        milestone_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('workspace', 'epic')),
+        repository_id TEXT NOT NULL,
+        epic_issue_id TEXT,
+        epic_identifier TEXT,
+        rank INTEGER NOT NULL,
+        PRIMARY KEY (milestone_id, key)
+      );
+
+CREATE TABLE milestone_checkpoint_links (
+        milestone_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        criterion_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        criterion_text TEXT NOT NULL,
+        repository_id TEXT NOT NULL,
+        issue_id TEXT NOT NULL,
+        identifier TEXT NOT NULL,
+        added_by TEXT NOT NULL,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (milestone_id, criterion_id, repository_id, issue_id)
+      );
+
+CREATE TABLE foreign_relations (
+        id TEXT PRIMARY KEY NOT NULL,
+        local_issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        other_repository_id TEXT NOT NULL,
+        other_issue_id TEXT NOT NULL,
+        other_identifier TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('blocks', 'contract', 'may-affect')),
+        scope TEXT,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (local_issue_id, other_repository_id, other_issue_id)
+      );
+
+CREATE INDEX foreign_relations_producer_idx ON foreign_relations(other_repository_id, other_issue_id);
 `;

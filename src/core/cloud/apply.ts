@@ -44,6 +44,7 @@
  * dropped"*: this build does not resurrect a newer build's field, but it also
  * cannot delete one, because it never writes a full row.
  */
+import { milestoneTables, typedEdges, writeMilestoneCoordination, writeTypedEdges } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
 import { renumberedRanks } from "../milestones.js";
 import { criterionMarkFromValue, criterionMarkPosition, criterionMarkValue } from "../milestone-goal.js";
@@ -144,6 +145,7 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   gateResolvedBy: col("gate_resolved_by"),
   gateResolvedAt: col("gate_resolved_at"),
   pickupHold: col("pickup_hold", "json"),
+  source: col("source", "json"),
   gateRecalledBy: col("gate_recalled_by", "json"),
   gateReleased: col("gate_released", "bool"),
   startedAt: col("started_at"),
@@ -204,6 +206,7 @@ export const SPARSE_ISSUE_FIELDS: ReadonlySet<string> = new Set([
   "planExplored",
   "pickupHold",
   "gateRecalledBy",
+  "source",
 ]);
 
 export const COMMENT_FIELDS: Record<string, Column> = {
@@ -2179,9 +2182,15 @@ export function splitDocumentKey(entityId: string): [string, string] {
  */
 function applyRelation(db: DatabaseSync, input: ApplyInput): boolean {
   const blockedBy = input.payload.blockedBy;
-  if (!Array.isArray(blockedBy)) return false;
+  const typed = typedEdges(input.payload.typed);
+  if (!Array.isArray(blockedBy) && !typed) return false;
   if (!issueExists(db, input.entityId)) throw new ReferentMissing(`issue ${input.entityId}`);
-  writeBlockers(db, input.entityId, blockedBy as unknown[], input);
+  // Defer the operation as a unit. A foreign endpoint need not be present here.
+  for (const edge of typed ?? []) {
+    if (!edge.repositoryId && !issueExists(db, edge.issueId)) throw new ReferentMissing(`issue ${edge.issueId} (producer of ${input.entityId})`);
+  }
+  if (Array.isArray(blockedBy)) writeBlockers(db, input.entityId, blockedBy, input);
+  if (typed) writeTypedEdges(db, input.entityId, typed);
   return true;
 }
 
@@ -2602,10 +2611,12 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
   const blockers = Object.keys(input.payload)
     .map((key) => ({ key, blockerId: planBlockerId(key) }))
     .filter((entry): entry is { key: string; blockerId: string } => entry.blockerId !== null);
-  const fieldsOnly = marks.length + links.length + rows.length + blockers.length;
+  const coordinated = Object.keys(milestoneTables).some((key) => Array.isArray(input.payload[key]));
+  const fieldsOnly = marks.length + links.length + rows.length + blockers.length + Number(coordinated);
   if (!hasMembers && !hasTarget && !hasStart && !hasUpdated && fieldsOnly === 0) return false;
 
   if (!issueExists(db, input.entityId)) throw new ReferentMissing(`milestone ${input.entityId}`);
+  if (coordinated) writeMilestoneCoordination(db, input.entityId, input.payload);
   for (const { key, position } of marks) {
     const value = input.payload[key];
     const mark = value === null ? null : criterionMarkFromValue(position, value);

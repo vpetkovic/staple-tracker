@@ -148,7 +148,7 @@ describe("version detection", () => {
     // ... and on to 29 (029-plan-explored, an idea made more complete while raw), hub still 8.
     // ... and 30 (030-plan-blockers, edges between plan records), hub still 8.
     // Then hub 8 -> 9 (009-thread-selections, what each conversation follows, machine state).
-    expect(latestVersion(WORKSPACE_TARGET)).toBe(33);
+    expect(latestVersion(WORKSPACE_TARGET)).toBe(34);
     expect(latestVersion(HUB_TARGET)).toBe(10); // 010-acp-usage
   });
 });

@@ -31,6 +31,7 @@
  * under a build that did not reconcile: it notices after the upgrade, by the epoch it last
  * reconciled against (`sync_reconciled_epoch`).
  */
+import { holdsCollection, milestoneOwners, localProducerIds, milestoneTables, relationOwners } from "./coordination.js";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
@@ -191,6 +192,29 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
       entity,
       id,
     );
+  }
+
+  // Unlike an incremental operation, the restored fold describes the entire epoch.
+  // Remove later additions to an existing entity, except fields this device still owes.
+  const pendingFields = new Set(unsent.flatMap((op) =>
+    Object.keys(parsedPayload(op.payload)).map((field) => JSON.stringify([op.entity, op.id, field])),
+  ));
+  const clearSource = db.prepare("UPDATE issues SET source = NULL WHERE id = ? AND source IS NOT NULL");
+  const clearTyped = db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect')");
+  const clearForeign = db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?");
+  const clearMilestone = Object.entries(milestoneTables).map(([field, table]) =>
+    [field, db.prepare(`DELETE FROM ${table} WHERE milestone_id = ?`)] as const,
+  );
+  for (const { entity, entityId, state } of entities) {
+    const missing = (field: string) => !(field in state) && !pendingFields.has(JSON.stringify([entity, entityId, field]));
+    if (entity === "issue" && missing("source")) clearSource.run(entityId);
+    if (entity === "relation" && missing("typed")) {
+      clearTyped.run(entityId);
+      clearForeign.run(entityId);
+    }
+    if (entity === "milestone") {
+      for (const [field, clear] of clearMilestone) if (missing(field)) clear.run(entityId);
+    }
   }
 
   /**
@@ -476,6 +500,7 @@ function operationReferents(entity: string, entityId: string, payload: Record<st
     case "relation":
       issue(entityId);
       issues(payload.blockedBy);
+      issues(localProducerIds(payload.typed));
       break;
     case "milestone":
       issue(entityId);
@@ -553,6 +578,7 @@ function foldNeeds(entities: readonly SnapshotEntity[]): Set<Key> {
         break;
       case "relation":
         need("issue", entity.entityId);
+        for (const id of localProducerIds(state.typed)) need("issue", id);
         if (Array.isArray(state.blockedBy)) for (const id of state.blockedBy) need("issue", id);
         break;
       case "milestone":
@@ -597,10 +623,8 @@ function heldEntities(db: DatabaseSync): Array<readonly [SyncEntity, string]> {
   for (const id of ids("SELECT id FROM projects")) out.push(["project", id]);
   for (const id of ids("SELECT id FROM issues")) out.push(["issue", id]);
   for (const id of ids("SELECT id FROM comments")) out.push(["comment", id]);
-  for (const id of ids("SELECT DISTINCT blocked_id AS id FROM relations WHERE type = 'blocks'")) out.push(["relation", id]);
-  for (const id of ids("SELECT issue_id AS id FROM milestone_meta UNION SELECT milestone_id AS id FROM milestone_members UNION SELECT milestone_id AS id FROM milestone_criterion_marks UNION SELECT idea_id AS id FROM plan_links UNION SELECT idea_id AS id FROM plan_rows UNION SELECT idea_id AS id FROM plan_blockers")) {
-    out.push(["milestone", id]);
-  }
+  for (const id of ids(relationOwners)) out.push(["relation", id]);
+  for (const id of ids(milestoneOwners)) out.push(["milestone", id]);
   if (ids("SELECT issue_id AS id FROM queue_entries LIMIT 1").length > 0) out.push(["queue", QUEUE_PLAN_ID]);
   // An attempt outlives its issue by design; it is rewound as an entity of its own.
   for (const id of ids("SELECT id FROM attempts")) out.push(["attempt", id]);
@@ -629,17 +653,8 @@ function holds(db: DatabaseSync, entity: string, id: string): boolean {
     case "comment":
       return hit("SELECT 1 FROM comments WHERE id = ?", id);
     case "relation":
-      return hit("SELECT 1 FROM relations WHERE blocked_id = ? AND type = 'blocks'", id);
     case "milestone":
-      return hit(
-        "SELECT 1 FROM milestone_meta WHERE issue_id = ? UNION SELECT 1 FROM milestone_members WHERE milestone_id = ? UNION SELECT 1 FROM milestone_criterion_marks WHERE milestone_id = ? UNION SELECT 1 FROM plan_links WHERE idea_id = ? UNION SELECT 1 FROM plan_rows WHERE idea_id = ? UNION SELECT 1 FROM plan_blockers WHERE idea_id = ?",
-        id,
-        id,
-        id,
-        id,
-        id,
-        id,
-      );
+      return holdsCollection(db, entity, id);
     case "queue":
       return hit("SELECT 1 FROM queue_entries LIMIT 1");
     case "attempt":
@@ -678,7 +693,7 @@ function referents(db: DatabaseSync, entity: string, id: string): Array<readonly
     case "comment":
       return column("SELECT issue_id AS id FROM comments WHERE id = ?", id).map((issue) => ["issue", issue] as const);
     case "relation":
-      return [["issue", id], ...column("SELECT blocker_id AS id FROM relations WHERE blocked_id = ? AND type = 'blocks'", id).map((issue) => ["issue", issue] as const)];
+      return [["issue", id], ...column("SELECT blocker_id AS id FROM relations WHERE blocked_id = ? AND type IN ('blocks', 'contract', 'may-affect')", id).map((issue) => ["issue", issue] as const)];
     case "milestone":
       return [["issue", id], ...column("SELECT issue_id AS id FROM milestone_members WHERE milestone_id = ?", id).map((issue) => ["issue", issue] as const)];
     case "queue":
@@ -738,8 +753,11 @@ function remove(db: DatabaseSync, entity: SyncEntity, id: string): number {
     }
     case "comment":
       return gone(db.prepare("DELETE FROM comments WHERE id = ?").run(id).changes);
-    case "relation":
-      return gone(db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type = 'blocks'").run(id).changes);
+    case "relation": {
+      const local = db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('blocks', 'contract', 'may-affect')").run(id).changes;
+      const foreign = db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?").run(id).changes;
+      return gone(Number(local) + Number(foreign));
+    }
     case "milestone": {
       const members = db.prepare("DELETE FROM milestone_members WHERE milestone_id = ?").run(id).changes;
       const meta = db.prepare("DELETE FROM milestone_meta WHERE issue_id = ?").run(id).changes;
@@ -747,7 +765,11 @@ function remove(db: DatabaseSync, entity: SyncEntity, id: string): number {
       const links = db.prepare("DELETE FROM plan_links WHERE idea_id = ?").run(id).changes;
       const rows = db.prepare("DELETE FROM plan_rows WHERE idea_id = ?").run(id).changes;
       const blockers = db.prepare("DELETE FROM plan_blockers WHERE idea_id = ?").run(id).changes;
-      return gone(Number(members) + Number(meta) + Number(marks) + Number(links) + Number(rows) + Number(blockers));
+      let coordination = 0;
+      for (const table of Object.values(milestoneTables)) {
+        coordination += Number(db.prepare(`DELETE FROM ${table} WHERE milestone_id = ?`).run(id).changes);
+      }
+      return gone(coordination + Number(members) + Number(meta) + Number(marks) + Number(links) + Number(rows) + Number(blockers));
     }
     case "queue":
       return gone(db.prepare("DELETE FROM queue_entries").run().changes);

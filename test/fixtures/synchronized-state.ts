@@ -15,7 +15,7 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
                  gate_requested_by, gate_requested_at, gate_resolved_by, gate_resolved_at, gate_released, started_at,
                  blocked_transition_at, completed_at, cancelled_at, checkout_agent, checkout_at, created_at, updated_at,
                  derived_status, plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start,
-                 plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on
+                 plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, source
             FROM issues ORDER BY id`,
   },
   comments: {
@@ -30,6 +30,22 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
   relations: {
     key: ["blocker_id", "blocked_id", "type"],
     sql: "SELECT blocker_id, blocked_id, type, created_by, created_at FROM relations ORDER BY blocker_id, blocked_id, type",
+  },
+  foreign_relations: {
+    key: ["id"],
+    sql: "SELECT * FROM foreign_relations ORDER BY id",
+  },
+  milestone_refs: {
+    key: ["milestone_id", "repository_id", "issue_id"],
+    sql: "SELECT * FROM milestone_refs ORDER BY milestone_id, repository_id, issue_id",
+  },
+  milestone_streams: {
+    key: ["milestone_id", "key"],
+    sql: "SELECT * FROM milestone_streams ORDER BY milestone_id, key",
+  },
+  milestone_checkpoint_links: {
+    key: ["milestone_id", "criterion_id", "repository_id", "issue_id"],
+    sql: "SELECT * FROM milestone_checkpoint_links ORDER BY milestone_id, criterion_id, repository_id, issue_id",
   },
   projects: {
     key: ["id"],
