@@ -86,7 +86,7 @@ it("resolves by repository and issue UUID after number reuse and never substitut
   } finally {
     hub.close();
   }
-  expect(ms.removeMember(goal, item.id, { reference: true }, "sam").references).toBeUndefined();
+  expect(ms.removeMember(goal, `  ${item.id}  `, { reference: true }, "sam").references).toBeUndefined();
 });
 
 it("lets a local ticket keep its home and be referenced by multiple milestones", () => {
@@ -255,4 +255,36 @@ it("keeps a concurrent home membership edit separate from a reference edit", asy
     expect(view.members.map((row) => row.issueId)).toEqual([first.id, second.id]);
     expect(view.references?.map((row) => row.issueId)).toEqual([link.id]);
   }
+});
+
+it.each(["missing", "mismatched", "unreadable"])("finds a valid clone after a registration is %s", (state) => {
+  const { a, goal, ms, path } = setup();
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  const live = initWorkspace({ global: true, slug: "lib" }).store;
+  const hub = Hub.open();
+  try {
+    const issue = live.createIssue({ title: "Live clone" });
+    hub.recordRepositoryId("fds", readStoredRepositoryId(live.db));
+    hub.db.prepare("UPDATE workspaces SET last_seen_at = '2999-01-01', path = ? WHERE slug = 'fds'")
+      .run(state === "missing" ? path + ".missing" : path);
+    if (state === "unreadable") {
+      writeStoredRepositoryId(other.db, readStoredRepositoryId(live.db)!);
+      writeFileSync(repositoryManifestPath(workspaceIdentityDir(path)), "invalid JSON");
+    }
+    const result = ms.addMember(goal, issue.identifier, {}, "sam");
+    expect(result.references).toMatchObject([{ workspace: "lib", title: "Live clone", unavailable: null }]);
+    expect(ms.get(goal).references).toEqual(result.references);
+  } finally {
+    hub.close();
+    live.db.close();
+  }
+});
+
+it("refuses local ideas and milestones in other workspaces as references", () => {
+  const { a, goal, ms, home } = setup();
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  const idea = a.store.plan().capture({ title: "Proposal" }, "sam");
+  expect(() => ms.addMember(goal, idea.id, { reference: true }, "sam")).toThrow(/task or epic/);
+  expect(() => ms.addMember(goal, other.getIssue(home).identifier, {}, "sam")).toThrow(/task or epic/);
+  expect(ms.get(goal).references).toBeUndefined();
 });

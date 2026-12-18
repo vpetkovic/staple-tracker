@@ -461,4 +461,8 @@ it("adds foreign and local references across surfaces without moving home member
     .toMatchObject({ references: [{ identifier: "FDS-3", title: "New owner" }] });
   expect((await http("/api/milestone/remove", request)).body.code).toBe("conflict");
   expect(await httpJson("/api/milestone/remove", { ...request, acknowledgeRenumber: true })).not.toHaveProperty("references");
+  const args = ["milestone", "add", milestone, "FDS-3", "--ws", WS];
+  expect(cliEnvelope(await cli(...args, "--json")).code).toBe("conflict");
+  expect(await cliJson(...args, "--ack-renumber")).toMatchObject({ references: [{ title: "New owner" }] });
+  expect(await mcpJson("remove_milestone_member", { ...request, acknowledgeRenumber: true })).not.toHaveProperty("references");
 }, 60_000);

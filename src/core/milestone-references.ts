@@ -23,17 +23,25 @@ export interface MilestoneReference extends StoredReference {
 // A stale registration may now point at an unrelated database with the same prefix.
 function readRegistered<T>(hub: DatabaseSync, by: "prefix" | "repository_id", key: string,
   read: (db: DatabaseSync, row: Registration) => T): T | null {
-  const row = hub.prepare(`SELECT slug, path, repository_id AS repositoryId FROM workspaces
-    WHERE ${by} = ? AND repository_id IS NOT NULL AND path <> ''`).get(key) as Registration | undefined;
-  if (!row) return null;
-  const db = openReadOnly(row.path);
-  if (!db) return null;
-  try {
-    if (readStoredRepositoryId(db) !== row.repositoryId || readWorkspaceManifest(row.path)?.repositoryId !== row.repositoryId) return null;
-    return read(db, row);
-  } finally {
-    db.close();
+  // Prefixes are unique, but a moved or deleted clone can still share a repository ID.
+  const rows = hub.prepare(`SELECT slug, path, repository_id AS repositoryId FROM workspaces
+    WHERE ${by} = ? AND repository_id IS NOT NULL AND path <> ''
+    ORDER BY last_seen_at DESC, slug`).all(key) as Registration[];
+  for (const row of rows) {
+    const db = openReadOnly(row.path);
+    if (!db) continue;
+    try {
+      if (readStoredRepositoryId(db) !== row.repositoryId || readWorkspaceManifest(row.path)?.repositoryId !== row.repositoryId) continue;
+      return read(db, row);
+    } catch (error) {
+      // A number lookup must pass through ticket refusals. A display lookup
+      // can try another clone when this one is unreadable.
+      if (by === "prefix") throw error;
+    } finally {
+      db.close();
+    }
   }
+  return null;
 }
 
 /** Only an explicit user action looks up a ticket by number. Stored references always use the UUID. */
@@ -93,11 +101,7 @@ export function referenceView(store: WorkspaceStore, milestoneId: string): Miles
   }
   if (groups.size) withHub(stapleHome(), undefined, (hub) => {
     for (const [repositoryId, group] of groups) {
-      try {
-        readRegistered(hub, "repository_id", repositoryId, (db, row) => resolve(db, row.slug, group));
-      } catch {
-        // A missing, locked or unreadable source cannot hide work from other workspaces.
-      }
+      readRegistered(hub, "repository_id", repositoryId, (db, row) => resolve(db, row.slug, group));
     }
   });
   return result;

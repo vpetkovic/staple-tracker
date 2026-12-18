@@ -1432,6 +1432,7 @@ export class MilestoneStore {
     if (options.note != null && typeof options.note !== "string") throw new StapleError("validation", "The reference note must be text.");
     if (hasPosition(options)) throw new StapleError("validation", "Member positions do not apply to milestone references.");
     const rows = milestoneReferences(this.db, milestone.id);
+    ref = ref.trim();
     const prefix = parseIdentifier(ref)?.prefix;
     // A saved UUID also lets the owner remove a reference while offline.
     const saved = change === "remove" ? rows.filter((row) => row.issueId === ref) : [];
