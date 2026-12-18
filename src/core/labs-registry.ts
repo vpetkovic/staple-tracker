@@ -166,6 +166,20 @@ const flags: LabFlagDefinition[] = [
     schemaImpact: "none",
     since: "0.5.0",
   }),
+  Object.freeze<LabFlagDefinition>({
+    id: "coordination",
+    scope: "workspace",
+    stage: "experimental",
+    title: "Cross-workspace coordination",
+    summary: "Reference work from any workspace in a milestone without moving the tickets.",
+    whenOn: "Add and remove milestone references by ticket number, including tickets with a home milestone.",
+    whenOff: "Existing references remain visible and sync. You cannot add or remove references.",
+    surfaces: Object.freeze(["cli", "mcp", "http", "sync"] as const),
+    takesEffect: "immediately",
+    requires: Object.freeze([]),
+    schemaImpact: "additive-migration",
+    since: "0.7.0",
+  }),
 ];
 
 /** Ids that left the registry, reserved forever. Append only. */

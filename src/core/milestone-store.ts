@@ -25,6 +25,9 @@
  * ways and does not loop — `queueSeam()` is the one thing the resolver reads
  * here, and it builds no view.
  */
+import { milestoneReferences } from "./cloud/coordination.js";
+import { foreignTicket, referenceView, type MilestoneReference } from "./milestone-references.js";
+import { readStoredRepositoryId } from "./repo-identity.js";
 import { trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
@@ -123,6 +126,8 @@ export interface MilestoneView {
   /** The `members_revision` CAS base. */
   revision: number;
   members: MilestoneMemberRow[];
+  /** Portable links are independent of home membership, progress and pickup. */
+  references?: MilestoneReference[];
   /**
    * The first `eligible` row of the effective queue that reports this milestone
    * in its `milestonePath` — the real next work under this plan, in the position
@@ -377,7 +382,7 @@ function hasPosition(position: MemberPosition): boolean {
 
 /**
  * Refuse re-declaring a milestone as something else while it still owns
- * members or dates: an issue that is not a milestone cannot own them. Called
+ * members, references or dates: an issue that is not a milestone cannot own them. Called
  * from `updateIssue` on a kind change; the reverse direction is always allowed
  * (the metadata row appears on first write).
  */
@@ -387,6 +392,9 @@ export function assertRekindAllowed(
   nextKind: string,
 ): void {
   if (row.kind !== MILESTONE_KIND || nextKind === MILESTONE_KIND) return;
+  if (db.prepare("SELECT 1 FROM milestone_refs WHERE milestone_id = ? LIMIT 1").get(row.id)) {
+    throw new StapleError("validation", `Remove the references from ${row.identifier} before changing its kind.`);
+  }
   const members = (
     db.prepare("SELECT COUNT(*) AS n FROM milestone_members WHERE milestone_id = ?").get(row.id) as { n: number }
   ).n;
@@ -432,7 +440,7 @@ export class MilestoneStore {
     if (parsed && parsed.prefix !== this.store.prefix) {
       throw new StapleError(
         "validation",
-        `${ref.trim().toUpperCase()} belongs to workspace prefix ${parsed.prefix}, not ${this.store.slug} (${this.store.prefix}); milestones cannot span workspaces.`,
+        `${ref.trim().toUpperCase()} belongs to workspace prefix ${parsed.prefix}, not ${this.store.slug} (${this.store.prefix}); use a local reference for this operation.`,
         { identifier: ref.trim().toUpperCase(), prefix: parsed.prefix, workspace: this.store.slug },
       );
     }
@@ -597,6 +605,10 @@ export class MilestoneStore {
     rank: number,
     by: { addedBy: string; addedAt: string; note: string | null },
   ): void {
+    if (this.store.stmt(`SELECT 1 FROM milestone_refs WHERE milestone_id = ? AND issue_id = ?
+        AND repository_id = (SELECT repository_id FROM sync_state WHERE id = 1)`).get(milestoneId, issueId)) {
+      throw new StapleError("validation", "This ticket is already referenced by the milestone. Remove the reference before moving its home here.");
+    }
     this.store.stmt(`INSERT INTO milestone_members (issue_id, milestone_id, rank, added_by, added_at, note)
          VALUES (?, ?, ?, ?, ?, ?)`)
       .run(issueId, milestoneId, rank, by.addedBy, by.addedAt, by.note);
@@ -841,7 +853,8 @@ export class MilestoneStore {
     const horizon = this.store.isHorizon(id);
     const held = horizon ? this.store.plan().holdOf(id) : 0;
     const steps = horizon && this.store.planningOn() ? { planSteps: this.store.plan().planStepsOf(id) } : {};
-    return { ...view, goal: this.goalOf(id, view), ...(held > 0 ? { heldByPlan: held } : {}), ...steps };
+    const references = referenceView(this.store, id);
+    return { ...view, ...(references.length ? { references } : {}), goal: this.goalOf(id, view), ...(held > 0 ? { heldByPlan: held } : {}), ...steps };
   }
 
   /** `remaining` from the open leaves and each one's remaining work as `forecast` weighs it. */
@@ -1400,6 +1413,68 @@ export class MilestoneStore {
     });
   }
 
+  /** A foreign number always denotes a reference. Local membership remains the default. */
+  private isReference(ref: string, explicit?: boolean): boolean {
+    if (typeof ref !== "string" || !ref.trim()) throw new StapleError("validation", "Supply a ticket reference.");
+    const prefix = parseIdentifier(ref)?.prefix;
+    return explicit === true || (prefix !== undefined && prefix !== this.store.prefix);
+  }
+
+  private changeReference(
+    milestone: Issue,
+    ref: string,
+    change: "add" | "remove",
+    options: MemberPosition & { baseRevision?: number; note?: string | null },
+    actor: string | null,
+  ): boolean {
+    this.store.assertLabFlag("coordination");
+    if (actor !== null && (typeof actor !== "string" || !actor.trim())) throw new StapleError("validation", "Supply a valid actor name.");
+    if (options.note != null && typeof options.note !== "string") throw new StapleError("validation", "The reference note must be text.");
+    if (hasPosition(options)) throw new StapleError("validation", "Member positions do not apply to milestone references.");
+    const rows = milestoneReferences(this.db, milestone.id);
+    ref = ref.trim();
+    const prefix = parseIdentifier(ref)?.prefix;
+    // A saved UUID also lets the owner remove a reference while offline.
+    const saved = change === "remove" ? rows.filter((row) => row.issueId === ref) : [];
+    if (saved.length > 1) throw new StapleError("conflict", "Several workspaces use this ticket ID. Specify its workspace-prefixed number.");
+    const target = saved[0] ?? (prefix && prefix !== this.store.prefix ? foreignTicket(prefix, ref, change) : this.localReference(ref));
+    const { repositoryId, issueId, identifier } = target;
+    const present = rows.some((row) => row.repositoryId === repositoryId && row.issueId === issueId);
+    if (change === "add" && present) return true;
+    this.assertBase(milestone, options.baseRevision);
+    const now = nowIso();
+    if (change === "add") {
+      if ("kind" in target && (target.kind === MILESTONE_KIND || target.kind === "idea")) {
+        throw new StapleError("validation", "Reference a task or epic, not a milestone or idea.");
+      }
+      if (repositoryId === readStoredRepositoryId(this.db) && this.membershipOf(issueId)?.milestone_id === milestone.id) {
+        throw new StapleError("validation", `${identifier} is already a member of ${milestone.identifier}.`);
+      }
+      const rank = rankBetween(rows.at(-1)?.rank ?? null, null);
+      if (!Number.isSafeInteger(rank)) throw new StapleError("validation", "No space left to rank this reference.");
+      this.store.stmt(`INSERT INTO milestone_refs
+        (milestone_id, repository_id, issue_id, identifier, rank, added_by, added_at, note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(milestone.id, repositoryId, issueId, identifier, rank, actor ?? "user", now, options.note ?? null);
+    } else {
+      if (!present) throw new StapleError("not_found", `${identifier} is not referenced by ${milestone.identifier}.`);
+      this.store.stmt("DELETE FROM milestone_refs WHERE milestone_id = ? AND repository_id = ? AND issue_id = ?")
+        .run(milestone.id, repositoryId, issueId);
+    }
+    const revision = this.bumpRevision(milestone.id, now);
+    this.emit(change === "add" ? "milestone_reference_added" : "milestone_reference_removed",
+      milestone.id, actor, { repositoryId, issueId, identifier, revision });
+    this.journal.record({ entity: "milestone", entityId: milestone.id, verb: "update",
+      payload: { refs: milestoneReferences(this.db, milestone.id) }, actor });
+    return false;
+  }
+
+  private localReference(ref: string) {
+    const repositoryId = readStoredRepositoryId(this.db);
+    if (!repositoryId) throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
+    const issue = this.store.writeTarget(ref);
+    return { repositoryId, issueId: issue.id, identifier: issue.identifier, kind: issue.kind };
+  }
+
   /**
    * Add a member at a position (or append). A present member with no position
    * is an idempotent replay — `replayed: true`, no event; with a position it is
@@ -1408,14 +1483,15 @@ export class MilestoneStore {
   addMember(
     milestoneRef: string,
     ref: string,
-    options: MemberPosition & { baseRevision?: number; note?: string | null } = {},
+    options: MemberPosition & { baseRevision?: number; note?: string | null; reference?: boolean } = {},
     actor: string | null,
   ): MilestoneView & { replayed: boolean } {
     this.assertKindConfigured();
     const milestone = this.requireMilestone(milestoneRef);
-    const member = this.requireIssue(ref);
     return this.journaled(() => {
-      const replayed = this.applyAddMember(milestone, member, options, actor);
+      const replayed = this.isReference(ref, options.reference)
+        ? this.changeReference(milestone, ref, "add", options, actor)
+        : this.applyAddMember(milestone, this.requireIssue(ref), options, actor);
       return { ...this.view(milestone.id), replayed };
     });
   }
@@ -1494,13 +1570,17 @@ export class MilestoneStore {
   removeMember(
     milestoneRef: string,
     ref: string,
-    options: { baseRevision?: number } = {},
+    options: { baseRevision?: number; reference?: boolean } = {},
     actor: string | null,
   ): MilestoneView {
     this.assertKindConfigured();
     const milestone = this.requireMilestone(milestoneRef);
-    const member = this.requireIssue(ref);
     return this.journaled(() => {
+      if (this.isReference(ref, options.reference)) {
+        this.changeReference(milestone, ref, "remove", options, actor);
+        return this.view(milestone.id);
+      }
+      const member = this.requireIssue(ref);
       const current = this.membershipOf(member.id);
       if (current === undefined || current.milestone_id !== milestone.id) {
         throw new StapleError("not_found", `${member.identifier} is not a member of ${milestone.identifier}.`, {

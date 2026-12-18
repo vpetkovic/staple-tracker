@@ -27,6 +27,17 @@ export function readTypedEdges(db: DatabaseSync, owner: string) {
   return [...local, ...foreign.map((item) => ({ ...item, scope: typeof item.scope === "string" ? JSON.parse(item.scope) : null }))];
 }
 
+// These collections store order in rank/position. SQL row order and null
+// columns for omitted optional fields are not changes to a person's data.
+export function coordinationRows(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((row: Record<string, unknown>) => {
+    if (!row || typeof row !== "object") return JSON.stringify(row);
+    const keys = Object.keys(row).filter((key) => row[key] !== null).sort();
+    return JSON.stringify(row, keys);
+  }).sort();
+}
+
 export const milestoneTables = {
   refs: "milestone_refs",
   streams: "milestone_streams",
@@ -60,10 +71,17 @@ export function writeMilestoneCoordination(db: DatabaseSync, owner: string, payl
   }
 }
 
-export function milestoneCoordination(db: DatabaseSync, owner: string) {
-  const refs = db.prepare(`SELECT repository_id AS repositoryId, issue_id AS issueId, identifier, stream_key AS streamKey,
+export function milestoneReferences(db: DatabaseSync, owner: string) {
+  return db.prepare(`SELECT repository_id AS repositoryId, issue_id AS issueId, identifier, stream_key AS streamKey,
     rank, added_by AS addedBy, added_at AS addedAt, note FROM milestone_refs
-    WHERE milestone_id = ? ORDER BY rank, repository_id, issue_id`).all(owner);
+    WHERE milestone_id = ? ORDER BY rank, repository_id, issue_id`).all(owner) as Array<{
+    repositoryId: string; issueId: string; identifier: string; streamKey: string | null;
+    rank: number; addedBy: string; addedAt: string; note: string | null;
+  }>;
+}
+
+export function milestoneCoordination(db: DatabaseSync, owner: string) {
+  const refs = milestoneReferences(db, owner);
   const streams = db.prepare(`SELECT key, name, kind, repository_id AS repositoryId, epic_issue_id AS epicIssueId,
     epic_identifier AS epicIdentifier, rank FROM milestone_streams WHERE milestone_id = ? ORDER BY rank, key`).all(owner);
   const checkpointLinks = db.prepare(`SELECT criterion_id AS criterionId, position, criterion_text AS criterionText,

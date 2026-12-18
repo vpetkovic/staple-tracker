@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { MILESTONE_KIND, MILESTONE_KIND_MISSING_MESSAGE } from "../src/core/milestones.js";
@@ -142,12 +144,27 @@ describe("identity", () => {
    * re-kind every milestone in one statement, so it is refused by the same rule and
    * names every milestone that still owns something.
    */
+  it("protects a milestone with only a reference during bulk kind migration", () => {
+    writeStoredRepositoryId(store.db, randomUUID());
+    store.setSetting("labs.coordination", true, "vp", { via: "settings" });
+    const m = newMilestone();
+    const ticket = store.createIssue({ title: "Referenced" });
+    milestones.addMember(m, ticket.id, { reference: true }, "vp");
+    const migrate = () => store.removeKind(MILESTONE_KIND, { migrateTo: "task" }, "vp");
+    const error = refused(migrate, "validation");
+    expect(error.detail).toEqual({ milestones: [m] });
+    expect(error.message).toContain("references");
+    expect(milestones.get(m).references).toMatchObject([{ issueId: ticket.id }]);
+    milestones.removeMember(m, ticket.id, { reference: true }, "vp");
+    expect(migrate()).toEqual({ migrated: 1 });
+  });
+
   it("refuses to remove the milestone kind while milestones exist", () => {
     const m = newMilestone();
     const t = store.createIssue({ title: "t" }).identifier;
     milestones.addMember(m, t, {}, "vp");
     const error = refused(() => store.removeKind(MILESTONE_KIND, { migrateTo: "task" }, "vp"), "validation");
-    expect(error.message).toBe(`Cannot remove the milestone kind while ${m} still has members or dates.`);
+    expect(error.message).toBe(`Cannot remove the milestone kind while ${m} still has members, references or dates.`);
     expect(error.detail).toEqual({ milestones: [m] });
 
     // Dates alone are enough, and the refusal names every milestone that owns anything.
@@ -637,12 +654,12 @@ describe("membership is a relation, not a hierarchy", () => {
     expect(milestones.milestoneOf(grandchild)).toBe(m);
   });
 
-  it("refuses a foreign identifier and names its workspace", () => {
+  it("gates foreign work and still requires a local milestone", () => {
     const m = newMilestone();
-    const error = refused(() => milestones.addMember(m, "OTH-1", {}, "vp"), "validation");
+    refused(() => milestones.addMember(m, "OTH-1", {}, "vp"), "feature_off");
+    const error = refused(() => milestones.get("OTH-1"), "validation");
     expect(error.message).toContain("OTH-1 belongs to workspace prefix OTH, not test (TST)");
     expect(error.detail).toEqual({ identifier: "OTH-1", prefix: "OTH", workspace: "test" });
-    refused(() => milestones.get("OTH-1"), "validation");
   });
 
   it("create-from-epic previews one membership and no hierarchy change, and writes nothing", () => {

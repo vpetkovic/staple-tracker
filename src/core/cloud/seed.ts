@@ -33,7 +33,7 @@
  * The first sync is the one moment that has the consent, the repository's state and
  * the whole local state together.
  */
-import { coordinationMilestones, milestoneOwners, milestoneCoordination, milestoneTables, readTypedEdges, relationOwners } from "./coordination.js";
+import { coordinationRows, coordinationMilestones, milestoneOwners, milestoneCoordination, milestoneTables, readTypedEdges, relationOwners } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
 import { resourcePayload, linkPayload, stackPayload, type ResourceRow, type LinkRow } from "../integrations/link-store.js";
 import { attachmentPayload, byteSyncFor, readAttachment, readAttachmentBytes } from "../attachments.js";
@@ -1368,17 +1368,6 @@ function canonical(value: unknown): string {
   }
   if (typeof value === "boolean") return value ? "1" : "0";
   return JSON.stringify(value);
-}
-
-// These collections store order in rank/position. SQL row order and null
-// columns for omitted optional fields are not changes to a person's data.
-function coordinationRows(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((row: Record<string, unknown>) => {
-    if (!row || typeof row !== "object") return canonical(row);
-    const keys = Object.keys(row).filter((key) => row[key] !== null).sort();
-    return JSON.stringify(row, keys);
-  }).sort();
 }
 
 const NOT_COMPARED = new Set(["updated_at", "normalized_title", "status_version"]);

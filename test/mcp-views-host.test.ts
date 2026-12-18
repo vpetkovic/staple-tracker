@@ -131,7 +131,10 @@ describe("the views over MCP", () => {
       server: { name: "staple", version },
       workspace: { slug, prefix, total: 3 },
       // An agent reads every experiment, off on a fresh computer, and never a missing key.
-      labs: [{ id: "unifiedWorkflow", scope: "computer", stage: "experimental", title: "Unified workflow", effective: false, source: "default", stored: null }],
+      labs: [
+        { id: "unifiedWorkflow", scope: "computer", stage: "experimental", title: "Unified workflow", effective: false, source: "default", stored: null },
+        { id: "coordination", scope: "workspace", stage: "experimental", title: "Cross-workspace coordination", effective: false, source: "default", stored: null, ws: slug },
+      ],
       views: [
         { name: "about", uri: "ui://staple/about" },
         { name: "ticket", uri: "ui://staple/ticket" },
@@ -148,6 +151,7 @@ describe("the views over MCP", () => {
     const text = result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
     expect(text).toContain(`staple ${version}`);
     expect(text).toContain(`Workspace ${slug} (${prefix}): 3 tickets: 1 todo, 1 in progress, 1 done.`);
+    expect(text).toContain(`coordination off (${slug})`);
     expect(text).toContain("Views: about (ui://staple/about), ticket (ui://staple/ticket), progress (ui://staple/progress), queue (ui://staple/queue), thread (ui://staple/thread).");
     expect(() => JSON.parse(text)).toThrow();
   });

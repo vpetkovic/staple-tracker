@@ -92,6 +92,7 @@ describe("the registered set", () => {
       "plan.discoveryPaths",
       // The saved filters (opened, saved, renamed and deleted from the command palette).
       "filters.saved",
+      "labs.coordination",
     ]);
   });
 
