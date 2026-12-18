@@ -57,6 +57,24 @@ export interface ResultGroup {
 }
 
 /**
+ * A saved PR can still say open long after it merged. When browsing, use saved
+ * rows only for repositories that could not answer, even if a live page is empty.
+ * Explicit searches still look through the full saved history.
+ */
+export function defaultPullRequests(answer: MixedResults): MixedResults {
+  if (answer.execution === "cached_only") return answer;
+  const failed = new Set(answer.failures.flatMap((failure) => failure.targetKeys));
+  const fallback = answer.scope.targets.filter((target) => failed.has(target.key));
+  const cached = answer.cached.filter(({ item }) => fallback.some((target) => matchesTarget(target, item)));
+  return { ...answer, cached };
+}
+
+function matchesTarget(target: MappingTarget, item: SourceItem): boolean {
+  const { providerId, host, scopeId } = item.ref;
+  return target.providerId === providerId && target.host === host && target.scopeId === scopeId && holds(target, item);
+}
+
+/**
  * One list from every answer (both kinds, every page): a saved copy and a live read of the
  * same item appear once, the live one winning. Live hits group under their target, saved-only
  * hits under the mapped target they belong to (after its live hits), else under their
@@ -81,7 +99,7 @@ export function groupResults(answers: ReadonlyArray<Pick<MixedResults, "cached" 
   for (const hit of merged) {
     if (live.has(resourceKey(hit.item))) continue;
     const ref = hit.item.ref;
-    const mapped = targets.find((t) => t.providerId === ref.providerId && t.host === ref.host && t.scopeId === ref.scopeId && holds(t, hit.item));
+    const mapped = targets.find((t) => matchesTarget(t, hit.item));
     if (mapped) {
       add(`target:${mapped.key}`, mapped.name ?? containerLabel(hit.item, workspaces), ref.providerId, hit);
       continue;

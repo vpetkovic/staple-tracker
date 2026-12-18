@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Issue } from "@/lib/types";
-import type { MappingTarget, SearchHit } from "../model";
+import type { MappingTarget, MixedResults, SearchHit } from "../model";
 import {
   answerFor,
   arrangeResults,
@@ -8,6 +8,7 @@ import {
   connectionFor,
   countHits,
   descriptionFloor,
+  defaultPullRequests,
   filteredEmpty,
   filterTriggerName,
   sortTriggerName,
@@ -81,6 +82,29 @@ describe("out-of-order answers", () => {
     const second = latest.next();
     expect(latest.isLatest(first)).toBe(false);
     expect(latest.isLatest(second)).toBe(true);
+  });
+});
+
+describe("default pull request list", () => {
+  const other = { ...repo, key: "other", containerId: "99" };
+  const saved = hit("18", { kind: "pull_request" });
+  const offline = hit("19", { kind: "pull_request", containerId: "99" });
+  const answer: MixedResults = {
+    scope: { mode: "workspace", workspaces: ["alpha"], targets: [repo, other] },
+    local: [], cached: [saved, offline], remote: [], failures: [], nextCursor: null, execution: "local",
+  };
+
+  it("respects an empty provider page and retains history on a cache-only machine", () => {
+    expect(defaultPullRequests(answer).cached).toEqual([]);
+    expect(defaultPullRequests({ ...answer, execution: "cached_only" }).cached).toEqual([saved, offline]);
+  });
+
+  it("falls back only for the failed repository, even on the same host and connection", () => {
+    const result = defaultPullRequests({
+      ...answer,
+      failures: [{ targetKeys: [other.key], connectionId: "gh", state: "not_found", message: "Unavailable" }],
+    });
+    expect(result.cached).toEqual([offline]);
   });
 });
 

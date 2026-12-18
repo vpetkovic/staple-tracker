@@ -37,6 +37,7 @@ import {
   countHits,
   createLatest,
   groupResults,
+  defaultPullRequests,
   keepSelection,
   moveSelection,
   outsideScopeTarget,
@@ -262,7 +263,7 @@ export function PickerBody({
         const pages = await Promise.all(
           kinds.map((k) =>
             integrationRead<MixedResults>({ action: "search", text: query, kind: k, containerKey: containerKey ?? undefined, ...scopeArgs }, searchWs)
-              .then((a) => [k, [a]] as const),
+              .then((a) => [k, [k === "pull_request" && !query ? defaultPullRequests(a) : a]] as const),
           ),
         );
         if (!latest.isLatest(n)) return;
@@ -296,7 +297,9 @@ export function PickerBody({
             { action: "search", text: text.trim(), kind: k, containerKey: containerKey ?? undefined, cursor, ...scopeArgs },
             searchWs,
           );
-          return [k, [...list, page]] as const;
+          // Each page repeats the same workspace cache. Only the first establishes the fallback.
+          const nextPage = k === "pull_request" && !text.trim() ? { ...page, cached: [] } : page;
+          return [k, [...list, nextPage]] as const;
         }),
       );
       if (latest.isLatest(n)) setAnswer({ mode: "search", asked, pages: Object.fromEntries(next) });

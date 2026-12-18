@@ -149,6 +149,48 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
     await context.close();
   }, 30_000);
 
+  it("keeps saved PRs out of live status counts while retaining explicit lookup", async () => {
+    const { page, context, errors } = await open(single, "/?issue=ALP-3");
+    const target = { key: "repo", name: "example/app", providerId: "github", host: "github.com", scopeId: "host", containerId: "42", kind: "repository", connectionId: "gh" };
+    const pr = (id: string, title: string, state = "open") => ({
+      item: {
+        ref: { providerId: "github", host: target.host, scopeId: target.scopeId, containerId: target.containerId, kind: "pull_request", id },
+        key: `example/app#${id}`, title, url: `https://github.com/example/app/pull/${id}`,
+        status: { id: state, name: state }, body: null, fetchedAt: new Date().toISOString(),
+      },
+      associations: [],
+    });
+    const saved = pr("18", "Retire the old login form");
+    saved.item.fetchedAt = "2025-01-01T00:00:00Z";
+    await page.route("**/api/integrations/read", route => {
+      const command = route.request().postDataJSON();
+      if (command.action !== "search") return route.continue();
+      return route.fulfill({ json: {
+        scope: { mode: "workspace", workspaces: ["alpha"], targets: [target] },
+        cached: [saved], execution: "local", failures: [], nextCursor: command.cursor || command.text ? null : "more", local: [],
+        remote: command.text ? [] : command.cursor ? [{ ...pr("49", "Allow passkeys"), targetKey: target.key }] : [
+          { ...pr("52", "Restore focus after sign-in"), targetKey: target.key },
+          { ...pr("51", "Update password reset emails", "merged"), targetKey: target.key },
+        ],
+      } });
+    });
+    await page.getByRole("button", { name: "Link pull request", exact: true }).click();
+    const dialog = page.locator("[data-link-external]");
+    await dialog.getByRole("button", { name: "Filter by status" }).click({ timeout: 3000 });
+    await page.getByRole("checkbox", { name: /open/i }).click({ timeout: 2000 });
+    await page.keyboard.press("Escape");
+    const count = dialog.locator("[data-filter-count]");
+    await expect.poll(() => count.innerText()).toBe("1 of 2");
+    await dialog.getByRole("button", { name: "Show more", exact: true }).click();
+    await expect.poll(() => count.innerText()).toBe("2 of 3");
+    expect(await dialog.innerText()).toContain("Restore focus after sign-in");
+    expect(await dialog.innerText()).not.toContain(saved.item.title);
+    await dialog.getByPlaceholder(/Search issues/).fill("Retire");
+    await expect.poll(() => dialog.innerText()).toContain(saved.item.title);
+    expect(errors).toEqual([]);
+    await context.close();
+  }, 20_000);
+
   it("the link dialog opens on the field, remembers the last filter, and says when nothing is set up to search", async () => {
     const { page, context, errors } = await open(single, "/?issue=ALP-3");
     const dialog = page.locator("[data-link-external]");
