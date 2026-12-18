@@ -116,7 +116,8 @@ try {
   // app-only comment_from_view and edit_from_view: 103. Open in Staple's Remember on this machine
   // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
-  assert(tools.tools.length === 109, `tools/list exposes ${tools.tools.length} tools`);
+  // STA-780 added catch_up: 110.
+  assert(tools.tools.length === 110, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -125,7 +126,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 42 &&
+    readOnly.length === 43 &&
       [
         "integration_read",
         "inbox",
@@ -144,6 +145,8 @@ try {
         "check_guide",
         // The attention list reads what waits on a person; it changes nothing.
         "attention",
+        // Catch-up briefing reads ticket, PR and local git drift facts; it changes nothing.
+        "catch_up",
         // STA-172: reading a plan is as read-only as reading a task.
         "list_milestones",
         "get_milestone",
@@ -194,7 +197,7 @@ try {
         // The In this thread card: the same read, drawn as a view.
         "show_thread",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 42 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 43 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1008,7 +1011,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 109,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 110,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1052,8 +1055,8 @@ try {
   // capture_idea_from_view, ask_question_from_view and answer_question_from_view plan in one, 91,
   // and its app-only comment_from_view and edit_from_view write one workspace's ticket, 93.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings and dismiss_attention, 97
-  // (list_acp_usage reads this machine's hub.db and takes no ws).
-  assert(wsTargetable.length === 97, `97 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // (list_acp_usage reads this machine's hub.db and takes no ws). STA-780 added catch_up, 98.
+  assert(wsTargetable.length === 98, `98 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
