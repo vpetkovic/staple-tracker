@@ -25,9 +25,10 @@
  * ways and does not loop — `queueSeam()` is the one thing the resolver reads
  * here, and it builds no view.
  */
-import { milestoneReferences } from "./cloud/coordination.js";
+import { milestoneReferences, milestoneStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
 import { foreignTicket } from "./workspace-tickets.js";
-import { referenceView, type MilestoneReference } from "./milestone-references.js";
+import { editedStreams, parseStreamEdit } from "./milestone-streams.js";
+import { milestoneGroups, type MilestoneReference, type MilestoneStream } from "./milestone-references.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import { trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -129,6 +130,10 @@ export interface MilestoneView {
   members: MilestoneMemberRow[];
   /** Portable links are independent of home membership, progress and pickup. */
   references?: MilestoneReference[];
+  /** Ordered display groups. No effect on the membership, progress or pickup plan. */
+  streams?: MilestoneStream[];
+  /** Empty saved definitions remain editable by name or key. */
+  inactiveStreams?: MilestoneStream[];
   /**
    * The first `eligible` row of the effective queue that reports this milestone
    * in its `milestonePath` — the real next work under this plan, in the position
@@ -395,6 +400,9 @@ export function assertRekindAllowed(
   if (row.kind !== MILESTONE_KIND || nextKind === MILESTONE_KIND) return;
   if (db.prepare("SELECT 1 FROM milestone_refs WHERE milestone_id = ? LIMIT 1").get(row.id)) {
     throw new StapleError("validation", `Remove the references from ${row.identifier} before changing its kind.`);
+  }
+  if (db.prepare("SELECT 1 FROM milestone_streams WHERE milestone_id = ? LIMIT 1").get(row.id)) {
+    throw new StapleError("validation", `Remove the streams from ${row.identifier} before changing its kind.`);
   }
   const members = (
     db.prepare("SELECT COUNT(*) AS n FROM milestone_members WHERE milestone_id = ?").get(row.id) as { n: number }
@@ -854,8 +862,16 @@ export class MilestoneStore {
     const horizon = this.store.isHorizon(id);
     const held = horizon ? this.store.plan().holdOf(id) : 0;
     const steps = horizon && this.store.planningOn() ? { planSteps: this.store.plan().planStepsOf(id) } : {};
-    const references = referenceView(this.store, id);
-    return { ...view, ...(references.length ? { references } : {}), goal: this.goalOf(id, view), ...(held > 0 ? { heldByPlan: held } : {}), ...steps };
+    const { references, streams, inactiveStreams } = milestoneGroups(this.store, id, view.members);
+    return {
+      ...view,
+      ...(streams.length ? { streams } : {}),
+      ...(inactiveStreams.length ? { inactiveStreams } : {}),
+      ...(references.length ? { references } : {}),
+      goal: this.goalOf(id, view),
+      ...(held > 0 ? { heldByPlan: held } : {}),
+      ...steps,
+    };
   }
 
   /** `remaining` from the open leaves and each one's remaining work as `forecast` weighs it. */
@@ -1414,6 +1430,49 @@ export class MilestoneStore {
     });
   }
 
+  editStream(milestoneRef: string, input: unknown, actor: string | null): MilestoneView {
+    this.assertKindConfigured();
+    this.store.assertLabFlag("coordination");
+    if (actor !== null && (typeof actor !== "string" || !actor.trim())) throw new StapleError("validation", "Supply a valid actor name.");
+    const request = parseStreamEdit(input);
+    const milestone = this.requireMilestone(milestoneRef);
+    return this.journaled(() => {
+      this.assertBase(milestone, request.baseRevision);
+      const streams = editedStreams(this.store, milestone.id, this.streamMembers(milestone.id), request);
+      if (streams) {
+        this.saveStreams(milestone.id, streams, actor);
+        const revision = this.bumpRevision(milestone.id, nowIso());
+        this.emit("milestone_streams_changed", milestone.id, actor, { action: request.action, revision });
+      }
+      return this.view(milestone.id);
+    });
+  }
+
+  private streamMembers(id: string) {
+    return this.viewRows(id).map(row => ({ issueId: row.issue_id, identifier: row.identifier, rank: row.rank }));
+  }
+
+  private saveStreams(id: string, streams: ReturnType<typeof milestoneStreams>, actor: string | null) {
+    const payload = { streams };
+    writeMilestoneCoordination(this.db, id, payload);
+    this.journal.record({ entity: "milestone", entityId: id, verb: "update", payload, actor });
+  }
+
+  /** Only a real removal edits the rules. A display read, temporary absence
+   * or reparenting in another workspace must never journal an edit here. */
+  private pruneStreams(id: string, issueId: string, actor: string | null, repositoryId = readStoredRepositoryId(this.db)) {
+    const rules = milestoneStreams(this.db, id);
+    if (!rules.some(rule => rule.repositoryId === repositoryId)) return;
+    const { applicable, workspaceSizes } = milestoneGroups(this.store, id, this.streamMembers(id), rules);
+    const remaining = rules.filter(rule => {
+      if (rule.repositoryId !== repositoryId) return true;
+      if (workspaceSizes.get(rule.repositoryId) === 1) return false;
+      const matches = applicable.get(rule.key);
+      return matches?.size !== 1 || !matches.has(issueId);
+    });
+    if (remaining.length !== rules.length) this.saveStreams(id, remaining, actor);
+  }
+
   /** A foreign number always denotes a reference. Local membership remains the default. */
   private isReference(ref: string, explicit?: boolean): boolean {
     if (typeof ref !== "string" || !ref.trim()) throw new StapleError("validation", "Supply a ticket reference.");
@@ -1458,6 +1517,7 @@ export class MilestoneStore {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(milestone.id, repositoryId, issueId, identifier, rank, actor ?? "user", now, options.note ?? null);
     } else {
       if (!present) throw new StapleError("not_found", `${identifier} is not referenced by ${milestone.identifier}.`);
+      this.pruneStreams(milestone.id, issueId, actor, repositoryId);
       this.store.stmt("DELETE FROM milestone_refs WHERE milestone_id = ? AND repository_id = ? AND issue_id = ?")
         .run(milestone.id, repositoryId, issueId);
     }
@@ -1592,6 +1652,7 @@ export class MilestoneStore {
       this.assertBase(milestone, options.baseRevision);
       const position = this.positionOf(milestone.id, member.id);
       const reportInstructions = trackInstructionMoves(this.store, [member.id], actor);
+      this.pruneStreams(milestone.id, member.id, actor);
       this.deleteMember(member.id);
       const revision = this.bumpRevision(milestone.id, nowIso());
       this.emit("milestone_member_removed", milestone.id, actor, { identifier: member.identifier, position, revision });
@@ -1639,6 +1700,7 @@ export class MilestoneStore {
       const now = nowIso();
       const fromPosition = this.positionOf(from.id, member.id);
       const reportInstructions = trackInstructionMoves(this.store, [member.id], actor);
+      this.pruneStreams(from.id, member.id, actor);
       this.deleteMember(member.id);
       const fromRevision = this.bumpRevision(from.id, now);
       this.emit("milestone_member_removed", from.id, actor, {

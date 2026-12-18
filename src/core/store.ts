@@ -2429,7 +2429,7 @@ export class WorkspaceStore {
       /**
        * The bulk half of `assertRekindAllowed` (design/milestones.md): `--migrate-to`
        * re-kinds every milestone at once, so the same rule applies at once — an issue
-       * that is not a milestone cannot own members, references or dates. Refused outright rather
+       * that is not a milestone cannot own members, references, streams or dates. Refused outright rather
        * than migrated, and the refusal names the milestones so the operator knows
        * which `staple milestone rm`/`set --target none` to run first.
        */
@@ -2442,6 +2442,7 @@ export class WorkspaceStore {
                WHERE i.kind = ?
                  AND (EXISTS (SELECT 1 FROM milestone_members m WHERE m.milestone_id = i.id)
                    OR EXISTS (SELECT 1 FROM milestone_refs r WHERE r.milestone_id = i.id)
+                   OR EXISTS (SELECT 1 FROM milestone_streams s WHERE s.milestone_id = i.id)
                    OR EXISTS (SELECT 1 FROM milestone_meta t
                                 WHERE t.issue_id = i.id
                                   AND (t.target_date IS NOT NULL OR t.start_date IS NOT NULL)))`)
@@ -2451,7 +2452,7 @@ export class WorkspaceStore {
           throw new StapleError(
             "validation",
             `Cannot remove the milestone kind while ${owning.join(", ")} still ` +
-              `${owning.length === 1 ? "has" : "have"} members, references or dates.`,
+              `${owning.length === 1 ? "has" : "have"} members, references, streams or dates.`,
             { milestones: owning },
           );
         }

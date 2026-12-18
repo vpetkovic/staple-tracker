@@ -688,6 +688,12 @@ const SCENARIOS: readonly Scenario[] = [
       w.a.store.milestones().addMember(w.ids["M1"]!, w.ids["Member two"]!, {}, "alice");
     },
   },
+  {
+    method: "MilestoneStore.editStream",
+    name: "give the workspace stream a name",
+    prep: (w) => void w.a.store.setSetting("labs.coordination", true, "alice", { via: "settings" }),
+    run: (w) => void w.a.store.milestones().editStream(w.ids["M1"]!, { action: "add", workspace: w.a.store.slug, name: "Delivery" }, "alice"),
+  },
   { method: "MilestoneStore.moveMember", name: "move a member", run: (w) => void w.a.store.milestones().moveMember(w.ids["Member two"]!, { at: 1 }, "alice") },
   { method: "MilestoneStore.reorderMembers", name: "reorder members", run: (w) => void w.a.store.milestones().reorderMembers(w.ids["M1"]!, [w.ids["Member one"]!, w.ids["Member two"]!], {}, "alice") },
   { method: "MilestoneStore.removeMember", name: "remove a member", run: (w) => void w.a.store.milestones().removeMember(w.ids["M1"]!, w.ids["Member one"]!, {}, "alice") },

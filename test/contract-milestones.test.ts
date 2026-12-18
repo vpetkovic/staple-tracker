@@ -440,7 +440,10 @@ it("adds foreign and local references across surfaces without moving home member
   expect(remote).toMatchObject({ references: [{ identifier: "FDS-3", title: "Remote task", note: "Check API" }], members: [] });
   const both = await mcpJson("add_milestone_member", { milestone, ref: "CON-6", reference: true });
   expect(both).toMatchObject({ references: [{ identifier: "FDS-3" }, { identifier: "CON-6" }], members: [] });
+  const grouped = await cliJson("milestone", "stream", "add", milestone, "--workspace", "fds", "--name", "Delivery", "--ws", WS);
+  expect(grouped).toMatchObject({ streams: [{ members: ["CON-6"] }, { name: "Delivery", members: ["FDS-3"] }] });
   const shown = await httpJson(`/api/milestone?ref=${milestone}&ws=${WS}`);
+  expect(shown).toEqual(grouped);
   expect(shown).toEqual(await mcpJson("get_milestone", { ref: milestone }));
   expect(shown).toEqual(await cliJson("milestone", "show", milestone, "--ws", WS));
   expect((await cli("milestone", "show", milestone, "--ws", WS)).stdout).toContain("Remote task");

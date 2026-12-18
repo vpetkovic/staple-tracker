@@ -164,7 +164,7 @@ describe("identity", () => {
     const t = store.createIssue({ title: "t" }).identifier;
     milestones.addMember(m, t, {}, "vp");
     const error = refused(() => store.removeKind(MILESTONE_KIND, { migrateTo: "task" }, "vp"), "validation");
-    expect(error.message).toBe(`Cannot remove the milestone kind while ${m} still has members, references or dates.`);
+    expect(error.message).toBe(`Cannot remove the milestone kind while ${m} still has members, references, streams or dates.`);
     expect(error.detail).toEqual({ milestones: [m] });
 
     // Dates alone are enough, and the refusal names every milestone that owns anything.

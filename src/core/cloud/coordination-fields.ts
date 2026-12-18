@@ -13,6 +13,18 @@ const stream = z.object({
   key: text, name: text, kind: z.enum(["workspace", "epic"]), repositoryId: text,
   epicIssueId: text.nullish(), epicIdentifier: text.nullish(), rank,
 });
+function streamList(value: unknown) {
+  const rows = collection(stream, value, item => [item.key]);
+  if (!rows) return;
+  const targets = new Set<string>();
+  for (const row of rows) {
+    if (!row.name.trim() || !row.key.trim()) return;
+    if (row.kind === "epic" ? !row.epicIssueId || !row.epicIdentifier : row.epicIssueId != null || row.epicIdentifier != null) return;
+    targets.add(JSON.stringify([row.repositoryId, row.epicIssueId ?? null]));
+  }
+  if (targets.size === rows.length) return rows;
+}
+
 const checkpoint = z.object({ ...portable, ...added, criterionId: text, position: rank, criterionText: text });
 const edge = z.union([
   z.object({ ...portable, ...created, id: text, type: z.enum(["blocks", "contract", "may-affect"]), scope: z.array(text).nullish() }),
@@ -52,7 +64,7 @@ export function typedEdges(owner: string, value: unknown): TypedEdge[] | undefin
 
 export const milestoneFields = {
   refs: (value: unknown) => collection(reference, value, (item) => [item.repositoryId, item.issueId]),
-  streams: (value: unknown) => collection(stream, value, (item) => [item.key]),
+  streams: streamList,
   checkpointLinks: (value: unknown) => collection(checkpoint, value, (item) => [item.criterionId, item.repositoryId, item.issueId]),
 };
 

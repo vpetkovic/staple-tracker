@@ -200,6 +200,8 @@ it.each(["service", "tail"] as const)("keeps the last valid collections on exist
   await writer.push([
     { entity: "relation", entityId: consumer, verb: "update", payload: { blockedBy: [goal], typed: [{ ...foreign, identifier: null }] } },
     { entity: "milestone", entityId: goal, verb: "update", payload: { refs: [...milestone.refs, ...milestone.refs], streams: [{}], checkpointLinks: [null] } },
+    { entity: "milestone", entityId: goal, verb: "update", payload: { streams: [{ ...milestone.streams[0], kind: "epic" }] } },
+    { entity: "milestone", entityId: goal, verb: "update", payload: { streams: [...milestone.streams, { ...milestone.streams[0], key: "duplicate" }] } },
   ]);
   await a.sync();
   if (fold === "tail") server.limitFold(1);
