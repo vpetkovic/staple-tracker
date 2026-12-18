@@ -1023,7 +1023,9 @@ export class Hub {
       }
     }) as [typeof typed[0], typeof typed[1]];
     // Cross-file cycle guard over the hub edges and the local edges they join.
-    this.assertNoCrossCycle(blocker.identifier, blocked.identifier);
+    assertNoHubCycle([[blocker.identifier, blocked.identifier]], {
+      hub: this.db, blockerWs: blocker.entry.slug, blockedWs: blocked.entry.slug,
+    });
     return { blocker, blocked };
   }
 
@@ -1271,14 +1273,6 @@ export class Hub {
         }
       }
     });
-  }
-
-  /**
-   * The new link may not close a loop, through the hub's links alone or through them and the
-   * local `blocks` edges of the workspaces they name (`assertNoHubCycle`).
-   */
-  private assertNoCrossCycle(newBlocker: string, newBlocked: string): void {
-    assertNoHubCycle([[newBlocker, newBlocked]], { hub: this.db });
   }
 
   /**

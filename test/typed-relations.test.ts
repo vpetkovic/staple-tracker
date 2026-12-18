@@ -3,7 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
 import { Hub } from "../src/core/hub.js";
 import { moveIdentifier, withRenumberAcknowledged } from "../src/core/identifier-moves.js";
-import { readStoredRepositoryId } from "../src/core/repo-identity.js";
+import { readStoredRepositoryId, writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import { readTypedEdges } from "../src/core/cloud/coordination.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
@@ -206,6 +206,12 @@ it.each(["local", "remote"] as const)("keeps one gate for a hard blocker racing 
     expect(device.store.blockersOf(x.id).length + readTypedEdges(device.db, x.id).length).toBe(1);
     expect(listConflicts(device.db)).toMatchObject([{ entity: "relation", field: "gates" }]);
   }
+  const pending = listConflicts(a.db)[0]!;
+  expect(() => resolveConflict(a.db, { id: pending.id, choice: "custom", value: pending.localValue })).toThrow(/local or remote/);
+  const prior = readTypedEdges(a.db, x.id);
+  a.db.prepare("DELETE FROM meta WHERE key = 'sync_applier_version'").run();
+  expect((await a.sync()).caughtUp).not.toBeNull();
+  expect(readTypedEdges(a.db, x.id)).toEqual(prior);
   const paused = fleet.machine("before-resolution");
   await paused.sync();
   expect(paused.store.blockersOf(x.id).map(r => r.id)).toEqual([y.id]);
@@ -281,5 +287,133 @@ it("does not confuse unrelated hard blockers with concurrent contract edits", as
     expect(device.store.blockersOf(x.id).map(r => r.id)).toEqual([y.id]);
     expect(readTypedEdges(device.db, x.id)).toMatchObject([{ issueId: z.id }]);
     expect(listConflicts(device.db)).toEqual([]);
+  }
+});
+
+it("checks the owning database even when both numbers still use its former prefix", () => {
+  const { store, x, y, enable } = setup();
+  enable();
+  moveIdentifier(store.db, x.id, "OLD-41");
+  moveIdentifier(store.db, y.id, "OLD-42");
+  store.setBlockedBy(x.id, [y.id]);
+  expect(() => store.setBlockedBy(y.id, [x.id])).toThrow(cycle);
+  expect(() => store.relation("set", { producer: x.id, consumer: y.id, type: "contract" })).toThrow(cycle);
+  expect(store.blockersOf(y.id)).toEqual([]);
+});
+
+it("distinguishes the same two numbers in different repositories", () => {
+  const { store, remote, x, y, z, enable } = setup();
+  enable();
+  const second = remote.createIssue({ title: "Other" });
+  moveIdentifier(store.db, x.id, z.identifier);
+  moveIdentifier(store.db, y.id, second.identifier);
+  remote.setBlockedBy(z.id, [second.id]);
+  store.setBlockedBy(y.id, [x.id]);
+  expect(store.blockersOf(y.id).map(r => r.id)).toEqual([x.id]);
+});
+
+it("walks a portable edge back to an unregistered local producer through its UUID", () => {
+  const { store, remote, x, y, z, enable } = setup();
+  enable();
+  remote.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  remote.relation("set", { producer: x.identifier, consumer: z.id, type: "contract" });
+  store.relation("set", { producer: z.identifier, consumer: y.id, type: "contract" });
+  hub.unregister(store.slug);
+  moveIdentifier(store.db, x.id, "OLD-7");
+  expect(() => store.setBlockedBy(x.id, [y.id])).toThrow(cycle);
+});
+
+it("honors STAPLE_DB without a hub and refuses an unverified implicit consumer", async () => {
+  const { store, a, x, y, enable } = setup();
+  enable();
+  const args = ["link", y.identifier, x.identifier, "--type", "contract", "--json"];
+  const result = await runCliAsync(args, { STAPLE_HOME: a.home + "/empty", STAPLE_DB: a.dbPath });
+  expect(result.status, result.stderr).toBe(0);
+  expect(readTypedEdges(a.db, x.id)).toMatchObject([{ issueId: y.id }]);
+  hub.recordRepositoryId(store.slug, randomUUID());
+  const stale = await runCliAsync([...args, "--remove"], { STAPLE_HOME: a.home });
+  expect(stale.status).not.toBe(0);
+  expect(readTypedEdges(a.db, x.id)).toMatchObject([{ issueId: y.id }]);
+}, 30_000);
+
+it("rejects ideas on both ends of an advisory dependency", () => {
+  const { store, x, enable } = setup();
+  enable();
+  const idea = store.plan().capture({ title: "Later" }, "sam");
+  for (const [producer, consumer] of [[idea.id, x.id], [x.id, idea.id]]) {
+    expect(() => store.relation("set", { producer, consumer, type: "may-affect" })).toThrow(/idea/i);
+  }
+});
+
+it("refuses to treat another registration of the same repository as a foreign producer", () => {
+  const { store, remote, x, z, enable } = setup();
+  enable();
+  writeStoredRepositoryId(store.db, readStoredRepositoryId(remote.db)!);
+  expect(() => store.relation("set", { producer: z.identifier, consumer: x.id, type: "contract" })).toThrow(/local number/);
+  expect(readTypedEdges(store.db, x.id)).toEqual([]);
+});
+
+it("refuses ambiguous offline UUID removal and preserves both links", () => {
+  const { store, x, y, enable } = setup();
+  enable();
+  store.relation("set", { consumer: x.id, producer: y.id, type: "contract" });
+  store.db.prepare(`INSERT INTO foreign_relations
+    (id,local_issue_id,other_repository_id,other_issue_id,other_identifier,type,created_at)
+    VALUES (?,?,?,?,'EXT-7','contract',?)`).run(randomUUID(), x.id, randomUUID(), y.id, new Date().toISOString());
+  expect(() => store.relation("remove", { producer: y.id, consumer: x.id, type: "contract" })).toThrow(conflict);
+  expect(readTypedEdges(store.db, x.id)).toHaveLength(2);
+});
+
+it("changes just the gate when an older blocker and an advisory link coexist", () => {
+  const { store, x, y, enable } = setup();
+  enable();
+  const pair = { consumer: x.id, producer: y.id };
+  store.relation("set", { ...pair, type: "may-affect" });
+  store.setBlockedBy(x.id, [y.id]);
+  store.relation("set", { ...pair, type: "contract", replace: "blocks" });
+  expect(store.blockersOf(x.id)).toEqual([]);
+  expect(readTypedEdges(store.db, x.id).map(r => r.type)).toEqual(["contract", "may-affect"]);
+  store.relation("remove", { ...pair, type: "may-affect" });
+  expect(readTypedEdges(store.db, x.id).map(r => r.type)).toEqual(["contract"]);
+});
+
+it("follows legacy hub blockers through a workspace without a recorded repository ID", () => {
+  const { store, remote, x, y, z } = setup();
+  const other = remote.createIssue({ title: "Bridge" });
+  hub.addCrossLink(x.identifier, z.identifier);
+  remote.setBlockedBy(other.id, [z.id]);
+  hub.addCrossLink(other.identifier, y.identifier);
+  hub.recordRepositoryId(remote.slug, null);
+  expect(() => store.setBlockedBy(x.id, [y.id])).toThrow(cycle);
+});
+
+it("settles a concurrent advisory edit and contract-to-blocker switch with one shared decision", async () => {
+  const { a, store, x, y, enable } = setup();
+  enable();
+  const other = store.createIssue({ title: "Advisory" });
+  const pair = { producer: y.id, consumer: x.id };
+  store.relation("set", { ...pair, type: "contract" });
+  await a.sync();
+  const b = fleet.machine("b");
+  await b.sync();
+  a.use();
+  store.relation("set", { producer: other.id, consumer: x.id, type: "may-affect" });
+  b.use();
+  b.store.relation("set", { ...pair, type: "blocks", replace: "contract" });
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  const [pending] = listConflicts(a.db);
+  expect(pending).toMatchObject({ field: "gates", localValue: { blockedBy: [] }, remoteValue: { blockedBy: [y.id] } });
+  expect(listConflicts(b.db)).toMatchObject([{ id: pending!.id, field: "gates" }]);
+  resolveConflict(a.db, { id: pending!.id, choice: "local" });
+  await a.sync();
+  await b.sync();
+  const fresh = fleet.machine("fresh");
+  await fresh.sync();
+  for (const device of [a, b, fresh]) {
+    expect(listConflicts(device.db)).toEqual([]);
+    expect(device.store.blockersOf(x.id)).toEqual([]);
+    expect(readTypedEdges(device.db, x.id).map(edge => edge.type).sort()).toEqual(["contract", "may-affect"]);
   }
 });

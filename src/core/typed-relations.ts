@@ -78,7 +78,7 @@ export function editRelation(store: WorkspaceStore, action: RelationAction, inpu
         throw new StapleError("conflict", "This pair already has a hub blocker. Remove it with staple hub unlink first.");
       }
       if (existing !== type && type !== "may-affect" && (action === "check" || repositoryId || type !== "blocks")) {
-        assertNoHubCycle([[target.identifier, owner.identifier]], { own: store });
+        assertNoHubCycle([[target.identifier, owner.identifier]], { own: store, producerRepositoryId: repositoryId });
       }
       if (action === "check" || existing === type) return result;
       if ((replace ?? null) !== existing) {

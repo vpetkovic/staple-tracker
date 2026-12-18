@@ -784,15 +784,21 @@ function relationGates(db: DatabaseSync, owner: string) {
 function competingGates(db: DatabaseSync, op: RemoteOperation, writes: Map<string, LocalSide>) {
   const typed = typedEdges(op.entityId, op.payload.typed);
   const blockers = Array.isArray(op.payload.blockedBy) ? op.payload.blockedBy : undefined;
-  const side = typed ? writes.get("blockedBy") : blockers && writes.get("typed");
-  if (!side) return;
+  const blockerWriter = typed && writes.get("blockedBy");
+  const typedWriter = blockers && writes.get("typed");
+  if (!blockerWriter && !typedWriter) return;
   const local = relationGates(db, op.entityId);
-  const contracts = new Set((typed ?? local.typed)
+  // A switch carries both lists. Compare each against the other device's
+  // opposing list, never against the list sent in the same operation.
+  const contracts = new Set((typed ?? [])
     .filter(edge => !edge.repositoryId && edge.type === "contract").map(edge => edge.issueId));
-  const overlap = (blockers ?? local.blockedBy).filter(id => contracts.has(id));
-  if (!overlap.length) return;
+  const displaced = (edge: typeof local.typed[number]) =>
+    !edge.repositoryId && edge.type === "contract" && blockers?.includes(edge.issueId);
+  const side = blockerWriter && local.blockedBy.some(id => contracts.has(id)) ? blockerWriter
+    : typedWriter && local.typed.some(displaced) ? typedWriter : undefined;
+  if (!side) return;
   const remote = {
-    typed: typed ?? local.typed.filter(edge => edge.repositoryId || edge.type !== "contract" || !overlap.includes(edge.issueId)),
+    typed: typed ?? local.typed.filter(edge => !displaced(edge)),
     blockedBy: blockers ?? local.blockedBy.filter(id => !contracts.has(id)),
     edges: op.payload.edges ?? Object.fromEntries(Object.entries(local.edges).filter(([id]) => !contracts.has(id))),
   };

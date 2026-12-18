@@ -1,5 +1,7 @@
 import "./quiet-sqlite-warning.js";
 import { parseIdentifier } from "./core/ids.js";
+import { withHub } from "./core/hub-read.js";
+import { readRegistered } from "./core/workspace-tickets.js";
 import { configuredHumanName } from "./mcp-view-actions.js";
 /**
  * staple CLI — the human/CI surface. Mirrors the MCP tools.
@@ -2712,8 +2714,15 @@ async function main() {
         if (!values.type || (values.check && values.remove)) {
           throw new StapleError("validation", "Supply --type and choose at most one of --check and --remove.");
         }
-        const ws = values.ws ?? (values.db ? undefined : parseIdentifier(blocked)?.prefix);
-        const { store } = getStore({ ...values, ws });
+        // A pinned database or workspace takes precedence over hub inference.
+        // Verify the implicit consumer before opening a write-capable connection.
+        const prefix = parseIdentifier(blocked)?.prefix;
+        if (prefix && !values.db && !values.ws && !process.env.STAPLE_DB) {
+          const path = withHub(stapleHome(), null, hub => readRegistered(hub, "prefix", prefix, (_, row) => row.path));
+          if (!path) throw new StapleError("not_found", `Cannot verify the workspace for ${blocked}. Specify --ws or --db.`);
+          values.db = path;
+        }
+        const { store } = getStore(values);
         const action = values.check ? "check" : values.remove ? "remove" : "set";
         const link = store.relation(action, {
           producer: blocker, consumer: blocked, type: values.type, replace: values.replace,
