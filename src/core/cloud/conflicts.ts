@@ -103,8 +103,8 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
-import { coordinationRows, milestoneReferences, readTypedEdges } from "./coordination.js";
-import { milestoneFields, typedEdges } from "./coordination-fields.js";
+import { blockerFacts, coordinationRows, milestoneReferences, readTypedEdges } from "./coordination.js";
+import { milestoneFields, observedBlockers, typedEdges } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
 import { WorkspaceStore } from "../store.js";
 import { writeEventRow } from "../event-row.js";
@@ -768,14 +768,8 @@ export function screenForConflicts(
 }
 
 function relationGates(db: DatabaseSync, owner: string) {
-  const rows = db.prepare(`SELECT blocker_id AS id, created_by AS createdBy, created_at AS createdAt
-    FROM relations WHERE type = 'blocks' AND blocked_id = ? ORDER BY blocker_id`).all(owner) as
-    Array<{ id: string; createdBy: string | null; createdAt: string }>;
-  return {
-    blockedBy: rows.map(r => r.id),
-    edges: Object.fromEntries(rows.map(({ id, ...facts }) => [id, facts])),
-    typed: readTypedEdges(db, owner),
-  };
+  const edges = blockerFacts(db, owner);
+  return { blockedBy: Object.keys(edges), edges, typed: readTypedEdges(db, owner) };
 }
 
 /** A hard blocker and a contract for the same pair cannot both win. Retain the two
@@ -788,6 +782,19 @@ function competingGates(db: DatabaseSync, op: RemoteOperation, writes: Map<strin
   const typedWriter = blockers && writes.get("typed");
   if (!blockerWriter && !typedWriter) return;
   const local = relationGates(db, op.entityId);
+  // A competing typed list can withhold the replacement even if the two
+  // edits name different producers. Keep the switch atomic in both directions.
+  const writer = writes.get("typed");
+  const localSwitch = writer?.opId && writer.opId === blockerWriter?.opId;
+  if (typed && writer && (blockers || localSwitch) &&
+      !sameValue(coordinationRows(local.typed), coordinationRows(typed))) {
+    if (blockers) return { side: writer, local, remote: { typed, blockedBy: blockers, edges: op.payload.edges } };
+    const observed = observedBlockers.safeParse(op.payload.observedBlockers);
+    if (observed.success && !Object.hasOwn(observed.data, op.entityId)) {
+      const edges = observed.data;
+      return { side: writer, local, remote: { typed, blockedBy: Object.keys(edges), edges } };
+    }
+  }
   // A switch carries both lists. Compare each against the other device's
   // opposing list, never against the list sent in the same operation.
   const contracts = new Set((typed ?? [])

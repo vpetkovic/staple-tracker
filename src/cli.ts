@@ -1,5 +1,6 @@
 import "./quiet-sqlite-warning.js";
-import { parseIdentifier } from "./core/ids.js";
+import { relationPrefix } from "./core/typed-relations.js";
+import { readWorkspaceIdentity } from "./core/discovery.js";
 import { withHub } from "./core/hub-read.js";
 import { readRegistered } from "./core/workspace-tickets.js";
 import { configuredHumanName } from "./mcp-view-actions.js";
@@ -15,7 +16,7 @@ import { readInputFile } from "./core/input-file.js";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
-import { resolveWorkspace } from "./core/workspace.js";
+import { findWorkspaceDb, resolveWorkspace } from "./core/workspace.js";
 import { type NormalizedArgv, normalizeArgv } from "./cli-global-flags.js";
 import { assertNotReservedActor } from "./core/milestones.js";
 import { renderInstructions } from "./core/instructions.js";
@@ -2716,11 +2717,22 @@ async function main() {
         }
         // A pinned database or workspace takes precedence over hub inference.
         // Verify the implicit consumer before opening a write-capable connection.
-        const prefix = parseIdentifier(blocked)?.prefix;
+        const prefix = relationPrefix(blocked);
         if (prefix && !values.db && !values.ws && !process.env.STAPLE_DB) {
-          const path = withHub(stapleHome(), null, hub => readRegistered(hub, "prefix", prefix, (_, row) => row.path));
-          if (!path) throw new StapleError("not_found", `Cannot verify the workspace for ${blocked}. Specify --ws or --db.`);
-          values.db = path;
+          const path = withHub(stapleHome(), null, hub => {
+            if (!hub.prepare("SELECT 1 FROM workspaces WHERE prefix = ?").get(prefix)) return null;
+            const verified = readRegistered(hub, "prefix", prefix, (_, row) => row.path);
+            if (!verified) throw new StapleError("not_found", `Cannot verify the workspace for ${blocked}. Specify --ws or --db.`);
+            return verified;
+          });
+          if (path) values.db = path;
+          else {
+            // Let normal walk-up repair a missing registration only for the matching checkout.
+            const local = findWorkspaceDb(process.cwd());
+            if (!local || readWorkspaceIdentity(local).prefix !== prefix) {
+              throw new StapleError("not_found", `No workspace for ${blocked}. Specify --ws or --db.`);
+            }
+          }
         }
         const { store } = getStore(values);
         const action = values.check ? "check" : values.remove ? "remove" : "set";

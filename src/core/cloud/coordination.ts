@@ -1,6 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
 import { milestoneFields, type TypedEdge } from "./coordination-fields.js";
 
+/** A blocker's original attribution travels with its UUID, including on conflict resolution. */
+export function blockerFacts(db: DatabaseSync, owner: string) {
+  const rows = db.prepare(`SELECT blocker_id AS id, created_by AS createdBy, created_at AS createdAt
+    FROM relations WHERE type = 'blocks' AND blocked_id = ? ORDER BY blocker_id`).all(owner) as
+    Array<{ id: string; createdBy: string | null; createdAt: string }>;
+  return Object.fromEntries(rows.map(({ id, ...facts }) => [id, facts]));
+}
+
 export function writeTypedEdges(db: DatabaseSync, owner: string, edges: TypedEdge[]): void {
   db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect')").run(owner);
   db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?").run(owner);

@@ -12,9 +12,13 @@
 /** The payload key that carries an operation's narration. */
 export const NARRATION_KEY = "originEvents";
 
-/** The payload without its narration; the same object when it has none. */
-export function withoutNarration<T extends Readonly<Record<string, unknown>>>(payload: T): T {
-  if (!(NARRATION_KEY in payload)) return payload;
-  const { [NARRATION_KEY]: _narration, ...rest } = payload as Record<string, unknown>;
-  return rest as T;
+/** An operation can carry context for a decision without writing that context
+ * to the entity. In particular, observing blockers is not a blocker edit. */
+export function isOperationContext(entity: string, field: string): boolean {
+  return field === NARRATION_KEY || (entity === "relation" && field === "observedBlockers");
+}
+
+export function entityFields(entity: string, payload: Record<string, unknown>): Record<string, unknown> {
+  if (!(NARRATION_KEY in payload) && !(entity === "relation" && "observedBlockers" in payload)) return payload;
+  return Object.fromEntries(Object.entries(payload).filter(([key]) => !isOperationContext(entity, key)));
 }

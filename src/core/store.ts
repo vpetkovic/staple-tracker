@@ -1,3 +1,4 @@
+import { blockerFacts } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
 import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
 import { existsSync } from "node:fs";
@@ -3532,7 +3533,7 @@ export class WorkspaceStore {
           createdAt: now,
           updatedAt: now,
           blockedBy: blockerRows.map((blocker) => blocker.id),
-          ...(blockerRows.length > 0 ? { edges: this.edgeFactsOf(id) } : {}),
+          ...(blockerRows.length > 0 ? { edges: blockerFacts(this.db, id) } : {}),
           // Not a column: the scope a blocker finding adds itself to, as the applier adds it.
           ...(finding?.scope ? { foundInBlocks: finding.scope.id } : {}),
         },
@@ -3585,17 +3586,6 @@ export class WorkspaceStore {
 
   relation(action: RelationAction, input: unknown, actor: string | null = null) {
     return editRelation(this, action, input, actor);
-  }
-
-  /**
-   * Who made each of an issue's blocking edges and when, keyed by blocker id: the `edges`
-   * a blocker set travels with, so every device holds the edges this one does rather than
-   * dating them all with the operation (`writeBlockers` in `cloud/apply.ts`).
-   */
-  private edgeFactsOf(blockedId: string): Record<string, { createdBy: string | null; createdAt: string }> {
-    const rows = this.stmt("SELECT blocker_id, created_by, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks'")
-      .all(blockedId) as Array<{ blocker_id: string; created_by: string | null; created_at: string }>;
-    return Object.fromEntries(rows.map((row) => [row.blocker_id, { createdBy: row.created_by, createdAt: row.created_at }]));
   }
 
   private insertEdge(blockerId: string, blockedId: string, createdBy: string | null): void {
@@ -3684,7 +3674,7 @@ export class WorkspaceStore {
         entity: "relation",
         entityId: row.id,
         verb: "update",
-        payload: { blockedBy: deduped.map((blocker) => blocker.id), edges: this.edgeFactsOf(row.id) },
+        payload: { blockedBy: deduped.map((blocker) => blocker.id), edges: blockerFacts(this.db, row.id) },
         actor: actor ?? null,
       });
       // Level check: the new set may already be fully resolved.

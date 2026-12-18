@@ -2775,6 +2775,8 @@ export function startUiServer(options: UiOptions): UiHandle {
           !WORKSPACE_SETUP_POST_ROUTES.includes(url.pathname) &&
           // A run is machine-local and never synchronized (core/run-store.ts): nothing to send.
           !url.pathname.startsWith("/api/run/") &&
+          // A relation check takes a POST body but never changes the graph.
+          url.pathname !== "/api/relations/check" &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
           url.pathname !== "/api/attention/dismiss"
         ) {

@@ -1,14 +1,18 @@
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
 import { Hub } from "../src/core/hub.js";
 import { moveIdentifier, withRenumberAcknowledged } from "../src/core/identifier-moves.js";
-import { readStoredRepositoryId, writeStoredRepositoryId } from "../src/core/repo-identity.js";
+import { readStoredRepositoryId, repositoryManifestPath, workspaceIdentityDir, writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import { readTypedEdges } from "../src/core/cloud/coordination.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
-import { runCliAsync } from "./fixtures/contract-support.js";
+import { SurfaceAutoSync } from "../src/core/cloud/auto-triggers.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
+import { cleanEnv, runCliAsync } from "./fixtures/contract-support.js";
 import { once } from "node:events";
 import { startUiServer } from "../src/ui/server.js";
 
@@ -33,7 +37,7 @@ function setup() {
   const y = store.createIssue({ title: "Local producer" });
   const z = remote.store.createIssue({ title: "Foreign producer" });
   const enable = () => store.setSetting("labs.coordination", true, "sam", { via: "settings" });
-  return { a, store, remote: remote.store, x, y, z, enable };
+  return { a, store, remote: remote.store, remotePath: remote.dbPath, x, y, z, enable };
 }
 const cycle = expect.objectContaining({ code: "cycle" });
 const conflict = expect.objectContaining({ code: "conflict" });
@@ -160,13 +164,14 @@ it("retains both offline edits until resolution and converges on a fresh device"
 });
 
 it("uses producer then consumer in the CLI and shares check, set and remove over HTTP", async () => {
-  const { a, x, z, enable } = setup();
+  const { a, remote, x, z, enable } = setup();
   enable();
   const args = ["link", z.identifier, x.identifier, "--type", "contract", "--json"];
   const cli = (...extra: string[]) => runCliAsync([...args, ...extra], { STAPLE_HOME: a.home, NODE_NO_WARNINGS: "1" });
   const result = await cli();
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ producer: z.identifier, consumer: x.identifier, changed: true });
+  const sync = vi.spyOn(SurfaceAutoSync.prototype, "postWrite").mockImplementation(() => {});
   const ui = startUiServer({ port: 0, hub: true });
   try {
     await once(ui.server, "listening");
@@ -179,12 +184,22 @@ it("uses producer then consumer in the CLI and shares check, set and remove over
     })).json();
     expect((await fetch(url + "set", { headers: { "x-staple-token": ui.token } })).status).toBe(405);
     expect(await post("check")).toMatchObject({ existing: "contract", changed: false });
+    expect(sync).not.toHaveBeenCalled();
+    expect((await fetch(url + "unknown", { method: "POST", headers: { "x-staple-token": ui.token } })).status).toBe(404);
     expect(await post("set", { replace: "contract" })).toMatchObject({ changed: true });
+    expect(sync).toHaveBeenCalledWith(a.store.slug);
     expect(await post("remove")).toMatchObject({ changed: true });
+    moveIdentifier(remote.db, z.id, "LIB-41");
+    const replacement = remote.createIssue({ title: "Replacement" });
+    moveIdentifier(remote.db, replacement.id, z.identifier);
+    expect(await post("check")).toMatchObject({ code: "conflict" });
+    expect(await post("check", { acknowledgeRenumber: true })).toMatchObject({ issueId: replacement.id });
+    expect(await post("check")).toMatchObject({ code: "conflict" });
     expect(await post("set", { type: "anything" })).toMatchObject({ code: "validation" });
     expect(await post("set", { producer: null })).toMatchObject({ code: "validation" });
     expect(readTypedEdges(a.db, x.id)).toEqual([]);
   } finally {
+    sync.mockRestore();
     ui.close();
   }
 }, 30_000);
@@ -415,5 +430,160 @@ it("settles a concurrent advisory edit and contract-to-blocker switch with one s
     expect(listConflicts(device.db)).toEqual([]);
     expect(device.store.blockersOf(x.id)).toEqual([]);
     expect(readTypedEdges(device.db, x.id).map(edge => edge.type).sort()).toEqual(["contract", "may-affect"]);
+  }
+});
+
+it("keeps both blockers when a concurrent switch to a contract is declined", async () => {
+  const { a, store, x, y, enable } = setup();
+  enable();
+  const other = store.createIssue({ title: "Another prerequisite" });
+  store.setBlockedBy(x.id, [y.id]);
+  await a.sync();
+  const b = fleet.machine("b");
+  await b.sync();
+  a.use();
+  store.relation("set", { producer: y.id, consumer: x.id, type: "contract", replace: "blocks" });
+  b.use();
+  b.store.setBlockedBy(x.id, [y.id, other.id]);
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  const [pending] = listConflicts(a.db);
+  expect(pending).toMatchObject({ field: "gates" });
+  expect(listConflicts(b.db)).toMatchObject([{ id: pending!.id, field: "gates" }]);
+  resolveConflict(a.db, { id: pending!.id, choice: "remote" });
+  await a.sync();
+  await b.sync();
+  const fresh = fleet.machine("fresh");
+  await fresh.sync();
+  for (const device of [a, b, fresh]) {
+    expect(listConflicts(device.db)).toEqual([]);
+    expect(device.store.blockersOf(x.id).map(r => r.id).sort()).toEqual([y.id, other.id].sort());
+    expect(readTypedEdges(device.db, x.id)).toEqual([]);
+  }
+});
+
+it("skips a broken manifest while still detecting cycles through known hub links", () => {
+  const { store, x, y, z, remotePath } = setup();
+  hub.addCrossLink(x.identifier, z.identifier);
+  hub.addCrossLink(z.identifier, y.identifier);
+  writeFileSync(repositoryManifestPath(workspaceIdentityDir(remotePath)), "{broken");
+  const other = store.createIssue({ title: "Unrelated" });
+  store.setBlockedBy(other.id, [y.id]);
+  expect(() => store.setBlockedBy(x.id, [y.id])).toThrow(cycle);
+});
+
+it.each(["blocks", "contract"] as const)("downgrades %s to an existing advisory without duplicating or restamping it", gate => {
+  const { store, x, y, enable } = setup();
+  enable();
+  const pair = { producer: y.id, consumer: x.id, type: "may-affect" } as const;
+  store.relation("set", pair, "sam");
+  const original = readTypedEdges(store.db, x.id);
+  store.setBlockedBy(x.id, [y.id]);
+  if (gate === "contract") store.relation("set", { ...pair, type: gate, replace: "blocks" });
+  expect(store.relation("check", pair).existing).toBe(gate);
+  expect(store.relation("set", { ...pair, replace: gate }, "lee")).toMatchObject({ changed: true, existing: gate });
+  expect(store.blockersOf(x.id)).toEqual([]);
+  expect(readTypedEdges(store.db, x.id)).toEqual(original);
+  expect(() => store.relation("set", { ...pair, replace: gate })).toThrow(conflict);
+});
+
+it("allows replace only on set and clears the old scope on a foreign type change", () => {
+  const { store, x, z, enable } = setup();
+  enable();
+  const pair = { producer: z.identifier, consumer: x.id, type: "may-affect" } as const;
+  store.relation("set", pair);
+  store.db.prepare("UPDATE foreign_relations SET scope = ? WHERE local_issue_id = ?").run('["lib/**"]', x.id);
+  for (const action of ["check", "remove"] as const) {
+    expect(() => store.relation(action, { ...pair, replace: "blocks" })).toThrow(/only set/i);
+  }
+  store.relation("set", { ...pair, type: "contract", replace: "may-affect" });
+  expect(readTypedEdges(store.db, x.id)).toMatchObject([{ type: "contract", scope: null }]);
+});
+
+it("refuses conversion to an idea on either local endpoint and the consumer of a foreign link", () => {
+  const { store, x, y, z, enable } = setup();
+  enable();
+  for (const type of ["contract", "may-affect"] as const) {
+    const pair = { producer: y.id, consumer: x.id, type };
+    store.relation("set", pair);
+    for (const ticket of [x, y]) expect(() => store.plan().convertTicket(ticket.id, "sam")).toThrow(/dependenc/i);
+    store.relation("remove", pair);
+  }
+  const foreign = { producer: z.identifier, consumer: x.id, type: "blocks" } as const;
+  store.relation("set", foreign);
+  expect(() => store.plan().convertTicket(x.id, "sam")).toThrow(/dependenc/i);
+  store.relation("remove", foreign);
+  store.plan().convertTicket(x.id, "sam");
+  expect(store.getIssue(x.id).kind).toBe("idea");
+});
+
+it("uses the matching workspace under the current directory when it has no hub registration", () => {
+  const { a, store, x, y, enable } = setup();
+  enable();
+  hub.unregister(store.slug);
+  const output = execFileSync(process.execPath, cliNodeArgs(["link", y.identifier, x.identifier, "--type", "contract", "--json"]), {
+    cwd: a.dir, env: cleanEnv({ STAPLE_HOME: a.home }), encoding: "utf8",
+  });
+  expect(JSON.parse(output)).toMatchObject({ changed: true });
+  expect(readTypedEdges(a.db, x.id)).toMatchObject([{ issueId: y.id }]);
+  expect(hub.get(store.slug)?.path).toBe(a.dbPath);
+});
+
+it("routes provisional numbers, requires acknowledgement on reuse and explains offline removal", async () => {
+  const { a, store, remote, x, z, enable } = setup();
+  enable();
+  const producer = z.identifier + "+1";
+  const consumer = x.identifier + "+1";
+  moveIdentifier(remote.db, z.id, producer);
+  moveIdentifier(store.db, x.id, consumer);
+  const cli = (type: string, ...args: string[]) => runCliAsync(
+    ["link", producer, consumer, "--type", type, "--json", ...args], { STAPLE_HOME: a.home },
+  );
+  expect(JSON.parse((await cli("contract", "--check")).stdout)).toMatchObject({ issueId: z.id, changed: false });
+  expect((await cli("contract")).status).toBe(0);
+  expect((await cli("blocks", "--replace", "contract")).status).toBe(0);
+  expect((await cli("blocks", "--remove")).status).toBe(0);
+  moveIdentifier(remote.db, z.id, "LIB-41");
+  const next = remote.createIssue({ title: "Reused producer number" });
+  moveIdentifier(remote.db, next.id, producer);
+  expect((await cli("contract")).stderr).toMatch(/ack-renumber/);
+  expect(JSON.parse((await cli("contract", "--ack-renumber")).stdout)).toMatchObject({ issueId: next.id });
+  hub.unregister(remote.slug);
+  expect((await cli("contract", "--remove")).stderr).toMatch(/issueId.*--remove/);
+  store.relation("remove", { producer: next.id, consumer, type: "contract" });
+  expect(readTypedEdges(store.db, x.id)).toEqual([]);
+}, 30_000);
+
+it("does not clear a blocker while the contract that would replace it is contested", async () => {
+  const { a, store, x, y, enable } = setup();
+  enable();
+  const other = store.createIssue({ title: "Advisory" });
+  store.setBlockedBy(x.id, [y.id], "sam");
+  await a.sync();
+  const b = fleet.machine("b");
+  await b.sync();
+  a.use();
+  store.relation("set", { producer: y.id, consumer: x.id, type: "contract", replace: "blocks" });
+  b.use();
+  b.store.relation("set", { producer: other.id, consumer: x.id, type: "may-affect" });
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  expect(b.store.blockersOf(x.id).map(r => r.id)).toEqual([y.id]);
+  const [pending] = listConflicts(a.db);
+  expect(pending).toMatchObject({ field: "gates", remoteValue: { blockedBy: [y.id] } });
+  expect(listConflicts(b.db)).toMatchObject([{ id: pending!.id, field: "gates" }]);
+  resolveConflict(a.db, { id: pending!.id, choice: "remote" });
+  await a.sync();
+  await b.sync();
+  const fresh = fleet.machine("fresh");
+  await fresh.sync();
+  for (const device of [a, b, fresh]) {
+    expect(listConflicts(device.db)).toEqual([]);
+    expect(device.store.blockersOf(x.id).map(r => r.id)).toEqual([y.id]);
+    expect(device.db.prepare("SELECT 1 FROM sync_field_writes WHERE field = 'observedBlockers'").get()).toBeUndefined();
+    expect(device.db.prepare("SELECT created_by FROM relations WHERE type = 'blocks' AND blocked_id = ?").get(x.id)).toMatchObject({ created_by: "sam" });
+    expect(readTypedEdges(device.db, x.id)).toMatchObject([{ issueId: other.id, type: "may-affect" }]);
   }
 });

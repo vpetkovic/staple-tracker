@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
-import { readTypedEdges } from "./cloud/coordination.js";
+import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { withHub } from "./hub-read.js";
 import { newId, parseIdentifier } from "./ids.js";
@@ -19,10 +19,15 @@ const request = z.object({
 
 export type RelationAction = "check" | "set" | "remove";
 
+/** A provisional number still routes to its workspace. Look up the full number there. */
+export function relationPrefix(ref: string): string | undefined {
+  return parseIdentifier(ref.trim().replace(/\+\d+$/, ""))?.prefix;
+}
+
 function producerOf(store: WorkspaceStore, ref: string, consumerId: string, remove: boolean) {
-  const prefix = parseIdentifier(ref)?.prefix;
+  const prefix = relationPrefix(ref);
   if (prefix && prefix !== store.prefix) {
-    const ticket = foreignTicket(prefix, ref, "link");
+    const ticket = foreignTicket(prefix, ref, remove ? "unlink" : "link");
     if (ticket.repositoryId === readStoredRepositoryId(store.db)) {
       throw new StapleError("validation", "Use the local number for a ticket in this repository.");
     }
@@ -66,7 +71,8 @@ export function editRelation(store: WorkspaceStore, action: RelationAction, inpu
     const types = rows.map(row => row.type as z.infer<typeof kind>);
     // Older blocker writes can coexist with an advisory edge. A change must
     // replace the gate first, never leave both a contract and a hard blocker.
-    const existing = types.find(t => t === type) ?? types.find(t => t !== "may-affect") ?? types[0] ?? null;
+    const existing = action === "remove" && types.includes(type) ? type
+      : types.find(t => t !== "may-affect") ?? types[0] ?? null;
     const result = { ...pair, repositoryId, issueId, existing, changed: false };
     if (action === "remove") {
       if (!existing) throw new StapleError("not_found", "No such relation on this ticket.");
@@ -80,9 +86,13 @@ export function editRelation(store: WorkspaceStore, action: RelationAction, inpu
       if (existing !== type && type !== "may-affect" && (action === "check" || repositoryId || type !== "blocks")) {
         assertNoHubCycle([[target.identifier, owner.identifier]], { own: store, producerRepositoryId: repositoryId });
       }
-      if (action === "check" || existing === type) return result;
-      if ((replace ?? null) !== existing) {
-        throw new StapleError("conflict", existing ? `This pair already has a ${existing} relation. Use --replace ${existing} to change it.` : "The relation to replace is gone.");
+      if (action === "check") return result;
+      if (replace !== undefined && replace !== existing) {
+        throw new StapleError("conflict", `The ${replace} relation to replace is gone.`);
+      }
+      if (existing === type) return result;
+      if (existing && !replace) {
+        throw new StapleError("conflict", `This pair already has a ${existing} relation. Use --replace ${existing} to change it.`);
       }
     }
 
@@ -110,14 +120,21 @@ export function editRelation(store: WorkspaceStore, action: RelationAction, inpu
         if (next === "blocks") keep.push(issueId);
         store.setBlockedBy(owner.id, keep, actor);
       }
-      if (next && next !== "blocks") {
+      if (next && next !== "blocks" && !types.includes(next)) {
         store.stmt("INSERT INTO relations (blocked_id, blocker_id, type, created_by, created_at) VALUES (?, ?, ?, ?, ?)")
           .run(owner.id, issueId, next, actor, at);
       }
     }
     // The journal merges a simultaneous local blocker change into this same update.
     if (repositoryId || (existing && existing !== "blocks") || (next && next !== "blocks")) {
-      store.journal.record({ entity: "relation", entityId: owner.id, verb: "update", payload: { typed: readTypedEdges(store.db, owner.id) }, actor });
+      // A typed-only edit does not write blockedBy. Keep what its author saw
+      // so a peer that concurrently removed a blocker can offer both choices.
+      const switched = !repositoryId && (existing === "blocks" || next === "blocks");
+      const payload = {
+        typed: readTypedEdges(store.db, owner.id),
+        ...(switched ? {} : { observedBlockers: blockerFacts(store.db, owner.id) }),
+      };
+      store.journal.record({ entity: "relation", entityId: owner.id, verb: "update", payload, actor });
     }
     return { ...result, changed: true };
   };
