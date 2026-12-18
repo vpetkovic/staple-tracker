@@ -295,6 +295,11 @@ it.each([true, false])("keeps unsent typed edges and their local producers acros
     journal.record({ entity: "relation", entityId: consumer, verb: "update", payload: { typed: [local] }, actor: created.createdBy });
   });
   await restoreFromBackup(a.db, a.home, repo, backup.backupId, { fetchImpl: server.fetch });
+  // Stop before the server can echo this device's pending write back to it.
+  // The restored workspace must still have the offline edit while disconnected.
+  server.failNext = { route: "POST /v1/repos/:id/ops", times: 1, status: 503, code: "unavailable" };
+  await expect(a.sync({ attempts: 1 })).rejects.toMatchObject({ code: "unavailable" });
+  expect(inventory(a, "relation", consumer)).toMatchObject({ typed: [local] });
   await a.sync();
   await a.sync();
   const fresh = fleet.machine("fresh");
