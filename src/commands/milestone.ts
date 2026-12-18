@@ -7,8 +7,8 @@
  *   milestone set <ref> [-d desc] [--criteria "a;b"] [--target D|none] [--start D|none]
  *   milestone criterion <ref> <n> (--met | --unmet | --unknown) [--evidence E]... [-m note]
  *                       [--follow-up "<title>" [--follow-up-description D]] [--run <run-id>]
- *   milestone add <milestone> <ref> [--before R | --after R | --at N] [--base N] [-m note]
- *   milestone rm <milestone> <ref> [--base N]
+ *   milestone add <milestone> <ref> [--reference | --before R | --after R | --at N] [--base N] [-m note]
+ *   milestone rm <milestone> <ref> [--reference] [--base N]
  *   milestone mv <ref> (--before R | --after R | --at N | --to <milestone>) [--base N]
  *   milestone reorder <milestone> <r1,r2,…> [--base N]
  *
@@ -21,6 +21,7 @@
  * formatted by the top-level catch in cli.ts like every other command's.
  */
 import { parseArgs } from "node:util";
+import { acknowledgeRenumbers } from "../core/identifier-moves.js";
 import type { MilestoneListRow, MilestoneView } from "../core/milestone-store.js";
 import type { CriterionVerdict } from "../core/milestone-goal.js";
 import { resolveWorkspace } from "../core/workspace.js";
@@ -86,6 +87,13 @@ function printView(view: MilestoneView): void {
   }
   if (m.description) console.log(`about    ${m.description.split("\n")[0]}`);
   printGoal(view);
+  if (view.references?.length) {
+    console.log("references");
+    for (const row of view.references) {
+      const detail = row.unavailable ?? `${row.status}  ${row.title}`;
+      console.log(`  ${row.identifier.padEnd(9)} ${detail}${row.note ? ` · ${row.note}` : ""}`);
+    }
+  }
   if (view.members.length === 0) {
     console.log("members  (none)");
     return;
@@ -125,6 +133,8 @@ export function runMilestoneCommand(rest: string[]): void {
       json: { type: "boolean" },
       all: { type: "boolean" },
       preview: { type: "boolean" },
+      reference: { type: "boolean" },
+      "ack-renumber": { type: "boolean" },
       target: { type: "string" },
       start: { type: "string" },
       "from-epic": { type: "string" },
@@ -146,6 +156,10 @@ export function runMilestoneCommand(rest: string[]): void {
     },
   });
   const [sub = "ls", first, second] = positionals;
+  if (values["ack-renumber"]) acknowledgeRenumbers();
+  if (values.reference && sub !== "add" && sub !== "rm") {
+    throw new StapleError("validation", "Use --reference with milestone add or rm.");
+  }
   const actor = process.env.STAPLE_AGENT ?? process.env.USER ?? "user";
   const need = (value: string | undefined, what: string): string => {
     if (!value) throw new StapleError("validation", `staple milestone ${sub} needs ${what}`);
@@ -232,12 +246,12 @@ export function runMilestoneCommand(rest: string[]): void {
       view = milestones.addMember(
         need(first, "a milestone reference"),
         need(second, "the issue to add"),
-        { ...position, baseRevision, note: values.note ?? null },
+        { ...position, baseRevision, reference: values.reference, note: values.note ?? null },
         actor,
       );
       break;
     case "rm":
-      view = milestones.removeMember(need(first, "a milestone reference"), need(second, "the member to remove"), { baseRevision }, actor);
+      view = milestones.removeMember(need(first, "a milestone reference"), need(second, "the member to remove"), { baseRevision, reference: values.reference }, actor);
       break;
     case "mv":
       view = milestones.moveMember(need(first, "the member to move"), { ...position, to: values.to, baseRevision }, actor);

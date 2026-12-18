@@ -1305,8 +1305,11 @@ Milestones
               judge criterion n: E is a ticket (ABC-12, counts while done), a
               document (ABC-12:plan) or text; --met needs evidence. --follow-up
               (unmet only) files a ticket through your live goal run, capped
-  milestone add <milestone> <ref> [--before R|--after R|--at N] [--base N] [-m note]
-  milestone rm <milestone> <ref> [--base N]
+  milestone add <milestone> <ref> [--reference|--before R|--after R|--at N] [--base N] [-m note]
+  milestone rm <milestone> <ref> [--reference] [--base N]
+              With coordination enabled, another workspace's ticket is added by
+              reference. Use --reference for a local ticket without moving it.
+              Remove an offline reference by its issueId from show --json with --reference.
   milestone mv <ref> (--before R|--after R|--at N|--to <milestone>) [--base N]
   milestone reorder <milestone> <r1,r2,...> [--base N]
               --base N is the members revision "show" printed; a stale base is

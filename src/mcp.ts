@@ -3646,6 +3646,13 @@ const milestoneViewShape = {
   progress: z.object(milestoneProgressShape),
   revision: z.number().describe("The members revision; pass it back as base_revision to reorder safely"),
   members: z.array(z.object(milestoneMemberShape)),
+  references: z.array(z.object({
+    repositoryId: z.string(), issueId: z.string(), identifier: z.string(),
+    streamKey: z.string().nullable(), rank: z.number(), note: z.string().nullable(),
+    addedAt: z.string(), addedBy: z.string(), workspace: z.string().nullable(),
+    title: z.string().nullable(), kind: z.string().nullable(), status: z.string().nullable(),
+    unavailable: z.enum(["Not on this computer", "Ticket not found"]).nullable(),
+  })).optional().describe("Tickets referenced without changing their home membership. Use issueId to remove an offline reference."),
   next: z
     .object({ identifier: z.string(), position: z.number() })
     .nullable()
@@ -3823,6 +3830,7 @@ server.registerTool(
     description:
       "Add an epic or task to a milestone at a position (before/after another member, at a 1-based position, or appended). Membership never changes the issue's parent, blockers, status or claim. An issue is a direct member of at most one milestone: adding it to a second is refused naming the first (use move_milestone_member). A present member with no position is an idempotent replay (`replayed: true`); with a position it is a move.",
     inputSchema: {
+      reference: z.boolean().optional().describe("Reference a local ticket without moving it. Foreign numbers always add a reference. Requires coordination in the milestone workspace."),
       milestone: milestoneRefSchema,
       ref: refSchema,
       ...memberPositionShape,
@@ -3834,11 +3842,11 @@ server.registerTool(
     outputSchema: { ...milestoneViewShape, replayed: z.boolean() },
     annotations: { title: "Add milestone member", ...milestoneWriteAnnotations },
   },
-  ({ milestone, ref, before, after, at, base_revision, note, actor, ws }) =>
+  ({ milestone, ref, reference, before, after, at, base_revision, note, actor, ws }) =>
     run(() =>
       storeFor(ws)
         .milestones()
-        .addMember(milestone, ref, { before, after, at, baseRevision: base_revision, note }, requireActor(actor)),
+        .addMember(milestone, ref, { reference, before, after, at, baseRevision: base_revision, note }, requireActor(actor)),
     ),
 );
 
@@ -3847,12 +3855,19 @@ server.registerTool(
   {
     description:
       "Remove a member from a milestone. The member itself is untouched; the other members keep their ranks. A non-member is not_found.",
-    inputSchema: { milestone: milestoneRefSchema, ref: refSchema, base_revision: baseRevisionSchema, actor: actorSchema, ws: wsSchema },
+    inputSchema: {
+      reference: z.boolean().optional().describe("Remove a reference by local number or saved issueId, leaving home membership unchanged. Foreign numbers always remove a reference."),
+      milestone: milestoneRefSchema,
+      ref: refSchema,
+      base_revision: baseRevisionSchema,
+      actor: actorSchema,
+      ws: wsSchema,
+    },
     outputSchema: milestoneViewShape,
     annotations: { title: "Remove milestone member", ...milestoneWriteAnnotations },
   },
-  ({ milestone, ref, base_revision, actor, ws }) =>
-    run(() => storeFor(ws).milestones().removeMember(milestone, ref, { baseRevision: base_revision }, requireActor(actor))),
+  ({ milestone, ref, reference, base_revision, actor, ws }) =>
+    run(() => storeFor(ws).milestones().removeMember(milestone, ref, { reference, baseRevision: base_revision }, requireActor(actor))),
 );
 
 server.registerTool(

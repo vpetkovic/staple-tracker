@@ -637,12 +637,12 @@ describe("membership is a relation, not a hierarchy", () => {
     expect(milestones.milestoneOf(grandchild)).toBe(m);
   });
 
-  it("refuses a foreign identifier and names its workspace", () => {
+  it("gates foreign work and still requires a local milestone", () => {
     const m = newMilestone();
-    const error = refused(() => milestones.addMember(m, "OTH-1", {}, "vp"), "validation");
+    refused(() => milestones.addMember(m, "OTH-1", {}, "vp"), "feature_off");
+    const error = refused(() => milestones.get("OTH-1"), "validation");
     expect(error.message).toContain("OTH-1 belongs to workspace prefix OTH, not test (TST)");
     expect(error.detail).toEqual({ identifier: "OTH-1", prefix: "OTH", workspace: "test" });
-    refused(() => milestones.get("OTH-1"), "validation");
   });
 
   it("create-from-epic previews one membership and no hierarchy change, and writes nothing", () => {

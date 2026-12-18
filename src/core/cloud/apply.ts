@@ -2643,7 +2643,6 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
     if (edge === undefined) continue;
     writePlanBlocker(db, input.entityId, blockerId, edge);
   }
-  if (fieldsOnly > 0 && !hasMembers && !hasTarget && !hasStart && !hasUpdated) return true;
   /**
    * When the milestone last changed, as the device that changed it wrote it: the payload's
    * `updatedAt`, which every build since this one sends (`journal.ts`, the row diff). An
@@ -2657,7 +2656,6 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
       `INSERT INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)
        ON CONFLICT (issue_id) DO UPDATE SET updated_at = excluded.updated_at`,
     ).run(input.entityId, updatedAt);
-    return true;
   }
 
   if (hasMembers) {
@@ -2725,6 +2723,12 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
       hasTarget ? 1 : 0,
       hasStart ? 1 : 0,
     );
+  }
+
+  // Reference and membership edits share a local revision. Update it after any
+  // metadata insert, once per edit, without giving a metadata-free owner a row.
+  if (!hasMembers && Array.isArray(input.payload.refs)) {
+    db.prepare("UPDATE milestone_meta SET members_revision = members_revision + 1 WHERE issue_id = ?").run(input.entityId);
   }
 
   return true;

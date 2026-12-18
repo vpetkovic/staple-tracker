@@ -60,10 +60,17 @@ export function writeMilestoneCoordination(db: DatabaseSync, owner: string, payl
   }
 }
 
-export function milestoneCoordination(db: DatabaseSync, owner: string) {
-  const refs = db.prepare(`SELECT repository_id AS repositoryId, issue_id AS issueId, identifier, stream_key AS streamKey,
+export function milestoneReferences(db: DatabaseSync, owner: string) {
+  return db.prepare(`SELECT repository_id AS repositoryId, issue_id AS issueId, identifier, stream_key AS streamKey,
     rank, added_by AS addedBy, added_at AS addedAt, note FROM milestone_refs
-    WHERE milestone_id = ? ORDER BY rank, repository_id, issue_id`).all(owner);
+    WHERE milestone_id = ? ORDER BY rank, repository_id, issue_id`).all(owner) as Array<{
+    repositoryId: string; issueId: string; identifier: string; streamKey: string | null;
+    rank: number; addedBy: string; addedAt: string; note: string | null;
+  }>;
+}
+
+export function milestoneCoordination(db: DatabaseSync, owner: string) {
+  const refs = milestoneReferences(db, owner);
   const streams = db.prepare(`SELECT key, name, kind, repository_id AS repositoryId, epic_issue_id AS epicIssueId,
     epic_identifier AS epicIdentifier, rank FROM milestone_streams WHERE milestone_id = ? ORDER BY rank, key`).all(owner);
   const checkpointLinks = db.prepare(`SELECT criterion_id AS criterionId, position, criterion_text AS criterionText,

@@ -420,3 +420,28 @@ describe("round-trips dates, order and removal", () => {
     expect(after).toEqual(before);
   });
 });
+
+it("adds foreign and local references across surfaces without moving home membership", async () => {
+  await cliJson("init", "--global", "fds");
+  await cliJson("new", "Remote task", "--ws", "fds");
+  await cliJson("config", "set", "humanName", "Reviewer");
+  await cliJson("labs", "on", "coordination", "--ws", WS, "--person");
+  const goal = await cliJson("milestone", "new", "Coordinated delivery", "--ws", WS) as { milestone: { identifier: string } };
+  const milestone = goal.milestone.identifier;
+  for (const invalid of [{ note: 3 }, { actor: 12 }, { reference: "false" }, { ref: null }]) {
+    const response = await http("/api/milestone/add", { milestone, ref: "FDS-3", ...invalid });
+    expect(response.body).toMatchObject({ code: "validation" });
+  }
+  const remote = await cliJson("milestone", "add", milestone, "FDS-3", "-m", "Check API", "--ws", WS);
+  expect(remote).toMatchObject({ references: [{ identifier: "FDS-3", title: "Remote task", note: "Check API" }], members: [] });
+  const both = await mcpJson("add_milestone_member", { milestone, ref: "CON-6", reference: true });
+  expect(both).toMatchObject({ references: [{ identifier: "FDS-3" }, { identifier: "CON-6" }], members: [] });
+  const shown = await httpJson(`/api/milestone?ref=${milestone}&ws=${WS}`);
+  expect(shown).toEqual(await mcpJson("get_milestone", { ref: milestone }));
+  expect(shown).toEqual(await cliJson("milestone", "show", milestone, "--ws", WS));
+  expect((await cli("milestone", "show", milestone, "--ws", WS)).stdout).toContain("Remote task");
+  expect(await httpJson("/api/milestone/remove", { milestone, ref: "CON-6", reference: true }))
+    .toMatchObject({ references: [{ identifier: "FDS-3" }] });
+  expect(await mcpJson("remove_milestone_member", { milestone, ref: "FDS-3" })).not.toHaveProperty("references");
+  expect(await cliJson("milestone", "show", "CON-7", "--ws", WS)).toMatchObject({ members: [{ identifier: "CON-6" }] });
+}, 60_000);
