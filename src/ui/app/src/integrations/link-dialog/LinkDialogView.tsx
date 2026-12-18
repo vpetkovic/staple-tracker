@@ -346,6 +346,7 @@ function Results({
     );
   }
 
+  const emptyList = { all: "No issues or pull requests to show.", issue: "No issues to show.", pull_request: "No pull requests to show." };
   const controls = state.controls;
   const heading = state.pasted ? "Matched the pasted link" : state.text.trim() === "" && !controls ? "Recently updated" : null;
   const filteredOut = !!controls && controls.total > 0 && controls.shown === 0;
@@ -379,7 +380,7 @@ function Results({
       ) : state.groups.length === 0 && !filteredOut ? (
         state.pasted || state.searchError ? null : (
           <div className="px-6 py-10 text-center">
-            <p className="text-body">No issue or pull request matches “{state.text.trim()}”.</p>
+            <p className="text-body">{state.text.trim() ? `No issue or pull request matches “${state.text.trim()}”.` : emptyList[state.kind]}</p>
             <p className="mt-1 text-label text-text-tertiary">Paste its URL to link it directly.</p>
           </div>
         )

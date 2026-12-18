@@ -159,7 +159,7 @@ export function failureLine(failure: SearchFailure, targets: readonly MappingTar
   const status = connectionStatus({ connectionId: failure.connectionId ?? "", state: failure.state, message: failure.message,
     action: null, identity: null, checkedAt: new Date().toISOString(), retryAfterSeconds: null } satisfies ConnectionHealthSnapshot);
   const names = named.map((t) => (t ? sourceName(t) : "a source no longer chosen")).join(", ");
-  return `${provider ? providerName(provider) : "A connection"} ${status.label.toLowerCase()} on this computer. Showing saved copies for ${names}.`;
+  return `${provider ? providerName(provider) : "A connection"} ${status.label.toLowerCase()} on this computer. Could not load all results for ${names}.`;
 }
 
 /** Next or previous key, wrapping at both ends. */

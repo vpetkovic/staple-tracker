@@ -101,7 +101,9 @@ describe("default pull request list", () => {
 
   it("falls back only for the failed repository, even on the same host and connection", () => {
     const result = defaultPullRequests({
+      // A saved PR from an unmapped repository must not leak into this fallback.
       ...answer,
+      cached: [...answer.cached, hit("20", { kind: "pull_request", containerId: "100" })],
       failures: [{ targetKeys: [other.key], connectionId: "gh", state: "not_found", message: "Unavailable" }],
     });
     expect(result.cached).toEqual([offline]);
@@ -238,9 +240,9 @@ describe("the scope control's label", () => {
 describe("a failed source", () => {
   it("reads in the words Settings uses", () => {
     expect(failureLine({ connectionId: "gh", targetKeys: [repo.key], state: "unauthenticated", message: "x" }, [repo, team]))
-      .toBe("GitHub sign-in needed on this computer. Showing saved copies for vpetkovic/staple-tracker.");
+      .toBe("GitHub sign-in needed on this computer. Could not load all results for vpetkovic/staple-tracker.");
     expect(failureLine({ connectionId: "lin", targetKeys: [team.key], state: "rate_limited", message: "x" }, [repo, team]))
-      .toBe("Linear rate limited on this computer. Showing saved copies for Engineering.");
+      .toBe("Linear rate limited on this computer. Could not load all results for Engineering.");
   });
 });
 
@@ -326,7 +328,7 @@ describe("a source's name", () => {
     expect(sourceName({ ...repo, name: null })).toBe("Unnamed repository");
     expect(sourceName({ ...team, name: null })).toBe("Unnamed team");
     expect(failureLine({ connectionId: "gh", targetKeys: [repo.key], state: "offline", message: "x" }, [{ ...repo, name: null }]))
-      .toBe("GitHub offline on this computer. Showing saved copies for Unnamed repository.");
+      .toBe("GitHub offline on this computer. Could not load all results for Unnamed repository.");
   });
 });
 
