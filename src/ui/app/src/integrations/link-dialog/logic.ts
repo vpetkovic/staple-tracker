@@ -57,6 +57,24 @@ export interface ResultGroup {
 }
 
 /**
+ * A saved issue or PR can still say open long after it closed. When browsing, use saved
+ * rows only for sources that could not answer, even if a live page is empty.
+ * Explicit searches still look through the full saved history.
+ */
+export function defaultResults(answer: MixedResults): MixedResults {
+  if (answer.execution === "cached_only") return answer;
+  const failed = new Set(answer.failures.flatMap((failure) => failure.targetKeys));
+  const fallback = answer.scope.targets.filter((target) => failed.has(target.key));
+  const cached = answer.cached.filter(({ item }) => fallback.some((target) => matchesTarget(target, item)));
+  return { ...answer, cached };
+}
+
+function matchesTarget(target: MappingTarget, item: SourceItem): boolean {
+  const { providerId, host, scopeId } = item.ref;
+  return target.providerId === providerId && target.host === host && target.scopeId === scopeId && holds(target, item);
+}
+
+/**
  * One list from every answer (both kinds, every page): a saved copy and a live read of the
  * same item appear once, the live one winning. Live hits group under their target, saved-only
  * hits under the mapped target they belong to (after its live hits), else under their
@@ -81,7 +99,7 @@ export function groupResults(answers: ReadonlyArray<Pick<MixedResults, "cached" 
   for (const hit of merged) {
     if (live.has(resourceKey(hit.item))) continue;
     const ref = hit.item.ref;
-    const mapped = targets.find((t) => t.providerId === ref.providerId && t.host === ref.host && t.scopeId === ref.scopeId && holds(t, hit.item));
+    const mapped = targets.find((t) => matchesTarget(t, hit.item));
     if (mapped) {
       add(`target:${mapped.key}`, mapped.name ?? containerLabel(hit.item, workspaces), ref.providerId, hit);
       continue;
@@ -94,13 +112,12 @@ export function groupResults(answers: ReadonlyArray<Pick<MixedResults, "cached" 
 
 /**
  * Whether a saved copy belongs to a mapped target: its repository, team or Azure DevOps project, for
- * ClickUp the space or one of the lists it sat in when read, for monday.com the board it sat on, for Jira the project it sat in. A Linear project is not known from a saved copy.
+ * ClickUp the space or one of the lists it sat in when read, for monday.com the board it sat on, for Jira the project it sat in. Linear project membership is optional on older copies.
  */
 function holds(target: MappingTarget, item: SearchHit["item"]): boolean {
-  // A Linear project is a filter across teams; an Azure DevOps project is the item's own container.
-  if (target.providerId === "linear" && target.kind === "project") return false;
-  // A Jira project holds issues whose container is the site; a saved copy keeps the project it sat in.
-  if (target.providerId === "jira") return "projectId" in item && item.projectId === target.containerId;
+  // Linear issues belong to teams and Jira issues to sites. Project mappings need the saved project ID.
+  if ((target.providerId === "linear" && target.kind === "project") || target.providerId === "jira")
+    return "projectId" in item && item.projectId === target.containerId;
   if (target.kind === "space") return "spaceId" in item && item.spaceId === target.containerId;
   if (target.kind === "list") return "listIds" in item && !!item.listIds?.includes(target.containerId);
   if (target.kind === "board") return "boardId" in item && item.boardId === target.containerId;
@@ -141,7 +158,7 @@ export function failureLine(failure: SearchFailure, targets: readonly MappingTar
   const status = connectionStatus({ connectionId: failure.connectionId ?? "", state: failure.state, message: failure.message,
     action: null, identity: null, checkedAt: new Date().toISOString(), retryAfterSeconds: null } satisfies ConnectionHealthSnapshot);
   const names = named.map((t) => (t ? sourceName(t) : "a source no longer chosen")).join(", ");
-  return `${provider ? providerName(provider) : "A connection"} ${status.label.toLowerCase()} on this computer. Showing saved copies for ${names}.`;
+  return `${provider ? providerName(provider) : "A connection"} ${status.label.toLowerCase()} on this computer. Could not load all results for ${names}.`;
 }
 
 /** Next or previous key, wrapping at both ends. */

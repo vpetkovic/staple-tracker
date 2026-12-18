@@ -140,6 +140,10 @@ describe("link dialog body", () => {
     expect(pasted).not.toContain("Recently updated");
   });
 
+  it("explains an empty default PR list without quoting an empty search", () => {
+    expect(text(render(state({ kind: "pull_request", text: "", groups: [] })))).toContain("No pull requests to show.");
+  });
+
   it("says nothing matched, and how to link anyway", () => {
     const html = text(render(state({ text: "zzz", groups: [] })));
     expect(html).toContain("No issue or pull request matches “zzz”.");
@@ -148,7 +152,7 @@ describe("link dialog body", () => {
 
   it("reports a failed source in one line with a way to fix it, keeping the results", () => {
     const html = text(render(state({ failures: [{ connectionId: "gh", targetKeys: [repo.key], state: "unauthenticated", message: "x" }] })));
-    expect(html).toContain("GitHub sign-in needed on this computer. Showing saved copies for vpetkovic/staple-tracker.");
+    expect(html).toContain("GitHub sign-in needed on this computer. Could not load all results for vpetkovic/staple-tracker.");
     expect(html).toContain("Fix");
     expect(html).toContain("Result 1");
   });

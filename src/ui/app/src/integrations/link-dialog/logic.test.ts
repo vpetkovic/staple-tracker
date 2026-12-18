@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Issue } from "@/lib/types";
-import type { MappingTarget, SearchHit } from "../model";
+import type { MappingTarget, MixedResults, SearchHit } from "../model";
 import {
   answerFor,
   arrangeResults,
@@ -8,6 +8,7 @@ import {
   connectionFor,
   countHits,
   descriptionFloor,
+  defaultResults,
   filteredEmpty,
   filterTriggerName,
   sortTriggerName,
@@ -81,6 +82,45 @@ describe("out-of-order answers", () => {
     const second = latest.next();
     expect(latest.isLatest(first)).toBe(false);
     expect(latest.isLatest(second)).toBe(true);
+  });
+});
+
+describe("default issue and pull request lists", () => {
+  const other = { ...repo, key: "other", containerId: "99" };
+  const saved = hit("18", { kind: "pull_request" });
+  const offline = hit("19", { kind: "pull_request", containerId: "99" });
+  const answer: MixedResults = {
+    scope: { mode: "workspace", workspaces: ["alpha"], targets: [repo, other] },
+    local: [], cached: [saved, offline], remote: [], failures: [], nextCursor: null, execution: "local",
+  };
+
+  it("respects an empty provider page and retains history on a cache-only machine", () => {
+    expect(defaultResults(answer).cached).toEqual([]);
+    expect(defaultResults({ ...answer, execution: "cached_only" }).cached).toEqual([saved, offline]);
+  });
+
+  it("uses saved project membership when a Linear project fails", () => {
+    const project = { ...team, kind: "project" as const, key: "project", containerId: "p1" };
+    const issue = hit("21");
+    const ref = { ...issue.item.ref, providerId: team.providerId, host: team.host, scopeId: team.scopeId, containerId: team.containerId };
+    const matching = { ...issue, item: { ...issue.item, ref, projectId: "p1" } };
+    const result = defaultResults({
+      ...answer,
+      scope: { ...answer.scope, targets: [project] },
+      cached: [matching, { ...issue, item: { ...issue.item, ref, projectId: "p2" } }],
+      failures: [{ targetKeys: [project.key], connectionId: "lin", state: "offline", message: "Offline" }],
+    });
+    expect(result.cached).toEqual([matching]);
+  });
+
+  it("falls back only for the failed repository, even on the same host and connection", () => {
+    const result = defaultResults({
+      // A saved PR from an unmapped repository must not leak into this fallback.
+      ...answer,
+      cached: [...answer.cached, hit("20", { kind: "pull_request", containerId: "100" })],
+      failures: [{ targetKeys: [other.key], connectionId: "gh", state: "not_found", message: "Unavailable" }],
+    });
+    expect(result.cached).toEqual([offline]);
   });
 });
 
@@ -214,9 +254,9 @@ describe("the scope control's label", () => {
 describe("a failed source", () => {
   it("reads in the words Settings uses", () => {
     expect(failureLine({ connectionId: "gh", targetKeys: [repo.key], state: "unauthenticated", message: "x" }, [repo, team]))
-      .toBe("GitHub sign-in needed on this computer. Showing saved copies for vpetkovic/staple-tracker.");
+      .toBe("GitHub sign-in needed on this computer. Could not load all results for vpetkovic/staple-tracker.");
     expect(failureLine({ connectionId: "lin", targetKeys: [team.key], state: "rate_limited", message: "x" }, [repo, team]))
-      .toBe("Linear rate limited on this computer. Showing saved copies for Engineering.");
+      .toBe("Linear rate limited on this computer. Could not load all results for Engineering.");
   });
 });
 
@@ -302,7 +342,7 @@ describe("a source's name", () => {
     expect(sourceName({ ...repo, name: null })).toBe("Unnamed repository");
     expect(sourceName({ ...team, name: null })).toBe("Unnamed team");
     expect(failureLine({ connectionId: "gh", targetKeys: [repo.key], state: "offline", message: "x" }, [{ ...repo, name: null }]))
-      .toBe("GitHub offline on this computer. Showing saved copies for Unnamed repository.");
+      .toBe("GitHub offline on this computer. Could not load all results for Unnamed repository.");
   });
 });
 
