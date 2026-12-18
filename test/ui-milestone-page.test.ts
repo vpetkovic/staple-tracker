@@ -434,7 +434,9 @@ describe.skipIf(Boolean(reason))("real cross-workspace checkpoints", () => {
     setUnified(true);
     const { page, close, errors } = await open(`/?ws=acme-web&issue=${refs.web}&page=full&tab=overview`);
     try {
-      const banners = page.getByText("Checkpoint changed, relink", { exact: true });
+      const checkpoints = page.locator("[data-milestone-checkpoints]");
+      await checkpoints.waitFor();
+      const banners = checkpoints.getByText("Checkpoint changed, relink", { exact: true });
       expect(await banners.count()).toBe(2);
       const select = (ticket: string) => page.getByLabel(`New checkpoint for ${ticket}`, { exact: true });
       await select(refs.codes!).selectOption({ label: "2. Test recovery codes" });
