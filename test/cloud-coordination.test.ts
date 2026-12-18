@@ -81,12 +81,15 @@ it("preserves coordination fields through legacy replacements, claim settlement 
     expect(inventory(device, "issue", producer)).toMatchObject({ source, description: "revised" });
     expect(inventory(device, "issue", consumer)).not.toHaveProperty("source");
   }
+  // This clear follows the observed edits. The fixture otherwise sends every update at version zero.
+  const baseVersion = server.ops.filter((op) => op.entity === "milestone" && op.entityId === goal).length;
   await writer.push([
-    { entity: "milestone", entityId: goal, verb: "update", payload: { refs: [] } },
+    { entity: "milestone", entityId: goal, verb: "update", baseVersion, payload: { refs: [] } },
     { entity: "relation", entityId: consumer, verb: "update", payload: { typed: [] } },
   ]);
   await a.sync();
   expect(inventory(a, "milestone", goal)).not.toHaveProperty("refs");
+  expect(countOpenConflicts(a.db)).toBe(0);
   expect(inventory(a, "milestone", goal)).toMatchObject({ streams: milestone.streams });
   expect(inventory(a, "relation", consumer)).toMatchObject({ blockedBy: [blocker] });
   expect(inventory(a, "relation", consumer)).not.toHaveProperty("typed");
@@ -465,4 +468,39 @@ it("does not report a replacement for equivalent rows with omitted optional fiel
   ]);
   const report = await fleet.connect("offline", offline).sync();
   expect(report.seed?.replaced.filter((row) => ["typed", "refs"].includes(row.field))).toEqual([]);
+});
+
+it("treats reordered reference fields and omitted nulls as the same concurrent edit", async () => {
+  const { writer, server } = setup();
+  const a = fleet.machine("a");
+  const goal = release(a.store);
+  await a.sync();
+  const second = new OlderBuildDevice(server, repo, "device-second", 34);
+  const edit = { entity: "milestone", entityId: goal, verb: "update" as const };
+  await writer.push([{ ...edit, payload: { refs: [{ ...remote, ...added, rank: 4 }] } }]);
+  await a.sync();
+  await second.push([{ ...edit, payload: { refs: [{ rank: 4, ...added, ...remote, note: null }] } }]);
+  await a.sync();
+  expect(countOpenConflicts(a.db)).toBe(0);
+  expect(inventory(a, "milestone", goal)).toMatchObject({ refs: [{ ...remote, ...added, rank: 4 }] });
+});
+
+it("retains independent references when a combined update contests the home member list", async () => {
+  const { writer } = setup();
+  const a = fleet.machine("a");
+  const mine = a.store.createIssue({ title: "My member" });
+  const theirs = a.store.createIssue({ title: "Their member" });
+  const goal = release(a.store);
+  await a.sync();
+  a.store.milestones().addMember(goal, mine.id, {}, "sam");
+  await writer.push([{
+    entity: "milestone", entityId: goal, verb: "replace", payload: { members: [theirs.id], refs: milestone.refs },
+  }]);
+  await a.sync();
+  expect(countOpenConflicts(a.db)).toBe(1);
+  expect(inventory(a, "milestone", goal)).toMatchObject({ members: [mine.id], refs: milestone.refs });
+  a.db.prepare("DELETE FROM milestone_refs WHERE milestone_id = ?").run(goal);
+  a.db.prepare("DELETE FROM meta WHERE key = 'sync_applier_version'").run();
+  expect((await a.sync()).caughtUp).not.toBeNull();
+  expect(inventory(a, "milestone", goal)).toMatchObject({ members: [mine.id], refs: milestone.refs });
 });

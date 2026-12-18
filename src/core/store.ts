@@ -4,11 +4,10 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { StatementCache } from "./db.js";
 import { EVENT_ORDER, EVENT_ORDER_DESC, insertEvent } from "./event-log.js";
 import { canonicalIdeaRef, isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
-import { RENUMBER_GUARD_MS, aliasedIssueId, removedByRestore, formerHolderOf, formerHolders, formerMove, noteRenumber, recordIdentifierMove, renumbersAcknowledged } from "./identifier-moves.js";
+import { guardedFormerHolders, aliasedIssueId, removedByRestore, formerHolderOf, formerHolders, formerMove, noteRenumber, recordIdentifierMove, renumbersAcknowledged } from "./identifier-moves.js";
 import { connectionPath } from "./cloud/connection.js";
 import { MemberLens, withEventMembers } from "./cloud/member-lens.js";
 import { readMembersCache } from "./cloud/members-cache.js";
-import { readLocalLease } from "./cloud/lease-store.js";
 import { REPOSITORY_PREFIX_SETTING } from "./cloud/repository-prefix.js";
 import { IGNORED_FILE_SETTING_PREFIX, ignoredFileKey, isIgnoredPlanFile, normalizeDiscoveryPath, type IgnoredPlanFile } from "./plan-discovery-paths.js";
 import { JOURNAL_MAX_OP_BYTES, type Journal, journalFor, resolveDeviceId } from "./journal.js";
@@ -3042,33 +3041,7 @@ export class WorkspaceStore {
     const parsed = parseIdentifier(trimmed) ?? parseIdentifier(`${this.prefix}-${trimmed}`);
     const ideaSpelling = canonicalIdeaRef(trimmed, this.prefix);
     const spellings = [...new Set([trimmed.toUpperCase(), ...(parsed ? [`${parsed.prefix}-${parsed.number}`] : []), ...(ideaSpelling ? [ideaSpelling] : [])])];
-    const device = resolveDeviceId();
-    const hot: Array<{ issue: IssueRow; number: string; at: string; reasons: string[]; removed?: boolean }> = [];
-    for (const number of spellings) {
-      for (const holder of formerHolders(this.db, number)) {
-        if (holder.issueId === row.id || hot.some((entry) => entry.issue.id === holder.issueId)) continue;
-        const live = this.stmt("SELECT * FROM issues WHERE id = ?").get(holder.issueId) as unknown as IssueRow | undefined;
-        /**
-         * An issue a restore removed (`cloud/rewind.ts`) is asked the same questions from what
-         * was kept of it, and refuses only for a day after the removal: its checkout went with it,
-         * and so did this device's lease (the rewind forgets it, and gives it back to the service),
-         * so nobody can still be holding it once that day is over. Inside the day, who had it
-         * checked out when it went is said with the refusal.
-         */
-        const removed = live === undefined ? holder.removed : undefined;
-        if (live === undefined && removed === undefined) continue;
-        const issue = live ?? ({ id: holder.issueId, identifier: number, title: removed!.title, checkout_agent: removed!.checkedOutBy } as unknown as IssueRow);
-        const reasons: string[] = [];
-        if (removed) reasons.push("the restore removed it");
-        if (issue.checkout_agent !== null) reasons.push(removed ? `it was checked out by ${issue.checkout_agent} when it went` : `it is checked out by ${issue.checkout_agent}`);
-        const lease = readLocalLease(this.db, issue.id);
-        if (lease !== null && (device === null || lease.deviceId === device)) reasons.push("this device holds its lease");
-        const at = Date.parse(holder.at);
-        if (!Number.isNaN(at) && Date.now() - at < RENUMBER_GUARD_MS) reasons.push(removed ? "less than a day ago" : "it moved less than a day ago");
-        const recent = !Number.isNaN(at) && Date.now() - at < RENUMBER_GUARD_MS;
-        if (removed ? recent : reasons.length > 0) hot.push({ issue, number, at: holder.at, reasons, removed: removed !== undefined });
-      }
-    }
+    const hot = guardedFormerHolders(this.db, spellings, row.id, resolveDeviceId());
     if (hot.length === 0) return row;
     const number = hot[0]!.number;
     const held = row.identifier === number;

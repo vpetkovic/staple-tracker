@@ -31,6 +31,7 @@ import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../cor
 import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
+import { withRenumberAcknowledged } from "../core/identifier-moves.js";
 import { openWorkspace, resolveWorkspace } from "../core/workspace.js";
 import {
   StapleError,
@@ -6727,15 +6728,17 @@ export function startUiServer(options: UiOptions): UiHandle {
             );
             break;
           case "/api/milestone/add":
-            payload = milestones.addMember(
+            payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.addMember(
               body.milestone as string,
               ref,
               { ...position, reference: body.reference === true, baseRevision, note: (body.note as string | undefined) ?? null },
               actor,
-            );
+            ));
             break;
           case "/api/milestone/remove":
-            payload = milestones.removeMember(body.milestone as string, ref, { reference: body.reference === true, baseRevision }, actor);
+            payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>
+              milestones.removeMember(body.milestone as string, ref, { reference: body.reference === true, baseRevision }, actor),
+            );
             break;
           case "/api/milestone/move":
             payload = milestones.moveMember(ref, { ...position, to: body.to as string | undefined, baseRevision }, actor);

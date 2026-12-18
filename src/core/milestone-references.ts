@@ -2,7 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { milestoneReferences } from "./cloud/coordination.js";
 import { openReadOnly, withHub } from "./hub-read.js";
-import { formerHolders, renumbersAcknowledged } from "./identifier-moves.js";
+import { resolveDeviceId } from "./journal.js";
+import { guardedFormerHolders, renumbersAcknowledged } from "./identifier-moves.js";
 import { readStoredRepositoryId, readWorkspaceManifest } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
@@ -36,17 +37,22 @@ function readRegistered<T>(hub: DatabaseSync, by: "prefix" | "repository_id", ke
 }
 
 /** Only an explicit user action looks up a ticket by number. Stored references always use the UUID. */
-export function foreignTicket(prefix: string, ref: string) {
+export function foreignTicket(prefix: string, ref: string, change: "add" | "remove") {
   const identifier = ref.trim().toUpperCase();
   const target = withHub(stapleHome(), null, (hub) => readRegistered(hub, "prefix", prefix, (db, row) => {
     const issue = db.prepare("SELECT id, identifier, kind FROM issues WHERE identifier = ?").get(identifier) as Pick<Ticket, "id" | "identifier" | "kind"> | undefined;
     if (!issue) throw new StapleError("not_found", `No ticket ${identifier} in ${row.slug}.`);
-    if (!renumbersAcknowledged() && formerHolders(db, identifier).some((holder) => holder.issueId !== issue.id)) {
-      throw new StapleError("conflict", `${identifier} has changed hands in ${row.slug}. Verify the current ticket and retry with --ack-renumber (MCP: acknowledgeRenumber).`);
+    if (!renumbersAcknowledged() && guardedFormerHolders(db, [identifier], issue.id, resolveDeviceId()).length) {
+      throw new StapleError("conflict", `${identifier} has changed hands in ${row.slug}. Verify the current ticket and retry with --ack-renumber (MCP or HTTP: acknowledgeRenumber).`);
     }
     return { repositoryId: row.repositoryId, issueId: issue.id, identifier, kind: issue.kind };
   }));
-  if (!target) throw new StapleError("not_found", `${identifier} · Not on this computer. Check the workspace in staple hub ls.`);
+  if (!target) {
+    const hint = change === "remove"
+      ? "Use the issueId from staple milestone show --json and remove it with --reference."
+      : "Check the workspace in staple hub ls.";
+    throw new StapleError("not_found", `${identifier} · Not on this computer. ${hint}`);
+  }
   return target;
 }
 

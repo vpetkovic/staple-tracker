@@ -1436,7 +1436,7 @@ export class MilestoneStore {
     // A saved UUID also lets the owner remove a reference while offline.
     const saved = change === "remove" ? rows.filter((row) => row.issueId === ref) : [];
     if (saved.length > 1) throw new StapleError("conflict", "Several workspaces use this ticket ID. Specify its workspace-prefixed number.");
-    const target = saved[0] ?? (prefix && prefix !== this.store.prefix ? foreignTicket(prefix, ref) : this.localReference(ref));
+    const target = saved[0] ?? (prefix && prefix !== this.store.prefix ? foreignTicket(prefix, ref, change) : this.localReference(ref));
     const { repositoryId, issueId, identifier } = target;
     const present = rows.some((row) => row.repositoryId === repositoryId && row.issueId === issueId);
     if (change === "add" && present) return true;

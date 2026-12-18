@@ -1,8 +1,11 @@
+import { writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
 import { moveIdentifier, withRenumberAcknowledged } from "../src/core/identifier-moves.js";
-import { readStoredRepositoryId } from "../src/core/repo-identity.js";
+import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
+import { milestoneReferences } from "../src/core/cloud/coordination.js";
+import { readStoredRepositoryId, repositoryManifestPath, workspaceIdentityDir, writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { Hub } from "../src/core/hub.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
@@ -28,13 +31,14 @@ function setup() {
   fleet = new Fleet(server, repo);
   const a = fleet.machine("a");
   const goal = release(a.store, "Release");
-  other = initWorkspace({ global: true, slug: "fds" }).store;
+  const workspace = initWorkspace({ global: true, slug: "fds" });
+  other = workspace.store;
   const epic = other.createIssue({ title: "Schema", kind: "epic" });
   const item = other.createChild(epic.id, { title: "Publish" });
   const home = release(other, "SDK");
   other.milestones().addMember(home, item.id, {}, "lee");
   other.checkoutIssue(item.id, "lee");
-  return { a, server, goal, item, home, ms: a.store.milestones() };
+  return { a, server, goal, item, home, path: workspace.dbPath, ms: a.store.milestones() };
 }
 
 it("uses the owning workspace's gate and never changes the source ticket or its home", () => {
@@ -88,6 +92,12 @@ it("resolves by repository and issue UUID after number reuse and never substitut
 it("lets a local ticket keep its home and be referenced by multiple milestones", () => {
   const { a, goal, ms } = setup();
   a.store.setSetting("labs.coordination", true, "sam", person);
+  const hub = Hub.open();
+  try {
+    hub.unregister(a.store.slug);
+  } finally {
+    hub.close();
+  }
   const item = a.store.createIssue({ title: "Local" });
   const home = release(a.store, "Home");
   ms.addMember(home, item.id, {}, "sam");
@@ -145,4 +155,104 @@ it("invalidates an open editor when the first reference arrives on a milestone w
   await a.sync();
   await b.sync();
   expect(b.store.milestones().get(goal).revision).toBeGreaterThan(base);
+});
+
+for (const action of ["add", "remove"] as const) {
+  it(`preserves both versions of concurrent reference edits (${action} against add) until resolved`, async () => {
+    const { a, ms, goal } = setup();
+    a.store.setSetting("labs.coordination", true, "sam", person);
+    const x = a.store.createIssue({ title: "X" });
+    const y = a.store.createIssue({ title: "Y" });
+    if (action === "remove") ms.addMember(goal, x.id, { reference: true }, "sam");
+    await a.sync();
+    const b = fleet.machine("b");
+    await b.sync();
+    a.use();
+    if (action === "add") ms.addMember(goal, x.id, { reference: true }, "sam");
+    else ms.removeMember(goal, x.id, { reference: true }, "sam");
+    b.use();
+    b.store.milestones().addMember(goal, y.id, { reference: true, note: "second" }, "lee");
+    const left = milestoneReferences(a.db, goal);
+    const right = milestoneReferences(b.db, goal);
+    await a.sync();
+    await b.sync();
+    await a.sync();
+    const conflicts = listConflicts(a.db);
+    expect(conflicts).toMatchObject([{ entity: "milestone", entityId: goal, field: "refs", localValue: left, remoteValue: right }]);
+    expect(milestoneReferences(a.db, goal)).toEqual(left);
+    expect(milestoneReferences(b.db, goal)).toEqual(right);
+    const id = conflicts[0]!.id;
+    expect(() => resolveConflict(a.db, { id, choice: "custom", value: [null] })).toThrow(/reference/i);
+    expect(listConflicts(a.db)).toHaveLength(1);
+    resolveConflict(a.db, { id, choice: action === "add" ? "remote" : "local", actor: "sam" });
+    await a.sync();
+    await b.sync();
+    await a.sync();
+    const fresh = fleet.machine("fresh");
+    await fresh.sync();
+    for (const device of [a, b, fresh]) {
+      expect(milestoneReferences(device.db, goal)).toEqual(action === "add" ? right : left);
+      expect(listConflicts(device.db)).toEqual([]);
+    }
+  });
+}
+
+it("releases a reused foreign number after the guard expires and the old ticket is released", () => {
+  const { a, goal, item, ms } = setup();
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  moveIdentifier(other.db, item.id, "FDS-41", new Date(Date.now() - 3 * 86400_000).toISOString());
+  const replacement = other.createIssue({ title: "Current ticket" });
+  moveIdentifier(other.db, replacement.id, item.identifier);
+  expect(() => ms.addMember(goal, item.identifier, {}, "sam")).toThrow(/ack-renumber/);
+  other.releaseIssue(item.id, "lee");
+  expect(ms.addMember(goal, item.identifier, {}, "sam").references).toMatchObject([{ issueId: replacement.id }]);
+});
+
+it.each(["database", "manifest"])("refuses a foreign workspace when only its %s identity differs", (part) => {
+  const { a, goal, item, ms, path } = setup();
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  ms.addMember(goal, item.identifier, {}, "sam");
+  if (part === "database") writeStoredRepositoryId(other.db, randomUUID());
+  else writeFileSync(repositoryManifestPath(workspaceIdentityDir(path)), JSON.stringify({ format: 1, repositoryId: randomUUID() }));
+  expect(ms.get(goal).references).toMatchObject([{ unavailable: "Not on this computer", title: null }]);
+  expect(() => ms.removeMember(goal, item.identifier, {}, "sam")).toThrow(/issueId.*--reference/);
+  expect(ms.removeMember(goal, item.id, { reference: true }, "sam").references).toBeUndefined();
+});
+
+it("never removes an ambiguous UUID or journals a removal for a missing reference", () => {
+  const { a, ms, goal, item } = setup();
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  const revision = ms.get(goal).revision;
+  expect(() => ms.removeMember(goal, item.identifier, {}, "sam")).toThrow(expect.objectContaining({ code: "not_found" }));
+  expect(ms.get(goal).revision).toBe(revision);
+  ms.addMember(goal, item.identifier, {}, "sam");
+  a.db.prepare(`INSERT INTO milestone_refs (milestone_id, repository_id, issue_id, identifier, rank, added_by, added_at)
+    VALUES (?, ?, ?, 'EXT-8', 2, 'sam', ?)`).run(goal, randomUUID(), item.id, new Date().toISOString());
+  expect(() => ms.removeMember(goal, item.id, { reference: true }, "sam")).toThrow(expect.objectContaining({ code: "conflict" }));
+  expect(ms.get(goal).references).toHaveLength(2);
+});
+
+it("keeps a concurrent home membership edit separate from a reference edit", async () => {
+  const { a, goal, ms } = setup();
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  const first = a.store.createIssue({ title: "First" });
+  const second = a.store.createIssue({ title: "Second" });
+  const link = a.store.createIssue({ title: "Link" });
+  ms.addMember(goal, first.id, {}, "sam");
+  await a.sync();
+  const b = fleet.machine("b");
+  await b.sync();
+  a.use();
+  ms.addMember(goal, link.id, { reference: true }, "sam");
+  b.use();
+  b.store.milestones().addMember(goal, second.id, {}, "lee");
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  for (const device of [a, b]) {
+    expect(listConflicts(device.db)).toEqual([]);
+    const view = device.store.milestones().get(goal);
+    expect(view.members.map((row) => row.issueId)).toEqual([first.id, second.id]);
+    expect(view.references?.map((row) => row.issueId)).toEqual([link.id]);
+  }
 });

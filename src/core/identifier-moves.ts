@@ -28,6 +28,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
+import { readLocalLease } from "./cloud/lease-store.js";
 import { nowIso } from "./types.js";
 
 export interface IdentifierMove {
@@ -316,6 +317,32 @@ export function takeRenumberNotices(): RenumberNotice[] {
  * it now, with the notice (`WorkspaceStore.requireTarget`, `design/sync.md`).
  */
 export const RENUMBER_GUARD_MS = 24 * 60 * 60 * 1000;
+
+type FormerTicket = { id: string; identifier: string; title: string; checkout_agent: string | null };
+
+/** Shared by local writes and read-only foreign lookups. A restore removes both the
+ * checkout and the lease, so a removed ticket only guards its number for one day. */
+export function guardedFormerHolders(db: DatabaseSync, spellings: string[], currentId: string, device: string | null) {
+  const hot: Array<{ issue: FormerTicket; number: string; at: string; reasons: string[]; removed: boolean }> = [];
+  for (const number of spellings) {
+    for (const holder of formerHolders(db, number)) {
+      if (holder.issueId === currentId || hot.some((entry) => entry.issue.id === holder.issueId)) continue;
+      const live = db.prepare("SELECT id, identifier, title, checkout_agent FROM issues WHERE id = ?").get(holder.issueId) as FormerTicket | undefined;
+      const recent = Date.now() - Date.parse(holder.at) < RENUMBER_GUARD_MS;
+      const removed = live ? undefined : holder.removed;
+      if (!live && (!removed || !recent)) continue;
+      const issue = live ?? { id: holder.issueId, identifier: number, title: removed!.title, checkout_agent: removed!.checkedOutBy };
+      const reasons: string[] = [];
+      if (removed) reasons.push("the restore removed it");
+      if (issue.checkout_agent !== null) reasons.push(removed ? `it was checked out by ${issue.checkout_agent} when it went` : `it is checked out by ${issue.checkout_agent}`);
+      const lease = readLocalLease(db, issue.id);
+      if (lease !== null && (device === null || lease.deviceId === device)) reasons.push("this device holds its lease");
+      if (recent) reasons.push(removed ? "less than a day ago" : "it moved less than a day ago");
+      if (reasons.length) hot.push({ issue, number, at: holder.at, reasons, removed: !!removed });
+    }
+  }
+  return hot;
+}
 
 /** The whole process acknowledges: a CLI command run with `--ack-renumber`. */
 let processAcknowledged = false;

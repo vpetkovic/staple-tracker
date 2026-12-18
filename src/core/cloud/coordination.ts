@@ -27,6 +27,17 @@ export function readTypedEdges(db: DatabaseSync, owner: string) {
   return [...local, ...foreign.map((item) => ({ ...item, scope: typeof item.scope === "string" ? JSON.parse(item.scope) : null }))];
 }
 
+// These collections store order in rank/position. SQL row order and null
+// columns for omitted optional fields are not changes to a person's data.
+export function coordinationRows(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((row: Record<string, unknown>) => {
+    if (!row || typeof row !== "object") return JSON.stringify(row);
+    const keys = Object.keys(row).filter((key) => row[key] !== null).sort();
+    return JSON.stringify(row, keys);
+  }).sort();
+}
+
 export const milestoneTables = {
   refs: "milestone_refs",
   streams: "milestone_streams",

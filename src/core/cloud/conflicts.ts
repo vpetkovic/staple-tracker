@@ -104,6 +104,8 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
+import { coordinationRows, milestoneReferences } from "./coordination.js";
+import { milestoneFields } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
 import { WorkspaceStore } from "../store.js";
 import { writeEventRow } from "../event-row.js";
@@ -250,7 +252,9 @@ function policy(entity: string, key: string): FieldPolicy | null {
       if (key === "updatedAt" || key === "updated_at") return named("updated_at");
       return null;
     case "milestone":
-      if (key === "members") return { name: "members" };
+      // References carry their own attribution and are independent of home membership.
+      if (key === "members" || key === "refs") return { name: key };
+      if (key === "entries") return { name: key, derivedFrom: "members" };
       // One criterion's mark is one field, compared whole (`milestone-goal.ts`).
       if (criterionMarkPosition(key) !== null) return { name: key };
       // One link is one field too (`plan-links.ts`).
@@ -344,6 +348,7 @@ function readField(
       return row === undefined ? { present: false, value: null } : { present: true, value: row.v };
     }
     case "milestone":
+      if (name === "refs") return { present: true, value: milestoneReferences(db, entityId) };
       if (name === "members") {
         return list(
           "SELECT issue_id AS id FROM milestone_members WHERE milestone_id = ? ORDER BY rank",
@@ -771,17 +776,9 @@ function contest(
   const localWrites = localFieldWrites(db, op.entity, op.entityId, baseVersion);
 
   /**
-   * An ordered collection is contested by the version comparison ALONE.
-   *
-   * For every other entity, condition (2) — "the field is named by a write this
-   * device holds" — is what keeps *"Disjoint field sets are not a conflict"*
-   * true: without it, one device's `priority` edit would contest another's
-   * `estimate`. An ordered collection has no disjoint field sets to protect.
-   * It replicates as ONE pseudo-field carrying the whole list, so any local
-   * operation on it necessarily named that field, and condition (1) has already
-   * proved a local operation happened — `baseVersion < version` means this
-   * database has seen operations on this entity that the sender had not.
-   * Consulting the field record therefore adds no information here.
+   * A queue version only advances for the order. A milestone version can advance
+   * for independent fields too, including references. Never infer a membership
+   * edit from the version change that a reference edit caused.
    *
    * ## This branch is a floor, and it stays one
    *
@@ -821,6 +818,10 @@ function contest(
   if (wholeField !== undefined && !localWrites.has(wholeField) && !nothingHeld) {
     for (const key of Object.keys(op.payload)) {
       if (policy(op.entity, key)?.name !== wholeField) continue;
+      // A seed's initial membership has no field record. A later reference
+      // write advances the same version without changing that list. An actual
+      // concurrent member write would already be in localWrites above.
+      if (op.entity === "milestone" && baseVersion > 0 && localWrites.has("refs")) break;
       localWrites.set(wholeField, { opId: null, at: null, baseValue: undefined });
       break;
     }
@@ -870,7 +871,9 @@ function contest(
     if (horizonDerived && DERIVATION_COMPANIONS.includes(named.name)) continue;
     const endUnit = op.entity === "attempt" && named.name === "end";
     const remoteValue = endUnit ? attemptEndValue({ ...(local.value as Record<string, unknown>), ...op.payload }) : carried;
-    if (sameValue(local.value, remoteValue)) continue;
+    if (op.entity === "milestone" && named.name === "refs") {
+      if (sameValue(coordinationRows(local.value), coordinationRows(remoteValue))) continue;
+    } else if (sameValue(local.value, remoteValue)) continue;
     // An orphan end and a real end, or an end and a state that is not one, are settled by the
     // apply rule, never recorded as a conflict.
     if (endUnit && settledByApplyRule(local.value as Record<string, unknown>, remoteValue as Record<string, unknown>)) continue;
@@ -905,11 +908,9 @@ function contest(
 
   if (contested.size === 0) return input;
 
-  /**
-   * A whole-plan pseudo-field contested means the operation carries nothing this
-   * device may apply — an ordered collection is replaced entire or not at all.
-   */
-  if (wholeField !== undefined && contested.has(wholeField)) return null;
+  // The queue is one list. A milestone can also carry independent fields, so
+  // drop its contested members and their attribution together in the loop below.
+  if (op.entity === "queue" && contested.has("order")) return null;
 
   const kept: Record<string, unknown> = {};
   let contentful = false;
@@ -1097,8 +1098,7 @@ export function withoutOpenContests(
     ).map((row) => row.field),
   );
   if (contested.size === 0) return { input, keeps: () => true };
-  const whole = WHOLE[input.entity];
-  if (whole !== undefined && contested.has(whole)) return { input: null, keeps: () => false };
+  if (input.entity === "queue" && contested.has("order")) return { input: null, keeps: () => false };
   const keeps = (key: string): boolean => {
     const named = policy(input.entity, key);
     if (!named) return true;
@@ -1370,6 +1370,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     // A setting record from before the value was unwrapped holds the envelope; write the value.
     const chosen = conflict.entity === "setting" ? settingValueOf(chooseValue(conflict, request)) : chooseValue(conflict, request);
     if (conflict.entity === "setting") assertPersonOnlyChoice(conflict.entityId, chosen, request.person);
+    if (conflict.entity === "milestone" && conflict.field === "refs" && !milestoneFields.refs(chosen)) {
+      throw new StapleError("validation", "Choose a valid list of milestone references with no duplicate tickets.");
+    }
 
     if (conflict.resolvedAt !== null) {
       if (sameValue(conflict.resolvedValue, chosen)) {
