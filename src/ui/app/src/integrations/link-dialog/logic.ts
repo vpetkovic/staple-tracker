@@ -57,11 +57,11 @@ export interface ResultGroup {
 }
 
 /**
- * A saved PR can still say open long after it merged. When browsing, use saved
- * rows only for repositories that could not answer, even if a live page is empty.
+ * A saved issue or PR can still say open long after it closed. When browsing, use saved
+ * rows only for sources that could not answer, even if a live page is empty.
  * Explicit searches still look through the full saved history.
  */
-export function defaultPullRequests(answer: MixedResults): MixedResults {
+export function defaultResults(answer: MixedResults): MixedResults {
   if (answer.execution === "cached_only") return answer;
   const failed = new Set(answer.failures.flatMap((failure) => failure.targetKeys));
   const fallback = answer.scope.targets.filter((target) => failed.has(target.key));
@@ -112,13 +112,12 @@ export function groupResults(answers: ReadonlyArray<Pick<MixedResults, "cached" 
 
 /**
  * Whether a saved copy belongs to a mapped target: its repository, team or Azure DevOps project, for
- * ClickUp the space or one of the lists it sat in when read, for monday.com the board it sat on, for Jira the project it sat in. A Linear project is not known from a saved copy.
+ * ClickUp the space or one of the lists it sat in when read, for monday.com the board it sat on, for Jira the project it sat in. Linear project membership is optional on older copies.
  */
 function holds(target: MappingTarget, item: SearchHit["item"]): boolean {
-  // A Linear project is a filter across teams; an Azure DevOps project is the item's own container.
-  if (target.providerId === "linear" && target.kind === "project") return false;
-  // A Jira project holds issues whose container is the site; a saved copy keeps the project it sat in.
-  if (target.providerId === "jira") return "projectId" in item && item.projectId === target.containerId;
+  // Linear issues belong to teams and Jira issues to sites. Project mappings need the saved project ID.
+  if ((target.providerId === "linear" && target.kind === "project") || target.providerId === "jira")
+    return "projectId" in item && item.projectId === target.containerId;
   if (target.kind === "space") return "spaceId" in item && item.spaceId === target.containerId;
   if (target.kind === "list") return "listIds" in item && !!item.listIds?.includes(target.containerId);
   if (target.kind === "board") return "boardId" in item && item.boardId === target.containerId;

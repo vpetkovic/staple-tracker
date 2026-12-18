@@ -8,7 +8,7 @@ import {
   connectionFor,
   countHits,
   descriptionFloor,
-  defaultPullRequests,
+  defaultResults,
   filteredEmpty,
   filterTriggerName,
   sortTriggerName,
@@ -85,7 +85,7 @@ describe("out-of-order answers", () => {
   });
 });
 
-describe("default pull request list", () => {
+describe("default issue and pull request lists", () => {
   const other = { ...repo, key: "other", containerId: "99" };
   const saved = hit("18", { kind: "pull_request" });
   const offline = hit("19", { kind: "pull_request", containerId: "99" });
@@ -95,12 +95,26 @@ describe("default pull request list", () => {
   };
 
   it("respects an empty provider page and retains history on a cache-only machine", () => {
-    expect(defaultPullRequests(answer).cached).toEqual([]);
-    expect(defaultPullRequests({ ...answer, execution: "cached_only" }).cached).toEqual([saved, offline]);
+    expect(defaultResults(answer).cached).toEqual([]);
+    expect(defaultResults({ ...answer, execution: "cached_only" }).cached).toEqual([saved, offline]);
+  });
+
+  it("uses saved project membership when a Linear project fails", () => {
+    const project = { ...team, kind: "project" as const, key: "project", containerId: "p1" };
+    const issue = hit("21");
+    const ref = { ...issue.item.ref, providerId: team.providerId, host: team.host, scopeId: team.scopeId, containerId: team.containerId };
+    const matching = { ...issue, item: { ...issue.item, ref, projectId: "p1" } };
+    const result = defaultResults({
+      ...answer,
+      scope: { ...answer.scope, targets: [project] },
+      cached: [matching, { ...issue, item: { ...issue.item, ref, projectId: "p2" } }],
+      failures: [{ targetKeys: [project.key], connectionId: "lin", state: "offline", message: "Offline" }],
+    });
+    expect(result.cached).toEqual([matching]);
   });
 
   it("falls back only for the failed repository, even on the same host and connection", () => {
-    const result = defaultPullRequests({
+    const result = defaultResults({
       // A saved PR from an unmapped repository must not leak into this fallback.
       ...answer,
       cached: [...answer.cached, hit("20", { kind: "pull_request", containerId: "100" })],
