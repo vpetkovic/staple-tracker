@@ -10,7 +10,9 @@ const SQUASH_PR_RE = /\(#(\d+)\)\s*$/;
 const MERGE_PR_RE = /^Merge pull request #(\d+)\b/i;
 const PULL_REQUEST_BODY_LIMIT = 300;
 const MAX_HIGHLIGHTS = 7;
-export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6";
+export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
+export const DEFAULT_ANTHROPIC_EFFORT = "medium";
+const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION = "2023-06-01";
 const TOOL_NAME = "publish_release_highlights";
@@ -277,10 +279,62 @@ function readFullChangelog({ repository, tag, ref, previousTag }) {
   return typeof parsed?.body === "string" ? parsed.body : "";
 }
 
-async function summarizeWithAnthropic(input, { apiKey, model }) {
+async function summarizeWithAnthropic(input, { apiKey, model, effort }) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 180_000);
   try {
+    const body = {
+      model,
+      max_tokens: 1536,
+      system: SUMMARY_INSTRUCTIONS,
+      tools: [
+        {
+          name: TOOL_NAME,
+          description: "Publish structured user-facing release highlights.",
+          input_schema: {
+            type: "object",
+            properties: {
+              highlights: {
+                type: "array",
+                maxItems: MAX_HIGHLIGHTS,
+                items: {
+                  type: "object",
+                  properties: {
+                    label: {
+                      type: "string",
+                      description: "Short feature name in plain text, no trailing period.",
+                    },
+                    detail: {
+                      type: "string",
+                      description: "One user-facing sentence of at most 20 words.",
+                    },
+                    commits: {
+                      type: "array",
+                      minItems: 1,
+                      items: { type: "integer", minimum: 1 },
+                      description: "1-based bracketed commit numbers covered by this highlight.",
+                    },
+                  },
+                  required: ["label", "detail", "commits"],
+                },
+              },
+            },
+            required: ["highlights"],
+          },
+        },
+      ],
+      tool_choice: { type: "tool", name: TOOL_NAME },
+      messages: [
+        {
+          role: "user",
+          content: `Choose highlights from these commits:\n${input}`,
+        },
+      ],
+    };
+    if (effort) {
+      body.output_config = { effort };
+    }
+
     const response = await fetch(ANTHROPIC_API_URL, {
       method: "POST",
       signal: controller.signal,
@@ -289,54 +343,7 @@ async function summarizeWithAnthropic(input, { apiKey, model }) {
         "x-api-key": apiKey,
         "anthropic-version": ANTHROPIC_VERSION,
       },
-      body: JSON.stringify({
-        model,
-        max_tokens: 1536,
-        system: SUMMARY_INSTRUCTIONS,
-        tools: [
-          {
-            name: TOOL_NAME,
-            description: "Publish structured user-facing release highlights.",
-            input_schema: {
-              type: "object",
-              properties: {
-                highlights: {
-                  type: "array",
-                  maxItems: MAX_HIGHLIGHTS,
-                  items: {
-                    type: "object",
-                    properties: {
-                      label: {
-                        type: "string",
-                        description: "Short feature name in plain text, no trailing period.",
-                      },
-                      detail: {
-                        type: "string",
-                        description: "One user-facing sentence of at most 20 words.",
-                      },
-                      commits: {
-                        type: "array",
-                        minItems: 1,
-                        items: { type: "integer", minimum: 1 },
-                        description: "1-based bracketed commit numbers covered by this highlight.",
-                      },
-                    },
-                    required: ["label", "detail", "commits"],
-                  },
-                },
-              },
-              required: ["highlights"],
-            },
-          },
-        ],
-        tool_choice: { type: "tool", name: TOOL_NAME },
-        messages: [
-          {
-            role: "user",
-            content: `Choose highlights from these commits:\n${input}`,
-          },
-        ],
-      }),
+      body: JSON.stringify(body),
     });
 
     if (!response.ok) {
@@ -347,7 +354,7 @@ async function summarizeWithAnthropic(input, { apiKey, model }) {
     const payload = await response.json();
     if (payload?.usage) {
       console.error(
-        `[release-notes] model=${model} input_tokens=${payload.usage.input_tokens ?? "?"} output_tokens=${payload.usage.output_tokens ?? "?"}`,
+        `[release-notes] model=${model} effort=${effort || "default"} input_tokens=${payload.usage.input_tokens ?? "?"} output_tokens=${payload.usage.output_tokens ?? "?"}`,
       );
     }
     return parseAnthropicHighlights(payload);
@@ -386,6 +393,10 @@ async function main() {
   const version = args.version || (tag ? tag.replace(/^v/, "") : "");
   const output = args.output;
   const model = args.model || process.env.ANTHROPIC_MODEL || DEFAULT_ANTHROPIC_MODEL;
+  const effort = args.effort || process.env.ANTHROPIC_EFFORT || DEFAULT_ANTHROPIC_EFFORT;
+  if (effort && !VALID_EFFORTS.has(effort)) {
+    throw new Error(`Invalid effort '${effort}'. Expected one of: ${[...VALID_EFFORTS].join(", ")}`);
+  }
   const apiKey = process.env.ANTHROPIC_API_KEY;
 
   if (!repository) throw new Error("Missing --repository (or GITHUB_REPOSITORY)");
@@ -428,7 +439,7 @@ async function main() {
   const selected =
     summaryInput === ""
       ? []
-      : await summarizeWithAnthropic(summaryInput, { apiKey, model });
+      : await summarizeWithAnthropic(summaryInput, { apiKey, model, effort });
 
   const summary = formatReleaseSummary(commits, selected, pullRequests);
   if (summary === null) {
