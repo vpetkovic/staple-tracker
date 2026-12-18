@@ -46,6 +46,7 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
 
   async function save() {
     if (saving || !valid) return;
+    setError("");
     setSaving(true);
     try {
       const evidence = mode === "Ticket" ? value.trim() : `${mode} · ${value.trim()}`;
@@ -86,7 +87,11 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
       {criterion.marked && (
         <div className="space-y-1 border-t pt-3 text-caption text-text-secondary">
           <div>{[criterion.markedBy, criterion.markedAt && dayLabel(criterion.markedAt.slice(0, 10))].filter(Boolean).join(" · ")}</div>
-          {criterion.evidence.map((item, i) => <div key={i} className="break-words">Evidence · {item.kind === "ticket" ? item.ref : item.value}</div>)}
+          {criterion.evidence.map((item, i) => (
+            <div key={i} className="break-words">
+              Evidence · {item.kind === "ticket" ? (item.status === null ? item.problem : item.ref) : item.value}
+            </div>
+          ))}
           {criterion.note && <div className="break-words">{criterion.note}</div>}
         </div>
       )}
@@ -103,7 +108,7 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
             </div>
             <Input aria-label={mode === "Ticket" ? "Ticket number" : mode} value={value} onChange={e => setValue(e.target.value)}
               placeholder={mode === "Ticket" ? "Ticket in any workspace" : mode === "CI run" ? "Run link or number" : "What did you verify?"} />
-            {ticket && !ticket.done && <p className="m-0 text-caption text-text-secondary">{ticket.identifier} is not done yet. Cited as evidence, it counts once it is done.</p>}
+            {ticket && !ticket.done && !ticket.unavailable && <p className="m-0 text-caption text-text-secondary">{ticket.identifier} is not done yet. Cited as evidence, it counts once it is done.</p>}
           </>}
           {(reopening || mode !== "Note") && <Input aria-label={reopening ? "Reason" : "Optional note"} value={note} onChange={e => setNote(e.target.value)}
             placeholder={reopening ? "Why are you reopening it?" : "Optional note"} />}
@@ -124,6 +129,7 @@ export function ChangedCheckpoint({ view, workspace, link }: Props & { link: Che
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   async function change() {
+    setError("");
     setSaving(true);
     try {
       await editCheckpoint({ ws: workspace, ref: view.milestone.id, actor: personActor(), baseRevision: view.revision,

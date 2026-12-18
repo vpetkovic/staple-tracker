@@ -384,8 +384,10 @@ export function checkpointLines(view: MilestoneView, disclosure: Disclosure, mem
       .filter((edge) => edge.checkpoint === criterion.position)
       .map((edge) => disclosure.behind.find((pin) => pin.ref === edge.from))
       .find((pin): pin is BehindPin => pin !== undefined);
+    const links = view.checkpointLinks?.filter(link => link.checkpoint === criterion.position) ?? [];
+    const unavailable = links.find(link => link.unavailable);
     const waiting = new Set([
-      ...(view.checkpointLinks ?? []).filter(link => link.checkpoint === criterion.position && !link.done).map(link => link.identifier),
+      ...links.filter(link => !link.done && !link.unavailable).map(link => link.identifier),
       ...(criterion.waitingOn ?? []),
     ]);
     const status = checkpointStatus(criterion, !!behind);
@@ -395,9 +397,10 @@ export function checkpointLines(view: MilestoneView, disclosure: Disclosure, mem
     if (behind) evidence = `Verified at ${behind.at}. Source is at ${behind.source.revision}`;
     else if (status === "met") evidence = ["Met", ...refs.slice(0, 2), who || null].filter(Boolean).join(" · ");
     else if (status === "unmet" && waiting.size) evidence = `Waits on ${[...waiting].join(" and ")}`;
+    else if (unavailable && status === "unmet") evidence = `${unavailable.identifier} · ${unavailable.unavailable}`;
     else if (status === "reverify") evidence = criterion.why ?? criterion.evidence.find((item) => item.problem)?.problem ?? "Marked met; its evidence no longer holds";
     else {
-      const open = disclosure.checkpointEdges
+      const open = links.length ? [] : disclosure.checkpointEdges
         .filter((edge) => edge.checkpoint === criterion.position)
         .map((edge) => members.find((member) => member.identifier === edge.from))
         .filter((member): member is MemberFacts => member !== undefined && OPEN(member.category))

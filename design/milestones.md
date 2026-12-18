@@ -473,8 +473,12 @@ Evidence is a ticket (`ABC-12`), a document on one (`ABC-12:plan`) or text; `met
 needs some. Documents must exist in this workspace. With coordination on in Labs,
 a ticket can be in any registered workspace. New citations then record repository
 and issue IDs so a ticket keeps its identity across renumbering. An unavailable
-workspace cannot establish that the ticket is done. The
-position is 1-based, in the criteria's order. `--follow-up` files the work an
+workspace shows “Not on this computer” until the ticket can be checked.
+Cite the current ticket number. With coordination on, provisional numbers
+such as `ABC-12+1` also identify tickets. Earlier marks keep that spelling
+as free text. Upgrade all devices before editing coordinated marks, since
+older clients can discard saved identities when they move a mark.
+The position is 1-based, in the criteria's order. `--follow-up` files the work an
 unmet criterion needs through the marker's live goal run
 ([runs.md](runs.md#goal-mode)), attributed to it and counted against its cap; without a goal run
 it is refused. Marks replicate (workspace migration 016 stores them in

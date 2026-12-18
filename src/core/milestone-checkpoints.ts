@@ -59,28 +59,54 @@ export function checkpointTicket(store: WorkspaceStore, ref: string, change: "li
 
 /** Read the ticket and status category in its own verified workspace. Never
  * fall back to a saved number when another ticket may have taken it. */
-export function checkpointFact(store: WorkspaceStore, ticket: TicketCitation, since?: string) {
-  function read(db: DatabaseSync, workspace: string) {
-    const row = db.prepare(`SELECT i.identifier, i.title, i.status, s.category FROM issues i
-      LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ?`).get(ticket.issueId) as
-      { identifier: string; title: string; status: string; category: string } | undefined;
-    const done = row?.category === "done";
-    const lapsed = !!since && !done && (!row || !!db.prepare(`SELECT 1 FROM events e
-      JOIN workspace_statuses s ON s.id = json_extract(e.payload, '$.from')
-      WHERE e.issue_id = ? AND e.kind = 'status_changed' AND e.created_at > ? AND s.category = 'done' LIMIT 1`).get(ticket.issueId, since));
-    return { workspace, identifier: row?.identifier ?? ticket.identifier, title: row?.title ?? null,
-      status: row?.status ?? null, done, lapsed, unavailable: row ? null : "Ticket not found" };
+function readFact(db: DatabaseSync, workspace: string, ticket: TicketCitation, since?: string) {
+  const row = db.prepare(`SELECT i.identifier, i.title, i.status, s.category FROM issues i
+    LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ?`).get(ticket.issueId) as
+    { identifier: string; title: string; status: string; category: string } | undefined;
+  const done = row?.category === "done";
+  const lapsed = !!since && !done && (!row || !!db.prepare(`SELECT 1 FROM events e
+    JOIN workspace_statuses s ON s.id = json_extract(e.payload, '$.from')
+    WHERE e.issue_id = ? AND e.kind = 'status_changed' AND e.created_at > ? AND s.category = 'done' LIMIT 1`).get(ticket.issueId, since));
+  return { workspace, identifier: row?.identifier ?? ticket.identifier, title: row?.title ?? null,
+    status: row?.status ?? null, done, lapsed, unavailable: row ? null : "Ticket not found" };
+}
+
+type FactRequest = { ticket: TicketCitation; since?: string };
+
+/** Resolve a list on one connection per workspace. The same ticket can be
+ * cited by different marks, each with its own time to check for a lapse. */
+export function checkpointFacts(store: WorkspaceStore, requests: FactRequest[]) {
+  const facts = new Map<TicketCitation, ReturnType<typeof readFact>>();
+  const groups = new Map<string, FactRequest[]>();
+  const local = requests.length ? readStoredRepositoryId(store.db) : null;
+  for (const request of requests) {
+    const { ticket, since } = request;
+    if (ticket.repositoryId === local) {
+      facts.set(ticket, readFact(store.db, store.slug, ticket, since));
+      continue;
+    }
+    const group = groups.get(ticket.repositoryId) ?? [];
+    group.push(request);
+    groups.set(ticket.repositoryId, group);
   }
-  if (ticket.repositoryId === readStoredRepositoryId(store.db)) return read(store.db, store.slug);
-  return withHub(stapleHome(), null, hub => readRegistered(hub, "repository_id", ticket.repositoryId, (db, row) => read(db, row.slug)))
-    ?? { workspace: null, identifier: ticket.identifier, title: null, status: null, done: false, lapsed: false, unavailable: "Not on this computer" };
+  if (groups.size) withHub(stapleHome(), undefined, hub => {
+    for (const [id, group] of groups) {
+      const rows = readRegistered(hub, "repository_id", id, (db, row) =>
+        group.map(({ ticket, since }) => readFact(db, row.slug, ticket, since)));
+      rows?.forEach((fact, index) => facts.set(group[index]!.ticket, fact));
+    }
+  });
+  return (ticket: TicketCitation) => facts.get(ticket) ?? {
+    workspace: null, identifier: ticket.identifier, title: null, status: null, done: false, lapsed: false, unavailable: "Not on this computer",
+  };
 }
 
 export function checkpointViews(store: WorkspaceStore, owner: string, words: string[], links: Link[]) {
   const ids = checkpointIds(owner, words);
+  const factOf = checkpointFacts(store, links.map(ticket => ({ ticket })));
   return links.map(link => {
     const checkpoint = placement(link, words, ids);
-    const { lapsed, ...fact } = checkpointFact(store, link);
+    const { lapsed, ...fact } = factOf(link);
     return { ...link, ...fact, checkpoint, problem: checkpoint === null ? "Checkpoint changed, relink" : null };
   });
 }

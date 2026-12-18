@@ -548,3 +548,23 @@ it("does not count a reference from a different repository with the same ticket 
     expect(inventory(device, "milestone", goal)).toMatchObject({ refs: [second], streams: [api] });
   }
 });
+
+it("invalidates an open checkpoint edit on apply and treats reordered concurrent links as equivalent", async () => {
+  const { writer, server } = setup();
+  const a = fleet.machine("a");
+  const goal = release(a.store);
+  await a.sync();
+  const second = new OlderBuildDevice(server, repo, "device-second", 34);
+  const edit = { entity: "milestone", entityId: goal, verb: "update" as const, baseVersion: 0 };
+  const link = milestone.checkpointLinks[0]!;
+  const first = { ...link, criterionId: "first" };
+  const last = { ...link, criterionId: "last" };
+  const revision = a.store.milestones().get(goal).revision;
+  await writer.push([{ ...edit, payload: { checkpointLinks: [first, last] } }]);
+  await a.sync();
+  expect(a.store.milestones().get(goal).revision).toBeGreaterThan(revision);
+  await second.push([{ ...edit, payload: { checkpointLinks: [last, first] } }]);
+  await a.sync();
+  expect(countOpenConflicts(a.db)).toBe(0);
+  expect(inventory(a, "milestone", goal)).toMatchObject({ checkpointLinks: [first, last] });
+});

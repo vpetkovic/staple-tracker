@@ -25,7 +25,7 @@
  * ways and does not loop — `queueSeam()` is the one thing the resolver reads
  * here, and it builds no view.
  */
-import { checkpointEdit, checkpointFact, checkpointIds, checkpointTicket, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
+import { checkpointEdit, checkpointFacts, checkpointIds, checkpointTicket, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
 import { milestoneCheckpointLinks, milestoneReferences, milestoneStreams, reconcileStoredStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
 import { foreignTicket } from "./workspace-tickets.js";
 import { editedStreams, parseStreamEdit } from "./milestone-streams.js";
@@ -1107,15 +1107,19 @@ export class MilestoneStore {
    * Whether one piece of evidence holds: a ticket while it is done, a document while it
    * exists. `markedAt` is when it was cited, for `lapsed`.
    */
-  private evidenceItem(value: string, markedAt: string, tickets?: TicketCitation[]): EvidenceItem {
-    const parsed = parseEvidence(value);
+  private evidenceItem(value: string, markedAt: string, factOf: ReturnType<typeof checkpointFacts>, tickets?: TicketCitation[]): EvidenceItem {
+    const parsed = parseEvidence(value, !!tickets);
     if (parsed.kind === "text") return { ...parsed, status: null, holds: true, problem: null, lapsed: false };
     const ticket = parsed.kind === "ticket" && tickets?.find(item => item.identifier === parsed.ref);
     if (ticket) {
-      const fact = checkpointFact(this.store, ticket, markedAt);
+      const fact = factOf(ticket);
       const problem = fact.unavailable ? `${fact.identifier} · ${fact.unavailable}`
         : fact.done ? null : `${fact.identifier} is ${fact.status}, not done`;
       return { ...parsed, ref: fact.identifier, status: fact.status, holds: fact.done, problem, lapsed: fact.lapsed };
+    }
+    if (parsed.kind === "ticket" && tickets) {
+      // Do not let an incomplete identity from a previous writer resolve by a reused number.
+      return { ...parsed, status: null, holds: false, problem: `${parsed.ref} · Missing ticket identity`, lapsed: true };
     }
     const issue = this.evidenceIssue(parsed.ref!);
     // A mark cites only what exists, so a cited issue that is gone was there and has lapsed.
@@ -1168,12 +1172,14 @@ export class MilestoneStore {
       ...cleared.map((mark) => ({ mark, reason: "removed" as const })),
       ...superseded.map((mark) => ({ mark, reason: "superseded" as const })),
     ].sort((a, b) => a.mark.position - b.mark.position);
+    const factOf = checkpointFacts(this.store, [...placed.values()].flatMap(mark =>
+      (mark.tickets ?? []).map(ticket => ({ ticket, since: mark.markedAt }))));
     const criteria = texts.map((text, index) => {
       const mark = placed.get(index + 1) ?? null;
-      const judged = judgeCriterion(index + 1, text, mark, (mark?.evidence ?? []).map(value => this.evidenceItem(value, mark!.markedAt, mark!.tickets)));
+      const judged = judgeCriterion(index + 1, text, mark, (mark?.evidence ?? []).map(value => this.evidenceItem(value, mark!.markedAt, factOf, mark!.tickets)));
       if (!ids[index]) return judged;
       const waitingOn = mark?.criterion === text && mark.verdict === "met" && !judged.evidence.some(item => item.lapsed)
-        ? judged.evidence.flatMap(item => item.kind === "ticket" && !item.holds && item.ref ? [item.ref] : [])
+        ? judged.evidence.flatMap(item => item.kind === "ticket" && item.status !== null && !item.holds && item.ref ? [item.ref] : [])
         : [];
       return { ...judged, criterionId: ids[index], ...(waitingOn.length ? { waitingOn } : {}) };
     });
@@ -1281,10 +1287,13 @@ export class MilestoneStore {
     const portable = this.store.labFlagState("coordination").effective && readStoredRepositoryId(this.db);
     const evidence = (input.evidence ?? []).map((value) => value.trim()).filter(Boolean);
     for (const value of evidence) {
-      const parsed = parseEvidence(value);
+      const parsed = parseEvidence(value, !!portable);
       if (parsed.kind === "text") continue;
       if (parsed.kind === "ticket" && portable) {
         const { repositoryId, issueId, identifier } = checkpointTicket(this.store, parsed.ref!);
+        if (identifier !== parsed.ref) {
+          throw new StapleError("not_found", `Evidence ${value} does not match the current ticket number. Use ${identifier} instead.`);
+        }
         tickets.push({ repositoryId, issueId, identifier });
         continue;
       }
@@ -1326,6 +1335,7 @@ export class MilestoneStore {
           criterion: { position, text },
         });
         evidence.push(child.identifier);
+        if (portable) tickets.push({ repositoryId: portable, issueId: child.id, identifier: child.identifier });
       }
       const mark = criterionMarkValue({
         criterion: text,

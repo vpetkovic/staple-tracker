@@ -104,18 +104,21 @@ export interface GoalCounts {
   total: number;
 }
 
-const TICKET_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+(?:\+\d+)?)$/;
+const TICKET_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+)$/;
+const PROVISIONAL_TICKET_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+\+\d+)$/;
 const DOCUMENT_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+):([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
 
 /**
  * What a piece of evidence text names: `ABC-12` a ticket, `ABC-12:plan` a document on it,
  * anything else free text. Whether the ticket is in this workspace is the store's question.
  */
-export function parseEvidence(raw: string): { kind: EvidenceKind; value: string; ref: string | null; document: string | null } {
+export function parseEvidence(raw: string, portable = false): { kind: EvidenceKind; value: string; ref: string | null; document: string | null } {
   const value = raw.trim();
   const document = DOCUMENT_PATTERN.exec(value);
   if (document) return { kind: "document", value, ref: document[1]!.toUpperCase(), document: document[2]! };
-  const ticket = TICKET_PATTERN.exec(value);
+  // Earlier builds treated provisional numbers as notes. Only reinterpret
+  // them when writing a portable citation or reading its saved identity.
+  const ticket = TICKET_PATTERN.exec(value) ?? (portable ? PROVISIONAL_TICKET_PATTERN.exec(value) : null);
   if (ticket) return { kind: "ticket", value, ref: ticket[1]!.toUpperCase(), document: null };
   return { kind: "text", value, ref: null, document: null };
 }
@@ -469,7 +472,7 @@ export function criterionMarkFromValue(position: number, value: unknown): Criter
   const tickets: TicketCitation[] = [];
   if (v.tickets !== undefined) {
     if (!Array.isArray(v.tickets)) return null;
-    const refs = evidence.map(parseEvidence).filter(item => item.kind === "ticket").map(item => item.ref);
+    const refs = evidence.map(item => parseEvidence(item, true)).filter(item => item.kind === "ticket").map(item => item.ref);
     if (v.tickets.length !== refs.length) return null;
     for (const ticket of v.tickets) {
       if (!ticket || typeof ticket !== "object") return null;

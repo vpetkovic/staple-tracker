@@ -208,3 +208,19 @@ describe("readiness (§7.3)", () => {
     expect(one.streams.map((stream) => [stream.label, stream.tickets.length, stream.cells.compatibility.word])).toEqual([["acme-api", 1, "Source"]]);
   });
 });
+
+it.each(["Not on this computer", "Ticket not found"])("reports unavailable checkpoint work as %s rather than an open ticket", unavailable => {
+  const checkpoint = criterion({ position: 1, criterionId: "checkpoint" });
+  const linked = {
+    ...view({ goal: goal({ criteria: [checkpoint] }), coordination: { checkpointEdges: [{ from: "APP-1", checkpoint: 1 }] } }),
+    checkpointLinks: [{
+      criterionId: "checkpoint", criterionText: checkpoint.text, position: 1, checkpoint: 1,
+      repositoryId: "foreign", issueId: "id", identifier: "APP-1", workspace: null,
+      title: null, status: null, done: false, problem: null, unavailable, addedBy: "sam", addedAt: "2026-12-01",
+    }],
+  };
+  // A local member with the same display number is unrelated.
+  const facts = memberFacts(simple, "acme-api", lookupIn(rows), categoryOf);
+  const [line] = checkpointLines(linked, milestoneDisclosure(linked, "acme-api"), facts, day);
+  expect(line?.evidence).toBe(`APP-1 · ${unavailable}`);
+});

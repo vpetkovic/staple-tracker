@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, BrowserContextOptions, Page } from "playwright-core";
 import { updateConfig } from "../src/config/file.js";
+import { Hub } from "../src/core/hub.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
@@ -76,8 +77,21 @@ beforeAll(async () => {
   const webMilestone = web.store.milestones().create({ title: "Web beta" }, "vp") as { milestone: { id: string } };
   refs.web = web.store.getIssue(webMilestone.milestone.id).identifier;
   web.store.setSetting("labs.coordination", true, "vp", { via: "settings" });
-  web.store.milestones().update(refs.web, { acceptanceCriteria: ["Test recovery"] }, "vp");
+  web.store.milestones().update(refs.web, { acceptanceCriteria: ["Test recovery", "Original"] }, "vp");
+  web.store.milestones().editCheckpoint(refs.web, { action: "add", checkpoint: 2, ticket: a.identifier }, "vp");
+  web.store.milestones().editCheckpoint(refs.web, { action: "add", checkpoint: 2, ticket: c.identifier }, "vp");
+  refs.codes = a.identifier;
+  refs.limit = c.identifier;
   web.store.milestones().editCheckpoint(refs.web, { action: "add", checkpoint: 1, ticket: b.identifier }, "vp");
+  const offline = initWorkspace({ global: true, slug: "offline" }).store;
+  const external = offline.createIssue({ title: "Verify delivery" });
+  offline.updateIssue(external.id, { status: "done" }, "vp");
+  offline.db.close();
+  web.store.milestones().update(refs.web, { acceptanceCriteria: ["Test recovery", "Test recovery codes", "Check delivery"] }, "vp");
+  web.store.milestones().markCriterion(refs.web, 3, { verdict: "met", evidence: [external.identifier] }, "vp");
+  refs.offline = external.identifier;
+  const registry = Hub.open();
+  try { registry.unregister("offline"); } finally { registry.close(); }
   web.store.db.close();
   hub = startUiServer({ port: 0, hub: true });
   await once(hub.server, "listening");
@@ -398,6 +412,43 @@ describe.skipIf(Boolean(reason))("real cross-workspace checkpoints", () => {
       await popup.waitFor({ state: "hidden" });
       await page.reload();
       expect(await row.innerText()).toContain(waiting);
+      expect(errors).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it("identifies an offline citation even when there is no Verified with link", async () => {
+    setUnified(true);
+    const { page, close, errors } = await open(`/?ws=acme-web&issue=${refs.web}&page=full&tab=overview`);
+    try {
+      const row = page.locator('[data-milestone-checkpoint="3"]');
+      const problem = `${refs.offline} · Not on this computer`;
+      expect(await row.innerText()).toContain(problem);
+      expect(await row.innerText()).not.toContain("Waits on");
+      await row.getByRole("button").click();
+      expect(await page.locator("[data-checkpoint-popover]").innerText()).toContain(`Evidence · ${problem}`);
+      expect(errors).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it("relinks or removes a changed checkpoint in Overview and persists both choices", async () => {
+    setUnified(true);
+    const { page, close, errors } = await open(`/?ws=acme-web&issue=${refs.web}&page=full&tab=overview`);
+    try {
+      const banners = page.getByText("Checkpoint changed, relink", { exact: true });
+      expect(await banners.count()).toBe(2);
+      const select = (ticket: string) => page.getByLabel(`New checkpoint for ${ticket}`, { exact: true });
+      await select(refs.codes!).selectOption({ label: "2. Test recovery codes" });
+      await page.getByRole("button", { name: "Relink", exact: true }).and(page.locator(":enabled")).click();
+      await select(refs.codes!).waitFor({ state: "hidden" });
+      await select(refs.limit!).selectOption("remove");
+      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await banners.waitFor({ state: "hidden" });
+      await page.reload();
+      await page.locator('[data-milestone-checkpoint="2"] button').click();
+      expect(await banners.count()).toBe(0);
+      const popup = page.locator("[data-checkpoint-popover]");
+      expect(await popup.innerText()).toContain(refs.codes);
+      expect(await popup.innerText()).not.toContain(refs.limit);
       expect(errors).toEqual([]);
     } finally { await close(); }
   });

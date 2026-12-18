@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { criterionMarkFromValue } from "../src/core/milestone-goal.js";
-import { moveIdentifier } from "../src/core/identifier-moves.js";
+import { moveIdentifier, withRenumberAcknowledged } from "../src/core/identifier-moves.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
@@ -75,6 +75,7 @@ it("checks cited tickets by portable identity through moves, number reuse, reord
   await b.sync();
   const offline = b.store.milestones().get(goal);
   expect(offline.goal.criteria[1]).toMatchObject({ verdict: "unknown", evidence: [{ holds: false, problem: expect.stringContaining("Not on this computer") }] });
+  expect(offline.goal.criteria[1]).not.toHaveProperty("waitingOn");
   expect(offline.checkpointLinks).toMatchObject([{ issueId: remote.id, unavailable: "Not on this computer", done: false }]);
   expect(() => b.store.milestones().editCheckpoint(goal, { action: "rm", checkpoint: 2, ticket: remote.identifier }, "lee")).toThrow(/saved issueId/);
   b.store.milestones().editCheckpoint(goal, { action: "rm", checkpoint: 2, ticket: remote.id }, "lee");
@@ -126,6 +127,7 @@ it("never falls back to a reused number when a synced citation is malformed", ()
   const mark = { criterion: "Publish", verdict: "met", evidence: ["LIB-40"], markedAt: "now", markedBy: "lee" };
   const citation = { repositoryId: "repo", identifier: "LIB-40", issueId: "id" };
   expect(criterionMarkFromValue(1, mark)).toMatchObject(mark);
+  expect(criterionMarkFromValue(1, { ...mark, evidence: ["LIB-40", "LIB-40"], tickets: [citation, { ...citation, issueId: "different" }] })).toBeNull();
   for (const tickets of [null, [], [{ ...citation, issueId: "" }], [{ ...citation, identifier: "LIB-4" }], [citation, { ...citation, issueId: "different" }]]) {
     expect(criterionMarkFromValue(1, { ...mark, tickets })).toBeNull();
   }
@@ -163,3 +165,104 @@ it("adds and removes Verified with links from the CLI", async () => {
     expect(JSON.parse(result.stdout).checkpointLinks?.length ?? 0).toBe(action === "add" ? 1 : 0);
   }
 }, 30_000);
+
+it.each([true, false])("replicates a follow-up by identity with other citations %s", async withOther => {
+  const { a, store, ms, goal, local, remote } = setup();
+  store.runs().start({ actor: "bot", scope: goal, gateOwner: "sam" });
+  const evidence = withOther ? [local.identifier, remote.identifier] : [];
+  const view = ms.markCriterion(goal, 1, {
+    verdict: "unmet", evidence, followUp: { title: "Finish bindings" },
+  }, "bot");
+  const refs = view.goal.criteria[0]!.evidence.map(item => item.ref);
+  expect(refs).toEqual([...evidence, view.members[0]!.identifier]);
+  await a.sync();
+  const b = fleet.machine("b");
+  await b.sync();
+  const mark = b.store.milestones().get(goal).goal.criteria[0]!;
+  expect(mark.marked).toBe("unmet");
+  expect(mark.evidence.map(item => item.ref)).toEqual(refs);
+  const child = b.store.getIssue(refs.at(-1)!);
+  moveIdentifier(b.db, child.id, "TRA-88");
+  expect(b.store.milestones().get(goal).goal.criteria[0]!.evidence.at(-1)?.ref).toBe("TRA-88");
+});
+
+it("refuses a noncanonical ticket number before replacing an existing mark", () => {
+  const { ms, goal, local } = setup();
+  ms.markCriterion(goal, 1, { verdict: "met", evidence: ["Reviewed"] }, "sam");
+  const alias = local.identifier.replace("-", "-0");
+  expect(() => ms.markCriterion(goal, 1, { verdict: "met", evidence: [alias] }, "sam")).toThrow(/not an issue|use .*instead/i);
+  expect(ms.get(goal).goal.criteria[0]?.evidence[0]?.value).toBe("Reviewed");
+});
+
+it("keeps legacy +N notes as text and pins new coordinated provisional citations across sync", async () => {
+  const { a, ms, goal, local, store } = setup(false);
+  const value = local.identifier + "+1";
+  store.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(value, local.id);
+  ms.markCriterion(goal, 1, { verdict: "met", evidence: [value] }, "sam");
+  store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const view = ms.markCriterion(goal, 2, { verdict: "met", evidence: [value] }, "sam");
+  expect(view.goal.criteria[0]).toMatchObject({ verdict: "met", evidence: [{ kind: "text", value }] });
+  expect(view.goal.criteria[1]).toMatchObject({ verdict: "unknown", evidence: [{ kind: "ticket", ref: value }] });
+  await a.sync();
+  const b = fleet.machine("b");
+  await b.sync();
+  const synced = b.store.milestones().get(goal);
+  expect(synced.goal.criteria[0]?.evidence[0]?.kind).toBe("text");
+  expect(synced.goal.criteria[1]?.evidence[0]?.kind).toBe("ticket");
+});
+
+it("uses the saved position only to break a legacy text tie and refuses to relink an unchanged checkpoint", () => {
+  const { ms, goal, store, add } = setup();
+  const linked = ms.editCheckpoint(goal, add, "sam").checkpointLinks![0]!;
+  expect(() => ms.editCheckpoint(goal, { ...add, action: "relink", from: linked.criterionId, checkpoint: 2 }, "sam")).toThrow(/changed checkpoint/);
+  store.db.prepare("UPDATE milestone_checkpoint_links SET criterion_id = 'legacy'").run();
+  const move = (acceptanceCriteria: string[]) => ms.update(goal, { acceptanceCriteria }, "sam").checkpointLinks![0]!.checkpoint;
+  expect(move(["Publish", "Publish"])).toBe(1);
+  expect(move(["Ship", "Publish", "Publish"])).toBeNull();
+  expect(move(["Ship", "Publish"])).toBe(2);
+  expect(move(["Ship"])).toBeNull();
+});
+
+it("retains just the latest offline proposals for checkpoint links across unrelated member edits", async () => {
+  const { a, ms, goal, store, add, local } = setup();
+  const second = store.createIssue({ title: "Second" });
+  const third = store.createIssue({ title: "Third" });
+  await a.sync();
+  const b = fleet.machine("b");
+  await b.sync();
+  b.store.milestones().editCheckpoint(goal, { ...add, ticket: third.id }, "lee");
+  a.use();
+  ms.addMember(goal, local.id, {}, "sam");
+  for (const t of [local, second]) ms.editCheckpoint(goal, { ...add, ticket: t.id }, "sam");
+  await b.sync(); await a.sync(); await b.sync(); await a.sync();
+  const [conflict] = listConflicts(a.db);
+  expect(listConflicts(a.db).map(c => c.field)).toEqual(["checkpointLinks"]);
+  expect(listConflicts(b.db)).toMatchObject([{ id: conflict!.id, localValue: conflict!.remoteValue }]);
+  // The incoming list retains insertion order while the database reads by UUID.
+  const incoming = listConflicts(b.db)[0]!.remoteValue;
+  expect(incoming).toHaveLength(2);
+  expect(incoming).toEqual(expect.arrayContaining(conflict!.localValue as unknown[]));
+  expect(conflict!.localValue).toHaveLength(2);
+  resolveConflict(a.db, { id: conflict!.id, choice: "local" });
+  await a.sync(); await b.sync();
+  expect(listConflicts(b.db)).toEqual([]);
+  expect(b.store.milestones().get(goal).checkpointLinks).toHaveLength(2);
+});
+
+it("requires the current number after a move and follows that ticket through reuse on another device", async () => {
+  const { a, store, ms, goal, local } = setup();
+  moveIdentifier(a.db, local.id, "TRA-50");
+  const cite = (ref: string) => ms.markCriterion(goal, 1, { verdict: "met", evidence: [ref] }, "sam");
+  expect(() => withRenumberAcknowledged(true, () => cite(local.identifier))).toThrow(/TRA-50/);
+  cite("tra-50");
+  const impostor = store.createIssue({ title: "New owner" });
+  moveIdentifier(a.db, impostor.id, local.identifier);
+  store.updateIssue(impostor.id, { status: "done" }, "sam");
+  await a.sync();
+  const b = fleet.machine("b");
+  await b.sync();
+  for (const machine of [a, b]) {
+    const mark = machine.store.milestones().get(goal).goal.criteria[0]!;
+    expect(mark).toMatchObject({ marked: "met", verdict: "unknown", evidence: [{ holds: false, status: local.status }] });
+  }
+});
