@@ -251,6 +251,9 @@ function readPendingGates(context: AttentionContext): PendingGate[] {
 /** Every run of the workspace, read once for both run kinds. */
 const allRuns = (context: AttentionContext): Run[] => once(context, "runs", () => context.store.runs().list({ all: true }));
 
+/** Every linked pull request in the workspace, read once for both pull-request kinds. */
+const allPullRequests = (context: AttentionContext) => once(context, "pullRequests", () => context.store.externalLinks().pullRequests());
+
 const REASON_WORDS: Readonly<Record<RunStopReason, string>> = {
   stopped_by_human: "stopped by its driver",
   touched_main_line: "a session changed master or main",
@@ -348,7 +351,7 @@ export const ATTENTION_KINDS = [
     label: "Pull requests with failing checks",
     dismissible: false,
     collect: (context) => {
-      const pullRequests = context.store.externalLinks().pullRequests();
+      const pullRequests = allPullRequests(context);
       return context.issues.flatMap((issue) =>
         (pullRequests.get(issue.id) ?? [])
           .filter((pr) => pr.checks?.state === "failing" && (pr.state === "open" || pr.state === "draft"))
@@ -362,6 +365,39 @@ export const ATTENTION_KINDS = [
             action: { verb: "open" as const, label: "Open", command: ghChecksCommand(pr) },
           })),
       );
+    },
+  },
+  {
+    /**
+     * An open ticket whose linked pull request merged and that has no open or draft pull request
+     * still in flight. A merged pull request never finishes the ticket on its own; this surfaces
+     * it so a person can verify what landed and mark the ticket done (or file follow-up work).
+     */
+    kind: "pr_merged",
+    label: "Pull requests merged on open tickets",
+    dismissible: false,
+    collect: (context) => {
+      const pullRequests = allPullRequests(context);
+      const rows: RowDraft[] = [];
+      for (const issue of context.issues) {
+        const linked = pullRequests.get(issue.id) ?? [];
+        const merged = linked.filter((pr) => pr.state === "merged");
+        if (merged.length === 0) continue;
+        if (linked.some((pr) => pr.state === "open" || pr.state === "draft")) continue;
+        const since = merged
+          .map((pr) => pr.fetchedAt ?? pr.linkedAt)
+          .sort()
+          .at(-1)!;
+        rows.push({
+          id: issue.identifier,
+          ref: issue.identifier,
+          title: issue.title,
+          detail: `${merged.map((pr) => pr.key).join(", ")} merged — verify and mark done`,
+          since,
+          action: { verb: "open", label: "Open", command: `staple show ${issue.identifier} ${ws(context)}` },
+        });
+      }
+      return rows;
     },
   },
   {

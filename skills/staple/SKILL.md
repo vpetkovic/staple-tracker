@@ -42,7 +42,8 @@ sees only your synced writes.
 | Request | MCP | CLI |
 |---|---|---|
 | Show the queue or what is next to a person | `show_queue` | `inbox --json` |
-| Show what is waiting on a person (gates, reviews, their blockers, stopped or stalled runs, silent claims, conflicts) | `attention` | `attention --json` (`--hub` for every workspace) |
+| Show what is waiting on a person (gates, reviews, their blockers, stopped or stalled runs, silent claims, merged PRs, conflicts) | `attention` | `attention --json` (`--hub` for every workspace) |
+| Catch up on stale or drifted work (PR state, branch drift, file overlap, silent claims, open dependents) | `catch_up` | `catchup --json`, `catchup <ref> --json` |
 | Show a ticket to a person | `show_ticket` | `show <ref> --json` |
 | Show progress | `show_progress` | `show <ref> --json` |
 | Show what this conversation is tracking, what changed or what needs the person here | `show_thread` with the conversation's `thread` (or `refs`) | none |
@@ -184,7 +185,7 @@ provider, and a link never changes the ticket's status.
   --discover` find it through the local `gh` in the mapped repositories. `set_branch`
   and `staple branch <ref>` list every linked pull request with its state (draft,
   open, merged, closed) and checks. A merged one never finishes the ticket; a failing
-  check is on the person's attention list.
+  check or a merged pull request on an open ticket is on the person's attention list.
 - For a pull request on another branch, or a ticket that exists because of an issue
   the person named, link it: `integration_write` with `action: "link"`, the ticket
   `ref`, the exact `url` and `confirmed: true`. Read the ticket first; `confirmed`
@@ -198,6 +199,21 @@ provider, and a link never changes the ticket's status.
   saved copy with other devices are their decisions.
 - Stacked pull requests are explicit: set the parent with `action: "stack"`. Numbers
   and branch names never imply ancestry.
+
+## Catch up on stale work
+
+When a person asks to catch up on an old ticket, epic or thread — or before resuming a claim that has been silent for a long stretch — verify whether the work is still needed before continuing:
+
+1. **Read the briefing first.** Run `catch_up` (CLI `staple catchup <ref> --json`, or omit `<ref>` for the workspace) and `get_task` with `include_documents: true`. Read the ticket's `branch` and `base`, linked pull requests, `plan`, `worklog` (`Files touched`), unresolved blockers and open `blocks` dependents.
+2. **Check live reality against the default branch.** Fetch `origin` and inspect changes since `base` for **conceptual conflicts** (changed APIs, invariants, moved/deleted files, overlapping files), not only whether a git rebase applies cleanly. Check live pull requests and the default branch to see whether the problem is already fixed, merged or superseded by a teammate's work.
+3. **Choose DROP or CONTINUE:**
+   - **DROP** only when the evidence is clear (already merged, fixed, or superseded). Confirm before closing external pull requests or deleting branches, and never close or merge a teammate's pull request. Once authorized, cancel or finish the ticket with a one-line reason, free any silent claim, and check its open `blocks` dependents and parent epic so nothing is left orphaned or falsely blocked.
+   - **CONTINUE** when the goal still holds or the call is borderline. If the implementation no longer fits, stop before coding or pushing and state the smallest credible rework. Otherwise, once authorized to rebase/push, update `set_branch` with the new base commit and `checkpoint` the refreshed `worklog`.
+4. **End with a 15-second ELI5** in four short parts:
+   - **What this is:** one sentence on the problem and why it still matters.
+   - **Where it's at:** ticket/PR links, what is built, drift or rework status, and live CI/review state.
+   - **What's left:** 1–3 bullets on real blockers, dependents or remaining work.
+   - **Next step:** one concrete action or single decision, recommendation first.
 
 ## Respect refusals and human decisions
 

@@ -139,6 +139,23 @@ The agent reads the inbox, lists the claims in progress (`staple ls --status
 in_progress`), finds the silent one, takes it over, reads the worklog and carries on. If it has to ask you where to start, the last worklog was too thin.
 That is worth fixing in the protocol, not in the prompt.
 
+## Catching up on work that sat idle
+
+When a ticket or epic has been paused for days while the default branch moved on, run a
+read-only catch-up briefing before continuing:
+
+```bash
+staple catchup                  # open tickets in this workspace with drift or staleness signals
+staple catchup APP-12           # one ticket, or an epic with its open descendants
+staple catchup APP-12 --json    # MCP: catch_up
+```
+
+It inspects saved pull requests (merged, closed without merging, failing checks), local
+git drift since the ticket's recorded `base`, files changed on the default branch that
+overlap with the ticket's worklog or branch, silent claims, worklog standing, and open
+`blocks` dependents (the blast radius if you decide to drop the ticket). Like `attention`,
+it is read-only and never touches GitHub, git, or ticket status.
+
 ## Free a claim without taking it
 
 To hand a dead session's ticket back to the queue instead of working it yourself:

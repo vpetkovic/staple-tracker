@@ -338,6 +338,63 @@ describe("a linked pull request with failing checks", () => {
   });
 });
 
+describe("pull requests merged on open tickets", () => {
+  const pr = (number: number, state: "open" | "draft" | "merged" | "closed", fetchedAt = "2026-11-25T10:00:00.000Z") => ({
+    ref: { providerId: "github", host: "github.com", scopeId: "host", containerId: "42", id: String(number), kind: "pull_request" as const },
+    key: `team/repo#${number}`,
+    url: `https://github.com/team/repo/pull/${number}`,
+    title: `PR ${number}`,
+    body: null,
+    status: { id: state, name: state },
+    fetchedAt,
+    pullRequest: { headBranch: `feat/${number}`, headSha: "a".repeat(40), checks: null },
+  });
+
+  it("lists an open ticket whose linked pull request merged when no open or draft pull request remains", () => {
+    const { store } = workspace("app");
+    const task = store.createIssue({ title: "Shipped PR" });
+    const links = store.externalLinks();
+    links.link(task.id, pr(21, "merged", "2026-11-25T11:00:00.000Z"), "eng-1");
+    links.link(task.id, pr(20, "closed", "2026-11-25T09:00:00.000Z"), "eng-1");
+    const rows = workspaceAttention(store).filter((row) => row.kind === "pr_merged");
+    expect(rows).toEqual([
+      expect.objectContaining({
+        key: `app/pr_merged/${task.identifier}`,
+        ref: task.identifier,
+        label: "Pull requests merged on open tickets",
+        detail: "team/repo#21 merged — verify and mark done",
+        since: "2026-11-25T11:00:00.000Z",
+        action: { verb: "open", label: "Open", command: `staple show ${task.identifier} --ws app` },
+        dismissible: false,
+      }),
+    ]);
+
+    // A follow-up open or draft PR on the same ticket means work is still in flight.
+    links.link(task.id, pr(22, "draft", "2026-11-25T12:00:00.000Z"), "eng-1");
+    expect(workspaceAttention(store).filter((row) => row.kind === "pr_merged")).toEqual([]);
+
+    // Once the follow-up PR merges too, both appear in a single row using the latest merge time.
+    links.remember(pr(22, "merged", "2026-11-25T13:00:00.000Z"));
+    expect(workspaceAttention(store).filter((row) => row.kind === "pr_merged")).toEqual([
+      expect.objectContaining({
+        detail: "team/repo#21, team/repo#22 merged — verify and mark done",
+        since: "2026-11-25T13:00:00.000Z",
+      }),
+    ]);
+
+    // Marking the ticket done clears the row.
+    store.updateIssue(task.identifier, { status: "done" }, "eng-1");
+    expect(workspaceAttention(store).filter((row) => row.kind === "pr_merged")).toEqual([]);
+  });
+
+  it("cannot be dismissed without acting on the ticket", () => {
+    const { store } = workspace("app");
+    const task = store.createIssue({ title: "Merged but open" });
+    store.externalLinks().link(task.id, pr(30, "merged"), "eng-1");
+    expect(() => dismissAttention(store, task.identifier, "VP")).toThrow(/answers rather than dismisses/);
+  });
+});
+
 describe("a live run whose driver stopped", () => {
   it("is listed while the run is live and its driver's process on this machine is gone, and only then", () => {
     const { store } = workspace("app");

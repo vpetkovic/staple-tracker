@@ -342,7 +342,8 @@ describe("tool inventory", () => {
   // and edit_from_view: 101 -> 103.
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
-  it("exposes exactly these 109 tools with these annotations and output schemas", async () => {
+  // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
+  it("exposes exactly these 110 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -1141,6 +1142,12 @@ describe("tool inventory", () => {
         },
         hasOutputSchema: true,
       },
+      // Read-only catch-up briefing for stale or drifted work: a read.
+      {
+        name: "catch_up",
+        annotations: { title: "Catch up on stale or drifted work", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
       {
         name: "show_queue",
         annotations: { title: "Show queue", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -1271,7 +1278,7 @@ describe("tool inventory", () => {
     ]);
   });
 
-  it("marks exactly the forty-two read tools readOnlyHint: true", async () => {
+  it("marks exactly the forty-three read tools readOnlyHint: true", async () => {
     const tools = await harness.listTools();
     const readOnly = tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name);
     expect(readOnly).toEqual([
@@ -1327,6 +1334,8 @@ describe("tool inventory", () => {
       "show_progress",
       // The attention list: the work waiting on a person.
       "attention",
+      // Catch-up briefing for stale or drifted work: a read.
+      "catch_up",
       // MCP Apps: the queue view reads the effective queue in lanes.
       "show_queue",
       // What a conversation follows: a read of this machine's hub and the items' rows.
@@ -2174,6 +2183,8 @@ describe("tool response shapes (31/31)", () => {
       "show_progress",
       // The attention list: pinned in test/attention-surfaces.test.ts, against the CLI and HTTP rows.
       "attention",
+      // Catch-up briefing: pinned in test/catchup-surfaces.test.ts, against `staple catchup --json`.
+      "catch_up",
       // The queue view: pinned in test/mcp-views-queue.test.ts, against the resolver, text and view.
       "show_queue",
       // What a conversation follows: pinned in test/mcp-thread-follow.test.ts, over a real server.
