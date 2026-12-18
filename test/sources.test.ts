@@ -4,8 +4,10 @@ import { runCliAsync } from "./fixtures/contract-support.js";
 import { startUiServer } from "../src/ui/server.js";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import * as hubReads from "../src/core/hub-read.js";
 import { workspaceAttention } from "../src/core/attention.js";
+import { applyToDatabase } from "../src/core/cloud/apply.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { moveIdentifier } from "../src/core/identifier-moves.js";
 import { editSource, sourceView } from "../src/core/sources.js";
@@ -90,6 +92,11 @@ it("reads across repositories by UUID, including reverse usage, and holds when t
     expect(workspaceAttention(store).filter(r => r.kind === "contract_withdrawn")).toMatchObject([
       { ref: second.identifier, detail: expect.stringMatching(/LIB-99.*Schema change/) },
     ]);
+    fleet.prepare("other-home");
+    expect(workspaceAttention(store).filter(r => r.kind === "contract_withdrawn")).toEqual([]);
+    expect(workspaceAttention(store, store.slug, { home: a.home })).toContainEqual(
+      expect.objectContaining({ kind: "contract_withdrawn", ref: second.identifier }));
+    a.use();
     editSource(lib, remote.id, { action: "agree" }, "lee");
     await a.sync();
     const b = fleet.machine("b");
@@ -114,7 +121,15 @@ it.each(["local", "remote"] as const)("replicates the whole record and settles c
   expect(conflict).toMatchObject({ field: "source" });
   expect(row().eligibility).toBe("blocked");
   expect(() => resolveConflict(a.db, { id: conflict!.id, choice: "custom", value: {} })).toThrow(/source/i);
+  if (choice === "local") {
+    // Earlier builds recorded the local side as the raw SQLite string.
+    a.db.prepare("UPDATE sync_conflicts SET local_value=json_quote(local_value) WHERE id=?").run(conflict!.id);
+  }
   resolveConflict(a.db, { id: conflict!.id, choice });
+  const decision = a.db.prepare("SELECT payload FROM sync_outbox WHERE entity='issue' AND entity_id=? ORDER BY client_seq DESC LIMIT 1")
+    .get(producer.id) as { payload: string };
+  expect(JSON.parse(decision.payload)).toMatchObject({ source: choice === "local" ? conflict!.localValue : conflict!.remoteValue });
+  expect(JSON.parse(decision.payload)).not.toHaveProperty("collectionBases");
   await a.sync(); await b.sync();
   const fresh = fleet.machine("fresh");
   await fresh.sync();
@@ -130,6 +145,9 @@ it.each(["local", "remote"] as const)("replicates the whole record and settles c
 it("validates repo definitions, strips credentials and preserves attribution on edits", () => {
   const { edit, view } = setup();
   const paths = { name: "Schema", kind: "paths", repository: "git@GitHub.com:Team/SDK.git", paths: ["api/**"] };
+  for (const repository of ["repos/sdk", "localhost/sdk", "http://127.0.0.1/team/sdk", "file:///private/sdk", "https://example.org/sdk?token=x"]) {
+    expect(() => edit({ action: "set", definition: { ...paths, repository } })).toThrow(/source/i);
+  }
   for (const path of ["/private/file", "../hidden", "src/../secret", "C:\\secrets", "~/local", ""]) {
     expect(() => edit({ action: "set", definition: { ...paths, paths: [path] } })).toThrow(/source/i);
   }
@@ -141,7 +159,7 @@ it("validates repo definitions, strips credentials and preserves attribution on 
 });
 
 it("shares agreement writes between CLI and HTTP, rejecting stale and malformed requests", async () => {
-  const { a, link, producer, consumer, store } = setup();
+  const { a, link, producer, consumer, store, flag } = setup();
   link(consumer.id);
   const cli = (...args: string[]) => runCliAsync([...args, "--ws", store.slug, "--agent", "sam"], { STAPLE_HOME: a.home });
   const ref = producer.identifier;
@@ -168,12 +186,18 @@ it("shares agreement writes between CLI and HTTP, rejecting stale and malformed 
     expect(await write({ action: "agree" })).toMatchObject({ state: "agreed", source: { agreement: { by: "lee" } } });
     expect(await write({ action: "set", definition: manual })).toMatchObject({ source: { definition: manual } });
     expect(await write({ action: "revoke", reason: "No schema" })).toMatchObject({ state: "revoked" });
-    const detail = await (await fetch(base + "issue?ws=" + store.slug + "&ref=" + ref, { headers })).json();
-    expect(detail).toMatchObject({ producer: { state: "revoked", usedBy: [{ identifier: consumer.identifier }] } });
+    const detail = async (id: string) => (await fetch(base + "issue?ws=" + store.slug + "&ref=" + id, { headers })).json();
+    flag(false);
+    expect(await detail(ref)).toMatchObject({ producer: { state: "revoked", usedBy: [{ identifier: consumer.identifier }] } });
+    expect(await detail(consumer.identifier)).toMatchObject({ contractHolds: [{ state: "revoked" }] });
+    expect(await write({ action: "agree" })).toMatchObject({ code: "feature_off" });
+    const unrelated = await detail(store.createIssue({ title: "Unrelated" }).identifier);
+    expect(unrelated).not.toHaveProperty("producer");
+    expect(unrelated).not.toHaveProperty("contractHolds");
   } finally { ui.close(); }
 }, 30_000);
 
-it("keeps sequential source edits together when a peer edits only the producer title", async () => {
+it.each([true, false])("keeps sequential source edits together across a peer title edit (legacy writer %s)", async legacy => {
   const { a, producer, edit } = setup();
   await a.sync();
   const b = fleet.machine("b");
@@ -183,6 +207,7 @@ it("keeps sequential source edits together when a peer edits only the producer t
   edit({ action: "agree" });
   b.use();
   b.store.updateIssue(producer.id, { title: "Changed title" });
+  if (legacy) a.db.prepare("UPDATE sync_outbox SET payload=json_remove(payload,'$.collectionBases') WHERE entity='issue' AND entity_id=? AND acknowledged_seq IS NULL").run(producer.id);
   await a.sync(); await b.sync(); await a.sync();
   for (const machine of [a, b]) {
     expect(listConflicts(machine.db)).toEqual([]);
@@ -220,6 +245,7 @@ it("records an explicit override and names contracts separately in inbox and wai
   expect(wait.status).not.toBe(0);
   expect(wait.stderr + wait.stdout).toContain("Contract " + producer.identifier);
   store.checkoutIssue(consumer.id, "sam", undefined, { overrideReason: "Prototype" });
+  expect(workspaceAttention(store).filter(row => row.kind === "contract_withdrawn")).toEqual([]);
   expect(store.listEvents().find(event => event.kind === "contract_overridden")?.payload).toMatchObject({ reason: "Prototype" });
 });
 
@@ -229,6 +255,8 @@ it("offers only portable repository names, with no credentials, paths or include
   git("init", "-q");
   git("remote", "add", "origin", "https://user:password@example.org/Specs/API.git");
   git("remote", "add", "clone", "git@github.com:Org/Repo.git");
+  git("remote", "add", "relative", "siblings/private-repo");
+  git("remote", "add", "dotted", "siblings.local/private-repo");
   git("remote", "add", "private", "/home/person/code");
   git("config", "--file", "extra", "remote.extra.url", "https://example.org/private/repo");
   git("config", "include.path", "../extra");
@@ -249,4 +277,87 @@ it("rejects ideas and unreadable source records, and leaves repeated declaration
   expect(view().unsupported).toBe(true);
   expect(row().eligibility).toBe("blocked");
   expect(() => edit({ action: "set", definition: manual })).toThrow(/update Staple/);
+});
+
+it("honors a synced claim that arrives before its active status", () => {
+  const { store, consumer, link, edit } = setup();
+  link(consumer.id);
+  edit({ action: "agree", definition: manual });
+  expect(applyToDatabase(store.db, {
+    entity: "lease", entityId: consumer.id, verb: "create", actor: "bot", deviceId: "peer",
+    opId: randomUUID(), at: new Date().toISOString(),
+    payload: { holder: "bot", fencingToken: 1, serverExpiresAt: new Date(Date.now() + 60_000).toISOString() },
+  })).toBe(true);
+  edit({ action: "revoke", reason: "Review the wire format" });
+  expect(store.updateIssue(consumer.id, { status: "in_progress", assignee: "bot" }, "bot").checkoutAgent).toBe("bot");
+});
+
+it("lets released work finish review but requires agreement to start again", () => {
+  const { store, consumer, producer, link, edit, view, row } = setup();
+  link(consumer.id);
+  store.updateIssue(producer.id, { status: "done" });
+  expect(row().reason).toContain("not agreed yet");
+  edit({ action: "agree", definition: manual });
+  store.checkoutIssue(consumer.id, "bot");
+  store.updateIssue(consumer.id, { status: "in_review" }, "bot");
+  expect(view().usedBy[0]).toMatchObject({ category: "review", claimedBy: null });
+  edit({ action: "revoke", reason: "API changed" });
+  expect(workspaceAttention(store).filter(r => r.kind === "contract_withdrawn")).toEqual([]);
+  expect(() => store.updateIssue(consumer.id, { status: "in_progress", assignee: "bot" }, "bot")).toThrow(/revoked/);
+  expect(() => store.checkoutIssue(consumer.id, "bot", ["in_review"])).toThrow(/revoked/);
+  expect(store.updateIssue(consumer.id, { status: "done" }, "bot").status).toBe("done");
+});
+
+it("distinguishes an unknown producer status from a malformed source and refuses ineffective agreement", () => {
+  const { store, consumer, producer, link, edit, row, view } = setup();
+  link(consumer.id);
+  edit({ action: "set", definition: manual });
+  store.db.prepare("UPDATE issues SET status='missing' WHERE id=?").run(producer.id);
+  expect(view().unsupported).toBe(false);
+  expect(row().reason).toMatch(/status/);
+  expect(() => edit({ action: "agree" })).toThrow(/status/);
+  expect(view().source?.agreement).toBeNull();
+});
+
+it("wakes wait when only a foreign producer commits an agreement", async () => {
+  const { a, store, consumer, link } = setup();
+  const lib = initWorkspace({ global: true, slug: "lib" }).store;
+  try {
+    lib.setSetting("labs.coordination", true, "sam", { via: "settings" });
+    const remote = lib.createIssue({ title: "API" });
+    link(consumer.id, remote.identifier);
+    const waiter = runCliAsync(["wait", consumer.identifier, "--ws", store.slug, "--timeout", "6", "--interval", "50", "--json"],
+      { STAPLE_HOME: a.home });
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    editSource(lib, remote.id, { action: "agree", definition: manual }, "sam");
+    const answer = await waiter;
+    expect(answer.status, answer.stderr).toBe(0);
+    expect(JSON.parse(answer.stdout).waitedMs).toBeGreaterThan(0);
+  } finally { lib.db.close(); }
+}, 15_000);
+
+it("reuses hub detail connections and resolves a foreign producer once per inbox", async () => {
+  const { store, consumer, link } = setup();
+  const lib = initWorkspace({ global: true, slug: "lib" });
+  const ui = startUiServer({ port: 0, hub: true });
+  const reads = vi.spyOn(hubReads, "openReadOnly");
+  try {
+    await once(ui.server, "listening");
+    const remote = lib.store.createIssue({ title: "API" });
+    link(consumer.id, remote.identifier);
+    const blank = store.createIssue({ title: "No links" });
+    const address = ui.server.address();
+    if (!address || typeof address === "string") throw new Error("Missing port");
+    const url = "http://127.0.0.1:" + address.port + "/api/issue?ws=" + store.slug + "&ref=" + blank.identifier;
+    reads.mockClear();
+    expect((await fetch(url, { headers: { "x-staple-token": ui.token } })).status).toBe(200);
+    expect(reads).not.toHaveBeenCalledWith(lib.dbPath);
+    reads.mockClear();
+    store.inbox();
+    expect(reads.mock.calls.filter(([path]) => path === lib.dbPath)).toHaveLength(1);
+  } finally {
+    reads.mockRestore();
+    ui.close();
+    lib.store.db.close();
+  }
 });

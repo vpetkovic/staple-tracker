@@ -510,7 +510,7 @@ export const ATTENTION_KINDS = [
     dismissible: false,
     collect: (context) => {
       const active = context.issues.filter(issue => issue.checkoutAgent);
-      const contracts = contractHolds(context.store, active.map(issue => issue.id));
+      const contracts = contractHolds(context.store, active.map(issue => issue.id), context.home);
       const rows: RowDraft[] = [];
       for (const issue of active) {
         for (const hold of contracts.get(issue.id) ?? []) {

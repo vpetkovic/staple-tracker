@@ -9339,7 +9339,7 @@ export class WorkspaceStore {
       : { items: this.listIssues(filters), hasMore: false };
     const ids = items.map((i) => i.id);
     const blockersByIssue = this.unresolvedBlockersFor(ids);
-    const contracts = contractHolds(this, ids);
+    const contracts = contractHolds(this);
     const queuedByIssue = this.queuedByFor(ids);
     const gatesByIssue = this.gateFor(ids);
     /**
@@ -9362,7 +9362,7 @@ export class WorkspaceStore {
      */
     // Read once and handed to the resolver, so the BLOCKED bucket and the effective order agree.
     const crossBlockers = this.crossBlockers();
-    const effective = this.queue().effectiveQueue({ actor: assignee ?? null, crossBlockers });
+    const effective = this.queue().effectiveQueue({ actor: assignee ?? null, crossBlockers, contracts });
     const effectiveByIssue = new Map(effective.rows.map((row) => [row.issueId, row]));
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),

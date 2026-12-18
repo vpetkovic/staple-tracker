@@ -12,12 +12,14 @@ import { readRegistered } from "./workspace-tickets.js";
 const text = z.string().trim().min(1).max(512).regex(/^[^\x00-\x1f]+$/);
 
 // A portable Git remote. Never persist a credential, checkout path or URL query.
+const hostName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
 export function repositoryName(raw: string): string | null {
   const remote = raw.trim().replace(/^git@([^:/]+):/, "ssh://git@$1/");
   if (!/^(?:(?:https?|ssh|git):\/\/)?[^/]+\/[^/]/i.test(remote) || /[\s\\?#]/.test(remote)) return null;
   try {
     const url = new URL(remote.includes("://") ? remote : "https://" + remote);
-    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol) || !/^[a-z0-9][a-z0-9.-]+$/i.test(url.hostname)) return null;
+    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol) || !hostName.test(url.hostname) ||
+      /^(?:127\.|0\.)|\.localhost$/i.test(url.hostname)) return null;
     const path = url.pathname.replace(/\/$/, "").replace(/\.git$/, "");
     if (!/^\/[\w.~+-]+(?:\/[\w.~+-]+)*$/.test(path)) return null;
     return url.host + (["github.com", "gitlab.com", "bitbucket.org"].includes(url.hostname) ? path.toLowerCase() : path);
@@ -59,7 +61,8 @@ export function producerFact(db: DatabaseSync, id: string) {
   if (!row) return null;
   const source = row.source === null ? null : decode(row.source);
   const state = row.category === "cancelled" ? "cancelled" : row.contested ? "conflict" :
-    (!row.category || (row.source !== null && !source)) ? "unknown" : source?.revocation ? "revoked" : source?.agreement ? "agreed" : "pending";
+    row.source !== null && !source ? "unknown" : !row.category ? "unknown_status" :
+    source?.revocation ? "revoked" : source?.agreement ? "agreed" : "pending";
   return { identifier: row.identifier, title: row.title, source, state, cancelledAt: row.cancelled_at,
     contested: !!row.contested, unsupported: row.source !== null && !source } as const;
 }
@@ -79,7 +82,7 @@ function consumers(db: DatabaseSync, slug: string, id: string, repository?: stri
 }
 
 /** Only a producer detail read scans the reverse direction. Edges belong to their consumers. */
-export function sourceView(store: WorkspaceStore, ref: string) {
+export function sourceView(store: WorkspaceStore, ref: string, openByPath?: ReadonlyMap<string, DatabaseSync>) {
   const { id } = store.getIssue(ref);
   const fact = producerFact(store.db, id);
   if (!fact) throw new StapleError("validation", "An idea cannot provide a source.");
@@ -88,7 +91,7 @@ export function sourceView(store: WorkspaceStore, ref: string) {
   if (own) withHub(stapleHome(), undefined, hub => {
     const ids = hub.prepare("SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id <> ? ORDER BY id").all(own);
     for (const row of ids) {
-      const peers = readRegistered(hub, "repository_id", String(row.id), (db, ws) => consumers(db, ws.slug, id, own));
+      const peers = readRegistered(hub, "repository_id", String(row.id), (db, ws) => consumers(db, ws.slug, id, own), { openByPath });
       if (peers) usedBy.push(...peers);
     }
   });
@@ -113,6 +116,9 @@ export function editSource(store: WorkspaceStore, ref: string, input: unknown, a
     const old = fact.source;
     if (edit.expected !== undefined && edit.expected !== (old?.version ?? null)) {
       throw new StapleError("revision_conflict", "The source changed. Refresh before editing it.");
+    }
+    if (edit.action === "agree" && fact.state === "unknown_status") {
+      throw new StapleError("validation", "Choose a recognized ticket status before agreeing.");
     }
     if (edit.action === "agree" && fact.state === "cancelled") throw new StapleError("validation", "This ticket is cancelled.");
     if (edit.action === "revoke" && (!old?.agreement || old.revocation)) throw new StapleError("validation", "No active agreement to revoke.");

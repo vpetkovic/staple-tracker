@@ -17,14 +17,17 @@ export interface ContractHold {
 
 /** Read only the producer's agreement. No Git access, no reverse lookup, and
  * no dependency on whether this device currently allows editing relations. */
-export function contractHolds(store: WorkspaceStore, ids: string[]) {
+export function contractHolds(store: WorkspaceStore, ids?: string[], home = stapleHome()) {
   const result = new Map<string, ContractHold[]>();
-  if (!ids.length) return result;
-  const selected = JSON.stringify(ids);
+  if (ids?.length === 0) return result;
+  // Inbox and its unpaged queue share a single workspace-wide read.
+  const selected = ids ? JSON.stringify(ids) : null;
+  const filter = (column: string) => selected ? " AND " + column + " IN (SELECT value FROM json_each(?))" : "";
   const edges = store.stmt(`SELECT r.blocked_id AS consumer, NULL AS repository, r.blocker_id AS producer, i.identifier
-    FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.type='contract' AND r.blocked_id IN (SELECT value FROM json_each(?))
+    FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.type='contract'${filter("r.blocked_id")}
     UNION ALL SELECT local_issue_id, other_repository_id, other_issue_id, other_identifier FROM foreign_relations
-    WHERE type='contract' AND local_issue_id IN (SELECT value FROM json_each(?)) ORDER BY identifier`).all(selected, selected) as Edge[];
+    WHERE type='contract'${filter("local_issue_id")}
+    ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[];
   function check(edge: Edge, fact: Producer | null, workspace: string | null) {
     if (fact?.state === "agreed") return;
     const state = fact?.state ?? "unavailable";
@@ -33,6 +36,7 @@ export function contractHolds(store: WorkspaceStore, ids: string[]) {
     const why = state === "cancelled" ? "the source ticket was cancelled"
       : state === "revoked" && revoked ? revoked.by + " revoked the agreement · " + revoked.reason
       : state === "conflict" ? "resolve the source sync conflict"
+      : state === "unknown_status" ? "choose a recognized status for the source ticket"
       : state === "unknown" ? "unrecognized source record"
       : state === "unavailable" ? (workspace ? "ticket not found" : "workspace not on this computer")
       : "not agreed yet";
@@ -55,11 +59,11 @@ export function contractHolds(store: WorkspaceStore, ids: string[]) {
       foreign.set(edge.repository, group);
     }
   }
-  if (foreign.size) withHub(stapleHome(), undefined, hub => {
+  if (foreign.size) withHub(home, undefined, hub => {
     for (const [id, group] of foreign) {
       const resolved = readRegistered(hub, "repository_id", id, (db, row) => ({
         workspace: row.slug, facts: new Map([...new Set(group.map(edge => edge.producer))].map(key => [key, producerFact(db, key)])),
-      }));
+      }), { home });
       if (!resolved) continue;
       for (const edge of group) check(edge, resolved.facts.get(edge.producer) ?? null, resolved.workspace);
       foreign.delete(id);

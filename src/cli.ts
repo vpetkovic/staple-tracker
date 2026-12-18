@@ -2759,7 +2759,7 @@ async function main() {
       if (values.json) outJson(result);
       else {
         const source = result.source;
-        console.log(`${result.identifier} · ${source?.definition.name ?? result.title} · ${result.state[0]!.toUpperCase() + result.state.slice(1)}`);
+        console.log(`${result.identifier} · ${source?.definition.name ?? result.title} · ${result.state[0]!.toUpperCase() + result.state.slice(1).replaceAll("_", " ")}`);
         if (source) {
           const def = source.definition;
           console.log([def.kind, ...("repository" in def ? [def.repository, ...(def.kind === "paths" ? def.paths : [def.pattern, def.nextRelease])] : [])].filter(Boolean).join(" · "));

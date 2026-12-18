@@ -905,7 +905,7 @@ export class QueueStore {
      */
     const ids = raw.map((row) => row.node.id);
     const blockers = this.store.unresolvedBlockersFor(ids);
-    const contracts = contractHolds(this.store, ids);
+    const contracts = opts.contracts ?? contractHolds(this.store, ids);
     // Injected by a caller that already holds them; otherwise read from this machine's hub.
     const crossBlockers = opts.crossBlockers ?? this.store.crossBlockers();
     const gates = this.store.queuedByFor(ids);
@@ -1391,6 +1391,8 @@ export interface EffectiveQueueOptions {
   actor?: string | null;
   /** Cross-workspace blockers by issue identifier; absent means read them from the hub. */
   crossBlockers?: ReadonlyMap<string, readonly CrossBlockerLite[]>;
+  /** All workspace contract holds, including rows outside the caller's page. */
+  contracts?: ReturnType<typeof contractHolds>;
   /**
    * Limit the answer to one container's work: an epic, a milestone, or any issue
    * with children (`queue next --scope`). Absent or null is the whole queue.

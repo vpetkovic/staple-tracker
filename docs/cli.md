@@ -178,9 +178,11 @@ without reading revisions.
 
 `source show` lists consumers visible on this computer. Revoking the agreement
 or cancelling the producer holds new pickups again. Current claimants keep
-their work and see an Inbox notice. An unavailable producer or disputed source
-also holds pickup. Switching off the experiment disables edits and leaves
-existing contracts in effect.
+their work and see an Inbox notice. Moving a consumer to review releases its
+claim. It can finish review, but starting again requires agreement. Completing
+the producer does not imply agreement. An unavailable producer or disputed
+source also holds pickup. Switching off the experiment leaves stored sources
+and hold reasons visible and disables edits. Existing contracts still apply.
 
 ### Approval gates
 

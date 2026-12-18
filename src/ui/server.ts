@@ -1712,13 +1712,17 @@ export function startUiServer(options: UiOptions): UiHandle {
       branch,
       externalLinks.filter((link) => link.resource.ref.kind === "pull_request").length,
     );
+    const ticket = context.issue.kind !== "idea";
+    const producer = ticket ? sourceView(handle.store, context.issue.id,
+      new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]))) : null;
+    const holds = ticket ? contractHolds(handle.store, [context.issue.id]).get(context.issue.id) : undefined;
+    const editing = ticket && handle.store.labFlagState("coordination").effective;
     return {
       workspace: handle.slug,
       ...context,
-      ...(context.issue.kind !== "idea" && handle.store.labFlagState("coordination").effective ? {
-        producer: sourceView(handle.store, context.issue.id),
-        contractHolds: contractHolds(handle.store, [context.issue.id]).get(context.issue.id) ?? [],
-      } : {}),
+      ...(producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested)
+        ? { producer } : {}),
+      ...(editing || holds ? { contractHolds: holds ?? [] } : {}),
       crossBlockers,
       claim: handle.store.claimActivity(context.issue.id),
       externalLinks,

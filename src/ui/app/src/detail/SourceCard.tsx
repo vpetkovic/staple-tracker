@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { getSourceRepositories, saveSource } from "@/lib/api";
+import { labEnabled } from "@/lib/labs";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import type { IssueDetail, ProducerView, SourceDefinition } from "@/lib/types";
@@ -24,11 +25,29 @@ const pending = (item: ProducerView["usedBy"][number]) =>
   !item.claimedBy && ["ready", "unstarted", "blocked", "gated"].includes(item.category);
 const refs = (rows: ProducerView["usedBy"]) => rows.map(item => item.identifier).join(", ");
 
+function hasCard(view: ProducerView) {
+  return !!view.source || view.usedBy.length > 0 || view.unsupported || view.contested;
+}
+
+/** Connections lets a producer agree before this computer knows of any consumers. */
+export function AgreeContract({ detail }: { detail: IssueDetail }) {
+  const session = useSession();
+  const unified = useUnifiedWorkflow();
+  const [opened, setOpened] = useState<ProducerView | null>(null);
+  const view = detail.producer;
+  if (!unified || !labEnabled(session.labs, "coordination", detail.workspace) ||
+      !view || view.state !== "pending" || hasCard(view)) return null;
+  return <>
+    <Button variant="outline" size="sm" onClick={() => setOpened(view)}>Agree contract</Button>
+    {opened && <SourceDialog detail={detail} view={opened} mode="agree" close={() => setOpened(null)} />}
+  </>;
+}
+
 export function SourceCard({ detail, className }: { detail: IssueDetail; className?: string }) {
   const unified = useUnifiedWorkflow();
   const { producer, contractHolds = [] } = detail;
-  if (!unified || !producer) return null;
-  const show = producer.source || producer.usedBy.length || producer.unsupported || producer.contested;
+  if (!unified) return null;
+  const show = producer && hasCard(producer);
   if (!show && !contractHolds.length) return null;
   return (
     <div className={cn("mt-4 min-w-0 space-y-2 text-label break-words", className)}>
@@ -56,7 +75,8 @@ function Producer({ detail, view }: Props) {
   const { source, usedBy, state } = view;
   const def = source?.definition;
   const Icon = def ? kinds[def.kind].icon : FileCode2;
-  const locked = view.unsupported || view.contested || state === "cancelled";
+  const locked = !labEnabled(session.labs, "coordination", detail.workspace) ||
+    view.unsupported || view.contested || state === "cancelled" || state === "unknown_status";
   const waits = usedBy.filter(pending).length;
   return (
     <section data-source-card="" aria-label="Source" className="min-w-0 rounded-lg border bg-card">
@@ -65,7 +85,7 @@ function Producer({ detail, view }: Props) {
           <Icon className="size-4 shrink-0 text-text-secondary" aria-hidden />
           <strong className="min-w-0 font-medium">{def?.name ?? "Source"}</strong>
           <span className="rounded-full bg-surface-hover px-2 py-0.5 text-caption">
-            {{ agreed: "Agreed", pending: "Not agreed yet", cancelled: "Cancelled", revoked: "Revoked", conflict: "Sync conflict", unknown: "Unknown source" }[state]}
+            {{ agreed: "Agreed", pending: "Not agreed yet", cancelled: "Cancelled", revoked: "Revoked", conflict: "Sync conflict", unknown: "Unknown source", unknown_status: "Unknown ticket status" }[state]}
           </span>
           {!locked && <div className="ml-auto flex flex-wrap gap-1">
             {def && <Button variant="ghost" size="sm" onClick={() => setDialog({ mode: "set", view })}>Update source</Button>}
@@ -97,7 +117,7 @@ function Producer({ detail, view }: Props) {
           </button>
         ))}
       </div>
-      {dialog && <SourceDialog {...dialog} detail={detail} close={() => setDialog(null)} />}
+      {!locked && dialog && <SourceDialog {...dialog} detail={detail} close={() => setDialog(null)} />}
     </section>
   );
 }
@@ -119,6 +139,7 @@ function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode; close
   const revoke = mode === "revoke";
   const waiting = view.usedBy.filter(pending);
   const claimed = view.usedBy.filter(item => item.claimedBy);
+  const released = view.usedBy.filter(item => !item.claimedBy && !pending(item) && !["done", "cancelled"].includes(item.category));
   const remote = kind === "paths" || kind === "tags";
   const entries = paths.split("\n").map(line => line.trim()).filter(Boolean);
   const valid = revoke ? !!reason.trim() : !!name.trim() &&
@@ -156,6 +177,7 @@ function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode; close
           {revoke ? <>
             {claimed.length > 0 && <p>{claimed.length === 1 ? "1 ticket keeps its claim" : claimed.length + " tickets keep their claims"} · {refs(claimed)}</p>}
             {waiting.length > 0 && <p>{waiting.length === 1 ? "1 ticket waits again" : waiting.length + " tickets wait again"} · {refs(waiting)}</p>}
+            {released.length > 0 && <p>Work can finish, but needs agreement to start again · {refs(released)}</p>}
             <label>Reason<Textarea required value={reason} onChange={event => setReason(event.target.value)} /></label>
           </> : <>
             <label>Source name<Input value={name} onChange={event => setName(event.target.value)} /></label>

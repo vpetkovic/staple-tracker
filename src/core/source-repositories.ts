@@ -29,7 +29,10 @@ export async function sourceRepositories() {
       const { stdout } = await promisify(execFile)("git", ["config", "--no-includes", "--file", config, "-z",
         "--get-regexp", "^remote\\..*\\.url$"], { timeout: 1500, maxBuffer: 65536 });
       for (const entry of stdout.split("\0")) {
-        const name = repositoryName(entry.slice(entry.indexOf("\n") + 1));
+        // Git treats an unqualified host/path as a relative checkout, even when the folder contains dots.
+        const remote = entry.slice(entry.indexOf("\n") + 1);
+        if (!/^(?:(?:https?|ssh|git):\/\/|git@[^:/]+:)/i.test(remote)) continue;
+        const name = repositoryName(remote);
         if (name) names.add(name);
       }
     } catch { /* No remote, or an unreadable checkout. Manual entry still works. */ }
