@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { sourceRepositories } from "../src/core/source-repositories.js";
 import { runCliAsync } from "./fixtures/contract-support.js";
 import { startUiServer } from "../src/ui/server.js";
@@ -326,11 +327,12 @@ it("wakes wait when only a foreign producer commits an agreement", async () => {
     lib.setSetting("labs.coordination", true, "sam", { via: "settings" });
     const remote = lib.createIssue({ title: "API" });
     link(consumer.id, remote.identifier);
-    const waiter = runCliAsync(["wait", consumer.identifier, "--ws", store.slug, "--timeout", "6", "--interval", "50", "--json"],
+    const waitForConsumer = () => runCliAsync(["wait", consumer.identifier, "--ws", store.slug, "--timeout", "6", "--interval", "50", "--json"],
       { STAPLE_HOME: a.home });
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    editSource(lib, remote.id, { action: "agree", definition: manual }, "sam");
-    const answer = await waiter;
+    const [answer] = await Promise.all([
+      waitForConsumer(),
+      delay(1000).then(() => editSource(lib, remote.id, { action: "agree", definition: manual }, "sam")),
+    ]);
     expect(answer.status, answer.stderr).toBe(0);
     expect(JSON.parse(answer.stdout).waitedMs).toBeGreaterThan(0);
   } finally { lib.db.close(); }
