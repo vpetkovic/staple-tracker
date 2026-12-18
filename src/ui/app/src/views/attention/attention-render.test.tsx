@@ -19,6 +19,7 @@ const KINDS: Record<string, string> = {
   gate_resubmitted: "Gates resubmitted",
   person_blocked: "Blocked on a person",
   in_review: "In review",
+  pr_merged: "Pull requests merged on open tickets",
   unblocked: "Ready again: blockers in other workspaces closed",
   run_stopped: "Stopped autopilot runs",
   claim_silent: "Silent claims",
@@ -57,6 +58,7 @@ const EVERY_KIND: AttentionRow[] = [
   row({ kind: "gate_resubmitted", ref: "APP-2", action: { verb: "review", label: "Approve or request changes", command: "staple approve APP-2 --ws app" } }),
   row({ kind: "person_blocked", ref: "APP-3", detail: "waiting on VP", action: { verb: "unblock", label: "Add the API key", command: "staple show APP-3 --ws app" } }),
   row({ kind: "in_review", ref: "WEB-1", workspace: "web", action: { verb: "review", label: "Open for review", command: "staple show WEB-1 --ws web" } }),
+  row({ kind: "pr_merged", ref: "APP-6", detail: "team/repo#21 merged — verify and mark done" }),
   row({ kind: "unblocked", ref: "WEB-2", workspace: "web", dismissible: true }),
   row({ kind: "run_stopped", ref: null, runId: "0123456789ab", dismissible: true, action: { verb: "inspect", label: "Inspect", command: "staple run status 0123456789ab --ws app" } }),
   row({ kind: "claim_silent", ref: "APP-4", detail: "held by codex-7 · silent 4h" }),
@@ -208,7 +210,7 @@ describe("a folded section", () => {
 });
 
 describe("a conflict", () => {
-  const conflictRow = EVERY_KIND[7]!;
+  const conflictRow = EVERY_KIND.find((r) => r.kind === "cloud_conflict")!;
   const draw = (r: AttentionRow, expanded: boolean) =>
     renderToStaticMarkup(
       <InboxRow row={r} allWorkspaces isNew={false} selected={false} busy={false} expanded={expanded} active handlers={noop} onExpand={() => {}} />,
@@ -246,9 +248,10 @@ describe("the model", () => {
   });
 
   it("routes each action: a ticket opens its detail, a run its page, a conflict asks", () => {
-    expect(attentionGo(EVERY_KIND[0]!)).toEqual({ to: "issue", workspace: "app", ref: "APP-1" });
-    expect(attentionGo(EVERY_KIND[5]!)).toEqual({ to: "run", workspace: "app", runId: "0123456789ab" });
-    expect(attentionGo(EVERY_KIND[7]!)).toEqual({ to: "resolve", workspace: "app", conflictId: "c-1" });
+    expect(attentionGo(EVERY_KIND.find((r) => r.kind === "gate_pending")!)).toEqual({ to: "issue", workspace: "app", ref: "APP-1" });
+    expect(attentionGo(EVERY_KIND.find((r) => r.kind === "pr_merged")!)).toEqual({ to: "issue", workspace: "app", ref: "APP-6" });
+    expect(attentionGo(EVERY_KIND.find((r) => r.kind === "run_stopped")!)).toEqual({ to: "run", workspace: "app", runId: "0123456789ab" });
+    expect(attentionGo(EVERY_KIND.find((r) => r.kind === "cloud_conflict")!)).toEqual({ to: "resolve", workspace: "app", conflictId: "c-1" });
     expect(ageText({ ageSeconds: 90 })).toBe("waiting 1m");
   });
 });

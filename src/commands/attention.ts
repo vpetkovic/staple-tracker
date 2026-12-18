@@ -18,18 +18,20 @@ import { resolveWorkspace } from "../core/workspace.js";
 
 const HELP = `staple attention [--hub] [--json]
   The work waiting on a person, one row each: pending and resubmitted gates, blockers
-  whose owner is a person, tickets in review, tickets made ready because their blockers
-  in other workspaces closed, stopped autopilot runs, claims silent past
-  queue.silentClaimMinutes, and sync conflicts. Gates and person-owned blockers come
-  first; within a kind the longest waiting comes first. A ready ticket is never listed
-  just because it is in the pickup queue: the queue is the plan (staple queue).
+  whose owner is a person, tickets in review, pull requests with failing checks, open
+  tickets whose pull request merged, tickets made ready because their blockers in other
+  workspaces closed, stopped autopilot runs, live runs whose driver stopped, claims
+  silent past queue.silentClaimMinutes, and sync conflicts. Gates and person-owned
+  blockers come first; within a kind the longest waiting comes first. A ready ticket is
+  never listed just because it is in the pickup queue: the queue is the plan (staple queue).
   A silent claim is shown, never taken over from here.
   --hub   every workspace this machine's hub knows; each row names its workspace
 
 staple attention dismiss <ref|run-id|key>
   Take a row off the list without acting on it. Only a ticket made ready by its
   cross-workspace blockers and a stopped run can be dismissed; a gate, a review, a
-  blocker, a silent claim and a conflict leave the list when someone acts on them.`;
+  blocker, a pull request row, a silent claim and a conflict leave the list when someone
+  acts on them.`;
 
 export function runAttentionCommand(rest: string[]): void {
   const { values, positionals } = parseArgs({

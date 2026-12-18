@@ -152,7 +152,8 @@ task, epic or milestone…* adds work, and a row's `⋯` menu removes it.
 ### Inbox: what waits on you
 
 The work only a person can move, one row per thing: gates waiting on approval
-(resubmitted ones apart), blockers a person owns, tickets in review, tickets made
+(resubmitted ones apart), blockers a person owns, tickets in review, pull requests
+with failing checks, open tickets whose pull request merged, tickets made
 ready again because their blockers in other workspaces closed, stopped autopilot
 runs, live runs whose driver stopped (they take nothing until a driver attaches or
 you stop them), claims silent past `queue.silentClaimMinutes`, and sync conflicts.

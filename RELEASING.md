@@ -183,7 +183,29 @@ dogfood changes without moving `latest` for `npx staple-cli` users.
    - `npm publish ./dist-package --provenance --access public --tag latest`;
    - post-publish check: npm's `latest` dist-tag must report `X.Y.Z`.
    In parallel, `.github/workflows/site.yml` deploys the public docs and `/demo`
-   site for the new stable release.
+   site for the new stable release, and `.github/workflows/release-notes.yml`
+   generates descriptive release notes with Claude (when `ANTHROPIC_API_KEY` is
+   set in repository secrets) and folds GitHub's full changelog underneath.
+
+## Automated GitHub Release notes (Claude)
+
+`.github/workflows/release-notes.yml` runs automatically on every published
+stable `vX.Y.Z` GitHub Release (in parallel with `release.yml`, keeping npm
+OIDC publishing isolated). It invokes `scripts/generate-release-notes.mjs` to
+read first-parent commits and PR descriptions since the previous stable tag,
+summarize up to 7 user-facing highlights via Anthropic's Messages API, append a
+count of remaining fixes/performance improvements, and fold GitHub's native
+changelog inside a `<details>` block.
+
+- **One-time secret setup:** Add `ANTHROPIC_API_KEY` under **Settings → Secrets
+  and variables → Actions → New repository secret**. If the secret is missing or
+  the API call fails, the workflow exits cleanly and leaves the release body
+  untouched.
+- **Preview or regenerate for any tag:** Open **Actions → Release Notes → Run
+  workflow**, enter a tag (e.g. `v0.6.0`), and optionally enable **dry_run** to
+  preview the output in the job summary before editing the release.
+- **Opt out for a hand-written release:** Include `<!-- manual-release-notes -->`
+  anywhere in the GitHub Release body when publishing.
 4. Verify from a clean shell:
 
    ```bash

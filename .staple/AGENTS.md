@@ -502,6 +502,12 @@ The rules, and they do not bend:
 When you do resume someone's task, read their `worklog` and their branch pointer
 comment first. That is what they left you. Leave the same for the next one.
 
+If a ticket or epic has sat idle while the repository moved on, run `staple catchup STA-42 --json`
+(MCP `catch_up`) before resuming: it reports merged or closed pull requests, local branch drift
+and overlapping files against the default branch, silent claims, worklog standing, and open
+`blocks` dependents so you can decide whether to drop or modernize the work instead of blindly
+continuing from a stale worklog.
+
 ## Autopilot runs — the tracker says what is next
 
 A person can set you to work a scope ticket after ticket: the whole queue, an

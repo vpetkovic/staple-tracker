@@ -1193,11 +1193,15 @@ Tasks
               checkout of it is refused; BLOCKED is work waiting on other WORK;
               --hub = all workspaces; --mine as for ls
   attention [--hub]                     the work waiting on a PERSON: gates, resubmitted
-              gates, blockers a person owns, reviews, tickets made ready by closed
-              cross-workspace blockers, stopped runs, live runs whose driver
-              stopped, silent claims, sync conflicts;
-              each row: workspace, age, one action. Never the pickup queue;
+              gates, blockers a person owns, reviews, failing checks, open tickets
+              with merged PRs, tickets made ready by closed cross-workspace blockers,
+              stopped runs, live runs whose driver stopped, silent claims, sync
+              conflicts; each row: workspace, age, one action. Never the pickup queue;
               attention dismiss <ref|run-id>; staple attention --help
+  catchup [<ref>] [--all] [--behind N]  read-only catch-up briefing for stale or drifted
+              work: PR state (merged/closed/failing), local git drift and overlapping
+              files against the default branch, silent claims, worklog standing, and
+              open dependents (blocks); staple catchup --help
 
 Flow
   start|checkout <ref> [--agent A] [--steal-if-stale <dur>] [--override -m <why>]
@@ -1588,7 +1592,7 @@ Exit codes: 0 ok · 1 unknown · 2 validation · 3 not_found · 4 conflict
             22 feature_off (a Labs experiment is off — a person turns it on, detail.enable)`;
 
 /** Commands whose own module answers `--help` / `-h` with a page of its own. */
-const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "forecast", "labs", "queue", "run", "timing"]);
+const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","catchup","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "forecast", "labs", "queue", "run", "timing"]);
 
 /**
  * `staple <command> --help` for a command with no page of its own: its entries in HELP (every
@@ -3487,6 +3491,13 @@ async function main() {
     case "attention": {
       const { runAttentionCommand } = await import("./commands/attention.js");
       runAttentionCommand(rest);
+      break;
+    }
+
+    /** `staple catchup` — read-only catch-up briefing for stale or drifted work (src/commands/catchup.ts). */
+    case "catchup": {
+      const { runCatchupCommand } = await import("./commands/catchup.js");
+      runCatchupCommand(rest);
       break;
     }
 
