@@ -54,6 +54,7 @@ import {
   unfollowOutputShape,
 } from "./mcp-threads.js";
 import { ATTENTION_KINDS, attentionList, scopedAttention, attentionText, dismissAttention, hubAttentionSources } from "./core/attention.js";
+import { CATCHUP_POSTURES, CATCHUP_SIGNAL_CODES, catchupReport, catchupText } from "./core/catchup.js";
 import { progressText, ticketProgress, type TicketProgress } from "./mcp-progress.js";
 import {
   attemptEndFields,
@@ -5327,7 +5328,7 @@ server.registerTool(
   "attention",
   {
     description:
-      "The work waiting on a PERSON, as rows: pending gates, resubmitted gates, blockers whose unblock owner is a person, tickets in review, tickets made ready because their cross-workspace blockers closed, stopped autopilot runs, live autopilot runs whose driver process on this machine stopped, claims silent past queue.silentClaimMinutes, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers first; within a kind the longest waiting first. The same rows as `staple attention` and the web view's Attention page. A ready ticket is never on it because it is in the pickup queue (that is inbox/list_queue). A silent claim is shown, never something to steal from here. Call it when a person asks what is waiting on them; it is not where an agent picks work.",
+      "The work waiting on a PERSON, as rows: pending gates, resubmitted gates, blockers whose unblock owner is a person, tickets in review, pull requests with failing checks, open tickets whose pull request merged, tickets made ready because their cross-workspace blockers closed, stopped autopilot runs, live autopilot runs whose driver process on this machine stopped, claims silent past queue.silentClaimMinutes, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers first; within a kind the longest waiting first. The same rows as `staple attention` and the web view's Attention page. A ready ticket is never on it because it is in the pickup queue (that is inbox/list_queue). A silent claim is shown, never something to steal from here. Call it when a person asks what is waiting on them; it is not where an agent picks work.",
     inputSchema: {
       hub: z.boolean().optional().describe("Every workspace this machine's hub knows, instead of one"),
       ws: wsSchema,
@@ -5355,7 +5356,7 @@ server.registerTool(
   "dismiss_attention",
   {
     description:
-      "Take a dismissible row off the attention list without acting on it, recording an `attention_dismissed` event. Only a ticket made ready because its cross-workspace blockers closed (`unblocked`) and a stopped autopilot run (`run_stopped`) can be dismissed; gates, reviews, blockers, failing pull requests, silent claims, incoming external issues and sync conflicts are refused with validation because they leave the list when someone acts on them. Same payload as `staple attention dismiss --json`.",
+      "Take a dismissible row off the attention list without acting on it, recording an `attention_dismissed` event. Only a ticket made ready because its cross-workspace blockers closed (`unblocked`) and a stopped autopilot run (`run_stopped`) can be dismissed; gates, reviews, blockers, pull request rows, silent claims, incoming external issues and sync conflicts are refused with validation because they leave the list when someone acts on them. Same payload as `staple attention dismiss --json`.",
     inputSchema: {
       target: z.string().describe("The ticket ref, run id, or row key from `attention`"),
       actor: actorSchema,
@@ -5379,6 +5380,133 @@ server.registerTool(
       }
       return { dismissed: dismissAttention(storeFor(ws), target, requireActor(actor), { home: stapleHome() }) };
     }),
+);
+
+const catchupEntryShape = {
+  ref: z.string(),
+  title: z.string(),
+  kind: z.string(),
+  status: z.string(),
+  statusCategory: z.enum(STATUS_CATEGORIES).nullable(),
+  parent: z.string().nullable(),
+  updatedAt: z.string(),
+  ageSeconds: z.number(),
+  claim: z
+    .object({
+      heldBy: z.string(),
+      heldSeconds: z.number(),
+      idleSeconds: z.number(),
+      lastActivityAt: z.string(),
+      silent: z.boolean(),
+    })
+    .nullable(),
+  worklog: z.object({
+    revision: z.number().nullable(),
+    writtenAt: z.string().nullable(),
+    author: z.string().nullable(),
+    standing: z.enum(["missing", "incomplete", "behind", "current"]).nullable(),
+    filesTouched: z.array(z.string()),
+  }),
+  hasPlan: z.boolean(),
+  blockedBy: z.array(z.string()),
+  blocks: z.array(z.string()),
+  branch: z
+    .object({
+      name: z.string(),
+      base: z.string().nullable(),
+      source: z.enum(["field", "comment"]),
+      setBy: z.string().nullable(),
+      setAt: z.string().nullable(),
+    })
+    .nullable(),
+  git: z
+    .object({
+      defaultBranch: z.string(),
+      baseFound: z.boolean(),
+      branchExists: z.boolean(),
+      behindBase: z.number().nullable(),
+      aheadOfDefault: z.number().nullable(),
+      behindDefault: z.number().nullable(),
+      overlappingFiles: z.array(z.string()),
+    })
+    .nullable(),
+  pullRequests: z.array(
+    z.object({
+      key: z.string(),
+      url: z.string(),
+      state: z.string().nullable(),
+      title: z.string().nullable(),
+      checks: z.object({ state: z.string(), failing: z.array(z.string()) }).nullable(),
+      fetchedAt: z.string().nullable(),
+    }),
+  ),
+  signals: z.array(
+    z.object({
+      code: z.enum(CATCHUP_SIGNAL_CODES),
+      severity: z.enum(["high", "medium", "info"]),
+      summary: z.string(),
+    }),
+  ),
+  posture: z.enum(CATCHUP_POSTURES),
+};
+
+server.registerTool(
+  "catch_up",
+  {
+    description:
+      "Read-only catch-up briefing for stale, drifted, or paused work: one ticket, an epic/parent with its open descendants, or the whole workspace. Reports linked pull-request state (merged, closed without merging, failing checks), local zero-network git drift against the default branch, overlapping files between the default branch and the ticket's worklog or branch, silent claims, worklog standing, unresolved blockers, open dependents (`blocks`, the blast radius before dropping a ticket), signals, and triage posture (`likely_done`, `review_drop`, `needs_reconcile`, `resume`, `fresh`). Never mutates tickets, git, or external providers. Same payload as `staple catchup --json`.",
+    inputSchema: {
+      ref: z
+        .string()
+        .optional()
+        .describe("Ticket or parent/epic ref to brief (omit to scan the workspace for open tickets with catch-up signals)"),
+      all: z.boolean().optional().describe("In workspace mode, include open tickets with no signals (`fresh`) too"),
+      behind: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("Minimum commits behind the default branch to flag `branch_drifted` (default 5)"),
+      ws: wsSchema,
+    },
+    outputSchema: {
+      workspace: z.string(),
+      scope: z.union([
+        z.object({ kind: z.literal("workspace") }),
+        z.object({ kind: z.literal("issue"), ref: z.string(), title: z.string() }),
+      ]),
+      asOf: z.string(),
+      behindThreshold: z.number(),
+      defaultBranch: z.string().nullable(),
+      counts: z.object({
+        total: z.number(),
+        likely_done: z.number(),
+        review_drop: z.number(),
+        needs_reconcile: z.number(),
+        resume: z.number(),
+        fresh: z.number(),
+      }),
+      entries: z.array(z.object(catchupEntryShape)),
+    },
+    annotations: {
+      title: "Catch up on stale or drifted work",
+      readOnlyHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  ({ ref, all, behind, ws }) => {
+    try {
+      const report = catchupReport(storeFor(ws), {
+        ...(ref !== undefined ? { ref } : {}),
+        ...(all !== undefined ? { all } : {}),
+        ...(behind !== undefined ? { behindThreshold: behind } : {}),
+      });
+      return { content: [{ type: "text" as const, text: catchupText(report) }], structuredContent: { ...report } };
+    } catch (error) {
+      return fail(error);
+    }
+  },
 );
 
 server.registerTool(
