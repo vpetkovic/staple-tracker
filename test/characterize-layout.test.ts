@@ -183,10 +183,10 @@ describe("a fresh repo-local `staple init`", () => {
       // 016-milestone-goals, to "17" by 017-derived-status, to "18" by
       // 018-attachments, to "19" by 019-instruction-documents, to "20" by 020-plan-fields and to
       // "21" by 021-plan-delivered, then "22" by 022-external-links, "23" by 023, "24" by
-      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold and "33" by 033-gate-recall; the TEXT
+      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold, "33" by 033-gate-recall and "34" by 034-coordination; the TEXT
       // typing is the characterization, the number
       // just tracks the migration list.
-      { key: "schema_version", value: "33" },
+      { key: "schema_version", value: "34" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "metarepo" },
     ]);
@@ -220,6 +220,7 @@ describe("a fresh repo-local `staple init`", () => {
       "index:external_links_resource_idx",
       "index:external_resources_kind_idx",
       "index:external_resources_url_idx",
+      "index:foreign_relations_producer_idx",
       "index:issues_assignee_status_idx",
       // STA-143: the partial index 006 creates over active gates — the "what
       // needs a human" query, indexed only over the handful of rows that ever
@@ -271,14 +272,19 @@ describe("a fresh repo-local `staple init`", () => {
       "index:sqlite_autoindex_external_private_cache_1",
       "index:sqlite_autoindex_external_resources_1",
       "index:sqlite_autoindex_external_resources_2",
+      "index:sqlite_autoindex_foreign_relations_1",
+      "index:sqlite_autoindex_foreign_relations_2",
       "index:sqlite_autoindex_issues_1",
       "index:sqlite_autoindex_issues_2",
       "index:sqlite_autoindex_meta_1",
+      "index:sqlite_autoindex_milestone_checkpoint_links_1",
       // 016-milestone-goals: the criterion marks' (milestone, position) primary key.
       "index:sqlite_autoindex_milestone_criterion_marks_1",
       "index:sqlite_autoindex_milestone_members_1",
       "index:sqlite_autoindex_milestone_members_2",
       "index:sqlite_autoindex_milestone_meta_1",
+      "index:sqlite_autoindex_milestone_refs_1",
+      "index:sqlite_autoindex_milestone_streams_1",
       // 030-plan-blockers: one edge per (idea, blocker).
       "index:sqlite_autoindex_plan_blockers_1",
       // 020-plan-fields: one link per (idea, issue).
@@ -336,12 +342,16 @@ describe("a fresh repo-local `staple init`", () => {
       "table:external_links",
       "table:external_private_cache",
       "table:external_resources",
+      "table:foreign_relations",
       "table:issues",
       "table:meta",
+      "table:milestone_checkpoint_links",
       // 016-milestone-goals: machine-local, never synchronized.
       "table:milestone_criterion_marks",
       "table:milestone_members",
       "table:milestone_meta",
+      "table:milestone_refs",
+      "table:milestone_streams",
       "table:plan_blockers",
       "table:plan_links",
       // 020-plan-fields: machine-local, rebuilt from the plan after every write and pull.
@@ -563,9 +573,9 @@ describe("global workspaces", () => {
       { key: "milestone_status_rederived", value: "1" },
       { key: "next_issue_number", value: "3" },
       { key: "prefix", value: "SOL" },
-      // WORKSPACE_SCHEMA_VERSION — 33 since 033-gate-recall. The hub beside it
+      // WORKSPACE_SCHEMA_VERSION — 34 since 034-coordination. The hub beside it
       // is still 8; the two databases version independently.
-      { key: "schema_version", value: "33" },
+      { key: "schema_version", value: "34" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "solo" },
     ]);

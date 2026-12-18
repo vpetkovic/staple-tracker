@@ -33,6 +33,7 @@
  * The first sync is the one moment that has the consent, the repository's state and
  * the whole local state together.
  */
+import { coordinationMilestones, milestoneOwners, milestoneCoordination, milestoneTables, readTypedEdges, relationOwners } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
 import { resourcePayload, linkPayload, stackPayload, type ResourceRow, type LinkRow } from "../integrations/link-store.js";
 import { attachmentPayload, byteSyncFor, readAttachment, readAttachmentBytes } from "../attachments.js";
@@ -299,9 +300,9 @@ export function workspaceHoldings(db: DatabaseSync): { total: number; summary: s
     issue: count("SELECT COUNT(*) AS n FROM issues"),
     comment: count("SELECT COUNT(*) AS n FROM comments"),
     documentRevision: count("SELECT COUNT(*) AS n FROM document_revisions"),
-    relation: count("SELECT COUNT(DISTINCT blocked_id) AS n FROM relations WHERE type = 'blocks'"),
+    relation: count(`SELECT COUNT(*) AS n FROM (${relationOwners})`),
     project: count("SELECT COUNT(*) AS n FROM projects"),
-    milestone: count("SELECT COUNT(*) AS n FROM milestone_meta"),
+    milestone: count(`SELECT COUNT(DISTINCT id) AS n FROM (SELECT issue_id AS id FROM milestone_meta UNION ALL ${coordinationMilestones})`),
     queue: count("SELECT CASE WHEN EXISTS (SELECT 1 FROM queue_entries) THEN 1 ELSE 0 END AS n"),
     attempt: count("SELECT COUNT(*) AS n FROM attempts"),
     attemptTransition: count("SELECT COUNT(*) AS n FROM attempt_transitions"),
@@ -620,12 +621,18 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
     .all() as Array<{ id: string }>) {
     if (!sets.has(row.id)) sets.set(row.id, []);
   }
+  // A consumer can have typed edges without any legacy blockers.
+  const typedOwners = db.prepare(`SELECT blocked_id AS id FROM relations WHERE type IN ('contract', 'may-affect')
+    UNION SELECT local_issue_id FROM foreign_relations`).all() as Array<{ id: string }>;
+  const typedSets = new Map(typedOwners.map(({ id }) => [id, readTypedEdges(db, id)]));
+  for (const id of typedSets.keys()) if (!sets.has(id)) sets.set(id, []);
   for (const [blockedId, set] of sets) {
     out.push({
       entity: "relation",
       entityId: blockedId,
       label: `blockers of ${identifierOf(db, blockedId)}`,
       payload: {
+        ...(typedSets.has(blockedId) ? { typed: typedSets.get(blockedId) } : {}),
         blockedBy: set.map((edge) => edge.blocker_id),
         // Each edge's own author and time, so no device dates them with the seed's.
         edges: Object.fromEntries(set.map((edge) => [edge.blocker_id, { createdBy: edge.created_by, createdAt: edge.created_at }])),
@@ -766,24 +773,13 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
     if (entries.length) out.push({ entity: "externalStack", entityId: row.issue_id, label: `PR stacks on ${identifierOf(db,row.issue_id)}`, payload: { entries }, actor: null, at: now });
   }
 
-  const milestoneIds = (
-    db
-      .prepare(
-        `SELECT issue_id AS id FROM milestone_meta
-          UNION SELECT milestone_id AS id FROM milestone_members
-          UNION SELECT milestone_id AS id FROM milestone_criterion_marks
-          UNION SELECT idea_id AS id FROM plan_links
-          UNION SELECT idea_id AS id FROM plan_rows
-          UNION SELECT idea_id AS id FROM plan_blockers
-          ORDER BY id`,
-      )
-      .all() as Array<{ id: string }>
-  ).map((row) => row.id);
-  for (const milestoneId of milestoneIds) {
+  const milestones = db.prepare(`${milestoneOwners} ORDER BY id`).all() as Array<{ id: string }>;
+  for (const { id: milestoneId } of milestones) {
     /**
      * An idea holds links and breakdown rows and nothing else of this entity: it is seeded as
      * those fields alone, so a receiver writes no membership or metadata row for it.
      */
+    const coordination = milestoneCoordination(db, milestoneId);
     const holdsMilestoneRows =
       db
         .prepare(
@@ -796,7 +792,7 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
         entity: "milestone",
         entityId: milestoneId,
         label: identifierOf(db, milestoneId),
-        payload: { ...links, ...planRowFields(db, milestoneId), ...planBlockerFields(db, milestoneId) },
+        payload: { ...coordination, ...links, ...planRowFields(db, milestoneId), ...planBlockerFields(db, milestoneId) },
         actor: Object.values(links).at(-1)?.linkedBy ?? null,
         at: latest(Object.values(links).map((link) => link.linkedAt), now),
       });
@@ -809,6 +805,7 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
       .prepare("SELECT issue_id, added_by, added_at, note FROM milestone_members WHERE milestone_id = ? ORDER BY rank")
       .all(milestoneId) as Array<{ issue_id: string; added_by: string; added_at: string; note: string | null }>;
     const payload: Record<string, unknown> = {
+      ...coordination,
       members: members.map((member) => member.issue_id),
       entries: entriesOf(members),
     };
@@ -1103,6 +1100,10 @@ function untouchedDefaultHorizons(db: DatabaseSync): Set<string> {
           AND NOT EXISTS (SELECT 1 FROM milestone_meta WHERE issue_id = i.id AND (target_date IS NOT NULL OR start_date IS NOT NULL))
           AND NOT EXISTS (SELECT 1 FROM issues WHERE plan_horizon_id = i.id OR parent_id = i.id)
           AND NOT EXISTS (SELECT 1 FROM milestone_members WHERE milestone_id = i.id OR issue_id = i.id)
+          AND i.source IS NULL
+          AND NOT EXISTS (SELECT 1 FROM (${coordinationMilestones}) WHERE id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM foreign_relations WHERE local_issue_id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM relations WHERE type IN ('contract', 'may-affect') AND (blocker_id = i.id OR blocked_id = i.id))
           AND NOT EXISTS (SELECT 1 FROM queue_entries WHERE issue_id = i.id)
           AND NOT EXISTS (SELECT 1 FROM comments WHERE issue_id = i.id)
           AND NOT EXISTS (SELECT 1 FROM documents WHERE issue_id = i.id)`,
@@ -1369,6 +1370,17 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
+// These collections store order in rank/position. SQL row order and null
+// columns for omitted optional fields are not changes to a person's data.
+function coordinationRows(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((row: Record<string, unknown>) => {
+    if (!row || typeof row !== "object") return canonical(row);
+    const keys = Object.keys(row).filter((key) => row[key] !== null).sort();
+    return JSON.stringify(row, keys);
+  }).sort();
+}
+
 const NOT_COMPARED = new Set(["updated_at", "normalized_title", "status_version"]);
 
 const BUILTIN_STATUS = new Map(BUILTIN_STATUS_SEED.map((status) => [status.id as string, status]));
@@ -1446,7 +1458,18 @@ function replacedValues(db: DatabaseSync, index: SurveyIndex): SeedReplaced[] {
         }
         break;
       }
+      case "relation":
       case "milestone": {
+        const owner = entity.entityId;
+        const collections = entity.entity === "relation" ? { typed: readTypedEdges(db, owner) } : milestoneCoordination(db, owner);
+        for (const [field, rows] of Object.entries(collections)) {
+          if (!rows.length || !(field in entity.state)) continue;
+          const repository = entity.state[field];
+          if (!sameList(coordinationRows(rows), coordinationRows(repository))) {
+            out.push({ entity: entity.entity, entityId: owner, label: identifierOf(db, owner), field, local: rows, repository });
+          }
+        }
+        if (entity.entity === "relation") break;
         const meta = db
           .prepare("SELECT target_date, start_date FROM milestone_meta WHERE issue_id = ?")
           .get(entity.entityId) as { target_date: string | null; start_date: string | null } | undefined;
@@ -1521,6 +1544,7 @@ interface Collections {
   readonly plan: string[];
   readonly members: Map<string, string[]>;
   readonly blockers: Map<string, string[]>;
+  readonly edges: Map<string, { createdBy: string | null; createdAt: string }>;
   /** Who added each plan and membership entry, when, and its note, keyed by issue id. */
   readonly entries: Map<string, EntryFacts>;
 }
@@ -1547,14 +1571,16 @@ function collections(db: DatabaseSync): Collections {
     entries.set(`milestone ${row.issue_id}`, { addedBy: row.added_by, addedAt: row.added_at, note: row.note });
   }
   const blockers = new Map<string, string[]>();
+  const edges: Collections["edges"] = new Map();
   for (const row of db
-    .prepare("SELECT blocked_id, blocker_id FROM relations WHERE type = 'blocks' ORDER BY blocked_id, id")
-    .all() as Array<{ blocked_id: string; blocker_id: string }>) {
+    .prepare("SELECT blocked_id, blocker_id, created_by, created_at FROM relations WHERE type = 'blocks' ORDER BY blocked_id, id")
+    .all() as Array<{ blocked_id: string; blocker_id: string; created_by: string | null; created_at: string }>) {
+    edges.set(keyOf(row.blocked_id, row.blocker_id), { createdBy: row.created_by, createdAt: row.created_at });
     const list = blockers.get(row.blocked_id) ?? [];
     list.push(row.blocker_id);
     blockers.set(row.blocked_id, list);
   }
-  return { plan, members, blockers, entries };
+  return { plan, members, blockers, entries, edges };
 }
 
 function stringList(value: unknown): string[] {
@@ -1687,7 +1713,8 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
       replayOutboxFieldWrites(db);
     }
 
-    const locals = inventory(db, now, skipped).filter(
+    const allLocal = inventory(db, now, skipped);
+    const locals = allLocal.filter(
       (local) => !local.implied && willSeed(local.entity, local.entityId),
     );
     const seededIssues = new Set(locals.filter((local) => local.entity === "issue").map((local) => local.entityId));
@@ -1695,7 +1722,7 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
     const seededKinds = locals.filter((local) => local.entity === "kind").map((local) => local.entityId);
 
     const intents: SeedIntent[] = [];
-    const tail: SeedIntent[] = [];
+    const tail = new Map<string, SeedIntent>();
     const push = (local: LocalEntity): void => {
       intents.push({
         entity: local.entity,
@@ -1855,6 +1882,19 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
      * repository's version, and is on the record in `replaced`.
      */
     if (before !== null) {
+      // A legacy device may have seeded the same owner without these fields.
+      // Publish only what the fold never received. An explicit [] or null there wins.
+      for (const { entity, entityId, payload, label } of allLocal) {
+        if (entity !== "relation" && entity !== "milestone" && entity !== "issue") continue;
+        const held = index.get(entity, entityId);
+        if (!held || held.deletedAt !== null || !isComplete(held)) continue;
+        const fields = entity === "relation" ? ["typed"] : entity === "issue" ? ["source"] : Object.keys(milestoneTables);
+        const missing = fields.filter((field) => field in payload && !(field in held.state));
+        if (!missing.length) continue;
+        const patch = Object.fromEntries(missing.map((field) => [field, payload[field]]));
+        merged.push({ entity, entityId, label });
+        tail.set(keyOf(entity, entityId), { entity, entityId, verb: "update", payload: patch, actor: null, at: now, serviceVersion: held.version });
+      }
       const mergeInto = (
         entity: "queue" | "milestone" | "relation",
         entityId: string,
@@ -1883,7 +1923,14 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
         }
         if (additions.length === 0) return;
         const payload: Record<string, unknown> = { [field]: result };
-        if (entity !== "relation") {
+        if (entity === "relation") {
+          // Retain attribution in this write. Without it every receiving device
+          // owes a separate settlement of the very same set.
+          const existing = held.state.edges;
+          const edges: Record<string, unknown> = existing && typeof existing === "object" && !Array.isArray(existing) ? { ...existing } : {};
+          for (const id of additions) edges[id] = before!.edges.get(keyOf(entityId, id));
+          payload.edges = edges;
+        } else {
           /**
            * Who added each entry, when, and its note travel beside the list
            * (`apply.ts`, `entryFor`): the repository's for its own entries, this device's
@@ -1903,8 +1950,12 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
           payload.entries = entries;
         }
         applyToDatabase(db, { entity, entityId, verb, payload, actor: null, deviceId: null, at: now, opId: null });
-        merged.push({ entity, entityId, label });
-        tail.push({ entity, entityId, verb, payload, actor: null, at: now, serviceVersion: held.version });
+        // One version increment per owner. Two writes based on held.version would
+        // contest each other on peers even though they came from the same join.
+        const key = keyOf(entity, entityId);
+        const coordination = tail.get(key);
+        if (!coordination) merged.push({ entity, entityId, label });
+        tail.set(key, { entity, entityId, verb, payload: { ...coordination?.payload, ...payload }, actor: null, at: now, serviceVersion: held.version });
       };
       mergeInto("queue", QUEUE_PLAN_ID, "order", "replace", before.plan, "the plan");
       for (const [milestoneId, members] of before.members) {
@@ -1914,7 +1965,7 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
         mergeInto("relation", blockedId, "blockedBy", "update", blockers, `blockers of ${identifierOf(db, blockedId)}`);
       }
     }
-    intents.push(...tail);
+    intents.push(...tail.values());
 
     /**
      * The service refuses a payload above `maxOpBytes`, and refuses it for the whole

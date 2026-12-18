@@ -58,6 +58,7 @@ import { noteRemoval, readConnection } from "./connection.js";
 import { refreshMembersCacheBestEffort } from "./members.js";
 import { credentialStoreFor } from "./credential-store.js";
 import { parseEndpoint, type CloudEndpoint } from "./endpoint.js";
+import { coordinationPayload } from "./coordination-fields.js";
 import { ReferentMissing, applyToDatabase, bumpEntityVersion, refreshedIssuePayload } from "./apply.js";
 import { carryIdentifierMovesToHub } from "../hub-follow.js";
 import { closeSettledIdentifierConflicts, settleOwedClaims } from "./claims.js";
@@ -1652,7 +1653,9 @@ function applyPage(
     trackPulledMoves(db, moves, ops, localDeviceId);
     const deferred: RemoteOperation[] = [];
 
-    for (const op of ops) {
+    for (const raw of ops) {
+      const payload = coordinationPayload(raw.entity, raw.entityId, raw.payload);
+      const op = payload === raw.payload ? raw : { ...raw, payload };
       const outcome = applyOne(db, journal, op, localDeviceId);
       if (outcome === "deferred") deferred.push(op);
       else if (outcome === "skipped") skipped += 1;

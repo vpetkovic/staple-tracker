@@ -112,3 +112,24 @@ it("confirms only the first matching revision body", () => {
   placer.absorbBody(candidates[0]!.key, { body, author: "alice" });
   expect(placer.place(row, payload)).toEqual({ row: null });
 });
+
+it("keeps the last valid coordination value and its provenance in both folds", async () => {
+  await seedRepo();
+  const typed = [{ issueId: "producer", type: "contract", createdBy: "sam", createdAt: "2026-10-02" }];
+  await insertOps(env.DB, REPO, [
+    op(1, "relation", "consumer", "update", { typed, blockedBy: [] }),
+    op(2, "relation", "consumer", "update", { typed: [...typed, ...typed], blockedBy: ["later"] }),
+    op(3, "milestone", "goal", "update", { refs: [], future: 1 }),
+    op(4, "milestone", "goal", "update", { refs: [{}], future: 2 }),
+    op(5, "issue", "producer", "update", { source: { kind: "manual" } }),
+    op(6, "issue", "producer", "update", { source: 10 }),
+  ]);
+  await advanceFold(env, REPO, 1, 6, { budget: { remaining: 100 } });
+  const page = await foldedPage(env, REPO, 1, 6, "", 100);
+  expect(page.entities).toEqual((await foldLog(env, REPO, 1, 6)).entities);
+  expect(page.entities.find(e => e.entity === "relation")).toMatchObject({
+    state: { typed, blockedBy: [] }, fieldWrites: { typed: { seq: 1 } },
+  });
+  expect(page.entities.find(e => e.entity === "milestone")!.state).toEqual({ refs: [], future: 2 });
+  expect(page.entities.find(e => e.entity === "issue")!.state).toMatchObject({ source: { kind: "manual" } });
+});

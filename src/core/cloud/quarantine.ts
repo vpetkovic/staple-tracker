@@ -22,6 +22,7 @@
  *
  * `staple cloud status` and `staple doctor` say how many are waiting, and on what.
  */
+import { holdsCollection } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
 import { nowIso } from "../types.js";
 import { ReferentMissing } from "./apply.js";
@@ -319,17 +320,8 @@ function entityHeld(db: DatabaseSync, entity: string, entityId: string): boolean
     case "kind":
       return hit("SELECT 1 FROM workspace_kinds WHERE id = ?", entityId);
     case "relation":
-      return hit("SELECT 1 FROM relations WHERE blocked_id = ? AND type = 'blocks'", entityId);
     case "milestone":
-      return hit(
-        "SELECT 1 FROM milestone_meta WHERE issue_id = ? UNION SELECT 1 FROM milestone_members WHERE milestone_id = ? UNION SELECT 1 FROM milestone_criterion_marks WHERE milestone_id = ? UNION SELECT 1 FROM plan_links WHERE idea_id = ? UNION SELECT 1 FROM plan_rows WHERE idea_id = ? UNION SELECT 1 FROM plan_blockers WHERE idea_id = ?",
-        entityId,
-        entityId,
-        entityId,
-        entityId,
-        entityId,
-        entityId,
-      );
+      return holdsCollection(db, entity, entityId);
     case "attempt":
       return hit("SELECT 1 FROM attempts WHERE id = ?", entityId);
     case "attemptTransition":
