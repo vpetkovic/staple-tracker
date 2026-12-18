@@ -945,6 +945,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // Full-text search: the ids whose written words match, for the toolbar.
       "/api/search",
       "/api/settings",
+      "/api/source",
+      "/api/source-repositories",
       "/api/timing/quality",
     ]);
   });

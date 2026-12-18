@@ -1,3 +1,4 @@
+import { contractHolds } from "./coordination/resolver.js";
 import { blockerFacts } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
 import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
@@ -417,6 +418,7 @@ export interface IssueFilters {
  */
 export type InboxEntry = Issue & {
   unresolvedBlockers: string[];
+  contractHolds?: string[];
   queuedBy: QueuedBy | null;
   gate: IssueGate | null;
   /**
@@ -5872,6 +5874,10 @@ export class WorkspaceStore {
           if (!assigneeAfter) {
             throw new StapleError("validation", `${statusAfter} requires an assignee`);
           }
+          if (!row.checkout_agent && categoryBefore !== "active") {
+            const contracts = contractHolds(this, [row.id]).get(row.id);
+            if (contracts) throw new StapleError("validation", contracts.map(hold => hold.reason).join(" · "), { contracts });
+          }
           const unresolved = this.unresolvedBlockersOf(row.id);
           if (unresolved.length > 0) {
             throw new StapleError(
@@ -8213,6 +8219,11 @@ export class WorkspaceStore {
       const crossHeld = holdingCrossBlockers(this.crossBlockers().get(row.identifier) ?? []);
       // Here a fresh claim only: work someone holds, or a status checkout refuses, is answered below.
       const freshClaim = row.checkout_agent === null && expected.includes(row.status);
+      const contracts = (expected.includes(row.status) || (row.checkout_agent !== null && stealIfIdleSeconds !== undefined))
+        ? contractHolds(this, [row.id]).get(row.id) : undefined;
+      if (contracts && overrideReason === undefined) {
+        throw new StapleError("conflict", contracts.map(hold => hold.reason).join(" · "), { contracts, heldBy: row.checkout_agent });
+      }
       if (freshClaim && crossHeld.length > 0 && overrideReason === undefined) {
         throw new StapleError(
           "conflict",
@@ -8275,6 +8286,11 @@ export class WorkspaceStore {
        */
       const emitOverride = (): void => {
         if (overrideReason === undefined) return;
+        if (contracts) {
+          this.emitEvent({ kind: "contract_overridden", actor: agent, issueId: row.id,
+            payload: { identifier: row.identifier, contracts, reason: overrideReason } });
+          if (!crossHeld.length && !order?.expected.length) return;
+        }
         if (crossHeld.length > 0) {
           this.emitEvent({
             kind: "cross_blocker_overridden",
@@ -9323,6 +9339,7 @@ export class WorkspaceStore {
       : { items: this.listIssues(filters), hasMore: false };
     const ids = items.map((i) => i.id);
     const blockersByIssue = this.unresolvedBlockersFor(ids);
+    const contracts = contractHolds(this, ids);
     const queuedByIssue = this.queuedByFor(ids);
     const gatesByIssue = this.gateFor(ids);
     /**
@@ -9378,6 +9395,7 @@ export class WorkspaceStore {
       const entry: InboxEntry = {
         ...issue,
         unresolvedBlockers: unresolved,
+        ...(!issue.checkoutAgent && contracts.has(issue.id) ? { contractHolds: contracts.get(issue.id)!.map(hold => hold.reason) } : {}),
         queuedBy: queuedByIssue.get(issue.id) ?? null,
         gate: gatesByIssue.get(issue.id) ?? null,
         position: row?.position ?? null,
@@ -9396,7 +9414,7 @@ export class WorkspaceStore {
        */
       const category = this.categoryOf(issue.status);
       if (entry.queuedBy || category === "gated") queued.push(entry);
-      else if (issue.pickupHold || category === "blocked" || unresolved.length > 0) blocked.push(entry);
+      else if (issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
       else ready.push(entry);
     }
     // Stable by construction: equal ranks fall back to the index `issuesQuery`

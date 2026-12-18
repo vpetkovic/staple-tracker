@@ -9,6 +9,7 @@ import { configuredHumanName } from "./mcp-view-actions.js";
  * Ships as the `staple` bin of the `staple-cli` npm package (`npx staple-cli`);
  * contributors run it from source with `npm run staple -- <command> [...args]`.
  */
+import { contractHolds } from "./core/coordination/resolver.js";
 import { parseArgs } from "node:util";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readStdinToEnd } from "./onboarding/prompts.js";
@@ -1270,6 +1271,13 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   wait <ref> [--timeout S] [--interval MS]
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
+  source set <ref> --name <name> --kind paths|tags|outcome|manual
+              For paths, pass --repo <remote> and repeat --path <pattern>.
+              For tags, pass --repo <remote> --pattern <pattern> [--next-release <tag>].
+              Updates preserve the existing agreement or revocation.
+  source show <ref>                     show the agreement and who uses it
+  contract agree <ref>                  agree the declared source, or supply source set options
+  contract revoke <ref> -m <reason>     hold new work again and notify claimants
   link <blocker> <blocked>              cross-workspace dependency (identifiers, via hub)
   link <producer> <consumer> --type blocks|contract|may-affect
                                         sync a dependency in the consumer workspace
@@ -2628,6 +2636,7 @@ async function main() {
           ...holdingCrossBlockers(store.crossBlockers().get(issue.identifier) ?? []).map((b) => b.identifier),
         ];
         const finished = store.isResolvedStatus(issue.status);
+        const contracts = issue.checkoutAgent ? [] : contractHolds(store, [issue.id]).get(issue.id) ?? [];
         /**
          * A gate is a human gate, so it counts here exactly as `blocked` does
          * (STA-143). Both halves matter: a PARKED parent is not ready — that is
@@ -2647,7 +2656,8 @@ async function main() {
           unresolvedBlockers,
           queuedBy,
           reason: finished ? "finished" : "ready",
-          ready: finished || (!parked && queuedBy === null && unresolvedBlockers.length === 0),
+          contracts,
+          ready: finished || (!parked && queuedBy === null && unresolvedBlockers.length === 0 && !contracts.length),
         };
       };
       // data_version only moves when another connection commits — an idle tick
@@ -2665,7 +2675,8 @@ async function main() {
         }
         sleep(deadline === undefined ? intervalMs : Math.min(intervalMs, deadline - Date.now()));
         const version = tolerateLock(() => dataVersion(store.db));
-        if (version === undefined || version === lastVersion) continue;
+        // Agreement may change in another database without a local commit.
+        if (version === undefined || (version === lastVersion && !snapshot.contracts.length)) continue;
         const next = tolerateLock(probe);
         if (next === undefined) continue;
         lastVersion = version;
@@ -2684,11 +2695,12 @@ async function main() {
           : "";
         const envelope = {
           code: "timeout",
-          message: `Timed out after ${timeoutMs! / 1000}s waiting for ${snapshot.issue.identifier} (${snapshot.issue.status})${blockers.length ? `; unresolved blockers: ${blockers.join(", ")}` : ""}${gateWhy}${holdWhy}`,
+          message: `Timed out after ${timeoutMs! / 1000}s waiting for ${snapshot.issue.identifier} (${snapshot.issue.status})${blockers.length ? `; unresolved blockers: ${blockers.join(", ")}` : ""}${gateWhy}${holdWhy}${snapshot.contracts.map(hold => " · " + hold.reason).join("")}`,
           detail: {
             identifier: snapshot.issue.identifier,
             status: snapshot.issue.status,
             unresolvedBlockers: blockers,
+            ...(snapshot.contracts.length ? { contracts: snapshot.contracts } : {}),
             queuedBy: snapshot.queuedBy,
             ...(hold ? { pickupHold: hold } : {}),
             waitedMs,
@@ -2720,6 +2732,45 @@ async function main() {
       break;
     }
 
+    case "source":
+    case "contract": {
+      const { editSource, sourceView } = await import("./core/sources.js");
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, name: { type: "string" }, kind: { type: "string" }, repo: { type: "string" },
+        path: { type: "string", multiple: true }, pattern: { type: "string" }, "next-release": { type: "string" },
+        reason: { type: "string", short: "m" },
+      } });
+      const [action, ref] = positionals;
+      const allowed = command === "source" ? ["set", "show"] : ["agree", "revoke"];
+      if (!action || !allowed.includes(action) || !ref?.trim() || positionals.length !== 2) {
+        throw new StapleError("validation", `Use staple ${command} ${allowed.join("|")} <ref>.`);
+      }
+      const fields = { name: values.name, kind: values.kind, repository: values.repo, paths: values.path,
+        pattern: values.pattern, nextRelease: values["next-release"] };
+      const definition = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+      const supplied = Object.keys(definition).length > 0;
+      if ((supplied && (action === "show" || action === "revoke")) || (values.reason !== undefined && action !== "revoke")) {
+        throw new StapleError("validation", "Source options apply to set and agree. Only revoke accepts a reason.");
+      }
+      const { store } = getStore(values);
+      const result = action === "show" ? sourceView(store, ref) : editSource(store, ref, {
+        action, ...(supplied ? { definition } : {}), ...(action === "revoke" ? { reason: values.reason } : {}),
+      }, agentName());
+      if (values.json) outJson(result);
+      else {
+        const source = result.source;
+        console.log(`${result.identifier} · ${source?.definition.name ?? result.title} · ${result.state[0]!.toUpperCase() + result.state.slice(1)}`);
+        if (source) {
+          const def = source.definition;
+          console.log([def.kind, ...("repository" in def ? [def.repository, ...(def.kind === "paths" ? def.paths : [def.pattern, def.nextRelease])] : [])].filter(Boolean).join(" · "));
+          if (source.agreement) console.log(`Agreed by ${source.agreement.by} · ${source.agreement.at}`);
+          if (source.revocation) console.log(`Revoked by ${source.revocation.by} · ${source.revocation.at} · ${source.revocation.reason}`);
+        }
+        console.log(`Used by ${result.usedBy.length}`);
+        for (const item of result.usedBy) console.log(`  ${item.identifier}  ${item.title} · ${item.workspace} · ${item.status}`);
+      }
+      break;
+    }
     case "link": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
         ...common, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
@@ -2945,7 +2996,7 @@ async function main() {
             ? `on hold for ${issue.pickupHold.owner}: ${issue.pickupHold.action}`
             : issue.unresolvedBlockers.length > 0
               ? `waiting on ${issue.unresolvedBlockers.join(", ")}`
-              : borrowed || `${issue.unblockOwner ?? "?"} must ${issue.unblockAction ?? "act"}`;
+              : issue.contractHolds?.join(" · ") || borrowed || `${issue.unblockOwner ?? "?"} must ${issue.unblockAction ?? "act"}`;
           console.log(`  ${line(issue, `  [${why}]`)}`);
         }
       }

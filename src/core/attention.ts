@@ -43,6 +43,7 @@
  * person dismisses it. A dismissal is an `attention_dismissed` event naming the row's key, a
  * local fact like the `cross_blockers_resolved` event it answers.
  */
+import { contractHolds } from "./coordination/resolver.js";
 import { pendingReports, type IncomingReport } from "./integrations/issue-inbox.js";
 import { InboxRecords } from "./integrations/issue-inbox-store.js";
 import { storedMapping } from "./integrations/mapping.js";
@@ -501,6 +502,28 @@ export const ATTENTION_KINDS = [
             },
           ];
         });
+    },
+  },
+  {
+    kind: "contract_withdrawn",
+    label: "Contract agreements withdrawn",
+    dismissible: false,
+    collect: (context) => {
+      const active = context.issues.filter(issue => issue.checkoutAgent);
+      const contracts = contractHolds(context.store, active.map(issue => issue.id));
+      const rows: RowDraft[] = [];
+      for (const issue of active) {
+        for (const hold of contracts.get(issue.id) ?? []) {
+          if (hold.state !== "revoked" && hold.state !== "cancelled") continue;
+          rows.push({
+            id: [issue.id, hold.workspace, hold.producer].join("/"), ref: issue.identifier, title: issue.title,
+            detail: hold.reason + " · " + issue.checkoutAgent + " keeps the claim",
+            since: hold.since ?? issue.updatedAt,
+            action: { verb: "open", label: "Open", command: `staple show ${issue.identifier} ${ws(context)}` },
+          });
+        }
+      }
+      return rows;
     },
   },
   {

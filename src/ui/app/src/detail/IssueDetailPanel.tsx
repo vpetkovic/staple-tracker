@@ -1,3 +1,4 @@
+import { SourceCard } from "./SourceCard";
 import { BranchDiscoveryNote } from "@/integrations/BranchDiscoveryNote";
 import { ExternalLinkAdd, ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
 import { ideaPlanHref } from "./PlannedIdeaLinks";
@@ -645,6 +646,7 @@ export function DetailContent({
             </div>
           )}
         </StatusLine>
+        <SourceCard detail={detail} />
 
         {/* Where it came from: the idea and row Scaffold made it from, the ticket that sparked it. */}
         <ProvenanceChips detail={detail} className="mt-3" />

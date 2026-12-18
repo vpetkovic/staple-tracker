@@ -1260,7 +1260,12 @@ export interface AgentSession {
   usage: { tokens: number | null; cost: { amount: number; currency: string } | null; observedAt: string } | null;
 }
 
+export type ProducerView = ReturnType<typeof import("../../../../core/sources.js").sourceView>;
+export type SourceDefinition = NonNullable<ProducerView["source"]>["definition"];
+
 export interface IssueDetail {
+  producer?: ProducerView;
+  contractHolds?: import("../../../../core/coordination/resolver.js").ContractHold[];
   agentSession?: AgentSession;
   /** First worker checkout on a finished leaf. Absent on older servers. */
   predictionsAtStart?: { estimateSeconds: number | null; forecastSeconds: number | null };

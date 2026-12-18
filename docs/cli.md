@@ -154,6 +154,34 @@ Guides: [Plans become tickets](plans-to-tickets.md),
 | `staple block <ref> --owner O --action TEXT` | Mark a ticket blocked on a person, saying who and what. Both flags are required and non-blank; a missing or blank one is refused (exit 2) and nothing is written. There is no partial update: re-run `block` with both to change the descriptor. |
 | `staple link <blocker> <blocked>` | Make a ticket wait on a ticket in another repository. |
 
+### Producer contracts
+
+With **Cross-workspace coordination** enabled in Labs, a contract lets a
+consumer start as soon as the producer records agreement. The producer can
+still be in progress. Use the producer workspace for source changes and
+the consumer workspace for the link.
+
+```sh
+staple link API-4 APP-7 --type contract --ws app
+staple source set API-4 --ws api --name "Equipment API" --kind paths --repo github.com/example/equipment --path 'schemas/**'
+staple contract agree API-4 --ws api
+staple source show API-4 --ws api
+staple contract revoke API-4 --ws api -m "The schema needs a compatibility review"
+```
+
+Repeat `--path` for multiple paths. For releases, use `--kind tags --repo <remote>
+--pattern 'v*'` with an optional `--next-release v2`. The `outcome` and `manual`
+kinds require only a name. You can also give the source options to
+`contract agree` to declare and agree in one step. Updating with `source set`
+preserves agreement status. These commands record the definition and decision
+without reading revisions.
+
+`source show` lists consumers visible on this computer. Revoking the agreement
+or cancelling the producer holds new pickups again. Current claimants keep
+their work and see an Inbox notice. An unavailable producer or disputed source
+also holds pickup. Switching off the experiment disables edits and leaves
+existing contracts in effect.
+
 ### Approval gates
 
 Guide: [Approval gates](approval-gates.md).

@@ -108,6 +108,7 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
+import { trackedFields } from "./narration.js";
 import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
 import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
@@ -340,6 +341,11 @@ function readField(
       return row ? { present: true, value: resourcePayload(row)[name === "updated_at" ? "updatedAt" : name] } : { present: false, value: null };
     }
     case "issue":
+      if (name === "source") {
+        // The coordination wire accepts an object, never the SQLite JSON text.
+        const held = scalar("issues", "id", name);
+        return typeof held.value === "string" ? { present: true, value: decodeValue(held.value) } : held;
+      }
       return scalar("issues", "id", name);
     case "comment":
       return scalar("comments", "id", name);
@@ -438,6 +444,8 @@ function resolutionPayload(entity: string, field: string, value: unknown): Recor
     const { typed, blockedBy, edges } = value as Record<string, unknown>;
     return Array.isArray(typed) && Array.isArray(blockedBy) ? { typed, blockedBy, edges } : {};
   }
+  // Conflicts created before source editing held the local side as SQLite text.
+  if (entity === "issue" && field === "source" && typeof value === "string") return { source: decodeValue(value) };
   return { [wireKey(field)]: value };
 }
 
@@ -738,7 +746,7 @@ export function screenForConflicts(
   if (op.verb === "renumber" && op.actor === "staple") return input;
 
   const version = entityVersion(db, op.entity, op.entityId);
-  const bases = op.entity === "milestone" ? op.payload.collectionBases : null;
+  const bases = trackedFields(op.entity).length ? op.payload.collectionBases : null;
   const kept = op.baseVersion >= version && !bases ? input : contest(db, op, op.baseVersion, localDeviceId);
 
   /**
@@ -840,11 +848,11 @@ function contest(
 
   /** Canonical field name -> the newest write of it this device holds. */
   const localWrites = localFieldWrites(db, op.entity, op.entityId, baseVersion);
-  const bases = op.entity === "milestone" ? op.payload.collectionBases : null;
+  const bases = trackedFields(op.entity).length ? op.payload.collectionBases : null;
   const observed = new Set<string>();
   if (bases && typeof bases === "object") {
     const held = localFieldWrites(db, op.entity, op.entityId, 0);
-    for (const field of ["members", "refs", "streams", "checkpointLinks"]) {
+    for (const field of trackedFields(op.entity)) {
       if (!(field in op.payload) || !Object.hasOwn(bases, field)) continue;
       const previous = (bases as Record<string, unknown>)[field];
       if (previous !== null && typeof previous !== "string") continue;
@@ -966,7 +974,7 @@ function contest(
     const side = localWrites.get(named.name);
     if (!side) continue;
     // Older writers omit collectionBases. A sender still cannot race its own earlier edit.
-    if (op.entity === "milestone" && ["members", "refs", "streams", "checkpointLinks"].includes(named.name) && side.deviceId === op.deviceId) continue;
+    if (trackedFields(op.entity).includes(named.name) && side.deviceId === op.deviceId) continue;
 
     const local = readField(db, op.entity, op.entityId, named.name);
     if (!local.present) continue;
@@ -1478,6 +1486,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     // A setting record from before the value was unwrapped holds the envelope; write the value.
     const chosen = conflict.entity === "setting" ? settingValueOf(chooseValue(conflict, request)) : chooseValue(conflict, request);
     if (conflict.entity === "setting") assertPersonOnlyChoice(conflict.entityId, chosen, request.person);
+    if (conflict.entity === "issue" && conflict.field === "source" && request.choice === "custom") {
+      throw new StapleError("validation", "Choose the local or remote source, then edit its agreement.");
+    }
     if (conflict.entity === "relation" && conflict.field === "gates" && request.choice === "custom") {
       throw new StapleError("validation", "Choose the local or remote dependency set, then edit individual relations.");
     }
