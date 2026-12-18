@@ -1316,6 +1316,12 @@ Milestones
               judge criterion n: E is a ticket (ABC-12, counts while done), a
               document (ABC-12:plan) or text; --met needs evidence. --follow-up
               (unmet only) files a ticket through your live goal run, capped
+              With coordination on, ticket evidence can be in any workspace.
+  milestone checkpoint add|rm <milestone> <n|id> <ticket> [--base N]
+  milestone checkpoint relink <milestone> <n> <ticket> --from <old-id>
+              Verified with links follow a checkpoint when it moves. After a
+              reword, choose its replacement. Use milestone show --json for
+              saved IDs. Offline, use the issue ID and optional --repository-id.
   milestone add <milestone> <ref> [--reference|--before R|--after R|--at N] [--base N] [-m note]
   milestone rm <milestone> <ref> [--reference] [--base N]
               With coordination enabled, another workspace's ticket is added by

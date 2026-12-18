@@ -73,7 +73,9 @@ import { detailsOpenByDefault, loadDetailsOpen, saveDetailsOpen } from "./detail
 import { liveWorkOf } from "./feature-work-model";
 import { localDay } from "./feature-timeline-model";
 import { openQuestions } from "./feature-overview-model";
-import { behindNotice, lookupIn, memberFacts, milestoneBandExtras, milestoneDisclosure, reverifyCheckpoints, waitingMembers, type Disclosure } from "./milestone-model";
+import { dayLabel } from "@/views/plan/plan-model";
+import { CheckpointPopover } from "./milestone/CheckpointPopover";
+import { checkpointLines, behindNotice, lookupIn, memberFacts, milestoneBandExtras, milestoneDisclosure, reverifyCheckpoints, waitingMembers, type Disclosure } from "./milestone-model";
 import { BUTTON_TAP, ICON_TAP, IDENTIFIERS_LINE, LINE_TAP } from "./record-taps";
 import "./record.css";
 
@@ -292,7 +294,9 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
     const view = kind === "milestone" ? detail.milestonePlan : null;
     if (!view) return null;
     const disclosure = milestoneDisclosure(view, detail.workspace);
-    return { disclosure, waiting: waitingMembers(memberFacts(view, detail.workspace, lookupIn(rows), statusCategory)) };
+    const members = memberFacts(view, detail.workspace, lookupIn(rows), statusCategory);
+    const lines = checkpointLines(view, disclosure, members, iso => dayLabel(iso.slice(0, 10), false));
+    return { disclosure, lines, waiting: waitingMembers(members) };
   }, [kind, detail.milestonePlan, detail.workspace, rows]);
   const today = localDay();
   const bandWork = useMemo(() => (live ? { tickets: live, openQuestions: openQuestions(detail).length } : undefined), [live, detail]);
@@ -347,7 +351,12 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
           </div>
         </div>
         <div className="flex min-h-11 items-center overflow-x-auto" data-record-row="track">
-          {kind === "feature" ? <StateTrack model={featureTrack(detail, statusCategory)} onTab={selectTab} tabLabels={tabLabels} /> : <CheckpointTrack model={checkpointTrack(detail, coordination ? reverifyCheckpoints(coordination.disclosure) : undefined)} />}
+          {kind === "feature" ? <StateTrack model={featureTrack(detail, statusCategory)} onTab={selectTab} tabLabels={tabLabels} /> : <CheckpointTrack
+            model={checkpointTrack(detail, coordination ? reverifyCheckpoints(coordination.disclosure) : undefined)}
+            wrap={coordination && detail.milestonePlan?.goal.criteria[0]?.criterionId ? (position, button) => (
+              <CheckpointPopover view={detail.milestonePlan!} line={coordination.lines[position - 1]!} workspace={detail.workspace}>{button}</CheckpointPopover>
+            ) : undefined}
+          />}
         </div>
       </header>
 

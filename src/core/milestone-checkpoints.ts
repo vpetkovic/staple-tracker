@@ -1,0 +1,127 @@
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import { stapleHome } from "../config/home.js";
+import { milestoneCheckpointLinks } from "./cloud/coordination.js";
+import { withHub } from "./hub-read.js";
+import { parseIdentifier } from "./ids.js";
+import type { TicketCitation } from "./milestone-goal.js";
+import { readStoredRepositoryId } from "./repo-identity.js";
+import type { WorkspaceStore } from "./store.js";
+import { StapleError, type Issue } from "./types.js";
+import { foreignTicket, readRegistered } from "./workspace-tickets.js";
+
+type Link = ReturnType<typeof milestoneCheckpointLinks>[number];
+const text = z.string().trim().min(1);
+const target = z.union([text, z.number().int().positive()]);
+const edit = z.object({
+  action: z.enum(["add", "rm", "relink"]), checkpoint: target, ticket: text,
+  repositoryId: text.optional(), from: text.optional(), baseRevision: z.number().int().nonnegative().optional(),
+}).strict();
+
+export function checkpointEdit(value: unknown) {
+  const parsed = edit.safeParse(value);
+  if (!parsed.success || (parsed.data.action === "relink") !== !!parsed.data.from || (parsed.data.action === "add" && parsed.data.repositoryId)) {
+    throw new StapleError("validation", "Choose add, rm or relink, a checkpoint and a ticket. Supply the previous checkpoint ID only for relink.");
+  }
+  return parsed.data;
+}
+
+// Criteria are a list of strings on older devices. Derive the same identity
+// before any device writes a link, without writing on reads. Rewording deliberately
+// invalidates the old identity. Equal strings are distinguished by occurrence.
+export function checkpointIds(owner: string, criteria: readonly string[]) {
+  const seen = new Map<string, number>();
+  return criteria.map(words => {
+    const ordinal = (seen.get(words) ?? 0) + 1;
+    seen.set(words, ordinal);
+    return "cp-" + createHash("sha256").update(JSON.stringify([owner, words, ordinal])).digest("hex");
+  });
+}
+
+function placement(row: Link, words: readonly string[], ids: string[]) {
+  const index = ids.indexOf(row.criterionId);
+  if (index >= 0 && words[index] === row.criterionText) return index + 1;
+  // A removed occurrence must not attach itself to a remaining duplicate.
+  if (/^cp-[a-f0-9]{64}$/.test(row.criterionId)) return null;
+  const candidates = words.flatMap((word, i) => word === row.criterionText ? [i + 1] : []);
+  return candidates.length === 1 ? candidates[0]! : candidates.includes(row.position) ? row.position : null;
+}
+
+export function checkpointTicket(store: WorkspaceStore, ref: string, change: "link" | "checkpoint" = "link") {
+  const prefix = parseIdentifier(ref.replace(/\+\d+$/, ""))?.prefix;
+  if (prefix && prefix !== store.prefix) return foreignTicket(prefix, ref, change);
+  const repositoryId = readStoredRepositoryId(store.db);
+  if (!repositoryId) throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
+  const issue = store.writeTarget(ref);
+  return { repositoryId, issueId: issue.id, identifier: issue.identifier, kind: issue.kind };
+}
+
+/** Read the ticket and status category in its own verified workspace. Never
+ * fall back to a saved number when another ticket may have taken it. */
+export function checkpointFact(store: WorkspaceStore, ticket: TicketCitation, since?: string) {
+  function read(db: DatabaseSync, workspace: string) {
+    const row = db.prepare(`SELECT i.identifier, i.title, i.status, s.category FROM issues i
+      LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ?`).get(ticket.issueId) as
+      { identifier: string; title: string; status: string; category: string } | undefined;
+    const done = row?.category === "done";
+    const lapsed = !!since && !done && (!row || !!db.prepare(`SELECT 1 FROM events e
+      JOIN workspace_statuses s ON s.id = json_extract(e.payload, '$.from')
+      WHERE e.issue_id = ? AND e.kind = 'status_changed' AND e.created_at > ? AND s.category = 'done' LIMIT 1`).get(ticket.issueId, since));
+    return { workspace, identifier: row?.identifier ?? ticket.identifier, title: row?.title ?? null,
+      status: row?.status ?? null, done, lapsed, unavailable: row ? null : "Ticket not found" };
+  }
+  if (ticket.repositoryId === readStoredRepositoryId(store.db)) return read(store.db, store.slug);
+  return withHub(stapleHome(), null, hub => readRegistered(hub, "repository_id", ticket.repositoryId, (db, row) => read(db, row.slug)))
+    ?? { workspace: null, identifier: ticket.identifier, title: null, status: null, done: false, lapsed: false, unavailable: "Not on this computer" };
+}
+
+export function checkpointViews(store: WorkspaceStore, owner: string, words: string[], links: Link[]) {
+  const ids = checkpointIds(owner, words);
+  return links.map(link => {
+    const checkpoint = placement(link, words, ids);
+    const { lapsed, ...fact } = checkpointFact(store, link);
+    return { ...link, ...fact, checkpoint, problem: checkpoint === null ? "Checkpoint changed, relink" : null };
+  });
+}
+
+export function editedCheckpoints(store: WorkspaceStore, owner: Issue, request: ReturnType<typeof checkpointEdit>, actor: string, at: string) {
+  const rows = milestoneCheckpointLinks(store.db, owner.id);
+  const words = owner.acceptanceCriteria ?? [];
+  const ids = checkpointIds(owner.id, words);
+  const { action, checkpoint, ticket, repositoryId } = request;
+  const position = typeof checkpoint === "number" ? checkpoint : ids.indexOf(checkpoint) + 1;
+  const criterionId = ids[position - 1];
+  const assigned = (row: Link) => placement(row, words, ids);
+  if (!criterionId && !(action === "rm" && typeof checkpoint === "string")) {
+    throw new StapleError("validation", "Checkpoint changed, relink. Choose a current checkpoint.");
+  }
+  let retained = rows;
+  let target: TicketCitation;
+  if (action !== "add") {
+    const candidates = rows.filter(row => action === "relink" ? row.criterionId === request.from
+      : row.criterionId === checkpoint || assigned(row) === position);
+    const matches = candidates.filter(row => row.issueId === ticket && (!repositoryId || repositoryId === row.repositoryId));
+    if (!matches.length && !repositoryId && parseIdentifier(ticket.replace(/\+\d+$/, ""))) {
+      const current = checkpointTicket(store, ticket, "checkpoint");
+      matches.push(...candidates.filter(row => row.issueId === current.issueId && row.repositoryId === current.repositoryId));
+    }
+    if (matches.length > 1) throw new StapleError("conflict", "Several workspaces match. Supply the repository ID and saved issue ID.");
+    const prior = matches[0];
+    if (!prior) throw new StapleError("not_found", "No matching checkpoint link. Use the saved issue ID when the workspace is offline.");
+    retained = rows.filter(row => row !== prior);
+    if (action === "rm") return retained;
+    if (assigned(prior) !== null) throw new StapleError("validation", "Only a changed checkpoint needs relinking.");
+    target = prior;
+  } else {
+    const issue = checkpointTicket(store, ticket);
+    if (issue.kind === "idea" || issue.kind === "milestone") throw new StapleError("validation", "Choose a ticket to verify with this checkpoint.");
+    target = issue;
+  }
+  const { issueId, identifier } = target;
+  if (retained.some(row => assigned(row) === position && row.repositoryId === target.repositoryId && row.issueId === issueId)) {
+    return action === "add" ? null : retained;
+  }
+  return [...retained, { criterionId: criterionId!, criterionText: words[position - 1]!, position, repositoryId: target.repositoryId,
+    issueId, identifier, addedBy: actor, addedAt: at }];
+}

@@ -14,6 +14,7 @@
  * What a part shows, and when, is `milestone-model.ts`. Everything is read from the milestone the
  * page loaded and the task list's rows; nothing is invented.
  */
+import { ChangedCheckpoint, CheckpointPopover } from "./CheckpointPopover";
 import { AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { StatusIcon } from "@/components/task-list";
@@ -99,7 +100,7 @@ export function MilestoneOverviewTab({ detail }: TabProps) {
         {disclosure.shows.sources ? <Sources disclosure={disclosure} /> : null}
       </div>
       <div className="flex w-full shrink-0 flex-col gap-6 lg:w-[340px]">
-        <Checkpoints lines={checkpoints} met={view.goal.counts.met} />
+        <Checkpoints lines={checkpoints} view={view} workspace={detail.workspace} />
         <section data-milestone-pace="">
           <SectionTitle>Pace</SectionTitle>
           <p className="m-0 text-body text-text-secondary">{view.goal.pace.message}</p>
@@ -242,7 +243,8 @@ function ConsumerList({ source }: { source: Disclosure["sources"][number] }) {
 }
 
 /** "Checkpoints": each with its marker, its text and one evidence line. */
-function Checkpoints({ lines, met }: { lines: CheckpointLine[]; met: number }) {
+function Checkpoints({ lines, view, workspace }: { lines: CheckpointLine[]; view: MilestoneView; workspace: string }) {
+  const met = view.goal.counts.met;
   return (
     <section data-milestone-checkpoints="">
       <SectionTitle count={lines.length > 0 ? `${met} of ${lines.length} met` : undefined}>Checkpoints</SectionTitle>
@@ -252,17 +254,29 @@ function Checkpoints({ lines, met }: { lines: CheckpointLine[]; met: number }) {
         </p>
       ) : (
         <ol className="m-0 list-none overflow-hidden rounded-lg border p-0">
-          {lines.map((line) => (
-            <li key={line.position} className="flex gap-2.5 border-b px-3 py-2.5 last:border-b-0" data-milestone-checkpoint={line.position} data-checkpoint-status={line.status}>
+          {lines.map(line => {
+            const content = <>
               <CheckpointMarker line={line} />
-              <div className="min-w-0 flex-1">
-                <p className="m-0 line-clamp-2 text-body">{line.text}</p>
-                <p className={cn("m-0 mt-0.5 text-caption", line.status === "reverify" ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")}>{line.evidence}</p>
-              </div>
-            </li>
-          ))}
+              <span className="min-w-0 flex-1">
+                <span className="line-clamp-2 text-body">{line.text}</span>
+                <span className={cn("mt-0.5 block text-caption", line.status === "reverify" ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")}>{line.evidence}</span>
+              </span>
+            </>;
+            return (
+              <li key={line.position} className="border-b last:border-b-0" data-milestone-checkpoint={line.position} data-checkpoint-status={line.status}>
+                {view.goal.criteria[line.position - 1]?.criterionId ? (
+                  <CheckpointPopover view={view} workspace={workspace} line={line}>
+                    <button type="button" className="focus-ring-inset flex w-full gap-2.5 px-3 py-2.5 text-left hover:bg-surface-hover">{content}</button>
+                  </CheckpointPopover>
+                ) : <div className="flex gap-2.5 px-3 py-2.5">{content}</div>}
+              </li>
+            );
+          })}
         </ol>
       )}
+      {view.checkpointLinks?.filter(link => link.problem).map(link => (
+        <ChangedCheckpoint key={link.criterionId + link.repositoryId + link.issueId} view={view} workspace={workspace} link={link} />
+      ))}
     </section>
   );
 }

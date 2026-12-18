@@ -27,11 +27,19 @@ export function writeCriterionMark(db: DatabaseSync, milestoneId: string, positi
     stmt(db, "DELETE FROM milestone_criterion_marks WHERE milestone_id = ? AND position = ?").run(milestoneId, position);
     return;
   }
+  const evidence = mark.tickets?.length ? { evidence: mark.evidence, tickets: mark.tickets } : mark.evidence;
   stmt(db, `INSERT INTO milestone_criterion_marks (milestone_id, position, criterion, verdict, evidence, note, marked_by, run_id, marked_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (milestone_id, position) DO UPDATE SET
        criterion = excluded.criterion, verdict = excluded.verdict, evidence = excluded.evidence,
-       note = excluded.note, marked_by = excluded.marked_by, run_id = excluded.run_id, marked_at = excluded.marked_at`).run(milestoneId, position, mark.criterion, mark.verdict, JSON.stringify(mark.evidence), mark.note, mark.markedBy, mark.runId, mark.markedAt);
+       note = excluded.note, marked_by = excluded.marked_by, run_id = excluded.run_id, marked_at = excluded.marked_at`).run(milestoneId, position, mark.criterion, mark.verdict, JSON.stringify(evidence), mark.note, mark.markedBy, mark.runId, mark.markedAt);
+}
+
+// Older rows contain the strings alone. Keep that shape until a ticket
+// needs a portable identity, and move the identity with the judged mark.
+function storedEvidence(value: string): Pick<CriterionMarkValue, "evidence" | "tickets"> {
+  const parsed = JSON.parse(value);
+  return Array.isArray(parsed) ? { evidence: parsed } : parsed;
 }
 
 /** Every mark a milestone holds, as wire values keyed by field (`criterion<n>`). */
@@ -44,7 +52,7 @@ export function criterionMarkFields(db: DatabaseSync, milestoneId: string): Reco
       criterionMarkValue({
         criterion: row.criterion,
         verdict: row.verdict as CriterionVerdict,
-        evidence: JSON.parse(row.evidence) as string[],
+        ...storedEvidence(row.evidence),
         note: row.note,
         markedBy: row.marked_by,
         runId: row.run_id,
@@ -56,7 +64,7 @@ export function criterionMarkFields(db: DatabaseSync, milestoneId: string): Reco
 
 
 /** Every mark a milestone holds, by stored position. */
-function heldMarks(db: DatabaseSync, issueId: string): Map<number, CriterionMarkValue> {
+export function heldMarks(db: DatabaseSync, issueId: string): Map<number, CriterionMarkValue> {
   return new Map(
     Object.entries(criterionMarkFields(db, issueId)).map(([field, value]) => [criterionMarkPosition(field)!, value] as const),
   );

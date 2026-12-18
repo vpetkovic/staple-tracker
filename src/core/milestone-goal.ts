@@ -30,6 +30,12 @@ export const GOAL_CHILD_CAP_DEFAULT = 5;
 /** The `origin_kind` of a ticket a run created; its `origin_id` is `<run id>/<n>`, n counting from 1. */
 export const RUN_ORIGIN_KIND = "run";
 
+export interface TicketCitation {
+  repositoryId: string;
+  issueId: string;
+  identifier: string;
+}
+
 /** One stored mark, as `milestone_criterion_marks` holds it. */
 export interface CriterionMark {
   position: number;
@@ -38,6 +44,7 @@ export interface CriterionMark {
   verdict: CriterionVerdict;
   /** As given: an issue reference, `<ref>:<document key>`, or free text. */
   evidence: string[];
+  tickets?: TicketCitation[];
   note: string | null;
   markedBy: string;
   runId: string | null;
@@ -75,6 +82,8 @@ export interface GoalCriterion {
   /** 1-based, in the milestone's criteria order. */
   position: number;
   text: string;
+  criterionId?: string;
+  waitingOn?: string[];
   /** What the check makes of it now. */
   verdict: CriterionVerdict;
   /** What was marked, when anything was; it differs from `verdict` when the mark no longer stands. */
@@ -95,7 +104,7 @@ export interface GoalCounts {
   total: number;
 }
 
-const TICKET_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+)$/;
+const TICKET_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+(?:\+\d+)?)$/;
 const DOCUMENT_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+):([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
 
 /**
@@ -428,6 +437,7 @@ export interface CriterionMarkValue {
   criterion: string;
   verdict: CriterionVerdict;
   evidence: string[];
+  tickets?: TicketCitation[];
   note: string | null;
   markedBy: string;
   runId: string | null;
@@ -439,6 +449,7 @@ export function criterionMarkValue(mark: Omit<CriterionMark, "position">): Crite
     criterion: mark.criterion,
     verdict: mark.verdict,
     evidence: [...mark.evidence],
+    ...(mark.tickets?.length ? { tickets: mark.tickets } : {}),
     note: mark.note,
     markedBy: mark.markedBy,
     runId: mark.runId,
@@ -453,11 +464,29 @@ export function criterionMarkFromValue(position: number, value: unknown): Criter
   if (typeof v.criterion !== "string" || typeof v.markedBy !== "string" || typeof v.markedAt !== "string") return null;
   if (!(CRITERION_VERDICTS as readonly unknown[]).includes(v.verdict)) return null;
   const evidence = Array.isArray(v.evidence) ? v.evidence.filter((item): item is string => typeof item === "string") : [];
+  // A partial identity list would cause the missing citation to be looked up
+  // by number. Only legacy marks without the field may use that fallback.
+  const tickets: TicketCitation[] = [];
+  if (v.tickets !== undefined) {
+    if (!Array.isArray(v.tickets)) return null;
+    const refs = evidence.map(parseEvidence).filter(item => item.kind === "ticket").map(item => item.ref);
+    if (v.tickets.length !== refs.length) return null;
+    for (const ticket of v.tickets) {
+      if (!ticket || typeof ticket !== "object") return null;
+      const { repositoryId, issueId, identifier } = ticket;
+      if (typeof repositoryId !== "string" || !repositoryId.trim() || typeof issueId !== "string" || !issueId.trim()
+        || identifier !== refs[tickets.length]) return null;
+      const prior = tickets.find(item => item.identifier === identifier);
+      if (prior && (prior.repositoryId !== repositoryId || prior.issueId !== issueId)) return null;
+      tickets.push({ repositoryId, issueId, identifier });
+    }
+  }
   return {
     position,
     criterion: v.criterion,
     verdict: v.verdict as CriterionVerdict,
     evidence,
+    ...(tickets.length ? { tickets } : {}),
     note: typeof v.note === "string" ? v.note : null,
     markedBy: v.markedBy,
     runId: typeof v.runId === "string" ? v.runId : null,

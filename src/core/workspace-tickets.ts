@@ -35,7 +35,7 @@ export function readRegistered<T>(hub: DatabaseSync, by: "prefix" | "repository_
 }
 
 /** Only an explicit user action looks up a ticket by number. Stored references always use the UUID. */
-export function foreignTicket(prefix: string, ref: string, change: "add" | "remove" | "link" | "unlink") {
+export function foreignTicket(prefix: string, ref: string, change: "add" | "remove" | "link" | "unlink" | "checkpoint") {
   const identifier = ref.trim().toUpperCase();
   const target = withHub(stapleHome(), null, (hub) => readRegistered(hub, "prefix", prefix, (db, row) => {
     const issue = db.prepare("SELECT id, identifier, kind FROM issues WHERE identifier = ?").get(identifier) as Pick<Ticket, "id" | "identifier" | "kind"> | undefined;
@@ -48,6 +48,7 @@ export function foreignTicket(prefix: string, ref: string, change: "add" | "remo
   if (!target) {
     const hint = change === "remove"
       ? "Use the issueId from staple milestone show --json and remove it with --reference."
+      : change === "checkpoint" ? "Use the saved issueId from staple milestone show --json."
       : change === "unlink" ? "Use the saved producer issueId with staple link --remove."
       : "Check the workspace in staple hub ls.";
     throw new StapleError("not_found", `${identifier} · Not on this computer. ${hint}`);

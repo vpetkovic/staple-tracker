@@ -469,3 +469,18 @@ it("adds foreign and local references across surfaces without moving home member
   expect(await cliJson(...args, "--ack-renumber")).toMatchObject({ references: [{ title: "New owner" }] });
   expect(await mcpJson("remove_milestone_member", { ...request, acknowledgeRenumber: true })).not.toHaveProperty("references");
 }, 60_000);
+
+it("round-trips a checkpoint link and a foreign citation through HTTP, MCP and CLI", async () => {
+  await cliJson("init", "--global", "bindings");
+  const ticket = await cliJson("new", "Check SDK", "--ws", "bindings") as { identifier: string };
+  await cliJson("config", "set", "humanName", "Reviewer");
+  await cliJson("labs", "on", "coordination", "--ws", WS, "--person");
+  const goal = await cliJson("milestone", "new", "Checkpoint test", "--criteria", "SDK", "--ws", WS) as { milestone: { identifier: string } };
+  const ref = goal.milestone.identifier;
+  const answer = await httpJson("/api/milestone/checkpoint", { action: "add", ref, checkpoint: 1, ticket: ticket.identifier });
+  expect(answer).toMatchObject({ checkpointLinks: [{ identifier: ticket.identifier, checkpoint: 1, done: false }] });
+  expect(await mcpJson("get_milestone", { ref })).toEqual(answer);
+  const mark = await mcpJson("mark_milestone_criterion", { ref, position: 1, verdict: "met", evidence: [ticket.identifier], actor: CONTRACT_AGENT });
+  expect(mark).toMatchObject({ goal: { criteria: [{ verdict: "unknown", evidence: [{ ref: ticket.identifier, holds: false }] }] } });
+  expect(await cliJson("milestone", "show", ref, "--ws", WS)).toEqual(mark);
+});

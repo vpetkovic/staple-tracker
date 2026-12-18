@@ -6731,11 +6731,17 @@ export function startUiServer(options: UiOptions): UiHandle {
             });
             break;
           }
+          case "/api/milestone/checkpoint":
+            payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.editCheckpoint(ref, {
+              action: body.action, ticket: body.ticket, checkpoint: body.checkpoint, from: body.from, repositoryId: body.repositoryId, baseRevision,
+            }, actor));
+            break;
           case "/api/milestone/criterion":
-            payload = milestones.markCriterion(
+            payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.markCriterion(
               ref,
               body.position as number,
               {
+                criterionId: body.criterionId as string | undefined,
                 verdict: body.verdict as CriterionVerdict,
                 evidence: (body.evidence as string[] | undefined) ?? [],
                 note: (body.note as string | undefined) ?? null,
@@ -6743,7 +6749,7 @@ export function startUiServer(options: UiOptions): UiHandle {
                 run: (body.run as string | undefined) ?? null,
               },
               actor,
-            );
+            ));
             break;
           case "/api/milestone/add":
             payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.addMember(

@@ -113,12 +113,19 @@ export function reconcileStoredStreams(db: DatabaseSync, owner: string, change: 
   if (JSON.stringify(streams) !== JSON.stringify(state.streams)) writeMilestoneCoordination(db, owner, { streams: state.streams });
 }
 
+export function milestoneCheckpointLinks(db: DatabaseSync, owner: string) {
+  return db.prepare(`SELECT criterion_id AS criterionId, position, criterion_text AS criterionText,
+    repository_id AS repositoryId, issue_id AS issueId, identifier, added_by AS addedBy, added_at AS addedAt
+    FROM milestone_checkpoint_links WHERE milestone_id = ? ORDER BY criterion_id, repository_id, issue_id`).all(owner) as Array<{
+    criterionId: string; position: number; criterionText: string; repositoryId: string; issueId: string;
+    identifier: string; addedBy: string; addedAt: string;
+  }>;
+}
+
 export function milestoneCoordination(db: DatabaseSync, owner: string) {
   const refs = milestoneReferences(db, owner);
   const streams = milestoneStreams(db, owner);
-  const checkpointLinks = db.prepare(`SELECT criterion_id AS criterionId, position, criterion_text AS criterionText,
-    repository_id AS repositoryId, issue_id AS issueId, identifier, added_by AS addedBy, added_at AS addedAt
-    FROM milestone_checkpoint_links WHERE milestone_id = ? ORDER BY criterion_id, repository_id, issue_id`).all(owner);
+  const checkpointLinks = milestoneCheckpointLinks(db, owner);
   return {
     ...(refs.length ? { refs } : {}),
     ...(streams.length ? { streams } : {}),

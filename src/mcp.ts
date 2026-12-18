@@ -3590,6 +3590,8 @@ const milestoneGoalShape = z
     criteria: z.array(
       z.object({
         position: z.number().describe("1-based"),
+        criterionId: z.string().optional(),
+        waitingOn: z.array(z.string()).optional(),
         text: z.string(),
         verdict: z.enum(CRITERION_VERDICTS).describe("What the check makes of it now; unknown unless a mark stands"),
         marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
@@ -3649,6 +3651,13 @@ const milestoneStreamShape = z.object({
 });
 
 const milestoneViewShape = {
+  checkpointLinks: z.array(z.object({
+    criterionId: z.string(), position: z.number(), criterionText: z.string(), checkpoint: z.number().nullable(),
+    repositoryId: z.string(), issueId: z.string(), identifier: z.string(), addedBy: z.string(), addedAt: z.string(),
+    workspace: z.string().nullable(), title: z.string().nullable(), status: z.string().nullable(), done: z.boolean(),
+    problem: z.string().nullable(), unavailable: z.string().nullable(),
+  })).optional(),
+  coordination: z.object({ checkpointEdges: z.array(z.object({ from: z.string(), checkpoint: z.number() })) }).optional(),
   milestone: z.object(milestoneSummaryShape),
   progress: z.object(milestoneProgressShape),
   revision: z.number().describe("The members revision; pass it back as base_revision to reorder safely"),
@@ -3807,7 +3816,7 @@ server.registerTool(
       ref: milestoneRefSchema,
       position: z.number().int().min(1).describe("The criterion's 1-based number"),
       verdict: z.enum(CRITERION_VERDICTS),
-      evidence: z.array(z.string()).optional().describe("Tickets (ABC-12), documents (ABC-12:plan) or text"),
+      evidence: z.array(z.string()).optional().describe("Tickets (ABC-12, any registered workspace with coordination on), local documents (ABC-12:plan) or text"),
       note: z.string().optional(),
       follow_up: z
         .object({ title: z.string(), description: z.string().optional() })

@@ -848,7 +848,7 @@ export class Journal {
       // A milestone version counts all collections together. Record the actual
       // predecessor of each edited list so unrelated edits cannot mask a race.
       if (intent.entity === "milestone" && intent.verb !== "create" && !deciding) {
-        const fields = ["members", "refs", "streams"].filter(field =>
+        const fields = ["members", "refs", "streams", "checkpointLinks"].filter(field =>
           field in intent.payload || (field === "streams" && "streamContext" in intent.payload));
         if (fields.length) {
           const prior = this.db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = 'milestone' AND entity_id = ? AND field = ?");
