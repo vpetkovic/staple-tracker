@@ -1,19 +1,27 @@
 name: Release
 
-# Publishing a stable GitHub release is the only publishing trigger.
-# Its vX.Y.Z tag supplies the package version; no version-bump commit is needed.
-# Authentication uses npm trusted publishing (OIDC), with no NPM_TOKEN secret.
+# Publishes `staple-cli` to npm with OIDC trusted publishing (no NPM_TOKEN secret):
+#   - Stable (`latest`): publishing a non-draft, non-prerelease GitHub Release with tag vX.Y.Z.
+#   - Nightly (`nightly`): scheduled daily at 02:00 UTC from `master` when new commits have
+#     landed, or triggered manually via workflow_dispatch from `master`. Nightlies never
+#     touch npm's `latest` dist-tag, so `npx staple-cli` stays on the latest stable release.
+# Keeping both channels in release.yml preserves the single npm Trusted Publisher binding.
 on:
   release:
     types: [published]
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish a nightly build even if master HEAD matches the last nightly or stable commit"
+        type: boolean
+        default: false
 
 # Serialize publications so registry verification cannot race another release.
 concurrency:
   group: npm-release
   cancel-in-progress: false
-
-env:
-  RELEASE_TAG: ${{ github.event.release.tag_name }}
 
 permissions:
   contents: read
@@ -21,8 +29,103 @@ permissions:
 # Mirror ci.yml's parallel sharded lanes so release gates finish in ~3 minutes
 # instead of ~35 minutes, and browser suites run with the same worker cap.
 jobs:
+  plan:
+    name: Plan release
+    runs-on: ubuntu-latest
+    outputs:
+      should_publish: ${{ steps.decide.outputs.should_publish }}
+      channel: ${{ steps.decide.outputs.channel }}
+      dist_tag: ${{ steps.decide.outputs.dist_tag }}
+      version: ${{ steps.decide.outputs.version }}
+      tag: ${{ steps.decide.outputs.tag }}
+      commit: ${{ steps.decide.outputs.commit }}
+      reason: ${{ steps.decide.outputs.reason }}
+      latest_stable_tag: ${{ steps.decide.outputs.latest_stable_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          # Full history + tags so nightly planning finds the latest stable tag reachable on master.
+          fetch-depth: 0
+
+      - name: Setup Node 22 (engines require >= 22.5)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Determine release channel and version
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_EVENT_PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_EVENT_DRAFT: ${{ github.event.release.draft }}
+          FORCE_NIGHTLY: ${{ inputs.force == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+
+          if [ "${EVENT_NAME}" = "release" ]; then
+            if [ "${RELEASE_EVENT_PRERELEASE}" = "true" ] || [ "${RELEASE_EVENT_DRAFT}" = "true" ]; then
+              {
+                echo "should_publish=false"
+                echo "channel=stable"
+                echo "dist_tag=latest"
+                echo "version="
+                echo "tag=${RELEASE_EVENT_TAG}"
+                echo "commit=${GITHUB_SHA}"
+                echo "reason=ignored-prerelease-or-draft"
+                echo "latest_stable_tag="
+              } >> "${GITHUB_OUTPUT}"
+              echo "Skipping GitHub prerelease/draft release ${RELEASE_EVENT_TAG}." >> "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+
+            if [[ ! "${RELEASE_EVENT_TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "FAIL: expected stable release tag vX.Y.Z, got '${RELEASE_EVENT_TAG}'" >&2
+              exit 1
+            fi
+
+            version="${RELEASE_EVENT_TAG#v}"
+            {
+              echo "should_publish=true"
+              echo "channel=stable"
+              echo "dist_tag=latest"
+              echo "version=${version}"
+              echo "tag=${RELEASE_EVENT_TAG}"
+              echo "commit=${GITHUB_SHA}"
+              echo "reason=stable-release"
+              echo "latest_stable_tag=${RELEASE_EVENT_TAG}"
+            } >> "${GITHUB_OUTPUT}"
+            echo "Planned stable release **${version}** (\`@latest\`) from commit \`${GITHUB_SHA::7}\`." >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          # Nightly runs (schedule or workflow_dispatch) may only publish from master.
+          if [ "${GITHUB_REF}" != "refs/heads/master" ]; then
+            echo "FAIL: nightly builds may only run from refs/heads/master (got ${GITHUB_REF})" >&2
+            exit 1
+          fi
+
+          node scripts/plan-nightly.mjs
+
+      - name: Summarize skipped nightly
+        if: ${{ steps.decide.outputs.should_publish != 'true' && github.event_name != 'release' }}
+        run: |
+          {
+            echo "### Nightly build skipped"
+            echo ""
+            echo "- **Reason:** \`${{ steps.decide.outputs.reason }}\`"
+            echo "- **HEAD:** \`${{ steps.decide.outputs.commit }}\`"
+            echo "- **Latest stable tag:** \`${{ steps.decide.outputs.latest_stable_tag || 'none' }}\`"
+            echo ""
+            echo "Use **Run workflow** with \`force: true\` to publish a nightly anyway."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
   unit:
-    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' }}
     name: Unit tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     strategy:
@@ -32,6 +135,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
 
       - name: Setup Node 22 (engines require >= 22.5)
         uses: actions/setup-node@v6
@@ -39,7 +144,11 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Prepare version from release tag
+      - name: Prepare version for ${{ needs.plan.outputs.channel }} release
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/prepare-release.mjs
 
       - name: Install dependencies
@@ -54,7 +163,8 @@ jobs:
         run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/4
 
   browser:
-    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' }}
     name: Browser & package tests (shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     strategy:
@@ -64,6 +174,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
 
       - name: Setup Node 22 (engines require >= 22.5)
         uses: actions/setup-node@v6
@@ -71,7 +183,11 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Prepare version from release tag
+      - name: Prepare version for ${{ needs.plan.outputs.channel }} release
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/prepare-release.mjs
 
       - name: Install dependencies
@@ -98,17 +214,22 @@ jobs:
 
       - name: Browser & package tests
         env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
           STAPLE_TEST_LANE: browser
           STAPLE_TEST_WORKERS: "2"
         run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/3
 
   worker:
-    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' }}
     name: Worker tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
 
       - name: Setup Node 22 (engines require >= 22.5)
         uses: actions/setup-node@v6
@@ -116,7 +237,11 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Prepare version from release tag
+      - name: Prepare version for ${{ needs.plan.outputs.channel }} release
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/prepare-release.mjs
 
       - name: Install dependencies
@@ -129,12 +254,15 @@ jobs:
         run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm run test:worker
 
   build:
-    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' }}
     name: Build, typecheck, MCP smoke + npx drill
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
 
       - name: Setup Node 22 (engines require >= 22.5)
         uses: actions/setup-node@v6
@@ -142,7 +270,11 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Prepare version from release tag
+      - name: Prepare version for ${{ needs.plan.outputs.channel }} release
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/prepare-release.mjs
 
       - name: Install dependencies
@@ -152,6 +284,9 @@ jobs:
         run: npm ci --prefix worker
 
       - name: Build package
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
         run: npm run build:package
 
       - name: Typecheck
@@ -164,12 +299,15 @@ jobs:
         run: npm run smoke:mcp
 
       - name: Clean-machine npx drill
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
         run: npm run drill:npx
 
   publish:
-    name: Publish to npm with provenance
-    needs: [unit, browser, worker, build]
-    if: ${{ success() && !github.event.release.prerelease && !github.event.release.draft }}
+    name: Publish to npm with provenance (${{ needs.plan.outputs.dist_tag }})
+    needs: [plan, unit, browser, worker, build]
+    if: ${{ success() && needs.plan.outputs.should_publish == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -178,6 +316,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
 
       # No registry-url here: with it, setup-node writes an .npmrc whose
       # _authToken=${NODE_AUTH_TOKEN} makes npm think a token is configured, so
@@ -197,48 +337,119 @@ jobs:
           npm install -g npm@11
           npm --version
 
-      - name: Prepare version from release tag
+      - name: Prepare version for ${{ needs.plan.outputs.channel }} release
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/prepare-release.mjs
 
       - name: Install dependencies
         run: npm ci
 
       - name: Build package artifact
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
         run: npm run build:package
 
-      # Verify the release version reached both source and built metadata.
-      - name: Verify tag matches package versions
+      # Verify the release version, channel, dist-tag, and commit reached both source and built metadata.
+      - name: Verify release metadata and dist-tag safety
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          EXPECTED_COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
-          tag="${RELEASE_TAG}"
-          tag_version="${tag#v}"
+          set -euo pipefail
           src_version="$(node -p "require('./package.json').version")"
           dist_version="$(node -p "require('./dist-package/package.json').version")"
-          echo "tag=${tag} src=${src_version} dist=${dist_version}"
-          if [ "${tag_version}" != "${src_version}" ]; then
-            echo "FAIL: tag ${tag} does not match package.json version ${src_version}" >&2
+          dist_channel="$(node -p "require('./dist-package/package.json').staple.channel")"
+          dist_commit="$(node -p "require('./dist-package/package.json').staple.commit")"
+          echo "channel=${RELEASE_CHANNEL} dist_tag=${DIST_TAG} expected=${EXPECTED_VERSION} src=${src_version} dist=${dist_version} commit=${dist_commit}"
+
+          if [ "${EXPECTED_VERSION}" != "${src_version}" ]; then
+            echo "FAIL: expected ${EXPECTED_VERSION} does not match package.json version ${src_version}" >&2
             exit 1
           fi
-          if [ "${tag_version}" != "${dist_version}" ]; then
-            echo "FAIL: tag ${tag} does not match dist-package/package.json version ${dist_version}" >&2
+          if [ "${EXPECTED_VERSION}" != "${dist_version}" ]; then
+            echo "FAIL: expected ${EXPECTED_VERSION} does not match dist-package/package.json version ${dist_version}" >&2
+            exit 1
+          fi
+          if [ "${RELEASE_CHANNEL}" != "${dist_channel}" ]; then
+            echo "FAIL: expected channel ${RELEASE_CHANNEL} does not match dist-package staple.channel ${dist_channel}" >&2
+            exit 1
+          fi
+          if [ "${EXPECTED_COMMIT}" != "${dist_commit}" ]; then
+            echo "FAIL: expected commit ${EXPECTED_COMMIT} does not match dist-package staple.commit ${dist_commit}" >&2
+            exit 1
+          fi
+
+          if [ "${RELEASE_CHANNEL}" = "nightly" ]; then
+            if [ "${DIST_TAG}" != "nightly" ] || [[ "${EXPECTED_VERSION}" != *-nightly.* ]]; then
+              echo "FAIL: nightly release guard tripped (dist_tag=${DIST_TAG}, version=${EXPECTED_VERSION})" >&2
+              exit 1
+            fi
+          elif [ "${RELEASE_CHANNEL}" = "stable" ]; then
+            if [ "${DIST_TAG}" != "latest" ] || [[ "${EXPECTED_VERSION}" == *-* ]]; then
+              echo "FAIL: stable release guard tripped (dist_tag=${DIST_TAG}, version=${EXPECTED_VERSION})" >&2
+              exit 1
+            fi
+          else
+            echo "FAIL: unsupported channel '${RELEASE_CHANNEL}'" >&2
             exit 1
           fi
 
       - name: Publish
-        run: npm publish ./dist-package --provenance --access public
+        env:
+          DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
+        run: npm publish ./dist-package --provenance --access public --tag "${DIST_TAG}"
 
       # The registry can take minutes to serve a new version: v0.1.0 appeared
       # about 4.5 minutes after npm accepted it. Wait up to 10.
-      - name: Verify published version matches tag
+      - name: Verify published dist-tag matches version
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          expected="${RELEASE_TAG#v}"
+          set -euo pipefail
           for i in $(seq 1 30); do
-            actual="$(npm view staple-cli version 2>/dev/null || true)"
-            if [ "${actual}" = "${expected}" ]; then
-              echo "OK: npm view staple-cli version = ${actual}"
+            dist_tags="$(npm view staple-cli dist-tags --json 2>/dev/null || true)"
+            actual="$(node -e 'try { const tags = JSON.parse(process.argv[1] || "{}"); console.log(tags[process.argv[2]] || ""); } catch { console.log(""); }' "${dist_tags}" "${DIST_TAG}")"
+            latest="$(node -e 'try { const tags = JSON.parse(process.argv[1] || "{}"); console.log(tags.latest || ""); } catch { console.log(""); }' "${dist_tags}")"
+            if [ "${actual}" = "${EXPECTED_VERSION}" ]; then
+              if [ "${RELEASE_CHANNEL}" = "nightly" ] && [ "${latest}" = "${EXPECTED_VERSION}" ]; then
+                echo "FAIL: nightly version ${EXPECTED_VERSION} unexpectedly moved npm dist-tag latest" >&2
+                exit 1
+              fi
+              echo "OK: npm dist-tag '${DIST_TAG}' = ${actual} (latest = ${latest})"
               exit 0
             fi
-            echo "attempt ${i}: registry reports '${actual}', want '${expected}'; waiting..."
+            echo "attempt ${i}: dist-tag '${DIST_TAG}' reports '${actual}', want '${EXPECTED_VERSION}'; waiting..."
             sleep 20
           done
-          echo "FAIL: npm view staple-cli version never reported ${expected}" >&2
+          echo "FAIL: npm dist-tag '${DIST_TAG}' never reported ${EXPECTED_VERSION}" >&2
           exit 1
+
+      - name: Write release summary
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          EXPECTED_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          ws_schema="$(node -p "require('./dist-package/package.json').staple.workspaceSchema")"
+          hub_schema="$(node -p "require('./dist-package/package.json').staple.hubSchema")"
+          {
+            echo "### Published \`staple-cli@${EXPECTED_VERSION}\`"
+            echo ""
+            echo "- **Channel:** \`${RELEASE_CHANNEL}\` (npm dist-tag \`@${DIST_TAG}\`)"
+            echo "- **Commit:** \`${EXPECTED_COMMIT}\`"
+            echo "- **Schemas:** workspace \`${ws_schema}\`, hub \`${hub_schema}\`"
+            echo ""
+            echo "\`\`\`bash"
+            echo "npx -y staple-cli@${DIST_TAG} --version"
+            echo "npx -y staple-cli@${DIST_TAG} install --yes"
+            echo "\`\`\`"
+          } >> "${GITHUB_STEP_SUMMARY}"

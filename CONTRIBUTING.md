@@ -48,10 +48,13 @@ To point a harness at your checkout instead of the published package:
 claude mcp add staple-dev -e STAPLE_AGENT=claude -- npx tsx <checkout>/src/mcp.ts
 ```
 
-Pushing or merging source changes does not update npm. Releases are cut by CI
-from version tags; see [RELEASING.md](RELEASING.md). When preparing a release,
-bump both root package manifests, update the changelog and verify the packaged
-skill alongside the runtime before tagging the approved commit.
+Pushing or merging source changes does not update npm's `latest` release.
+Stable releases (`@latest`) are cut by CI when a GitHub Release (`vX.Y.Z`) is
+published, and nightly builds (`@nightly`) publish from `master` on a daily
+schedule (or manual dispatch) without touching `latest`; see
+[RELEASING.md](RELEASING.md). When preparing a stable release, update the
+changelog and verify the packaged skill alongside the runtime before publishing
+the GitHub Release on the approved `master` commit.
 
 ## Seeded demo
 
@@ -205,15 +208,16 @@ workflow again. The workflow passes it to the build; no code change is needed.
 
 ### Deploying the website
 
-`.github/workflows/site.yml` builds the site on every pull request that touches
-`site/`, `docs/`, the walkthrough exporter, application sources, dependency files,
-a Markdown file at the repository root or the workflow itself, into any base
-branch. It checks both demo paths on static hosting at the root and the Pages
-subpath, and runs `wrangler deploy --dry-run` against the output. It
-never deploys from a pull request. On master it deploys the site to GitHub Pages,
-at `https://vpetkovic.github.io/staple-tracker/`. A Cloudflare deploy sits beside
-it, dormant until its secrets exist (below). The sync Worker in `worker/` is
-separate.
+`.github/workflows/site.yml` runs build and walkthrough checks on every pull
+request and push to `master` that touches `site/`, `docs/`, the walkthrough
+exporter, application sources, dependency files, a Markdown file at the
+repository root or the workflow itself. It never deploys from a pull request or
+a plain push to `master`, so unpolished changes merged for `@nightly` do not
+change the public site early. Publishing a stable GitHub Release deploys the
+site to GitHub Pages, at `https://vpetkovic.github.io/staple-tracker/` (and to
+Cloudflare once its secrets exist), and manual `workflow_dispatch` on `master`
+deploys on demand when Pages settings or repository variables change. The sync
+Worker in `worker/` is separate.
 
 GitHub Pages is on with GitHub Actions as its source (Settings, Pages, Build and
 deployment). The Pages job reads the address from those settings, so the build
@@ -236,11 +240,10 @@ To turn it on:
    deploy and the workers.dev subdomain lookup use).
 2. Add two repository secrets (Settings, Secrets and variables, Actions):
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-3. Deploy: run the Site workflow on master from the Actions tab
-   (Run workflow), or push a change under `site/` or `docs/` to master. The first
-   deploy creates the Worker at
-   `https://staple-site.<account subdomain>.workers.dev`; the workflow looks the
-   subdomain up and builds the site with that URL.
+3. Deploy: publish a stable GitHub Release, or run the Site workflow on
+   `master` from the Actions tab (Run workflow). The first deploy creates the
+   Worker at `https://staple-site.<account subdomain>.workers.dev`; the workflow
+   looks the subdomain up and builds the site with that URL.
 
 To serve the site on a custom domain:
 

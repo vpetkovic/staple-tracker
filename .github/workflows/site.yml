@@ -1,9 +1,11 @@
 name: Site
 
-# The website (site/, rendering docs/). Pull requests into any branch that touch
-# the site or the docs get a build check; master deploys the site to GitHub Pages.
-# A Cloudflare deploy (the `staple-site` Worker, static assets, site/wrangler.jsonc)
-# sits beside it and skips until its secrets exist. The CLI gates live in ci.yml.
+# The website (site/, rendering docs/).
+#   - Pull requests and pushes to master run the build + walkthrough check only (never deploy).
+#   - Publishing a stable GitHub Release deploys the site to GitHub Pages (and Cloudflare when configured).
+#   - Manual workflow_dispatch on master deploys on demand (e.g. after a Pages setting or repository variable changes).
+# Keeping deploys on stable releases prevents unpolished work merged to master (and shipped on @nightly)
+# from changing the public docs and /demo walkthrough before a stable release. The CLI gates live in ci.yml.
 on:
   pull_request:
     # edited: a stacked PR retargeted to a new base gets checked again.
@@ -34,6 +36,8 @@ on:
       - "design/**"
       - "*.md"
       - ".github/workflows/site.yml"
+  release:
+    types: [published]
   # Deploys master on demand, e.g. after a Pages setting or a repository variable changes.
   workflow_dispatch:
 
@@ -41,14 +45,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: site-${{ github.ref }}
-  # A newer push supersedes a PR check; deploys finish in order.
+  group: site-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.run_id) || 'deploy' }}
+  # A newer push supersedes a PR check; master checks and deploys finish in order.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
     name: Build check
-    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/master'
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master')
     runs-on: ubuntu-latest
     steps:
       # Full history: the docs pages show the date of their last commit.
@@ -105,7 +109,7 @@ jobs:
 
   pages-build:
     name: Build for GitHub Pages
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     steps:
       # Full history: the docs pages show the date of their last commit.
@@ -163,7 +167,7 @@ jobs:
 
   deploy:
     name: Deploy to Cloudflare
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     # The Cloudflare secrets are scoped to the steps that use them, so the install
     # and build steps' environment never holds them. The deploy step still runs
@@ -244,4 +248,4 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --message "master ${GITHUB_SHA::7}"
+        run: npx wrangler deploy --message "${GITHUB_REF_NAME} ${GITHUB_SHA::7}"

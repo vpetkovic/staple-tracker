@@ -72,6 +72,24 @@ npx staple-cli install --yes --update-path
 
 The rest of the docs write `staple`. Without the install, read it as `npx staple-cli`.
 
+### Release channels (`latest` vs `nightly`)
+
+`npx staple-cli` and `npx staple-cli@latest` always stay on the latest **stable**
+release. If you want to test work merged to `master` before the next stable
+release, opt into the daily **nightly** build:
+
+```bash
+npx -y staple-cli@nightly --version        # try the latest nightly without changing latest
+npx -y staple-cli@nightly install --yes    # install it as your managed runtime
+```
+
+Return to stable anytime with `staple install --rollback --yes` or
+`npx -y staple-cli@latest install --yes`. Note that if a nightly includes a new
+workspace database migration, opening a workspace upgrades it (after saving a
+pre-upgrade snapshot beside the database), and stable will not open that
+upgraded database until stable includes the migration or you restore the
+snapshot.
+
 ## 3. Open the web UI
 
 ```bash

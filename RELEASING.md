@@ -1,40 +1,69 @@
 # Releasing staple-cli
 
-Releases are tag-triggered and CI-only. Nothing is ever published from a
-laptop; `.github/workflows/release.yml` publishes `dist-package/` to npm with
+Releases are CI-only. Nothing is ever published from a laptop;
+`.github/workflows/release.yml` publishes `dist-package/` to npm with
 provenance via trusted publishing (OIDC). There is no npm token in this repo's
 secrets, and none should ever be added.
 
-Merging to `master` only runs CI. It does not update npm, and rebuilding an
-installed runtime does not change what `npx` downloads. A release is complete
-only when the new version is published and npm's `latest` tag names it. Use
-`npx -y staple-cli@latest --version` to avoid reusing an older npx resolution.
+## Release channels (single trunk: `master`)
 
-## Schema contract — read before tagging
+`master` is the single merge branch for day-to-day development. Merging a PR to
+`master` runs CI (`ci.yml`) and website build checks (`site.yml`), and **never**
+updates npm's `latest` tag or deploys the public docs site.
 
-- **This repository is canonical.** It carries workspace migrations 001-021
-  (schema 21) and hub migrations 001-008 (schema 8). The Workshop
+| Channel | npm dist-tag | Version format | Trigger | Touches `npx staple-cli` (`latest`)? | Deploys docs & `/demo` site? |
+|---|---|---|---|---|---|
+| **Stable** | `latest` | `X.Y.Z` (e.g. `0.7.0`) | Publishing a non-draft, non-prerelease GitHub Release with tag `vX.Y.Z` | **Yes** | **Yes** (`site.yml`) |
+| **Nightly** | `nightly` | `X.(Y+1).0-nightly.YYYYMMDD.N` (e.g. `0.7.0-nightly.20261218.0`) | Daily at 02:00 UTC from `master` (skipped if no new commits landed) or manual **Run workflow** on `master` | **No** | **No** |
+
+- **Why single trunk works:** `npx staple-cli` (and `npx staple-cli@latest`)
+  only resolves npm's `latest` dist-tag. Nightlies publish strictly with
+  `--tag nightly`, and `release.yml` explicitly asserts both before and after
+  publishing that `latest` did not move to a nightly version.
+- **One workflow for OIDC:** Both stable and nightly runs live in
+  `.github/workflows/release.yml` so they share the existing npm Trusted
+  Publisher binding without extra npmjs.com setup.
+- **No version-bump commits:** Source `package.json` stays `private` and does
+  not need a bump commit for releases. `scripts/prepare-release.mjs` stamps the
+  release or nightly version into `package.json` and `package-lock.json` inside
+  the CI runner before running the gates and building `dist-package/`.
+
+Use `npx -y staple-cli@latest --version` (or `@nightly`) to avoid reusing a
+cached `npx` resolution.
+
+## Schema contract — read before tagging or running nightlies
+
+- **This repository is canonical.** It carries the full workspace
+  (`src/core/migrations/workspace/`) and hub (`src/core/migrations/hub/`)
+  migration lists (currently workspace schema 33 and hub schema 10). The Workshop
   prototype checkout it was extracted from stopped at schema 3 and is retired:
   it refuses the live database (`error(conflict)`, exit 4) and must stay that
   way — never run it against the live workspace, and never re-sync from it.
-- **The artifact declares what it understands.** `npm run build:package`
-  stamps `staple.workspaceSchema` and `staple.hubSchema` into
-  `dist-package/package.json` from the migration lists compiled into the
-  bundle; `test/package-tarball.test.ts` pins that the numbers match. A
-  release whose declared schema is lower than the live workspace's stamp
-  installs fine but refuses to open it — that is a release that must not be
-  tagged for real use.
+- **The artifact declares what it understands and where it came from.**
+  `npm run build:package` stamps `staple.workspaceSchema`, `staple.hubSchema`,
+  `staple.channel` (`stable`, `nightly`, or `dev`), and `staple.commit` (the
+  40-character git SHA) into `dist-package/package.json`;
+  `test/package-tarball.test.ts` and `test/package-payload.test.ts` pin those
+  fields. A release whose declared schema is lower than the live workspace's
+  stamp installs fine but refuses to open it — that is a release that must not
+  be tagged for real use.
 - **Upgrades snapshot first.** An installed runtime that finds a workspace
   behind its schema takes a `VACUUM INTO` snapshot beside the database before
   migrating it, and retains the prior runtime under `<home>/runtime/versions/`
   for `staple install --rollback --yes`. See `design/migration.md`.
+- **Nightly schema caveat:** If a nightly build introduces a newer workspace
+  migration than the latest stable release, opening a workspace with that
+  nightly migrates the database (after taking its pre-upgrade snapshot).
+  Switching back to `@latest` will then refuse to open that workspace until
+  stable catches up or you restore the pre-upgrade snapshot.
 - **The schema matrix is a release gate.** `test/install-schema-matrix.test.ts`
   drives the packed runtime through the real launcher against the schema-3,
   -5, -6, future-schema and WAL-backed fixtures, an interrupted install, and
-  the commands `design/migration.md` prints. It runs in every `npm test`, against
-  a payload the suite builds from the checkout's source with the same
-  `buildPackage()` that produces `dist-package/`, so it cannot skip and
-  cannot pass against a stale build. On its own:
+  the commands `design/migration.md` prints. It runs in every `npm test` (both
+  stable and nightly releases), against a payload the suite builds from the
+  checkout's source with the same `buildPackage()` that produces
+  `dist-package/`, so it cannot skip and cannot pass against a stale build. On
+  its own:
 
   ```bash
   npx vitest run test/install-schema-matrix.test.ts
@@ -92,34 +121,70 @@ manifest's `repository.url` to match this repository, which
 <https://docs.npmjs.com/trusted-publishers>,
 <https://docs.npmjs.com/generating-provenance-statements>.
 
-## Cutting a release
+## Nightly builds (`@nightly`)
 
-1. **Bump the version in the source `package.json`** (repo root). This is the
-   single source of truth — `npm run build:package` generates
-   `dist-package/package.json` from it, so do not edit the artifact manifest
-   by hand. Update the root and root-package versions in `package-lock.json`
-   too, and describe the release and upgrade guidance in `CHANGELOG.md`.
-   Review `skills/staple/SKILL.md` against the current tools. The tarball test
-   verifies that the installed npm package carries that exact skill.
-2. Get the release changes reviewed and merged into `master`, then make sure
-   CI is green. Tag the approved merged commit, never an unmerged worktree.
-3. Tag and push the tag (version must match the bump exactly):
+Nightlies ship unpolished work merged to `master` so you and opt-in testers can
+dogfood changes without moving `latest` for `npx staple-cli` users.
 
-   ```bash
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   ```
+- **Automatic cadence:** `.github/workflows/release.yml` runs daily at
+  `02:00 UTC` on `master`. `scripts/plan-nightly.mjs` checks `master` `HEAD`
+  against both the latest published `staple-cli@nightly` (`staple.commit`) and
+  the latest stable `vX.Y.Z` tag on `master`. If no new commits landed, the run
+  skips cleanly without publishing.
+- **Version numbering:** `X.(Y+1).0-nightly.YYYYMMDD.N`, where `X.Y.Z` is the
+  latest stable tag reachable on `master` (so after `v0.6.0`, nightlies publish
+  as `0.7.0-nightly.20261218.0`, `.1`, …). Because the base is the next minor,
+  patch hotfixes like `v0.6.1` stay strictly below active nightlies in semver
+  order, and multiple runs on the same UTC date increment `N`.
+- **Manual trigger:** Open **Actions → Release → Run workflow** on `master`
+  (optionally tick **force** to republish even when `HEAD` was already
+  published). Manual dispatch only publishes `@nightly`; it can never publish
+  to `@latest` or run from a non-`master` branch.
+- **Full gates:** Every nightly checks out the exact planned commit SHA and
+  runs the same sharded unit, browser/package, Worker, typecheck, MCP smoke,
+  and clean-machine `npx` drill gates as a stable release before publishing
+  with `--provenance --access public --tag nightly`.
+- **Try or install the latest nightly:**
 
-4. The `Release` workflow runs automatically:
-   - gates: `npm run build:package`, `npm run typecheck`, Worker typecheck and
-     tests, isolated `npm test`, `npm run smoke:mcp`,
-     `npm run drill:npx` (`npm test` includes the schema matrix above);
-   - guard: the tag must equal the version in BOTH `package.json` and the
-     freshly built `dist-package/package.json`, or the job fails before
-     publishing;
-   - `npm publish ./dist-package --provenance --access public`;
-   - post-publish check: `npm view staple-cli version` must equal the tag.
-5. Verify from a clean shell:
+  ```bash
+  npx -y staple-cli@nightly --version
+  npx -y staple-cli@nightly install --yes
+  npm view staple-cli dist-tags --json
+  ```
+
+  To return a managed install to stable:
+
+  ```bash
+  staple install --rollback --yes            # back to the previous runtime
+  npx -y staple-cli@latest install --yes     # or explicitly install latest stable
+  ```
+
+## Cutting a stable release (`@latest`)
+
+1. **Prepare release notes and verify skills:** Describe the release and
+   upgrade guidance in `CHANGELOG.md` and review `skills/staple/SKILL.md`
+   against the current tools (the tarball test verifies that the installed npm
+   package carries that exact skill). Merge those changes to `master` and wait
+   for CI (`ci.yml`) and website checks (`site.yml`) to go green. Do **not**
+   bump `package.json` by hand — the release tag supplies the published version.
+2. **Publish a GitHub Release on the approved `master` commit:**
+   - Tag: `vX.Y.Z` (stable semver only, e.g. `v0.7.0`).
+   - Target: `master` (never an unmerged branch or worktree).
+   - Leave **This is a pre-release** and **Save draft** unchecked — `release.yml`
+     and `site.yml` intentionally ignore drafts and prereleases.
+3. The `Release` workflow runs automatically:
+   - plan: validates `vX.Y.Z`, pins the exact commit SHA, and selects
+     `channel=stable`, `dist_tag=latest`;
+   - gates: `scripts/prepare-release.mjs`, sharded unit tests, sharded browser
+     & package tests (including the schema matrix), Worker tests, build,
+     typecheck, MCP smoke, and clean-machine `npx` drill;
+   - guard: `package.json`, `dist-package/package.json`, `staple.channel`, and
+     `staple.commit` must all match, and `dist_tag` must be `latest`;
+   - `npm publish ./dist-package --provenance --access public --tag latest`;
+   - post-publish check: npm's `latest` dist-tag must report `X.Y.Z`.
+   In parallel, `.github/workflows/site.yml` deploys the public docs and `/demo`
+   site for the new stable release.
+4. Verify from a clean shell:
 
    ```bash
    npx -y staple-cli@X.Y.Z --version
@@ -133,8 +198,14 @@ manifest's `repository.url` to match this repository, which
 
 ## What can go wrong
 
-- **Tag/version mismatch:** the guard step fails and nothing is published.
-  Delete the bad tag, fix `package.json`, re-tag.
+- **Tag/version mismatch or invalid tag:** the `plan` or guard step fails and
+  nothing is published. Delete the bad release/tag and re-create it with a
+  valid `vX.Y.Z` tag.
+- **Nightly skipped unexpectedly:** check the `Plan release` step summary — it
+  reports whether `master` `HEAD` already matches `staple-cli@nightly`
+  (`already-published-nightly`) or the latest stable tag
+  (`no-commits-since-stable`). Re-run with `force: true` if you need a fresh
+  build of the same commit.
 - **Publish fails with an auth error:** the trusted publisher on npmjs.com
   does not match `vpetkovic/staple-tracker` + `release.yml`, or npm was
   somehow < 11.5.1. Fix the publisher config; never work around it by adding a
@@ -147,5 +218,6 @@ manifest's `repository.url` to match this repository, which
   tried OIDC. Remove it.
 - **Publish fails with E422 about provenance:** the published manifest's
   `repository.url` does not match `github.com/vpetkovic/staple-tracker`.
-- **Post-publish version check fails after retries:** the registry did not
-  serve the new version; investigate on npmjs.com before re-tagging.
+- **Post-publish dist-tag check fails after retries:** the registry did not
+  serve the new version; investigate on npmjs.com before re-running or
+  re-tagging.

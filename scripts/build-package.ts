@@ -33,6 +33,7 @@
  * deploy step reads it while a build runs (the test suite builds its own payload).
  */
 import { build } from "esbuild";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   cpSync,
@@ -181,7 +182,51 @@ function copyViews(dir: string): string[] {
   return JSON.parse(readFileSync(join(VIEWS_DIST_DIR, VIEW_PACKAGES_FILE), "utf8")) as string[];
 }
 
+const VALID_RELEASE_CHANNELS = new Set(["stable", "nightly", "dev"] as const);
+export type ReleaseChannel = "stable" | "nightly" | "dev";
+
+const NIGHTLY_VERSION_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-nightly\.(\d{8})\.(0|[1-9]\d*)$/;
+
+export function resolveBuildIdentity(
+  version: string,
+  options: { channel?: string; commit?: string; cwd?: string } = {},
+): { channel: ReleaseChannel; commit: string | null } {
+  const rawChannel = (options.channel ?? process.env.RELEASE_CHANNEL ?? "").trim();
+  let channel: ReleaseChannel;
+  if (rawChannel) {
+    if (!VALID_RELEASE_CHANNELS.has(rawChannel as ReleaseChannel)) {
+      throw new Error(
+        `Invalid RELEASE_CHANNEL ${JSON.stringify(rawChannel)}; expected "stable", "nightly", or "dev".`,
+      );
+    }
+    channel = rawChannel as ReleaseChannel;
+  } else if (NIGHTLY_VERSION_RE.test(version)) {
+    channel = "nightly";
+  } else {
+    channel = "dev";
+  }
+
+  const rawCommit = (options.commit ?? process.env.RELEASE_COMMIT ?? process.env.GITHUB_SHA ?? "").trim();
+  if (rawCommit) {
+    if (!/^[0-9a-f]{40}$/i.test(rawCommit)) {
+      throw new Error(`Invalid release commit SHA ${JSON.stringify(rawCommit)}; expected 40 hex characters.`);
+    }
+    return { channel, commit: rawCommit.toLowerCase() };
+  }
+
+  const gitHead = spawnSync("git", ["rev-parse", "HEAD"], {
+    cwd: options.cwd ?? repoRoot,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const detected = gitHead.status === 0 ? gitHead.stdout.trim() : "";
+  const commit = /^[0-9a-f]{40}$/i.test(detected) ? detected.toLowerCase() : null;
+  return { channel, commit };
+}
+
 function writeArtifactManifest(dir: string, bundledPackages: string[], viewPackages: string[]): void {
+  const identity = resolveBuildIdentity(sourcePkg.version);
   writeFileSync(
     join(dir, "package.json"),
     `${JSON.stringify(
@@ -201,10 +246,16 @@ function writeArtifactManifest(dir: string, bundledPackages: string[], viewPacka
         bin: { staple: "staple.mjs" },
         engines: sourcePkg.engines,
         // The schema versions compiled into this bundle, read from the same migration
-        // lists the bundle carries. The installer records them so `staple install
-        // status` and `doctor` can say which workspace a runtime understands without
-        // executing it; a workspace stamped higher is refused by that runtime.
-        staple: { workspaceSchema: WORKSPACE_LATEST_VERSION, hubSchema: HUB_LATEST_VERSION },
+        // lists the bundle carries, alongside release channel and commit identity.
+        // The installer reads workspaceSchema/hubSchema so `staple install status` and
+        // `doctor` can say which workspace a runtime understands without executing it;
+        // release automation and upcoming self-update read channel and commit.
+        staple: {
+          workspaceSchema: WORKSPACE_LATEST_VERSION,
+          hubSchema: HUB_LATEST_VERSION,
+          channel: identity.channel,
+          ...(identity.commit ? { commit: identity.commit } : {}),
+        },
         // Nothing is left to install: the bundle carries its dependencies inside it.
         dependencies: {},
         files: ["staple.mjs", "chunks/", "assets/", "views/", "skills/", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"],

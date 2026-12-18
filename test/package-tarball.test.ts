@@ -134,15 +134,20 @@ describe("the packed artifact", () => {
     });
   });
 
-  it("declares the workspace schema its bundle understands, from the same migration list", () => {
+  it("declares the workspace schema, channel, and commit its bundle was built from", () => {
     const pkg = JSON.parse(
       readFileSync(join(prefix, "node_modules", "staple-cli", "package.json"), "utf8"),
-    ) as { staple: { workspaceSchema: number; hubSchema: number } };
+    ) as { staple: { workspaceSchema: number; hubSchema: number; channel: string; commit?: string } };
 
-    // The installer reads this so `staple install status` and `doctor` can say
-    // which workspace a runtime opens without executing it. It has to be the
-    // number compiled into the bundle, so it is derived, never typed.
-    expect(pkg.staple).toEqual({ workspaceSchema: WORKSPACE_LATEST_VERSION, hubSchema: HUB_LATEST_VERSION });
+    // The installer reads workspaceSchema/hubSchema so `staple install status` and
+    // `doctor` can say which workspace a runtime opens without executing it; release
+    // automation and self-update read channel and commit.
+    const expectedChannel =
+      process.env.RELEASE_CHANNEL?.trim() || (/-nightly\.\d{8}\.\d+$/.test(artifactVersion) ? "nightly" : "dev");
+    expect(pkg.staple.workspaceSchema).toBe(WORKSPACE_LATEST_VERSION);
+    expect(pkg.staple.hubSchema).toBe(HUB_LATEST_VERSION);
+    expect(pkg.staple.channel).toBe(expectedChannel);
+    expect(pkg.staple.commit).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it("declares no dependencies, so nothing else is installed beside it", () => {

@@ -33,7 +33,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildPackage, promote } from "../scripts/build-package.js";
+import { buildPackage, promote, resolveBuildIdentity } from "../scripts/build-package.js";
 import { REPO_ROOT, removeDir, tempDir } from "./fixtures/characterize-support.js";
 
 const TSX_LOADER = join(REPO_ROOT, "node_modules", "tsx", "dist", "loader.mjs");
@@ -218,4 +218,28 @@ describe("rebuilding a payload in place (STA-250)", () => {
     },
     BUILD_TIMEOUT,
   );
+});
+
+describe("build identity metadata", () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+  it("resolves explicit stable/nightly/dev channels and validates commit SHAs", () => {
+    expect(resolveBuildIdentity("0.7.0", { channel: "stable", commit: SHA.toUpperCase() })).toEqual({
+      channel: "stable",
+      commit: SHA,
+    });
+    expect(resolveBuildIdentity("0.7.0-nightly.20261218.0", { channel: "", commit: SHA })).toEqual({
+      channel: "nightly",
+      commit: SHA,
+    });
+    expect(resolveBuildIdentity("0.2.0", { channel: "", commit: SHA })).toEqual({
+      channel: "dev",
+      commit: SHA,
+    });
+  });
+
+  it("rejects invalid channel names or malformed explicit commits", () => {
+    expect(() => resolveBuildIdentity("0.7.0", { channel: "canary", commit: SHA })).toThrow(/Invalid RELEASE_CHANNEL/);
+    expect(() => resolveBuildIdentity("0.7.0", { channel: "stable", commit: "not-a-sha" })).toThrow(/Invalid release commit/);
+  });
 });

@@ -43,13 +43,18 @@ describe("the suite's packaged payload (STA-250)", () => {
     const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
       name: string;
       version: string;
-      staple: { workspaceSchema: number; hubSchema: number };
+      staple: { workspaceSchema: number; hubSchema: number; channel: string; commit?: string };
     };
     const sourceVersion = (JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string })
       .version;
+    const expectedChannel =
+      process.env.RELEASE_CHANNEL?.trim() || (/-nightly\.\d{8}\.\d+$/.test(sourceVersion) ? "nightly" : "dev");
     expect(manifest.name).toBe("staple-cli");
     expect(manifest.version).toBe(sourceVersion);
-    expect(manifest.staple).toEqual({ workspaceSchema: WORKSPACE_LATEST_VERSION, hubSchema: HUB_LATEST_VERSION });
+    expect(manifest.staple.workspaceSchema).toBe(WORKSPACE_LATEST_VERSION);
+    expect(manifest.staple.hubSchema).toBe(HUB_LATEST_VERSION);
+    expect(manifest.staple.channel).toBe(expectedChannel);
+    expect(manifest.staple.commit).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it("removes a payload left by a run that was stopped, and keeps a live run's", async () => {
