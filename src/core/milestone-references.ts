@@ -42,8 +42,16 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
     groups.set(ref.repositoryId, group);
   }
 
-  const workspaceSizes = new Map(Array.from(groups, ([id, rows]) => [id, rows.length]));
-  const named: MilestoneStream[] = rules.map(rule => ({ ...rule, workspace: null, members: [] }));
+  // Reserve positions before opening any database. An offline clone must
+  // occupy the same slot as it would on a device with every workspace.
+  const repositories = [...groups.keys()].filter(id => id !== local);
+  if (local && groups.has(local)) repositories.unshift(local);
+  const reserved = new Set(rules.map(rule => rule.rank));
+  const configured = new Set(rules.filter(rule => rule.kind === "workspace").map(rule => rule.repositoryId));
+  const ranks = renumberedRanks(repositories.length + rules.length).filter(rank => !reserved.has(rank));
+  const positions = new Map(repositories.filter(id => !configured.has(id)).map((id, i) => [id, ranks[i]!]));
+  for (const rule of rules) if (!groups.has(rule.repositoryId)) groups.set(rule.repositoryId, []);
+  const named: MilestoneStream[] = rules.map(({ matches, ...rule }) => ({ ...rule, workspace: null, members: [] }));
   const defaults: MilestoneStream[] = [];
   // A higher-ranked ancestor may temporarily cover an entire nested stream.
   // Keep that rule when its tickets are still here, even when none is visible.
@@ -65,19 +73,20 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
     for (const stream of configured) {
       stream.workspace = workspace;
       if (stream.epicIssueId) stream.epicIdentifier = ticket(stream.epicIssueId)?.identifier ?? stream.epicIdentifier;
-      // When offline, no ancestry lookup can safely rule out a match.
-      if (!db || stream.kind === "workspace") for (const member of group) include(stream, member.issueId);
+      if (stream.kind === "workspace") for (const member of group) include(stream, member.issueId);
     }
+    if (!group.length) return;
     let fallback = configured.find(s => s.kind === "workspace");
     if (!fallback) {
-      const prefix = group[0]!.identifier.split("-")[0]!;
+      const first = group[0]!;
+      const prefix = (ticket(first.issueId)?.identifier ?? first.identifier).split("-")[0]!;
       fallback = { key: `workspace:${repositoryId}`, kind: "workspace", repositoryId, name: prefix,
-        epicIssueId: null, epicIdentifier: null, workspace, members: [], rank: 0 };
+        epicIssueId: null, epicIdentifier: null, workspace, members: [], rank: positions.get(repositoryId)! };
       defaults.push(fallback);
     }
-    // Membership and references have separate ranks. Stable sort keeps home
-    // members first when a reference has the same rank.
-    for (const member of group.sort((a, b) => a.rank - b.rank)) {
+    // Each collection is already ranked. Preserve home order first, then
+    // reference order: their independent numeric ranks are not comparable.
+    for (const member of group) {
       const ref = "repositoryId" in member ? member as MilestoneReference : null;
       if (ref && db) {
         const issue = ticket(ref.issueId);
@@ -129,9 +138,45 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
   for (const [id, group] of groups) resolve(id, group, null, null);
   // Keep saved rules addressable when an ancestor takes all their tickets
   // or an external reparent leaves them empty. They have no display position.
-  const streams = [...defaults, ...named].filter(s => s.members.length);
+  const names = new Set(named.map(row => row.name));
+  for (const row of defaults.sort((a, b) => a.rank - b.rank)) {
+    const prefix = row.name;
+    for (let n = 2; names.has(row.name); n++) row.name = `${prefix} (${n})`;
+    names.add(row.name);
+  }
+  const ordered = [...named, ...defaults.filter(s => s.members.length)].sort((a, b) => a.rank - b.rank);
+  const streams = ordered.filter(s => s.members.length);
   const inactiveStreams = named.filter(s => !s.members.length);
-  const ranks = renumberedRanks(streams.length);
-  streams.forEach((s, i) => { s.rank = ranks[i]!; });
-  return { references, streams, inactiveStreams, applicable, workspaceSizes };
+  // Keep even older definitions with tied ranks in a stable display order.
+  let previous = 0;
+  for (const stream of ordered) {
+    stream.rank = Math.max(previous + 1, stream.rank);
+    previous = stream.rank;
+  }
+  return { references, streams, inactiveStreams, applicable, ordered };
+}
+
+/** Retain portable matches for offline cleanup. The display still follows
+ * live ancestry. Losing a parent alone is not a removal from the milestone. */
+export function withStreamMatches(store: WorkspaceStore, owner: string, members: StreamMember[], rules: StreamRule[]) {
+  const { applicable, references } = milestoneGroups(store, owner, members, rules);
+  const local = readStoredRepositoryId(store.db);
+  const derived = new Set(store.db.prepare("SELECT issue_id FROM plan_members WHERE milestone_id = ?")
+    .all(owner).map(row => row.issue_id));
+  return rules.map(rule => {
+    const ids = applicable.get(rule.key);
+    if (!ids?.size) return rule;
+    const home = rule.repositoryId === local ? members.filter(m => ids.has(m.issueId)).map(m => m.issueId) : [];
+    // Plan-derived work is rebuilt after sync and absent from the wire
+    // membership list. Its absence cannot prove a last-ticket removal.
+    if (home.some(id => derived.has(id))) {
+      const { matches, ...definition } = rule;
+      return definition;
+    }
+    const remote = references.filter(r => r.repositoryId === rule.repositoryId && ids.has(r.issueId)).map(r => r.issueId);
+    return { ...rule, matches: {
+      members: [...new Set([...home, ...rule.matches?.members ?? []])].sort(),
+      refs: [...new Set([...remote, ...rule.matches?.refs ?? []])].sort(),
+    } };
+  });
 }

@@ -136,3 +136,28 @@ it("keeps the last valid coordination value and its provenance in both folds", a
   expect(page.entities.find(e => e.entity === "milestone")!.state).toEqual({ refs: [], future: 2 });
   expect(page.entities.find(e => e.entity === "issue")!.state).toMatchObject({ source: { kind: "manual" } });
 });
+
+it("prunes empty streams in both folds without making member changes edits to the order", async () => {
+  await seedRepo();
+  const rule = { key: "sdk", name: "SDK", kind: "epic", repositoryId: REPO, epicIssueId: "epic",
+    epicIdentifier: "APP-1", rank: 1, future: "keep", matches: { members: ["one"], refs: [] } };
+  const context = [{ ...rule, matches: { members: ["one", "two"], refs: [] } }];
+  await insertOps(env.DB, REPO, [
+    op(1, "milestone", "goal", "create", { members: ["one"], streams: [rule] }),
+    op(2, "milestone", "goal", "replace", { members: ["two"], streamContext: context, collectionBases: { members: null } }),
+    op(3, "milestone", "goal", "replace", { members: [], streamContext: context }),
+    op(4, "milestone", "goal", "update", { streams: [{ ...rule, name: "Late" }] }),
+  ]);
+  for (const seq of [2, 3, 4]) {
+    await advanceFold(env, REPO, 1, seq, { budget: { remaining: 100 } });
+    const page = await foldedPage(env, REPO, 1, seq, "", 100);
+    expect(page.entities).toEqual((await foldLog(env, REPO, 1, seq)).entities);
+    const goal = page.entities.find(e => e.entity === "milestone")!;
+    expect(goal.state).toEqual(seq === 2
+      ? { members: ["two"], streams: [{ ...rule, matches: { members: ["two"], refs: [] } }] }
+      : { members: [], streams: [] });
+    expect(goal.fieldWrites).not.toHaveProperty("streamContext");
+    expect(goal.fieldWrites).not.toHaveProperty("collectionBases");
+    if (seq < 4) expect(goal.fieldWrites).not.toHaveProperty("streams");
+  }
+});

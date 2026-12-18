@@ -159,6 +159,14 @@ describe("identity", () => {
     expect(migrate()).toEqual({ migrated: 1 });
   });
 
+  it("protects a stream-only milestone from both single and bulk kind changes", () => {
+    const m = newMilestone();
+    store.db.prepare("INSERT INTO milestone_streams (milestone_id,key,name,kind,repository_id,rank) VALUES (?,?,?,'workspace',?,1)")
+      .run(store.getIssue(m).id, "group", "Group", randomUUID());
+    expect(refused(() => store.updateIssue(m, { kind: "task" }, "vp"), "validation").message).toContain("streams");
+    expect(refused(() => store.removeKind(MILESTONE_KIND, { migrateTo: "task" }, "vp"), "validation").detail).toEqual({ milestones: [m] });
+  });
+
   it("refuses to remove the milestone kind while milestones exist", () => {
     const m = newMilestone();
     const t = store.createIssue({ title: "t" }).identifier;

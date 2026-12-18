@@ -15,10 +15,11 @@ export const NARRATION_KEY = "originEvents";
 /** An operation can carry context for a decision without writing that context
  * to the entity. In particular, observing blockers is not a blocker edit. */
 export function isOperationContext(entity: string, field: string): boolean {
-  return field === NARRATION_KEY || (entity === "relation" && field === "observedBlockers");
+  return field === NARRATION_KEY || (entity === "relation" && field === "observedBlockers") ||
+    (entity === "milestone" && (field === "streamContext" || field === "collectionBases"));
 }
 
 export function entityFields(entity: string, payload: Record<string, unknown>): Record<string, unknown> {
-  if (!(NARRATION_KEY in payload) && !(entity === "relation" && "observedBlockers" in payload)) return payload;
+  if (!Object.keys(payload).some(key => isOperationContext(entity, key))) return payload;
   return Object.fromEntries(Object.entries(payload).filter(([key]) => !isOperationContext(entity, key)));
 }

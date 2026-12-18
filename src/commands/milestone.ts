@@ -208,7 +208,7 @@ export function runMilestoneCommand(rest: string[]): void {
       const milestone = need(second, "a milestone reference");
       const options: Record<string, string[]> = {
         ls: [], add: ["epic", "workspace", "name", "base", "ack-renumber"],
-        rm: ["base"], mv: ["base", "before", "after", "at"],
+        rm: ["base", "ack-renumber"], mv: ["base", "before", "after", "at", "ack-renumber"],
       };
       if (!Object.hasOwn(options, action)) throw new StapleError("validation", "Use milestone stream add, rm, ls or mv.");
       const allowed = new Set(["db", "ws", "json", ...options[action]!]);

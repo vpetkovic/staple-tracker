@@ -843,7 +843,18 @@ export class Journal {
      * large document in a tracker that syncs nowhere. Its first sync replaces that
      * journal with a seed, and the seed names an oversized revision and leaves it behind.
      */
+    const deciding = [...scope.intents.values()].some(intent => intent.entity === "conflict");
     for (const intent of scope.intents.values()) {
+      // A milestone version counts all collections together. Record the actual
+      // predecessor of each edited list so unrelated edits cannot mask a race.
+      if (intent.entity === "milestone" && intent.verb !== "create" && !deciding) {
+        const fields = ["members", "refs", "streams"].filter(field =>
+          field in intent.payload || (field === "streams" && "streamContext" in intent.payload));
+        if (fields.length) {
+          const prior = this.db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = 'milestone' AND entity_id = ? AND field = ?");
+          intent.payload.collectionBases = Object.fromEntries(fields.map(field => [field, prior.get(intent.entityId, field)?.op_id ?? null]));
+        }
+      }
       const bytes = Buffer.byteLength(JSON.stringify(intent.payload), "utf8");
       if (bytes > JOURNAL_MAX_OP_BYTES && this.boundForService(state)) {
         throw cloudError(

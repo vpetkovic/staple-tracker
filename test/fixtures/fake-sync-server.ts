@@ -48,7 +48,7 @@ import {
 import { countEscapes, parseWork, runWork, serveWork, writeWork } from "../../worker/src/fold-work.js";
 
 import { ORPHAN_END_REASONS, settleAttemptEnd } from "../../src/core/cloud/attempt-ends.js";
-import { coordinationPayload } from "../../src/core/cloud/coordination-fields.js";
+import { coordinationPayload, foldFields } from "../../src/core/cloud/coordination-fields.js";
 import { entityFields } from "../../src/core/cloud/narration.js";
 import { ORIGIN_RELEASING_STATUSES } from "../../src/core/types.js";
 
@@ -1663,7 +1663,7 @@ export class FakeSyncServer {
         }
       }
       const statusBefore = entry.state.status;
-      Object.assign(entry.state, carried);
+      foldFields(entry.entity, entry.state, carried, spelled.streamContext);
       entry.superseded = op.verb === "replace";
 
       // And the provenance, for every verb but `create` — the line `Journal.flush`

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { milestoneFields, type TypedEdge } from "./coordination-fields.js";
+import { milestoneFields, reconcileStreams, streamMatches, type TypedEdge } from "./coordination-fields.js";
 
 /** A blocker's original attribution travels with its UUID, including on conflict resolution. */
 export function blockerFacts(db: DatabaseSync, owner: string) {
@@ -40,12 +40,12 @@ export function readTypedEdges(db: DatabaseSync, owner: string): TypedEdge[] {
 }
 
 // These collections store order in rank/position. SQL row order and null
-// columns for omitted optional fields are not changes to a person's data.
+// columns and inferred stream matches do not change a person's edits.
 export function coordinationRows(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.map((row: Record<string, unknown>) => {
     if (!row || typeof row !== "object") return JSON.stringify(row);
-    const keys = Object.keys(row).filter((key) => row[key] !== null).sort();
+    const keys = Object.keys(row).filter((key) => row[key] !== null && key !== "matches").sort();
     return JSON.stringify(row, keys);
   }).sort();
 }
@@ -69,9 +69,9 @@ export function writeMilestoneCoordination(db: DatabaseSync, owner: string, payl
   if (streams) {
     db.prepare("DELETE FROM milestone_streams WHERE milestone_id = ?").run(owner);
     const insert = db.prepare(`INSERT INTO milestone_streams
-      (milestone_id, key, name, kind, repository_id, epic_issue_id, epic_identifier, rank)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-    for (const s of streams) insert.run(owner, s.key, s.name, s.kind, s.repositoryId, s.epicIssueId ?? null, s.epicIdentifier ?? null, s.rank);
+      (milestone_id, key, name, kind, repository_id, epic_issue_id, epic_identifier, rank, matches)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const s of streams) insert.run(owner, s.key, s.name, s.kind, s.repositoryId, s.epicIssueId ?? null, s.epicIdentifier ?? null, s.rank, s.matches ? JSON.stringify(s.matches) : null);
   }
   const links = milestoneFields.checkpointLinks(payload.checkpointLinks);
   if (links) {
@@ -93,11 +93,24 @@ export function milestoneReferences(db: DatabaseSync, owner: string) {
 }
 
 export function milestoneStreams(db: DatabaseSync, owner: string) {
-  return db.prepare(`SELECT key, name, kind, repository_id AS repositoryId, epic_issue_id AS epicIssueId,
-    epic_identifier AS epicIdentifier, rank FROM milestone_streams WHERE milestone_id = ? ORDER BY rank, key`).all(owner) as Array<{
+  const rows = db.prepare(`SELECT key, name, kind, repository_id AS repositoryId, epic_issue_id AS epicIssueId,
+    epic_identifier AS epicIdentifier, rank, matches FROM milestone_streams WHERE milestone_id = ? ORDER BY rank, key`).all(owner) as Array<{
     key: string; name: string; kind: "workspace" | "epic"; repositoryId: string;
-    epicIssueId: string | null; epicIdentifier: string | null; rank: number;
+    epicIssueId: string | null; epicIdentifier: string | null; rank: number; matches: string | null;
   }>;
+  return rows.map(({ matches, ...row }) => ({
+    ...row, ...(matches === null ? {} : { matches: streamMatches.parse(JSON.parse(matches)) }),
+  }));
+}
+
+/** Run after applying a membership, reference or stream change in the same transaction. */
+export function reconcileStoredStreams(db: DatabaseSync, owner: string, change: Record<string, unknown>, previous?: unknown) {
+  const streams = milestoneStreams(db, owner);
+  if (!streams.length) return;
+  const members = db.prepare("SELECT issue_id FROM milestone_members WHERE milestone_id = ?").all(owner).map(r => r.issue_id);
+  const state = { streams, members, refs: milestoneReferences(db, owner) };
+  reconcileStreams(state, change, previous);
+  if (JSON.stringify(streams) !== JSON.stringify(state.streams)) writeMilestoneCoordination(db, owner, { streams: state.streams });
 }
 
 export function milestoneCoordination(db: DatabaseSync, owner: string) {

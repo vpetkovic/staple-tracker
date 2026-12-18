@@ -355,7 +355,7 @@ describe("every payload a real emitter sends is a JSON object", () => {
     // its dates and its membership in one scope, coalesced into one `replace`. The fold
     // merges the other keys like any verb's (worker/src/fold.ts).
     // And when it last changed (the row diff, `journal.ts`).
-    expect(listKey("milestone.replace")).toContain("entries,members,startDate,targetDate,updatedAt");
+    expect(listKey("milestone.replace")).toContain("collectionBases,entries,members,startDate,targetDate,updatedAt");
   }, 60_000);
 
   it("matches the record the Worker suite pushes, one payload per entity and verb", async () => {

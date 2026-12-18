@@ -201,6 +201,8 @@ it.each(["service", "tail"] as const)("keeps the last valid collections on exist
     { entity: "relation", entityId: consumer, verb: "update", payload: { blockedBy: [goal], typed: [{ ...foreign, identifier: null }] } },
     { entity: "milestone", entityId: goal, verb: "update", payload: { refs: [...milestone.refs, ...milestone.refs], streams: [{}], checkpointLinks: [null] } },
     { entity: "milestone", entityId: goal, verb: "update", payload: { streams: [{ ...milestone.streams[0], kind: "epic" }] } },
+    { entity: "milestone", entityId: goal, verb: "update", payload: { streams: [{ ...milestone.streams[0], name: "Broken", matches: [] }] } },
+    { entity: "milestone", entityId: goal, verb: "update", payload: { streams: [{ ...milestone.streams[0], epicIssueId: consumer, epicIdentifier: "BAD-1" }] } },
     { entity: "milestone", entityId: goal, verb: "update", payload: { streams: [...milestone.streams, { ...milestone.streams[0], key: "duplicate" }] } },
   ]);
   await a.sync();
@@ -506,4 +508,43 @@ it("retains independent references when a combined update contests the home memb
   a.db.prepare("DELETE FROM meta WHERE key = 'sync_applier_version'").run();
   expect((await a.sync()).caughtUp).not.toBeNull();
   expect(inventory(a, "milestone", goal)).toMatchObject({ members: [mine.id], refs: milestone.refs });
+});
+
+it("recognizes the same concurrent stream definitions in a different array order", async () => {
+  const { writer, server } = setup();
+  const a = fleet.machine("a");
+  const goal = release(a.store);
+  await a.sync();
+  const second = new OlderBuildDevice(server, repo, "device-second", 34);
+  const edit = { entity: "milestone", entityId: goal, verb: "update" as const, baseVersion: 0 };
+  const lib = milestone.streams[0]!;
+  const api = { key: "api", name: "Api", kind: "workspace", repositoryId: randomUUID(), rank: 1 };
+  await writer.push([{ ...edit, payload: { streams: [lib, api] } }]);
+  await a.sync();
+  await second.push([{ ...edit, payload: { streams: [{ ...lib, epicIssueId: undefined }, api] } }]);
+  await a.sync();
+  expect(countOpenConflicts(a.db)).toBe(0);
+  expect(inventory(a, "milestone", goal)).toMatchObject({ streams: [api, lib] });
+});
+
+it("does not count a reference from a different repository with the same ticket UUID as a match", async () => {
+  const { writer } = setup();
+  const a = fleet.machine("a");
+  const goal = release(a.store);
+  await a.sync();
+  const first = milestone.refs[0]!;
+  const second = { ...first, repositoryId: randomUUID(), identifier: "API-7", streamKey: "api", rank: 5 };
+  const matches = { members: [], refs: [first.issueId] };
+  const lib = { ...milestone.streams[0]!, matches };
+  const api = { ...lib, key: "api", name: "Api", repositoryId: second.repositoryId, rank: 3 };
+  const edit = { entity: "milestone", entityId: goal, verb: "update" as const };
+  await writer.push([{ ...edit, payload: { refs: [first, second], streams: [lib, api] } }]);
+  await a.sync();
+  await writer.push([{ ...edit, payload: { refs: [second] } }]);
+  await a.sync();
+  const fresh = fleet.machine("fresh");
+  await fresh.sync();
+  for (const device of [a, fresh]) {
+    expect(inventory(device, "milestone", goal)).toMatchObject({ refs: [second], streams: [api] });
+  }
 });

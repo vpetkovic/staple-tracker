@@ -327,7 +327,10 @@ export const EMITTED_PAYLOADS: ReadonlyArray<{
           "note": null
         }
       },
-      "updatedAt": "2026-09-10T00:00:00.000Z"
+      "updatedAt": "2026-09-10T00:00:00.000Z",
+      "collectionBases": {
+        "members": null
+      }
     }
   },
   {

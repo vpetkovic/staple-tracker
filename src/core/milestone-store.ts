@@ -25,10 +25,10 @@
  * ways and does not loop — `queueSeam()` is the one thing the resolver reads
  * here, and it builds no view.
  */
-import { milestoneReferences, milestoneStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
+import { milestoneReferences, milestoneStreams, reconcileStoredStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
 import { foreignTicket } from "./workspace-tickets.js";
 import { editedStreams, parseStreamEdit } from "./milestone-streams.js";
-import { milestoneGroups, type MilestoneReference, type MilestoneStream } from "./milestone-references.js";
+import { milestoneGroups, withStreamMatches, type MilestoneReference, type MilestoneStream } from "./milestone-references.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import { trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -668,6 +668,7 @@ export class MilestoneStore {
       // Who added each member, when, and its note ride beside the order; see `recordPlan`.
       payload: {
         members: rows.map((row) => row.issue_id),
+        ...this.streamContext(milestoneId, "members"),
         entries: Object.fromEntries(
           rows.map((row) => [row.issue_id, { addedBy: row.added_by, addedAt: row.added_at, note: row.note }]),
         ),
@@ -1438,9 +1439,10 @@ export class MilestoneStore {
     const milestone = this.requireMilestone(milestoneRef);
     return this.journaled(() => {
       this.assertBase(milestone, request.baseRevision);
-      const streams = editedStreams(this.store, milestone.id, this.streamMembers(milestone.id), request);
+      const members = this.streamMembers(milestone.id);
+      const streams = editedStreams(this.store, milestone.id, members, request);
       if (streams) {
-        this.saveStreams(milestone.id, streams, actor);
+        this.saveStreams(milestone.id, withStreamMatches(this.store, milestone.id, members, streams), actor);
         const revision = this.bumpRevision(milestone.id, nowIso());
         this.emit("milestone_streams_changed", milestone.id, actor, { action: request.action, revision });
       }
@@ -1458,19 +1460,14 @@ export class MilestoneStore {
     this.journal.record({ entity: "milestone", entityId: id, verb: "update", payload, actor });
   }
 
-  /** Only a real removal edits the rules. A display read, temporary absence
-   * or reparenting in another workspace must never journal an edit here. */
-  private pruneStreams(id: string, issueId: string, actor: string | null, repositoryId = readStoredRepositoryId(this.db)) {
+  /** Cleanup accompanies the list that changed. It is never an independent
+   * replacement of stream names and ranks that could compete with a rename. */
+  private streamContext(id: string, field: "members" | "refs") {
     const rules = milestoneStreams(this.db, id);
-    if (!rules.some(rule => rule.repositoryId === repositoryId)) return;
-    const { applicable, workspaceSizes } = milestoneGroups(this.store, id, this.streamMembers(id), rules);
-    const remaining = rules.filter(rule => {
-      if (rule.repositoryId !== repositoryId) return true;
-      if (workspaceSizes.get(rule.repositoryId) === 1) return false;
-      const matches = applicable.get(rule.key);
-      return matches?.size !== 1 || !matches.has(issueId);
-    });
-    if (remaining.length !== rules.length) this.saveStreams(id, remaining, actor);
+    if (!rules.length) return {};
+    const streamContext = withStreamMatches(this.store, id, this.streamMembers(id), rules);
+    reconcileStoredStreams(this.db, id, { [field]: true, streamContext });
+    return { streamContext };
   }
 
   /** A foreign number always denotes a reference. Local membership remains the default. */
@@ -1517,7 +1514,6 @@ export class MilestoneStore {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(milestone.id, repositoryId, issueId, identifier, rank, actor ?? "user", now, options.note ?? null);
     } else {
       if (!present) throw new StapleError("not_found", `${identifier} is not referenced by ${milestone.identifier}.`);
-      this.pruneStreams(milestone.id, issueId, actor, repositoryId);
       this.store.stmt("DELETE FROM milestone_refs WHERE milestone_id = ? AND repository_id = ? AND issue_id = ?")
         .run(milestone.id, repositoryId, issueId);
     }
@@ -1525,7 +1521,7 @@ export class MilestoneStore {
     this.emit(change === "add" ? "milestone_reference_added" : "milestone_reference_removed",
       milestone.id, actor, { repositoryId, issueId, identifier, revision });
     this.journal.record({ entity: "milestone", entityId: milestone.id, verb: "update",
-      payload: { refs: milestoneReferences(this.db, milestone.id) }, actor });
+      payload: { refs: milestoneReferences(this.db, milestone.id), ...this.streamContext(milestone.id, "refs") }, actor });
     return false;
   }
 
@@ -1652,7 +1648,6 @@ export class MilestoneStore {
       this.assertBase(milestone, options.baseRevision);
       const position = this.positionOf(milestone.id, member.id);
       const reportInstructions = trackInstructionMoves(this.store, [member.id], actor);
-      this.pruneStreams(milestone.id, member.id, actor);
       this.deleteMember(member.id);
       const revision = this.bumpRevision(milestone.id, nowIso());
       this.emit("milestone_member_removed", milestone.id, actor, { identifier: member.identifier, position, revision });
@@ -1700,7 +1695,6 @@ export class MilestoneStore {
       const now = nowIso();
       const fromPosition = this.positionOf(from.id, member.id);
       const reportInstructions = trackInstructionMoves(this.store, [member.id], actor);
-      this.pruneStreams(from.id, member.id, actor);
       this.deleteMember(member.id);
       const fromRevision = this.bumpRevision(from.id, now);
       this.emit("milestone_member_removed", from.id, actor, {

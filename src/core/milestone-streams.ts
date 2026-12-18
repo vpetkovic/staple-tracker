@@ -39,25 +39,25 @@ function epicTarget(store: WorkspaceStore, ref: string) {
   return { repositoryId, issueId: issue.id, identifier: issue.identifier, kind: issue.kind };
 }
 
-/** Only the definitions and their order travel. Membership, current ticket
- * numbers and workspace slugs are resolved on the reading device. */
+/** Edit portable definitions and their order. Display membership, current
+ * ticket numbers and workspace slugs are resolved on the reading device. */
 export function editedStreams(store: WorkspaceStore, owner: string, members: StreamMember[],
   request: ReturnType<typeof parseStreamEdit>) {
   const saved = milestoneStreams(store.db, owner);
-  const { streams, inactiveStreams } = milestoneGroups(store, owner, members, saved);
+  const { streams, ordered: display } = milestoneGroups(store, owner, members, saved);
   const byKey = new Map(saved.map(row => [row.key, row]));
-  const implicit = streams.filter(s => !byKey.has(s.key)).map(({ workspace, members, ...rule }) => rule);
-  const ordered = [...implicit, ...saved];
-  const workspaces = new Map([...streams, ...inactiveStreams].filter(s => s.kind === "workspace").map(s => [s.key, s.workspace]));
+  const ordered = display.map(({ workspace, members, ...rule }) => byKey.get(rule.key) ?? rule);
+  const workspaces = new Map(display.filter(s => s.kind === "workspace").map(s => [s.key, s.workspace]));
   const select = (ref: string): StreamRule => {
     const key = ordered.find(s => s.key === ref);
     if (key) return key;
-    const matches = ordered.filter(s => s.name === ref || workspaces.get(s.key) === ref);
+    const named = ordered.filter(s => s.name === ref);
+    const matches = named.length ? named : ordered.filter(s => workspaces.get(s.key) === ref);
     if (matches.length > 1) throw new StapleError("conflict", "Several streams match. Use a key from milestone stream ls --json.");
     if (!matches[0]) throw new StapleError("not_found", `No stream matches "${ref}".`);
     return matches[0];
   };
-  let rules = saved;
+  let rules = ordered;
   if (request.action === "add") {
     let rule: StreamRule;
     if (request.epic) {
@@ -70,7 +70,6 @@ export function editedStreams(store: WorkspaceStore, owner: string, members: Str
       const workspace = ordered.find(s => s.kind === "workspace" && (s.key === request.workspace || workspaces.get(s.key) === request.workspace));
       if (!workspace) throw new StapleError("not_found", "Choose a workspace slug or key from milestone stream ls --json.");
       rule = { ...workspace, name: request.name };
-      rules = ordered;
     }
     if (byKey.get(rule.key)?.name === rule.name) return null;
     if (ordered.some(s => s.key !== rule.key && s.name === rule.name)) {
@@ -84,7 +83,7 @@ export function editedStreams(store: WorkspaceStore, owner: string, members: Str
     const target = select(request.stream);
     if (request.action === "rm") {
       if (!byKey.has(target.key)) throw new StapleError("validation", "A default workspace stream follows its tickets automatically.");
-      rules = saved.filter(s => s.key !== target.key);
+      rules = ordered.filter(s => s.key !== target.key);
     } else {
       const anchor = request.before ?? request.after;
       const neighbor = anchor ? select(anchor) : undefined;
@@ -100,5 +99,8 @@ export function editedStreams(store: WorkspaceStore, owner: string, members: Str
     }
   }
   const ranks = renumberedRanks(rules.length);
-  return rules.map((s, i) => ({ ...s, rank: ranks[i]! }));
+  // Moving fixes the entire order. A name edit stores just that definition,
+  // so untouched workspace defaults remain automatic.
+  return rules.map((s, i) => ({ ...s, rank: ranks[i]! }))
+    .filter(s => request.action === "mv" || byKey.has(s.key) || (request.action === "add" && s.name === request.name));
 }
