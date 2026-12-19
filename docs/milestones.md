@@ -15,14 +15,11 @@ The example turns the password reset epic from
 [Plans become tickets](plans-to-tickets.md) (APP-1) and the flaky test filed on
 [The pickup queue](queue.md) (APP-10) into an "Account recovery beta" due on 30 October.
 
-## 1. Turn milestones on
+## 1. Choose the workspace
 
-Milestones are a kind of ticket, and a new workspace does not have the kind yet. Add
-it once:
-
-```bash
-staple kinds add milestone --label Milestone
-```
+New workspaces include milestones. Create the milestone in the workspace that
+owns the goal. Its members contribute to progress and pickup. You can also
+[reference work](#reference-work-across-workspaces) that belongs elsewhere.
 
 ## 2. Create the milestone with its goal
 
@@ -57,6 +54,39 @@ Joining a milestone changes nothing about a ticket: it keeps its epic, its
 dependencies and its status. The epic's tickets come along with it, and tickets you add
 to the epic later join the milestone too. A ticket belongs directly to at most one
 milestone; `staple milestone mv <ref> --to <milestone>` moves it to another.
+
+### Reference work across workspaces
+
+Suppose the reset flow needs a library that the SDK team owns. In **Settings →
+Labs**, a person can turn on **Cross-workspace coordination** in the milestone
+workspace (`app`). It starts off. The web controls also require the
+[unified workflow](unified-workflow.md) on this computer.
+
+```bash
+staple milestone add APP-11 SDK-3 --ws app
+staple milestone add APP-11 APP-12 --reference --ws app
+staple milestone stream add APP-11 --workspace sdk --name "Reset library" --ws app
+staple milestone checkpoint add APP-11 2 SDK-3 --ws app
+staple milestone show APP-11 --ws app --json
+```
+
+A foreign number creates a reference automatically. Use `--reference` for
+a local ticket that should keep its current home. References leave progress,
+pickup order and inherited instructions unchanged. Streams group existing work
+by workspace or epic. Open **Work** to see the groups and **Map** to inspect
+[dependencies](epics-and-dependencies.md#choose-a-dependency).
+
+**Verified with** links SDK-3 to the second checkpoint. The link itself
+leaves the verdict unchanged. To cite the finished ticket as evidence, run
+`staple milestone criterion APP-11 2 --met --evidence SDK-3 --ws app`.
+Ticket evidence follows renumbering. Document evidence stays local.
+
+Turning coordination off leaves saved references, links and evidence visible.
+Edits to these links return `feature_off`. Ordinary local membership and marks
+remain available. If the SDK workspace is unavailable, the reference reads
+**Not on this computer**. To remove it while offline, use its saved `issueId`
+from `references` with `milestone rm APP-11 <issueId> --reference --ws app`
+while coordination is on.
 
 ## 4. Put it in the queue
 

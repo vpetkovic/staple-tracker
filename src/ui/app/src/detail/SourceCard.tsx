@@ -124,6 +124,7 @@ function Producer({ detail, view }: Props) {
 
 export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode; close: () => void }) {
   const session = useSession();
+  const enabled = useUnifiedWorkflow() && labEnabled(session.labs, "coordination", detail.workspace);
   const list = useId();
   const def = view.source?.definition;
   const [name, setName] = useState(def?.name ?? detail.issue.title);
@@ -145,8 +146,13 @@ export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode
   const valid = revoke ? !!reason.trim() : !!name.trim() &&
     (!remote || (!!repository.trim() && (kind === "paths" ? entries.length > 0 : !!pattern.trim())));
   useEffect(() => {
-    if (!revoke && remote) void getSourceRepositories(detail.workspace).then(setRepositories, () => setRepositories([]));
-  }, [detail.workspace, remote, revoke]);
+    if (!enabled) close();
+  }, [enabled, close]);
+  useEffect(() => {
+    if (enabled && !revoke && remote) void getSourceRepositories(detail.workspace).then(setRepositories, () => setRepositories([]));
+  }, [enabled, detail.workspace, remote, revoke]);
+
+  if (!enabled) return null;
 
   async function save() {
     if (busy || !valid) return;
