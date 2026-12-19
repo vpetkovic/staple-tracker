@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { updateConfig } from "../src/config/file.js";
+import { Hub } from "../src/core/hub.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
@@ -128,3 +129,78 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
     rmSync(home, { recursive: true, force: true });
   }
 }, 45_000);
+
+it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
+  "milestone selection", "unavailable blocker", "producer Labs off", "shortcut while a popover is open",
+])("handles %s in Connections", async scenario => {
+  const home = mkdtempSync(join(tmpdir(), "relate-guard-"));
+  process.env.STAPLE_HOME = home;
+  updateConfig(home, { labs: { unifiedWorkflow: true } });
+  const app = initWorkspace({ global: true, slug: "app" }).store;
+  const sdk = initWorkspace({ global: true, slug: "sdk" }).store;
+  app.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const task = app.createIssue({ title: "Ship app" });
+  const producer = sdk.createIssue({ title: "Publish API" });
+  const goal = app.createIssue({ title: "Release", kind: "milestone" });
+  if (scenario === "unavailable blocker") {
+    app.relation("set", { type: "blocks", producer: producer.identifier, consumer: task.id });
+    const hub = Hub.open();
+    try { hub.unregister("sdk"); } finally { hub.close(); }
+  }
+  const ui = startUiServer({ port: 0, hub: true });
+  await once(ui.server, "listening");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const ref = scenario === "milestone selection" ? goal.identifier : task.identifier;
+    await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + ref + "&token=" + ui.token);
+    await page.getByText("Connections", { exact: true }).click();
+    const launch = page.getByRole("button", { name: "Relate", exact: true });
+    const dialog = page.locator("[data-relate]");
+    if (scenario === "milestone selection") {
+      await page.getByRole("button", { name: "Show map", exact: true }).or(page.getByText("This task stands on its own")).first().waitFor();
+      expect.soft(await launch.count()).toBe(0);
+      await page.keyboard.press("r");
+      await dialog.getByRole("button", { name: /Ship app/ }).click();
+      await dialog.getByRole("button", { name: "Change", exact: true }).click();
+      await dialog.getByLabel("This ticket", { exact: true }).waitFor();
+    } else if (scenario === "unavailable blocker") {
+      const waiting = page.getByRole("region", { name: "Waiting on" });
+      await waiting.getByText(/Not on this computer/).waitFor();
+      await waiting.getByRole("button", { name: "Actions for " + producer.identifier }).click();
+      expect(await page.getByRole("menuitem").allTextContents()).toEqual(["Remove relation"]);
+      await page.getByRole("menuitem", { name: "Remove relation" }).click();
+      await waiting.waitFor({ state: "hidden" });
+      expect(app.checkoutIssue(task.id, "bot").checkoutAgent).toBe("bot");
+    } else if (scenario === "producer Labs off") {
+      await launch.click();
+      await dialog.getByRole("radio", { name: /Contract/ }).check();
+      await dialog.getByRole("button", { name: /Publish API/ }).click();
+      await dialog.getByText(/Not agreed yet/).waitFor();
+      expect(await dialog.getByRole("button", { name: "Agree contract" }).count()).toBe(0);
+    } else {
+      await launch.waitFor();
+      // The detail drawer is itself a dialog. Only an additional surface should consume R.
+      const prevented = await page.evaluate(() => {
+        const popover = document.createElement("div");
+        popover.dataset.slot = "popover-content";
+        document.body.append(popover);
+        const event = new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true });
+        popover.dispatchEvent(event);
+        popover.remove();
+        return event.defaultPrevented;
+      });
+      expect(prevented).toBe(false);
+      await page.keyboard.press("r");
+      await dialog.waitFor();
+    }
+  } finally {
+    await browser.close();
+    ui.close();
+    app.db.close();
+    sdk.db.close();
+    delete process.env.STAPLE_HOME;
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -14,6 +14,7 @@ type TicketLink = {
   workspace: string | null;
   identifier: string;
   issueId: string;
+  relationId?: string;
   title: string | null;
   status: string | null;
   source?: string;
@@ -54,7 +55,7 @@ export function ticketConnections(store: WorkspaceStore, ref: string, peers: rea
       const def = fact?.source?.definition;
       const watches = def?.kind === "paths" ? def.paths.join(", ") : def?.kind === "tags" ? def.pattern :
         def?.kind === "outcome" ? "Ticket outcome" : def?.kind === "manual" ? "Manual" : undefined;
-      incoming.push({ type: edge.type, workspace, issueId: edge.issueId, ...row,
+      incoming.push({ type: edge.type, relationId: edge.id, workspace, issueId: edge.issueId, ...row,
         ...(fact && { source: def?.name, watches, agreement: fact.state }) });
       missing.delete(edge);
     }
@@ -108,7 +109,7 @@ export function ticketConnections(store: WorkspaceStore, ref: string, peers: rea
     }
   });
   for (const edge of missing) {
-    incoming.push({ type: edge.type, workspace: null, identifier: edge.identifier ?? edge.issueId,
+    incoming.push({ type: edge.type, relationId: edge.id, workspace: null, identifier: edge.identifier ?? edge.issueId,
       issueId: edge.issueId, title: null, status: null });
   }
   return { incoming, outgoing, checkpoints };

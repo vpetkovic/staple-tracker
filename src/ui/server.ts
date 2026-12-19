@@ -1749,7 +1749,7 @@ export function startUiServer(options: UiOptions): UiHandle {
       ...context,
       ...(producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested)
         ? { producer } : {}),
-      ...ticketCoordination(handle.store, context.issue, { openByPath }),
+      ...ticketCoordination(handle.store, context.issue, { openByPath, includeRelationIds: true }),
       claim: handle.store.claimActivity(context.issue.id),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.

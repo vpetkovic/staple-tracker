@@ -1,4 +1,4 @@
-import { checkpointIds, checkpointPlacement, checkpointTicket } from "./milestone-checkpoints.js";
+import { checkpointIds, checkpointPlacement, checkpointTicket, savedCheckpointTicket } from "./milestone-checkpoints.js";
 import { gatesStart } from "./coordination/gates.js";
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
@@ -54,6 +54,9 @@ function producerOf(store: WorkspaceStore, ref: string, consumerId: string, remo
 /** A pair is addressed producer first, as in the legacy link command. Only its consumer writes. */
 export function editRelation(store: WorkspaceStore, action: RelationAction, input: unknown, actor: string | null) {
   const parsed = request.safeParse(input);
+  if (!parsed.success && parsed.error.issues.some(issue => issue.path[0] === "checkpoint")) {
+    throw new StapleError("validation", "Supply a positive checkpoint position or a stable checkpoint ID.");
+  }
   if (!parsed.success || (action !== "set" && parsed.data.replace !== undefined)) {
     throw new StapleError("validation", "Supply producer, consumer and type (blocks, contract, verified-with or may-affect). Only set accepts a type to replace.");
   }
@@ -70,21 +73,33 @@ export function editRelation(store: WorkspaceStore, action: RelationAction, inpu
     if (milestone.kind !== "milestone") throw new StapleError("validation", "Choose a milestone with checkpoints.");
     const words = milestone.acceptanceCriteria ?? [];
     const ids = checkpointIds(milestone.id, words);
-    const criterionId = typeof checkpoint === "number" ? ids[checkpoint - 1] : ids.find(id => id === checkpoint);
-    if (!criterionId) throw new StapleError("validation", "Checkpoint changed, relink. Choose a current checkpoint.");
+    const position = typeof checkpoint === "number" ? checkpoint : ids.indexOf(checkpoint) + 1;
+    const criterionId = ids[position - 1];
+    if (!criterionId && !(action === "remove" && typeof checkpoint === "string")) {
+      throw new StapleError("validation", "Checkpoint changed, relink. Choose a current checkpoint.");
+    }
+    const rows = milestoneCheckpointLinks(store.db, milestone.id);
+    if (action === "remove") {
+      // A reworded checkpoint has no current position. Its original ID is still safe to remove.
+      const candidates = rows.filter(row => row.criterionId === checkpoint || checkpointPlacement(row, words, ids) === position);
+      const prior = savedCheckpointTicket(store, candidates, producer);
+      verifyProducer(prior.issueId);
+      const { issueId, repositoryId } = prior;
+      store.milestones().editCheckpoint(milestone.id, { action: "rm", checkpoint: prior.criterionId, ticket: issueId, repositoryId }, actor);
+      return { producer: prior.identifier, consumer: milestone.identifier, type, checkpoint: prior.criterionId,
+        repositoryId, issueId, existing: type, changed: true };
+    }
     const target = checkpointTicket(store, producer);
     verifyProducer(target.issueId);
     if (target.kind === "idea" || target.kind === "milestone") throw new StapleError("validation", "Choose a ticket to verify.");
     const { repositoryId, issueId, identifier } = target;
-    const linked = milestoneCheckpointLinks(store.db, milestone.id).some(link =>
-      link.repositoryId === repositoryId && link.issueId === issueId && checkpointPlacement(link, words, ids) === ids.indexOf(criterionId) + 1);
-    if (action !== "check") {
-      store.milestones().editCheckpoint(milestone.id, action === "set"
-        ? { action: "add", checkpoint: criterionId, ticket: producer, expectedIssueId: issueId }
-        : { action: "rm", checkpoint: criterionId, ticket: issueId, repositoryId }, actor);
+    const linked = rows.some(link => link.repositoryId === repositoryId && link.issueId === issueId &&
+      checkpointPlacement(link, words, ids) === position);
+    if (action === "set") {
+      store.milestones().editCheckpoint(milestone.id, { action: "add", checkpoint: criterionId, ticket: producer, expectedIssueId: issueId }, actor);
     }
     return { producer: identifier, consumer: milestone.identifier, type, checkpoint: criterionId,
-      repositoryId, issueId, existing: linked ? type : null, changed: action === "remove" || (action === "set" && !linked) };
+      repositoryId, issueId, existing: linked ? type : null, changed: action === "set" && !linked };
   }
   if (checkpoint !== undefined) throw new StapleError("validation", "Only Verified with can target a checkpoint.");
   const edit = () => {

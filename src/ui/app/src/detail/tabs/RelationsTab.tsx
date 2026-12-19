@@ -367,13 +367,15 @@ function Progress({ done, total }: { done: number; total: number }) {
  * A blocker in another workspace, as /api/issue sends it: the hub adds the title for the
  * detail (additive, so an older server simply leaves it out and the row falls back to the id).
  */
-type TitledCrossBlocker = CrossBlocker & { title?: string | null; missing?: "workspace" | "task" | null };
+type TitledCrossBlocker = CrossBlocker & { relationId?: string; title?: string | null; missing?: "workspace" | "task" | null };
 
 /**
  * A blocker this computer cannot read: no status glyph (there is no status to show), the
  * agreed sentence, and what the person can do. Not a button: there is nothing to open.
  */
-function UnreachableRow({ blocker, knownWorkspaces }: { blocker: TitledCrossBlocker; knownWorkspaces: readonly string[] }) {
+function UnreachableRow({ blocker, knownWorkspaces, menu }: {
+  blocker: TitledCrossBlocker; knownWorkspaces: readonly string[]; menu?: React.ReactNode;
+}) {
   const words = unreachableWords(blocker, knownWorkspaces)!;
   return (
     <li className="border-b border-border last:border-b-0" data-unreachable={words.kind}>
@@ -383,6 +385,7 @@ function UnreachableRow({ blocker, knownWorkspaces }: { blocker: TitledCrossBloc
           <span className="block text-body text-foreground [overflow-wrap:anywhere]">{words.headline}</span>
           <span className="block text-caption text-text-secondary">{words.advice}</span>
         </span>
+        {menu}
       </div>
     </li>
   );
@@ -506,6 +509,11 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
   const foreignDependents = links?.outgoing.filter(row => row.type === "blocks" && row.workspace !== workspace) ?? [];
   const hasLinks = links && (links.outgoing.length || links.incoming.length || links.checkpoints.some(cp => cp.linked));
 
+  function portableMenu(blocker: TitledCrossBlocker) {
+    if (!blocker.relationId) return null;
+    const link = links?.incoming.find(item => item.type === "blocks" && item.relationId === blocker.relationId);
+    return link && <LinkMenu detail={detail} link={link} />;
+  }
   function localMenu(identifier: string, reverse: boolean) {
     const link = links?.[reverse ? "outgoing" : "incoming"].find(item =>
       item.type === "blocks" && item.identifier === identifier && item.workspace === workspace);
@@ -639,19 +647,19 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
           {(detail.crossBlockers as TitledCrossBlocker[]).map((blocker) =>
             blocker.unresolvable ? (
               <UnreachableRow
-                key={`${blocker.workspace}:${blocker.identifier}`}
+                key={blocker.relationId ?? `${blocker.workspace}:${blocker.identifier}`}
                 blocker={blocker}
+                menu={portableMenu(blocker)}
                 knownWorkspaces={session.workspaces.map((ws) => ws.slug)}
               />
             ) : (
               <TaskRow
-                key={`${blocker.workspace}:${blocker.identifier}`}
+                key={blocker.relationId ?? `${blocker.workspace}:${blocker.identifier}`}
                 identifier={blocker.identifier}
                 title={blocker.title?.trim() || blocker.identifier}
                 status={blocker.status ?? (blocker.resolved ? "done" : "todo")}
                 note={`in ${blocker.workspace}`}
-                menu={links?.incoming.filter(link => link.type === "blocks" && link.workspace === blocker.workspace && link.identifier === blocker.identifier)
-                  .map(link => <LinkMenu key={link.issueId} link={link} detail={detail} />)}
+                menu={portableMenu(blocker)}
                 onOpen={session.mode === "hub" ? () => open(blocker.identifier, blocker.workspace) : undefined}
               />
             ),

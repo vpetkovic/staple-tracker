@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { Hub } from "../src/core/hub.js";
 import { moveIdentifier } from "../src/core/identifier-moves.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
-import { runCliAsync, startMcpClient, toolPayload } from "./fixtures/contract-support.js";
+import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload } from "./fixtures/contract-support.js";
 
 let home: string;
 beforeEach(() => { home = process.env.STAPLE_HOME = mkdtempSync(join(tmpdir(), "relate-")); });
@@ -91,6 +91,10 @@ it("reads both directions and stable checkpoint choices in Connections", async (
     sdk.updateIssue(goal.id, { acceptanceCriteria: ["Ships", "Works offline"] });
     sdk.relation("set", { producer: ticket.identifier, consumer: goal.id, type: "verified-with", checkpoint: cp });
     expect((await get("app", ticket.id)).checkpoints[1]).toMatchObject({ linked: true, criterionId: cp, text: "Works offline" });
+    sdk.milestones().removeMember(goal.id, ticket.identifier, {}, "sam");
+    expect((await get("app", ticket.id)).checkpoints).toMatchObject([
+      { linked: true, selectable: false, criterionId: cp, text: "Works offline" },
+    ]);
     expect(() => app.relation("set", { ...pair, type: "blocks", checkpoint: 1 })).toThrow(/checkpoint/i);
     moveIdentifier(sdk.db, api.id, "SDK-91");
     const replacement = sdk.createIssue({ title: "Different ticket" });
@@ -122,5 +126,97 @@ it("refuses stale producer identities and checkpoint IDs without changing either
     expect(app.relation("check", pair).existing).toBeNull();
     sdk.setSetting("labs.coordination", false, "sam", { via: "settings" });
     expect(() => sdk.relation("set", checkpoint)).toThrow(/coordination/i);
+  } finally { close(); }
+});
+
+it("previews a link over MCP without triggering a post-write sync and syncs actual edits", async () => {
+  const { ticket, api, app, close } = setup();
+  const loader = new URL("../node_modules/tsx/dist/loader.mjs", import.meta.url);
+  const spy = new URL("./fixtures/relate-post-write.ts", import.meta.url);
+  const client = await startMcpClient({ home, cwd: home, agent: "sam", env: {
+    NODE_OPTIONS: `--import ${loader.href} --import ${spy.href}`,
+  } });
+  try {
+    const link = { producer: api.identifier, consumer: ticket.id, type: "contract" };
+    const call = async (action: string) => toolPayload(await client.call("link_tasks", { ws: "app", ...link, action }));
+    const writes = join(home, "post-writes");
+    expect(await call("check")).toMatchObject({ changed: false, existing: null });
+    expect(existsSync(writes)).toBe(false);
+    expect(app.relation("check", link).existing).toBeNull();
+    expect(await call("set")).toMatchObject({ changed: true });
+    expect(await call("check")).toMatchObject({ changed: false, existing: "contract" });
+    expect(await call("remove")).toMatchObject({ changed: true });
+    expect(readFileSync(writes, "utf8")).toBe("app\napp\n");
+    expect(app.relation("check", link).existing).toBeNull();
+  } finally { await client.close(); close(); }
+}, 30_000);
+
+it("removes a link to a reworded checkpoint by saved ID from the CLI without touching a new link", async () => {
+  const { ticket, goal, sdk, close } = setup();
+  try {
+    const link = { producer: ticket.identifier, consumer: goal.id, type: "verified-with", checkpoint: 1 };
+    const old = sdk.relation("set", link);
+    if (!("checkpoint" in old)) throw new Error("No checkpoint");
+    sdk.updateIssue(goal.id, { acceptanceCriteria: ["New wording"] });
+    sdk.relation("set", link);
+    const result = await runCliAsync(["link", ticket.identifier, goal.identifier, "--type", "verified-with",
+      "--checkpoint", old.checkpoint, "--remove", "--json"], { STAPLE_HOME: home, STAPLE_AGENT: "sam" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ changed: true, existing: "verified-with", checkpoint: old.checkpoint });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ criterionText: "New wording" }]);
+  } finally { close(); }
+});
+
+it("removes a checkpoint link over MCP when only the offline producer UUID is available", async () => {
+  const { ticket, goal, sdk, close } = setup();
+  const client = await startMcpClient({ home, cwd: home, agent: "sam" });
+  try {
+    const link = { producer: ticket.identifier, consumer: goal.id, type: "verified-with", checkpoint: 2 };
+    sdk.relation("set", link);
+    const hub = Hub.open();
+    try { hub.unregister("app"); } finally { hub.close(); }
+    const result = await client.call("link_tasks", { ws: "sdk", ...link, producer: ticket.id, action: "remove" });
+    expect(toolPayload(result)).toMatchObject({ changed: true, issueId: ticket.id, existing: "verified-with" });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toBeUndefined();
+  } finally { await client.close(); close(); }
+}, 20_000);
+
+it("identifies malformed checkpoint arguments on both command surfaces", async () => {
+  const { ticket, goal, close } = setup();
+  const client = await startMcpClient({ home, cwd: home, agent: "sam" });
+  try {
+    const result = await runCliAsync(["link", ticket.identifier, goal.identifier, "--type", "verified-with",
+      "--checkpoint", "0", "--json"], { STAPLE_HOME: home, STAPLE_AGENT: "sam" });
+    expect.soft(cliEnvelope(result).message).toMatch(/checkpoint/i);
+    const invalid = await client.call("link_tasks", { ws: "sdk", producer: ticket.identifier,
+      consumer: goal.id, type: "verified-with", checkpoint: "1" });
+    expect(mcpEnvelope(invalid).message).toMatch(/checkpoint/i);
+  } finally { await client.close(); close(); }
+}, 20_000);
+
+it("keeps local checkpoint numbers usable and checks the saved identity before removing", () => {
+  const { sdk, api, ticket, goal, close } = setup();
+  try {
+    const link = { producer: api.identifier.split("-")[1], consumer: goal.id, type: "verified-with", checkpoint: 1 };
+    sdk.relation("set", link);
+    expect(() => sdk.relation("remove", { ...link, expectedProducerId: ticket.id })).toThrow(/producer changed/);
+    expect(() => sdk.relation("remove", { ...link, checkpoint: 3 })).toThrow(/current checkpoint/);
+    expect(sdk.relation("remove", link)).toMatchObject({ changed: true, issueId: api.id });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toBeUndefined();
+  } finally { close(); }
+});
+
+it("refuses an ambiguous saved checkpoint ticket across repositories", () => {
+  const { sdk, ticket, api, goal, close } = setup();
+  try {
+    const link = { consumer: goal.id, type: "verified-with", checkpoint: 1 };
+    sdk.relation("set", { ...link, producer: ticket.identifier });
+    sdk.relation("set", { ...link, producer: api.identifier });
+    // Simulate a second repository that has synced a link using the same issue UUID.
+    sdk.db.prepare("UPDATE milestone_checkpoint_links SET issue_id = ? WHERE issue_id = ?").run(ticket.id, api.id);
+    expect(() => sdk.relation("remove", { ...link, producer: ticket.id })).toThrow(/several workspaces/i);
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toHaveLength(2);
+    sdk.relation("remove", { ...link, producer: ticket.identifier });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ identifier: api.identifier }]);
   } finally { close(); }
 });

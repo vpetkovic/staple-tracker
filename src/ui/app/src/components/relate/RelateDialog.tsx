@@ -61,7 +61,9 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
   const [agree, setAgree] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const current = tickets.find(t => t.workspace === first.workspace && (t.issue.id === first.ref || t.issue.identifier === first.ref));
+  const resolve = ({ workspace, ref }: RelateRequest) => tickets.find(t =>
+    t.workspace === workspace && (t.issue.id === ref || t.issue.identifier === ref));
+  const current = resolve(first);
   const selected = tickets.find(t => keyOf(t) === other);
   const id = current && keyOf(current);
   const links = useResource(signal => current ? getConnections(current.workspace, current.issue.id, signal) : Promise.resolve(null),
@@ -74,6 +76,8 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
   const source = useResource(signal => contract ? getIssue({ ws: contract.workspace, ref: contract.issue.id }, signal) : Promise.resolve(null),
     [contract && keyOf(contract), session.version], () => undefined, contract && keyOf(contract));
   const producer = source.data?.producer;
+  // A Labs-off producer without a declared source omits the producer field.
+  const agreement = producer?.state ?? "pending";
   const enabled = (ws: string) => labEnabled(session.labs, "coordination", ws);
   const pair = current && selected && !verifying ? { ws: current.workspace, consumer: current.issue.id,
     producer: selected.issue.identifier, expectedProducerId: selected.issue.id, type } : null;
@@ -130,7 +134,7 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
           <div className="font-medium">This ticket</div>
           {current ? <div className="flex items-center gap-2">
             <div className={chip}><span className="font-mono text-caption">{current.issue.identifier}</span><span className="truncate">{current.issue.title}</span></div>
-            {!initial.ref && <Button variant="link" size="xs" onClick={() => { setFirst({}); setOther(undefined); setTarget(null); setType("blocks"); }}>Change</Button>}
+            {!initial.change && !resolve(initial) && <Button variant="link" size="xs" onClick={() => { setFirst({}); setOther(undefined); setTarget(null); setType("blocks"); }}>Change</Button>}
           </div> : issues.loading ? <p>Loading tickets…</p> : initial.change ? <p role="alert">The ticket is no longer available.</p> :
             <TicketPicker label="This ticket" tickets={tickets.filter(t => enabled(t.workspace))}
               pick={t => setFirst({ workspace: t.workspace, ref: t.issue.id })} />}
@@ -166,13 +170,13 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
               <div className={chip}><span className="font-mono text-caption">{selected.issue.identifier}</span><span className="truncate">{selected.issue.title}</span></div>
               {!initial.change && <Button variant="link" size="xs" onClick={() => { setOther(undefined); setError(""); }}>Change</Button>}
             </div> : initial.change ? <p role="alert">The other ticket is no longer available.</p> : <TicketPicker label="The other" tickets={tickets.filter(t => keyOf(t) !== id)} pick={t => { setOther(keyOf(t)); setError(""); }} />}
-            {contract && producer && <div className="text-label text-text-secondary">
-              {producer.state === "agreed" ? "Agreed. This contract allows work to start." :
-                (producer.state === "pending" ? "Not agreed yet" : producer.state === "revoked" ? "Agreement revoked" : "Agreement unavailable") +
+            {contract && source.data && <div className="text-label text-text-secondary">
+              {agreement === "agreed" ? "Agreed. This contract allows work to start." :
+                (agreement === "pending" ? "Not agreed yet" : agreement === "revoked" ? "Agreement revoked" : "Agreement unavailable") +
                   ". " + current.issue.identifier + " needs agreement to start."}
-              {enabled(contract.workspace) && (producer.state === "pending" || producer.state === "revoked") &&
+              {producer && enabled(contract.workspace) && (agreement === "pending" || agreement === "revoked") &&
                 <Button size="xs" variant="link" onClick={() => setAgree(true)}>Agree contract</Button>}
-              {agree && source.data && <SourceDialog view={producer} detail={source.data} mode="agree" close={() => setAgree(false)} />}
+              {agree && producer && <SourceDialog view={producer} detail={source.data} mode="agree" close={() => setAgree(false)} />}
             </div>}
           </div>
         </>}

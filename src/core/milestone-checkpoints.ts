@@ -111,6 +111,19 @@ export function checkpointViews(store: WorkspaceStore, owner: string, words: str
   });
 }
 
+/** A saved UUID still identifies an offline ticket. Resolve numbers only for explicit number input. */
+export function savedCheckpointTicket(store: WorkspaceStore, candidates: Link[], ticket: string, repositoryId?: string) {
+  const matches = candidates.filter(row => row.issueId === ticket && (!repositoryId || repositoryId === row.repositoryId));
+  if (!matches.length && !repositoryId && (/^\d+$/.test(ticket) || parseIdentifier(ticket.replace(/\+\d+$/, "")))) {
+    const current = checkpointTicket(store, ticket, "checkpoint");
+    matches.push(...candidates.filter(row => row.issueId === current.issueId && row.repositoryId === current.repositoryId));
+  }
+  if (matches.length > 1) throw new StapleError("conflict", "Several workspaces match. Supply the repository ID and saved issue ID.");
+  const prior = matches[0];
+  if (!prior) throw new StapleError("not_found", "No matching checkpoint link. Use the saved issue ID when the workspace is offline.");
+  return prior;
+}
+
 export function editedCheckpoints(store: WorkspaceStore, owner: Issue, request: ReturnType<typeof checkpointEdit>, actor: string, at: string) {
   const rows = milestoneCheckpointLinks(store.db, owner.id);
   const words = owner.acceptanceCriteria ?? [];
@@ -127,14 +140,7 @@ export function editedCheckpoints(store: WorkspaceStore, owner: Issue, request: 
   if (action !== "add") {
     const candidates = rows.filter(row => action === "relink" ? row.criterionId === request.from
       : row.criterionId === checkpoint || assigned(row) === position);
-    const matches = candidates.filter(row => row.issueId === ticket && (!repositoryId || repositoryId === row.repositoryId));
-    if (!matches.length && !repositoryId && parseIdentifier(ticket.replace(/\+\d+$/, ""))) {
-      const current = checkpointTicket(store, ticket, "checkpoint");
-      matches.push(...candidates.filter(row => row.issueId === current.issueId && row.repositoryId === current.repositoryId));
-    }
-    if (matches.length > 1) throw new StapleError("conflict", "Several workspaces match. Supply the repository ID and saved issue ID.");
-    const prior = matches[0];
-    if (!prior) throw new StapleError("not_found", "No matching checkpoint link. Use the saved issue ID when the workspace is offline.");
+    const prior = savedCheckpointTicket(store, candidates, ticket, repositoryId);
     retained = rows.filter(row => row !== prior);
     if (action === "rm") return retained;
     if (assigned(prior) !== null) throw new StapleError("validation", "Only a changed checkpoint needs relinking.");

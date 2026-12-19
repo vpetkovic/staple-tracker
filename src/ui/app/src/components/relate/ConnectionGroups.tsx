@@ -24,7 +24,8 @@ export function RelationActions({ detail }: { detail: IssueDetail }) {
   const unified = useUnifiedWorkflow();
   if (!unified || !labEnabled(session.labs, "coordination", detail.workspace)) return null;
   return <div className="flex flex-wrap gap-2">
-    <Button variant="outline" size="sm" onClick={() => openRelate({ workspace: detail.workspace, ref: detail.issue.id })}><Plus aria-hidden />Relate</Button>
+    {detail.issue.kind !== "milestone" && detail.issue.kind !== "idea" &&
+      <Button variant="outline" size="sm" onClick={() => openRelate({ workspace: detail.workspace, ref: detail.issue.id })}><Plus aria-hidden />Relate</Button>}
     <AgreeContract key={detail.issue.id} detail={detail} />
   </div>;
 }

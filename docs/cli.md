@@ -171,6 +171,10 @@ ticket. The CLI and MCP take the producer first.
 Use `--check` to preview, `--replace <old-type>` to change a ticket pair,
 or `--remove` to unlink. Only `verified-with` accepts a checkpoint. Give
 its one-based position or stable ID. Verification leaves pickup unchanged.
+To unlink after a checkpoint changes, use the saved `criterionId`. If the
+ticket’s workspace is offline, use the saved `issueId` as the producer.
+Both values are in `checkpointLinks` in `staple milestone show --json` and
+MCP `get_milestone`.
 
 MCP `link_tasks` accepts the same `producer`, `consumer`, `type`, and optional
 `checkpoint` or `replace`. Set `ws` to the consumer’s workspace. For

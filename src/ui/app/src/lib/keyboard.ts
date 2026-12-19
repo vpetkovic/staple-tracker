@@ -17,9 +17,11 @@ export function isTyping(target: EventTarget | null): boolean {
  * Is a modal surface open? Radix marks the rest of the page inert while any dialog is
  * up, so a shortcut that opened a second one would trap focus between the two.
  */
-export function dialogIsOpen(): boolean {
+export function dialogIsOpen({ allowDetail = false } = {}): boolean {
   if (typeof document === "undefined") return false;
-  return document.querySelector("[data-slot='dialog-content'], [role='dialog']") !== null;
+  // A shortcut owned by the detail panel can run inside its own Radix dialog.
+  const modal = allowDetail ? "[role='dialog']:not([data-detail-overlay])" : "[role='dialog']";
+  return document.querySelector("[data-slot='dialog-content'], " + modal) !== null;
 }
 
 /**
@@ -33,10 +35,10 @@ export function dialogIsOpen(): boolean {
  * role would say "open" on every visit to Tasks. Radix mounts these contents only while
  * open, so presence is the state.
  */
-export function floatingSurfaceIsOpen(): boolean {
+export function floatingSurfaceIsOpen(options?: { allowDetail?: boolean }): boolean {
   if (typeof document === "undefined") return false;
   return (
-    dialogIsOpen() ||
+    dialogIsOpen(options) ||
     document.querySelector(
       "[role='menu'], [data-slot='dropdown-menu-content'], [data-slot='select-content'], [data-slot='popover-content']",
     ) !== null

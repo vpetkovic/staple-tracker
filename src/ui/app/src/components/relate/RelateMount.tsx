@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useBackToClose } from "@/lib/back-to-close";
-import { isTyping } from "@/lib/keyboard";
+import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { labEnabled } from "@/lib/labs";
 import { lazyNamed } from "@/lib/lazy";
 import { selectionTarget, useSession } from "@/lib/session";
@@ -25,7 +25,7 @@ export function RelateMount() {
     if (!enabled || !selection || target || !labEnabled(session.labs, "coordination", selection.workspace)) return;
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-        event.key.toLowerCase() !== "r" || isTyping(event.target) || document.querySelector("[data-slot=dialog-content], [role=menu]")) return;
+        event.key.toLowerCase() !== "r" || isTyping(event.target) || floatingSurfaceIsOpen({ allowDetail: true })) return;
       event.preventDefault();
       setTarget({ workspace: selection.workspace, ref: selectionTarget(selection) });
     };
