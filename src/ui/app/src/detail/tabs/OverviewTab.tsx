@@ -53,7 +53,7 @@ import { cn } from "../parts/cn";
 import { displayExcerptLine, excerptWorklog, WORKLOG_KEY } from "@/lib/worklog";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { DetailCard, PersonChip, RelativeTime, SectionHeading, actorLabel } from "../parts";
-import { unreachableBlockers } from "../IssueActions";
+import { unreachableWords } from "../relation-stats";
 import { openDetailTab, type TabProps } from "./registry";
 import { MilestoneMembers } from "../MilestoneParts";
 import { MilestoneGoalSection } from "../MilestoneGoal";
@@ -90,18 +90,15 @@ function RelationRow({ relation, onOpen, note }: { relation: IssueRef; onOpen: (
  * workspace. One this computer can't see says which of the two reasons it is, and what the
  * person can do, in the wording the Connections tab uses too.
  */
-function CrossRow({ blocker, missing }: { blocker: CrossBlocker & { title?: string | null }; missing: "workspace" | "task" | null }) {
-  if (missing) {
+function CrossRow({ blocker, workspaces }: { blocker: CrossBlocker & { title?: string | null }; workspaces: string[] }) {
+  const words = unreachableWords(blocker, workspaces);
+  if (words) {
     return (
-      <li data-cross-blocker={blocker.identifier} data-missing={missing} className="flex min-w-0 items-start gap-2.5 rounded-lg border border-dashed px-2 py-2 text-body">
+      <li data-cross-blocker={blocker.identifier} data-missing={words.kind} className="flex min-w-0 items-start gap-2.5 rounded-lg border border-dashed px-2 py-2 text-body">
         <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-[var(--status-task-blocked)]" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-foreground wrap-anywhere">
-            {missing === "workspace" ? `${blocker.identifier} is in ${blocker.workspace}, which isn't on this computer.` : `${blocker.identifier} can't be found in ${blocker.workspace}.`}
-          </span>
-          <span className="text-label text-text-secondary">
-            {missing === "workspace" ? "Open that workspace on this computer, or remove the link if it no longer applies." : "It may have been deleted or renamed. Remove the link if it no longer applies."}
-          </span>
+          <span className="text-foreground wrap-anywhere">{words.headline}</span>
+          <span className="text-label text-text-secondary">{words.advice}</span>
         </span>
       </li>
     );
@@ -248,7 +245,7 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
   /** Absent means no worklog: the panel is not rendered, so nothing is fetched. */
   const worklog = detail.documents.find((document) => document.key === WORKLOG_KEY);
   const waitingOn = detail.blockedBy.length + detail.crossBlockers.length;
-  const unreachable = unreachableBlockers(detail, session.workspaces.map((w) => w.slug));
+  const workspaces = session.workspaces.map((w) => w.slug);
 
   return (
     <div className="flex flex-col" data-details-tab="">
@@ -336,7 +333,7 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
               <RelationRow key={relation.identifier} relation={relation} onOpen={openRef} />
             ))}
             {detail.crossBlockers.map((blocker) => (
-              <CrossRow key={blocker.identifier} blocker={blocker} missing={unreachable.find((u) => u.identifier === blocker.identifier)?.missing ?? null} />
+              <CrossRow key={`${blocker.workspace}:${blocker.identifier}`} blocker={blocker} workspaces={workspaces} />
             ))}
           </ul>
         </section>

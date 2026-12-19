@@ -1,4 +1,5 @@
-import { describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
+import { startGateSql } from "./coordination/gates.js";
+import { crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { blockerFacts } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
 import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
@@ -3603,7 +3604,7 @@ export class WorkspaceStore {
   private assertNoCycle(issueId: string, blockerIds: string[]): void {
     if (blockerIds.length === 0) return;
     const target = this.requireRow(issueId);
-    const held = this.stmt("SELECT type FROM relations WHERE blocked_id = ? AND blocker_id = ? AND type IN ('blocks', 'contract')");
+    const held = this.stmt(`SELECT type FROM relations WHERE blocked_id = ? AND blocker_id = ? AND type IN ${startGateSql}`);
     const added: Array<[string, string]> = [];
     for (const id of blockerIds) {
       if (id === issueId) throw new StapleError("cycle", "Issue cannot be blocked by itself");
@@ -5877,7 +5878,13 @@ export class WorkspaceStore {
           if (!row.checkout_agent && categoryBefore !== "active") {
             const gates = resolveGates(this, { ids: [row.id], target: row.identifier });
             const cross = holdingCrossBlockers(gates.crossBlockers.get(row.identifier) ?? []);
-            if (cross.length) throw new StapleError("validation", "Cannot start: unresolved blockers " + cross.map(describeCrossBlocker).join(", "));
+            if (cross.length) {
+              throw new StapleError(
+                "validation",
+                "Cannot start: unresolved blockers " + cross.map(describeCrossBlocker).join(", "),
+                { blockers: [], crossBlockers: cross.map(crossBlockerSummary) },
+              );
+            }
             const contracts = gates.contracts.get(row.id);
             if (contracts) throw new StapleError("validation", contracts.map(hold => hold.reason).join(" · "), { contracts });
           }
@@ -8236,12 +8243,7 @@ export class WorkspaceStore {
             currentStatus: row.status,
             heldBy: row.checkout_agent,
             blockers: [],
-            crossBlockers: crossHeld.map((blocker) => ({
-              identifier: blocker.identifier,
-              workspace: blocker.workspace,
-              status: blocker.status,
-              unresolvable: blocker.unresolvable,
-            })),
+            crossBlockers: crossHeld.map(crossBlockerSummary),
           },
         );
       }
@@ -8303,12 +8305,7 @@ export class WorkspaceStore {
             payload: {
               identifier: row.identifier,
               reason: overrideReason,
-              crossBlockers: crossHeld.map((blocker) => ({
-                identifier: blocker.identifier,
-                workspace: blocker.workspace,
-                status: blocker.status,
-                unresolvable: blocker.unresolvable,
-              })),
+              crossBlockers: crossHeld.map(crossBlockerSummary),
             },
           });
           // Stepped over the link and nothing in the queue: one event says it all.
@@ -8366,12 +8363,7 @@ export class WorkspaceStore {
               currentStatus: row.status,
               heldBy: row.checkout_agent,
               blockers: [],
-              crossBlockers: crossHeld.map((blocker) => ({
-                identifier: blocker.identifier,
-                workspace: blocker.workspace,
-                status: blocker.status,
-                unresolvable: blocker.unresolvable,
-              })),
+              crossBlockers: crossHeld.map(crossBlockerSummary),
             },
           );
         }

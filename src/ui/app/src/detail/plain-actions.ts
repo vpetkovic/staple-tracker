@@ -117,12 +117,10 @@ export interface ActionContext {
   stale: boolean;
   /** Direct children: a task with children can be parked behind an approval. */
   childCount: number;
-  /**
-   * Blockers that are not finished, here and in other workspaces. The store checks only the
-   * same-workspace ones at checkout; the page holds back for both, because work that waits
-   * on another workspace is still waiting.
-   */
+  /** Unfinished hard blockers in this workspace and others. */
   openBlockers: number;
+  /** An agreement can hold a new claim without holding the current claimant. */
+  contractHold?: string;
   /**
    * Blockers this computer cannot see at all: the task is missing from its workspace, or the
    * workspace is not on this computer. They can never finish from here, so they get their own
@@ -265,6 +263,7 @@ const queuedReason = (q: QueuedBy) => `Waiting for ${q.owner} to approve the par
 export function unreachablePhrase(list: readonly UnreachableBlocker[]): string {
   if (list.length !== 1) return `${list.length} tasks this computer can't see (${list.map((b) => b.identifier).join(", ")})`;
   const only = list[0]!;
+  if (!only.workspace) return `${only.identifier}, which isn't on this computer`;
   return only.missing === "workspace" ? `${only.identifier} in ${only.workspace}, which isn't on this computer` : `${only.identifier}, which can't be found in ${only.workspace}`;
 }
 
@@ -281,6 +280,7 @@ function startBlocker(ctx: ActionContext): string | null {
   if (ctx.queuedBy) return queuedReason(ctx.queuedBy);
   if (ctx.unreachable.length > 0) return `Waiting on ${unreachablePhrase(ctx.unreachable)}.`;
   if (ctx.openBlockers > 0) return blockedReason(ctx.openBlockers);
+  if (ctx.contractHold) return ctx.contractHold;
   if (ctx.queueAhead) return queueReason(ctx.queueAhead);
   return null;
 }
@@ -468,6 +468,8 @@ export interface SentenceInput {
   stale: boolean;
   /** Blockers that are not finished, in this workspace and in others. */
   openBlockers: number;
+  /** An agreement can hold a new claim without holding the current claimant. */
+  contractHold?: string;
   /** Blockers this computer can't see. */
   unreachable?: readonly UnreachableBlocker[];
   /** Under the Strict queue setting, the plan row to take first. */
@@ -508,6 +510,7 @@ export function statusSentence(input: SentenceInput, categoryOf: (status: string
   if (issue.checkoutAgent) {
     return { lead: "Being worked on by", person: { name: claim?.heldBy ?? issue.checkoutAgent, kind: "agent" }, atPrefix: "started", at: claim?.checkoutAt ?? issue.checkoutAt ?? issue.startedAt, tone: "normal" };
   }
+  if (input.contractHold && (category === "ready" || category === "unstarted")) return { lead: "Start on hold for a contract", tone: "attention" };
   if (input.queueAhead && (category === "ready" || category === "unstarted")) {
     return { lead: `Next up after ${input.queueAhead.title ? `“${input.queueAhead.title}”` : input.queueAhead.identifier}`, tone: "normal" };
   }

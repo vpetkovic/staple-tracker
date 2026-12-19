@@ -1308,6 +1308,7 @@ export interface IssueDetail {
   /** The instructions that reach this issue, nearest first: its own, its parents', its milestone's. */
   instructions: ResolvedInstruction[];
   crossBlockers: CrossBlocker[];
+  coordination?: import("../../../../core/coordination/resolver.js").TicketCoordination;
   claim: ClaimActivity | null;
   /** Estimate vs actual for this issue. What the Analytics tab renders. */
   timing: IssueTiming;
@@ -1449,6 +1450,7 @@ export interface AgentContext {
   /** get_task carries the instructions an agent works under, so the pane shows them too. */
   instructions: ResolvedInstruction[];
   crossBlockers: CrossBlocker[];
+  coordination?: import("../../../../core/coordination/resolver.js").TicketCoordination;
   /** get_task carries this, so the "what the agent sees" pane must show it too. */
   claim: ClaimActivity | null;
   /** So does the timing pair — both surfaces spread the same store expression. */

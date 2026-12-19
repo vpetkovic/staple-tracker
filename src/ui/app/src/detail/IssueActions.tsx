@@ -93,7 +93,8 @@ export function unreachableBlockers(detail: Pick<IssueDetail, "crossBlockers">, 
 /** Blockers that are not finished, here and in other workspaces (unreachable ones included). */
 export function openBlockerCount(detail: Pick<IssueDetail, "blockedBy" | "crossBlockers">): number {
   const open = (status: string | null) => !status || !["done", "cancelled"].includes(statusCategory(status));
-  return detail.blockedBy.filter((ref) => open(ref.status)).length + detail.crossBlockers.filter((b) => !b.resolved && open(b.status)).length;
+  // A foreign status belongs to its producer's vocabulary. Only the resolver can classify it.
+  return detail.blockedBy.filter((ref) => open(ref.status)).length + detail.crossBlockers.filter((b) => b.unresolvable || !b.resolved).length;
 }
 
 /** What the page knows beyond the detail payload: the strict queue's head and the workspaces. */
@@ -114,6 +115,7 @@ export function actionContextOf(detail: IssueDetail, names: Names, extras: Conte
     stale: isStaleClaim(detail.claim),
     childCount: detail.children.length,
     openBlockers: openBlockerCount(detail),
+    contractHold: detail.contractHolds?.[0]?.reason,
     unreachable: unreachableBlockers(detail, extras.workspaces ?? []),
     queueAhead: extras.queueAhead ?? null,
     worker: names.worker,

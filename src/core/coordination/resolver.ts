@@ -10,6 +10,13 @@ import { readRegistered } from "../workspace-tickets.js";
 import { startGateSql } from "./gates.js";
 
 type Producer = NonNullable<ReturnType<typeof producerFact>>;
+export interface TicketCoordination {
+  execution: "Done" | "Stopped" | "Running" | "Not started";
+  dependencies: "Blocked" | "Waiting" | "Clear";
+  waitingOn: string[];
+  contracts: string[];
+}
+
 export interface ContractHold {
   producer: string;
   workspace: string | null;
@@ -34,6 +41,10 @@ type Options = {
 
 export function holdingCrossBlockers<T extends { resolved: boolean; unresolvable: boolean }>(blockers: readonly T[]): T[] {
   return blockers.filter(blocker => !blocker.resolved || blocker.unresolvable);
+}
+
+export function crossBlockerSummary({ identifier, workspace, status, unresolvable }: CrossBlockerDetail) {
+  return { identifier, workspace, status, unresolvable };
 }
 
 export function describeCrossBlocker(blocker: { identifier: string; workspace?: string; unresolvable: boolean }): string {
@@ -104,7 +115,7 @@ export function legacyBlockers(hub: DatabaseSync, slug: string, options: Options
 
 /** One read per producer repository across both kinds of portable dependencies.
  * A missing hub can hide legacy links, never a gate stored in the consumer. */
-export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options: Options = {}) {
+export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options: Options & { contractsOnly?: boolean } = {}) {
   const contracts = new Map<string, ContractHold[]>();
   let crossBlockers = new Map<string, CrossRow[]>();
   const home = options.home ?? stapleHome();
@@ -116,7 +127,7 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
     FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.type='contract'${filter("r.blocked_id")}
     UNION ALL SELECT r.local_issue_id, i.identifier, r.other_repository_id, r.other_issue_id, r.other_identifier, r.type
     FROM foreign_relations r JOIN issues i ON i.id=r.local_issue_id
-    WHERE r.type IN ${startGateSql}${filter("r.local_issue_id")} ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[];
+    WHERE r.type IN ${options.contractsOnly ? "('contract')" : startGateSql}${filter("r.local_issue_id")} ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[];
 
   function checkContract(edge: Edge, fact: Producer | null, workspace: string | null) {
     if (fact?.state === "agreed") return;
@@ -150,7 +161,7 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
     }
   }
   function read(hub: DatabaseSync | null) {
-    if (hub) crossBlockers = legacyBlockers(hub, store.slug, options);
+    if (hub && !options.contractsOnly) crossBlockers = legacyBlockers(hub, store.slug, options);
     for (const [id, group] of foreign) {
       const resolved = hub && readRegistered(hub, "repository_id", id, (db, row) => {
         const hard = group.filter(edge => edge.type === "blocks").map(edge => edge.producer);
@@ -175,19 +186,23 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
     }
   }
   if (options.hub) read(options.hub);
-  else withHub(home, undefined, read);
+  else if (!options.contractsOnly || foreign.size) withHub(home, undefined, read);
   if (foreign.size) read(null);
   return { crossBlockers, contracts, hasTypedGates: edges.length > 0 };
 }
 
-export function ticketCoordination(store: WorkspaceStore, issue: Issue, options: Options = {}) {
+export function ticketCoordination(store: WorkspaceStore, issue: Issue, options: Options = {}): {
+  crossBlockers: CrossBlockerDetail[];
+  coordination?: TicketCoordination;
+  contractHolds?: ContractHold[];
+} {
   const gates = resolveGates(store, { ...options, ids: [issue.id], target: issue.identifier });
   const rows = gates.crossBlockers.get(issue.identifier) ?? [];
   const holds = gates.contracts.get(issue.id) ?? [];
   const crossBlockers = rows.map(({ resolvedAt: _at, ...row }) => row);
   // Keep the original payload for workspaces with Labs off and no stored typed gates.
   const enabled = issue.kind !== "idea" && store.labFlagState("coordination").effective;
-  if (!enabled && !gates.hasTypedGates) return { crossBlockers, coordination: undefined };
+  if (!enabled && !gates.hasTypedGates) return { crossBlockers };
   const category = store.categoryOf(issue.status);
   const execution = category === "done" ? "Done" : category === "cancelled" ? "Stopped"
     : category === "active" || category === "review" || category === "gated" ? "Running" : "Not started";
@@ -196,7 +211,7 @@ export function ticketCoordination(store: WorkspaceStore, issue: Issue, options:
   const contracts = holds.map(hold => hold.reason);
   const waiting = waitingOn.length > 0 || (!issue.checkoutAgent && contracts.length > 0);
   const dependencies = category === "blocked" ? "Blocked" : waiting && !store.isResolvedStatus(issue.status) ? "Waiting" : "Clear";
-  const coordination = { execution, dependencies, waitingOn, contracts };
+  const coordination: TicketCoordination = { execution, dependencies, waitingOn, contracts };
   return { crossBlockers, coordination, ...(enabled || holds.length ? { contractHolds: holds } : {}) };
 }
 

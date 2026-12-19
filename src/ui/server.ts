@@ -1,5 +1,7 @@
 import { editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
+import { ProducerVersions } from "./producer-versions.js";
+import { startGateSql } from "../core/coordination/gates.js";
 import { agentCoordination, ticketCoordination } from "../core/coordination/resolver.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
@@ -1528,6 +1530,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     hasStarted: boolean;
     liveRunIds: string[];
     repositoryId: string | null;
+    producerIds: string[];
   }
   const fpCache = new Map<string, WorkspaceFpCache>();
 
@@ -1570,6 +1573,9 @@ export function startUiServer(options: UiOptions): UiHandle {
       hasStarted,
       liveRunIds,
       repositoryId,
+      producerIds: options.hub ? [] : (h.store.stmt(
+        `SELECT DISTINCT other_repository_id AS id FROM foreign_relations WHERE type IN ${startGateSql}`,
+      ).all() as { id: string }[]).map(row => row.id),
     };
     fpCache.set(h.dbPath, entry);
     return entry;
@@ -1579,15 +1585,25 @@ export function startUiServer(options: UiOptions): UiHandle {
   // server still reads cross-links. Keep a read-only handle so data_version
   // compares commits on the same connection, without creating an absent hub.
   let pollHub: Hub | undefined;
-  function hubFingerprint(): string {
+  const producers = new ProducerVersions();
+  function closePollHub() {
+    if (pollHub?.db.isOpen) pollHub.close();
+    pollHub = undefined;
+    producers.close();
+  }
+
+  function hubFingerprint(consumer: StoreHandle | undefined): string {
     if (options.hub) return `|h${cachedHubDv}:${cachedHubChanges}`;
     try {
-      if (!pollHub && !existsSync(Hub.hubPath())) return "";
+      const path = Hub.hubPath();
+      if (pollHub && (!pollHub.db.isOpen || pollHub.path !== path)) closePollHub();
+      if (!pollHub && !existsSync(path)) return "";
       pollHub ??= Hub.openReadOnly();
-      return "|h" + dataVersion(pollHub.db);
+      const version = dataVersion(pollHub.db);
+      const external = consumer ? producers.fingerprint(pollHub.db, consumer.slug, fpCache.get(consumer.dbPath)?.producerIds ?? []) : "";
+      return `|h${version}:${external}`;
     } catch {
-      pollHub?.close();
-      pollHub = undefined;
+      closePollHub();
       return "";
     }
   }
@@ -1622,7 +1638,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
         .join("|") +
-      configFingerprint() + incoming.preferences().position + hubFingerprint() +
+      configFingerprint() + incoming.preferences().position + hubFingerprint(handles[0]) +
       // The list itself: a workspace gone missing or moved changes no served database.
       (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
@@ -7098,8 +7114,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         }
       }
       integrationStores.clear();
-      pollHub?.close();
-      pollHub = undefined;
+      closePollHub();
       if (cachedHub) {
         try {
           cachedHub.close();

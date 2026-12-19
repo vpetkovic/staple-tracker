@@ -160,6 +160,15 @@ describe("Connections", () => {
     expect(html).toContain('aria-valuenow="1"');
   });
 
+  it("names a portable blocker with no local workspace in Details and Connections", () => {
+    const task = detail({
+      crossBlockers: [{ identifier: "ARC-3", workspace: "", status: null, resolved: false, unresolvable: true }],
+    });
+    for (const tab of [OverviewTab, RelationsTab]) {
+      expect(render(tab, task)).toContain("ARC-3 · Not on this computer");
+    }
+  });
+
   it("names a blocker in another workspace by title and status, like any other row", () => {
     const html = render(
       RelationsTab,

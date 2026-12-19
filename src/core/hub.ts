@@ -1466,6 +1466,9 @@ export class Hub {
       if (!issue) return legacy();
       const gates = resolveGates({ slug, db }, { ...options, ids: [issue.id] });
       return gates.crossBlockers.get(target.identifier) ?? [];
+    } catch {
+      // Opening read-only can succeed before SQLite reads a damaged consumer header.
+      return legacy();
     } finally {
       if (!held) db.close();
     }
