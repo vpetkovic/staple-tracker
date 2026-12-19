@@ -701,15 +701,18 @@ const SCENARIOS: readonly Scenario[] = [
       issue(w, "Referenced epic", { kind: "epic" });
       issue(w, "Referenced task");
     },
-    run: (w) => {
+    run: async (w) => {
       const milestones = w.a.store.milestones();
       const goal = milestones.get(w.ids["M1"]!);
       const epic = w.a.store.getIssue(w.ids["Referenced epic"]!);
       const task = w.a.store.getIssue(w.ids["Referenced task"]!);
-      const updated = milestones.addReferences(goal.milestone.id, [
+      milestones.addReferences(goal.milestone.id, [
         { ref: epic.identifier, issueId: epic.id, stream: "Library" },
         { ref: task.identifier, issueId: task.id },
       ], goal.revision, "alice");
+      // Equality alone would also pass if replay erased the same batch on every device.
+      await w.a.sync();
+      const updated = milestones.get(goal.milestone.id);
       expect(updated.references?.map(row => row.issueId)).toEqual([epic.id, task.id]);
       expect(updated.streams).toContainEqual(expect.objectContaining({ name: "Library", members: [epic.identifier] }));
     },
