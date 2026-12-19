@@ -43,7 +43,7 @@
  * person dismisses it. A dismissal is an `attention_dismissed` event naming the row's key, a
  * local fact like the `cross_blockers_resolved` event it answers.
  */
-import { contractHolds } from "./coordination/resolver.js";
+import { holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { pendingReports, type IncomingReport } from "./integrations/issue-inbox.js";
 import { InboxRecords } from "./integrations/issue-inbox-store.js";
 import { storedMapping } from "./integrations/mapping.js";
@@ -56,7 +56,6 @@ import { listConflicts } from "./cloud/conflicts.js";
 import { currentMembers } from "./cloud/members-cache.js";
 import { insertEvent } from "./event-log.js";
 import { Hub } from "./hub.js";
-import { holdingCrossBlockers } from "./hub-cross-blockers.js";
 import { isGoalRunGate } from "./milestones.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import { runName } from "./run-references.js";
@@ -421,11 +420,11 @@ export const ATTENTION_KINDS = [
       const rows: RowDraft[] = [];
       // Ready means ready now: no local blocker open, and no cross-workspace blocker holding it again.
       const local = context.store.unresolvedBlockersFor(events.map((event) => event.issue_id));
-      const cross = context.store.crossBlockers(context.home);
+      const { crossBlockers: cross, contracts } = resolveGates(context.store, { home: context.home, ids: events.map(event => event.issue_id) });
       for (const event of events) {
         const issue = open.get(event.issue_id);
         if (!issue || issue.checkoutAgent) continue;
-        if ((local.get(issue.id) ?? []).length > 0) continue;
+        if (contracts.has(issue.id) || (local.get(issue.id) ?? []).length > 0) continue;
         if (holdingCrossBlockers(cross.get(issue.identifier) ?? []).length > 0) continue;
         const category = context.store.categoryOf(issue.status);
         if (category !== "ready" && category !== "unstarted") continue;
@@ -510,7 +509,8 @@ export const ATTENTION_KINDS = [
     dismissible: false,
     collect: (context) => {
       const active = context.issues.filter(issue => issue.checkoutAgent);
-      const contracts = contractHolds(context.store, active.map(issue => issue.id), context.home);
+      if (!active.length) return [];
+      const { contracts } = resolveGates(context.store, { ids: active.map(issue => issue.id), home: context.home });
       const rows: RowDraft[] = [];
       for (const issue of active) {
         for (const hold of contracts.get(issue.id) ?? []) {

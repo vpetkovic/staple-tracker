@@ -1,4 +1,4 @@
-import { contractHolds } from "./coordination/resolver.js";
+import { describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { blockerFacts } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
 import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
@@ -128,7 +128,7 @@ import { LISTED_HORIZON } from "./plan-members.js";
 import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
 import { QueueStore } from "./queue-store.js";
-import { type HubCrossBlocker, assertNoHubCycle, describeCrossBlocker, holdingCrossBlockers, readCrossBlockers } from "./hub-cross-blockers.js";
+import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import { RunStore } from "./run-store.js";
 /**
@@ -5875,7 +5875,10 @@ export class WorkspaceStore {
             throw new StapleError("validation", `${statusAfter} requires an assignee`);
           }
           if (!row.checkout_agent && categoryBefore !== "active") {
-            const contracts = contractHolds(this, [row.id]).get(row.id);
+            const gates = resolveGates(this, { ids: [row.id], target: row.identifier });
+            const cross = holdingCrossBlockers(gates.crossBlockers.get(row.identifier) ?? []);
+            if (cross.length) throw new StapleError("validation", "Cannot start: unresolved blockers " + cross.map(describeCrossBlocker).join(", "));
+            const contracts = gates.contracts.get(row.id);
             if (contracts) throw new StapleError("validation", contracts.map(hold => hold.reason).join(" · "), { contracts });
           }
           const unresolved = this.unresolvedBlockersOf(row.id);
@@ -8206,8 +8209,8 @@ export class WorkspaceStore {
         );
       }
       /**
-       * THE CROSS-REPOSITORY GUARD. A blocker in another workspace (`staple link`) lives in
-       * the hub, not in `relations`, so the claiming UPDATE below cannot see it; this is where
+       * THE CROSS-REPOSITORY GUARD. A blocker in another workspace lives in the hub or
+       * the consumer's foreign_relations, so the claiming UPDATE below cannot see it; this is where
        * it holds the ticket. After the gate (the more binding fact), before the order guard,
        * and like it inside the claim's transaction. A blocker this machine cannot read holds
        * the ticket too, and says so.
@@ -8216,11 +8219,12 @@ export class WorkspaceStore {
        * is this machine's view of another repository and can be stale or absent. The step is
        * never silent: it is recorded as `cross_blocker_overridden` with the reason.
        */
-      const crossHeld = holdingCrossBlockers(this.crossBlockers().get(row.identifier) ?? []);
+      const dependencies = resolveGates(this, { ids: [row.id], target: row.identifier });
+      const crossHeld = holdingCrossBlockers(dependencies.crossBlockers.get(row.identifier) ?? []);
       // Here a fresh claim only: work someone holds, or a status checkout refuses, is answered below.
       const freshClaim = row.checkout_agent === null && expected.includes(row.status);
       const contracts = (expected.includes(row.status) || (row.checkout_agent !== null && stealIfIdleSeconds !== undefined))
-        ? contractHolds(this, [row.id]).get(row.id) : undefined;
+        ? dependencies.contracts.get(row.id) : undefined;
       if (contracts && overrideReason === undefined) {
         throw new StapleError("conflict", contracts.map(hold => hold.reason).join(" · "), { contracts, heldBy: row.checkout_agent });
       }
@@ -9339,7 +9343,7 @@ export class WorkspaceStore {
       : { items: this.listIssues(filters), hasMore: false };
     const ids = items.map((i) => i.id);
     const blockersByIssue = this.unresolvedBlockersFor(ids);
-    const contracts = contractHolds(this);
+    const { contracts, crossBlockers } = resolveGates(this);
     const queuedByIssue = this.queuedByFor(ids);
     const gatesByIssue = this.gateFor(ids);
     /**
@@ -9361,7 +9365,6 @@ export class WorkspaceStore {
      * instead of the parent sinking to the bottom.
      */
     // Read once and handed to the resolver, so the BLOCKED bucket and the effective order agree.
-    const crossBlockers = this.crossBlockers();
     const effective = this.queue().effectiveQueue({ actor: assignee ?? null, crossBlockers, contracts });
     const effectiveByIssue = new Map(effective.rows.map((row) => [row.issueId, row]));
     const planPositions = new Map(
@@ -9608,13 +9611,9 @@ export class WorkspaceStore {
     return (this.queueStore ??= new QueueStore(this));
   }
 
-  /**
-   * This workspace's cross-repository blockers, from this machine's hub (`staple link`), keyed
-   * by the blocked identifier. What the resolver and the checkout guard hold work on; empty
-   * with no hub. See `hub-cross-blockers.ts` for why this reads the hub read-only.
-   */
-  crossBlockers(home: string = stapleHome()): Map<string, HubCrossBlocker[]> {
-    return readCrossBlockers(this.slug, home);
+  /** Portable and legacy hard blockers, keyed by the consumer's current number. */
+  crossBlockers(home: string = stapleHome()) {
+    return resolveGates(this, { home }).crossBlockers;
   }
 
   /**

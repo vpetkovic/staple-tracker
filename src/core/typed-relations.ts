@@ -1,3 +1,4 @@
+import { gatesStart } from "./coordination/gates.js";
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
 import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
@@ -72,18 +73,18 @@ export function editRelation(store: WorkspaceStore, action: RelationAction, inpu
     // Older blocker writes can coexist with an advisory edge. A change must
     // replace the gate first, never leave both a contract and a hard blocker.
     const existing = action === "remove" && types.includes(type) ? type
-      : types.find(t => t !== "may-affect") ?? types[0] ?? null;
+      : types.find(gatesStart) ?? types[0] ?? null;
     const result = { ...pair, repositoryId, issueId, existing, changed: false };
     if (action === "remove") {
       if (!existing) throw new StapleError("not_found", "No such relation on this ticket.");
       if (existing !== type) throw new StapleError("conflict", `The relation is now ${existing}.`);
     } else {
-      if (repositoryId && type !== "may-affect" && withHub(stapleHome(), false, hub =>
+      if (repositoryId && gatesStart(type) && withHub(stapleHome(), false, hub =>
         !!hub.prepare("SELECT 1 FROM cross_links WHERE blocked_ws = ? AND blocked_identifier = ? AND blocker_identifier = ?")
           .get(store.slug, owner.identifier, target.identifier))) {
         throw new StapleError("conflict", "This pair already has a hub blocker. Remove it with staple hub unlink first.");
       }
-      if (existing !== type && type !== "may-affect" && (action === "check" || repositoryId || type !== "blocks")) {
+      if (existing !== type && gatesStart(type) && (action === "check" || repositoryId || type !== "blocks")) {
         assertNoHubCycle([[target.identifier, owner.identifier]], { own: store, producerRepositoryId: repositoryId });
       }
       if (action === "check") return result;

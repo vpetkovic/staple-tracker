@@ -9,7 +9,7 @@ import { configuredHumanName } from "./mcp-view-actions.js";
  * Ships as the `staple` bin of the `staple-cli` npm package (`npx staple-cli`);
  * contributors run it from source with `npm run staple -- <command> [...args]`.
  */
-import { contractHolds } from "./core/coordination/resolver.js";
+import { agentCoordination, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./core/coordination/resolver.js";
 import { parseArgs } from "node:util";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readStdinToEnd } from "./onboarding/prompts.js";
@@ -51,7 +51,6 @@ import {
 } from "./core/settings-registry.js";
 import { GENERIC_KIND_FALLBACK } from "./core/kind-appearance.js";
 import { Hub, notifyHubResolvedSafe } from "./core/hub.js";
-import { describeCrossBlocker, holdingCrossBlockers } from "./core/hub-cross-blockers.js";
 import { dataVersion } from "./core/db.js";
 import { acknowledgeRenumbers, takeRenumberNotices } from "./core/identifier-moves.js";
 import {
@@ -1895,6 +1894,7 @@ async function main() {
         runId: instructionRunId(store, ref, values.run),
         commentsBefore: raw === undefined ? undefined : Number(raw),
       });
+      const dependencies = agentCoordination(store, ctx.issue);
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -1922,7 +1922,7 @@ async function main() {
            */
           kindAppearance: store.kindAppearance(ctx.issue.kind),
           // The hub's links into this ticket (`staple link`), as get_task names them.
-          crossBlockers: (store.crossBlockers().get(ctx.issue.identifier) ?? []).map(({ missing: _missing, ...blocker }) => blocker),
+          ...dependencies,
           gate: store.gate(ctx.issue.id),
           queuedBy: store.queuedBy(ctx.issue.id),
           ...store.detailTiming(ctx.issue.id),
@@ -2079,7 +2079,8 @@ async function main() {
       if (ctx.blockedBy.length) {
         console.log(`\nblocked by: ${ctx.blockedBy.map((b) => `${b.identifier}(${b.status})`).join(", ")}`);
       }
-      const crossBlockers = store.crossBlockers().get(i.identifier) ?? [];
+      const { crossBlockers, coordination } = dependencies;
+      for (const reason of coordination?.contracts ?? []) console.log(reason);
       if (crossBlockers.length) {
         const holding = holdingCrossBlockers(crossBlockers);
         console.log(
@@ -2627,16 +2628,14 @@ async function main() {
        */
       const probe = () => {
         const issue = store.getIssue(ref);
-        /**
-         * Cross-repository blockers count as the inbox counts them. Their closing wakes this
-         * loop: the hub's fan-out records `cross_blockers_resolved` in this workspace.
-         */
+        const gates = resolveGates(store, { ids: [issue.id], target: issue.identifier });
+        const cross = holdingCrossBlockers(gates.crossBlockers.get(issue.identifier) ?? []);
         const unresolvedBlockers = [
           ...store.unresolvedBlockersOf(issue.id).map((b) => b.identifier),
-          ...holdingCrossBlockers(store.crossBlockers().get(issue.identifier) ?? []).map((b) => b.identifier),
+          ...cross.map((b) => b.identifier),
         ];
         const finished = store.isResolvedStatus(issue.status);
-        const contracts = issue.checkoutAgent ? [] : contractHolds(store, [issue.id]).get(issue.id) ?? [];
+        const contracts = issue.checkoutAgent ? [] : gates.contracts.get(issue.id) ?? [];
         /**
          * A gate is a human gate, so it counts here exactly as `blocked` does
          * (STA-143). Both halves matter: a PARKED parent is not ready — that is
@@ -2657,6 +2656,7 @@ async function main() {
           queuedBy,
           reason: finished ? "finished" : "ready",
           contracts,
+          external: cross.length > 0 || contracts.length > 0,
           ready: finished || (!parked && queuedBy === null && unresolvedBlockers.length === 0 && !contracts.length),
         };
       };
@@ -2675,8 +2675,8 @@ async function main() {
         }
         sleep(deadline === undefined ? intervalMs : Math.min(intervalMs, deadline - Date.now()));
         const version = tolerateLock(() => dataVersion(store.db));
-        // Agreement may change in another database without a local commit.
-        if (version === undefined || (version === lastVersion && !snapshot.contracts.length)) continue;
+        // An agreement or portable blocker can change without a local commit.
+        if (version === undefined || (version === lastVersion && !snapshot.external)) continue;
         const next = tolerateLock(probe);
         if (next === undefined) continue;
         lastVersion = version;
