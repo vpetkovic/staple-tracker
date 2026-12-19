@@ -1,0 +1,142 @@
+import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import { stapleHome } from "../config/home.js";
+import { insertEvent } from "./event-log.js";
+import { withHub } from "./hub-read.js";
+import { newId } from "./ids.js";
+import { readStoredRepositoryId } from "./repo-identity.js";
+import type { WorkspaceStore } from "./store.js";
+import { StapleError } from "./types.js";
+import { readRegistered } from "./workspace-tickets.js";
+
+const text = z.string().trim().min(1).max(512).regex(/^[^\x00-\x1f]+$/);
+
+// A portable Git remote. Never persist a credential, checkout path or URL query.
+const hostName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+export function repositoryName(raw: string): string | null {
+  const remote = raw.trim().replace(/^git@([^:/]+):/, "ssh://git@$1/");
+  if (!/^(?:(?:https?|ssh|git):\/\/)?[^/]+\/[^/]/i.test(remote) || /[\s\\?#]/.test(remote)) return null;
+  try {
+    const url = new URL(remote.includes("://") ? remote : "https://" + remote);
+    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol) || !hostName.test(url.hostname) ||
+      /^(?:127\.|0\.)|\.localhost$/i.test(url.hostname)) return null;
+    const path = url.pathname.replace(/\/$/, "").replace(/\.git$/, "");
+    if (!/^\/[\w.~+-]+(?:\/[\w.~+-]+)*$/.test(path)) return null;
+    return url.host + (["github.com", "gitlab.com", "bitbucket.org"].includes(url.hostname) ? path.toLowerCase() : path);
+  } catch { return null; }
+}
+
+const repository = text.transform(repositoryName).pipe(z.string());
+const relative = text.refine(value => !/^[-~/:]|^[a-z]:/i.test(value) && !value.includes("\\") &&
+  value.split("/").every(part => part !== ".." && part !== "." && part !== ""));
+const definition = z.discriminatedUnion("kind", [
+  z.object({ name: text, kind: z.literal("paths"), repository, paths: z.array(relative).min(1).max(100) }).strict(),
+  z.object({ name: text, kind: z.literal("tags"), repository, pattern: relative, nextRelease: relative.optional() }).strict(),
+  z.object({ name: text, kind: z.literal("outcome") }).strict(),
+  z.object({ name: text, kind: z.literal("manual") }).strict(),
+]);
+const stamp = z.object({ by: text, at: z.string().datetime() });
+const reason = z.string().trim().min(1).max(2000);
+const record = z.object({
+  version: z.string().uuid(), definition, updated: stamp,
+  agreement: stamp.nullable(), revocation: stamp.extend({ reason }).nullable(),
+}).strict().refine(value => !value.revocation || !!value.agreement);
+const expected = z.string().uuid().nullable().optional();
+const change = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("set"), definition, expected }).strict(),
+  z.object({ action: z.literal("agree"), definition: definition.optional(), expected }).strict(),
+  z.object({ action: z.literal("revoke"), reason, expected }).strict(),
+]);
+
+/** Unknown records may come from another build. Never silently overwrite or authorize from one. */
+function decode(raw: string) {
+  try { return record.safeParse(JSON.parse(raw)).data ?? null; } catch { return null; }
+}
+
+export function producerFact(db: DatabaseSync, id: string) {
+  const row = db.prepare(`SELECT i.identifier, i.title, i.source, i.cancelled_at, s.category,
+    EXISTS (SELECT 1 FROM sync_conflicts WHERE entity='issue' AND entity_id=i.id AND field='source' AND resolved_at IS NULL) AS contested
+    FROM issues i LEFT JOIN workspace_statuses s ON i.status=s.id WHERE i.id=? AND i.kind <> 'idea'`).get(id) as
+    { identifier: string; title: string; source: string | null; category: string | null; cancelled_at: string | null; contested: number } | undefined;
+  if (!row) return null;
+  const source = row.source === null ? null : decode(row.source);
+  const state = row.category === "cancelled" ? "cancelled" : row.contested ? "conflict" :
+    row.source !== null && !source ? "unknown" : !row.category ? "unknown_status" :
+    source?.revocation ? "revoked" : source?.agreement ? "agreed" : "pending";
+  return { identifier: row.identifier, title: row.title, source, state, cancelledAt: row.cancelled_at,
+    contested: !!row.contested, unsupported: row.source !== null && !source } as const;
+}
+
+type Consumer = {
+  workspace: string; issueId: string; identifier: string; title: string; status: string;
+  category: string; claimedBy: string | null;
+};
+
+function consumers(db: DatabaseSync, slug: string, id: string, repository?: string): Consumer[] {
+  const query = repository
+    ? "foreign_relations r JOIN issues i ON i.id=r.local_issue_id WHERE r.other_issue_id=? AND r.other_repository_id=?"
+    : "relations r JOIN issues i ON i.id=r.blocked_id WHERE r.blocker_id=?";
+  return db.prepare("SELECT ? AS workspace, i.id AS issueId, i.identifier, i.title, i.status, i.checkout_agent AS claimedBy, " +
+    "(SELECT category FROM workspace_statuses WHERE id=i.status) AS category FROM " + query +
+    " AND r.type='contract' ORDER BY i.identifier").all(slug, id, ...(repository ? [repository] : [])) as Consumer[];
+}
+
+/** Only a producer detail read scans the reverse direction. Edges belong to their consumers. */
+export function sourceView(store: WorkspaceStore, ref: string, openByPath?: ReadonlyMap<string, DatabaseSync>) {
+  const { id } = store.getIssue(ref);
+  const fact = producerFact(store.db, id);
+  if (!fact) throw new StapleError("validation", "An idea cannot provide a source.");
+  const usedBy = consumers(store.db, store.slug, id);
+  const own = readStoredRepositoryId(store.db);
+  if (own) withHub(stapleHome(), undefined, hub => {
+    const ids = hub.prepare("SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id <> ? ORDER BY id").all(own);
+    for (const row of ids) {
+      const peers = readRegistered(hub, "repository_id", String(row.id), (db, ws) => consumers(db, ws.slug, id, own), { openByPath });
+      if (peers) usedBy.push(...peers);
+    }
+  });
+  return { ...fact, version: fact.source?.version ?? null, usedBy };
+}
+
+export function editSource(store: WorkspaceStore, ref: string, input: unknown, actor: string) {
+  store.assertLabFlag("coordination");
+  const parsed = change.safeParse(input);
+  if (!parsed.success || !text.safeParse(actor).success) {
+    if (input && typeof input === "object" && "action" in input && input.action === "revoke") {
+      throw new StapleError("validation", "Revoke requires a reason of 1 to 2000 characters and an actor.");
+    }
+    throw new StapleError("validation", "Supply a source name, kind and actor. Paths and tags need a repository remote and relative paths or a tag pattern.");
+  }
+  const edit = parsed.data;
+  const id = store.journaled(() => {
+    const issue = store.writeTarget(ref);
+    const fact = producerFact(store.db, issue.id);
+    if (!fact) throw new StapleError("validation", "An idea cannot provide a source.");
+    if (fact.contested || fact.unsupported) throw new StapleError("conflict", "Resolve the source conflict or update Staple first.");
+    const old = fact.source;
+    if (edit.expected !== undefined && edit.expected !== (old?.version ?? null)) {
+      throw new StapleError("revision_conflict", "The source changed. Refresh before editing it.");
+    }
+    if (edit.action === "agree" && fact.state === "unknown_status") {
+      throw new StapleError("validation", "Choose a recognized ticket status before agreeing.");
+    }
+    if (edit.action === "agree" && fact.state === "cancelled") throw new StapleError("validation", "This ticket is cancelled.");
+    if (edit.action === "revoke" && (!old?.agreement || old.revocation)) throw new StapleError("validation", "No active agreement to revoke.");
+    const next = edit.action === "revoke" ? old?.definition : edit.definition ?? old?.definition;
+    if (!next) throw new StapleError("validation", "Declare a source with staple source set first.");
+    if (edit.action === "agree" && fact.state === "agreed") throw new StapleError("conflict", "Already agreed. Use source set to update it.");
+    if (edit.action === "set" && JSON.stringify(next) === JSON.stringify(old?.definition)) return issue.id;
+    const updated = { by: actor.trim(), at: store.journal.mutationAt() };
+    const source: z.infer<typeof record> = {
+      version: newId(), definition: next, updated,
+      agreement: edit.action === "agree" ? updated : old?.agreement ?? null,
+      revocation: edit.action === "revoke" ? { ...updated, reason: edit.reason } : edit.action === "agree" ? null : old?.revocation ?? null,
+    };
+    store.stmt("UPDATE issues SET source=?, updated_at=? WHERE id=?").run(JSON.stringify(source), updated.at, issue.id);
+    insertEvent(store.db, { issueId: issue.id, actor, kind: edit.action === "set" ? "source_set" :
+      edit.action === "agree" ? "contract_agreed" : "contract_revoked", payload: { source } });
+    store.journal.record({ entity: "issue", entityId: issue.id, verb: "update", payload: { source, updated_at: updated.at }, actor });
+    return issue.id;
+  });
+  return sourceView(store, id);
+}

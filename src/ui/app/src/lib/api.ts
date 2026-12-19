@@ -1127,6 +1127,16 @@ const milestoneWrite = (route: string, body: Record<string, unknown>) =>
     body: JSON.stringify({ actor: "ui", ...body }),
   });
 
+export const getSourceRepositories = (ws: string) =>
+  request<string[]>("/api/source-repositories?ws=" + encodeURIComponent(ws));
+
+export const saveSource = (target: {
+  ws: string; ref: string; actor?: string;
+  edit: { action: "agree" | "set" | "revoke"; expected: string | null; definition?: import("./types").SourceDefinition; reason?: string };
+}) => request<import("./types").ProducerView>("/api/source", {
+  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(target),
+});
+
 export const markCheckpoint = (target: {
   ws: string; ref: string; actor?: string; position: number; criterionId: string;
   verdict: "met" | "unknown"; evidence: string[]; note: string;

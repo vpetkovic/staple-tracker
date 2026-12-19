@@ -1,3 +1,5 @@
+import { editSource, sourceView } from "../core/sources.js";
+import { contractHolds } from "../core/coordination/resolver.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
@@ -1710,9 +1712,17 @@ export function startUiServer(options: UiOptions): UiHandle {
       branch,
       externalLinks.filter((link) => link.resource.ref.kind === "pull_request").length,
     );
+    const ticket = context.issue.kind !== "idea";
+    const producer = ticket ? sourceView(handle.store, context.issue.id,
+      new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]))) : null;
+    const holds = ticket ? contractHolds(handle.store, [context.issue.id]).get(context.issue.id) : undefined;
+    const editing = ticket && handle.store.labFlagState("coordination").effective;
     return {
       workspace: handle.slug,
       ...context,
+      ...(producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested)
+        ? { producer } : {}),
+      ...(editing || holds ? { contractHolds: holds ?? [] } : {}),
       crossBlockers,
       claim: handle.store.claimActivity(context.issue.id),
       externalLinks,
@@ -2540,6 +2550,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           url.pathname === "/api/glyph/sanitize" ||
           url.pathname.startsWith("/api/gate/") ||
           url.pathname.startsWith("/api/milestone/") ||
+          url.pathname === "/api/source" ||
           url.pathname.startsWith("/api/relations/") ||
           /**
            * The plan writes. The reads are `/api/plan` and `/api/plan-idea`, which do not
@@ -6649,6 +6660,23 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (url.pathname === "/api/milestone") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         json(res, 200, handle.store.milestones().get(url.searchParams.get("ref") ?? ""));
+        return;
+      }
+
+      if (url.pathname === "/api/source-repositories") {
+        handleFor(url.searchParams.get("ws") ?? undefined).store.assertLabFlag("coordination");
+        const { sourceRepositories } = await import("../core/source-repositories.js");
+        json(res, 200, await sourceRepositories());
+        return;
+      }
+
+      if (url.pathname === "/api/source") {
+        const body = await readBody(req);
+        if (typeof body.ref !== "string" || !body.ref.trim()) throw new StapleError("validation", "Supply a source ticket.");
+        const { store } = handleFor(body.ws as string | undefined);
+        const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>
+          editSource(store, body.ref as string, body.edit, bodyActor(body)));
+        json(res, 200, result);
         return;
       }
 

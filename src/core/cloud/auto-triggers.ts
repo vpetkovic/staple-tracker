@@ -92,6 +92,8 @@ export const CLI_COMMAND_TRIGGERS: Readonly<Record<string, AutoSyncTrigger>> = {
   block: "post-write",
   "blocked-by": "post-write",
   link: "post-write",
+  source: "post-write",
+  contract: "post-write",
   comment: "post-write",
   doc: "post-write",
   file: "post-write",
@@ -193,6 +195,7 @@ export async function runCommandTrigger(
   options: CommandTriggerOptions,
 ): Promise<AutoSyncOutcome> {
   if (command === "milestone" && argv[0] === "stream" && argv[1] === "ls") return { status: "skipped", reason: "no-connections" };
+  if (command === "source" && argv[0] === "show") return { status: "skipped", reason: "no-connections" };
   if (command === "link" && argv.includes("--check")) return { status: "skipped", reason: "no-connections" };
   if (command === "integrations" && !["link", "create", "unlink", "refresh", "stack", "share"].includes(argv[0] ?? "")) {
     return { status: "skipped", reason: "no-connections" };

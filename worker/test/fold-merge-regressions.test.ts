@@ -121,7 +121,7 @@ it("keeps the last valid coordination value and its provenance in both folds", a
     op(2, "relation", "consumer", "update", { typed: [...typed, ...typed], blockedBy: ["later"] }),
     op(3, "milestone", "goal", "update", { refs: [], future: 1 }),
     op(4, "milestone", "goal", "update", { refs: [{}], future: 2 }),
-    op(5, "issue", "producer", "update", { source: { kind: "manual" } }),
+    op(5, "issue", "producer", "update", { source: { kind: "manual" }, collectionBases: { source: null } }),
     op(6, "issue", "producer", "update", { source: 10 }),
   ]);
   await advanceFold(env, REPO, 1, 6, { budget: { remaining: 100 } });
@@ -134,7 +134,9 @@ it("keeps the last valid coordination value and its provenance in both folds", a
   expect(relation.state).not.toHaveProperty("observedBlockers");
   expect(relation.fieldWrites).not.toHaveProperty("observedBlockers");
   expect(page.entities.find(e => e.entity === "milestone")!.state).toEqual({ refs: [], future: 2 });
-  expect(page.entities.find(e => e.entity === "issue")!.state).toMatchObject({ source: { kind: "manual" } });
+  const producer = page.entities.find(e => e.entity === "issue")!;
+  expect(producer.state).toEqual({ source: { kind: "manual" } });
+  expect(producer.fieldWrites).not.toHaveProperty("collectionBases");
 });
 
 it("prunes empty streams in both folds without making member changes edits to the order", async () => {

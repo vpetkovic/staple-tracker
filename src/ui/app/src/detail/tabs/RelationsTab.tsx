@@ -34,6 +34,7 @@
  * Where they go:            views/graph/graph-layout.ts    (compoundLayout, unchanged)
  * What the summary says:    detail/relation-stats.ts       (pure, tested)
  */
+import { AgreeContract } from "../SourceCard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
@@ -518,6 +519,7 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
   if (nothing) {
     return (
       <div className="w-full max-w-readable">
+        <AgreeContract key={detail.issue.id} detail={detail} />
         <EmptyState size="pane" icon={Network} title="This task stands on its own">
           It has no parent, no sub-tasks, and nothing it waits on or holds up.
         </EmptyState>
@@ -527,6 +529,7 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
 
   return (
     <div className="w-full max-w-readable space-y-5">
+      <AgreeContract key={detail.issue.id} detail={detail} />
       <Summary detail={detail} graph={resource.data} />
 
       {parent || milestone ? (

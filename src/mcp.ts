@@ -1130,6 +1130,7 @@ const gateFields = {
 const inboxEntryShape = {
   ...issueShape,
   unresolvedBlockers: z.array(z.string()),
+  contractHolds: z.array(z.string()).optional(),
   ...claimField,
   ...gateFields,
   /**

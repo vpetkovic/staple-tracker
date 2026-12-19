@@ -2978,6 +2978,7 @@ export class PlanStore {
     else if (full.started_at !== null) problems.push(`was started on ${full.started_at.slice(0, 10)}`);
     if (full.checkout_agent !== null) problems.push(`is checked out by ${full.checkout_agent}`);
     else if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
+    if (this.store.stmt("SELECT 1 FROM issues WHERE id=? AND source IS NOT NULL").get(row.id)) problems.push("has a source agreement record");
     if (full.branch !== null) problems.push(`has work on branch ${full.branch}`);
     const named = (sql: string): string[] => (this.db.prepare(sql).all(row.id) as Array<{ identifier: string }>).map((other) => other.identifier);
     const blocks = named("SELECT i.identifier FROM relations r JOIN issues i ON i.id = r.blocked_id WHERE r.blocker_id = ? AND r.type = 'blocks' ORDER BY i.identifier");

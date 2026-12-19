@@ -12,23 +12,26 @@ type Ticket = { id: string; identifier: string; kind: string; title: string; sta
 // Never open a foreign workspace through the normal write-capable startup path.
 // A stale registration may now point at an unrelated database with the same prefix.
 export function readRegistered<T>(hub: DatabaseSync, by: "prefix" | "repository_id", key: string,
-  read: (db: DatabaseSync, row: Registration) => T): T | null {
+  read: (db: DatabaseSync, row: Registration) => T,
+  options: { openByPath?: ReadonlyMap<string, DatabaseSync>; home?: string } = {}): T | null {
   // Prefixes are unique, but a moved or deleted clone can still share a repository ID.
   const rows = hub.prepare(`SELECT slug, path, repository_id AS repositoryId FROM workspaces
     WHERE ${by} = ? AND repository_id IS NOT NULL AND path <> ''
     ORDER BY last_seen_at DESC, slug`).all(key) as Registration[];
   for (const row of rows) {
-    const db = openReadOnly(row.path);
+    // Hub detail reads can borrow a connection. Check the registration just as for a new reader.
+    const borrowed = options.openByPath?.get(row.path);
+    const db = borrowed ?? openReadOnly(row.path);
     if (!db) continue;
     try {
-      if (readStoredRepositoryId(db) !== row.repositoryId || readWorkspaceManifest(row.path)?.repositoryId !== row.repositoryId) continue;
+      if (readStoredRepositoryId(db) !== row.repositoryId || readWorkspaceManifest(row.path, options.home)?.repositoryId !== row.repositoryId) continue;
       return read(db, row);
     } catch (error) {
       // A number lookup must pass through ticket refusals. A display lookup
       // can try another clone when this one is unreadable.
       if (by === "prefix") throw error;
     } finally {
-      db.close();
+      if (!borrowed) db.close();
     }
   }
   return null;

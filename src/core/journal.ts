@@ -44,7 +44,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { isOperationContext } from "./cloud/narration.js";
+import { trackedFields, isOperationContext } from "./cloud/narration.js";
 import { stapleHome } from "../config/home.js";
 import { connectionPath } from "./cloud/connection.js";
 import { readDeviceId } from "./cloud/device.js";
@@ -845,14 +845,14 @@ export class Journal {
      */
     const deciding = [...scope.intents.values()].some(intent => intent.entity === "conflict");
     for (const intent of scope.intents.values()) {
-      // A milestone version counts all collections together. Record the actual
-      // predecessor of each edited list so unrelated edits cannot mask a race.
-      if (intent.entity === "milestone" && intent.verb !== "create" && !deciding) {
-        const fields = ["members", "refs", "streams", "checkpointLinks"].filter(field =>
+      // Record the predecessor of each whole value so unrelated changes
+      // to the same ticket or milestone cannot mask a race.
+      if (intent.verb !== "create" && !deciding) {
+        const fields = trackedFields(intent.entity).filter(field =>
           field in intent.payload || (field === "streams" && "streamContext" in intent.payload));
         if (fields.length) {
-          const prior = this.db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = 'milestone' AND entity_id = ? AND field = ?");
-          intent.payload.collectionBases = Object.fromEntries(fields.map(field => [field, prior.get(intent.entityId, field)?.op_id ?? null]));
+          const prior = this.db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ? AND field = ?");
+          intent.payload.collectionBases = Object.fromEntries(fields.map(field => [field, prior.get(intent.entity, intent.entityId, field)?.op_id ?? null]));
         }
       }
       const bytes = Buffer.byteLength(JSON.stringify(intent.payload), "utf8");

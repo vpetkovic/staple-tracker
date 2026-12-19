@@ -28,6 +28,7 @@
  * caller that passes a stale `baseRevision` is refused with `revision_conflict`
  * carrying `{ currentRevision }` while the server order stands untouched.
  */
+import { contractHolds } from "./coordination/resolver.js";
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
 import type { Journal } from "./journal.js";
@@ -904,6 +905,7 @@ export class QueueStore {
      */
     const ids = raw.map((row) => row.node.id);
     const blockers = this.store.unresolvedBlockersFor(ids);
+    const contracts = opts.contracts ?? contractHolds(this.store, ids);
     // Injected by a caller that already holds them; otherwise read from this machine's hub.
     const crossBlockers = opts.crossBlockers ?? this.store.crossBlockers();
     const gates = this.store.queuedByFor(ids);
@@ -984,6 +986,11 @@ export class QueueStore {
         eligibility = "claimed";
         reason = `${node.identifier} is held by ${node.checkout_agent}.`;
         detail = { heldBy: node.checkout_agent, idleSeconds: claim?.idleSeconds ?? null };
+      } else if (contracts.has(node.id)) {
+        const holds = contracts.get(node.id)!;
+        eligibility = "blocked";
+        reason = holds.map(hold => hold.reason).join(" · ");
+        detail = { contracts: holds };
       } else if (!checkoutStatuses.has(node.status)) {
         eligibility = "unavailable";
         reason = `${node.identifier} is ${node.status}, which cannot be checked out.`;
@@ -1384,6 +1391,8 @@ export interface EffectiveQueueOptions {
   actor?: string | null;
   /** Cross-workspace blockers by issue identifier; absent means read them from the hub. */
   crossBlockers?: ReadonlyMap<string, readonly CrossBlockerLite[]>;
+  /** All workspace contract holds, including rows outside the caller's page. */
+  contracts?: ReturnType<typeof contractHolds>;
   /**
    * Limit the answer to one container's work: an epic, a milestone, or any issue
    * with children (`queue next --scope`). Absent or null is the whole queue.

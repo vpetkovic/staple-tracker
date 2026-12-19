@@ -15,6 +15,7 @@
  * The page is the open ticket shown another way (lib/record-page.ts). The title is in the top
  * bar's crumb, "Features › Coordination layer", so the body starts with the identifiers.
  */
+import { SourceCard } from "../SourceCard";
 import { AlertTriangle, Copy, ListChecks, ListPlus, Minimize2, PanelRight, Milestone as MilestoneIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -361,6 +362,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
       </header>
 
       <Band cells={band} />
+      <SourceCard detail={detail} className="mx-4 md:mx-6" />
       {notice && active !== "readiness" && tabs.some((entry) => entry.id === "readiness") ? (
         <div role="status" className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] px-3 py-1.5 text-label md:mx-6" data-record-notice="behind-source">
           <AlertTriangle aria-hidden className="size-4 shrink-0 text-[var(--plain-tight-fg)]" />
