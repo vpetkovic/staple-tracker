@@ -457,12 +457,12 @@ export class MilestoneStore {
 
   /** A foreign identifier is refused by name, before any lookup could say `not_found`. */
   private assertLocalRef(ref: string): void {
-    const parsed = parseIdentifier(ref);
-    if (parsed && parsed.prefix !== this.store.prefix) {
+    const prefix = ticketPrefix(ref);
+    if (prefix && prefix !== this.store.prefix) {
       throw new StapleError(
         "validation",
-        `${ref.trim().toUpperCase()} belongs to workspace prefix ${parsed.prefix}, not ${this.store.slug} (${this.store.prefix}); use a local reference for this operation.`,
-        { identifier: ref.trim().toUpperCase(), prefix: parsed.prefix, workspace: this.store.slug },
+        `${ref.trim().toUpperCase()} belongs to workspace prefix ${prefix}, not ${this.store.slug} (${this.store.prefix}); use a local reference for this operation.`,
+        { identifier: ref.trim().toUpperCase(), prefix, workspace: this.store.slug },
       );
     }
   }
@@ -1294,7 +1294,10 @@ export class MilestoneStore {
     for (const value of evidence) {
       // Check foreign numbers before the legacy parser can accept SDK-3+1 as a note.
       // Saved notes and local provisional numbers keep their original interpretation.
-      if (!portable && this.isReference(value)) this.store.assertLabFlag("coordination");
+      if (!portable && this.isReference(value)) {
+        this.store.assertLabFlag("coordination");
+        throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
+      }
       const parsed = parseEvidence(value, !!portable);
       if (parsed.kind === "text") continue;
       if (parsed.kind === "ticket" && portable) {

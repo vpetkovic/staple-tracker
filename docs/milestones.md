@@ -85,7 +85,7 @@ Turning coordination off leaves saved references, links and evidence visible.
 Edits to these links return `feature_off`. Ordinary local membership and marks
 remain available. If the SDK workspace is unavailable, the reference reads
 **Not on this computer**. To remove it while offline, use its saved `issueId`
-from `references` with `milestone rm APP-11 <issueId> --reference --ws app`
+from `references` with `staple milestone rm APP-11 <issueId> --reference --ws app`
 while coordination is on.
 
 ## 4. Put it in the queue
@@ -108,6 +108,8 @@ staple milestone criterion APP-11 3 --met --evidence APP-5
 ```
 
 Evidence is a ticket (`APP-2`), a document on a ticket (`APP-2:plan`) or plain text.
+Staple reads a standalone number such as `iOS-17` as a ticket, regardless of case.
+For a note, add context, for example `--evidence "Tested on iOS-17"`.
 A ticket counts only while it is done, so a mark made early waits for the work (below).
 If that ticket is reopened, the criterion reads `unknown` until it is done again. If
 the criterion is reworded, mark it again. Use `--unmet` with a note to record what is
