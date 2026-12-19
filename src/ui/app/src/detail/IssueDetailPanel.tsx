@@ -164,10 +164,10 @@ export function IssueDetailPanel({
     if (onRecord && detail) onRecord(`${selection.workspace}:${selection.ref}`, recordKind !== null);
   }, [onRecord, detail, recordKind, selection.workspace, selection.ref]);
   const openPage = useMemo(() => {
-    if (!detail || recordKind === null || sheet) return null;
+    if (!detail || recordKind === null) return null;
     // Every page opens on Overview (the epic's ruling), whichever tab the drawer was on.
     return () => openPageFromDrawer();
-  }, [detail, recordKind, sheet]);
+  }, [detail, recordKind]);
   // Cmd or Ctrl+Enter, anywhere in the drawer but a field: the page. The drawer holds the focus
   // (Radix traps it), so a key on the window is a key in the drawer.
   useEffect(() => {
@@ -393,6 +393,11 @@ function DetailBar({
         <span className="min-w-0 flex-1 truncate text-center text-label text-text-tertiary tabular-nums" data-detail-position="">
           {position}
         </span>
+        {onOpenPage ? (
+          <Button variant="ghost" size="icon" className="focus-ring size-11" aria-label="Open page" data-detail-open-page="" onClick={onOpenPage}>
+            <Maximize2 aria-hidden className="size-4" />
+          </Button>
+        ) : null}
         <NavButton direction="prev" target={nav.prev} nav={nav} onNavigate={onNavigate} icon={<ChevronUp className="size-5" />} large />
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-5" />} large />
         {overflow}
@@ -969,55 +974,17 @@ function DetailTabs({
 }) {
   // "overview", unless a link elsewhere asked for another tab on this issue (a goal's evidence).
   const [tab, setTab] = useState(() => takeArrivalTab(detail.issue.identifier) ?? "overview");
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  const panelsRef = useRef<HTMLDivElement>(null);
-  /** The panels' min-height while a stuck switch needs one, else null (tab-scroll.ts). */
-  const [reserve, setReserve] = useState<number | null>(null);
-  /** Where the reserve is holding the scroll: the stuck point, or a position (tab-scroll.ts). */
-  const anchorRef = useRef<ReserveAnchor>({ kind: "at", scrollTop: 0 });
-  useReserveRelease(reserve, setReserve, sentinelRef, panelsRef, anchorRef);
-  // A new task starts without one. (The panel is also remounted per task; this does not rely on it.)
-  useEffect(() => setReserve(null), [detail.issue.id]);
-  /** Where the scroll goes once the new tab has rendered, decided when it was chosen. */
-  const pendingScroll = useRef<number | null>(null);
-  const selectTab = useCallback((next: string) => {
-    const sentinel = sentinelRef.current;
-    const panels = panelsRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    const target = sentinel && scroller ? scrollAfterTabSwitch(scroller.scrollTop, stickOffset(sentinel, scroller)) : null;
-    pendingScroll.current = target;
-    const keep = target ?? scroller?.scrollTop ?? 0;
-    anchorRef.current = target !== null ? { kind: "stuck" } : { kind: "at", scrollTop: keep };
-    if (keep > 0 && scroller && panels) setReserve(reserveFor(keep, panelGeometry(scroller, panels)));
-    setTab(next);
-  }, []);
-  /** The same reserve, for a tab that is about to get shorter without the tab changing: the scroll stays put. */
-  const holdScroll = useCallback(() => {
-    const sentinel = sentinelRef.current;
-    const panels = panelsRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    if (!scroller || !panels || scroller.scrollTop <= 0) return;
-    anchorRef.current = { kind: "at", scrollTop: scroller.scrollTop };
-    setReserve(reserveFor(scroller.scrollTop, panelGeometry(scroller, panels)));
-  }, []);
+  const unified = useUnifiedWorkflow();
+  const tabs = visibleTabs(detail, { unified });
+  const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
+  const { sentinelRef, panelsRef, reserve, selectTab, holdScroll } = useTabScroll(detail, active, setTab);
   /**
    * A tab asking to hand the reader to another tab (Details' worklog "Show all" lands on
    * Documents). This file subscribes to a verb and sets its own state; see
    * `onOpenDetailTab` in tabs/registry.ts for why it is an event and not a prop.
    */
   useEffect(() => onOpenDetailTab(selectTab), [selectTab]);
-  const unified = useUnifiedWorkflow();
-  const tabs = visibleTabs(detail, { unified });
-  const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
   const stuck = useStuck(sentinelRef);
-
-  // Before paint: a stuck strip stays stuck, and the new tab starts right under it.
-  useLayoutEffect(() => {
-    const target = pendingScroll.current;
-    pendingScroll.current = null;
-    const scroller = sentinelRef.current ? scrollerOf(sentinelRef.current) : null;
-    if (target !== null && scroller) scroller.scrollTop = target;
-  }, [active]);
 
   return (
     <Tabs value={active} onValueChange={selectTab} className={cn("gap-0", sheet ? "mt-5" : "mt-8")}>
@@ -1045,6 +1012,56 @@ function DetailTabs({
   );
 }
 
+/** The drawer and the record page share one scroll reserve. Only the page remembers
+ * how far into each tab the reader had scrolled beyond the sticky strip. */
+export function useTabScroll(detail: IssueDetail, active: string, setTab: (next: string) => void, remember = false) {
+  const saved = useRef<Record<string, number>>({});
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const panelsRef = useRef<HTMLDivElement>(null);
+  /** The panels' min-height while a stuck switch needs one, else null (tab-scroll.ts). */
+  const [reserve, setReserve] = useState<number | null>(null);
+  /** Where the reserve is holding the scroll: the stuck point, or a position (tab-scroll.ts). */
+  const anchorRef = useRef<ReserveAnchor>({ kind: "at", scrollTop: 0 });
+  useReserveRelease(reserve, setReserve, sentinelRef, panelsRef, anchorRef);
+  // A new task starts without one. (The panel is also remounted per task; this does not rely on it.)
+  useEffect(() => setReserve(null), [detail.issue.id]);
+  useEffect(() => {
+    saved.current = {};
+  }, [detail.issue.id]);
+  /** Where the scroll goes once the new tab has rendered, decided when it was chosen. */
+  const pendingScroll = useRef<number | null>(null);
+  const selectTab = useCallback((next: string) => {
+    const sentinel = sentinelRef.current;
+    const panels = panelsRef.current;
+    const scroller = sentinel ? scrollerOf(sentinel) : null;
+    const target = sentinel && scroller ? scrollAfterTabSwitch(scroller.scrollTop, stickOffset(sentinel, scroller)) : null;
+    if (remember && scroller) saved.current[active] = scroller.scrollTop;
+    pendingScroll.current = target !== null && remember ? Math.max(target, saved.current[next] ?? 0) : target;
+    const keep = target ?? scroller?.scrollTop ?? 0;
+    anchorRef.current = target !== null ? { kind: "stuck" } : { kind: "at", scrollTop: keep };
+    if (keep > 0 && scroller && panels) setReserve(reserveFor(keep, panelGeometry(scroller, panels)));
+    setTab(next);
+  }, [active, remember, setTab]);
+  /** The same reserve, for a tab that is about to get shorter without the tab changing: the scroll stays put. */
+  const holdScroll = useCallback(() => {
+    const sentinel = sentinelRef.current;
+    const panels = panelsRef.current;
+    const scroller = sentinel ? scrollerOf(sentinel) : null;
+    if (!scroller || !panels || scroller.scrollTop <= 0) return;
+    anchorRef.current = { kind: "at", scrollTop: scroller.scrollTop };
+    setReserve(reserveFor(scroller.scrollTop, panelGeometry(scroller, panels)));
+  }, []);
+  // Before paint: a stuck strip stays stuck, and the new tab starts right under it.
+  useLayoutEffect(() => {
+    const target = pendingScroll.current;
+    pendingScroll.current = null;
+    const scroller = sentinelRef.current ? scrollerOf(sentinelRef.current) : null;
+    if (target !== null && scroller) scroller.scrollTop = target;
+  }, [active]);
+
+  return { sentinelRef, panelsRef, reserve, selectTab, holdScroll };
+}
+
 /** The panel's one scroll container (see IssueDetailPanel). */
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   return element.closest<HTMLElement>(".staple-detail-scroll");
@@ -1064,6 +1081,8 @@ function stickOffset(sentinel: HTMLElement, scroller: HTMLElement): number {
 function panelGeometry(scroller: HTMLElement, panels: HTMLElement): PanelGeometry {
   const box = panels.getBoundingClientRect();
   const panelsTop = scroller.scrollTop + box.top - scroller.getBoundingClientRect().top;
+  // Record panels end at the bottom of their column. The Details rail is beside it.
+  if (panels.hasAttribute("data-record-tabpanels")) return { clientHeight: scroller.clientHeight, panelsTop, tail: 0 };
   const content = panels.closest<HTMLElement>("[data-detail-layout]");
   const tail = content ? content.getBoundingClientRect().bottom - box.bottom : scroller.scrollHeight - (panelsTop + box.height);
   return { clientHeight: scroller.clientHeight, panelsTop, tail };

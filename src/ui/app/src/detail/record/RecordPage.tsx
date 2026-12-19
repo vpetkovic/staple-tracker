@@ -7,7 +7,7 @@ import { labEnabled } from "@/lib/labs";
  *
  *   Header row 1 — the identifiers, each a copy button; the chips (◇ horizon, the milestone it is
  *     in, Part of its parent); on the right the record's one primary action, ⋯, the Details
- *     toggle (D) and, opened from the drawer, Back to drawer.
+ *     toggle (D) and a switch to the drawer.
  *   Header row 2 — the track: a feature's five states, or a milestone's checkpoints.
  *   The band — the figures that matter now, each with its label beside it.
  *   The tabs — sticky under the top bar once the header has scrolled away; each tab keeps its
@@ -19,7 +19,7 @@ import { labEnabled } from "@/lib/labs";
  */
 import { SourceCard } from "../SourceCard";
 import { AlertTriangle, Copy, ListChecks, ListPlus, Minimize2, PanelRight, Milestone as MilestoneIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -33,6 +33,7 @@ import {
   askRecordPage,
   backToDrawer,
   leaveRecordPage,
+  recordBehindDrawer,
   setRecordPageCrumb,
   setRecordPageTab,
   type RecordPageState,
@@ -45,7 +46,7 @@ import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { ErrorState } from "@/views/ViewChrome";
 import { ActionRefusal, GateSection, OverflowMenu, PrimaryAction, useIssueActions, type IssueActionsController } from "../IssueActions";
-import { Properties, useQueueAhead } from "../IssueDetailPanel";
+import { Properties, useQueueAhead, useTabScroll } from "../IssueDetailPanel";
 import { opensPlan } from "../MilestoneParts";
 import { PlanOverflow, PlanPrimary } from "../PlanActions";
 import { EmptyValue, PropertyList, PropertyRow } from "../PropertyGrid";
@@ -107,10 +108,11 @@ export function RecordPage({ selection, page }: { selection: Selection; page: Re
   const title = detail ? (planRecordOf(detail)?.idea.title ?? detail.issue.title) : null;
   const failed = state.kind === "error";
   const refs = useMemo(() => (detail ? recordIdentifiers(detail) : null), [detail]);
+  const missingCrumb = page.crumb === null;
   useEffect(() => {
     if (title !== null && kind !== null) setRecordPageCrumb({ title, noun: recordNoun(kind), workspace: selection.workspace, refs: [...new Set([...(refs ?? []), selection.ref])] });
     else if (failed) setRecordPageCrumb({ title: selection.ref, noun: "Features" });
-  }, [title, kind, failed, selection.ref, selection.workspace, refs]);
+  }, [title, kind, failed, selection.ref, selection.workspace, refs, missingCrumb]);
 
   // The page takes focus when it opens, so the keyboard is on it and not on the list beneath.
   const frameRef = useRef<HTMLElement>(null);
@@ -204,52 +206,11 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
     if (active !== page.tab) setRecordPageTab(active);
   }, [active, page.tab]);
 
-  const scroller = useRef<HTMLDivElement>(null);
-  const sentinel = useRef<HTMLDivElement>(null);
-  const strip = useRef<HTMLDivElement>(null);
-  const saved = useRef<Record<string, number>>({});
-  const pending = useRef<number | null>(null);
-  /** How far down the strip sticks: where the sentinel sits in the scroll content. */
-  const stickAt = () => {
-    const box = scroller.current;
-    const mark = sentinel.current;
-    if (!box || !mark) return 0;
-    return box.scrollTop + mark.getBoundingClientRect().top - box.getBoundingClientRect().top;
-  };
-  const selectTab = useCallback(
-    (next: string) => {
-      const box = scroller.current;
-      if (box) {
-        const stuck = box.scrollTop >= stickAt() - 1;
-        saved.current[active] = box.scrollTop;
-        // A stuck strip stays stuck: the new tab starts where it was left, or right under the strip.
-        pending.current = stuck ? Math.max(stickAt(), saved.current[next] ?? 0) : null;
-      }
-      setRecordPageTab(next);
-    },
-    [active],
-  );
-  useLayoutEffect(() => {
-    const to = pending.current;
-    pending.current = null;
-    if (to !== null && scroller.current) scroller.current.scrollTop = to;
-  }, [active]);
-
-  // The panels are at least the scroller's height under the strip, so a short tab can never pull a stuck strip down.
-  const [panelsMin, setPanelsMin] = useState(0);
-  useEffect(() => {
-    const box = scroller.current;
-    if (!box || typeof ResizeObserver !== "function") return;
-    const measure = () => setPanelsMin(Math.max(0, box.clientHeight - (strip.current?.offsetHeight ?? 0)));
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, []);
+  const { sentinelRef, panelsRef, reserve, selectTab, holdScroll } = useTabScroll(detail, active, setRecordPageTab, true);
 
   const idea = isIdeaDetail(detail);
   const hub = session.mode === "hub";
-  const shown = session.selection;
+  const shown = page.record ?? session.selection;
   const onBackToDrawer = useCallback(() => {
     const drawerTab = drawerTabFor(visibleTabs(detail, { unified: true }), active, idea);
     if (drawerTab) openTabOnArrival(detail.issue.identifier, drawerTab);
@@ -261,10 +222,11 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   useEffect(
     () =>
       onOpenDetailTab((asked) => {
+        if (recordBehindDrawer(session.selection)) return;
         const tab = PAGE_TAB_OF_DRAWER[asked];
         if (tab && tabs.some((entry) => entry.id === tab)) selectTab(tab);
       }),
-    [tabs, selectTab],
+    [tabs, selectTab, session.selection],
   );
 
   // The page's keys: D shows or hides Details, 1 to 9 choose a tab, Escape returns to the drawer it came from.
@@ -311,14 +273,14 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   const tabLabels = Object.fromEntries(tabs.map((entry) => [entry.id, entry.label]));
 
   return (
-    <div ref={scroller} className="staple-detail-scroll staple-record-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto" data-record-scroll="" data-touch-reach="">
+    <div className="staple-detail-scroll staple-record-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto" data-record-scroll="" data-touch-reach="">
       {stale ? <StaleLine message={stale} /> : null}
       <header className="flex flex-col gap-3 px-4 pt-4 md:px-6" data-record-header="">
         <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2 pointer-coarse:gap-y-3" data-record-row="identity">
           <Identifiers detail={detail} />
           {coordination?.disclosure.shows.workspacesLine ? <WorkspacesLine disclosure={coordination.disclosure} /> : null}
           <Chips detail={detail} />
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             {kind === "milestone" && detail.milestonePlan && !detail.milestonePlan.milestone.closedAt &&
               labEnabled(session.labs, "coordination", detail.workspace) &&
               <AddWorkDialog view={detail.milestonePlan} workspace={detail.workspace} />}
@@ -348,12 +310,10 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
                 <span className="ml-1.5 font-mono text-caption opacity-70">D</span>
               </TooltipContent>
             </Tooltip>
-            {page.fromDrawer ? (
-              <Button variant="outline" size="sm" data-record-back-to-drawer="" onClick={onBackToDrawer} className={cn("h-7 gap-1.5 px-2 text-label", BUTTON_TAP)}>
-                <Minimize2 aria-hidden className="size-3.5" />
-                Back to drawer
-              </Button>
-            ) : null}
+            <Button variant="outline" size="sm" data-record-back-to-drawer="" onClick={onBackToDrawer} className={cn("h-7 gap-1.5 px-2 text-label", BUTTON_TAP)}>
+              <Minimize2 aria-hidden className="size-3.5" />
+              {page.fromDrawer ? "Back to drawer" : "Open in drawer"}
+            </Button>
           </div>
         </div>
         <div className="flex min-h-11 items-center overflow-x-auto" data-record-row="track">
@@ -385,16 +345,16 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
 
       <div className="mt-4 flex flex-col md:flex-row md:items-start">
         <Tabs value={active} onValueChange={selectTab} className="min-w-0 flex-1 gap-0">
-          <div ref={sentinel} aria-hidden className="h-0" />
-          <div ref={strip} className="sticky top-0 z-10 border-b bg-card px-2 md:px-4" data-record-tabs="">
+          <div ref={sentinelRef} aria-hidden className="h-0" />
+          <div className="sticky top-0 z-10 border-b bg-card px-2 md:px-4" data-record-tabs="">
             <RecordTabStrip label={`${planRecordOf(detail)?.idea.title ?? detail.issue.title} tabs`} tabs={tabs} />
           </div>
-          <div data-record-tabpanels="" style={{ minHeight: panelsMin || undefined }}>
+          <div ref={panelsRef} data-record-tabpanels="" style={reserve !== null ? { minHeight: reserve } : undefined}>
             {tabs.map((definition) => {
               const Tab = definition.component;
               return (
                 <TabsContent key={definition.id} value={definition.id} className="px-4 pt-5 pb-12 md:px-6">
-                  <Tab detail={detail} workspace={detail.workspace} onAuthError={ignoreAuthError} refresh={session.refresh} />
+                  <Tab detail={detail} workspace={detail.workspace} onAuthError={ignoreAuthError} refresh={session.refresh} holdScroll={holdScroll} />
                 </TabsContent>
               );
             })}

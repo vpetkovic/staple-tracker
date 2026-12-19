@@ -342,9 +342,7 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
     // The work list's own width rules (`@container/ms`), as on Milestones.
     <div className="@container/ms flex flex-col gap-4" data-milestone-work-tab={streams ? "streams" : "order"}>
       {finished ? null : (
-        <div className="max-w-[640px]">
-          <AddWorkForm busy={work.busy} ready={work.view !== null} exampleRef={work.exampleRef} failure={work.failure} onAdd={work.onAdd} />
-        </div>
+        <AddWorkForm layout="inline" busy={work.busy} ready={work.view !== null} exampleRef={work.exampleRef} failure={work.failure} onAdd={work.onAdd} />
       )}
       {streams ? (
         streams.map((stream) => {

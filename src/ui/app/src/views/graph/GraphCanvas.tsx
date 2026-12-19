@@ -30,7 +30,7 @@
  * updated by drag, and written to storage on drag end. The nodes React Flow renders are
  * a pure function of (graph, positions, lineage). One place a coordinate can come from.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Background,
   Controls,
@@ -419,8 +419,11 @@ export function GraphCanvas({
   grammar = "legacy",
   classNameFor,
   lanes = null,
+  actions,
 }: {
   graph: Graph;
+  /** Record Map actions also belong to its empty state. */
+  actions?: ReactNode;
   /**
    * Ticket ids the global filter (V4/STA-89) excluded, EXCLUDING resolved work — that is
    * handled by `doneMode` below, which also bridges the edges it hides.
@@ -1289,7 +1292,7 @@ export function GraphCanvas({
   // A record's Map with nothing but the record itself has no work to draw yet.
   if (!tasks && (state === "empty" || (scope.kind !== "ticket" && graph.nodes.every((candidate) => candidate.id === scope.root)))) {
     return (
-      <EmptyState kind="empty" size="pane" icon={viewIcon("graph")} title="No work yet">
+      <EmptyState kind="empty" size="pane" icon={viewIcon("graph")} title="No work yet" action={actions}>
         {scope.kind === "milestone" ? "Add tasks or features from any workspace, and the map draws them." : "Scaffold the plan, or add a task, and the map draws it."}
       </EmptyState>
     );
@@ -1299,7 +1302,7 @@ export function GraphCanvas({
   }
   if (state === "done") {
     return (
-      <EmptyState kind="done" title="Everything here is done" action={<EmptyStateAction onClick={() => setDoneMode("show")}>Show done tasks</EmptyStateAction>}>
+      <EmptyState kind="done" title="Everything here is done" footer={actions} action={<EmptyStateAction onClick={() => setDoneMode("show")}>Show done tasks</EmptyStateAction>}>
         Finished tasks are hidden from the graph.
       </EmptyState>
     );
@@ -1385,7 +1388,7 @@ export function GraphCanvas({
               Auto-arrange
             </Button>
           )}
-          {listToggle}
+          {actions ? <div className="flex items-center gap-1.5">{listToggle}{actions}</div> : listToggle}
         </div>
         )}
       </div>

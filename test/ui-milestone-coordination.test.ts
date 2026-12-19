@@ -457,6 +457,11 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("shows usage 
     expect(await usage.innerText()).toContain("1 outside this milestone");
     await usage.getByRole("button", { name: /Publish example/ }).click();
     await page.waitForURL(target => target.searchParams.get("issue") === other.identifier);
+    await page.locator("[data-detail-overlay]").waitFor();
+    expect(await page.locator('[data-record-page="milestone"]').isVisible()).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
+    await page.waitForURL(target => target.searchParams.get("tab") === "map");
   } finally { await browser.close(); close(); }
 }, 30_000);
 
@@ -479,3 +484,92 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("reports unkn
     expect(await matrix.innerText()).not.toContain("Not verified");
   } finally { await browser.close(); close(); }
 }, 30_000);
+
+const browserTest = it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")));
+
+browserTest("returns to milestone Work on phone Back and can promote a foreign reference to its page", async () => {
+  const { url, goal, consumer, producer, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    page.setDefaultTimeout(5000);
+    await page.goto(url.replace("tab=overview", "tab=work"));
+    const work = page.locator("[data-milestone-work-tab]");
+    await work.locator(`[data-milestone-member="${consumer.identifier}"]`).tap();
+    await page.locator("[data-detail-overlay]").waitFor();
+    expect(await work.isVisible()).toBe(true);
+    await page.goBack();
+    await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
+    expect(new URL(page.url()).searchParams.get("issue")).toBe(goal.identifier);
+    expect(new URL(page.url()).searchParams.get("tab")).toBe("work");
+    await work.locator("[data-milestone-reference]").getByText(producer.title).click();
+    await page.locator("[data-detail-open-page]").click();
+    await page.locator(`[data-record-page="feature"] [data-record-identifier="${producer.identifier}"]`).waitFor();
+    await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
+    expect(new URL(page.url()).searchParams.get("issue-ws")).toBe("sdk");
+    expect(new URL(page.url()).searchParams.get("tab")).toBe("overview");
+  } finally { await browser.close(); close(); }
+});
+
+browserTest("aligns Add work across the full Work tab and keeps errors below the fields", async () => {
+  const { url, other, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    page.setDefaultTimeout(5000);
+    await page.goto(url.replace("tab=overview", "tab=work"));
+    const work = page.locator("[data-milestone-work-tab]");
+    const form = work.locator("[data-milestone-add]");
+    const id = form.getByLabel("Identifier to add");
+    const note = form.getByLabel("Note for the new member");
+    const add = form.getByRole("button", { name: "Add" });
+    expect((await form.boundingBox())!.width).toBe((await work.boundingBox())!.width);
+    const fields = await Promise.all([id, note, add].map(field => field.boundingBox()));
+    expect(new Set(fields.map(box => box!.y + box!.height / 2)).size).toBe(1);
+    await id.fill("APP-99999");
+    await add.click();
+    expect((await form.getByRole("alert").boundingBox())!.y).toBeGreaterThan(fields[2]!.y + fields[2]!.height);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect((await note.boundingBox())!.y).toBeGreaterThan((await id.boundingBox())!.y);
+    await id.fill(other.identifier);
+    await note.fill("Publish before launch");
+    await add.click();
+    await work.locator(`[data-milestone-member="${other.identifier}"]`).waitFor();
+    expect(await id.inputValue()).toBe("");
+  } finally { await browser.close(); close(); }
+});
+
+browserTest("keeps Relate beside List on desktop and phone and available on an empty Map", async () => {
+  const { url, app, goal, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    const empty = app.createIssue({ title: "Future", kind: "milestone" });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    page.setDefaultTimeout(5000);
+    const map = url.replace("tab=overview", "tab=map");
+    await page.goto(map);
+    const scope = page.locator('[data-graph-scope="milestone"]');
+    const relate = scope.getByRole("button", { name: "Relate", exact: true });
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const list = scope.locator("[data-graph-list-toggle]");
+      await list.waitFor();
+      if (width === 390) await scope.locator("[data-graph-controls-line]").waitFor();
+      await expect.poll(() => relate.evaluate(el => {
+        const line = el.closest("[data-graph-scope]")!;
+        const list = line.querySelector("[data-graph-list-toggle]")!;
+        const view = line.querySelector("[data-graph-view]")!;
+        return [list, view].every(control => Math.abs(control.getBoundingClientRect().top - el.getBoundingClientRect().top) < 1);
+      })).toBe(true);
+      await relate.click();
+      await page.locator("[data-relate]").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("[data-relate]").waitFor({ state: "detached" });
+    }
+    await page.goto(map.replace(goal.identifier, empty.identifier));
+    await scope.getByText("No work yet").waitFor();
+    await relate.click();
+    await page.locator("[data-relate]").waitFor();
+  } finally { await browser.close(); close(); }
+});

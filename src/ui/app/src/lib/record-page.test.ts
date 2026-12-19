@@ -5,6 +5,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   askRecordPage,
+  bindRecordPage,
+  openPageFromDrawer,
+  recordBehindDrawer,
   FIRST_TAB,
   forgetRecordPage,
   readRecordPageUrl,
@@ -43,6 +46,23 @@ describe("the record page's state", () => {
     syncRecordPageFromUrl("?issue=APP-12");
     expect(recordPageState()).toBeNull();
     expect(withRecordPageState("http://127.0.0.1/?issue=APP-12&page=full&tab=files")).toBe("http://127.0.0.1/?issue=APP-12");
+  });
+
+  it("retains the pinned host through drawer navigation and replaces it on Open page", () => {
+    const host = { workspace: "acme", ref: "APP-12", id: "original" };
+    const other = { workspace: "other", ref: "APP-12" };
+    syncRecordPageFromUrl("?issue=APP-12&page=full&tab=work");
+    bindRecordPage({ workspace: "acme", ref: "APP-12" });
+    bindRecordPage(host);
+    bindRecordPage(other);
+    expect(recordBehindDrawer(other)).toBe(host);
+    expect(recordBehindDrawer({ ...other, ref: "APP-23" })).toBe(host);
+    expect(recordBehindDrawer(host)).toBeNull();
+    expect(recordPageState()?.tab).toBe("work");
+    openPageFromDrawer();
+    bindRecordPage(other);
+    expect(recordBehindDrawer(other)).toBeNull();
+    expect(recordPageState()).toMatchObject({ record: other, tab: "overview" });
   });
 
   it("asks another record on Overview from a page, and forgets the page when the ticket closes", () => {

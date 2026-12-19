@@ -86,12 +86,15 @@ function mapSources(graph: ScopedGraph | undefined, sources: TrackedSource[] = [
   return usage;
 }
 
-function MapCanvas({ graph, lanes }: { graph: ScopedGraph; lanes: CanvasLanes | null }) {
+function MapCanvas({ graph, lanes, canRelate }: { graph: ScopedGraph; lanes: CanvasLanes | null; canRelate: boolean }) {
   const scope = useMemo<GraphScope>(
     () => ({ kind: graph.scope.kind === "milestone" ? "milestone" : "feature", root: graph.scope.root }),
     [graph.scope.kind, graph.scope.root],
   );
-  return <GraphCanvas graph={graph} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" lanes={lanes} />;
+  const relate = canRelate ? (
+    <Button variant="outline" size="sm" onClick={() => openRelate()}><Plus aria-hidden />Relate</Button>
+  ) : null;
+  return <GraphCanvas graph={graph} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" lanes={lanes} actions={relate} />;
 }
 
 export function MapTab({ detail, workspace, onAuthError }: TabProps) {
@@ -113,9 +116,6 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
 
   return (
     <div className="staple-map-canvas tab-fade-in flex w-full flex-col gap-1" data-graph-scope={resource.data?.scope.kind ?? "loading"}>
-      {labEnabled(session.labs, "coordination", workspace) && (
-        <Button variant="outline" size="sm" className="self-end" onClick={() => openRelate()}><Plus aria-hidden />Relate</Button>
-      )}
       {laned && laned.lanes.length > 0 ? (
         <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
           Lanes
@@ -151,7 +151,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
               return source?.producer.workspace === ws && <UsedBy source={source} />;
             },
           } : null}>
-            <MapCanvas graph={resource.data} lanes={lanes} />
+            <MapCanvas graph={resource.data} lanes={lanes} canRelate={labEnabled(session.labs, "coordination", workspace)} />
           </MilestoneMap.Provider>
         </ReactFlowProvider>
       )}
