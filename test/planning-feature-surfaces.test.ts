@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { featureGate, labsNotice } from "../src/core/labs-gates.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { runCliAsync, startMcpClient, type McpHarness } from "./fixtures/contract-support.js";
 const WS = "larkspur";
@@ -45,7 +46,16 @@ it("CLI, MCP and HTTP answer the plan at once, and nothing offers to switch it",
 
 it("no tool, instruction or about text calls planning experimental or names the old switch", async () => {
   const tools = await mcp.client.listTools();
-  const texts = [mcp.client.getInstructions() ?? "", ...tools.tools.map((tool) => tool.description ?? ""), JSON.stringify((await mcp.call("show_about", { ws: WS })).content)];
+  const descriptions = tools.tools.map(({ name, description = "" }) => {
+    // Other features can still be experiments. Exempt only their exact Labs prefix.
+    const flag = featureGate("mcp", name);
+    if (!flag) return description;
+    const notice = labsNotice(flag);
+    expect(notice).not.toMatch(/planning/i);
+    expect(description.startsWith(notice), name).toBe(true);
+    return description.slice(notice.length);
+  });
+  const texts = [mcp.client.getInstructions() ?? "", ...descriptions, JSON.stringify((await mcp.call("show_about", { ws: WS })).content)];
   for (const text of texts) {
     expect(text).not.toMatch(/experimental/i);
     expect(text).not.toContain("features.planning");
