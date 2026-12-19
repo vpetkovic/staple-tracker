@@ -105,7 +105,7 @@ const READS: Record<StoreName, readonly string[]> = {
   // `criteriaCheck`: the goal check's criteria half, read by a goal run's stop rules.
   // `leafProgress`: the ticket leaves a horizon's accounting starts from.
   // `milestonesOf`: the task list's milestone axis, beside the horizon.
-  MilestoneStore: ["queueSeam", "get", "list", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf"],
+  MilestoneStore: ["queueSeam", "get", "list", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf", "streamMembers"],
   // `scopeMembership`: which issues a scope holds, the same resolution a scoped `effectiveQueue` reads.
   QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership", "scopeProgress"],
   ProjectStore: ["list", "get", "issueCounts"],
@@ -693,6 +693,26 @@ const SCENARIOS: readonly Scenario[] = [
     name: "give the workspace stream a name",
     prep: (w) => void w.a.store.setSetting("labs.coordination", true, "alice", { via: "settings" }),
     run: (w) => void w.a.store.milestones().editStream(w.ids["M1"]!, { action: "add", workspace: w.a.store.slug, name: "Delivery" }, "alice"),
+  },
+  {
+    method: "MilestoneStore.addReferences",
+    name: "reference two tickets and name the epic stream in one batch",
+    prep: (w) => {
+      issue(w, "Referenced epic", { kind: "epic" });
+      issue(w, "Referenced task");
+    },
+    run: (w) => {
+      const milestones = w.a.store.milestones();
+      const goal = milestones.get(w.ids["M1"]!);
+      const epic = w.a.store.getIssue(w.ids["Referenced epic"]!);
+      const task = w.a.store.getIssue(w.ids["Referenced task"]!);
+      const updated = milestones.addReferences(goal.milestone.id, [
+        { ref: epic.identifier, issueId: epic.id, stream: "Library" },
+        { ref: task.identifier, issueId: task.id },
+      ], goal.revision, "alice");
+      expect(updated.references?.map(row => row.issueId)).toEqual([epic.id, task.id]);
+      expect(updated.streams).toContainEqual(expect.objectContaining({ name: "Library", members: [epic.identifier] }));
+    },
   },
   {
     method: "MilestoneStore.editCheckpoint",
