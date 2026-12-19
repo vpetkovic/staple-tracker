@@ -33,7 +33,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
 import type { Journal } from "./journal.js";
 import type { MemberLens } from "./cloud/member-lens.js";
-import { parseIdentifier } from "./ids.js";
+import { ticketPrefix } from "./ids.js";
 import { milestoneProgress, milestoneDateBounds, MILESTONE_KIND, nearestMilestone, rankBetween, renumberedRanks } from "./milestones.js";
 import { isPlanKind, planKindRefusal } from "./plan.js";
 import type { WorkspaceStore } from "./store.js";
@@ -192,12 +192,12 @@ export class QueueStore {
    * workspaces reach the queue only as blockers, through the hub's cross links.
    */
   private assertLocalRef(ref: string): void {
-    const parsed = parseIdentifier(ref);
-    if (parsed && parsed.prefix !== this.store.prefix) {
+    const prefix = ticketPrefix(ref);
+    if (prefix && prefix !== this.store.prefix) {
       throw new StapleError(
         "validation",
-        `${ref.trim().toUpperCase()} belongs to workspace prefix ${parsed.prefix}, not ${this.store.slug} (${this.store.prefix}); a queue holds only its own workspace's issues.`,
-        { identifier: ref.trim().toUpperCase(), prefix: parsed.prefix, workspace: this.store.slug },
+        `${ref.trim().toUpperCase()} belongs to workspace prefix ${prefix}, not ${this.store.slug} (${this.store.prefix}); a queue holds only its own workspace's issues.`,
+        { identifier: ref.trim().toUpperCase(), prefix, workspace: this.store.slug },
       );
     }
   }

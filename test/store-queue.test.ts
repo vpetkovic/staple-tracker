@@ -447,6 +447,8 @@ describe("lifecycle of an entry", () => {
       "WOR-12 belongs to workspace prefix WOR, not test (TST); a queue holds only its own workspace's issues.",
     );
     expect(error.detail).toEqual({ identifier: "WOR-12", prefix: "WOR", workspace: "test" });
+    const neighbour = refused(() => queue.enqueue(issue("Local"), { before: "wor-12+1" }, "vp"), "validation");
+    expect(neighbour.detail).toEqual({ identifier: "WOR-12+1", prefix: "WOR", workspace: "test" });
     // An unknown local identifier is the ordinary not_found, not this.
     refused(() => queue.enqueue("TST-999", {}, "vp"), "not_found");
   });

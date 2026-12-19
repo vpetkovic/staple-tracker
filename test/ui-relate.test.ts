@@ -211,6 +211,10 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
       await editor.waitFor({ state: "hidden", timeout: 10000 });
       await dialog.getByText(/Not agreed yet/).waitFor();
       expect(await dialog.getByRole("button", { name: "Agree contract" }).count()).toBe(0);
+      // Hiding the editor alone would leave its parent ready to reopen the stale form.
+      sdk.setSetting("labs.coordination", true, "sam", { via: "settings" });
+      await dialog.getByText("Agree contract", { exact: true }).waitFor({ timeout: 10000 });
+      expect(await editor.count()).toBe(0);
       await dialog.getByRole("button", { name: "Cancel" }).click();
       await launch.waitFor();
       await page.getByText("Waiting for a contract agreement", { exact: true }).waitFor();

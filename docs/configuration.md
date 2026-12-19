@@ -151,12 +151,13 @@ Statuses and kinds are workspace settings too, with their own commands:
 ## Labs: experiments
 
 Labs holds features you can try before they are part of staple for everybody. Each
-experiment is off until a person turns it on, and turning one off hides it again and
-keeps everything it made. This version has one:
+experiment starts off. A person can turn it on or off. Turning it off keeps
+the data it created.
 
 | Experiment | Id | Where | What it does |
 |---|---|---|---|
 | Unified workflow | `unifiedWorkflow` | This computer | Organises the web UI as Tasks, Features and Milestones, with Graph, Roadmap and Timeline as lenses and a page for each feature and milestone ([Tasks, Features and Milestones](unified-workflow.md)). The CLI and MCP are unchanged, except that a person can schedule an epic with no plan on a horizon (`staple idea set <epic> --horizon H --person`) |
+| Cross-workspace coordination | `coordination` | Workspace | Enables [milestone references](milestones.md#reference-work-across-workspaces), streams, checkpoint links, [typed dependencies](epics-and-dependencies.md#choose-a-dependency) and producer agreements. Web editing also needs Unified workflow. Saved blockers and contracts still govern pickup when editing is off. |
 
 When an experiment graduates it becomes part of staple for everybody: Labs lists it
 under *No longer experiments*, its switch goes away and a value stored for it is no
