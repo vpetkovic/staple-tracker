@@ -20,7 +20,7 @@ import { Plus } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { getScopedGraph } from "@/lib/api";
-import type { ScopedGraph } from "@/lib/types";
+import type { ScopedGraph, TrackedSource } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { GraphCanvas, type GraphScope } from "@/views/graph/GraphCanvas";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
@@ -46,7 +46,7 @@ export function mapRootOf(detail: TabProps["detail"]): string {
  * the Checkpoints column once a "verified with" edge ends on a checkpoint. Null for every other
  * record, and for a simple milestone: its Map is drawn as it always was.
  */
-export function milestoneLanes(detail: TabProps["detail"], rows: Parameters<typeof lookupIn>[0]): CanvasLanes | null {
+export function milestoneLanes(detail: TabProps["detail"], rows: Parameters<typeof lookupIn>[0]) {
   const view = detail.issue.kind === "milestone" ? detail.milestonePlan : null;
   if (!view) return null;
   const disclosure = milestoneDisclosure(view, detail.workspace);
@@ -54,9 +54,36 @@ export function milestoneLanes(detail: TabProps["detail"], rows: Parameters<type
   const members = memberFacts(view, detail.workspace, lookupIn(rows), statusCategory);
   return {
     lanes: disclosure.shows.streams ? disclosure.streams.map((stream) => ({ id: stream.id, label: stream.name, sub: stream.from, members: stream.members })) : [],
-    checkpoints: checkpointLines(view, disclosure, members, (iso) => dayLabel(iso.slice(0, 10), false)).map((line) => ({ position: line.position, text: line.text, status: line.status })),
+    checkpoints: checkpointLines(view, disclosure, members, (iso) => dayLabel(iso.slice(0, 10), false)),
     checkpointEdges: disclosure.checkpointEdges,
   };
+}
+
+/** A referenced epic brings its descendants onto the Map. A child may
+ * have consumers of its own without being a milestone member or source.
+ * The one-hop graph includes every consumer of an in-scope producer. */
+function mapSources(graph: ScopedGraph | undefined, sources: TrackedSource[] = []) {
+  const usage = new Map<string, TrackedSource>();
+  if (!graph) return usage;
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  for (const node of graph.nodes) {
+    if (!node.usedBy || node.outside) continue;
+    usage.set(node.id, {
+      id: node.workspace + "/" + node.id, name: node.title, usedBy: node.usedBy,
+      producer: { ref: node.id, workspace: node.workspace, title: node.title }, consumers: [],
+    });
+  }
+  for (const edge of graph.edges) {
+    if (edge.kind !== "contract") continue;
+    const source = usage.get(edge.from);
+    const target = nodes.get(edge.to);
+    if (!source || !target) continue;
+    source.consumers.push({ ref: target.id, workspace: target.workspace, title: target.title,
+      status: target.status, outside: target.outside, verifiedAt: null });
+  }
+  // Prefer the milestone's complete records, including agreement and stable IDs.
+  for (const source of sources) usage.set(source.producer.ref, source);
+  return usage;
 }
 
 function MapCanvas({ graph, lanes }: { graph: ScopedGraph; lanes: CanvasLanes | null }) {
@@ -73,12 +100,13 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   const load = useCallback((signal?: AbortSignal) => getScopedGraph({ root, ws: workspace || undefined }, signal), [root, workspace]);
   const resource = useResource<ScopedGraph>(load, [root, workspace, session.version], onAuthError);
   const view = detail.milestonePlan;
+  const spec = useMemo(() => milestoneLanes(detail, session.issues.data), [detail, session.issues.data]);
+  const usage = useMemo(() => mapSources(resource.data, view?.coordination?.sources), [resource.data, view]);
   const laned = useMemo(() => {
-    const spec = milestoneLanes(detail, session.issues.data);
     const graph = resource.data;
     if (!spec || !graph?.checkpoints || !graph.checkpointEdges) return spec;
     return { ...spec, checkpoints: graph.checkpoints, checkpointEdges: graph.checkpointEdges };
-  }, [detail, session.issues.data, resource.data]);
+  }, [spec, resource.data]);
   // Lanes: Streams or None, for a milestone that has streams.
   const [byStream, setByStream] = useState(true);
   const lanes = laned && !byStream ? (laned.checkpointEdges.length > 0 ? { ...laned, lanes: [] } : null) : laned;
@@ -114,10 +142,14 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
           <MilestoneMap.Provider value={view ? {
             checkpoint: (pill, trigger) => {
               const current = view.goal.criteria[pill.position - 1];
-              if (!current?.criterionId || current.text !== pill.text) return trigger;
-              return <CheckpointPopover view={view} workspace={workspace} line={{ ...pill, evidence: "" }}>{trigger}</CheckpointPopover>;
+              const line = spec?.checkpoints.find(item => item.position === pill.position);
+              if (!current?.criterionId || !line || line.text !== pill.text) return trigger;
+              return <CheckpointPopover view={view} workspace={workspace} line={line}>{trigger}</CheckpointPopover>;
             },
-            usedBy: (ws, id) => <UsedBy source={view.coordination?.sources?.find(s => s.producer.workspace === ws && s.producer.ref === id)} />,
+            usedBy: (ws, id) => {
+              const source = usage.get(id);
+              return source?.producer.workspace === ws && <UsedBy source={source} />;
+            },
           } : null}>
             <MapCanvas graph={resource.data} lanes={lanes} />
           </MilestoneMap.Provider>

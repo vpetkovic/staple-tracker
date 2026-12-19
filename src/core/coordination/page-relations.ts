@@ -114,7 +114,7 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
             if (fact) producers.set(t, fact);
           }
           if (!gates || !work.get(id)?.has(t.id)) continue;
-          if (!t.claimed && gates.contracts.has(t.id)) held.add(t);
+          if (!t.claimed && t.category !== "done" && t.category !== "cancelled" && gates.contracts.has(t.id)) held.add(t);
           waitsOn.set(t, holdingCrossBlockers(gates.crossBlockers.get(t.identifier) ?? []).map(row => row.identifier));
         }
         if (ids.length) {

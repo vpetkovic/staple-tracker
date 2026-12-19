@@ -1534,8 +1534,8 @@ export interface Graph {
 
 /** GET /api/graph?root=<ref>: one record's graph, and what its scope is. */
 export interface ScopedGraph extends Graph {
-  checkpoints?: Array<{ position: number; text: string; status: 'met' | 'reverify' | 'unmet' }>;
-  checkpointEdges?: Array<CheckpointEdge & { kind: 'verified' }>;
+  checkpoints?: Array<{ position: number; text: string; status: "met" | "reverify" | "unmet" }>;
+  checkpointEdges?: Array<CheckpointEdge & { kind: "verified" }>;
   scope: { root: string; workspace: string; kind: "feature" | "milestone" | "ticket"; title: string };
 }
 
@@ -1756,7 +1756,8 @@ export interface CheckpointLink {
 }
 
 export interface MilestoneView {
-  references?: import('../../../../core/milestone-references.js').MilestoneReference[];
+  references?: import("../../../../core/milestone-references.js").MilestoneReference[];
+  streams?: import("../../../../core/milestone-references.js").MilestoneStream[];
   checkpointLinks?: CheckpointLink[];
   milestone: MilestoneSummary;
   progress: MilestoneProgress;

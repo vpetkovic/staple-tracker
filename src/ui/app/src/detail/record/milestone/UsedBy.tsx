@@ -16,7 +16,7 @@ export function UsedBy({ source }: { source?: TrackedSource }) {
         collisionPadding={12} onClick={event => event.stopPropagation()}>
         <div className="mb-1 flex items-baseline justify-between gap-2 text-label">
           <strong className="truncate">{source.name}</strong>
-          <span className="shrink-0 text-caption text-text-secondary">{sourceLabel(source)}</span>
+          {(source.agreement || source.revision) && <span className="shrink-0 text-caption text-text-secondary">{sourceLabel(source)}</span>}
         </div>
         {source.consumers.map(c => (
           <button type="button" key={c.workspace + "/" + c.ref} disabled={session.mode === "workspace" && c.workspace !== session.workspaces[0]?.slug}

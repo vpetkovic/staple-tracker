@@ -165,6 +165,7 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("opens live s
     await page.keyboard.press("Escape");
     await checkpoint.click();
     await page.locator("[data-checkpoint-popover]").getByText("Works offline", { exact: true }).waitFor();
+    expect(await page.locator("[data-checkpoint-popover] p").first().innerText()).toBe("Waits on " + producer.identifier);
     await page.keyboard.press("Escape");
     await tab("Readiness");
     await page.locator("[data-milestone-contracts]").getByText("Search API").waitFor();
@@ -328,9 +329,12 @@ it("refreshes standalone usage when only a third workspace changes and flags unr
 });
 
 it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("picks a foreign number from a standalone milestone and excludes local references from progress", async () => {
-  const { app, other, simple, producer, goal, url, close } = await setup(false);
+  const { app, sdk, other, simple, producer, goal, url, close } = await setup(false);
   const browser = await chromium.launch();
   try {
+    const replacement = sdk.createIssue({ title: "Build SDK again", kind: "epic" });
+    moveIdentifier(sdk.db, producer.id, "SDK-91");
+    moveIdentifier(sdk.db, replacement.id, producer.identifier);
     app.updateIssue(other.id, { status: "done" });
     app.milestones().addMember(simple.id, other.id, { reference: true }, "sam");
     const page = await browser.newPage();
@@ -342,10 +346,12 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("picks a fore
     await page.getByRole("button", { name: "Add work", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Add work to Small" });
     await dialog.getByRole("searchbox").fill(producer.identifier);
-    await dialog.getByRole("checkbox", { name: /Build SDK/ }).check();
+    await dialog.getByRole("checkbox", { name: /Build SDK again/ }).check();
     await dialog.getByRole("button", { name: "Add 1" }).click();
-    await page.locator("[data-milestone-stream]").getByText("Build SDK", { exact: true }).waitFor();
-    expect(app.milestones().get(simple.id).members).toHaveLength(1);
+    await page.locator("[data-milestone-stream]").getByText(replacement.title, { exact: true }).waitFor();
+    const updated = app.milestones().get(simple.id);
+    expect(updated.members).toHaveLength(1);
+    expect(updated.references?.map(row => row.issueId)).toEqual([other.id, replacement.id]);
   } finally { await browser.close(); close(); }
 }, 30_000);
 
@@ -394,3 +400,82 @@ it("uses one typed graph with legacy links and draws a duplicated blocker once",
     expect(full).not.toHaveBeenCalled();
   } finally { full.mockRestore(); hub.close(); close(); }
 });
+
+it.each(["done", "cancelled"])("clears agreement holds for %s work in both ticket and milestone detail", async status => {
+  const { app, sdk, get, goal, consumer, producer, close } = await setup();
+  try {
+    app.updateIssue(consumer.id, { status });
+    editSource(sdk, producer.id, { action: "revoke", reason: "Changed API" }, "sam");
+    expect((await get("issue?ws=app&ref=" + consumer.id)).coordination.dependencies).toBe("Clear");
+    expect((await get("milestone?ws=app&ref=" + goal.id)).coordination.tickets).toContainEqual(
+      expect.objectContaining({ identifier: consumer.identifier, category: status, needsAgreement: false }));
+  } finally { close(); }
+});
+
+it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("keeps foreign map tickets visible without leaving the standalone workspace", async () => {
+  const { url, child, consumer, producer, close } = await setup(false);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    page.setDefaultTimeout(5000);
+    const foreign: string[] = [];
+    page.on("request", request => {
+      const target = new URL(request.url());
+      if (target.pathname === "/api/issue" && target.searchParams.get("ws") === "sdk") foreign.push(target.pathname);
+    });
+    await page.goto(url);
+    await page.locator('[data-record-tabs] [role="tab"]', { hasText: "Map" }).click();
+    await page.locator('[data-graph-checkpoint="1"]').click();
+    expect.soft(await page.locator("[data-checkpoint-popover]").getByRole("button", { name: /Build SDK/ }).isDisabled()).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-graph-list-toggle]").click();
+    const list = page.getByTestId("graph-list");
+    expect.soft(await list.getByRole("button", { name: /Export types/ }).first().isDisabled()).toBe(true);
+    expect(await list.getByRole("button", { name: /Ship mobile search/ }).first().isEnabled()).toBe(true);
+    expect.soft(await page.locator("[data-graph-verified-list]").allInnerTexts()).toEqual([expect.stringContaining(producer.identifier + " is verified with checkpoint 1")]);
+    await page.locator("[data-graph-list-toggle]").click();
+    const box = (id: string) => page.locator('.react-flow [data-issue="' + id + '"]');
+    await box(child.identifier).click();
+    await box(consumer.identifier).click();
+    await page.waitForURL(target => target.searchParams.get("issue") === consumer.identifier);
+    expect(foreign).toEqual([]);
+  } finally { await browser.close(); close(); }
+}, 30_000);
+
+it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("shows usage for a contract producer beneath a referenced epic", async () => {
+  const { app, url, other, child, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    app.relation("set", { type: "contract", producer: child.identifier, consumer: other.id });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    page.setDefaultTimeout(5000);
+    await page.goto(url);
+    await page.locator('[data-record-tabs] [role="tab"]', { hasText: "Map" }).click();
+    await page.locator('.react-flow [data-issue="' + child.identifier + '"]').getByRole("button", { name: "Used by 1" }).click();
+    const usage = page.locator("[data-used-by-popover]");
+    await usage.getByText(other.identifier, { exact: true }).waitFor();
+    expect(await usage.innerText()).toContain("1 outside this milestone");
+    await usage.getByRole("button", { name: /Publish example/ }).click();
+    await page.waitForURL(target => target.searchParams.get("issue") === other.identifier);
+  } finally { await browser.close(); close(); }
+}, 30_000);
+
+it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("reports unknown verification for offline references in both readiness summaries", async () => {
+  const { url, get, goal, close } = await setup(false);
+  const browser = await chromium.launch();
+  try {
+    const hub = Hub.open();
+    try { hub.unregister("sdk"); } finally { hub.close(); }
+    const { coordination } = await get("milestone?ws=app&ref=" + goal.id);
+    const stream = coordination.streams.find((row: { workspace: string }) => !row.workspace);
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(url);
+    await page.locator('[data-record-tabs] [role="tab"]', { hasText: "Readiness" }).click();
+    const matrix = page.locator("[data-readiness-matrix]");
+    const offline = matrix.locator('[data-readiness-row="' + stream.id + '"]');
+    expect(await offline.locator("td").last().innerText()).toBe("Unknown");
+    expect(await matrix.locator('[data-readiness-row="all"] td').last().innerText()).toBe("Unknown");
+    expect(await matrix.innerText()).not.toContain("Not verified");
+  } finally { await browser.close(); close(); }
+}, 30_000);

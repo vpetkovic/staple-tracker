@@ -127,7 +127,7 @@ import type { CanvasNode } from "./graph-clusters";
 import { EpicPicker } from "./EpicPicker";
 import { initialFit } from "./phone-fit";
 import { nodeTypes, type GraphFlowNode } from "./node-types";
-import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, type CanvasLanes } from "./graph-lanes";
+import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, visibleCheckpointEdges, type CanvasLanes } from "./graph-lanes";
 import { graphState } from "./graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
 import { clearMapReveal, useMapReveal } from "@/lib/map-reveal";
@@ -238,7 +238,7 @@ const NO_IDS: ReadonlySet<string> = new Set();
 
 /** The List alternative's "Verified with" rows on a coordinated milestone's Map: each ticket and the checkpoint it is checked with. */
 function VerifiedWithList({ lanes, present }: { lanes: CanvasLanes; present: ReadonlySet<string> }) {
-  const edges = lanes.checkpointEdges.filter((edge) => present.has(edge.from));
+  const edges = visibleCheckpointEdges(lanes, present);
   if (edges.length === 0) return null;
   return (
     <section aria-label="Verified with" className="mt-3" data-graph-verified-list="">
@@ -1228,7 +1228,10 @@ export function GraphCanvas({
    * for a real epic ticket with a real detail panel. Expanding is the chevron's job (see
    * ClusterNode), so that "click a node, read the node" survives collapsing.
    */
-  const openTicket = session.open;
+  const localWorkspace = session.mode === "workspace" ? session.workspaces[0]?.slug : undefined;
+  const openTicket = useCallback((workspace: string, id: string) => {
+    if (!localWorkspace || workspace === localWorkspace) session.open(workspace, id);
+  }, [localWorkspace, session.open]);
   const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>(
     (_event, node) => {
       // A lane or a checkpoint (a coordinated Map) is not a ticket.
@@ -1263,7 +1266,7 @@ export function GraphCanvas({
   const facts = useMemo(() => {
     const found = legendFacts(nodes, links);
     // A "verified with" edge ending on a checkpoint (a coordinated milestone's Map) is on the canvas too.
-    if (lanes && checkpointFlowEdges(lanes, new Set(nodes.map((node) => node.id))).length > 0) return { ...found, kinds: new Set([...found.kinds, "verified" as const]) };
+    if (lanes && visibleCheckpointEdges(lanes, new Set(nodes.map((node) => node.id))).length > 0) return { ...found, kinds: new Set([...found.kinds, "verified" as const]) };
     return found;
   }, [nodes, links, lanes]);
   /** The List alternative opens what a row names, as a click on its box does. */
@@ -1388,7 +1391,7 @@ export function GraphCanvas({
       </div>
       {asList ? (
         <>
-          <GraphEdgeList nodes={nodes} links={links} resolved={(status) => isResolved(status as IssueStatus)} onOpen={openFromList} />
+          <GraphEdgeList nodes={nodes} links={links} resolved={(status) => isResolved(status as IssueStatus)} onOpen={openFromList} localWorkspace={localWorkspace} />
           {lanes ? <VerifiedWithList lanes={lanes} present={new Set(nodes.map((node) => node.id))} /> : null}
         </>
       ) : (

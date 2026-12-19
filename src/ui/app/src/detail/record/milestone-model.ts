@@ -294,11 +294,16 @@ function ticketCells(facts: TicketFacts, metAt: (position: number) => boolean): 
 function summarise(tickets: readonly { facts: TicketFacts; cells: Record<Dimension, Verdict> }[], integration: Verdict): Record<Dimension, Verdict> {
   const n = tickets.length;
   const count = (dimension: Dimension, word: string) => tickets.filter((ticket) => ticket.cells[dimension].word === word).length;
+  const unavailable = count("execution", "Unknown");
+  if (n > 0 && unavailable === n) {
+    const unknown = verdict("Unknown", "neutral");
+    return { execution: unknown, dependencies: unknown, compatibility: unknown, integration: unknown, verification: unknown };
+  }
   const done = count("execution", "Done");
   const running = count("execution", "Running");
   const stopped = count("execution", "Stopped");
   const execution =
-    count("execution", "Unknown") ? verdict("Unknown", "neutral", "Some work is unavailable") : n === 0
+    unavailable ? verdict("Unknown", "neutral", "Some work is unavailable") : n === 0
       ? verdict("Not started", "neutral", "no work yet")
       : done === n
         ? verdict("Done", "good", `${n} of ${n} done`)
@@ -332,15 +337,17 @@ function summarise(tickets: readonly { facts: TicketFacts; cells: Record<Dimensi
             : verdict("Not tracked", "neutral");
   const reverify = count("verification", "Re-verify");
   const verified = count("verification", "Verified");
-  const needed = n - count("verification", "Not needed");
+  const needed = verified + reverify + count("verification", "Not verified");
   const verification =
     reverify > 0
       ? verdict("Re-verify", "warn", `${reverify} ${reverify === 1 ? "ticket" : "tickets"}`)
-      : needed === 0
-        ? verdict("Not needed", "neutral")
-        : verified === needed
-          ? verdict("Verified", "good", `${verified} of ${needed}`)
-          : verdict("Not verified", "neutral", `${verified} of ${needed}`);
+      : verified < needed
+        ? verdict("Not verified", "neutral", `${verified} of ${needed}`)
+        : unavailable
+          ? verdict("Unknown", "neutral")
+          : needed === 0
+            ? verdict("Not needed", "neutral")
+            : verdict("Verified", "good", `${verified} of ${needed}`);
   return { execution, dependencies, compatibility, integration, verification };
 }
 
@@ -471,7 +478,8 @@ export function memberCue(member: MemberFacts, disclosure: Disclosure): string |
   const source = disclosure.sources.find((candidate) => candidate.producer.ref === member.identifier && candidate.producer.workspace === member.workspace);
   if (member.unavailable) return member.unavailable;
   if (source) return source.revision ? `source ${source.revision}` : sourceLabel(source);
-  if (OPEN(member.category) && member.waitsOn.length > 0) return `waits on ${member.waitsOn.join(", ")}`;
+  if (!OPEN(member.category)) return null;
+  if (member.waitsOn.length > 0) return `waits on ${member.waitsOn.join(", ")}`;
   return member.needsAgreement ? "Needs agreement" : null;
 }
 

@@ -22,6 +22,7 @@ const KIND_WORDS: Record<GraphEdgeKind, { verb: string; word: string }> = {
 };
 
 export interface ListEnd {
+  workspace: string;
   /** The canvas id: what the canvas's lookup and the open callback take. */
   id: string;
   /** What the row prints: an identifier, a planned row's key, an epic's identifier. */
@@ -40,10 +41,11 @@ export function listEnd(node: CanvasNode, resolved: (status: string) => boolean)
       ...(task.outside ? ["outside"] : []),
       ...(!task.planned && resolved(task.status) ? ["done"] : []),
     ];
-    return { id: node.id, label: task.planned ? plannedKey(task) : task.id, title: task.title, notes };
+    return { id: node.id, workspace: task.workspace, label: task.planned ? plannedKey(task) : task.id, title: task.title, notes };
   }
   return {
     id: node.id,
+    workspace: node.epic.workspace,
     label: node.epic.id,
     title: node.epic.title,
     notes: [`${node.epic.resolved} of ${node.epic.total} done`],
@@ -86,13 +88,14 @@ export function edgeRows(nodes: readonly CanvasNode[], links: readonly CanvasLin
   return { rows, unlinked };
 }
 
-function End({ end, onOpen }: { end: ListEnd; onOpen: (id: string) => void }) {
+function End({ end, onOpen, localWorkspace }: { end: ListEnd; localWorkspace?: string; onOpen: (id: string) => void }) {
   return (
     <button
       type="button"
+      disabled={!!localWorkspace && end.workspace !== localWorkspace}
       onClick={() => onOpen(end.id)}
       title={end.title}
-      className="focus-ring inline-flex min-w-0 max-w-full items-baseline gap-1.5 rounded-md px-1 text-left hover:bg-surface-hover pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
+      className="focus-ring inline-flex min-w-0 max-w-full items-baseline gap-1.5 rounded-md px-1 text-left enabled:hover:bg-surface-hover pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
     >
       <span className="shrink-0 font-mono text-[11px] text-text-secondary">{end.label}</span>
       <span className="truncate text-body text-foreground">{end.title}</span>
@@ -106,12 +109,14 @@ export function GraphEdgeList({
   links,
   resolved,
   onOpen,
+  localWorkspace,
   className,
 }: {
   nodes: readonly CanvasNode[];
   links: readonly CanvasLink[];
   resolved: (status: string) => boolean;
   onOpen: (id: string) => void;
+  localWorkspace?: string;
   className?: string;
 }) {
   const { rows, unlinked } = edgeRows(nodes, links, resolved);
@@ -124,9 +129,9 @@ export function GraphEdgeList({
         <ul aria-label="Dependencies" className="divide-y divide-border">
           {rows.map((row) => (
             <li key={row.key} data-edge-row title={row.sentence} className="flex min-h-11 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-1.5">
-              <End end={row.waiting} onOpen={onOpen} />
+              <End end={row.waiting} onOpen={onOpen} localWorkspace={localWorkspace} />
               <span className="text-caption text-text-tertiary">{row.verb}</span>
-              <End end={row.on} onOpen={onOpen} />
+              <End end={row.on} onOpen={onOpen} localWorkspace={localWorkspace} />
               <span className="text-caption text-text-tertiary">{row.tail}</span>
             </li>
           ))}
@@ -138,7 +143,7 @@ export function GraphEdgeList({
           <ul className="pb-1.5">
             {unlinked.map((end) => (
               <li key={end.id} className="flex min-h-11 items-center px-3">
-                <End end={end} onOpen={onOpen} />
+                <End end={end} onOpen={onOpen} localWorkspace={localWorkspace} />
               </li>
             ))}
           </ul>

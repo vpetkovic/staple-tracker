@@ -174,16 +174,21 @@ export function arrangeInLanes<N extends Node>(nodes: readonly N[], spec: Canvas
   return [...labels, ...nodes.map((node) => (moved.has(node.id) ? { ...node, position: moved.get(node.id)! } : node)), ...pills];
 }
 
+/** The canvas and its text alternative must agree about epic boxes and hidden endpoints. */
+export function visibleCheckpointEdges(spec: CanvasLanes, present: ReadonlySet<string>) {
+  const positions = new Set(spec.checkpoints.map(checkpoint => checkpoint.position));
+  return spec.checkpointEdges.flatMap(edge => {
+    const source = present.has(edge.from) ? edge.from : "epic:" + edge.from;
+    return present.has(source) && positions.has(edge.checkpoint) ? [{ ...edge, source }] : [];
+  });
+}
+
 /** The "verified with" edges, dashed 5 4 and ending on their checkpoint pill, for the nodes the canvas has. */
 export function checkpointFlowEdges(spec: CanvasLanes, present: ReadonlySet<string>): Edge[] {
-  if (spec.checkpointEdges.length === 0) return [];
-  const positions = new Set(spec.checkpoints.map((checkpoint) => checkpoint.position));
-  return spec.checkpointEdges
-    .map(edge => present.has(edge.from) ? edge : { ...edge, from: "epic:" + edge.from })
-    .filter((edge) => present.has(edge.from) && positions.has(edge.checkpoint))
+  return visibleCheckpointEdges(spec, present)
     .map((edge, index) => ({
-      id: `${edge.from}~>${checkpointNodeId(edge.checkpoint)}#${index}`,
-      source: edge.from,
+      id: `${edge.source}~>${checkpointNodeId(edge.checkpoint)}#${index}`,
+      source: edge.source,
       target: checkpointNodeId(edge.checkpoint),
       type: "smoothstep",
       className: "staple-rf-edge verified",
