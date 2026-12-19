@@ -16,7 +16,7 @@ tickets.
 
 ## 1. Pick a kind for each ticket
 
-Every ticket has a kind. A new workspace has five:
+Every ticket has a kind. Common kinds include the following.
 
 ```text
 ◆ epic                 Epic
@@ -35,8 +35,7 @@ staple kinds add incident --label Incident     # MCP update_kinds
 
 Then `staple new "…" --kind incident` files one (MCP `create_task` with `kind`).
 
-One kind is special: `milestone`, which you add once to turn on
-[milestones](milestones.md).
+New workspaces also include [milestones](milestones.md) for grouping work around a goal.
 
 ## 2. Put tickets under an epic
 
@@ -52,16 +51,48 @@ ticket was cancelled). `queue next` hands out the tickets, never the epic.
 ## 3. Say what waits on what
 
 `--blocked-by` on `staple new`, or `staple blocked-by` later (MCP `set_blocked_by`),
-sets the tickets that must finish first. It replaces the whole list each time:
+sets the tickets that must finish first. It replaces the local hard blockers each time.
 
 ```bash
 staple blocked-by APP-5 APP-3,APP-4,APP-6    # APP-5 now waits on all three
-staple blocked-by APP-5 --none               # APP-5 waits on nothing
+staple blocked-by APP-5 --none               # clear the local hard blockers
 ```
 
 A blocked ticket stays out of the ready list and cannot be claimed. It becomes ready
 by itself when its blockers are done, and the agent that was waiting is told.
 Dependencies may cross epics, but not form a loop: a loop is refused.
+
+### Choose a dependency
+
+When the reset form needs a library from another workspace, first decide what
+would let work start. Run `staple link --questions` or use **Connections →
+Relate** in the [unified workflow](unified-workflow.md). The command takes the
+producer first and writes to the consumer’s workspace.
+
+| What the form needs | Example |
+|---|---|
+| SDK-3 must finish first | `staple link SDK-3 APP-4 --type blocks --ws app` |
+| The SDK team must agree to an interface | `staple link SDK-3 APP-4 --type contract --ws app` |
+| Verify the form at a milestone checkpoint | `staple link APP-4 APP-11 --type verified-with --checkpoint 2 --ws app` |
+| Flag an SDK change for a possible recheck | `staple link SDK-3 APP-4 --type may-affect --ws app` |
+
+Pick one effect for the pair. Only **Blocks** and **Contract** hold pickup.
+A hard blocker clears when the producer is done or cancelled. An agreement
+can clear a contract while the producer is still in progress. The SDK team can
+record it with `staple contract agree SDK-3 --kind manual --name "Reset API" --ws sdk`.
+Revocation holds new starts again. Current claimants keep their work.
+
+**Cross-workspace coordination** starts off in each workspace. A person enables
+it in Settings → Labs where the write belongs. The examples above use `app` for
+links and `sdk` for agreement. **Verified with** belongs to the milestone’s
+workspace. Turning it off there refuses coordination writes with `feature_off`
+and keeps saved links in sync. Existing start gates still apply, including
+when a required workspace is unavailable. Ordinary local blockers still work.
+
+Read `staple show APP-4 --json --ws app` to see the reasons. Under
+`coordination`, `waitingOn` lists hard blockers and `contracts` explains
+agreement holds. See the [CLI reference](cli.md#producer-contracts) for
+updates and revocation.
 
 ## 4. Read what is ready
 

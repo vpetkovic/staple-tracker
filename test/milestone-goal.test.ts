@@ -264,7 +264,11 @@ describe("milestone criterion: judging one criterion", () => {
     expect(store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [`${a}:plan`] }, BOT).goal.criteria[1]).toMatchObject({ verdict: "met" });
     expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [`${a}:nope`] }, BOT), "not_found").message).toContain('no document "nope"');
     expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["TST-999"] }, BOT), "not_found").message).toContain("TST-999");
-    expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["ZZZ-1"] }, BOT), "validation").message).toContain("ZZZ");
+    expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["ZZZ-1:plan"] }, BOT), "validation").message).toContain("ZZZ");
+    for (const ref of ["ZZZ-1", "ZZZ-1+2"]) {
+      expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [ref] }, BOT), "feature_off").detail)
+        .toMatchObject({ flag: "coordination", ws: "test" });
+    }
   });
 
   it("refuses a met verdict without evidence, a position out of range, a milestone without criteria, and a follow-up without a goal run", () => {

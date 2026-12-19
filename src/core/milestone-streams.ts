@@ -2,7 +2,7 @@ import { z } from "zod";
 import { milestoneStreams } from "./cloud/coordination.js";
 import { milestoneGroups, type StreamMember, type StreamRule } from "./milestone-references.js";
 import { renumberedRanks } from "./milestones.js";
-import { parseIdentifier } from "./ids.js";
+import { ticketPrefix } from "./ids.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
@@ -31,7 +31,7 @@ export function parseStreamEdit(input: unknown) {
 }
 
 function epicTarget(store: WorkspaceStore, ref: string) {
-  const prefix = parseIdentifier(ref.replace(/\+\d+$/, ""))?.prefix;
+  const prefix = ticketPrefix(ref);
   if (prefix && prefix !== store.prefix) return foreignTicket(prefix, ref, "add");
   const repositoryId = readStoredRepositoryId(store.db);
   if (!repositoryId) throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");

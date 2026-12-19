@@ -1,6 +1,6 @@
 import "./quiet-sqlite-warning.js";
 import { relationHelp, relationQuestions } from "./core/coordination/relation-questions.js";
-import { relationPrefix } from "./core/typed-relations.js";
+import { ticketPrefix } from "./core/ids.js";
 import { readWorkspaceIdentity } from "./core/discovery.js";
 import { withHub } from "./core/hub-read.js";
 import { readRegistered } from "./core/workspace-tickets.js";
@@ -2796,7 +2796,7 @@ async function main() {
         }
         // A pinned database or workspace takes precedence over hub inference.
         // Verify the implicit consumer before opening a write-capable connection.
-        const prefix = relationPrefix(blocked);
+        const prefix = ticketPrefix(blocked);
         if (prefix && !values.db && !values.ws && !process.env.STAPLE_DB) {
           const path = withHub(stapleHome(), null, hub => {
             if (!hub.prepare("SELECT 1 FROM workspaces WHERE prefix = ?").get(prefix)) return null;

@@ -9,7 +9,7 @@
  * at all (`run-driver.ts`; a test holds both halves).
  */
 
-import { type InstructionChange, type ResolvedInstruction, renderInstructions, summarizeInstructionChanges } from "./instructions.js";
+import { COORDINATION_GUIDANCE, type InstructionChange, type ResolvedInstruction, renderInstructions, summarizeInstructionChanges } from "./instructions.js";
 import type { PlanStep } from "./plan-steps.js";
 import type { RunGoalReport } from "./run-store.js";
 
@@ -165,6 +165,7 @@ Run:       ${input.runId} (actor ${input.actor})
 - \`STAPLE_AGENT=${input.actor}\` and \`STAPLE_DB=${input.db}\` are already exported in your environment, so every \`staple\` command acts as ${input.actor} on this workspace and no other. Work only inside ${input.workspace}. Never pass --db or --ws, and never touch any other staple workspace or database.
 - The run has ALREADY CHECKED OUT ${input.ref} to you. Do not run \`staple checkout\`, do not release it, and do not take, start or edit any other ticket.
 - Read the ticket first: \`staple show ${input.ref} --json\` (description, acceptance criteria, comments, documents). Its acceptance criteria are the definition of done.
+- ${COORDINATION_GUIDANCE}
 - Before handing on, store a worklog written during THIS session with Done, Next, and Files touched sections, each with content (say "none" when appropriate). A missing, old or incomplete worklog fails the session as no_worklog, even for a goal check. Comments alone do not count.
 - Do not call \`staple run continue\`, \`run stop\` or any other \`staple run\` command: the driver that started you does that when you exit.
 

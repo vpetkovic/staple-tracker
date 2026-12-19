@@ -13,6 +13,7 @@
  *  3. `milestone`: the ticket's milestone's. Membership is not ancestry, so this is the
  *     effective milestone: the ticket's own membership, else its nearest ancestor's
  *     (`nearestMilestone`). A member epic's descendants are covered this way.
+ *     A milestone that merely references a ticket supplies no instructions.
  *  4. `run`: the run's own, when the ticket is read for a run.
  *
  * Two sources holding the same key conflict, and the nearest wins: the farther one is still
@@ -28,6 +29,13 @@ import { MAX_TREE_DEPTH, StapleError } from "./types.js";
 import { stmt } from "./db.js";
 import { insertEvent } from "./event-log.js";
 import type { WorkspaceStore } from "./store.js";
+
+/** Shared by agents reading a ticket over MCP and sessions driven through the CLI. */
+export const COORDINATION_GUIDANCE =
+  "When coordination is present, read execution and dependencies separately. " +
+  "The waitingOn list names hard blockers. The contracts list explains agreement holds. " +
+  "Stored gates still apply with coordination off. Follow the queue and checkout decision. " +
+  "Never enable the experiment or override a hold on your own.";
 
 export const INSTRUCTION_SOURCE_KINDS = ["self", "parent", "milestone", "run"] as const;
 export type InstructionSourceKind = (typeof INSTRUCTION_SOURCE_KINDS)[number];

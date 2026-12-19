@@ -4,7 +4,7 @@ import { z } from "zod";
 import { stapleHome } from "../config/home.js";
 import { milestoneCheckpointLinks } from "./cloud/coordination.js";
 import { withHub } from "./hub-read.js";
-import { parseIdentifier } from "./ids.js";
+import { ticketPrefix } from "./ids.js";
 import type { TicketCitation } from "./milestone-goal.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
@@ -49,7 +49,7 @@ export function checkpointPlacement(row: Link, words: readonly string[], ids: st
 }
 
 export function checkpointTicket(store: WorkspaceStore, ref: string, change: "link" | "checkpoint" = "link") {
-  const prefix = parseIdentifier(ref.replace(/\+\d+$/, ""))?.prefix;
+  const prefix = ticketPrefix(ref);
   if (prefix && prefix !== store.prefix) return foreignTicket(prefix, ref, change);
   const repositoryId = readStoredRepositoryId(store.db);
   if (!repositoryId) throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
@@ -114,7 +114,7 @@ export function checkpointViews(store: WorkspaceStore, owner: string, words: str
 /** A saved UUID still identifies an offline ticket. Resolve numbers only for explicit number input. */
 export function savedCheckpointTicket(store: WorkspaceStore, candidates: Link[], ticket: string, repositoryId?: string) {
   const matches = candidates.filter(row => row.issueId === ticket && (!repositoryId || repositoryId === row.repositoryId));
-  if (!matches.length && !repositoryId && (/^\d+$/.test(ticket) || parseIdentifier(ticket.replace(/\+\d+$/, "")))) {
+  if (!matches.length && !repositoryId && (/^\d+$/.test(ticket) || ticketPrefix(ticket))) {
     const current = checkpointTicket(store, ticket, "checkpoint");
     matches.push(...candidates.filter(row => row.issueId === current.issueId && row.repositoryId === current.repositoryId));
   }

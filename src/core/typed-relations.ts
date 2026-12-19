@@ -5,7 +5,7 @@ import { stapleHome } from "../config/home.js";
 import { blockerFacts, milestoneCheckpointLinks, readTypedEdges } from "./cloud/coordination.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { withHub } from "./hub-read.js";
-import { newId, parseIdentifier } from "./ids.js";
+import { newId, ticketPrefix } from "./ids.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
@@ -23,13 +23,8 @@ const request = z.object({
 
 export type RelationAction = "check" | "set" | "remove";
 
-/** A provisional number still routes to its workspace. Look up the full number there. */
-export function relationPrefix(ref: string): string | undefined {
-  return parseIdentifier(ref.trim().replace(/\+\d+$/, ""))?.prefix;
-}
-
 function producerOf(store: WorkspaceStore, ref: string, consumerId: string, remove: boolean) {
-  const prefix = relationPrefix(ref);
+  const prefix = ticketPrefix(ref);
   if (prefix && prefix !== store.prefix) {
     const ticket = foreignTicket(prefix, ref, remove ? "unlink" : "link");
     if (ticket.repositoryId === readStoredRepositoryId(store.db)) {

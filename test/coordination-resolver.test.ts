@@ -165,6 +165,42 @@ it("keeps a portable hold visible without a hub and leaves the consumer database
   } finally { close(); }
 });
 
+it("locks coordination writes per owner while stored contracts still control pickup", () => {
+  const { store, lib, task, api, link, row, close } = setup();
+  try {
+    const goal = store.createIssue({ title: "Release", kind: "milestone", acceptanceCriteria: ["Ship"] });
+    const ms = store.milestones();
+    link("contract");
+    store.resetSetting("labs.coordination", "sam", { via: "settings" });
+    const off = (ws: string) => expect.objectContaining({
+      code: "feature_off", detail: expect.objectContaining({ ws, flag: "coordination" }),
+    });
+    const before = ms.get(goal.id);
+    for (const write of [
+      () => ms.addReferences(goal.id, [{ ref: api.identifier, issueId: api.id }], before.revision, "sam"),
+      () => ms.addMember(goal.id, task.id, { reference: true }, "sam"),
+      () => ms.editCheckpoint(goal.id, { action: "add", ticket: api.identifier, checkpoint: 1 }, "sam"),
+      () => ms.editStream(goal.id, { action: "add", workspace: "app", name: "Client" }, "sam"),
+      () => ms.markCriterion(goal.id, 1, { verdict: "met", criterionId: "stale", evidence: ["Checked"] }, "sam"),
+      () => store.relation("remove", { producer: api.identifier, consumer: task.id, type: "contract" }),
+      () => link("may-affect"),
+    ]) expect(write).toThrow(off("app"));
+    expect(ms.get(goal.id)).toEqual(before);
+    expect(ms.addMember(goal.id, task.id, {}, "sam").members).toMatchObject([{ issueId: task.id }]);
+    expect(row().eligibility).toBe("blocked");
+    expect(ticketCoordination(store, task).coordination).toMatchObject({
+      dependencies: "Waiting", waitingOn: [], contracts: [expect.stringContaining(api.identifier)],
+    });
+    expect(() => store.checkoutIssue(task.id, "bot")).toThrow(/contract/i);
+    expect(() => store.updateIssue(task.id, { status: "in_progress", assignee: "bot" })).toThrow(/contract/i);
+    editSource(lib, api.id, { action: "agree", definition: { kind: "manual", name: "SDK" } }, "sam");
+    lib.resetSetting("labs.coordination", "sam", { via: "settings" });
+    expect(() => editSource(lib, api.id, { action: "revoke", reason: "Changed" }, "sam")).toThrow(off("lib"));
+    expect(row().eligibility).toBe("eligible");
+    expect(store.checkoutIssue(task.id, "bot").checkoutAgent).toBe("bot");
+  } finally { close(); }
+});
+
 it("keeps held and finished work clear when agreement is withdrawn, but holds a restart", () => {
   const { store, lib, task, api, link, close } = setup();
   try {
@@ -196,7 +232,7 @@ it("distinguishes a human block from a parent awaiting approval", () => {
   } finally { close(); }
 });
 
-it("keeps CLI, get_task, the agent pane and ticket detail in agreement on mixed gates", async () => {
+it.each([true, false])("keeps CLI, get_task, the agent pane and ticket detail in agreement on mixed gates (coordination %s)", async enabled => {
   const { store, lib, hub, task, api, link, close } = setup();
   const ui = startUiServer({ hub: true, port: 0 });
   const listening = once(ui.server, "listening");
@@ -215,6 +251,10 @@ it("keeps CLI, get_task, the agent pane and ticket detail in agreement on mixed 
     const contract = lib.createIssue({ title: "Interface" });
     link("contract", contract.identifier);
     link("may-affect", lib.createIssue({ title: "Docs" }).identifier);
+    if (!enabled) store.resetSetting("labs.coordination", "sam", { via: "settings" });
+    const getTask = (await mcp.client.listTools()).tools.find(tool => tool.name === "get_task");
+    expect(getTask?.description).toContain("waitingOn");
+    expect(getTask?.description).toContain("contracts");
     const result = await mcp.call("get_task", { ws: "app", ref: task.identifier });
     const agent = await get("agent-context");
     expect(agent).toEqual(result.structuredContent);

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { openReadOnly, withHub } from "./hub-read.js";
-import { parseIdentifier } from "./ids.js";
+import { ticketPrefix } from "./ids.js";
 import { resolveDeviceId } from "./journal.js";
 import { guardedFormerHolders, renumbersAcknowledged } from "./identifier-moves.js";
 import { readStoredRepositoryId, readWorkspaceManifest } from "./repo-identity.js";
@@ -64,7 +64,7 @@ export function foreignTicket(prefix: string, ref: string, change: "add" | "remo
  * follow a historical alias or use a number alone to authorize the write. */
 export function referenceCandidate(store: { db: DatabaseSync; prefix: string; slug: string }, ref: string) {
   const identifier = ref.trim().toUpperCase();
-  const prefix = parseIdentifier(identifier.replace(/\+\d+$/, ""))?.prefix;
+  const prefix = ticketPrefix(identifier);
   if (!prefix) return null;
   function lookup(db: DatabaseSync, row: Pick<Registration, "repositoryId" | "slug">) {
     const issue = db.prepare(`SELECT id, identifier, kind, title, status, updated_at AS updatedAt

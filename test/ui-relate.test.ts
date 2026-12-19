@@ -154,7 +154,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
 }, 45_000);
 
 it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
-  "milestone selection", "unavailable blocker", "producer Labs off", "shortcut while a popover is open",
+  "milestone selection", "unavailable blocker", "producer Labs off", "producer disabled during agreement", "shortcut while a popover is open",
 ])("handles %s in Connections", async scenario => {
   const home = mkdtempSync(join(tmpdir(), "relate-guard-"));
   process.env.STAPLE_HOME = home;
@@ -165,6 +165,10 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
   const task = app.createIssue({ title: "Ship app" });
   const producer = sdk.createIssue({ title: "Publish API" });
   const goal = app.createIssue({ title: "Release", kind: "milestone" });
+  if (scenario === "producer disabled during agreement") {
+    sdk.setSetting("labs.coordination", true, "sam", { via: "settings" });
+    app.relation("set", { type: "contract", producer: producer.identifier, consumer: task.id });
+  }
   if (scenario === "unavailable blocker") {
     app.relation("set", { type: "blocks", producer: producer.identifier, consumer: task.id });
     const hub = Hub.open();
@@ -196,6 +200,20 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
       await page.getByRole("menuitem", { name: "Remove relation" }).click();
       await waiting.waitFor({ state: "hidden" });
       expect(app.checkoutIssue(task.id, "bot").checkoutAgent).toBe("bot");
+    } else if (scenario === "producer disabled during agreement") {
+      await launch.click();
+      await dialog.getByRole("radio", { name: /Contract/ }).check();
+      await dialog.getByRole("button", { name: /Publish API/ }).click();
+      await dialog.getByRole("button", { name: "Agree contract" }).click();
+      const editor = page.locator("[data-source-dialog]");
+      await editor.waitFor();
+      sdk.resetSetting("labs.coordination", "sam", { via: "settings" });
+      await editor.waitFor({ state: "hidden", timeout: 10000 });
+      await dialog.getByText(/Not agreed yet/).waitFor();
+      expect(await dialog.getByRole("button", { name: "Agree contract" }).count()).toBe(0);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await launch.waitFor();
+      await page.getByText("Waiting for a contract agreement", { exact: true }).waitFor();
     } else if (scenario === "producer Labs off") {
       await launch.click();
       await dialog.getByRole("radio", { name: /Contract/ }).check();
