@@ -249,3 +249,105 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
     rmSync(home, { recursive: true, force: true });
   }
 }, 30_000);
+
+it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
+  "goes back through contract and map links to the original drawer tabs on %s", async device => {
+  const home = process.env.STAPLE_HOME = mkdtempSync(join(tmpdir(), "relate-history-"));
+  updateConfig(home, { labs: { unifiedWorkflow: true } });
+  const app = initWorkspace({ global: true, slug: "app" }).store;
+  const sdk = initWorkspace({ global: true, slug: "sdk" }).store;
+  for (const store of [app, sdk]) store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const task = app.createIssue({ title: "Ship the app" });
+  const producer = sdk.createIssue({ title: "Publish SDK" });
+  const other = sdk.createIssue({ title: "Publish a sample" });
+  app.relation("set", { type: "contract", producer: producer.identifier, consumer: task.id });
+  sdk.relation("set", { type: "contract", producer: producer.id, consumer: other.id });
+  const ui = startUiServer({ port: 0, hub: true });
+  await once(ui.server, "listening");
+  const browser = await chromium.launch();
+  try {
+    const phone = device === "phone";
+    const page = await browser.newPage(phone
+      ? { viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true }
+      : { viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(5000);
+    await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + task.identifier + "&token=" + ui.token);
+    const drawer = page.locator("[data-detail-overlay]");
+    const connections = drawer.getByRole("tab", { name: /Connections/ });
+    const back = drawer.locator("[data-detail-history-back]");
+    const returned = async (identifier: string) => {
+      await drawer.locator("[data-detail-identifier]").filter({ hasText: identifier }).waitFor();
+      expect(await connections.getAttribute("aria-selected")).toBe("true");
+    };
+    await connections.click();
+    const openProducer = drawer.getByRole("button", { name: "Open " + producer.identifier, exact: true });
+    await openProducer.click();
+    const usedBy = drawer.locator("[data-source-card]").getByText(other.title);
+    await usedBy.waitFor();
+    expect(new URL(page.url()).searchParams.get("issue-ws")).toBe("sdk");
+    expect(await back.getAttribute("aria-label")).toBe("Back to " + task.identifier);
+    if (phone) {
+      const bar = drawer.locator("[data-detail-bar]");
+      expect(await bar.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      for (const button of [back, bar.getByRole("button", { name: "Close detail" })]) {
+        const bounds = await button.boundingBox();
+        expect(bounds!.width).toBeGreaterThanOrEqual(44);
+        expect(bounds!.height).toBeGreaterThanOrEqual(44);
+      }
+      await back.tap();
+    } else {
+      // Dispatch without invoking the browser's own Alt+Left action.
+      const shortcut = { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true };
+      await drawer.locator("[data-edit-title]").click();
+      const title = drawer.locator("[data-edit-title-input]");
+      await title.dispatchEvent("keydown", shortcut);
+      await title.press("Escape");
+      await connections.click();
+      await drawer.getByRole("button", { name: "Actions for " + other.identifier }).click();
+      await page.getByRole("menu").waitFor();
+      await drawer.dispatchEvent("keydown", shortcut);
+      await page.keyboard.press("Escape");
+      await page.getByRole("menu").waitFor({ state: "detached" });
+      await drawer.getByRole("button", { name: "Expand to full screen" }).click();
+      await back.click();
+    }
+    await returned(task.identifier);
+    expect(await back.count()).toBe(0);
+
+    // The Uses row opens by UUID. The next step must display its human ticket number.
+    await drawer.getByRole("region", { name: "Uses", exact: true }).getByText(producer.title).click();
+    await usedBy.waitFor();
+    await connections.click();
+    await usedBy.click();
+    await drawer.locator("[data-edit-title]").getByText(other.title).waitFor();
+    await drawer.getByRole("button", { name: "Back to " + producer.identifier }).waitFor();
+    await page.keyboard.press("Alt+ArrowLeft");
+    await returned(producer.identifier);
+    expect(new URL(page.url()).searchParams.get("issue")).toBe(producer.id);
+    await back.click();
+    await returned(task.identifier);
+    expect(new URL(page.url()).searchParams.get("issue-ws")).toBeNull();
+
+    await drawer.getByRole("button", { name: "Show map" }).click();
+    await drawer.locator(`.react-flow [data-issue="${producer.identifier}"]`).click();
+    await usedBy.waitFor();
+    await back.click();
+    await returned(task.identifier);
+    await openProducer.click();
+    await usedBy.waitFor();
+    if (phone) await drawer.getByRole("button", { name: "Close detail" }).tap();
+    else await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "detached" });
+    await page.locator(`[data-testid="task-row"][data-identifier="${task.identifier}"]`).first().click();
+    await connections.waitFor();
+    expect(await back.count()).toBe(0);
+    expect(await connections.getAttribute("aria-selected")).toBe("false");
+  } finally {
+    await browser.close();
+    ui.close();
+    app.db.close();
+    sdk.db.close();
+    delete process.env.STAPLE_HOME;
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);

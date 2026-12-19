@@ -56,7 +56,7 @@ import {
   whenHistoryIsFree,
 } from "@/lib/back-to-close";
 import { issueHistoryStep, readIssueUrl, resolveIssueWorkspace, sameIssue, withIssue } from "@/lib/issue-url";
-import { isTyping } from "@/lib/keyboard";
+import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { useSession, type Selection, type StapleSession } from "@/lib/session";
 import {
   askRecordPage,
@@ -78,6 +78,7 @@ import { loadMode, otherMode, panelClass, presentationFor, saveMode, SHEET_BELOW
 import { lazyNamed } from "@/lib/lazy";
 import { LoadingState } from "@/views/ViewChrome";
 import { focusRow } from "./focus-return";
+import { backInDrawer, emptyDrawer, readableDrawerRef, rememberTab, visitDrawer } from "./drawer-history";
 import { neighbours, type NavTarget } from "./navigation";
 import "./detail.css";
 
@@ -130,8 +131,8 @@ function useViewportWidth(): number {
  * PHONE BACK CLOSES THE DETAIL. Opening a ticket from the page pushes ONE history entry,
  * carrying `issue`, whatever the detail goes on to show: Previous/Next and a blocker chip
  * change the selection, not whether it is open, so they rewrite that entry rather than add
- * Back steps. Back pops the entry and closes; the Back button, the X and Escape close
- * through `session.close` and this takes the entry back out.
+ * Back steps. Browser Back pops the entry and closes. The drawer's own ticket history
+ * stays local to this visit. Closing through `session.close` takes the entry back out.
  *
  * A LINK OPENS ITS TICKET. An address that arrives carrying `issue` — a shared link, the
  * ticket card's "Open in Staple", a reload with the detail open — opens that ticket when
@@ -439,6 +440,23 @@ export function IssueDetailMount() {
   const page = useRecordPage();
   const host = unified ? recordBehindDrawer(selection) : null;
   const pageShown = unified && page !== null && !host;
+  // Keep ticket steps local to the drawer. Browser Back still dismisses one overlay.
+  // Reconcile before rendering the keyed panel so it starts on the right tab.
+  const drawerSelection = pageShown ? null : selection;
+  const [savedHistory, setHistory] = useState(emptyDrawer);
+  const history = visitDrawer(savedHistory, drawerSelection);
+  if (history !== savedHistory) setHistory(history);
+  const onTab = useCallback((id: string, identifier: string, tab: string) => {
+    setHistory(current => rememberTab(current, id, identifier, tab));
+  }, []);
+  const previous = history.stack.at(-1);
+  const goBack = () => {
+    if (!previous) return;
+    setHistory(backInDrawer(history));
+    session.open(previous.workspace, previous.ref);
+    // Keep the original URL and list position even if sync has reassigned its number.
+    if (previous.id) session.pin(previous.workspace, previous.ref, previous.id);
+  };
   /** The panel's answer: the open ticket is a feature or a milestone (reported only while unified). */
   const [record, setRecord] = useState<{ key: string; record: boolean } | null>(null);
   const selectionKey = selection ? `${selection.workspace}:${selection.ref}` : null;
@@ -452,7 +470,7 @@ export function IssueDetailMount() {
     const row = rows.find((entry) => entry.workspace === selection.workspace && (entry.issue.identifier === selection.ref || entry.issue.id === selection.ref));
     if (row) return RECORD_KINDS.has(row.issue.kind);
     // Not a list row: an idea opened from the plan by its id, or a stored key.
-    return selection.ref.startsWith("~") || /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(selection.ref);
+    return readableDrawerRef(selection.ref) === null;
   }, [unified, selection, rows]);
   const isRecord = unified && (record !== null && record.key === selectionKey ? record.record : guessed);
   // Inspecting a task over a page always starts beside it. Expanding it for this
@@ -544,7 +562,7 @@ export function IssueDetailMount() {
 
   return (
     <DialogPrimitive.Root
-      open={selection !== null && !pageShown}
+      open={drawerSelection !== null}
       onOpenChange={(open) => {
         // One-way. The overlay is opened by `session.open()` from a row, a chip, a
         // graph node or the palette — never by this component — so the only
@@ -637,6 +655,12 @@ export function IssueDetailMount() {
 
             const alt = event.altKey;
             const key = event.key;
+            if (alt && key === "ArrowLeft" && !event.shiftKey && previous) {
+              if (event.defaultPrevented || floatingSurfaceIsOpen({ allowDetail: true })) return;
+              event.preventDefault();
+              goBack();
+              return;
+            }
             const wantsNext = (!alt && key === "j") || (alt && key === "ArrowDown");
             const wantsPrev = (!alt && key === "k") || (alt && key === "ArrowUp");
             if (!wantsNext && !wantsPrev) return;
@@ -674,6 +698,8 @@ export function IssueDetailMount() {
             onRecord={unified ? onRecord : undefined}
             onToggleMode={toggleMode}
             nav={nav}
+            back={previous && { label: previous.label, onClick: goBack }}
+            drawerTabs={history.current ? { tab: history.current.tab, onTab } : undefined}
             onNavigate={navigate}
             onClose={session.close}
             onAuthError={onAuthError}

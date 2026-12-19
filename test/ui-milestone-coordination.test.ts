@@ -502,6 +502,48 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("reports unkn
 
 const browserTest = it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")));
 
+browserTest("goes back inside a nested drawer and closes to the milestone Work tab", async () => {
+  const { url, goal, consumer, child, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(5000);
+    await page.goto(url.replace("tab=overview", "tab=work"));
+    await page.locator(`[data-milestone-member="${consumer.identifier}"]`).click();
+    const drawer = page.locator("[data-detail-overlay]");
+    const connections = drawer.getByRole("tab", { name: /Connections/ });
+    await connections.click();
+    await drawer.getByRole("region", { name: "Waiting on" }).getByText(child.title).click();
+    await drawer.getByRole("button", { name: "Back to " + consumer.identifier }).click();
+    await drawer.getByRole("region", { name: "Waiting on" }).waitFor();
+    expect(await connections.getAttribute("aria-selected")).toBe("true");
+    await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "detached" });
+    await page.waitForURL(target => target.searchParams.get("issue") === goal.identifier && target.searchParams.get("tab") === "work");
+    expect(await page.locator("[data-milestone-work-tab]").isVisible()).toBe(true);
+  } finally { await browser.close(); close(); }
+});
+
+browserTest("starts a fresh drawer visit after promoting a linked feature to its page", async () => {
+  const { url, goal, consumer, producer, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(url.replace(goal.identifier + "&page=full&tab=overview", consumer.identifier));
+    const drawer = page.locator("[data-detail-overlay]");
+    await drawer.getByRole("tab", { name: /Connections/ }).click();
+    await drawer.getByRole("region", { name: "Uses", exact: true }).getByText("Search API", { exact: true }).click();
+    await drawer.getByRole("button", { name: "Back to " + consumer.identifier }).waitFor();
+    await drawer.locator("[data-detail-open-page]").click();
+    await page.locator('[data-record-page="feature"]').waitFor();
+    await drawer.waitFor({ state: "detached" });
+    await page.locator("[data-record-back-to-drawer]").click();
+    await drawer.locator("[data-detail-identifier]").filter({ hasText: producer.identifier }).waitFor();
+    expect(await drawer.locator("[data-detail-history-back]").count()).toBe(0);
+  } finally { await browser.close(); close(); }
+});
+
 browserTest("returns to milestone Work on phone Back and can promote a foreign reference to its page", async () => {
   const { url, goal, consumer, producer, close } = await setup();
   const browser = await chromium.launch();
