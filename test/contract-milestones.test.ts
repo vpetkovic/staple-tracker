@@ -494,3 +494,24 @@ it("round-trips a checkpoint link and a foreign citation through HTTP, MCP and C
   expect(fixed).toMatchObject({ checkpointLinks: [{ checkpoint: 1, criterionText: "SDK released", problem: null }] });
   expect(await show()).not.toContain("Checkpoint changed");
 }, 30_000);
+
+it("gates foreign evidence in the milestone workspace without disabling ordinary marks", async () => {
+  await cliJson("config", "set", "humanName", "Reviewer");
+  await cliJson("labs", "on", "coordination", "--ws", WS, "--person");
+  const goal = await cliJson("milestone", "new", "Partner release", "--criteria", "Ship", "--ws", BARE) as { milestone: { identifier: string } };
+  const ref = goal.milestone.identifier;
+  const local = await cliJson("new", "Local test", "--ws", BARE) as { identifier: string };
+  const mark = { ws: BARE, ref, position: 1, verdict: "met", evidence: ["CON-5"] };
+  const before = await httpJson("/api/milestone/criterion", { ...mark, evidence: [local.identifier] });
+  const expected = ERROR_CONTRACT.featureOff("coordination", "workspace", "experimental", "staple labs on coordination --ws bare --person", BARE);
+  const result = await cli("milestone", "criterion", ref, "1", "--met", "--evidence", "CON-5", "--ws", BARE, "--json");
+  const response = await http("/api/milestone/criterion", mark);
+  const tool = await mcp.call("mark_milestone_criterion", { ...mark, actor: CONTRACT_AGENT });
+  expect.soft(result.status).toBe(CLI_EXIT_CODES.feature_off);
+  expect.soft(tripleOf(cliEnvelope(result))).toEqual(expected);
+  expect.soft(tripleOf(mcpEnvelope(tool))).toEqual(expected);
+  expect.soft(response.status).toBe(httpStatusFor("feature_off"));
+  expect.soft(tripleOf(response.body)).toEqual(expected);
+  expect((await http("/api/milestone/criterion", { ...mark, evidence: ["CON-5:plan"] })).body.code).toBe("validation");
+  expect(await mcpJson("get_milestone", { ws: BARE, ref })).toEqual(before);
+}, 30_000);

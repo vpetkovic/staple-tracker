@@ -87,7 +87,7 @@ addedAt, note}], next, goal: {criteria, counts, met, pace}}`.
   done, reads `unknown` again. `follow_up` (on `unmet`) files a ticket through
   your live goal run over the milestone ([milestones.md](milestones.md#goal)).
 - **`add_milestone_member`** `{milestone, ref, before? | after? | at?,
-  base_revision?, note?}`, **`remove_milestone_member`** `{milestone, ref,
+  base_revision?, note?, reference?}`, **`remove_milestone_member`** `{milestone, ref, reference?,
   base_revision?}`, **`move_milestone_member`** `{ref, before? | after? | at? |
   to?, base_revision?}`, **`reorder_milestone_members`** `{milestone, order,
   base_revision?}`. Membership never changes an issue's parent, blockers,
@@ -95,6 +95,49 @@ addedAt, note}], next, goal: {criteria, counts, met, pace}}`.
   `revision_conflict` (`retryable: true`, `detail.currentRevision`) and the
   order stands. Adding a present member with no position is a replay
   (`replayed: true`, no event); with a position it is a move.
+
+## Coordination
+
+The optional `references`, `streams` and `checkpointLinks` on a milestone
+describe work across workspaces. In `add_milestone_member` and
+`remove_milestone_member`, pass the milestone workspace as `ws`. A foreign
+number selects a reference automatically. Set `reference: true` for a local
+reference or to remove an offline reference by saved `issueId`. Omit member
+positions. Use `base_revision` to protect against a stale edit. References
+leave membership, progress, instructions and pickup unchanged.
+`mark_milestone_criterion` accepts foreign ticket evidence with coordination
+on. Document references remain local.
+
+**`link_tasks`** takes `producer`, `consumer`, `type` and the consumer's `ws`.
+Use `action: "check"` to preview, `"set"` (default) to write or `"remove"` to
+unlink. Supply `replace` with the prior ticket relation type to change it.
+For example, this call previews a contract.
+
+```json
+{"ws":"app","producer":"SDK-3","consumer":"APP-4","type":"contract","action":"check"}
+```
+
+* `blocks` waits for the producer to finish or be cancelled.
+* `contract` waits for agreement in the producer's workspace. An existing
+  claimant keeps the claim if agreement is withdrawn.
+* `may-affect` is advisory.
+* `verified-with` takes the ticket as producer, the milestone as consumer and
+  `checkpoint` as a one-based number or stable ID. The milestone owns the
+  link. It changes neither the verdict nor pickup. For removal after a change
+  use the saved `criterionId`, and for an offline ticket use its saved `issueId`.
+
+`labs.coordination` defaults to off per workspace. It gates `link_tasks`
+(including checks) and the coordination writes on shared milestone tools.
+On `feature_off`, report `detail.ws` and `detail.enable` to the person.
+Agents must never enable the experiment. The web workflow setting has no
+effect on these tools.
+
+**`get_task`** includes `coordination` when enabled or when typed start gates
+are stored. Read `execution` separately from `dependencies` (`Clear`, `Waiting`
+or `Blocked`). `waitingOn` lists hard blockers. `contracts` gives agreement
+hold reasons. A missing producer can still hold pickup. Always follow queue
+and checkout decisions, even with the experiment off. A clear dependency
+verdict alone gives no permission to claim work.
 
 ## The gate verbs
 

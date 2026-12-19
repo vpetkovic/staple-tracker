@@ -215,6 +215,28 @@ When a person asks to catch up on an old ticket, epic or thread — or before re
    - **What's left:** 1–3 bullets on real blockers, dependents or remaining work.
    - **Next step:** one concrete action or single decision, recommendation first.
 
+## Read coordination before starting work
+
+When `get_task` or `staple show <ref> --json` includes `coordination`, read
+`execution` and `dependencies` separately. Check `waitingOn` for hard blockers
+and `contracts` for agreement holds. A missing producer still matters. Follow
+the queue and checkout result even when dependencies read `Clear`. If agreement
+is revoked during a claim, keep the claim and report the change. A new start
+needs agreement again.
+
+For an authorized link, choose the effect with `staple link --questions`.
+Use `link_tasks` with `ws` set to the consumer workspace. Preview with
+`action: "check"`. Use `blocks` to wait for completion, `contract` to wait for
+agreement and `may-affect` for a heads-up. Only the producer workspace records
+agreement. For `verified-with`, use the milestone as consumer and specify the
+checkpoint. Verify the evidence separately before marking a criterion.
+
+A foreign ticket added to a milestone is a reference. Use `reference: true`
+for a local reference. Follow the ticket's home instructions. References
+supply no instructions, progress or pickup rights. If `labs.coordination`
+is off in the owning workspace, stored gates still apply. Respect
+`feature_off` below and never substitute a different link to get around it.
+
 ## Respect refusals and human decisions
 
 - `conflict`: another holder owns it. Take different eligible work; do not retry

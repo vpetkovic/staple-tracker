@@ -678,6 +678,12 @@ describe("membership is a relation, not a hierarchy", () => {
     const error = refused(() => milestones.get("OTH-1"), "validation");
     expect(error.message).toContain("OTH-1 belongs to workspace prefix OTH, not test (TST)");
     expect(error.detail).toEqual({ identifier: "OTH-1", prefix: "OTH", workspace: "test" });
+    for (const operation of [
+      () => milestones.moveMember("OTH-1+2", { at: 1 }, "vp"),
+      () => milestones.reorderMembers(m, ["OTH-1+2"], {}, "vp"),
+    ]) {
+      expect(refused(operation, "validation").detail).toEqual({ identifier: "OTH-1+2", prefix: "OTH", workspace: "test" });
+    }
   });
 
   it("create-from-epic previews one membership and no hierarchy change, and writes nothing", () => {

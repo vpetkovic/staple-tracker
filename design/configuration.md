@@ -72,7 +72,7 @@ These are every registered setting today (`SETTING_DEFINITIONS`):
 | `filters.saved` | workspace | a JSON list of `{"name", "address"}` | `[]` | the web command palette |
 | `labs.<id>` | workspace | `true`, `false` | the experiment's `default` (`false`) | Settings → Labs, `staple labs on\|off\|reset <id> --person`, or `staple settings set labs.<id> <value> --person`; person-only, one per workspace experiment, generated from the [Labs registry](#labs) |
 
-This build ships no workspace experiment, so it registers no `labs.<id>` key yet. Its one experiment, `unifiedWorkflow`, is a computer one, stored in `config.json` under `labs` (see [Labs](#labs)).
+The workspace setting `labs.coordination` syncs with the workspace. This computer stores `unifiedWorkflow` in `config.json` under `labs` (see [Labs](#labs)).
 
 A workspace key is refused on the config surface and a global key is refused
 on the workspace surface, each refusal naming the surface that does own it.
@@ -474,13 +474,19 @@ Labs is how staple ships a feature a person can try before it is part of staple 
 everybody. Each experiment (a feature flag, in code; the UI and the CLI say
 "experiment") has one typed definition in `src/core/labs-registry.ts`, the single
 source of truth. The registry, its evaluator and the gate tables
-(`src/core/labs-gates.ts`) are all the machinery there is. Labs adds no table, no
-migration and no sync entity, so a device on an older build syncs a workspace whose
-members use experiments without knowing what they are.
+(`src/core/labs-gates.ts`) reuse the existing settings and sync machinery.
+An experiment can still require a schema upgrade for its own data.
 
-This build ships one experiment, `unifiedWorkflow` (*Unified workflow*): computer
-scope, `experimental`, surfaces `ui` and `http`, `schemaImpact: none`, taking effect
-immediately. It gates the web UI's Tasks, Features and Milestones workflow
+`coordination` (*Cross-workspace coordination*) is an experimental workspace
+flag with `schemaImpact: additive-migration`. It takes effect immediately on
+coordination writes through the CLI, MCP and HTTP. The web UI also requires
+`unifiedWorkflow` to offer edits. Turning coordination off preserves sync,
+stored links and start gates. See [coordination across workspaces](milestones.md#coordination-across-workspaces)
+for which workspace owns each write.
+
+`unifiedWorkflow` (*Unified workflow*) is an experimental computer flag for
+`ui` and `http` with `schemaImpact: none`. It takes effect immediately.
+It gates the web UI's Tasks, Features and Milestones workflow
 ([design/web-ui.md, "The unified workflow"](web-ui.md#the-unified-workflow)) and the
 route fields and parameters that serve it; the server reads it once per request and
 the page once per bootstrap. No CLI command or MCP tool belongs to it; inside shared

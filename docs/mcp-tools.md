@@ -188,7 +188,12 @@ them on or off: that is the person's, in Settings → Labs or with
   turns the experiment on (see [When a tool refuses](#when-a-tool-refuses)).
 - Never set `STAPLE_LABS` for the server. It forces experiments for that one process
   only, and the person's setting stays what it was for everyone else.
-- This version's one experiment, `unifiedWorkflow`, changes how the person's web UI
+- `coordination` applies per workspace. Set `ws` to the consumer’s workspace for `link_tasks`
+  or the milestone workspace for references, checkpoint links and foreign
+  evidence. When off, `link_tasks` (including `check`) and coordination writes
+  return `feature_off`. Existing blockers and contracts still govern pickup.
+  Read `get_task` for [the separate reasons](cli.md#start-dependencies).
+- `unifiedWorkflow` changes how the person's web UI
   is organised on their computer ([Tasks, Features and Milestones](unified-workflow.md)).
   No tool belongs to it. With it on, `update_idea` also accepts an epic with no plan,
   for the person's horizon only, so it still refuses an agent; every other answer is

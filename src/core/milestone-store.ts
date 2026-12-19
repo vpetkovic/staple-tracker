@@ -36,7 +36,7 @@ import { trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
 import type { Journal } from "./journal.js";
-import { parseIdentifier } from "./ids.js";
+import { parseIdentifier, ticketPrefix } from "./ids.js";
 import {
   MILESTONE_KIND,
   MILESTONE_MEMBERSHIP,
@@ -457,12 +457,12 @@ export class MilestoneStore {
 
   /** A foreign identifier is refused by name, before any lookup could say `not_found`. */
   private assertLocalRef(ref: string): void {
-    const parsed = parseIdentifier(ref);
-    if (parsed && parsed.prefix !== this.store.prefix) {
+    const prefix = ticketPrefix(ref);
+    if (prefix && prefix !== this.store.prefix) {
       throw new StapleError(
         "validation",
-        `${ref.trim().toUpperCase()} belongs to workspace prefix ${parsed.prefix}, not ${this.store.slug} (${this.store.prefix}); use a local reference for this operation.`,
-        { identifier: ref.trim().toUpperCase(), prefix: parsed.prefix, workspace: this.store.slug },
+        `${ref.trim().toUpperCase()} belongs to workspace prefix ${prefix}, not ${this.store.slug} (${this.store.prefix}); use a local reference for this operation.`,
+        { identifier: ref.trim().toUpperCase(), prefix, workspace: this.store.slug },
       );
     }
   }
@@ -1292,6 +1292,12 @@ export class MilestoneStore {
     const portable = this.store.labFlagState("coordination").effective && readStoredRepositoryId(this.db);
     const evidence = (input.evidence ?? []).map((value) => value.trim()).filter(Boolean);
     for (const value of evidence) {
+      // Check foreign numbers before the legacy parser can accept SDK-3+1 as a note.
+      // Saved notes and local provisional numbers keep their original interpretation.
+      if (!portable && this.isReference(value)) {
+        this.store.assertLabFlag("coordination");
+        throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
+      }
       const parsed = parseEvidence(value, !!portable);
       if (parsed.kind === "text") continue;
       if (parsed.kind === "ticket" && portable) {
@@ -1527,7 +1533,7 @@ export class MilestoneStore {
   /** A foreign number always denotes a reference. Local membership remains the default. */
   private isReference(ref: string, explicit?: boolean): boolean {
     if (typeof ref !== "string" || !ref.trim()) throw new StapleError("validation", "Supply a ticket reference.");
-    const prefix = parseIdentifier(ref)?.prefix;
+    const prefix = ticketPrefix(ref);
     return explicit === true || (prefix !== undefined && prefix !== this.store.prefix);
   }
 
@@ -1573,7 +1579,7 @@ export class MilestoneStore {
     if (hasPosition(options)) throw new StapleError("validation", "Member positions do not apply to milestone references.");
     const rows = milestoneReferences(this.db, milestone.id);
     ref = ref.trim();
-    const prefix = parseIdentifier(ref)?.prefix;
+    const prefix = ticketPrefix(ref);
     // A saved UUID also lets the owner remove a reference while offline.
     const saved = change === "remove" ? rows.filter((row) => row.issueId === ref) : [];
     if (saved.length > 1) throw new StapleError("conflict", "Several workspaces use this ticket ID. Specify its workspace-prefixed number.");

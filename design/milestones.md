@@ -44,28 +44,18 @@ exactly what any issue gets. The exception is confined to the milestone tables
 and the operations on this page, so that adding a seventh kind still adds no
 rule.
 
-**When the workspace has no `milestone` kind.** The kind is not seeded: a
-workspace that never ran `staple kinds add milestone` has no milestones, and
-every operation on this page is refused with `validation` naming the command
-that adds it:
-
-```
-No `milestone` kind is configured in this workspace. Run
-`staple kinds add milestone --label Milestone` to enable milestones.
-```
-
-Nothing is created on its behalf: a vocabulary the operator did not write is
-not theirs. (Pinned by `milestones.test.ts` —
-*"assertMilestoneKindConfigured names the kinds add that enables the feature"*;
-pinned by `contract-milestones.test.ts` — *"every surface refuses with
-the same validation envelope when the kind is absent"*.)
+**Workspace setup.** Initializing a workspace supplies the `milestone` kind.
+If the vocabulary lacks it, milestone operations refuse with `validation`
+and name `staple kinds add milestone --label Milestone`. The workspace setup
+and the store guard are covered separately in `contract-milestones.test.ts`
+and `store-milestones.test.ts`.
 
 **Kind changes are guarded in both directions.** Re-declaring a milestone as a
-`task` while it has members or dates is refused with `validation` naming the
+`task` while it has members, references, streams, checkpoint links or dates is refused with `validation` naming the
 member count — remove the members first, because an issue that is not a
 milestone cannot own them. Re-declaring any issue *as* a milestone is allowed;
 its metadata row appears on first write. `staple kinds rm milestone` is refused
-outright while any milestone has members or dates, exactly as removing the last
+outright while any milestone has any of these, exactly as removing the last
 status of a required category is: the refusal names the milestones. `--migrate-to`
 does not buy a way past it — it re-kinds every milestone at once, which is the
 same move the guard above already refuses one at a time.
@@ -309,16 +299,9 @@ the `milestone` cue on the ungrouped list and the milestone half of the path
 the resolver reports. (Pinned by `milestones.test.ts` — *"nearestMilestone:
 self before ancestor, nearest ancestor first"*.)
 
-**What may not be a member.** A milestone may not be a member of a milestone —
-plans do not nest, because the queue's precedence has exactly three rungs
-(milestone order, member order, descendant order) and a fourth would need a
-cycle check nobody asked for. A milestone may not be a member of itself. A
-foreign identifier is refused with `validation` naming its workspace, as the
-queue refuses it. Any other kind is fine: epics and tasks are the point, and a
-`bug` or a `spike` is just as much work. (Pinned by `milestones.test.ts` —
-*"assertMembershipAllowed refuses a milestone as a member and a self-member"*;
-pinned by `store-milestones.test.ts` — *"refuses a foreign identifier and
-names its workspace"*.)
+**Eligible members.** Membership stays local. A milestone cannot contain itself,
+another milestone or an idea. Adding a foreign ticket takes the reference path
+below. The milestone itself must resolve in the selected workspace.
 
 **Create from an epic.** `staple milestone new --from-epic <epic>` creates a
 milestone titled after the epic and adds **the epic** as its one member. The
@@ -340,6 +323,31 @@ and the human reading the preview — can see the promise rather than infer it.
 membership and no hierarchy change, and writes nothing"*;
 `contract-milestones.test.ts` — *"the preview and the commit name the same
 changes on every surface"*.)
+
+### Coordination across workspaces
+
+The workspace flag `labs.coordination` defaults to off. It guards edits in the
+workspace that owns each record. The store checks the flag even for a request
+from an already open editor. A refusal is `feature_off` with the owner in
+`detail.ws`. Web editing also requires this computer's `unifiedWorkflow`.
+Turning either experiment off preserves stored data and sync.
+
+* A milestone owns its `milestone_refs`, `milestone_streams` and
+  `milestone_checkpoint_links`. A foreign ticket number, including a provisional
+  number like `SDK-3+1`, selects a reference. For a local ticket, pass
+  `--reference` explicitly. References follow repository and issue IDs through
+  renumbering. Missing work stays visible with its last known number.
+* Streams group members and references by workspace or epic. Their display
+  order leaves member order intact. Only home membership determines progress,
+  queue expansion and inherited milestone instructions. A reference grants no
+  authority over a ticket or its descendants.
+* Checkpoint links connect tickets to criteria without marking them. New
+  foreign ticket citations and writes by stable criterion ID require the
+  milestone's flag. Ordinary local marks and local membership remain available.
+* A consumer owns its typed dependencies. The producer owns its source and
+  agreement. The [shared dependency verdicts](mcp-tools.md#coordination) use
+  stored blockers and contracts even with editing off. References, streams,
+  checkpoint links and advisory relations never hold pickup on their own.
 
 ### In the unified workflow
 
@@ -475,8 +483,9 @@ a ticket can be in any registered workspace. New citations then record repositor
 and issue IDs so a ticket keeps its identity across renumbering. An unavailable
 workspace shows “Not on this computer” until the ticket can be checked.
 Cite the current ticket number. With coordination on, provisional numbers
-such as `ABC-12+1` also identify tickets. Earlier marks keep that spelling
-as free text. Upgrade all devices before editing coordinated marks, since
+such as `ABC-12+1` also identify tickets. With coordination off, a new
+foreign number still requires coordination, even with a provisional suffix.
+Existing text notes keep their original interpretation. Upgrade all devices before editing coordinated marks, since
 older clients can discard saved identities when they move a mark.
 The position is 1-based, in the criteria's order. `--follow-up` files the work an
 unmet criterion needs through the marker's live goal run
@@ -684,6 +693,10 @@ None moves an issue's status, so none joins `STATUS_MOVING_EVENT_KINDS`.
 | `staple milestone criterion <ref> <n> (--met\|--unmet\|--unknown) [--evidence E]… [-m note] [--follow-up T [--follow-up-description D]] [--run <id>]` | `mark_milestone_criterion` | `POST /api/milestone/criterion` |
 | `staple milestone add <milestone> <ref> [--before R \| --after R \| --at N] [--base N] [-m note]` | `add_milestone_member` | `POST /api/milestone/add` |
 | `staple milestone rm <milestone> <ref> [--base N]` | `remove_milestone_member` | `POST /api/milestone/remove` |
+| `staple milestone add` or `rm` with `--reference` | `add_milestone_member` or `remove_milestone_member` with `reference: true` | `POST /api/milestone/add` or `/api/milestone/remove` with `reference: true` |
+| `staple milestone stream ls` | `get_milestone` | `GET /api/milestone` |
+| `staple milestone stream add`, `mv`, `rm` | — | — |
+| `staple milestone checkpoint add` or `rm` | `link_tasks` with `type: "verified-with"` | `POST /api/milestone/checkpoint` |
 | `staple milestone mv <ref> (--before R \| --after R \| --at N \| --to <milestone>) [--base N]` | `move_milestone_member` | `POST /api/milestone/move` |
 | `staple milestone reorder <milestone> <r1,r2,…> [--base N]` | `reorder_milestone_members` | `POST /api/milestone/reorder` |
 
@@ -773,7 +786,6 @@ epic (STA-156), and a flake ticket (STA-146) with no epic at all. They want both
 shipped by the end of October, and S2 done before anything else in S.
 
 ```
-$ staple kinds add milestone --label Milestone           # once per workspace
 $ staple milestone new "October cut" --target 2026-10-31 --from-epic STA-66 --preview
 would create  October cut  (milestone, target 2026-10-31)
   + member  STA-66  at 1
