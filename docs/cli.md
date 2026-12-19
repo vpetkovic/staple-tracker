@@ -154,6 +154,30 @@ Guides: [Plans become tickets](plans-to-tickets.md),
 | `staple block <ref> --owner O --action TEXT` | Mark a ticket blocked on a person, saying who and what. Both flags are required and non-blank; a missing or blank one is refused (exit 2) and nothing is written. There is no partial update: re-run `block` with both to change the descriptor. |
 | `staple link <blocker> <blocked>` | Make a ticket wait on a ticket in another repository. |
 
+### Choose a relation
+
+Run `staple link --questions` for the four choices, or add `--json` for
+their names and effects. In the unified workflow, open a ticket’s
+**Connections** tab and choose **Relate**. The question is about that
+ticket. The CLI and MCP take the producer first.
+
+| What the work needs | Example |
+|---|---|
+| Wait for the other ticket to finish | `staple link API-4 APP-7 --type blocks` |
+| Wait for agreement on the other ticket’s interface | `staple link API-4 APP-7 --type contract` |
+| Verify a ticket at a milestone checkpoint | `staple link APP-7 REL-2 --type verified-with --checkpoint 1` |
+| Flag a change that might need another look | `staple link API-4 APP-7 --type may-affect` |
+
+Use `--check` to preview, `--replace <old-type>` to change a ticket pair,
+or `--remove` to unlink. Only `verified-with` accepts a checkpoint. Give
+its one-based position or stable ID. Verification leaves pickup unchanged.
+
+MCP `link_tasks` accepts the same `producer`, `consumer`, `type`, and optional
+`checkpoint` or `replace`. Set `ws` to the consumer’s workspace. For
+verification, the ticket is the producer and the milestone is the consumer.
+The default action is `set`. Use `action: "check"` or `action: "remove"`
+to preview or unlink.
+
 ### Start dependencies
 
 With **Cross-workspace coordination** enabled, use

@@ -1,3 +1,4 @@
+import { ticketConnections } from "../core/coordination/connections.js";
 import { editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
@@ -5221,6 +5222,12 @@ export function startUiServer(options: UiOptions): UiHandle {
           };
         });
         json(res, 200, out);
+        return;
+      }
+
+      if (url.pathname === "/api/connections") {
+        const handle = handleFor(url.searchParams.get("ws") ?? undefined);
+        json(res, 200, ticketConnections(handle.store, url.searchParams.get("ref")!, allHandles()));
         return;
       }
 

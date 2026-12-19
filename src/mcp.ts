@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import { relationHelp } from "./core/coordination/relation-questions.js";
 import { agentCoordination } from "./core/coordination/resolver.js";
 import { hubWorkspaces } from "./core/integrations/mapping.js";
 import { IntegrationOperations, integrationCommandSchema, INTEGRATION_READ_ACTIONS, INTEGRATION_WRITE_ACTIONS, INTEGRATION_CONFIG_ACTIONS } from "./core/integrations/operations.js";
@@ -320,10 +321,11 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
   ) => unknown;
 
   const afterWrite =
-    (cb: ToolCallback): ToolCallback =>
+    (name: string, cb: ToolCallback): ToolCallback =>
     (...args: unknown[]) => {
       const result = cb(...args);
-      const first = args[0] as { ws?: unknown } | undefined;
+      const first = args[0] as { ws?: unknown; action?: unknown } | undefined;
+      if (name === "link_tasks" && first?.action === "check") return result;
       const ws = typeof first?.ws === "string" ? first.ws : undefined;
       const fire = (value: unknown) => {
         if ((value as { isError?: boolean } | null)?.isError !== true) autoSync.postWrite(ws);
@@ -478,7 +480,7 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
           name,
           // A tool that takes no arguments names no issue, and keeps the signature it has.
           config.inputSchema === undefined ? config : { ...config, inputSchema: { ...config.inputSchema, acknowledgeRenumber: ACKNOWLEDGE } },
-          published(withNotices(afterWrite(acknowledging(cb)))),
+          published(withNotices(afterWrite(name, acknowledging(cb)))),
         );
   };
 }
@@ -2818,6 +2820,21 @@ server.registerTool(
       const { items, hasMore } = storeFor(ws).listCommentsPage(ref, window);
       return { items, nextCursor: nextCursorFor(window, items.length, hasMore), hasMore };
     }),
+);
+
+server.registerTool(
+  "link_tasks",
+  {
+    description: relationHelp + "\nUse the consumer or milestone workspace. Choose check to preview, set to save, or remove to unlink. Supply replace only when changing a ticket relation.",
+    inputSchema: {
+      producer: refSchema, consumer: refSchema, type: z.enum(["blocks", "contract", "verified-with", "may-affect"]),
+      action: z.enum(["check", "set", "remove"]).optional().describe("Defaults to set"),
+      checkpoint: z.union([z.number().int().positive(), z.string()]).optional().describe("One-based position or stable checkpoint ID for verified-with only"),
+      replace: z.enum(["blocks", "contract", "may-affect"]).optional(), actor: actorSchema, ws: wsSchema,
+    },
+    annotations: { title: "Relate tickets", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ws, actor, action, ...link }) => run(() => storeFor(ws).relation(action ?? "set", link, action === "check" ? null : requireActor(actor))),
 );
 
 server.registerTool(

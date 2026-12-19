@@ -1,7 +1,8 @@
+import { checkpointIds, checkpointPlacement, checkpointTicket } from "./milestone-checkpoints.js";
 import { gatesStart } from "./coordination/gates.js";
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
-import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
+import { blockerFacts, milestoneCheckpointLinks, readTypedEdges } from "./cloud/coordination.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { withHub } from "./hub-read.js";
 import { newId, parseIdentifier } from "./ids.js";
@@ -14,8 +15,10 @@ const kind = z.enum(["blocks", "contract", "may-affect"]);
 const request = z.object({
   producer: z.string().trim().min(1),
   consumer: z.string().trim().min(1),
-  type: kind,
+  type: kind.or(z.literal("verified-with")),
+  checkpoint: z.union([z.string().regex(/^cp-[0-9a-f]{64}$/), z.number().int().positive()]).optional(),
   replace: kind.optional(),
+  expectedProducerId: z.string().min(1).optional(),
 });
 
 export type RelationAction = "check" | "set" | "remove";
@@ -52,14 +55,44 @@ function producerOf(store: WorkspaceStore, ref: string, consumerId: string, remo
 export function editRelation(store: WorkspaceStore, action: RelationAction, input: unknown, actor: string | null) {
   const parsed = request.safeParse(input);
   if (!parsed.success || (action !== "set" && parsed.data.replace !== undefined)) {
-    throw new StapleError("validation", "Supply producer, consumer and type (blocks, contract or may-affect). Only set accepts a type to replace.");
+    throw new StapleError("validation", "Supply producer, consumer and type (blocks, contract, verified-with or may-affect). Only set accepts a type to replace.");
   }
-  const { producer, consumer, type, replace } = parsed.data;
+  const { producer, consumer, type, replace, checkpoint, expectedProducerId } = parsed.data;
+  function verifyProducer(id: string) {
+    if (expectedProducerId && id !== expectedProducerId) throw new StapleError("revision_conflict", "The producer changed. Choose the ticket again.");
+  }
+  if (type === "verified-with") {
+    if (checkpoint === undefined || replace) {
+      throw new StapleError("validation", "Verified with needs a milestone and checkpoint. It cannot replace a ticket dependency.");
+    }
+    if (action !== "check") store.assertLabFlag("coordination");
+    const milestone = store.writeTarget(consumer);
+    if (milestone.kind !== "milestone") throw new StapleError("validation", "Choose a milestone with checkpoints.");
+    const words = milestone.acceptanceCriteria ?? [];
+    const ids = checkpointIds(milestone.id, words);
+    const criterionId = typeof checkpoint === "number" ? ids[checkpoint - 1] : ids.find(id => id === checkpoint);
+    if (!criterionId) throw new StapleError("validation", "Checkpoint changed, relink. Choose a current checkpoint.");
+    const target = checkpointTicket(store, producer);
+    verifyProducer(target.issueId);
+    if (target.kind === "idea" || target.kind === "milestone") throw new StapleError("validation", "Choose a ticket to verify.");
+    const { repositoryId, issueId, identifier } = target;
+    const linked = milestoneCheckpointLinks(store.db, milestone.id).some(link =>
+      link.repositoryId === repositoryId && link.issueId === issueId && checkpointPlacement(link, words, ids) === ids.indexOf(criterionId) + 1);
+    if (action !== "check") {
+      store.milestones().editCheckpoint(milestone.id, action === "set"
+        ? { action: "add", checkpoint: criterionId, ticket: producer, expectedIssueId: issueId }
+        : { action: "rm", checkpoint: criterionId, ticket: issueId, repositoryId }, actor);
+    }
+    return { producer: identifier, consumer: milestone.identifier, type, checkpoint: criterionId,
+      repositoryId, issueId, existing: linked ? type : null, changed: action === "remove" || (action === "set" && !linked) };
+  }
+  if (checkpoint !== undefined) throw new StapleError("validation", "Only Verified with can target a checkpoint.");
   const edit = () => {
     if (action !== "check") store.assertLabFlag("coordination");
     const owner = store.writeTarget(consumer);
     const target = producerOf(store, producer, owner.id, action === "remove");
     const { issueId, repositoryId } = target;
+    verifyProducer(issueId);
     if (!repositoryId && issueId === owner.id) throw new StapleError("cycle", "A ticket cannot depend on itself.");
     if (action !== "remove" && (owner.kind === "idea" || target.kind === "idea")) {
       throw new StapleError("validation", "An idea cannot be a dependency.");

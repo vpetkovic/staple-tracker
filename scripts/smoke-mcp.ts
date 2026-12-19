@@ -117,7 +117,8 @@ try {
   // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
-  assert(tools.tools.length === 110, `tools/list exposes ${tools.tools.length} tools`);
+  // Typed relations add link_tasks: 111.
+  assert(tools.tools.length === 111, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -1011,7 +1012,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 110,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 111,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1056,7 +1057,8 @@ try {
   // and its app-only comment_from_view and edit_from_view write one workspace's ticket, 93.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings and dismiss_attention, 97
   // (list_acp_usage reads this machine's hub.db and takes no ws). STA-780 added catch_up, 98.
-  assert(wsTargetable.length === 98, `98 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // Typed relations add link_tasks, 99.
+  assert(wsTargetable.length === 99, `99 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1297,6 +1299,7 @@ try {
         // Shared operations expose the optional actor on their common command schema.
         "integration_read",
         "integration_write",
+        "link_tasks",
         // Goal mode: a criterion's verdict names who judged it.
         "mark_milestone_criterion",
         "move_milestone_member",

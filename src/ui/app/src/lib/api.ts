@@ -1625,3 +1625,17 @@ export const startDiscover = (path: string) => postJson<{ job: DiscoverJobView }
 export const discoverStatus = (id: string) => postJson<{ job: DiscoverJobView }>("/api/hub/discover/status", { id });
 export const cancelDiscover = (id: string) => postJson<{ job: DiscoverJobView }>("/api/hub/discover/cancel", { id });
 export const registerDiscovered = (id: string, dirs: readonly string[]) => postJson<DiscoverRegisterResult>("/api/hub/discover/register", { id, dirs });
+
+export type Connections = ReturnType<typeof import("../../../../core/coordination/connections.js").ticketConnections>;
+export const getConnections = (ws: string, ref: string, signal?: AbortSignal) =>
+  request<Connections>(`/api/connections${qs({ ws, ref })}`, { signal });
+
+type RelationInput = {
+  ws: string; producer: string; consumer: string; actor?: string;
+  type: import("../../../../core/coordination/relation-questions.js").RelationChoice;
+  checkpoint?: string; replace?: string; expectedProducerId?: string;
+};
+export const saveRelation = (action: "set" | "remove", input: RelationInput) =>
+  postJson("/api/relations/" + action, input);
+export const checkRelation = (input: RelationInput) =>
+  postJson<{ existing: RelationInput["type"] | null }>("/api/relations/check", input);

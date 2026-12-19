@@ -1,0 +1,126 @@
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { Hub } from "../src/core/hub.js";
+import { moveIdentifier } from "../src/core/identifier-moves.js";
+import { initWorkspace } from "../src/core/workspace.js";
+import { startUiServer } from "../src/ui/server.js";
+import { runCliAsync, startMcpClient, toolPayload } from "./fixtures/contract-support.js";
+
+let home: string;
+beforeEach(() => { home = process.env.STAPLE_HOME = mkdtempSync(join(tmpdir(), "relate-")); });
+afterEach(() => { delete process.env.STAPLE_HOME; rmSync(home, { recursive: true, force: true }); });
+
+function setup() {
+  const app = initWorkspace({ global: true, slug: "app" }).store;
+  const sdk = initWorkspace({ global: true, slug: "sdk" }).store;
+  for (const store of [app, sdk]) store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const ticket = app.createIssue({ title: "Ship app" });
+  const api = sdk.createIssue({ title: "Publish SDK" });
+  const goal = sdk.createIssue({ title: "Release", kind: "milestone", acceptanceCriteria: ["Works offline", "Ships"] });
+  sdk.milestones().addMember(goal.id, ticket.identifier, {}, "sam");
+  return { app, sdk, ticket, api, goal, close: () => { app.db.close(); sdk.db.close(); } };
+}
+
+it("offers four behaviour questions and routes verified-with to the milestone workspace", async () => {
+  const { ticket, goal, sdk, app, close } = setup();
+  const cli = (...args: string[]) => runCliAsync(["link", ...args, "--json"], { STAPLE_HOME: home, STAPLE_AGENT: "sam" });
+  try {
+    const guide = await cli("--questions");
+    expect(guide.status, guide.stderr).toBe(0);
+    expect(JSON.parse(guide.stdout).map((q: { type: string }) => q.type)).toEqual(["blocks", "contract", "verified-with", "may-affect"]);
+    expect((await cli("--questions", "--type", "contract")).status).toBe(2);
+    expect((await cli(ticket.identifier, goal.identifier, "--checkpoint", "1")).status).toBe(2);
+    const args = [ticket.identifier, goal.identifier, "--type", "verified-with", "--checkpoint", "1"];
+    expect(JSON.parse((await cli(...args, "--check")).stdout)).toMatchObject({ existing: null, changed: false });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toBeUndefined();
+    expect(JSON.parse((await cli(...args)).stdout)).toMatchObject({ changed: true, type: "verified-with" });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ issueId: ticket.id, checkpoint: 1 }]);
+    expect(app.checkoutIssue(ticket.id, "bot").checkoutAgent).toBe("bot");
+    expect(JSON.parse((await cli(...args, "--remove")).stdout)).toMatchObject({ changed: true });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toBeUndefined();
+  } finally { close(); }
+}, 30_000);
+
+it("documents and writes each behaviour via link_tasks, refusing invalid checkpoint combinations", async () => {
+  const { ticket, goal, api, sdk, app, close } = setup();
+  const client = await startMcpClient({ home, cwd: home, agent: "sam" });
+  try {
+    const tool = (await client.client.listTools()).tools.find(t => t.name === "link_tasks");
+    expect(tool?.description).toContain("How does it depend");
+    for (const text of ["cannot start", "interface is agreed", "verified together", "may need a re-check"]) expect(tool?.description).toContain(text);
+    const call = (type: string, extra = {}) => client.call("link_tasks", { ws: "app", producer: api.identifier, consumer: ticket.identifier, type, ...extra });
+    expect((await call("blocks", { checkpoint: 1 })).isError).toBe(true);
+    expect((await call("verified-with")).isError).toBe(true);
+    expect((await call("related")).isError).toBe(true);
+    expect(toolPayload(await call("blocks"))).toMatchObject({ changed: true });
+    expect(toolPayload(await call("contract", { replace: "blocks" }))).toMatchObject({ existing: "blocks", changed: true });
+    expect(toolPayload(await call("may-affect", { replace: "contract" }))).toMatchObject({ changed: true });
+    const target = { ws: "sdk", producer: ticket.identifier, consumer: goal.identifier, checkpoint: 2 };
+    expect(toolPayload(await call("verified-with", target))).toMatchObject({ changed: true });
+    expect(toolPayload(await call("verified-with", target))).toMatchObject({ changed: false });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ checkpoint: 2, issueId: ticket.id }]);
+    app.setSetting("labs.coordination", false, "sam", { via: "settings" });
+    expect((await call("may-affect", { action: "remove" })).isError).toBe(true);
+  } finally { await client.close(); close(); }
+}, 20_000);
+
+it("reads both directions and stable checkpoint choices in Connections", async () => {
+  const { app, sdk, goal, ticket, api, close } = setup();
+  const ui = startUiServer({ hub: true, port: 0 });
+  try {
+    await once(ui.server, "listening");
+    const address = ui.server.address();
+    if (!address || typeof address === "string") throw new Error("Missing port");
+    const get = async (ws: string, ref: string) => {
+      const res = await fetch("http://127.0.0.1:" + address.port + "/api/connections?ws=" + ws + "&ref=" + ref,
+        { headers: { "x-staple-token": ui.token } });
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    const pair = { producer: api.identifier, consumer: ticket.id, type: "may-affect" };
+    app.relation("set", pair);
+    const first = await get("app", ticket.id);
+    expect(first).toMatchObject({ incoming: [{ type: "may-affect", workspace: "sdk", identifier: api.identifier, title: api.title, issueId: api.id }], checkpoints: [
+      { text: "Works offline", linked: false, workspace: "sdk" }, { text: "Ships", linked: false },
+    ] });
+    expect(await get("sdk", api.id)).toMatchObject({ outgoing: [{ type: "may-affect", identifier: ticket.identifier }] });
+    const cp = first.checkpoints[0].criterionId;
+    sdk.updateIssue(goal.id, { acceptanceCriteria: ["Ships", "Works offline"] });
+    sdk.relation("set", { producer: ticket.identifier, consumer: goal.id, type: "verified-with", checkpoint: cp });
+    expect((await get("app", ticket.id)).checkpoints[1]).toMatchObject({ linked: true, criterionId: cp, text: "Works offline" });
+    expect(() => app.relation("set", { ...pair, type: "blocks", checkpoint: 1 })).toThrow(/checkpoint/i);
+    moveIdentifier(sdk.db, api.id, "SDK-91");
+    const replacement = sdk.createIssue({ title: "Different ticket" });
+    moveIdentifier(sdk.db, replacement.id, api.identifier);
+    expect((await get("app", ticket.id)).incoming).toMatchObject([{ identifier: "SDK-91", title: api.title }]);
+    const hub = Hub.open();
+    try { hub.unregister("sdk"); } finally { hub.close(); }
+    expect((await get("app", ticket.id)).incoming).toMatchObject([{
+      workspace: null, title: null, status: null, issueId: api.id, identifier: api.identifier,
+    }]);
+  } finally { ui.close(); close(); }
+});
+
+it("refuses stale producer identities and checkpoint IDs without changing either collection", () => {
+  const { ticket, api, goal, app, sdk, close } = setup();
+  try {
+    const pair = { producer: api.identifier, consumer: ticket.id, type: "contract" };
+    const checkpoint = { producer: ticket.identifier, consumer: goal.id, checkpoint: 1, type: "verified-with" };
+    for (const action of ["check", "set"] as const) {
+      expect(() => app.relation(action, { ...pair, expectedProducerId: ticket.id })).toThrow(/producer changed/);
+      expect(() => sdk.relation(action, { ...checkpoint, expectedProducerId: api.id })).toThrow(/producer changed/);
+    }
+    const checked = sdk.relation("check", checkpoint);
+    if (!("checkpoint" in checked)) throw new Error("Missing checkpoint ID");
+    sdk.updateIssue(goal.id, { acceptanceCriteria: ["Offline mode"] });
+    expect(() => sdk.relation("set", { ...checkpoint, checkpoint: checked.checkpoint })).toThrow(/changed, relink/);
+    expect(() => sdk.relation("set", { ...checkpoint, replace: "blocks" })).toThrow(/cannot replace/);
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toBeUndefined();
+    expect(app.relation("check", pair).existing).toBeNull();
+    sdk.setSetting("labs.coordination", false, "sam", { via: "settings" });
+    expect(() => sdk.relation("set", checkpoint)).toThrow(/coordination/i);
+  } finally { close(); }
+});

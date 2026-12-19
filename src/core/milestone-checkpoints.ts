@@ -16,7 +16,7 @@ const text = z.string().trim().min(1);
 const target = z.union([text, z.number().int().positive()]);
 const edit = z.object({
   action: z.enum(["add", "rm", "relink"]), checkpoint: target, ticket: text,
-  repositoryId: text.optional(), from: text.optional(), baseRevision: z.number().int().nonnegative().optional(),
+  repositoryId: text.optional(), expectedIssueId: text.optional(), from: text.optional(), baseRevision: z.number().int().nonnegative().optional(),
 }).strict();
 
 export function checkpointEdit(value: unknown) {
@@ -39,7 +39,7 @@ export function checkpointIds(owner: string, criteria: readonly string[]) {
   });
 }
 
-function placement(row: Link, words: readonly string[], ids: string[]) {
+export function checkpointPlacement(row: Link, words: readonly string[], ids: string[]) {
   const index = ids.indexOf(row.criterionId);
   if (index >= 0 && words[index] === row.criterionText) return index + 1;
   // A removed occurrence must not attach itself to a remaining duplicate.
@@ -105,7 +105,7 @@ export function checkpointViews(store: WorkspaceStore, owner: string, words: str
   const ids = checkpointIds(owner, words);
   const factOf = checkpointFacts(store, links.map(ticket => ({ ticket })));
   return links.map(link => {
-    const checkpoint = placement(link, words, ids);
+    const checkpoint = checkpointPlacement(link, words, ids);
     const { lapsed, ...fact } = factOf(link);
     return { ...link, ...fact, checkpoint, problem: checkpoint === null ? "Checkpoint changed, relink" : null };
   });
@@ -118,7 +118,7 @@ export function editedCheckpoints(store: WorkspaceStore, owner: Issue, request: 
   const { action, checkpoint, ticket, repositoryId } = request;
   const position = typeof checkpoint === "number" ? checkpoint : ids.indexOf(checkpoint) + 1;
   const criterionId = ids[position - 1];
-  const assigned = (row: Link) => placement(row, words, ids);
+  const assigned = (row: Link) => checkpointPlacement(row, words, ids);
   if (!criterionId && !(action === "rm" && typeof checkpoint === "string")) {
     throw new StapleError("validation", "Checkpoint changed, relink. Choose a current checkpoint.");
   }
@@ -141,6 +141,9 @@ export function editedCheckpoints(store: WorkspaceStore, owner: Issue, request: 
     target = prior;
   } else {
     const issue = checkpointTicket(store, ticket);
+    if (request.expectedIssueId && issue.issueId !== request.expectedIssueId) {
+      throw new StapleError("revision_conflict", "The ticket changed. Choose it again.");
+    }
     if (issue.kind === "idea" || issue.kind === "milestone") throw new StapleError("validation", "Choose a ticket to verify with this checkpoint.");
     target = issue;
   }

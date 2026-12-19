@@ -636,6 +636,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/cloud/workspaces",
       // The certified plan of named issues: `staple compare` / `compare_plans`. GET, a read.
       "/api/compare",
+      "/api/connections",
       "/api/document",
       // The bytes inside a base64 evidence document, served only when its SHA-256 holds. GET-only.
       "/api/document-file",

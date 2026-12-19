@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import { relationHelp, relationQuestions } from "./core/coordination/relation-questions.js";
 import { relationPrefix } from "./core/typed-relations.js";
 import { readWorkspaceIdentity } from "./core/discovery.js";
 import { withHub } from "./core/hub-read.js";
@@ -1278,6 +1279,8 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   contract agree <ref>                  agree the declared source, or supply source set options
   contract revoke <ref> -m <reason>     hold new work again and notify claimants
   link <blocker> <blocked>              cross-workspace dependency (identifiers, via hub)
+  link --questions                      choose a relation by what the work needs
+  link <ticket> <milestone> --type verified-with --checkpoint <position-or-id>
   link <producer> <consumer> --type blocks|contract|may-affect
                                         sync a dependency in the consumer workspace
                                         [--check | --remove | --replace <old-type>]
@@ -2773,13 +2776,21 @@ async function main() {
     }
     case "link": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
-        ...common, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
+        ...common, questions: { type: "boolean" }, checkpoint: { type: "string" }, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
       } });
+      if (values.questions) {
+        if (positionals.length || values.type !== undefined || values.replace !== undefined || values.checkpoint !== undefined || values.check || values.remove) {
+          throw new StapleError("validation", "Use staple link --questions on its own.");
+        }
+        if (values.json) outJson(relationQuestions);
+        else console.log(relationHelp + "\nUse --type <choice> and, for verified-with, --checkpoint <position-or-id>.");
+        break;
+      }
       const [blocker, blocked] = positionals;
       if (!blocker?.trim() || !blocked?.trim() || positionals.length !== 2) {
         throw new StapleError("validation", "staple link needs two issue references: staple link <blocker> <blocked>.");
       }
-      if (values.type !== undefined || values.replace !== undefined || values.check || values.remove) {
+      if (values.type !== undefined || values.replace !== undefined || values.checkpoint !== undefined || values.check || values.remove) {
         if (!values.type || (values.check && values.remove)) {
           throw new StapleError("validation", "Supply --type and choose at most one of --check and --remove.");
         }
@@ -2806,6 +2817,7 @@ async function main() {
         const action = values.check ? "check" : values.remove ? "remove" : "set";
         const link = store.relation(action, {
           producer: blocker, consumer: blocked, type: values.type, replace: values.replace,
+          checkpoint: values.checkpoint && /^\d+$/.test(values.checkpoint) ? Number(values.checkpoint) : values.checkpoint,
         }, agentName());
         if (values.json) outJson(link);
         else {

@@ -248,7 +248,7 @@ function VerifiedWithList({ lanes, present }: { lanes: CanvasLanes; present: Rea
           const checkpoint = lanes.checkpoints.find((candidate) => candidate.position === edge.checkpoint);
           return (
             <li key={`${edge.from}:${edge.checkpoint}`} className="border-b px-3 py-1.5 text-label last:border-b-0">
-              <span className="font-mono text-caption text-text-tertiary">{edge.from}</span> is verified with checkpoint {edge.checkpoint}
+              <span className="font-mono text-caption text-text-tertiary">{edge.from}</span> is verified with checkpoint {checkpoint?.displayPosition ?? edge.checkpoint}
               {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
             </li>
           );

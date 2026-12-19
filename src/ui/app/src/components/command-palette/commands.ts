@@ -52,6 +52,7 @@ export type CommandAction =
   | { type: "open"; workspace: string; ref: string; page?: true }
   | { type: "status"; status: IssueStatus }
   | { type: "release" }
+  | { type: "relate" }
   /** Opens the agent-name page; the typed text becomes the checkout actor. */
   | { type: "page"; page: PalettePage }
   /** Go to a view; `lens` opens Features (the `plan` view) on that lens (unified workflow). */
@@ -233,6 +234,7 @@ export interface PaletteContext {
    * here. Absent is off, and every command is exactly what it was.
    */
   unified?: boolean;
+  coordination?: boolean;
   /** The tracked projects in scope, for "Project settings: …" while the unified workflow is on. */
   projects?: readonly ProjectRow[];
   /** Views behind a Labs experiment that is off everywhere in scope: no "Go to" for them (`lib/labs.ts`). */
@@ -362,6 +364,9 @@ export function writeTarget(selected: Selection & { actor?: string }): { ws: str
 
 export function buildCommands(context: PaletteContext): PaletteCommand[] {
   const commands: PaletteCommand[] = [];
+  if (context.unified && context.coordination) commands.push({
+    id: "relate", group: "actions", label: "Relate", keywords: "link ticket dependency contract checkpoint blocks", action: { type: "relate" },
+  });
 
   const record = context.planningEnabled === true && context.selection ? (context.planRecord ?? null) : null;
   if (record) {
