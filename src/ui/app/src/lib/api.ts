@@ -1147,6 +1147,10 @@ export const editCheckpoint = (target: {
   checkpoint: string; from?: string; ticket: string; repositoryId: string;
 }) => milestoneWrite("checkpoint", target);
 
+export const getMilestoneCandidate = (ws: string, ref: string, signal?: AbortSignal) =>
+  request<{ workspace: string; issue: Pick<IssueRow["issue"], "id" | "identifier" | "kind" | "title" | "status" | "updatedAt"> } | null>(
+    `/api/milestone-candidate${qs({ ws, ref })}`, { signal });
+
 export const addMilestoneReferences = (target: {
   ws: string; milestone: string; baseRevision: number; actor?: string;
   picks: Array<{ ref: string; issueId: string; stream?: string }>;

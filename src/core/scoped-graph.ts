@@ -184,8 +184,8 @@ export function scopeGraph(full: { nodes: readonly GraphPayloadNode[]; edges: re
   for (const node of full.nodes) byId.set(node.id, node);
   for (const idea of facts.ideas) if (!byId.has(idea.id)) byId.set(idea.id, idea);
 
-  // On a standalone server the full graph has only the owning workspace.
-  // Include reachable foreign tickets before the same scope and one-hop cut.
+  // The typed index can supply the entire graph. Merge it with legacy
+  // nodes and edges before the scope and one-hop cut.
   const relations = [...full.edges];
   if (index) {
     for (const repo of index.repos.values()) for (const ticket of repo.values()) {

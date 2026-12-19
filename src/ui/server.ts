@@ -1,3 +1,4 @@
+import { referenceCandidate } from "../core/workspace-tickets.js";
 import { milestonePage } from "../core/coordination/milestone-page.js";
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
@@ -1538,6 +1539,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     liveRunIds: string[];
     repositoryId: string | null;
     producerIds: string[];
+    hasMilestoneWork: boolean;
   }
   const fpCache = new Map<string, WorkspaceFpCache>();
 
@@ -1580,6 +1582,10 @@ export function startUiServer(options: UiOptions): UiHandle {
       hasStarted,
       liveRunIds,
       repositoryId,
+      hasMilestoneWork: !options.hub && !!h.store.stmt(
+        `SELECT 1 FROM milestone_members UNION ALL SELECT 1 FROM plan_members
+         UNION ALL SELECT 1 FROM milestone_refs LIMIT 1`,
+      ).get(),
       producerIds: options.hub ? [] : (h.store.stmt(
         `SELECT other_repository_id AS id FROM foreign_relations
          UNION SELECT repository_id FROM milestone_refs
@@ -1609,7 +1615,9 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (!pollHub && !existsSync(path)) return "";
       pollHub ??= Hub.openReadOnly();
       const version = dataVersion(pollHub.db);
-      const external = consumer ? producers.fingerprint(pollHub.db, consumer.slug, fpCache.get(consumer.dbPath)?.producerIds ?? []) : "";
+      const entry = consumer && fpCache.get(consumer.dbPath);
+      const external = consumer && entry ? producers.fingerprint(pollHub.db, consumer.slug, entry.producerIds,
+        entry.hasMilestoneWork && unifiedWorkflowOn()) : "";
       return `|h${version}:${external}`;
     } catch {
       closePollHub();
@@ -5098,6 +5106,16 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
+      // Standalone lists stay local. The picker may look up a specific
+      // registered ticket without exposing its full detail or workspace feed.
+      if (url.pathname === "/api/milestone-candidate") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        store.assertLabFlag("coordination");
+        const candidate = unifiedWorkflowOn() && referenceCandidate(store, url.searchParams.get("ref") ?? "");
+        json(res, 200, candidate ? { workspace: candidate.workspace, issue: candidate.issue } : null);
+        return;
+      }
+
       if (url.pathname === "/api/issues") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const assignee = url.searchParams.get("assignee") ?? undefined;
@@ -5582,8 +5600,18 @@ export function startUiServer(options: UiOptions): UiHandle {
         if (root && unifiedWorkflowOn()) {
           const handle = handleFor(url.searchParams.get("ws") ?? undefined);
           const facts = scopeFactsOf(handle.store, handle.slug, root);
-          const full = options.hub ? (allHandles(), sharedHub().graph(openStoreMap())) : workspaceGraph(handle);
-          json(res, 200, scopeGraph(full, facts, pageRelations(handle.store, coordinationReaders())));
+          // The typed index already has the nodes and local blockers. Only
+          // legacy hub links live outside it. Keep the older graph as a
+          // fallback for workspaces without a readable portable identity.
+          const index = pageRelations(handle.store, coordinationReaders());
+          const legacy = options.hub && (index.incomplete || index.repos.size < openListed().length);
+          const full = legacy ? sharedHub().graph(openStoreMap()) : {
+            nodes: [],
+            edges: options.hub ? sharedHub().listCrossLinks().map(link => ({
+              from: link.blockerIdentifier, to: link.blockedIdentifier, cross: true,
+            })) : [],
+          };
+          json(res, 200, scopeGraph(full, facts, index));
           return;
         }
         if (options.hub) {
@@ -6819,7 +6847,8 @@ export function startUiServer(options: UiOptions): UiHandle {
             break;
           case "/api/milestone/add":
             if (body.picks !== undefined) {
-              payload = milestones.addReferences(body.milestone as string, body.picks, baseRevision, actor);
+              payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>
+                milestones.addReferences(body.milestone as string, body.picks, baseRevision, actor));
               break;
             }
             payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.addMember(

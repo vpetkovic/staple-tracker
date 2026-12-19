@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { updateConfig } from "../src/config/file.js";
 import { Hub } from "../src/core/hub.js";
 import { moveIdentifier } from "../src/core/identifier-moves.js";
@@ -39,11 +39,16 @@ async function setup(hub = true) {
   const ui = startUiServer({ port: 0, hub, ws: hub ? undefined : "app" });
   await once(ui.server, "listening");
   const origin = "http://127.0.0.1:" + (ui.server.address() as AddressInfo).port;
+  const read = (path: string) => fetch(origin + "/api/" + path, { headers: { "x-staple-token": ui.token } });
   const get = async (path: string) => {
-    const response = await fetch(origin + "/api/" + path, { headers: { "x-staple-token": ui.token } });
+    const response = await read(path);
     expect(response.status).toBe(200);
     return response.json();
   };
+  const add = async (body: object) => fetch(origin + "/api/milestone/add", {
+    method: "POST", headers: { "content-type": "application/json", "x-staple-token": ui.token },
+    body: JSON.stringify({ ws: "app", actor: "sam", ...body }),
+  });
   const close = () => {
     ui.close();
     app.db.close();
@@ -51,7 +56,7 @@ async function setup(hub = true) {
     delete process.env.STAPLE_HOME;
     rmSync(home, { recursive: true, force: true });
   };
-  return { app, sdk, goal, simple, consumer, other, producer, child, advisory, get, close,
+  return { app, sdk, goal, simple, consumer, other, producer, child, advisory, get, read, add, close,
     url: origin + "/?ws=app&issue=" + goal.identifier + "&page=full&tab=overview&token=" + ui.token };
 }
 
@@ -134,6 +139,8 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("opens live s
     await page.goto(url);
     const tab = (name: string) => page.locator('[data-record-tabs] [role="tab"]', { hasText: name }).click();
     await page.locator("[data-milestone-stream]").getByText("Build SDK", { exact: true }).waitFor();
+    const library = page.locator("[data-milestone-stream]").filter({ hasText: "Build SDK" });
+    expect(await library.innerText()).toContain("Nothing next");
     await page.getByRole("button", { name: "Used by 2", exact: true }).first().click();
     await page.locator("[data-used-by-popover]").getByText(other.identifier, { exact: true }).waitFor();
     await page.keyboard.press("Escape");
@@ -195,10 +202,16 @@ it("refreshes standalone references even when no start gate points at their work
     for (const item of [consumer, other]) app.relation("remove", { type: "contract", producer: producer.identifier, consumer: item.id });
     app.relation("remove", { type: "blocks", producer: child.identifier, consumer: consumer.id });
     app.relation("remove", { type: "may-affect", producer: advisory.identifier, consumer: consumer.id });
+    app.milestones().editCheckpoint(goal.id, { action: "rm", checkpoint: 1, ticket: producer.identifier }, "sam");
     const before = await get("poll");
     sdk.updateIssue(producer.id, { title: "New name" });
     expect((await get("poll")).fingerprint).not.toBe(before.fingerprint);
     expect((await get("milestone?ws=app&ref=" + goal.id)).references[0].title).toBe("New name");
+    app.milestones().removeMember(goal.id, producer.id, { reference: true }, "sam");
+    app.milestones().editCheckpoint(goal.id, { action: "add", checkpoint: 1, ticket: producer.identifier }, "sam");
+    const checkpointOnly = await get("poll");
+    sdk.updateIssue(producer.id, { title: "Checkpoint only" });
+    expect((await get("poll")).fingerprint).not.toBe(checkpointOnly.fingerprint);
   } finally { close(); }
 });
 
@@ -229,7 +242,14 @@ it("keeps the same agreement and blocker verdicts as ticket detail for claimed a
   const { get, app, sdk, consumer, producer, child, goal, close } = await setup();
   try {
     const page = async () => (await get("milestone?ws=app&ref=" + goal.id)).coordination;
-    expect((await page()).tickets[0]).toMatchObject({ waitsOn: [child.identifier], needsAgreement: false });
+    const local = app.createIssue({ title: "Local prerequisite" });
+    app.relation("set", { type: "blocks", producer: local.id, consumer: consumer.id });
+    const waits = async () => (await get("issue?ws=app&ref=" + consumer.id)).coordination.waitingOn;
+    expect(await waits()).toEqual(expect.arrayContaining([local.identifier, child.identifier]));
+    expect((await page()).tickets[0].waitsOn.sort()).toEqual((await waits()).sort());
+    app.updateIssue(local.id, { status: "cancelled" });
+    expect((await page()).tickets[0]).toMatchObject({ waitsOn: await waits(), needsAgreement: false });
+    expect(await waits()).toEqual([child.identifier]);
     sdk.updateIssue(child.id, { status: "done" });
     app.checkoutIssue(consumer.id, "agent");
     editSource(sdk, producer.id, { action: "revoke", reason: "API changed" }, "sam");
@@ -257,4 +277,120 @@ it("discloses a local source without streams, hides coordination for the classic
     expect(await get("milestone?ws=app&ref=" + simple.id)).toEqual(app.milestones().get(simple.id));
     expect((await get("graph?ws=app&root=" + simple.id)).scope).toBeUndefined();
   } finally { close(); }
+});
+
+it.each([true, false])("accepts the current holder of a reused number and rejects stale picks (foreign %s)", async foreign => {
+  const { app, sdk, producer, other, simple, add, close } = await setup();
+  try {
+    const store = foreign ? sdk : app;
+    const prior = foreign ? producer : other;
+    const replacement = store.createIssue({ title: "Replacement", kind: "epic" });
+    moveIdentifier(store.db, prior.id, store.prefix + "-91");
+    moveIdentifier(store.db, replacement.id, prior.identifier);
+    const request = (issueId: string, acknowledgeRenumber = false) => add({
+      milestone: simple.id, baseRevision: app.milestones().get(simple.id).revision, acknowledgeRenumber,
+      picks: [{ ref: prior.identifier, issueId, stream: "Replacement stream" }],
+    });
+    expect(() => app.milestones().addMember(simple.id, prior.identifier, { reference: true }, "sam")).toThrow(/renumber|changed hands/);
+    expect((await request(prior.id, true)).status).toBe(409);
+    expect(app.milestones().get(simple.id).references).toBeUndefined();
+    const response = await request(replacement.id);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({ references: [{ issueId: replacement.id, identifier: prior.identifier }] });
+    expect((await request(replacement.id, true)).status).toBe(200);
+  } finally { close(); }
+});
+
+it("refreshes standalone usage when only a third workspace changes and flags unreadable consumer data", async () => {
+  const { get, goal, producer, close } = await setup(false);
+  const web = initWorkspace({ global: true, slug: "web" });
+  try {
+    web.store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+    const peer = web.store.createIssue({ title: "Web client" });
+    const usage = async () => (await get("milestone?ws=app&ref=" + goal.id)).coordination.sources[0];
+    expect(await usage()).toMatchObject({ usedBy: 2, incomplete: false });
+    const before = (await get("poll")).fingerprint;
+    web.store.updateIssue(peer.id, { title: "Unrelated change" });
+    expect((await get("poll")).fingerprint).toBe(before);
+    web.store.relation("set", { type: "contract", producer: producer.identifier, consumer: peer.id });
+    expect((await usage()).usedBy).toBe(3);
+    const linked = (await get("poll")).fingerprint;
+    expect(linked).not.toBe(before);
+    expect((await get("poll")).fingerprint).toBe(linked);
+    web.store.db.close();
+    rmSync(web.dbPath);
+    expect((await get("poll")).fingerprint).not.toBe(linked);
+    expect(await usage()).toMatchObject({ usedBy: 2, incomplete: true });
+  } finally {
+    if (web.store.db.isOpen) web.store.db.close();
+    close();
+  }
+});
+
+it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("picks a foreign number from a standalone milestone and excludes local references from progress", async () => {
+  const { app, other, simple, producer, goal, url, close } = await setup(false);
+  const browser = await chromium.launch();
+  try {
+    app.updateIssue(other.id, { status: "done" });
+    app.milestones().addMember(simple.id, other.id, { reference: true }, "sam");
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(url.replace(goal.identifier, simple.identifier));
+    const overview = page.locator("[data-milestone-work-in-order]");
+    await overview.getByText("Publish example").waitFor();
+    expect(await overview.innerText()).toContain("0 of 1 done");
+    await page.getByRole("button", { name: "Add work", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Add work to Small" });
+    await dialog.getByRole("searchbox").fill(producer.identifier);
+    await dialog.getByRole("checkbox", { name: /Build SDK/ }).check();
+    await dialog.getByRole("button", { name: "Add 1" }).click();
+    await page.locator("[data-milestone-stream]").getByText("Build SDK", { exact: true }).waitFor();
+    expect(app.milestones().get(simple.id).members).toHaveLength(1);
+  } finally { await browser.close(); close(); }
+}, 30_000);
+
+it("keeps standalone lists local and limits the candidate read to a single numbered task or epic", async () => {
+  const { app, sdk, producer, simple, read, get, close } = await setup(false);
+  try {
+    const path = "milestone-candidate?ws=app&ref=";
+    expect((await get("issues")).every((row: { workspace: string }) => row.workspace === "app")).toBe(true);
+    expect(await get(path + "SDK")).toBeNull();
+    expect(await get(path + simple.identifier)).toBeNull();
+    const { id, identifier, kind, title, status, updatedAt } = sdk.getIssue(producer.id);
+    expect(await get(path + identifier.toLowerCase())).toEqual({ workspace: "sdk", issue: { id, identifier, kind, title, status, updatedAt } });
+    app.setSetting("labs.coordination", false, "sam", { via: "settings" });
+    expect(await (await read(path + identifier)).json()).toMatchObject({ code: "feature_off" });
+  } finally { close(); }
+});
+
+it("requires explicit acknowledgement when the milestone itself changed hands", async () => {
+  const { app, simple, other, add, close } = await setup(false);
+  try {
+    const replacement = app.createIssue({ title: "New owner", kind: "milestone" });
+    moveIdentifier(app.db, simple.id, "APP-91");
+    moveIdentifier(app.db, replacement.id, simple.identifier);
+    const body = { milestone: simple.identifier, baseRevision: app.milestones().get(replacement.id).revision,
+      picks: [{ ref: other.identifier, issueId: other.id }] };
+    expect((await add(body)).status).toBe(409);
+    const response = await add({ ...body, acknowledgeRenumber: true });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ milestone: { id: replacement.id }, references: [{ issueId: other.id }] });
+    expect(app.milestones().get(simple.id).references).toBeUndefined();
+  } finally { close(); }
+});
+
+it("uses one typed graph with legacy links and draws a duplicated blocker once", async () => {
+  const { get, child, consumer, other, goal, close } = await setup();
+  const hub = Hub.open();
+  const full = vi.spyOn(Hub.prototype, "graph");
+  try {
+    hub.addCrossLink(child.identifier, other.identifier);
+    // Simulate a legacy record that predates the cross-store duplicate check.
+    hub.db.prepare(`INSERT INTO cross_links (blocker_ws, blocker_identifier, blocked_ws, blocked_identifier, type, created_at)
+      VALUES ('sdk', ?, 'app', ?, 'blocks', ?)`).run(child.identifier, consumer.identifier, new Date().toISOString());
+    const graph = await get("graph?ws=app&root=" + goal.id);
+    const blockers = graph.edges.filter((edge: { from: string; kind: string }) => edge.from === child.identifier && edge.kind === "blocks");
+    expect(blockers.map((edge: { to: string }) => edge.to).sort()).toEqual([consumer.identifier, other.identifier].sort());
+    expect(full).not.toHaveBeenCalled();
+  } finally { full.mockRestore(); hub.close(); close(); }
 });

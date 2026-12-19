@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { StatusIcon } from "@/components/task-list";
-import { addMilestoneReferences, getIssues } from "@/lib/api";
+import { addMilestoneReferences, getIssues, getMilestoneCandidate } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import type { MilestoneView } from "@/lib/types";
@@ -28,6 +28,11 @@ function Picker({ view, workspace, close }: Props & { close: () => void }) {
   const session = useSession();
   const issues = useResource(signal => getIssues({}, signal), [], () => undefined);
   const [query, setQuery] = useState("");
+  const standalone = session.mode !== "hub";
+  const ref = query.trim().toUpperCase();
+  const lookup = standalone && /^[A-Z]+-\d+(?:\+\d+)?$/.test(ref) && !ref.startsWith(session.workspaces[0]?.prefix + "-");
+  const candidate = useResource(signal => getMilestoneCandidate(workspace, ref, signal),
+    [workspace, ref], () => undefined, workspace + "/" + ref, !lookup);
   const [ws, setWs] = useState("");
   const [selected, setSelected] = useState(new Map<string, Pick>());
   const [error, setError] = useState("");
@@ -36,7 +41,8 @@ function Picker({ view, workspace, close }: Props & { close: () => void }) {
     ...view.members.map(m => workspace + "/" + m.issueId),
     ...view.references?.map(r => r.workspace + "/" + r.issueId) ?? [],
   ]);
-  const matches = (issues.data ?? []).filter(row => row.issue.identifier && !["idea", "milestone"].includes(row.issue.kind)
+  const rows = lookup && candidate.data ? [candidate.data, ...issues.data ?? []] : issues.data ?? [];
+  const matches = rows.filter(row => row.issue.identifier && !["idea", "milestone"].includes(row.issue.kind)
     && (!ws || row.workspace === ws)
     && (row.issue.identifier + " " + row.issue.title).toLowerCase().includes(query.toLowerCase().trim()))
     .sort((a, b) => b.issue.updatedAt.localeCompare(a.issue.updatedAt));
@@ -63,11 +69,11 @@ function Picker({ view, workspace, close }: Props & { close: () => void }) {
     <DialogTitle className="pr-6">Add work to {view.milestone.title}</DialogTitle>
     <DialogDescription>Add references without moving tickets or changing their status, claim or home milestone.</DialogDescription>
     <div className="flex gap-2">
-      <Input type="search" aria-label="Search tasks and epics" placeholder="Search tasks and epics" value={query} onChange={e => setQuery(e.target.value)} />
-      <select className="max-w-[40%] rounded-md border bg-surface-raised px-2 text-label" aria-label="Workspace" value={ws} onChange={e => setWs(e.target.value)}>
+      <Input type="search" aria-label="Search tasks and epics" placeholder={standalone ? "Search here or enter another workspace’s ticket number" : "Search tasks and epics"} value={query} onChange={e => setQuery(e.target.value)} />
+      {!standalone && <select className="max-w-[40%] rounded-md border bg-surface-raised px-2 text-label" aria-label="Workspace" value={ws} onChange={e => setWs(e.target.value)}>
         <option value="">All workspaces</option>
         {session.workspaces.map(w => <option key={w.slug} value={w.slug}>{w.slug}</option>)}
-      </select>
+      </select>}
     </div>
     <fieldset disabled={busy} className="max-h-[42dvh] min-w-0 overflow-y-auto rounded-lg border p-1 text-label">
       {matches.slice(0, 100).map(({ workspace: slug, issue }) => {
@@ -89,7 +95,7 @@ function Picker({ view, workspace, close }: Props & { close: () => void }) {
           </div>}
         </div>;
       })}
-      {!matches.length && <p className="p-2">{issues.error?.message ?? (issues.data ? "No matching tickets" : "Loading…")}</p>}
+      {!matches.length && <p className="p-2">{(lookup ? candidate : issues).error?.message ?? (issues.data && !(lookup && candidate.loading) ? "No matching tickets" : "Loading…")}</p>}
       {matches.length > 100 && <p className="p-2 text-caption">Showing 100 tickets. Search to narrow the list.</p>}
     </fieldset>
     {error && <p role="alert" className="text-label text-[var(--status-task-blocked)]">{error}</p>}

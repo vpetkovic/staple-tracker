@@ -78,7 +78,13 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
       const others = hub.prepare("SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id <> ? ORDER BY id").all(own);
       for (const row of others) {
         const id = String(row.id);
-        const data = readRegistered(hub, "repository_id", id, db => readEdges(db, id, !work), { openByPath });
+        const data = readRegistered(hub, "repository_id", id, (db, row) => {
+          const rows = readEdges(db, id, !work);
+          // Graphs need every node. Read them on the same connection. The
+          // milestone list can narrow the selection after seeing the edges.
+          if (!work) repos.set(id, readTickets({ db, slug: row.slug }));
+          return rows;
+        }, { openByPath });
         if (data) edges.set(id, data);
         else incomplete = true;
       }
@@ -125,7 +131,7 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
       return true;
     }
     for (const id of edges.keys()) {
-      if (work && !selected.has(id)) continue;
+      if (repos.has(id) || (work && !selected.has(id))) continue;
       if (id === own) read(store, id);
       else if (hub && !readRegistered(hub, "repository_id", id, (db, row) => read({ db, slug: row.slug }, id), { openByPath })) incomplete = true;
     }
