@@ -10,7 +10,7 @@ Any MCP client can launch `npx -y staple-cli mcp` the same way, with
 `STAPLE_AGENT` naming the agent. There is no separate MCP binary — `staple mcp`
 is the same entrypoint as the CLI.
 
-Seventy-one stdio tools. The loop they exist for:
+The usual loop with the stdio tools is
 
 `inbox` (or `next_task`) → `checkout_task` (a conflict means pick another, never
 retry; `out_of_order` means take the one it names) → `put_document` the plan and
@@ -18,11 +18,11 @@ retry; `out_of_order` means take the one it names) → `put_document` the plan a
 `events_since` to see what your completion unblocked. `cross_link` +
 `hub_overview` cover cross-repository dependencies.
 
-Every tool, by area:
+Common tools by area
 
 | Area | Tools |
 |---|---|
-| Issues and claims | `inbox`, `list_tasks`, `get_task`, `create_task`, `update_task`, `set_estimate`, `checkout_task`, `release_task`, `set_blocked_by`, `record_attempt_event` |
+| Issues and claims | `inbox`, `list_tasks`, `get_task`, `create_task`, `update_task`, `set_estimate`, `checkout_task`, `release_task`, [`link_tasks`](../docs/cli.md#choose-a-relation), `set_blocked_by`, `record_attempt_event` |
 | Comments, documents, events | `add_comment`, `list_comments`, `put_document` (`instructions` flags an instruction document), `get_document`, `events_since` |
 | Approval gates | `gate_task`, `approve_task`, `request_changes` |
 | Pickup queue | `list_queue`, `next_task`, `enqueue_task`, `dequeue_task`, `move_queue_entry`, `reorder_queue`, `prune_queue` |

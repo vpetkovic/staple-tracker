@@ -231,3 +231,18 @@ export function onPlanLensRequest(handler: (lens: "ideas" | "horizons" | "timeli
   window.addEventListener(PLAN_LENS, listener);
   return () => window.removeEventListener(PLAN_LENS, listener);
 }
+
+export type RelateRequest = {
+  workspace?: string;
+  ref?: string;
+  change?: { producer: string; type: "blocks" | "contract" | "may-affect" };
+};
+const RELATE = "staple:relate";
+export function openRelate(request: RelateRequest = {}) {
+  window.dispatchEvent(new CustomEvent(RELATE, { detail: request }));
+}
+export function onOpenRelate(handler: (request: RelateRequest) => void) {
+  const listener = (event: Event) => handler((event as CustomEvent<RelateRequest>).detail);
+  window.addEventListener(RELATE, listener);
+  return () => window.removeEventListener(RELATE, listener);
+}

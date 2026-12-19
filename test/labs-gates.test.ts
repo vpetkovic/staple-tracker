@@ -185,9 +185,9 @@ describe("the feature_off refusal", () => {
 });
 
 describe("the gate tables", () => {
-  it("ship no gates: no command, tool or route belongs to an experiment yet", () => {
+  it("gate the guided link tool on coordination", () => {
     // Read before any test in this file registers a fixture gate (tests in a file run in order).
-    expect(featureGates()).toEqual({ mcp: {}, cli: {}, http: {} });
+    expect(featureGates()).toEqual({ mcp: { link_tasks: "coordination" }, cli: {}, http: {} });
   });
 
   it("every entry names a registered flag that is not retired and declares the surface", () => {

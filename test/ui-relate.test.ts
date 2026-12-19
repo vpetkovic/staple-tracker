@@ -1,0 +1,206 @@
+/// <reference lib="dom" />
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { updateConfig } from "../src/config/file.js";
+import { Hub } from "../src/core/hub.js";
+import { initWorkspace } from "../src/core/workspace.js";
+import { startUiServer } from "../src/ui/server.js";
+import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+
+it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on desktop and phone", async () => {
+  const home = mkdtempSync(join(tmpdir(), "relate-page-"));
+  process.env.STAPLE_HOME = home;
+  updateConfig(home, { labs: { unifiedWorkflow: true } });
+  const app = initWorkspace({ global: true, slug: "app" }).store;
+  const sdk = initWorkspace({ global: true, slug: "sdk" }).store;
+  for (const store of [app, sdk]) store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const task = app.createIssue({ title: "Ship the app" });
+  const other = app.createIssue({ title: "Review fonts" });
+  const api = sdk.createIssue({ title: "Publish SDK" });
+  const goal = sdk.createIssue({ title: "Release", kind: "milestone", acceptanceCriteria: ["Works offline"] });
+  sdk.milestones().addMember(goal.id, task.identifier, {}, "sam");
+  const ui = startUiServer({ port: 0, hub: true });
+  await once(ui.server, "listening");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(6000);
+    const open = async (ref: string) => {
+      await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + ref + "&token=" + ui.token);
+      await page.getByText("Connections", { exact: true }).click();
+    };
+    await open(task.identifier);
+    const dialog = page.getByRole("dialog", { name: "Relate", exact: true });
+    const launch = () => page.getByRole("button", { name: "Relate", exact: true }).click();
+    const save = async () => {
+      await dialog.getByRole("button", { name: "Relate", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+    };
+    await page.keyboard.press("r");
+    await dialog.getByRole("radio").first().waitFor();
+    expect(await dialog.getByRole("radio").count()).toBe(4);
+    expect(await dialog.getByText("Related", { exact: true }).count()).toBe(0);
+    await page.keyboard.press("2");
+    expect(await dialog.getByRole("radio", { name: /Contract/ }).isChecked()).toBe(true);
+    await dialog.getByRole("button", { name: /Publish SDK/ }).click();
+    await dialog.getByText(/Not agreed yet/).first().waitFor();
+    await save();
+    await page.getByRole("region", { name: "Uses", exact: true }).getByText("Publish SDK", { exact: true }).waitFor();
+    expect(await page.getByRole("region", { name: "Waiting on" }).count()).toBe(0);
+    await page.getByText("Waiting for a contract agreement", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Show map", exact: true }).click();
+    const map = page.locator('[data-graph-scope="ticket"]');
+    await map.locator(".react-flow__node").filter({ hasText: "Publish SDK" }).waitFor();
+    await page.getByRole("button", { name: "Hide map", exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await launch();
+    await dialog.getByRole("radio", { name: /Verified with/ }).check();
+    await dialog.getByRole("button", { name: /Works offline/ }).click();
+    expect(await dialog.getByRole("button", { name: "Swap" }).count()).toBe(0);
+    expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await save();
+    await page.getByRole("region", { name: "Verified with" }).getByText("Works offline", { exact: true }).waitFor();
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ issueId: task.id }]);
+    await page.getByRole("button", { name: "Show map", exact: true }).click();
+    const pill = map.locator(".react-flow__node-checkpoint");
+    await pill.waitFor();
+    await expect.poll(() => pill.evaluate(node =>
+      node.getBoundingClientRect().right <= node.closest(".react-flow")!.getBoundingClientRect().right),
+      { timeout: 3000 }).toBe(true);
+    await page.getByRole("button", { name: "Hide map", exact: true }).click();
+    await launch();
+    await dialog.getByRole("radio", { name: /May affect/ }).check();
+    await dialog.getByRole("button", { name: /Review fonts/ }).click();
+    await dialog.getByRole("button", { name: "Swap" }).click();
+    await save();
+    await page.getByRole("region", { name: "May affect", exact: true }).getByText("Review fonts", { exact: true }).waitFor();
+    const menu = async (name: string, action: string) => {
+      await page.getByRole("button", { name: "Actions for " + name, exact: true }).click();
+      await page.getByRole("menuitem", { name: action }).click();
+    };
+    await menu("checkpoint 1", "Remove relation");
+    await page.getByRole("region", { name: "Verified with" }).waitFor({ state: "hidden" });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toBeUndefined();
+    await menu(other.identifier, "Change relation");
+    await dialog.getByRole("radio", { name: /Blocks/ }).check();
+    await dialog.getByRole("button", { name: "Change to Blocks" }).click();
+    await page.getByRole("region", { name: "Holding up" }).getByText("Review fonts").waitFor();
+    await launch();
+    await dialog.getByRole("button", { name: /Review fonts/ }).click();
+    await dialog.getByRole("alert").filter({ hasText: /cycle|loop/i }).waitFor();
+    expect(await dialog.getByRole("button", { name: "Relate", exact: true }).isDisabled()).toBe(true);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await open(other.identifier);
+    await page.getByRole("region", { name: "Waiting on" }).getByText("Ship the app").waitFor();
+    await launch();
+    await dialog.getByRole("radio", { name: /May affect/ }).check();
+    await dialog.getByRole("button", { name: /Ship the app/ }).click();
+    await dialog.getByRole("button", { name: "Change to May affect" }).click();
+    await page.getByRole("region", { name: "May be affected by" }).waitFor();
+    await launch();
+    expect(await dialog.getByRole("radio", { name: /Verified with/ }).isDisabled()).toBe(true);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await menu(task.identifier, "Remove relation");
+    await page.getByRole("region", { name: "May be affected by" }).waitFor({ state: "hidden" });
+    await launch();
+    await dialog.getByRole("radio", { name: /Contract/ }).check();
+    await dialog.getByRole("button", { name: /Publish SDK/ }).click();
+    await dialog.getByRole("button", { name: "Agree contract" }).click();
+    const agreement = page.locator("[data-source-dialog]");
+    await agreement.getByRole("button", { name: "Manual" }).click();
+    await agreement.getByRole("button", { name: "Agree", exact: true }).click();
+    await dialog.getByText(/Agreed. This contract/).waitFor();
+    await save();
+    await page.getByRole("region", { name: "Uses", exact: true }).getByText(/Agreed.*Manual/).waitFor();
+    app.setSetting("labs.coordination", false, "sam", { via: "settings" });
+    await open(task.identifier);
+    await page.getByRole("region", { name: "Uses", exact: true }).waitFor();
+    expect(await page.getByRole("button", { name: "Relate", exact: true }).count()).toBe(0);
+  } finally {
+    await browser.close();
+    ui.close();
+    app.db.close();
+    sdk.db.close();
+    delete process.env.STAPLE_HOME;
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 45_000);
+
+it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
+  "milestone selection", "unavailable blocker", "producer Labs off", "shortcut while a popover is open",
+])("handles %s in Connections", async scenario => {
+  const home = mkdtempSync(join(tmpdir(), "relate-guard-"));
+  process.env.STAPLE_HOME = home;
+  updateConfig(home, { labs: { unifiedWorkflow: true } });
+  const app = initWorkspace({ global: true, slug: "app" }).store;
+  const sdk = initWorkspace({ global: true, slug: "sdk" }).store;
+  app.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const task = app.createIssue({ title: "Ship app" });
+  const producer = sdk.createIssue({ title: "Publish API" });
+  const goal = app.createIssue({ title: "Release", kind: "milestone" });
+  if (scenario === "unavailable blocker") {
+    app.relation("set", { type: "blocks", producer: producer.identifier, consumer: task.id });
+    const hub = Hub.open();
+    try { hub.unregister("sdk"); } finally { hub.close(); }
+  }
+  const ui = startUiServer({ port: 0, hub: true });
+  await once(ui.server, "listening");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const ref = scenario === "milestone selection" ? goal.identifier : task.identifier;
+    await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + ref + "&token=" + ui.token);
+    await page.getByText("Connections", { exact: true }).click();
+    const launch = page.getByRole("button", { name: "Relate", exact: true });
+    const dialog = page.locator("[data-relate]");
+    if (scenario === "milestone selection") {
+      await page.getByRole("button", { name: "Show map", exact: true }).or(page.getByText("This task stands on its own")).first().waitFor();
+      expect.soft(await launch.count()).toBe(0);
+      await page.keyboard.press("r");
+      await dialog.getByRole("button", { name: /Ship app/ }).click();
+      await dialog.getByRole("button", { name: "Change", exact: true }).click();
+      await dialog.getByLabel("This ticket", { exact: true }).waitFor();
+    } else if (scenario === "unavailable blocker") {
+      const waiting = page.getByRole("region", { name: "Waiting on" });
+      await waiting.getByText(/Not on this computer/).waitFor();
+      await waiting.getByRole("button", { name: "Actions for " + producer.identifier }).click();
+      expect(await page.getByRole("menuitem").allTextContents()).toEqual(["Remove relation"]);
+      await page.getByRole("menuitem", { name: "Remove relation" }).click();
+      await waiting.waitFor({ state: "hidden" });
+      expect(app.checkoutIssue(task.id, "bot").checkoutAgent).toBe("bot");
+    } else if (scenario === "producer Labs off") {
+      await launch.click();
+      await dialog.getByRole("radio", { name: /Contract/ }).check();
+      await dialog.getByRole("button", { name: /Publish API/ }).click();
+      await dialog.getByText(/Not agreed yet/).waitFor();
+      expect(await dialog.getByRole("button", { name: "Agree contract" }).count()).toBe(0);
+    } else {
+      await launch.waitFor();
+      // The detail drawer is itself a dialog. Only an additional surface should consume R.
+      const prevented = await page.evaluate(() => {
+        const popover = document.createElement("div");
+        popover.dataset.slot = "popover-content";
+        document.body.append(popover);
+        const event = new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true });
+        popover.dispatchEvent(event);
+        popover.remove();
+        return event.defaultPrevented;
+      });
+      expect(prevented).toBe(false);
+      await page.keyboard.press("r");
+      await dialog.waitFor();
+    }
+  } finally {
+    await browser.close();
+    ui.close();
+    app.db.close();
+    sdk.db.close();
+    delete process.env.STAPLE_HOME;
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);

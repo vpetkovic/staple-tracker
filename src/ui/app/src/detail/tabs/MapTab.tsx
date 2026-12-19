@@ -10,6 +10,10 @@
  * while the experiment is on (`tabs/registry.ts`); the record page that hosts it belongs to the
  * page itself.
  */
+import { labEnabled } from "@/lib/labs";
+import { openRelate } from "@/lib/shell-events";
+import { Button } from "@/components/ui/button";
+import { Plus } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { getScopedGraph } from "@/lib/api";
@@ -72,6 +76,9 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
 
   return (
     <div className="staple-map-canvas tab-fade-in flex w-full flex-col gap-1" data-graph-scope={resource.data?.scope.kind ?? "loading"}>
+      {labEnabled(session.labs, "coordination", workspace) && (
+        <Button variant="outline" size="sm" className="self-end" onClick={() => openRelate()}><Plus aria-hidden />Relate</Button>
+      )}
       {laned && laned.lanes.length > 0 ? (
         <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
           Lanes

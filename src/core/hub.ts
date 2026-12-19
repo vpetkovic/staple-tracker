@@ -204,6 +204,8 @@ export interface CrossBlockerState {
  * agent-context test), and that payload stays exactly as it was.
  */
 export interface CrossBlockerDetail extends CrossBlockerState {
+  /** Portable blocker identity for the Connections menu, even when the producer is offline. */
+  relationId?: string;
   /** Null when the blocker's workspace file is not on this machine. */
   title: string | null;
   /**

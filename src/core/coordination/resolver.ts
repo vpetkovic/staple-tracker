@@ -28,10 +28,12 @@ export interface ContractHold {
 
 type CrossRow = CrossBlockerDetail & { resolvedAt: string | null };
 type Edge = {
-  consumer: string; target: string; repository: string | null;
+  relationId: string | null; consumer: string; target: string; repository: string | null;
   producer: string; identifier: string; type: "blocks" | "contract";
 };
 type Options = {
+  /** Only interactive detail rows need the saved edge identity for their menus. */
+  includeRelationIds?: boolean;
   ids?: string[];
   target?: string;
   home?: string;
@@ -122,10 +124,10 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
   const selected = options.ids ? JSON.stringify(options.ids) : null;
   const filter = (column: string) => selected ? " AND " + column + " IN (SELECT value FROM json_each(?))" : "";
   // Local hard blockers already have a batched index and an atomic checkout guard.
-  const edges = stmt(store.db, `SELECT r.blocked_id AS consumer, '' AS target, NULL AS repository,
+  const edges = stmt(store.db, `SELECT NULL AS relationId, r.blocked_id AS consumer, '' AS target, NULL AS repository,
       r.blocker_id AS producer, i.identifier AS identifier, r.type
     FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.type='contract'${filter("r.blocked_id")}
-    UNION ALL SELECT r.local_issue_id, i.identifier, r.other_repository_id, r.other_issue_id, r.other_identifier, r.type
+    UNION ALL SELECT r.id, r.local_issue_id, i.identifier, r.other_repository_id, r.other_issue_id, r.other_identifier, r.type
     FROM foreign_relations r JOIN issues i ON i.id=r.local_issue_id
     WHERE r.type IN ${options.contractsOnly ? "('contract')" : startGateSql}${filter("r.local_issue_id")} ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[];
 
@@ -178,6 +180,7 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
           // Sync can bring a portable link to a machine that already has the same legacy link.
           const duplicate = !row.unresolvable && rows.some(other =>
             !other.unresolvable && other.workspace === row.workspace && other.identifier === row.identifier);
+          if (options.includeRelationIds && edge.relationId) row.relationId = edge.relationId;
           if (!duplicate) rows.push(row);
           crossBlockers.set(edge.target, rows);
         }

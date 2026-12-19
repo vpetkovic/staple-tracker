@@ -55,11 +55,10 @@ export interface FeatureOffDetail {
  * its word (the whole command: its options may precede a subcommand, and some run a default
  * one, so a subcommand cannot be told apart before it parses; `start` and `ui` are read as
  * `checkout` and `open`), an HTTP route by its path (every method). Each names a real tool,
- * command or route (`test/contract-labs-gates.test.ts` checks every entry against them). None in this
- * build. An adopter adds its flag to the registry and its surfaces here.
+ * command or route (`test/contract-labs-gates.test.ts` checks every entry against them). Add a flag to the registry and its surfaces here.
  */
 const gatedBy: Record<GateSurface, Record<string, string>> = {
-  mcp: {},
+  mcp: { link_tasks: "coordination" },
   cli: {},
   http: {},
 };

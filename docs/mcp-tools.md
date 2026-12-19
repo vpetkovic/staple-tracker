@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 110 tools, grouped the same way as the
+type for the same thing. The server offers 111 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -73,6 +73,7 @@ epic.
 
 | Tool | What it does | CLI | Writes |
 |---|---|---|---|
+| `link_tasks` | [Relate tickets by effect](cli.md#choose-a-relation) or verify a ticket at a checkpoint | `staple link --type` | except `check` |
 | `set_blocked_by` | Replace a ticket's blockers | `staple blocked-by` | yes |
 | `gate_task` | Hold an epic for a person's review | `staple gate` | yes |
 | `approve_task` | Release a held epic, or some of its tickets | `staple approve` | yes |

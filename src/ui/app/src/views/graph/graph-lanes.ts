@@ -23,6 +23,8 @@ export interface CanvasLane {
 }
 
 export interface CanvasCheckpoint {
+  /** Ticket maps can show checkpoints from several milestones at once. */
+  displayPosition?: number;
   position: number;
   text: string;
   status: "met" | "reverify" | "unmet";
@@ -160,7 +162,7 @@ export function arrangeInLanes<N extends Node>(nodes: readonly N[], spec: Canvas
         id: checkpointNodeId(checkpoint.position),
         type: "checkpoint",
         position: { x: maxX + shift + COLUMN_GAP, y: start + HEADING_H + index * (PILL_H + PILL_GAP) },
-        data: { position: checkpoint.position, text: checkpoint.text, status: checkpoint.status },
+        data: { position: checkpoint.displayPosition ?? checkpoint.position, text: checkpoint.text, status: checkpoint.status },
         width: PILL_W,
         height: PILL_H,
         draggable: false,

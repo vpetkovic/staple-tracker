@@ -63,10 +63,10 @@ import {
   type SavedFilter,
   type SavedFilterChange,
 } from "@/lib/saved-filters";
-import { currentWorkspace, navigateTo, useSession, viewLabel, type Selection } from "@/lib/session";
-import { useLabs } from "@/lib/labs";
+import { selectionTarget, currentWorkspace, navigateTo, useSession, viewLabel, type Selection } from "@/lib/session";
+import { labEnabled, useLabs } from "@/lib/labs";
 import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
-import { openAllWorkspacesDoor, openCreateIssue, openLinkExternal, openProjectDialog, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
+import { openAllWorkspacesDoor, openCreateIssue, openLinkExternal, openProjectDialog, openRelate, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
 import { openFeaturesLens } from "@/lib/features-lens";
 import { openRecordPage } from "@/lib/record-page";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
@@ -171,6 +171,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       orderCommands(
         buildCommands({
           planningEnabled: session.planningEnabled,
+          coordination: labEnabled(session.labs, "coordination", selected?.workspace ?? session.ws),
           // Only while it is on: off, the context is exactly what it was.
           ...(unified ? { unified, projects: session.projects.data ?? [] } : {}),
           hiddenViews,
@@ -208,6 +209,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       planRecord,
       session.planningEnabled,
       unified,
+      session.labs,
       session.projects.data,
       hiddenViews,
       session.view,
@@ -385,6 +387,10 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           // Closed first, as for Settings: the dialog that opens owns the focus.
           close();
           openProjectDialog(next.request);
+          return;
+        case "relate":
+          close();
+          openRelate(selected ? { workspace: selected.workspace, ref: selectionTarget(selected) } : {});
           return;
         case "create":
           // Closed first: the create dialog that opens owns the focus.

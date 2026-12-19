@@ -122,7 +122,7 @@ function Producer({ detail, view }: Props) {
   );
 }
 
-function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode; close: () => void }) {
+export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode; close: () => void }) {
   const session = useSession();
   const list = useId();
   const def = view.source?.definition;

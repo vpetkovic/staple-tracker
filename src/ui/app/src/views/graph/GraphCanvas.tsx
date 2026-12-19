@@ -248,7 +248,7 @@ function VerifiedWithList({ lanes, present }: { lanes: CanvasLanes; present: Rea
           const checkpoint = lanes.checkpoints.find((candidate) => candidate.position === edge.checkpoint);
           return (
             <li key={`${edge.from}:${edge.checkpoint}`} className="border-b px-3 py-1.5 text-label last:border-b-0">
-              <span className="font-mono text-caption text-text-tertiary">{edge.from}</span> is verified with checkpoint {edge.checkpoint}
+              <span className="font-mono text-caption text-text-tertiary">{edge.from}</span> is verified with checkpoint {checkpoint?.displayPosition ?? edge.checkpoint}
               {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
             </li>
           );
@@ -1412,9 +1412,11 @@ export function GraphCanvas({
           // Only on the first arrangement: re-fitting after every poll would yank the
           // viewport out from under someone who had zoomed in on a corner.
           // A canvas inside another page frames itself (FitOnShape).
-          fitView={tasks && fitOnArrival}
+          fitView={ticket || (tasks && fitOnArrival)}
           // A phone frames the first screen of the graph at a readable zoom — phone-fit.ts.
-          fitViewOptions={fitOptions}
+          // The ticket map includes checkpoint pills outside the task layout.
+          // Frame them on mount, including when the nodes arrive with fixed dimensions.
+          fitViewOptions={ticket ? { padding: 0.16, maxZoom: 1 } : fitOptions}
         >
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />

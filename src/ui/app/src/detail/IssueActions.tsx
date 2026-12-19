@@ -12,6 +12,8 @@
  * The pieces sit in different places per layout (header, phone top bar, phone bottom bar), so
  * they share one controller from `useIssueActions`: one busy latch and one refusal.
  */
+import { labEnabled } from "@/lib/labs";
+import { openRelate } from "@/lib/shell-events";
 import { Check, ChevronDown, Copy, Ellipsis, GitFork, Hand, LogOut, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { StatusIcon } from "@/components/task-list";
@@ -426,6 +428,13 @@ export function OverflowMenu({
           );
         })}
         {items.length > 0 ? <DropdownMenuSeparator /> : null}
+        {session && unifiedWorkflowOn(session.labs) && labEnabled(session.labs, "coordination", detail.workspace) &&
+          detail.issue.kind !== "milestone" && detail.issue.kind !== "idea" && (
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => {
+            handingFocus.current = true;
+            openRelate({ workspace: detail.workspace, ref: detail.issue.id });
+          }}>Relate to</DropdownMenuItem>
+        )}
         {showOnMap ? (
           <DropdownMenuItem data-action="show-on-map" className={MENU_ITEM} onSelect={() => showOnMap(detail.workspace, detail.issue.identifier)}>
             <GitFork aria-hidden />

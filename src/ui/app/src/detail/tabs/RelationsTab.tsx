@@ -13,7 +13,7 @@
  * (../relation-stats.ts, pinned by a test). The canvas is still here, unchanged, behind
  * "Show map".
  *
- * The lists come straight off `IssueDetail` (ancestors, children, blockedBy, blocks,
+ * The original lists come straight off `IssueDetail` (ancestors, children, blockedBy, blocks,
  * crossBlockers), so they render with the detail and never wait on a second request. The
  * graph is fetched for the map and for the one figure only the graph knows — how much
  * more is waiting further up the chain.
@@ -34,7 +34,9 @@
  * Where they go:            views/graph/graph-layout.ts    (compoundLayout, unchanged)
  * What the summary says:    detail/relation-stats.ts       (pure, tested)
  */
-import { AgreeContract } from "../SourceCard";
+import { ConnectionGroups, LinkMenu, RelationActions } from "@/components/relate/ConnectionGroups";
+import { connectionMap } from "@/components/relate/connection-map";
+import { LineSample } from "@/components/relate/LineSample";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
@@ -46,7 +48,7 @@ import {
 } from "@xyflow/react";
 import { ChevronRight, CircleCheck, EyeOff, Map as MapIcon, Network, OctagonAlert } from "lucide-react";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
-import { getGraph } from "@/lib/api";
+import { getGraph, getConnections, type Connections } from "@/lib/api";
 import { buildLineageIndex, lineageFrom, type Lineage } from "@/lib/graph-lineage";
 import { relationContext, type RelationContext } from "@/lib/relation-context";
 import { useSession } from "@/lib/session";
@@ -275,6 +277,7 @@ function RelationCanvas({
 
 /** One task, as a row you can tap: its status glyph, its title, and its status in words. */
 function TaskRow({
+  menu,
   identifier,
   title,
   status,
@@ -284,6 +287,7 @@ function TaskRow({
   identifier: string;
   title: string;
   status: string;
+  menu?: React.ReactNode;
   onOpen?: () => void;
   /** Quiet words after the status, e.g. the workspace a cross-workspace task lives in. */
   note?: string;
@@ -301,9 +305,9 @@ function TaskRow({
       {onOpen ? <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" /> : null}
     </>
   );
-  const row = "flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left";
+  const row = "flex min-h-11 min-w-0 w-full items-center gap-3 px-3 py-2 text-left";
   return (
-    <li className="border-b border-border last:border-b-0">
+    <li className="flex items-center border-b border-border last:border-b-0">
       {onOpen ? (
         <button
           type="button"
@@ -318,14 +322,17 @@ function TaskRow({
           {inner}
         </div>
       )}
+      {menu}
     </li>
   );
 }
 
 function Group({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+  const unified = useUnifiedWorkflow();
   return (
     <section aria-label={title}>
-      <SectionHeading action={action}>{title}</SectionHeading>
+      <SectionHeading action={action}>{unified && (title === "Waiting on" || title === "Holding up")
+        ? <span className="flex items-center gap-2"><LineSample type="blocks" />{title}</span> : title}</SectionHeading>
       <ul className="overflow-hidden rounded-xl border border-border bg-surface-raised">{children}</ul>
     </section>
   );
@@ -360,13 +367,15 @@ function Progress({ done, total }: { done: number; total: number }) {
  * A blocker in another workspace, as /api/issue sends it: the hub adds the title for the
  * detail (additive, so an older server simply leaves it out and the row falls back to the id).
  */
-type TitledCrossBlocker = CrossBlocker & { title?: string | null; missing?: "workspace" | "task" | null };
+type TitledCrossBlocker = CrossBlocker & { relationId?: string; title?: string | null; missing?: "workspace" | "task" | null };
 
 /**
  * A blocker this computer cannot read: no status glyph (there is no status to show), the
  * agreed sentence, and what the person can do. Not a button: there is nothing to open.
  */
-function UnreachableRow({ blocker, knownWorkspaces }: { blocker: TitledCrossBlocker; knownWorkspaces: readonly string[] }) {
+function UnreachableRow({ blocker, knownWorkspaces, menu }: {
+  blocker: TitledCrossBlocker; knownWorkspaces: readonly string[]; menu?: React.ReactNode;
+}) {
   const words = unreachableWords(blocker, knownWorkspaces)!;
   return (
     <li className="border-b border-border last:border-b-0" data-unreachable={words.kind}>
@@ -376,33 +385,43 @@ function UnreachableRow({ blocker, knownWorkspaces }: { blocker: TitledCrossBloc
           <span className="block text-body text-foreground [overflow-wrap:anywhere]">{words.headline}</span>
           <span className="block text-caption text-text-secondary">{words.advice}</span>
         </span>
+        {menu}
       </div>
     </li>
   );
 }
 
-function Summary({ detail, graph }: { detail: IssueDetail; graph: Graph | undefined }) {
+function Summary({ detail, graph, links }: { detail: IssueDetail; links?: Connections; graph: Graph | undefined }) {
   const context = useMemo(
     () => (graph ? relationContext(graph, detail.issue.identifier) : null),
     [graph, detail.issue.identifier],
   );
   const stats = useMemo(() => {
+    const foreign = (link: Connections["incoming"][number]) => link.workspace !== detail.workspace;
+    const outgoing = links?.outgoing.filter(foreign) ?? [];
     const direct = directCounts({
       ancestors: detail.ancestors.length,
       children: detail.children,
       blockedBy: detail.blockedBy,
-      blocks: detail.blocks.length,
+      blocks: detail.blocks.length + outgoing.filter(link => link.type === "blocks").length,
       crossBlockers: detail.crossBlockers,
       isResolved: isResolvedStatus,
     });
+    direct.crossEdges += outgoing.length + (links?.incoming.filter(link => link.type !== "blocks" && foreign(link)).length ?? 0)
+      + (links?.checkpoints.filter(cp => cp.linked && cp.workspace !== detail.workspace).length ?? 0);
     // Only the graph knows the transitive pile; it adds to the direct figure, never replaces it.
     const further = context?.found ? Math.max(0, context.counts.blockedByTotal - context.counts.blockedByDirect) : 0;
     return relationStats({ ...direct, blockedByTotal: direct.blockedByDirect + further });
-  }, [detail, context]);
+  }, [detail, context, links]);
 
   // Sub-task progress is said once, beside the Sub-tasks list, not twice.
-  const [lead, ...rest] = stats.filter((stat) => stat.key !== "children");
-  if (!lead) return null;
+  const usedBy = links?.outgoing.some(link => link.type === "contract");
+  const [primary, ...rest] = stats.filter(stat => stat.key !== "children" &&
+    !(stat.key === "blocks" && usedBy && !detail.blocks.length && !links?.outgoing.some(link => link.type === "blocks")));
+  if (!primary) return null;
+  const waiting = detail.coordination?.dependencies === "Waiting" && detail.coordination.contracts.length && !detail.issue.checkoutAgent;
+  const lead = waiting ? { blocked: true, text: primary.blocked
+    ? primary.text + " and a contract agreement" : "Waiting for a contract agreement" } : primary;
   const LeadIcon = lead.blocked ? OctagonAlert : CircleCheck;
   return (
     <div className="space-y-1" data-testid="relations-summary">
@@ -422,14 +441,15 @@ function Summary({ detail, graph }: { detail: IssueDetail; graph: Graph | undefi
   );
 }
 
-function RelationMap({ graph, focus }: { graph: Graph; focus: string }) {
+function RelationMap({ graph, focus, links }: { graph: Graph; focus: string; links?: Connections }) {
   const session = useSession();
   const unified = useUnifiedWorkflow();
   const context = useMemo(() => relationContext(graph, focus), [graph, focus]);
-  if (!context.found || !context.hasRelations) {
+  const map = useMemo(() => connectionMap(context, graph, focus, links), [context, graph, focus, links]);
+  if (!context.found || (!context.hasRelations && !map.graph.edges.length && !map.lanes)) {
     return <p className="px-1 py-4 text-body text-text-secondary">There is nothing to draw on the map for this task.</p>;
   }
-  if (unified) return <UnifiedRelationMap context={context} focus={focus} />;
+  if (unified) return <UnifiedRelationMap context={context} focus={focus} map={map} />;
   return (
     <div className="staple-relations-canvas tab-fade-in w-full overflow-hidden rounded-xl border border-border bg-card">
       {/*
@@ -451,14 +471,9 @@ const NO_HIDDEN: ReadonlySet<string> = new Set();
  * component (views/graph/GraphCanvas.tsx) in its grammar, with its legend and List alternative,
  * fitted round the ticket and never dragged. Its open blockers keep their tint.
  */
-function UnifiedRelationMap({ context, focus }: { context: RelationContext; focus: string }) {
-  const graph = useMemo<Graph>(
-    () => ({
-      nodes: context.graph.nodes,
-      edges: context.graph.edges.filter((edge) => edge.kind === "blocks").map(({ from, to, cross }) => ({ from, to, cross, kind: "blocks" as const })),
-    }),
-    [context],
-  );
+function UnifiedRelationMap({ context, focus, map }: {
+  context: RelationContext; focus: string; map: ReturnType<typeof connectionMap>;
+}) {
   const unresolved = useMemo(() => new Set(context.unresolvedBlockers), [context]);
   const scope = useMemo(() => ({ kind: "ticket" as const, focus }), [focus]);
   const classNameFor = useCallback(
@@ -468,7 +483,7 @@ function UnifiedRelationMap({ context, focus }: { context: RelationContext; focu
   return (
     <div className="staple-relations-canvas tab-fade-in flex w-full flex-col gap-1" data-graph-scope="ticket">
       <ReactFlowProvider key={focus}>
-        <GraphCanvas graph={graph} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" classNameFor={classNameFor} />
+        <GraphCanvas graph={map.graph} lanes={map.lanes} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" classNameFor={classNameFor} />
       </ReactFlowProvider>
     </div>
   );
@@ -477,7 +492,7 @@ function UnifiedRelationMap({ context, focus }: { context: RelationContext; focu
 /**
  * The tab fetches its OWN graph, the way AnalyticsTab reads its own numbers off the
  * detail: `/api/graph` is not on `IssueDetail` and putting it there would make every
- * other tab pay for this one. `session.version` enrols the fetch in the fingerprint poll,
+ * other tab pay for this one. The one-hop typed links use /api/connections. `session.version` enrols the fetch in the fingerprint poll,
  * so a dependency an agent adds in another terminal shows up here within ~1.5s.
  *
  * Node ids in BOTH producers are identifiers (`hub.graph()` sets `id: issue.identifier`),
@@ -486,7 +501,24 @@ function UnifiedRelationMap({ context, focus }: { context: RelationContext; focu
 export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
   const session = useSession();
   const [showMap, setShowMap] = useState(false);
+  const unified = useUnifiedWorkflow();
+  const id = detail.issue.id;
+  const connections = useResource(signal => getConnections(workspace, id, signal),
+    [workspace, id, session.version, unified], onAuthError, workspace + "/" + id, !unified);
+  const links = unified ? connections.data : undefined;
+  const foreignDependents = links?.outgoing.filter(row => row.type === "blocks" && row.workspace !== workspace) ?? [];
+  const hasLinks = links && (links.outgoing.length || links.incoming.length || links.checkpoints.some(cp => cp.linked));
 
+  function portableMenu(blocker: TitledCrossBlocker) {
+    if (!blocker.relationId) return null;
+    const link = links?.incoming.find(item => item.type === "blocks" && item.relationId === blocker.relationId);
+    return link && <LinkMenu detail={detail} link={link} />;
+  }
+  function localMenu(identifier: string, reverse: boolean) {
+    const link = links?.[reverse ? "outgoing" : "incoming"].find(item =>
+      item.type === "blocks" && item.identifier === identifier && item.workspace === workspace);
+    return link && <LinkMenu detail={detail} link={link} reverse={reverse} />;
+  }
   const open = (identifier: string, ws: string = workspace) => session.open(ws, identifier);
   const parent = detail.ancestors.at(-1);
   const doneChildren = detail.children.filter((child) => isResolvedStatus(child.status)).length;
@@ -497,6 +529,7 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
   const foundIn = detail.foundIn ?? null;
   const findings = detail.findings ?? [];
   const nothing =
+    !hasLinks &&
     !parent &&
     !milestone &&
     !foundIn &&
@@ -519,18 +552,19 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
   if (nothing) {
     return (
       <div className="w-full max-w-readable">
-        <AgreeContract key={detail.issue.id} detail={detail} />
+        <RelationActions detail={detail} />
+        {unified && connections.error ? <ErrorState error={connections.error} /> : unified && connections.loading ? <LoadingState rows={2} /> :
         <EmptyState size="pane" icon={Network} title="This task stands on its own">
           It has no parent, no sub-tasks, and nothing it waits on or holds up.
-        </EmptyState>
+        </EmptyState>}
       </div>
     );
   }
 
   return (
     <div className="w-full max-w-readable space-y-5">
-      <AgreeContract key={detail.issue.id} detail={detail} />
-      <Summary detail={detail} graph={resource.data} />
+      <RelationActions detail={detail} />
+      <Summary detail={detail} graph={resource.data} links={links} />
 
       {parent || milestone ? (
         <Group title="Part of">
@@ -606,23 +640,26 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
               identifier={ref.identifier}
               title={ref.title}
               status={ref.status}
+              menu={localMenu(ref.identifier, false)}
               onOpen={() => open(ref.identifier, detail.workspace)}
             />
           ))}
           {(detail.crossBlockers as TitledCrossBlocker[]).map((blocker) =>
             blocker.unresolvable ? (
               <UnreachableRow
-                key={`${blocker.workspace}:${blocker.identifier}`}
+                key={blocker.relationId ?? `${blocker.workspace}:${blocker.identifier}`}
                 blocker={blocker}
+                menu={portableMenu(blocker)}
                 knownWorkspaces={session.workspaces.map((ws) => ws.slug)}
               />
             ) : (
               <TaskRow
-                key={`${blocker.workspace}:${blocker.identifier}`}
+                key={blocker.relationId ?? `${blocker.workspace}:${blocker.identifier}`}
                 identifier={blocker.identifier}
                 title={blocker.title?.trim() || blocker.identifier}
                 status={blocker.status ?? (blocker.resolved ? "done" : "todo")}
                 note={`in ${blocker.workspace}`}
+                menu={portableMenu(blocker)}
                 onOpen={session.mode === "hub" ? () => open(blocker.identifier, blocker.workspace) : undefined}
               />
             ),
@@ -630,14 +667,23 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
         </Group>
       ) : null}
 
-      {detail.blocks.length > 0 ? (
+      {unified && connections.error && <ErrorState error={connections.error} />}
+      {links && <ConnectionGroups key={id} detail={detail} links={links} />}
+      {detail.blocks.length > 0 || foreignDependents.length > 0 ? (
         <Group title="Holding up">
+          {foreignDependents.map(link => (
+            <TaskRow key={link.workspace + "/" + link.issueId} identifier={link.identifier} title={link.title ?? link.identifier}
+              status={link.status ?? "todo"} note={link.workspace ?? undefined}
+              menu={<LinkMenu detail={detail} link={link} reverse />}
+              onOpen={session.mode === "hub" ? () => open(link.issueId, link.workspace!) : undefined} />
+          ))}
           {detail.blocks.map((ref) => (
             <TaskRow
               key={ref.identifier}
               identifier={ref.identifier}
               title={ref.title}
               status={ref.status}
+              menu={localMenu(ref.identifier, true)}
               onOpen={() => open(ref.identifier, detail.workspace)}
             />
           ))}
@@ -660,7 +706,7 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
           ) : resource.data === undefined ? (
             <LoadingState rows={2} />
           ) : (
-            <RelationMap graph={resource.data} focus={detail.issue.identifier} />
+            <RelationMap graph={resource.data} focus={detail.issue.identifier} links={links} />
           )
         ) : null}
       </section>
