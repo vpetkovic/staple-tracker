@@ -102,6 +102,7 @@ it.each([true, false])("draws a foreign stream, its descendants, one-hop typed e
     const ticket = await get("graph?ws=app&root=" + consumer.identifier);
     expect(ticket.edges).toContainEqual({ from: producer.identifier, to: consumer.identifier, cross: true, kind: "contract" });
     expect(ticket.nodes.map((n: { id: string }) => n.id)).not.toContain(other.identifier);
+    expect(ticket.edges).not.toContainEqual(expect.objectContaining({ to: other.identifier }));
   } finally { close(); }
 });
 
@@ -175,7 +176,7 @@ it("checks the batch revision and every picked identity before committing refere
     const prior = sdk.getIssue(producer.id);
     const picks = [{ ref: other.identifier, issueId: other.id }, { ref: producer.identifier, issueId: producer.id, stream: "Library" }];
     expect(() => ms.addReferences(simple.id, picks, rev + 1, "sam")).toThrow(/revision/);
-    expect(() => ms.addReferences(simple.id, [picks[0], { ...picks[1], issueId: other.id }], rev, "sam")).toThrow(/changed/);
+    expect(() => ms.addReferences(simple.id, [picks[0], { ref: producer.identifier, issueId: other.id }], rev, "sam")).toThrow(/changed/);
     expect(ms.get(simple.id).references).toBeUndefined();
     expect(ms.get(simple.id).revision).toBe(rev);
     const updated = ms.addReferences(simple.id, picks, rev, "sam");
