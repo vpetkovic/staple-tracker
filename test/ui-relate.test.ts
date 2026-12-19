@@ -64,6 +64,13 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
     await save();
     await page.getByRole("region", { name: "Verified with" }).getByText("Works offline", { exact: true }).waitFor();
     expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ issueId: task.id }]);
+    await page.getByRole("button", { name: "Show map", exact: true }).click();
+    const pill = map.locator(".react-flow__node-checkpoint");
+    await pill.waitFor();
+    await expect.poll(() => pill.evaluate(node =>
+      node.getBoundingClientRect().right <= node.closest(".react-flow")!.getBoundingClientRect().right),
+      { timeout: 3000 }).toBe(true);
+    await page.getByRole("button", { name: "Hide map", exact: true }).click();
     await launch();
     await dialog.getByRole("radio", { name: /May affect/ }).check();
     await dialog.getByRole("button", { name: /Review fonts/ }).click();
