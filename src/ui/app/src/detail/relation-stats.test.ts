@@ -145,6 +145,11 @@ describe("unreachableWords", () => {
     });
   });
 
+  it("can name a portable blocker with no workspace registration here", () => {
+    expect(unreachableWords(blocker({ identifier: "SDK-4", workspace: "", missing: "workspace" }))?.headline)
+      .toBe("SDK-4 · Not on this computer");
+  });
+
   it("trusts the hub over the page's list: a registered but absent workspace is still absent", () => {
     expect(unreachableWords(blocker({ missing: "workspace" }), ["staple"])!.kind).toBe("workspace");
   });

@@ -158,7 +158,9 @@ export function unreachableWords(
       }
     : {
         kind,
-        headline: `${blocker.identifier} is in ${blocker.workspace}, which isn't on this computer.`,
+        headline: blocker.workspace
+          ? `${blocker.identifier} is in ${blocker.workspace}, which isn't on this computer.`
+          : `${blocker.identifier} · Not on this computer`,
         advice: "Open that workspace on this computer, or remove the link if it no longer applies.",
       };
 }

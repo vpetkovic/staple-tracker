@@ -154,6 +154,21 @@ Guides: [Plans become tickets](plans-to-tickets.md),
 | `staple block <ref> --owner O --action TEXT` | Mark a ticket blocked on a person, saying who and what. Both flags are required and non-blank; a missing or blank one is refused (exit 2) and nothing is written. There is no partial update: re-run `block` with both to change the descriptor. |
 | `staple link <blocker> <blocked>` | Make a ticket wait on a ticket in another repository. |
 
+### Start dependencies
+
+With **Cross-workspace coordination** enabled, use
+`staple link API-4 APP-7 --type blocks --ws app` to save a blocker in the
+consumer workspace. It follows the producer through renumbering. The consumer
+waits until the producer workspace marks the ticket done or cancelled. A
+missing workspace holds pickup. Existing hub links still apply. Use
+`--type may-affect` for an advisory link that leaves pickup unchanged.
+
+`staple show --json`, MCP `get_task` and the ticket detail API include
+`coordination` when the experiment is on or a typed start dependency exists.
+It reports execution and dependencies. `waitingOn` lists unresolved hard
+blockers and `contracts` lists agreement holds separately. `staple wait`
+rechecks foreign producers even when the consumer workspace is idle.
+
 ### Producer contracts
 
 With **Cross-workspace coordination** enabled in Labs, a contract lets a

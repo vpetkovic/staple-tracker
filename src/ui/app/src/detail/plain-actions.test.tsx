@@ -194,6 +194,34 @@ describe("what a task waits on, beyond this workspace", () => {
     expect(primaryItem(ctx(detail({ issue: issue({ status: "todo" }), crossBlockers: [cross()] })))).toMatchObject({ id: "start", disabledReason: "Waiting on 1 other task to finish first." });
   });
 
+  it("uses the producer's resolution even if this workspace classifies the status differently", () => {
+    const task = detail({ issue: issue({ status: "todo" }), crossBlockers: [cross({ status: "done", resolved: false })] });
+    expect(primaryItem(ctx(task)).disabledReason).toBe("Waiting on 1 other task to finish first.");
+  });
+
+  it("holds a new start and takeover for an agreement without counting a hard blocker or interrupting the claimant", () => {
+    const reason = "Contract SDK-4 · not agreed yet";
+    const contractHolds = [{ identifier: "SDK-4", workspace: "sdk", producer: "source", state: "pending" as const, reason, since: null }];
+    const task = detail({ issue: issue({ status: "todo", assignee: "vp" }), contractHolds });
+    const start = ctx(task);
+    expect(start.openBlockers).toBe(0);
+    expect(primaryItem(start)).toMatchObject({ id: "start", disabledReason: reason });
+    expect(statusItems(start).find(item => item.status === "in_progress")?.disabledReason).toBe(reason);
+    expect(statusSentence({ ...start, issue: task.issue }, categoryOf).lead).toBe("Start on hold for a contract");
+    const active = { ...HELD(), contractHolds };
+    expect(primaryItem(ctx(active)).id).toBe("done");
+    expect(primaryItem(ctx(active, { stale: true }))).toMatchObject({ id: "take-over", disabledReason: reason });
+  });
+
+  it("describes a portable blocker without a workspace name in both the status and start action", () => {
+    const row = cross({ identifier: "ARC-3", workspace: "", status: null, unresolvable: true, missing: "workspace" });
+    const task = detail({ issue: issue({ status: "todo" }), crossBlockers: [row] });
+    const c = ctx(task);
+    expect(primaryItem(c).disabledReason).toBe("Waiting on ARC-3, which isn't on this computer.");
+    expect(statusSentence({ ...c, issue: task.issue } as SentenceInput, categoryOf).lead)
+      .toBe("Waiting on ARC-3, which isn't on this computer");
+  });
+
   it("says a blocker this computer can't see plainly, never 'to finish'", () => {
     const gone = detail({ issue: issue({ status: "todo" }), crossBlockers: [cross({ identifier: "STA-9999", workspace: "staple", status: null, unresolvable: true })] });
     const withWs = { ...actionContextOf({ ...gone, workspace: "exercises" }, { worker: null, person: null }, { workspaces: ["staple"] }), order: ORDER, categoryOf, labelOf: (s: string) => s };

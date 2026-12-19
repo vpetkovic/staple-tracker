@@ -28,12 +28,11 @@
  * caller that passes a stale `baseRevision` is refused with `revision_conflict`
  * carrying `{ currentRevision }` while the server order stands untouched.
  */
-import { contractHolds } from "./coordination/resolver.js";
+import { describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
 import type { Journal } from "./journal.js";
 import type { MemberLens } from "./cloud/member-lens.js";
-import { describeCrossBlocker, holdingCrossBlockers } from "./hub-cross-blockers.js";
 import { parseIdentifier } from "./ids.js";
 import { milestoneProgress, milestoneDateBounds, MILESTONE_KIND, nearestMilestone, rankBetween, renumberedRanks } from "./milestones.js";
 import { isPlanKind, planKindRefusal } from "./plan.js";
@@ -905,9 +904,10 @@ export class QueueStore {
      */
     const ids = raw.map((row) => row.node.id);
     const blockers = this.store.unresolvedBlockersFor(ids);
-    const contracts = opts.contracts ?? contractHolds(this.store, ids);
-    // Injected by a caller that already holds them; otherwise read from this machine's hub.
-    const crossBlockers = opts.crossBlockers ?? this.store.crossBlockers();
+    // Inbox supplies both maps from the same read, including items outside its page.
+    const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids });
+    const contracts = opts.contracts ?? dependencies!.contracts;
+    const crossBlockers = opts.crossBlockers ?? dependencies!.crossBlockers;
     const gates = this.store.queuedByFor(ids);
     const claims = this.store.claimActivityFor(ids);
     const checkoutStatuses = new Set(this.store.checkoutExpectedStatuses());
@@ -1392,7 +1392,7 @@ export interface EffectiveQueueOptions {
   /** Cross-workspace blockers by issue identifier; absent means read them from the hub. */
   crossBlockers?: ReadonlyMap<string, readonly CrossBlockerLite[]>;
   /** All workspace contract holds, including rows outside the caller's page. */
-  contracts?: ReturnType<typeof contractHolds>;
+  contracts?: ReturnType<typeof resolveGates>["contracts"];
   /**
    * Limit the answer to one container's work: an epic, a milestone, or any issue
    * with children (`queue next --scope`). Absent or null is the whole queue.

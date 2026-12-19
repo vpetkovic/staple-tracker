@@ -1,5 +1,8 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { databaseFile } from "./run-attachment.js";
+import { dirname, join } from "node:path";
+import { legacyBlockers, resolveGates } from "./coordination/resolver.js";
+import { openReadOnly } from "./hub-read.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
@@ -299,7 +302,7 @@ function crossLinkRowsFor(db: DatabaseSync, slug: string): CrossLink[] {
  * require widening these parameters first, which is a visible diff in review.
  *
  * (`Hub` itself cannot make that promise: it imports `openWorkspace` for
- * `addCrossLink`, `crossBlockersOf`, `unifiedIssues` and `graph`. Hoisting the
+ * `addCrossLink`, `unifiedIssues` and `graph`. Hoisting the
  * removal out of the class is what buys the guarantee.)
  *
  * One transaction, so a refused cascade cannot leave the row gone and its links
@@ -1407,14 +1410,12 @@ export class Hub {
    * graceful-degradation rule from the evaluation).
    */
   crossBlockersOf(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): CrossBlockerState[] {
-    return this.withStores(stores, (storeOf) =>
-      this.crossBlockerRows(identifier, storeOf).map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state),
-    );
+    return this.crossBlockerRows(identifier, stores).map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
   }
 
   /** {@link crossBlockersOf}, plus each blocker's title. Read by the web UI's detail only. */
   crossBlockersWithTitles(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): CrossBlockerDetail[] {
-    return this.withStores(stores, (storeOf) => this.crossBlockerRows(identifier, storeOf).map(({ resolvedAt: _at, ...detail }) => detail));
+    return this.crossBlockerRows(identifier, stores).map(({ resolvedAt: _at, ...detail }) => detail);
   }
 
   /**
@@ -1445,56 +1446,32 @@ export class Hub {
   }
 
   /** Each row also carries when its blocker finished, which tells one close from the next. */
-  private crossBlockerRows(
-    identifier: string,
-    storeOf: (slug: string) => WorkspaceStore | null,
-  ): Array<CrossBlockerDetail & { resolvedAt: string | null }> {
+  private crossBlockerRows(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>) {
     const target = this.resolveIdentifier(identifier);
-    const links = this.stmt("SELECT * FROM cross_links WHERE blocked_ws = ? AND blocked_identifier = ?")
-      .all(target.entry.slug, target.identifier) as Array<{
-      blocker_ws: string;
-      blocker_identifier: string;
-    }>;
-    return links.map((link) => {
-      const store = storeOf(link.blocker_ws);
-      if (store === null) {
-        return {
-          identifier: link.blocker_identifier,
-          workspace: link.blocker_ws,
-          status: null,
-          resolved: false,
-          unresolvable: true,
-          title: null,
-          missing: "workspace",
-          resolvedAt: null,
-        };
-      }
-      try {
-        const issue = store.getIssue(link.blocker_identifier);
-        return {
-          identifier: link.blocker_identifier,
-          workspace: link.blocker_ws,
-          status: issue.status,
-          // By the blocker workspace's own categories: a `shipped` filed under done resolves.
-          resolved: store.isResolvedStatus(issue.status),
-          unresolvable: false,
-          title: issue.title,
-          missing: null,
-          resolvedAt: issue.completedAt ?? issue.cancelledAt ?? null,
-        };
-      } catch {
-        return {
-          identifier: link.blocker_identifier,
-          workspace: link.blocker_ws,
-          status: null,
-          resolved: false,
-          unresolvable: true,
-          title: null,
-          missing: "task",
-          resolvedAt: null,
-        };
-      }
-    });
+    const { slug, path } = target.entry;
+    const openByPath = new Map<string, DatabaseSync>();
+    for (const store of stores?.values() ?? []) {
+      const file = databaseFile(store.db);
+      if (file) openByPath.set(file, store.db);
+    }
+    const held = openByPath.get(path);
+    const db = held ?? openReadOnly(path);
+    const options = { hub: this.db, home: dirname(this.path), openByPath, target: target.identifier };
+    const legacy = () => legacyBlockers(this.db, slug, options).get(target.identifier) ?? [];
+    if (!db) return legacy();
+    try {
+      // Older consumer databases have only the hub links.
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='foreign_relations'").get()) return legacy();
+      const issue = db.prepare("SELECT id FROM issues WHERE identifier=?").get(target.identifier) as { id: string } | undefined;
+      if (!issue) return legacy();
+      const gates = resolveGates({ slug, db }, { ...options, ids: [issue.id] });
+      return gates.crossBlockers.get(target.identifier) ?? [];
+    } catch {
+      // Opening read-only can succeed before SQLite reads a damaged consumer header.
+      return legacy();
+    } finally {
+      if (!held) db.close();
+    }
   }
 
   /**
@@ -1508,17 +1485,18 @@ export class Hub {
       blocked_identifier: string;
     }>;
     if (dependents.length === 0) return;
-    // Every blocker workspace the dependents name is opened once for the whole fan-out.
+    // Share the consumer stores across notifications for this closure.
     this.withStores(stores, (storeOf) => {
-      for (const dependent of dependents) this.notifyDependent(dependent, storeOf);
+      for (const dependent of dependents) this.notifyDependent(dependent, storeOf, stores);
     });
   }
 
   private notifyDependent(
     dependent: { blocked_ws: string; blocked_identifier: string },
     storeOf: (slug: string) => WorkspaceStore | null,
+    stores?: ReadonlyMap<string, WorkspaceStore>,
   ): void {
-    const rows = this.crossBlockerRows(dependent.blocked_identifier, storeOf);
+    const rows = this.crossBlockerRows(dependent.blocked_identifier, stores);
     const states: CrossBlockerState[] = rows.map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
     if (states.length === 0 || states.some((s) => !s.resolved)) return;
     const digest = createHash("sha256")

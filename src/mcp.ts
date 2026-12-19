@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import { agentCoordination } from "./core/coordination/resolver.js";
 import { hubWorkspaces } from "./core/integrations/mapping.js";
 import { IntegrationOperations, integrationCommandSchema, INTEGRATION_READ_ACTIONS, INTEGRATION_WRITE_ACTIONS, INTEGRATION_CONFIG_ACTIONS } from "./core/integrations/operations.js";
 /**
@@ -647,26 +648,6 @@ const pageTailShape = {
   nextCursor: z.string().nullable().describe("Pass back as cursor for the next page; null at the end"),
   hasMore: z.boolean(),
 };
-
-/**
- * The cross-workspace blocker merge the web UI does on /api/issue, so an agent
- * sees exactly what the human page shows. Every hub failure degrades to []: no
- * hub file, an identifier whose prefix is not registered, an unreadable hub.
- * A blocker whose WORKSPACE file is missing is not swallowed here — the hub
- * reports it as unresolvable/unresolved, which is the "treat as blocked" signal.
- */
-function crossBlockersSafe(identifier: string): CrossBlockerState[] {
-  try {
-    const hub = Hub.open();
-    try {
-      return hub.crossBlockersOf(identifier);
-    } finally {
-      hub.close();
-    }
-  } catch {
-    return [];
-  }
-}
 
 /** Shared by every write tool. Required in effect: no actor and no STAPLE_AGENT is an error. */
 const actorSchema = z
@@ -1740,7 +1721,13 @@ server.registerTool(
       ...instructionsField,
       crossBlockers: z
         .array(z.object(crossBlockerShape))
-        .describe("Cross-workspace blockers via the hub; [] when the hub is unavailable"),
+        .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),
+      coordination: z.object({
+        execution: z.enum(["Not started", "Running", "Done", "Stopped"]),
+        dependencies: z.enum(["Clear", "Waiting", "Blocked"]),
+        waitingOn: z.array(z.string()),
+        contracts: z.array(z.string()),
+      }).optional().describe("Execution and dependency verdicts, with hard blockers separate from contract holds."),
       ...claimField,
       ...gateFields,
       ...timingField,
@@ -1783,7 +1770,7 @@ server.registerTool(
       });
       return {
         ...context,
-        crossBlockers: crossBlockersSafe(context.issue.identifier),
+        ...agentCoordination(store, context.issue),
         claim: store.claimActivity(context.issue.id),
         /*
          * NO `kindAppearance` HERE, unlike `staple show --json` (R5e, STA-185).

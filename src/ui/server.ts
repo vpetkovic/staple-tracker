@@ -1,5 +1,8 @@
 import { editSource, sourceView } from "../core/sources.js";
-import { contractHolds } from "../core/coordination/resolver.js";
+import { dataVersion } from "../core/db.js";
+import { ProducerVersions } from "./producer-versions.js";
+import { startGateSql } from "../core/coordination/gates.js";
+import { agentCoordination, ticketCoordination } from "../core/coordination/resolver.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
@@ -982,6 +985,11 @@ export function startUiServer(options: UiOptions): UiHandle {
     registryVersion = createHash("sha256").update(`${reconciledSignature ?? ""}\u0001${broken}`).digest("base64url").slice(0, 16);
   }
 
+  function coordinationReaders() {
+    if (options.hub) allHandles();
+    return new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]));
+  }
+
   function openStoreMap(): Map<string, WorkspaceStore> {
     const map = new Map<string, WorkspaceStore>();
     for (const h of stores.values()) map.set(h.slug, h.store);
@@ -1522,6 +1530,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     hasStarted: boolean;
     liveRunIds: string[];
     repositoryId: string | null;
+    producerIds: string[];
   }
   const fpCache = new Map<string, WorkspaceFpCache>();
 
@@ -1564,9 +1573,39 @@ export function startUiServer(options: UiOptions): UiHandle {
       hasStarted,
       liveRunIds,
       repositoryId,
+      producerIds: options.hub ? [] : (h.store.stmt(
+        `SELECT DISTINCT other_repository_id AS id FROM foreign_relations WHERE type IN ${startGateSql}`,
+      ).all() as { id: string }[]).map(row => row.id),
     };
     fpCache.set(h.dbPath, entry);
     return entry;
+  }
+
+  // Hub mode already sampled these counters in hubEntries(). A single-workspace
+  // server still reads cross-links. Keep a read-only handle so data_version
+  // compares commits on the same connection, without creating an absent hub.
+  let pollHub: Hub | undefined;
+  const producers = new ProducerVersions();
+  function closePollHub() {
+    if (pollHub?.db.isOpen) pollHub.close();
+    pollHub = undefined;
+    producers.close();
+  }
+
+  function hubFingerprint(consumer: StoreHandle | undefined): string {
+    if (options.hub) return `|h${cachedHubDv}:${cachedHubChanges}`;
+    try {
+      const path = Hub.hubPath();
+      if (pollHub && (!pollHub.db.isOpen || pollHub.path !== path)) closePollHub();
+      if (!pollHub && !existsSync(path)) return "";
+      pollHub ??= Hub.openReadOnly();
+      const version = dataVersion(pollHub.db);
+      const external = consumer ? producers.fingerprint(pollHub.db, consumer.slug, fpCache.get(consumer.dbPath)?.producerIds ?? []) : "";
+      return `|h${version}:${external}`;
+    } catch {
+      closePollHub();
+      return "";
+    }
   }
 
   function fingerprint(handles: StoreHandle[] = allHandles()): string {
@@ -1599,7 +1638,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
         .join("|") +
-      configFingerprint() + incoming.preferences().position +
+      configFingerprint() + incoming.preferences().position + hubFingerprint(handles[0]) +
       // The list itself: a workspace gone missing or moved changes no served database.
       (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
@@ -1652,18 +1691,7 @@ export function startUiServer(options: UiOptions): UiHandle {
   function issueDetail(handle: ReturnType<typeof handleFor>, ref: string): Record<string, unknown> {
     return handle.store.readScope(() => {
     const context = handle.store.context(ref);
-    let crossBlockers: unknown[] = [];
-    const hub = sharedHubSafe();
-    if (hub) {
-      try {
-        // With titles: the detail's Connections tab names a blocker in another workspace
-        // the way it names every other row. Reuse cached open stores instead of reopening DBs.
-        if (options.hub) allHandles();
-        crossBlockers = hub.crossBlockersWithTitles(context.issue.identifier, openStoreMap());
-      } catch {
-        crossBlockers = [];
-      }
-    }
+    const openByPath = coordinationReaders();
     /**
      * WHAT THIS GATE IS HOLDING — the detail panel's review checklist (Q2, STA-144;
      * rewritten by Q5, STA-154).
@@ -1713,17 +1741,14 @@ export function startUiServer(options: UiOptions): UiHandle {
       externalLinks.filter((link) => link.resource.ref.kind === "pull_request").length,
     );
     const ticket = context.issue.kind !== "idea";
-    const producer = ticket ? sourceView(handle.store, context.issue.id,
-      new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]))) : null;
-    const holds = ticket ? contractHolds(handle.store, [context.issue.id]).get(context.issue.id) : undefined;
+    const producer = ticket ? sourceView(handle.store, context.issue.id, openByPath) : null;
     const editing = ticket && handle.store.labFlagState("coordination").effective;
     return {
       workspace: handle.slug,
       ...context,
       ...(producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested)
         ? { producer } : {}),
-      ...(editing || holds ? { contractHolds: holds ?? [] } : {}),
-      crossBlockers,
+      ...ticketCoordination(handle.store, context.issue, { openByPath }),
       claim: handle.store.claimActivity(context.issue.id),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
@@ -5301,8 +5326,8 @@ export function startUiServer(options: UiOptions): UiHandle {
        * sees" pane.
        *
        * This must stay expression-for-expression identical to the get_task handler in
-       * src/mcp.ts — same store.context() call, same includeDocuments flag, same
-       * swallow-on-failure crossBlockers, and deliberately NO `workspace` key, which
+       * src/mcp.ts — same store.context() call, same includeDocuments flag,
+       * the same coordination and crossBlockers fields, and deliberately NO `workspace` key, which
        * /api/issue adds and get_task does not. A pane whose whole job is to show what
        * the agent really receives must not differ from it by even one field.
        *
@@ -5317,22 +5342,13 @@ export function startUiServer(options: UiOptions): UiHandle {
           const context = handle.store.context(url.searchParams.get("ref")!, {
             includeDocuments: url.searchParams.get("documents") === "1",
           });
-          let crossBlockers: unknown[] = [];
-          const hub = sharedHubSafe();
-          if (hub) {
-            try {
-              if (options.hub) allHandles();
-              crossBlockers = hub.crossBlockersOf(context.issue.identifier, openStoreMap());
-            } catch {
-              crossBlockers = [];
-            }
-          }
+          const openByPath = coordinationReaders();
           // get_task carries `claim` and the timing pair, so this route must too —
           // the whole point of this pane is that it differs from the agent's view
           // by exactly nothing.
           return {
             ...context,
-            crossBlockers,
+            ...agentCoordination(handle.store, context.issue, { openByPath }),
             claim: handle.store.claimActivity(context.issue.id),
             // Added here and in the get_task handler in src/mcp.ts in the same
             // change, deliberately: ui-agent-context.test.ts asserts deep equality
@@ -7098,6 +7114,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         }
       }
       integrationStores.clear();
+      closePollHub();
       if (cachedHub) {
         try {
           cachedHub.close();
