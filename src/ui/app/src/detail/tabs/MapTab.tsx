@@ -1,3 +1,6 @@
+import { MilestoneMap } from "@/views/graph/MilestoneMap";
+import { CheckpointPopover } from "../record/milestone/CheckpointPopover";
+import { UsedBy } from "../record/milestone/UsedBy";
 /**
  * A FEATURE'S OR A MILESTONE'S MAP (design/web-ui.md, Graph), the
  * unified workflow's tab: the record's graph from `/api/graph?root=`, drawn by the one graph
@@ -69,7 +72,13 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   const root = mapRootOf(detail);
   const load = useCallback((signal?: AbortSignal) => getScopedGraph({ root, ws: workspace || undefined }, signal), [root, workspace]);
   const resource = useResource<ScopedGraph>(load, [root, workspace, session.version], onAuthError);
-  const laned = useMemo(() => milestoneLanes(detail, session.issues.data), [detail, session.issues.data]);
+  const view = detail.milestonePlan;
+  const laned = useMemo(() => {
+    const spec = milestoneLanes(detail, session.issues.data);
+    const graph = resource.data;
+    if (!spec || !graph?.checkpoints || !graph.checkpointEdges) return spec;
+    return { ...spec, checkpoints: graph.checkpoints, checkpointEdges: graph.checkpointEdges };
+  }, [detail, session.issues.data, resource.data]);
   // Lanes: Streams or None, for a milestone that has streams.
   const [byStream, setByStream] = useState(true);
   const lanes = laned && !byStream ? (laned.checkpointEdges.length > 0 ? { ...laned, lanes: [] } : null) : laned;
@@ -102,7 +111,16 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
       ) : (
         // Keyed on the record: another record is another picture with its own arrangement.
         <ReactFlowProvider key={`${workspace}:${root}`}>
-          <MapCanvas graph={resource.data} lanes={lanes} />
+          <MilestoneMap.Provider value={view ? {
+            checkpoint: (pill, trigger) => {
+              const current = view.goal.criteria[pill.position - 1];
+              if (!current?.criterionId || current.text !== pill.text) return trigger;
+              return <CheckpointPopover view={view} workspace={workspace} line={{ ...pill, evidence: "" }}>{trigger}</CheckpointPopover>;
+            },
+            usedBy: (ws, id) => <UsedBy source={view.coordination?.sources?.find(s => s.producer.workspace === ws && s.producer.ref === id)} />,
+          } : null}>
+            <MapCanvas graph={resource.data} lanes={lanes} />
+          </MilestoneMap.Provider>
         </ReactFlowProvider>
       )}
     </div>

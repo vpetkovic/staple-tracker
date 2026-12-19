@@ -1,3 +1,4 @@
+import { MapUsage } from "./MilestoneMap";
 /**
  * An EXPANDED epic, as a box its work is drawn inside — O4c (STA-135).
  *
@@ -134,6 +135,7 @@ export const EpicContainerNode = memo(function EpicContainerNode({
         <span className="truncate font-sans text-[11px] font-medium text-card-foreground">
           {epic.title}
         </span>
+        <MapUsage node={epic} />
         <EpicProgress resolved={epic.resolved} total={epic.total} />
         <button
           type="button"

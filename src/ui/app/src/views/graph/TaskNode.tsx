@@ -1,3 +1,4 @@
+import { MapUsage } from "./MilestoneMap";
 /**
  * One ticket on the canvas — G2 (STA-55).
  *
@@ -168,6 +169,7 @@ function GrammarTaskNode({ data }: { data: TaskNodeData }) {
         ) : tile ? (
           <NodeWorkspaceTile node={node} />
         ) : null}
+        <MapUsage node={node} />
       </div>
       <div className={cn("mt-0.5 line-clamp-2 text-[12px] leading-snug wrap-anywhere", planned ? "text-text-secondary" : "text-card-foreground")}>
         {node.title}

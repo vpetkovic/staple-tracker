@@ -1,8 +1,9 @@
+import { milestonePage } from "../core/coordination/milestone-page.js";
+import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
 import { editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
-import { startGateSql } from "../core/coordination/gates.js";
 import { agentCoordination, ticketCoordination } from "../core/coordination/resolver.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
@@ -991,6 +992,11 @@ export function startUiServer(options: UiOptions): UiHandle {
     return new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]));
   }
 
+  function milestoneDetail(handle: StoreHandle, ref: string) {
+    const view = handle.store.milestones().get(ref);
+    return unifiedWorkflowOn() ? milestonePage(handle.store, view, pageRelations(handle.store, coordinationReaders(), milestoneWork([handle.store], view.milestone.id))) : view;
+  }
+
   function openStoreMap(): Map<string, WorkspaceStore> {
     const map = new Map<string, WorkspaceStore>();
     for (const h of stores.values()) map.set(h.slug, h.store);
@@ -1575,7 +1581,9 @@ export function startUiServer(options: UiOptions): UiHandle {
       liveRunIds,
       repositoryId,
       producerIds: options.hub ? [] : (h.store.stmt(
-        `SELECT DISTINCT other_repository_id AS id FROM foreign_relations WHERE type IN ${startGateSql}`,
+        `SELECT other_repository_id AS id FROM foreign_relations
+         UNION SELECT repository_id FROM milestone_refs
+         UNION SELECT repository_id FROM milestone_checkpoint_links`,
       ).all() as { id: string }[]).map(row => row.id),
     };
     fpCache.set(h.dbPath, entry);
@@ -1775,7 +1783,7 @@ export function startUiServer(options: UiOptions): UiHandle {
        * `childrenQueued`; `/api/agent-context` stays pinned to get_task.
        */
       milestone: orNull(() => milestones.effectiveMilestone(context.issue.id)),
-      milestonePlan: context.issue.kind === MILESTONE_KIND ? orNull(() => milestones.get(context.issue.id)) : null,
+      milestonePlan: context.issue.kind === MILESTONE_KIND ? orNull(() => milestoneDetail(handle, context.issue.id)) : null,
       ...planDetail(handle, context.issue.id),
     };
     });
@@ -5575,7 +5583,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           const handle = handleFor(url.searchParams.get("ws") ?? undefined);
           const facts = scopeFactsOf(handle.store, handle.slug, root);
           const full = options.hub ? (allHandles(), sharedHub().graph(openStoreMap())) : workspaceGraph(handle);
-          json(res, 200, scopeGraph(full, facts));
+          json(res, 200, scopeGraph(full, facts, pageRelations(handle.store, coordinationReaders())));
           return;
         }
         if (options.hub) {
@@ -6663,7 +6671,14 @@ export function startUiServer(options: UiOptions): UiHandle {
          * Off, it lists what it always did. Read once per request.
          */
         const unified = unifiedWorkflowOn();
-        const listed = (h: StoreHandle) => h.store.milestones().list({ all, ...(unified ? { horizons: false } : {}) });
+        let index: ReturnType<typeof pageRelations> | undefined;
+        const listed = (h: StoreHandle) => {
+          const rows = h.store.milestones().list({ all, ...(unified ? { horizons: false } : {}) });
+          if (!unified || !rows.length) return rows;
+          const facts = index ??= pageRelations(h.store, coordinationReaders(),
+            milestoneWork(options.hub && !wanted ? allHandles().map(handle => handle.store) : [h.store]));
+          return rows.map(row => milestonePage(h.store, row, facts));
+        };
         if (options.hub && !wanted) {
           // Every workspace, as /api/issues and /api/projects read them. One without the
           // milestone kind has no milestones: it contributes nothing rather than refusing the hub.
@@ -6682,7 +6697,7 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/milestone") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, handle.store.milestones().get(url.searchParams.get("ref") ?? ""));
+        json(res, 200, milestoneDetail(handle, url.searchParams.get("ref") ?? ""));
         return;
       }
 
@@ -6803,6 +6818,10 @@ export function startUiServer(options: UiOptions): UiHandle {
             ));
             break;
           case "/api/milestone/add":
+            if (body.picks !== undefined) {
+              payload = milestones.addReferences(body.milestone as string, body.picks, baseRevision, actor);
+              break;
+            }
             payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.addMember(
               body.milestone as string,
               ref,

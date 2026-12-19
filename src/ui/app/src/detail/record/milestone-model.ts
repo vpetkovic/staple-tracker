@@ -14,8 +14,7 @@
  *
  * Nothing turns these on by hand. Every input is what the milestone read carries: the members,
  * the goal and, from the coordination layer, `coordination` (streams, sources, checkpoint edges).
- * Until that layer sends anything, every milestone is a simple one; nothing here invents a stream,
- * a source or an edge.
+ * Older servers may send the raw inputs without the disclosure decisions.
  */
 import type { GoalCriterion, CheckpointEdge, IssueRow, MilestoneMemberRow, MilestoneStream, MilestoneView, StatusCategory, TrackedSource } from "@/lib/types";
 
@@ -62,6 +61,13 @@ export function memberWorkspace(member: Pick<MilestoneMemberRow, "workspace">, h
 export function milestoneDisclosure(view: MilestoneView, home: string): Disclosure {
   const coordination = view.coordination ?? {};
   const named = coordination.streams ?? [];
+  if (coordination.shows && coordination.workspaces) {
+    return {
+      workspaces: coordination.workspaces, shows: coordination.shows,
+      streams: coordination.shows.streams ? named : [], sources: coordination.sources ?? [],
+      checkpointEdges: coordination.checkpointEdges ?? [], behind: [],
+    };
+  }
   const workspaces = [home];
   for (const ws of [...view.members.map((member) => memberWorkspace(member, home)), ...named.map((stream) => stream.workspace)]) {
     if (ws && !workspaces.includes(ws)) workspaces.push(ws);
@@ -128,6 +134,7 @@ export function isSimpleMilestone(disclosure: Disclosure): boolean {
 // ---------------------------------------------------------------- members
 
 export interface MemberFacts {
+  issueId?: string;
   identifier: string;
   workspace: string;
   title: string;
@@ -137,36 +144,55 @@ export interface MemberFacts {
   estimatedSeconds: number | null;
   /** Open work it waits on, by identifier. */
   waitsOn: string[];
+  needsAgreement?: boolean;
+  reference?: boolean;
+  unavailable?: string | null;
 }
 
 export function memberFacts(view: MilestoneView, home: string, lookup: RowLookup, categoryOf: (status: string) => StatusCategory): MemberFacts[] {
-  return view.members.map((member) => {
-    const workspace = memberWorkspace(member, home);
-    const row = lookup(workspace, member.identifier);
-    const status = row?.issue.status ?? member.status;
+  const tickets = new Map(view.coordination?.tickets?.map(t => [t.workspace + "/" + t.identifier, t]));
+  return [...view.members, ...view.references ?? []].map(member => {
+    const reference = "repositoryId" in member;
+    const workspace = reference ? member.workspace ?? "" : memberWorkspace(member, home);
+    const row = reference ? undefined : lookup(workspace, member.identifier);
+    const status = row?.issue.status ?? member.status ?? "unknown";
+    const ticket = tickets.get(workspace + "/" + member.identifier);
     return {
-      identifier: member.identifier,
-      workspace,
-      title: row?.issue.title ?? member.title,
-      status,
-      category: categoryOf(status),
+      identifier: member.identifier, workspace,
+      title: row?.issue.title ?? member.title ?? member.identifier, status,
+      category: ticket?.category ?? categoryOf(status),
       assignee: row?.issue.assignee ?? null,
       estimatedSeconds: row?.issue.estimatedSeconds ?? null,
-      waitsOn: row?.deps?.blockedBy ?? [],
+      waitsOn: ticket?.waitsOn ?? row?.deps?.blockedBy ?? [],
+      ...(ticket?.needsAgreement && { needsAgreement: true }),
+      ...(reference && { reference, issueId: member.issueId, unavailable: member.unavailable }),
     };
   });
 }
 
-/** A lane's member: the one in the lane's workspace, else the one by that identifier. */
 function memberIn(members: readonly MemberFacts[], identifier: string, workspace: string): MemberFacts | undefined {
-  return members.find((member) => member.identifier === identifier && member.workspace === workspace) ?? members.find((member) => member.identifier === identifier);
+  return members.find(member => member.identifier === identifier && member.workspace === workspace);
+}
+
+export function sourceLabel(source: TrackedSource): string {
+  if (source.revision) return source.revision;
+  switch (source.agreement) {
+    case "agreed": return "Agreed";
+    case "revoked": return "Revoked";
+    case "cancelled": return "Cancelled";
+    case "unknown_status": return "Unknown status";
+    case "conflict": return "In conflict";
+    case "unknown": return "Unknown source";
+    case "unavailable": return "Unavailable";
+    default: return "Not agreed yet";
+  }
 }
 
 const OPEN = (category: StatusCategory) => category !== "done" && category !== "cancelled";
 
 /** The open members that wait on other work: the band's Waiting cell, and what each waits on. */
 export function waitingMembers(members: readonly MemberFacts[]): MemberFacts[] {
-  return members.filter((member) => OPEN(member.category) && member.waitsOn.length > 0);
+  return members.filter((member) => OPEN(member.category) && (member.waitsOn.length > 0 || member.needsAgreement));
 }
 
 // ---------------------------------------------------------------- readiness (§7.3)
@@ -219,6 +245,10 @@ interface TicketFacts {
 
 function ticketCells(facts: TicketFacts, metAt: (position: number) => boolean): Record<Dimension, Verdict> {
   const { member, producerOf, pins, checkpoints } = facts;
+  if (member.unavailable) {
+    const unknown = verdict("Unknown", "neutral", member.unavailable);
+    return { execution: unknown, dependencies: unknown, compatibility: unknown, integration: unknown, verification: unknown };
+  }
   const execution =
     member.category === "done"
       ? verdict("Done", "good")
@@ -231,16 +261,17 @@ function ticketCells(facts: TicketFacts, metAt: (position: number) => boolean): 
   const dependencies =
     open && member.category === "blocked"
       ? verdict("Blocked", "bad", member.waitsOn.length > 0 ? `on ${member.waitsOn.join(", ")}` : null)
-      : open && member.waitsOn.length > 0
-        ? verdict("Waiting", "neutral", member.waitsOn.join(", "))
+      : open && (member.waitsOn.length > 0 || member.needsAgreement)
+        ? verdict("Waiting", "neutral", member.waitsOn.join(", ") || "Needs agreement")
         : verdict("Clear", "good");
   let compatibility: Verdict;
-  const behind = pins.find((pin) => pin.verifiedAt !== null && pin.verifiedAt !== pin.source.revision);
-  const unverified = pins.find((pin) => pin.verifiedAt === null);
-  if (producerOf.length > 0) compatibility = verdict("Source", "neutral", producerOf.map((source) => source.revision).join(", "));
+  const revisions = pins.filter(pin => pin.source.revision);
+  const behind = revisions.find((pin) => pin.verifiedAt !== null && pin.verifiedAt !== pin.source.revision);
+  const unverified = revisions.find((pin) => pin.verifiedAt === null);
+  if (producerOf.length > 0) compatibility = verdict("Source", "neutral", producerOf.map(sourceLabel).join(", "));
   else if (behind) compatibility = verdict("Behind", "warn", `at ${behind.verifiedAt}, source ${behind.source.revision}`);
   else if (unverified) compatibility = verdict("May be behind", "warn", `not checked against ${unverified.source.revision}`);
-  else if (pins.length > 0) compatibility = verdict("Current", "good", pins.map((pin) => pin.source.revision).join(", "));
+  else if (revisions.length > 0) compatibility = verdict("Current", "good", pins.map((pin) => pin.source.revision).join(", "));
   else compatibility = verdict("Not tracked", "neutral");
   const met = checkpoints.filter(metAt).length;
   const integration =
@@ -250,7 +281,7 @@ function ticketCells(facts: TicketFacts, metAt: (position: number) => boolean): 
         ? verdict("Met", "good", `${met} of ${checkpoints.length}`)
         : verdict("Open", "neutral", `checkpoint ${checkpoints.filter((position) => !metAt(position)).join(", ")}`);
   const verification =
-    pins.length === 0
+    revisions.length === 0
       ? verdict("Not needed", "neutral")
       : behind
         ? verdict("Re-verify", "warn", `verified at ${behind.verifiedAt}`)
@@ -267,7 +298,7 @@ function summarise(tickets: readonly { facts: TicketFacts; cells: Record<Dimensi
   const running = count("execution", "Running");
   const stopped = count("execution", "Stopped");
   const execution =
-    n === 0
+    count("execution", "Unknown") ? verdict("Unknown", "neutral", "Some work is unavailable") : n === 0
       ? verdict("Not started", "neutral", "no work yet")
       : done === n
         ? verdict("Done", "good", `${n} of ${n} done`)
@@ -283,11 +314,11 @@ function summarise(tickets: readonly { facts: TicketFacts; cells: Record<Dimensi
     blocked > 0
       ? verdict("Blocked", "bad", `${blocked} blocked`)
       : waitingTickets.length > 0
-        ? verdict("Waiting", "neutral", `${waitingTickets.length}, on ${on.join(", ")}`)
-        : verdict("Clear", "good");
+        ? verdict("Waiting", "neutral", on.length ? `${waitingTickets.length}, on ${on.join(", ")}` : "Needs agreement")
+        : count("dependencies", "Unknown") ? verdict("Unknown", "neutral") : verdict("Clear", "good");
   const behind = tickets.filter((ticket) => ticket.cells.compatibility.word === "Behind");
   const maybe = count("compatibility", "May be behind");
-  const sources = [...new Set(tickets.flatMap((ticket) => ticket.facts.producerOf.map((source) => source.revision)))];
+  const sources = [...new Set(tickets.flatMap((ticket) => ticket.facts.producerOf.map(sourceLabel)))];
   const current = count("compatibility", "Current");
   const compatibility =
     behind.length > 0
@@ -338,7 +369,7 @@ export function milestoneReadiness(view: MilestoneView, home: string, disclosure
   };
   const all: Array<{ facts: TicketFacts; cells: Record<Dimension, Verdict> }> = [];
   const streams = lanes.map((lane): ReadinessRow => {
-    const inLane = lane.members.map((identifier) => memberIn(members, identifier, lane.workspace)).filter((member): member is MemberFacts => member !== undefined);
+    const inLane = lanes.length === 1 ? members : lane.members.map((identifier) => memberIn(members, identifier, lane.workspace)).filter((member): member is MemberFacts => member !== undefined);
     const tickets = inLane.map((member) => {
       const facts = factsOf(member);
       return { facts, cells: ticketCells(facts, metAt) };
@@ -428,7 +459,7 @@ export function streamCards(disclosure: Disclosure, members: readonly MemberFact
       .filter((member): member is MemberFacts => member !== undefined)
       .map((member) => ({ ...member, cue: memberCue(member, disclosure) }));
     const countable = rows.filter((row) => row.category !== "cancelled");
-    const nextHere = next && rows.some((row) => row.identifier === next) ? next : (rows.find((row) => OPEN(row.category) && row.waitsOn.length === 0)?.identifier ?? null);
+    const nextHere = next && rows.some((row) => row.identifier === next) ? next : (rows.find((row) => !row.reference && !row.needsAgreement && OPEN(row.category) && row.waitsOn.length === 0)?.identifier ?? null);
     return { stream, members: rows, done: countable.filter((row) => row.category === "done").length, total: countable.length, next: nextHere };
   });
 }
@@ -438,9 +469,10 @@ export function memberCue(member: MemberFacts, disclosure: Disclosure): string |
   const behind = disclosure.behind.find((pin) => pin.ref === member.identifier && pin.workspace === member.workspace);
   if (behind) return `behind ${behind.at}`;
   const source = disclosure.sources.find((candidate) => candidate.producer.ref === member.identifier && candidate.producer.workspace === member.workspace);
-  if (source) return `source ${source.revision}`;
+  if (member.unavailable) return member.unavailable;
+  if (source) return source.revision ? `source ${source.revision}` : sourceLabel(source);
   if (OPEN(member.category) && member.waitsOn.length > 0) return `waits on ${member.waitsOn.join(", ")}`;
-  return null;
+  return member.needsAgreement ? "Needs agreement" : null;
 }
 
 // ---------------------------------------------------------------- the band's extra cells (§7.2)
@@ -454,7 +486,7 @@ export function milestoneBandExtras(disclosure: Disclosure, waiting: readonly Me
   const cells: Array<{ id: string; figure: string; label: string; line: string | null; tone?: "warn" }> = [];
   if (waiting.length > 0) {
     const on = [...new Set(waiting.flatMap((member) => member.waitsOn))];
-    cells.push({ id: "waiting", figure: String(waiting.length), label: "Waiting", line: `on ${on.slice(0, 3).join(", ")}${on.length > 3 ? ` and ${on.length - 3} more` : ""}` });
+    cells.push({ id: "waiting", figure: String(waiting.length), label: "Waiting", line: !on.length ? "Needs agreement" : `on ${on.slice(0, 3).join(", ")}${on.length > 3 ? ` and ${on.length - 3} more` : ""}` });
   }
   if (disclosure.shows.behind) {
     const first = disclosure.behind[0]!;

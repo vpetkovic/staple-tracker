@@ -179,6 +179,7 @@ export function checkpointFlowEdges(spec: CanvasLanes, present: ReadonlySet<stri
   if (spec.checkpointEdges.length === 0) return [];
   const positions = new Set(spec.checkpoints.map((checkpoint) => checkpoint.position));
   return spec.checkpointEdges
+    .map(edge => present.has(edge.from) ? edge : { ...edge, from: "epic:" + edge.from })
     .filter((edge) => present.has(edge.from) && positions.has(edge.checkpoint))
     .map((edge, index) => ({
       id: `${edge.from}~>${checkpointNodeId(edge.checkpoint)}#${index}`,

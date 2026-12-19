@@ -14,6 +14,8 @@
  * What a part shows, and when, is `milestone-model.ts`. Everything is read from the milestone the
  * page loaded and the task list's rows; nothing is invented.
  */
+import { UsedBy } from "./UsedBy";
+import { labEnabled } from "@/lib/labs";
 import { ChangedCheckpoint, CheckpointPopover } from "./CheckpointPopover";
 import { AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
@@ -40,7 +42,7 @@ import {
   memberFacts,
   milestoneDisclosure,
   milestoneReadiness,
-  streamCards,
+  streamCards, sourceLabel,
   type BehindPin,
   type CheckpointLine,
   type Disclosure,
@@ -94,10 +96,10 @@ export function MilestoneOverviewTab({ detail }: TabProps) {
   const { view, disclosure, members } = facts;
   const checkpoints = checkpointLines(view, disclosure, members, day);
   return (
+    <>
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start" data-milestone-overview={disclosure.shows.streams ? "coordinated" : "simple"}>
       <div className="flex min-w-0 flex-1 flex-col gap-6">
         {disclosure.shows.streams ? <Streams detail={detail} disclosure={disclosure} members={members} next={view.next?.identifier ?? null} /> : <WorkInOrder detail={detail} view={view} members={members} />}
-        {disclosure.shows.sources ? <Sources disclosure={disclosure} /> : null}
       </div>
       <div className="flex w-full shrink-0 flex-col gap-6 lg:w-[340px]">
         <Checkpoints lines={checkpoints} view={view} workspace={detail.workspace} />
@@ -107,19 +109,21 @@ export function MilestoneOverviewTab({ detail }: TabProps) {
         </section>
       </div>
     </div>
+    {disclosure.shows.sources ? <div className="mt-6"><Sources disclosure={disclosure} /></div> : null}
+    </>
   );
 }
 
 /** "Work, in order": the numbered members with status, title, who and estimate; the pickup cue marks the one an agent takes next. */
 function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; view: MilestoneView; members: MemberFacts[] }) {
   const session = useSession();
-  const counted = members.filter((member) => member.category !== "cancelled");
+  const counted = members.filter((member) => !member.reference && member.category !== "cancelled");
   const done = counted.filter((member) => member.category === "done").length;
   const next = view.next?.identifier ?? null;
   const nextIsMember = next !== null && members.some((member) => member.identifier === next);
   return (
     <section data-milestone-work-in-order="">
-      <SectionTitle count={members.length > 0 ? `${done} of ${counted.length} done` : undefined}>Work, in order</SectionTitle>
+      <SectionTitle count={counted.length > 0 ? `${done} of ${counted.length} done` : undefined}>Work, in order</SectionTitle>
       {members.length === 0 ? (
         <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-tertiary" data-milestone-no-work="">
           No work yet. Add tasks or features from any workspace on Work.
@@ -128,11 +132,12 @@ function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; vi
         <ol className="m-0 list-none overflow-hidden rounded-lg border p-0">
           {members.map((member, index) => (
             <li key={`${member.workspace}:${member.identifier}`} className="border-b last:border-b-0" data-milestone-overview-member={member.identifier}>
-              <button type="button" className={cn(ROW_BUTTON, "min-h-9 py-1.5 pointer-coarse:min-h-11")} onClick={() => session.open(member.workspace || detail.workspace, member.identifier)}>
+              <button type="button" className={cn(ROW_BUTTON, "min-h-9 py-1.5 pointer-coarse:min-h-11")} disabled={!!member.unavailable || (session.mode === "workspace" && member.workspace !== detail.workspace)} onClick={() => session.open(member.workspace, member.issueId ?? member.identifier)}>
                 <span className="w-5 shrink-0 text-right text-caption text-text-tertiary tabular-nums">{index + 1}</span>
-                <StatusIcon status={member.status} category={member.category} className="shrink-0" />
+                {!member.unavailable && <StatusIcon status={member.status} category={member.category} className="shrink-0" />}
                 <span className="shrink-0 font-mono text-caption text-text-tertiary">{member.identifier}</span>
                 <span className={cn("min-w-0 flex-1 truncate text-body", member.category === "done" && "text-text-secondary")}>{member.title}</span>
+                {member.reference && <span className="text-caption text-text-tertiary">{member.unavailable ?? "Reference"}</span>}
                 {member.identifier === next ? (
                   <span className="shrink-0 text-caption text-text-secondary" data-pickup-cue="next">
                     ▸ next
@@ -181,10 +186,10 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
             </header>
             <ul className="m-0 flex-1 list-none p-0">
               {card.members.map((member) => (
-                <li key={member.identifier} className="border-b last:border-b-0">
-                  <button type="button" className={cn(ROW_BUTTON, "flex-col items-stretch gap-0.5 py-2")} onClick={() => session.open(member.workspace || detail.workspace, member.identifier)}>
+                <li key={member.identifier} className="flex items-center gap-1 border-b pr-2 last:border-b-0">
+                  <button type="button" className={cn(ROW_BUTTON, "flex-col items-stretch gap-0.5 py-2")} disabled={!!member.unavailable || (session.mode === "workspace" && member.workspace !== detail.workspace)} onClick={() => session.open(member.workspace, member.issueId ?? member.identifier)}>
                     <span className="flex items-center gap-1.5">
-                      <StatusIcon status={member.status} category={member.category} className="shrink-0" />
+                      {!member.unavailable && <StatusIcon status={member.status} category={member.category} className="shrink-0" />}
                       <span className="font-mono text-caption text-text-tertiary">{member.identifier}</span>
                       {member.cue ? (
                         <span className={cn("ms-auto truncate text-caption", member.cue.startsWith("behind") ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")} data-stream-cue="">
@@ -194,6 +199,7 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
                     </span>
                     <span className="line-clamp-2 text-label">{member.title}</span>
                   </button>
+                  <UsedBy source={disclosure.sources.find(s => s.producer.workspace === member.workspace && s.producer.ref === member.identifier)} />
                 </li>
               ))}
             </ul>
@@ -207,17 +213,20 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
 
 /** "Sources": a row per tracked source, its producer, its revision and who uses it at which revision. */
 function Sources({ disclosure }: { disclosure: Disclosure }) {
+  const session = useSession();
   return (
     <section data-milestone-sources="">
       <SectionTitle count={disclosure.sources.length}>Sources</SectionTitle>
       <ul className="m-0 list-none overflow-hidden rounded-lg border p-0">
         {disclosure.sources.map((source) => (
           <li key={source.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-3 py-2 text-label last:border-b-0" data-milestone-source={source.id}>
-            <span className="min-w-40 flex-1 font-medium">{source.name}</span>
+            <button type="button" className="min-w-40 flex-1 text-left font-medium enabled:hover:underline"
+              disabled={!source.producer.workspace || (session.mode === "workspace" && source.producer.workspace !== session.workspaces[0]?.slug)}
+              onClick={() => session.open(source.producer.workspace, source.producer.issueId ?? source.producer.ref)}>{source.name}</button>
             <span className="text-text-tertiary">
               from <span className="font-mono">{source.producer.ref}</span>
             </span>
-            <span className="font-mono text-caption text-text-secondary">{source.revision}</span>
+            <span className="font-mono text-caption text-text-secondary">{sourceLabel(source)}</span>
             {source.revisedAt ? <span className="text-caption text-text-tertiary">{day(source.revisedAt)}</span> : null}
             <ConsumerList source={source} />
           </li>
@@ -228,6 +237,7 @@ function Sources({ disclosure }: { disclosure: Disclosure }) {
 }
 
 function ConsumerList({ source }: { source: Disclosure["sources"][number] }) {
+  if (source.usedBy !== undefined) return <UsedBy source={source} />;
   return (
     <span className="flex flex-wrap gap-x-2 text-caption">
       {source.consumers.map((consumer) => {
@@ -300,11 +310,26 @@ function CheckpointMarker({ line }: { line: CheckpointLine }) {
 // ---------------------------------------------------------------- Work
 
 export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
+  const session = useSession();
   const facts = useMilestoneFacts(detail);
   const finished = detail.milestonePlan ? ["done", "cancelled"].includes(detail.milestonePlan.milestone.state) : false;
-  const work = useMilestoneWork(workspace, detail.issue.identifier, onAuthError, { showAll: finished, milestoneId: detail.issue.id });
+  const work = useMilestoneWork(workspace, detail.issue.identifier, onAuthError, { showAll: finished || !!facts?.disclosure.shows.streams, milestoneId: detail.issue.id });
   if (!work.view) return <p className="m-0 text-label text-text-tertiary">{work.error ? work.error.message : "Loading…"}</p>;
   const streams = facts?.disclosure.shows.streams ? facts.disclosure.streams : null;
+  const references = (stream?: string) => work.view?.references?.filter(r => !stream || r.streamKey === stream).map(r => (
+    <div key={r.repositoryId + r.issueId} data-milestone-reference={r.identifier} className="flex items-center gap-2 border-t px-3 py-2 text-label first:border-t-0">
+      <button type="button" className="focus-ring flex min-w-0 flex-1 items-center gap-2 text-left enabled:hover:underline"
+        disabled={!!r.unavailable || (session.mode === "workspace" && r.workspace !== detail.workspace)}
+        onClick={() => session.open(r.workspace!, r.issueId)}>
+        <span className="font-mono text-caption text-text-tertiary">{r.identifier}</span>
+        <span className="truncate">{r.unavailable ?? r.title}</span>
+        <span className="text-caption text-text-tertiary">{r.workspace ? r.workspace + " · " : ""}Reference</span>
+      </button>
+      {!finished && labEnabled(session.labs, "coordination", workspace) &&
+        <Button variant="ghost" size="sm" disabled={work.busy} aria-label={`Remove reference ${r.identifier}`}
+          onClick={() => work.onRemove(r.issueId, true)}>Remove</Button>}
+    </div>
+  ));
   // The member each row belongs to: its own, the one it stands for, or the member above a child.
   const owners: string[] = [];
   let owner = "";
@@ -323,7 +348,7 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
       )}
       {streams ? (
         streams.map((stream) => {
-          const members = work.members.filter((_, index) => stream.members.includes(owners[index]!));
+          const members = work.members.filter((_, index) => stream.workspace === detail.workspace && stream.members.includes(owners[index]!));
           return (
             <section key={stream.id} className="overflow-hidden rounded-lg border" data-milestone-work-stream={stream.id}>
               <header className="flex items-center gap-2 border-b bg-surface-sunken px-3 py-2">
@@ -332,13 +357,15 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
                 <span className="text-caption text-text-tertiary">{stream.from}</span>
               </header>
               {/* A stream's part of the work list: moves act on the milestone's order, so a row keeps its place within its stream. */}
-              <WorkTree work={{ ...work, members, hiddenDone: 0 }} items={stream.members.length} />
+              {members.length > 0 && <WorkTree work={{ ...work, members, hiddenDone: 0 }} items={members.length} />}
+              {references(stream.id)}
             </section>
           );
         })
       ) : (
         <div className="overflow-hidden rounded-lg border">
-          <WorkTree work={work} />
+          {(!work.view.references?.length || work.view.members.length > 0) && <WorkTree work={work} />}
+          {references()}
         </div>
       )}
     </div>
@@ -461,7 +488,7 @@ function Contracts({ disclosure }: { disclosure: Disclosure }) {
             <tr className="border-b bg-surface-sunken text-caption text-text-tertiary">
               <th className="px-3 py-2 font-medium">Source</th>
               <th className="px-3 py-2 font-medium">Produced by</th>
-              <th className="px-3 py-2 font-medium">Revision</th>
+              <th className="px-3 py-2 font-medium">{disclosure.sources.some(s => s.revision) ? "Revision" : "Agreement"}</th>
               <th className="px-3 py-2 font-medium">Used by</th>
             </tr>
           </thead>
@@ -473,7 +500,7 @@ function Contracts({ disclosure }: { disclosure: Disclosure }) {
                   <span className="font-mono text-caption text-text-tertiary">{source.producer.ref}</span> {source.producer.title}
                 </td>
                 <td className="px-3 py-2">
-                  <span className="font-mono">{source.revision}</span> {source.revisedAt ? <span className="text-text-tertiary">{day(source.revisedAt)}</span> : null}
+                  <span className="font-mono">{sourceLabel(source)}</span> {source.revisedAt ? <span className="text-text-tertiary">{day(source.revisedAt)}</span> : null}
                 </td>
                 <td className="px-3 py-2">
                   <ConsumerList source={source} />

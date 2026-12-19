@@ -1412,11 +1412,11 @@ export function GraphCanvas({
           // Only on the first arrangement: re-fitting after every poll would yank the
           // viewport out from under someone who had zoomed in on a corner.
           // A canvas inside another page frames itself (FitOnShape).
-          fitView={ticket || (tasks && fitOnArrival)}
+          fitView={ticket || !!lanes || (tasks && fitOnArrival)}
           // A phone frames the first screen of the graph at a readable zoom — phone-fit.ts.
-          // The ticket map includes checkpoint pills outside the task layout.
+          // Checkpoint pills and lane labels extend beyond the task layout.
           // Frame them on mount, including when the nodes arrive with fixed dimensions.
-          fitViewOptions={ticket ? { padding: 0.16, maxZoom: 1 } : fitOptions}
+          fitViewOptions={ticket || lanes ? { padding: 0.16, maxZoom: 1 } : fitOptions}
         >
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />

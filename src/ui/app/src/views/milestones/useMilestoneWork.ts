@@ -51,7 +51,7 @@ export interface MilestoneWork {
   busy: boolean;
   failure: MemberWriteFailure | null;
   onMove: (from: number, to: number) => void;
-  onRemove: (identifier: string) => void;
+  onRemove: (identifier: string, reference?: boolean) => void;
   onAdd: (ref: string, note: string) => void;
   /** Read the view again, dropping the last write's answer and its failure. */
   onReload: () => void;
@@ -190,13 +190,14 @@ export function useMilestoneWork(
   );
 
   const onRemove = useCallback(
-    (identifier: string) => {
+    (identifier: string, reference = false) => {
       if (!view) return;
       void write(() =>
         removeMilestoneMember({
           ws,
           milestone: view.milestone.id,
-          ref: idsOf(view.members.map((member) => ({ identifier: member.identifier, id: member.issueId })), [identifier])[0]!,
+          ...(reference && { reference }),
+          ref: reference ? identifier : idsOf(view.members.map((member) => ({ identifier: member.identifier, id: member.issueId })), [identifier])[0]!,
           baseRevision: view.revision,
           actor: personActor(),
         }),

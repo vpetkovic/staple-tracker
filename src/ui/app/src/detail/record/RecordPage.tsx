@@ -1,3 +1,5 @@
+import { AddWorkDialog } from "./milestone/AddWorkDialog";
+import { labEnabled } from "@/lib/labs";
 /**
  * THE RECORD PAGE — one template for a feature and a milestone, inside the content card, with
  * the rail still there (DESIGN-SPEC §6.3). It replaces the detail's expanded mode for these two
@@ -317,6 +319,9 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
           {coordination?.disclosure.shows.workspacesLine ? <WorkspacesLine disclosure={coordination.disclosure} /> : null}
           <Chips detail={detail} />
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {kind === "milestone" && detail.milestonePlan && !detail.milestonePlan.milestone.closedAt &&
+              labEnabled(session.labs, "coordination", detail.workspace) &&
+              <AddWorkDialog view={detail.milestonePlan} workspace={detail.workspace} />}
             <Primary detail={detail} kind={kind} controller={controller} />
             {idea ? (
               <PlanOverflow workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} triggerClassName={cn("text-text-secondary", ICON_TAP)} />
