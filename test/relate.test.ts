@@ -2,10 +2,11 @@ import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Hub } from "../src/core/hub.js";
-import { moveIdentifier } from "../src/core/identifier-moves.js";
-import { initWorkspace } from "../src/core/workspace.js";
+import { moveIdentifier, withRenumberAcknowledged } from "../src/core/identifier-moves.js";
+import { ticketConnections } from "../src/core/coordination/connections.js";
+import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
 import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload } from "./fixtures/contract-support.js";
 
@@ -14,14 +15,17 @@ beforeEach(() => { home = process.env.STAPLE_HOME = mkdtempSync(join(tmpdir(), "
 afterEach(() => { delete process.env.STAPLE_HOME; rmSync(home, { recursive: true, force: true }); });
 
 function setup() {
-  const app = initWorkspace({ global: true, slug: "app" }).store;
-  const sdk = initWorkspace({ global: true, slug: "sdk" }).store;
+  const appWorkspace = initWorkspace({ global: true, slug: "app" });
+  const sdkWorkspace = initWorkspace({ global: true, slug: "sdk" });
+  const app = appWorkspace.store;
+  const sdk = sdkWorkspace.store;
   for (const store of [app, sdk]) store.setSetting("labs.coordination", true, "sam", { via: "settings" });
   const ticket = app.createIssue({ title: "Ship app" });
   const api = sdk.createIssue({ title: "Publish SDK" });
   const goal = sdk.createIssue({ title: "Release", kind: "milestone", acceptanceCriteria: ["Works offline", "Ships"] });
   sdk.milestones().addMember(goal.id, ticket.identifier, {}, "sam");
-  return { app, sdk, ticket, api, goal, close: () => { app.db.close(); sdk.db.close(); } };
+  return { app, sdk, peers: [appWorkspace, sdkWorkspace], sdkPath: sdkWorkspace.dbPath, ticket, api, goal,
+    close: () => { app.db.close(); sdk.db.close(); } };
 }
 
 it("offers four behaviour questions and routes verified-with to the milestone workspace", async () => {
@@ -219,4 +223,85 @@ it("refuses an ambiguous saved checkpoint ticket across repositories", () => {
     sdk.relation("remove", { ...link, producer: ticket.identifier });
     expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ identifier: api.identifier }]);
   } finally { close(); }
+});
+
+it("reports only one change if another connection adds the checkpoint just before the write", () => {
+  const { sdk, sdkPath, ticket, goal, close } = setup();
+  const other = openWorkspace(sdkPath).store;
+  try {
+    const link = { consumer: goal.id, producer: ticket.identifier, type: "verified-with", checkpoint: 1 };
+    const transact = sdk.journaled.bind(sdk);
+    // Let a second connection win the write lock, deterministically, without timers.
+    vi.spyOn(sdk, "journaled").mockImplementationOnce(fn => {
+      expect(other.relation("set", link)).toMatchObject({ existing: null, changed: true });
+      return transact(fn);
+    });
+    expect(sdk.relation("set", link)).toMatchObject({ existing: "verified-with", changed: false });
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toHaveLength(1);
+  } finally { other.db.close(); close(); }
+});
+
+it("recognizes a legacy link after the checkpoint moves to a different position", () => {
+  const { sdk, ticket, goal, close } = setup();
+  try {
+    const pair = { consumer: goal.id, producer: ticket.identifier, type: "verified-with" };
+    sdk.relation("set", { ...pair, checkpoint: 1 });
+    sdk.db.prepare("UPDATE milestone_checkpoint_links SET criterion_id = 'legacy'").run();
+    sdk.updateIssue(goal.id, { acceptanceCriteria: ["Ships", "Works offline"] });
+    for (const action of ["check", "set"] as const) {
+      expect(sdk.relation(action, { ...pair, checkpoint: 2 })).toMatchObject({ existing: "verified-with", changed: false });
+    }
+    expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ criterionId: "legacy", checkpoint: 2 }]);
+  } finally { close(); }
+});
+
+it("refuses a different foreign ticket taking the same number between lookup and checkpoint write", () => {
+  const { app, sdk, ticket, goal, close } = setup();
+  try {
+    const replacement = app.createIssue({ title: "Replacement" });
+    const ms = sdk.milestones();
+    const edit = ms.editCheckpoint.bind(ms);
+    vi.spyOn(ms, "editCheckpoint").mockImplementationOnce((...args) => {
+      moveIdentifier(app.db, ticket.id, "APP-90");
+      moveIdentifier(app.db, replacement.id, ticket.identifier);
+      return withRenumberAcknowledged(true, () => edit(...args));
+    });
+    expect(() => sdk.relation("set", { consumer: goal.id, producer: ticket.identifier,
+      expectedProducerId: ticket.id, type: "verified-with", checkpoint: 1 })).toThrow(/ticket changed/i);
+    expect(ms.get(goal.id).checkpointLinks).toBeUndefined();
+  } finally { close(); }
+});
+
+it("offers local milestone checkpoints and honors the foreign milestone's Labs setting", () => {
+  const { app, sdk, peers, ticket, goal, close } = setup();
+  try {
+    const local = app.createIssue({ title: "Launch", kind: "milestone", acceptanceCriteria: ["Installs"] });
+    app.milestones().addMember(local.id, ticket.id, {}, "sam");
+    sdk.relation("set", { producer: ticket.identifier, consumer: goal.id, type: "verified-with", checkpoint: 1 });
+    const choices = () => ticketConnections(app, ticket.id, peers).checkpoints;
+    expect(choices()).toMatchObject([
+      { workspace: "app", text: "Installs", selectable: true },
+      { workspace: "sdk", text: "Works offline", selectable: true, linked: true },
+      { workspace: "sdk", text: "Ships", selectable: true },
+    ]);
+    sdk.setSetting("labs.coordination", false, "sam", { via: "settings" });
+    expect(choices()).toMatchObject([
+      { workspace: "app", text: "Installs", selectable: true },
+      { workspace: "sdk", text: "Works offline", selectable: false, linked: true },
+    ]);
+  } finally { close(); }
+});
+
+it("keeps both directions scoped to the repository when a third workspace has the same issue ID", () => {
+  const { app, sdk, peers, api, ticket, close } = setup();
+  const mirror = initWorkspace({ global: true, slug: "mirror" });
+  try {
+    const copy = mirror.store.createIssue({ title: "Unrelated copy" });
+    mirror.store.db.prepare("UPDATE issues SET id = ? WHERE id = ?").run(api.id, copy.id);
+    app.relation("set", { producer: api.identifier, consumer: ticket.id, type: "may-affect" });
+    const all = [...peers, mirror];
+    expect(ticketConnections(app, ticket.id, all).incoming).toMatchObject([{ workspace: "sdk", title: api.title }]);
+    expect(ticketConnections(sdk, api.id, all).outgoing).toMatchObject([{ workspace: "app", issueId: ticket.id }]);
+    expect(ticketConnections(mirror.store, api.id, all).outgoing).toEqual([]);
+  } finally { mirror.store.db.close(); close(); }
 });
