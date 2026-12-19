@@ -108,7 +108,7 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
-import { blockerFacts, coordinationRows, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
+import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
 import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
 import { WorkspaceStore } from "../store.js";
@@ -259,7 +259,7 @@ function policy(entity: string, key: string): FieldPolicy | null {
       return key === "typed" ? named("typed") : null;
     case "milestone":
       // Home membership, references and stream order are independent collections.
-      if (key === "members" || key === "refs" || key === "streams") return { name: key };
+      if (key === "members" || key === "refs" || key === "streams" || key === "checkpointLinks") return { name: key };
       if (key === "entries") return { name: key, derivedFrom: "members" };
       // One criterion's mark is one field, compared whole (`milestone-goal.ts`).
       if (criterionMarkPosition(key) !== null) return { name: key };
@@ -355,6 +355,7 @@ function readField(
     case "relation":
       return { present: true, value: name === "gates" ? relationGates(db, entityId) : readTypedEdges(db, entityId) };
     case "milestone":
+      if (name === "checkpointLinks") return { present: true, value: milestoneCheckpointLinks(db, entityId) };
       if (name === "streams") return { present: true, value: milestoneStreams(db, entityId) };
       if (name === "refs") return { present: true, value: milestoneReferences(db, entityId) };
       if (name === "members") {
@@ -843,7 +844,7 @@ function contest(
   const observed = new Set<string>();
   if (bases && typeof bases === "object") {
     const held = localFieldWrites(db, op.entity, op.entityId, 0);
-    for (const field of ["members", "refs", "streams"]) {
+    for (const field of ["members", "refs", "streams", "checkpointLinks"]) {
       if (!(field in op.payload) || !Object.hasOwn(bases, field)) continue;
       const previous = (bases as Record<string, unknown>)[field];
       if (previous !== null && typeof previous !== "string") continue;
@@ -923,7 +924,7 @@ function contest(
       // A seed's initial membership has no field record. A later reference or stream
       // write advances the same version without changing that list. An actual
       // concurrent member write would already be in localWrites above.
-      if (op.entity === "milestone" && baseVersion > 0 && (localWrites.has("refs") || localWrites.has("streams"))) break;
+      if (op.entity === "milestone" && baseVersion > 0 && (localWrites.has("refs") || localWrites.has("streams") || localWrites.has("checkpointLinks"))) break;
       localWrites.set(wholeField, { opId: null, at: null, baseValue: undefined });
       break;
     }
@@ -965,7 +966,7 @@ function contest(
     const side = localWrites.get(named.name);
     if (!side) continue;
     // Older writers omit collectionBases. A sender still cannot race its own earlier edit.
-    if (op.entity === "milestone" && ["members", "refs", "streams"].includes(named.name) && side.deviceId === op.deviceId) continue;
+    if (op.entity === "milestone" && ["members", "refs", "streams", "checkpointLinks"].includes(named.name) && side.deviceId === op.deviceId) continue;
 
     const local = readField(db, op.entity, op.entityId, named.name);
     if (!local.present) continue;
@@ -975,7 +976,7 @@ function contest(
     if (horizonDerived && DERIVATION_COMPANIONS.includes(named.name)) continue;
     const endUnit = op.entity === "attempt" && named.name === "end";
     const remoteValue = endUnit ? attemptEndValue({ ...(local.value as Record<string, unknown>), ...op.payload }) : carried;
-    if ((op.entity === "milestone" && (named.name === "refs" || named.name === "streams")) || (op.entity === "relation" && named.name === "typed")) {
+    if ((op.entity === "milestone" && (named.name === "refs" || named.name === "streams" || named.name === "checkpointLinks")) || (op.entity === "relation" && named.name === "typed")) {
       if (sameValue(coordinationRows(local.value), coordinationRows(remoteValue))) continue;
     } else if (sameValue(local.value, remoteValue)) continue;
     // An orphan end and a real end, or an end and a state that is not one, are settled by the
@@ -1482,6 +1483,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     }
     if (conflict.entity === "relation" && conflict.field === "typed" && !typedEdges(conflict.entityId, chosen)) {
       throw new StapleError("validation", "Choose a valid list of typed relations.");
+    }
+    if (conflict.entity === "milestone" && conflict.field === "checkpointLinks" && !milestoneFields.checkpointLinks(chosen)) {
+      throw new StapleError("validation", "Choose a valid list of checkpoint links.");
     }
     if (conflict.entity === "milestone" && conflict.field === "streams" && !milestoneFields.streams(chosen)) {
       throw new StapleError("validation", "Choose valid milestone streams with distinct keys and targets.");

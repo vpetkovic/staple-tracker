@@ -470,8 +470,15 @@ while still in review), "no longer holds" when one did and lapsed (a ticket done
 mark and reopened, a cited ticket or document deleted); each piece says so as `lapsed`.
 A ticket's lapse is read from its `status_changed` events after the mark.
 Evidence is a ticket (`ABC-12`), a document on one (`ABC-12:plan`) or text; `met`
-needs some, and a cited ticket or document must exist in this workspace. The
-position is 1-based, in the criteria's order. `--follow-up` files the work an
+needs some. Documents must exist in this workspace. With coordination on in Labs,
+a ticket can be in any registered workspace. New citations then record repository
+and issue IDs so a ticket keeps its identity across renumbering. An unavailable
+workspace shows “Not on this computer” until the ticket can be checked.
+Cite the current ticket number. With coordination on, provisional numbers
+such as `ABC-12+1` also identify tickets. Earlier marks keep that spelling
+as free text. Upgrade all devices before editing coordinated marks, since
+older clients can discard saved identities when they move a mark.
+The position is 1-based, in the criteria's order. `--follow-up` files the work an
 unmet criterion needs through the marker's live goal run
 ([runs.md](runs.md#goal-mode)), attributed to it and counted against its cap; without a goal run
 it is refused. Marks replicate (workspace migration 016 stores them in
@@ -479,6 +486,25 @@ it is refused. Marks replicate (workspace migration 016 stores them in
 wire, so concurrent marks of one criterion are a field conflict, preserved until
 someone decides, and marks of two criteria never collide ([sync.md](sync.md)). The runs
 that usually make them stay machine-local; a mark's `runId` is a label.
+
+With coordination enabled, a **Verified with** link names a ticket to check at
+a checkpoint. Adding one leaves the judgment and home membership unchanged.
+
+```
+staple milestone checkpoint add APP-3 1 LIB-4
+staple milestone checkpoint rm APP-3 1 LIB-4
+staple milestone checkpoint relink APP-3 2 LIB-4 --from <previous-criterion-id>
+```
+
+The HTTP equivalent is `POST /api/milestone/checkpoint` with `ref`, `action`,
+`checkpoint` (number or ID), `ticket` and, for relinking, `from`. The response
+and `milestone show --json` include saved links. Use the saved issue ID for
+offline removal, plus `--repository-id` if two repositories share that ID.
+Checkpoint IDs follow the words and their occurrence among identical criteria.
+Earlier links use exact text and then position to break ties. When a match
+disappears the old link stays available under “Checkpoint changed, relink”.
+The Overview and checkpoint popover show open tickets as “Waits on LIB-4”.
+Only citing a ticket as evidence makes its completion part of the judgment.
 
 A mark is stored by position but reads by its words (`placeCriterionMarks`), because a
 criteria edit moves only the marks the editing device holds: a mark judged at the same

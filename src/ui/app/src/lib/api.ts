@@ -1127,6 +1127,16 @@ const milestoneWrite = (route: string, body: Record<string, unknown>) =>
     body: JSON.stringify({ actor: "ui", ...body }),
   });
 
+export const markCheckpoint = (target: {
+  ws: string; ref: string; actor?: string; position: number; criterionId: string;
+  verdict: "met" | "unknown"; evidence: string[]; note: string;
+}) => milestoneWrite("criterion", target);
+
+export const editCheckpoint = (target: {
+  ws: string; ref: string; actor?: string; action: "rm" | "relink"; baseRevision: number;
+  checkpoint: string; from?: string; ticket: string; repositoryId: string;
+}) => milestoneWrite("checkpoint", target);
+
 export const addMilestoneMember = (target: {
   ws?: string;
   milestone: string;

@@ -871,6 +871,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/members-cache",
       "/api/milestone",
       "/api/milestone/add",
+      "/api/milestone/checkpoint",
       "/api/milestone/create",
       "/api/milestone/criterion",
       "/api/milestone/move",

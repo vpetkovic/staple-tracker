@@ -12,6 +12,7 @@
  *
  * DESIGN-SPEC §6.3 and §7.1 are the source for the words.
  */
+import { checkpointStatus } from "./milestone-model";
 import { dayLabel } from "@/views/plan/plan-model";
 import type { FeatureState, IdeaData, PlainEpicState } from "@/lib/plan-types";
 import type { IssueDetail, StatusCategory } from "@/lib/types";
@@ -302,8 +303,7 @@ export function checkpointTrack(detail: IssueDetail, reverify: ReadonlySet<numbe
   const markers = criteria.map((criterion) => ({
     position: criterion.position,
     text: criterion.text,
-    // A mark that no longer stands (its evidence lapsed) is to be verified again, not unmet.
-    status: (reverify.has(criterion.position) ? "reverify" : criterion.verdict === "met" ? "met" : criterion.marked === "met" ? "reverify" : "unmet") as CheckpointStatus,
+    status: checkpointStatus(criterion, reverify.has(criterion.position)),
   }));
   const met = markers.filter((marker) => marker.status === "met").length;
   return {

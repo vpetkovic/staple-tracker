@@ -28,7 +28,7 @@ import { resolveWorkspace } from "../core/workspace.js";
 import { StapleError } from "../core/types.js";
 import { percentText } from "../core/plan-accounting.js";
 
-const USAGE = "Use: ls, show, new, set, criterion, add, rm, mv, reorder, stream";
+const USAGE = "Use: ls, show, new, set, criterion, add, rm, mv, reorder, stream, checkpoint";
 
 /** `--criteria "a;b"`, split as `staple new` splits it; absent leaves them alone, "" clears them. */
 function criteriaOption(raw: string | undefined): string[] | undefined {
@@ -126,13 +126,18 @@ function printGoal(view: MilestoneView): void {
   const { goal } = view;
   const pace = goal.pace;
   console.log(`pace     ${pace.verdict}: ${pace.message} (labor ${hoursText(pace.laborSeconds)}, remaining ${hoursText(pace.remainingSeconds)}${pace.partial ? ", partly planned" : ""})`);
+  for (const link of view.checkpointLinks ?? []) {
+    const target = link.problem ? `${link.problem} (${link.criterionId})` : `Checkpoint ${link.checkpoint}`;
+    const status = link.unavailable ?? (link.done ? "Done" : `Waits on ${link.identifier}`);
+    console.log(`  ${target} · Verified with ${link.identifier} · ${status}`);
+  }
   if (goal.criteria.length === 0) {
     console.log("goal     (no criteria: staple milestone set <ref> --criteria \"a;b\")");
     return;
   }
   console.log(`goal     ${goal.counts.met}/${goal.counts.total} met${goal.met ? " · met" : ""}`);
   for (const criterion of goal.criteria) {
-    const evidence = criterion.evidence.length === 0 ? "" : `  [${criterion.evidence.map((item) => item.value).join(", ")}]`;
+    const evidence = criterion.evidence.length === 0 ? "" : `  [${criterion.evidence.map((item) => item.kind === "ticket" ? item.ref : item.value).join(", ")}]`;
     const why = criterion.why && criterion.marked !== null ? `  (${criterion.why})` : "";
     console.log(`  ${String(criterion.position).padStart(2)}. ${criterion.verdict.padEnd(7)} ${criterion.text}${evidence}${why}`);
   }
@@ -155,6 +160,8 @@ export function runMilestoneCommand(rest: string[]): void {
       "ack-renumber": { type: "boolean" },
       target: { type: "string" },
       start: { type: "string" },
+      from: { type: "string" },
+      "repository-id": { type: "string" },
       "from-epic": { type: "string" },
       description: { type: "string", short: "d" },
       criteria: { type: "string" },
@@ -175,6 +182,9 @@ export function runMilestoneCommand(rest: string[]): void {
   });
   const [sub = "ls", first, second] = positionals;
   if (values["ack-renumber"]) acknowledgeRenumbers();
+  if (sub !== "checkpoint" && (values.from !== undefined || values["repository-id"] !== undefined)) {
+    throw new StapleError("validation", "Use --from and --repository-id with milestone checkpoint.");
+  }
   if (values.reference && sub !== "add" && sub !== "rm") {
     throw new StapleError("validation", "Use --reference with milestone add or rm.");
   }
@@ -202,6 +212,18 @@ export function runMilestoneCommand(rest: string[]): void {
       if (rows.length === 0) return console.log(values.all ? "no milestones" : "no open milestones");
       for (const row of rows) console.log(summaryLine(row));
       return;
+    }
+    case "checkpoint": {
+      const action = need(first, "add, rm or relink");
+      const allowed = new Set(["db", "ws", "json", "base", "ack-renumber", "from", "repository-id"]);
+      const invalid = Object.keys(values).find(key => !allowed.has(key));
+      if (invalid || positionals.length > 5) throw new StapleError("validation", "Use milestone checkpoint add|rm|relink <milestone> <checkpoint> <ticket>.");
+      const raw = need(positionals[3], "a checkpoint number or ID");
+      view = milestones.editCheckpoint(need(second, "a milestone"), {
+        action, checkpoint: /^\d+$/.test(raw) ? Number(raw) : raw, ticket: need(positionals[4], "a ticket"),
+        from: values.from, repositoryId: values["repository-id"], baseRevision,
+      }, actor);
+      break;
     }
     case "stream": {
       const action = need(first, "add, rm, ls or mv");

@@ -2736,7 +2736,7 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
 
   // Stream, reference and membership edits share a local revision. Update it after any
   // metadata insert, once per edit, without giving a metadata-free owner a row.
-  if (!hasMembers && (Array.isArray(input.payload.refs) || Array.isArray(input.payload.streams))) {
+  if (!hasMembers && (Array.isArray(input.payload.refs) || Array.isArray(input.payload.streams) || Array.isArray(input.payload.checkpointLinks))) {
     db.prepare("UPDATE milestone_meta SET members_revision = members_revision + 1 WHERE issue_id = ?").run(input.entityId);
   }
 

@@ -26,7 +26,7 @@ function streamList(value: unknown) {
   if (targets.size === rows.length) return rows;
 }
 
-const checkpoint = z.object({ ...portable, ...added, criterionId: text, position: rank, criterionText: text });
+const checkpoint = z.object({ ...portable, ...added, criterionId: text, position: rank.positive(), criterionText: text });
 const edge = z.union([
   z.object({ ...portable, ...created, id: text, type: z.enum(["blocks", "contract", "may-affect"]), scope: z.array(text).nullish() }),
   // A malformed foreign edge must never fall back to a local issue with the same UUID.

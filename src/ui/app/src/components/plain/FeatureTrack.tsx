@@ -219,7 +219,7 @@ export function TrackGlyph({ model, className }: { model: FeatureTrackModel; cla
 }
 
 /** A milestone's checkpoint track. */
-export function CheckpointTrack({ model }: { model: CheckpointTrackModel }) {
+export function CheckpointTrack({ model, wrap }: { model: CheckpointTrackModel; wrap?: (position: number, button: ReactNode) => ReactNode }) {
   const target = model.target ? dayLabel(model.target, false) : null;
   const flag = (
     <span className="flex shrink-0 items-center gap-1.5 text-label text-text-secondary" data-track-target="">
@@ -254,8 +254,7 @@ export function CheckpointTrack({ model }: { model: CheckpointTrackModel }) {
         {model.markers.map((marker, index) => (
           <li key={marker.position} className="flex items-center" data-checkpoint={marker.position} data-checkpoint-status={marker.status}>
             {index > 0 ? <span aria-hidden className="h-px w-6 bg-border" /> : null}
-            <Tooltip>
-              <TooltipTrigger asChild>
+            {checkpointButton(marker, wrap, (
                 <button
                   type="button"
                   data-track-step=""
@@ -273,16 +272,21 @@ export function CheckpointTrack({ model }: { model: CheckpointTrackModel }) {
                 >
                   {marker.status === "met" ? <Check aria-hidden className="size-3.5" strokeWidth={3} /> : marker.position}
                 </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="max-w-72">
-                {marker.text}
-              </TooltipContent>
-            </Tooltip>
+            ))}
           </li>
         ))}
       </ol>
       <span aria-hidden className="h-px w-6 bg-border" />
       {flag}
     </div>
+  );
+}
+
+function checkpointButton(marker: CheckpointTrackModel["markers"][number], wrap: ((position: number, button: ReactNode) => ReactNode) | undefined, button: ReactNode) {
+  return wrap ? wrap(marker.position, button) : (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="bottom" className="max-w-72">{marker.text}</TooltipContent>
+    </Tooltip>
   );
 }

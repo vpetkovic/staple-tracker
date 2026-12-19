@@ -1728,7 +1728,26 @@ export interface MilestoneNext {
   position: number;
 }
 
+export interface CheckpointLink {
+  criterionId: string;
+  criterionText: string;
+  position: number;
+  checkpoint: number | null;
+  repositoryId: string;
+  issueId: string;
+  identifier: string;
+  workspace: string | null;
+  title: string | null;
+  status: string | null;
+  done: boolean;
+  problem: string | null;
+  unavailable: string | null;
+  addedBy: string;
+  addedAt: string;
+}
+
 export interface MilestoneView {
+  checkpointLinks?: CheckpointLink[];
   milestone: MilestoneSummary;
   progress: MilestoneProgress;
   /** The `members_revision` CAS base every write must carry back. */
@@ -1847,6 +1866,8 @@ export interface EvidenceItem {
 }
 
 export interface GoalCriterion {
+  criterionId?: string;
+  waitingOn?: string[];
   /** 1-based, in the milestone's criteria order. */
   position: number;
   text: string;
