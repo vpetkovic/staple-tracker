@@ -871,6 +871,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // never a call to the sync service (`/api/cloud/members` is the refresh that is).
       "/api/members-cache",
       "/api/milestone",
+      "/api/milestone-candidate",
       "/api/milestone/add",
       "/api/milestone/checkpoint",
       "/api/milestone/create",

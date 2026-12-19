@@ -76,7 +76,7 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
         {links.map(link => (
           <div key={link.repositoryId + link.issueId} className="flex items-center gap-1.5">
             {link.done ? <CheckCircle2 aria-hidden className="size-4 text-[var(--status-task-done)]" /> : <Circle aria-hidden className="size-4 text-text-tertiary" />}
-            <button type="button" disabled={!link.workspace || !!link.unavailable} className="focus-ring min-w-0 flex-1 truncate text-left enabled:hover:underline"
+            <button type="button" disabled={!link.workspace || !!link.unavailable || (session.mode === "workspace" && link.workspace !== workspace)} className="focus-ring min-w-0 flex-1 truncate text-left enabled:hover:underline"
               onClick={() => { if (link.workspace) session.open(link.workspace, link.identifier); }}>
               <span className="mr-1 font-mono text-caption">{link.identifier}</span> {link.title}
             </button>

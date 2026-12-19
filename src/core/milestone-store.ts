@@ -25,9 +25,10 @@
  * ways and does not loop — `queueSeam()` is the one thing the resolver reads
  * here, and it builds no view.
  */
+import { z } from "zod";
 import { checkpointEdit, checkpointFacts, checkpointIds, checkpointTicket, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
 import { milestoneCheckpointLinks, milestoneReferences, milestoneStreams, reconcileStoredStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
-import { foreignTicket } from "./workspace-tickets.js";
+import { foreignTicket, referenceCandidate } from "./workspace-tickets.js";
 import { editedStreams, parseStreamEdit } from "./milestone-streams.js";
 import { milestoneGroups, withStreamMatches, type MilestoneReference, type MilestoneStream } from "./milestone-references.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
@@ -426,6 +427,10 @@ export function assertRekindAllowed(
     { identifier: row.identifier, members, dated },
   );
 }
+
+const referencePicks = z.array(z.object({
+  ref: z.string().trim().min(1), issueId: z.string().min(1), stream: z.string().trim().min(1).optional(),
+}).strict()).min(1).max(100);
 
 export class MilestoneStore {
   constructor(private readonly store: WorkspaceStore) {}
@@ -1484,18 +1489,22 @@ export class MilestoneStore {
     const milestone = this.requireMilestone(milestoneRef);
     return this.journaled(() => {
       this.assertBase(milestone, request.baseRevision);
-      const members = this.streamMembers(milestone.id);
-      const streams = editedStreams(this.store, milestone.id, members, request);
-      if (streams) {
-        this.saveStreams(milestone.id, withStreamMatches(this.store, milestone.id, members, streams), actor);
-        const revision = this.bumpRevision(milestone.id, nowIso());
-        this.emit("milestone_streams_changed", milestone.id, actor, { action: request.action, revision });
-      }
+      this.applyStream(milestone.id, request, actor);
       return this.view(milestone.id);
     });
   }
 
-  private streamMembers(id: string) {
+  private applyStream(id: string, request: ReturnType<typeof parseStreamEdit>, actor: string | null,
+    picked?: ReturnType<typeof foreignTicket>) {
+    const members = this.streamMembers(id);
+    const streams = editedStreams(this.store, id, members, request, picked);
+    if (!streams) return;
+    this.saveStreams(id, withStreamMatches(this.store, id, members, streams), actor);
+    const revision = this.bumpRevision(id, nowIso());
+    this.emit("milestone_streams_changed", id, actor, { action: request.action, revision });
+  }
+
+  streamMembers(id: string) {
     return this.viewRows(id).map(row => ({ issueId: row.issue_id, identifier: row.identifier, rank: row.rank }));
   }
 
@@ -1522,12 +1531,41 @@ export class MilestoneStore {
     return explicit === true || (prefix !== undefined && prefix !== this.store.prefix);
   }
 
+  /** The picker adds references only. Recheck each displayed number under the
+   * owner's write lock and roll back the entire selection on a stale pick. */
+  addReferences(ref: string, input: unknown, base: number | undefined, actor: string | null) {
+    this.assertKindConfigured();
+    this.store.assertLabFlag("coordination");
+    const picks = referencePicks.safeParse(input);
+    if (!picks.success || base === undefined) throw new StapleError("validation", "Choose 1 to 100 tickets and supply the milestone revision.");
+    const milestone = this.requireMilestone(ref);
+    return this.journaled(() => {
+      this.assertBase(milestone, base);
+      for (const pick of picks.data) {
+        const candidate = referenceCandidate(this.store, pick.ref);
+        if (!candidate || candidate.issue.id !== pick.issueId) {
+          throw new StapleError("conflict", `${pick.ref} has changed. Choose the ticket again.`);
+        }
+        // A foreign workspace can change during our transaction. Use the
+        // same verified identity for the reference and the optional stream.
+        const { id: issueId, identifier, kind } = candidate.issue;
+        const picked = { repositoryId: candidate.repositoryId, issueId, identifier, kind };
+        this.changeReference(milestone, pick.ref, "add", {}, actor, picked);
+        if (pick.stream) this.applyStream(milestone.id, {
+          action: "add", epic: pick.ref, name: pick.stream,
+        }, actor, picked);
+      }
+      return this.view(milestone.id);
+    });
+  }
+
   private changeReference(
     milestone: Issue,
     ref: string,
     change: "add" | "remove",
     options: MemberPosition & { baseRevision?: number; note?: string | null },
     actor: string | null,
+    picked?: ReturnType<typeof foreignTicket>,
   ): boolean {
     this.store.assertLabFlag("coordination");
     if (actor !== null && (typeof actor !== "string" || !actor.trim())) throw new StapleError("validation", "Supply a valid actor name.");
@@ -1539,7 +1577,7 @@ export class MilestoneStore {
     // A saved UUID also lets the owner remove a reference while offline.
     const saved = change === "remove" ? rows.filter((row) => row.issueId === ref) : [];
     if (saved.length > 1) throw new StapleError("conflict", "Several workspaces use this ticket ID. Specify its workspace-prefixed number.");
-    const target = saved[0] ?? (prefix && prefix !== this.store.prefix ? foreignTicket(prefix, ref, change) : this.localReference(ref));
+    const target = picked ?? saved[0] ?? (prefix && prefix !== this.store.prefix ? foreignTicket(prefix, ref, change) : this.localReference(ref));
     const { repositoryId, issueId, identifier } = target;
     const present = rows.some((row) => row.repositoryId === repositoryId && row.issueId === issueId);
     if (change === "add" && present) return true;

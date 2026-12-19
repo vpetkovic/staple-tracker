@@ -1460,6 +1460,7 @@ export interface AgentContext {
 
 /** GET /api/graph */
 export interface GraphNode {
+  usedBy?: number;
   id: string;
   workspace: string;
   title: string;
@@ -1510,8 +1511,7 @@ export interface GraphNode {
 
 /**
  * What an edge holds, in the graph grammar: Blocks (solid), Contract (solid with a revision pill),
- * Verified with (dashed, ending on a checkpoint), May affect (dotted). Only `blocks` is stored
- * today; an edge without a kind is a Blocks edge.
+ * Verified with (dashed, ending on a checkpoint), May affect (dotted). An edge without a kind is Blocks.
  */
 export type GraphEdgeKind = "blocks" | "contract" | "verified" | "affects";
 
@@ -1534,6 +1534,8 @@ export interface Graph {
 
 /** GET /api/graph?root=<ref>: one record's graph, and what its scope is. */
 export interface ScopedGraph extends Graph {
+  checkpoints?: Array<{ position: number; text: string; status: "met" | "reverify" | "unmet" }>;
+  checkpointEdges?: Array<CheckpointEdge & { kind: "verified" }>;
   scope: { root: string; workspace: string; kind: "feature" | "milestone" | "ticket"; title: string };
 }
 
@@ -1754,6 +1756,8 @@ export interface CheckpointLink {
 }
 
 export interface MilestoneView {
+  references?: import("../../../../core/milestone-references.js").MilestoneReference[];
+  streams?: import("../../../../core/milestone-references.js").MilestoneStream[];
   checkpointLinks?: CheckpointLink[];
   milestone: MilestoneSummary;
   progress: MilestoneProgress;
@@ -1768,7 +1772,7 @@ export interface MilestoneView {
   remaining: MilestoneRemaining;
   /**
    * What the coordination layer knows about the milestone: its named streams, the sources its
-   * work tracks and the checkpoints work is verified with. No producer sends it yet; absent or
+   * work tracks and the checkpoints work is verified with. When absent or
    * empty, the milestone page shows none of the coordinated parts (DESIGN-SPEC §7.2).
    */
   coordination?: MilestoneCoordination;
@@ -1776,6 +1780,9 @@ export interface MilestoneView {
 
 /** The coordination layer's facts about a milestone (`MilestoneView.coordination`). Every part is optional. */
 export interface MilestoneCoordination {
+  workspaces?: string[];
+  shows?: Record<"workspacesLine" | "streams" | "sources" | "readiness" | "checkpointsColumn" | "behind", boolean>;
+  tickets?: Array<{ workspace: string; identifier: string; category: StatusCategory | null; waitsOn: string[]; needsAgreement: boolean }>;
   /** Lanes a person named: a workspace or an epic each, with the members that run in it. */
   streams?: MilestoneStream[];
   /** Sources the milestone's work tracks: what moved, and the revision each consumer was verified at. */
@@ -1800,14 +1807,19 @@ export interface TrackedSource {
   /** What the source is: "Equipment vocabulary". */
   name: string;
   /** The ticket that produces it, and where. */
-  producer: { ref: string; workspace: string; title: string };
+  producer: { issueId?: string; ref: string; workspace: string; title: string };
   /** The source's revision now ("r2"), and the day it moved there. */
-  revision: string;
-  revisedAt: string | null;
+  revision?: string;
+  revisedAt?: string | null;
+  agreement?: ProducerView["state"] | "unavailable";
+  usedBy?: number;
+  incomplete?: boolean;
   consumers: SourceConsumer[];
 }
 
 export interface SourceConsumer {
+  issueId?: string;
+  outside?: boolean;
   ref: string;
   workspace: string;
   title: string;

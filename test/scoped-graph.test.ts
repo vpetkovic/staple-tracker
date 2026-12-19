@@ -34,3 +34,13 @@ describe("a planned row's depends-on", () => {
     expect(graph.edges).toEqual([{ from: "A-1/U1", to: "A-1/U2", cross: false, kind: "blocks", planned: true }]);
   });
 });
+
+it("draws a nonmember checkpoint ticket as outside and omits a missing endpoint", () => {
+  const graph = scopeGraph({ nodes: [node("A-1"), node("A-9")], edges: [] }, {
+    ...facts(null), records: [],
+    checkpoints: [{ position: 1, text: "Ready", status: "unmet" }],
+    checkpointEdges: ["A-9", "A-404"].map(from => ({ from, checkpoint: 1, kind: "verified" })),
+  });
+  expect(graph.nodes.find(n => n.id === "A-9")).toMatchObject({ outside: true });
+  expect(graph.checkpointEdges).toEqual([{ from: "A-9", checkpoint: 1, kind: "verified" }]);
+});
