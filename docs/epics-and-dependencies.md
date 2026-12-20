@@ -81,6 +81,8 @@ A hard blocker clears when the producer is done or cancelled. An agreement
 can clear a contract while the producer is still in progress. The SDK team can
 record it with `staple contract agree SDK-3 --kind manual --name "Reset API" --ws sdk`.
 Revocation holds new starts again. Current claimants keep their work.
+Both **Contract** and **May affect** [track source revisions](milestones.md#track-source-revisions)
+so a change can prompt a compatibility check after the consumer is done.
 
 **Cross-workspace coordination** starts off in each workspace. A person enables
 it in Settings → Labs where the write belongs. The examples above use `app` for

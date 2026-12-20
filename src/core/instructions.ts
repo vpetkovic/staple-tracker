@@ -35,7 +35,11 @@ export const COORDINATION_GUIDANCE =
   "When coordination is present, read execution and dependencies separately. " +
   "The waitingOn list names hard blockers. The contracts list explains agreement holds. " +
   "Stored gates still apply with coordination off. Follow the queue and checkout decision. " +
-  "Never enable the experiment or override a hold on your own.";
+  "Never enable the experiment or override a hold on your own. " +
+  "Check Compatibility and Verification before handoff. Review “Behind” changes. For “May be behind”, wait for a tag. " +
+  "Use staple verify <ref> --source <source> --expected <revision> --evidence <proof> or verify_source. " +
+  "For unaffected work use --not-affected -m <why>. To close while behind, supply --behind-reason or behind_reason on update_task. " +
+  "Record manual changes with staple source bump <source> -m <change>. Never reopen done tickets just because a source moved.";
 
 export const INSTRUCTION_SOURCE_KINDS = ["self", "parent", "milestone", "run"] as const;
 export type InstructionSourceKind = (typeof INSTRUCTION_SOURCE_KINDS)[number];

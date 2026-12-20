@@ -88,6 +88,85 @@ remain available. If the SDK workspace is unavailable, the reference reads
 from `references` with `staple milestone rm APP-11 <issueId> --reference --ws app`
 while coordination is on.
 
+### Track source revisions
+
+Suppose APP-4 uses the reset library from SDK-3. You want to know when a
+release needs another compatibility check, even after APP-4 ships. Enable
+**Cross-workspace coordination** in both workspaces. Declare the source in
+`sdk` and link the consumer in `app`.
+
+```bash
+staple source set SDK-3 --ws sdk --name "Reset library" --kind tags \
+  --repo github.com/example/reset --pattern 'v*' --next-release v1.21
+staple link SDK-3 APP-4 --type may-affect --ws app
+staple source show SDK-3 --ws sdk --json
+```
+
+Use **May affect** for an advisory link. Choose a
+[contract](cli.md#producer-contracts) instead if pickup must wait for agreement.
+Both links pin the revision the consumer started against. Checkout records
+the time immediately, and Staple resolves the pin when it can read the source.
+A link added after work started gets an assumed pin at link time. It supplies
+no proof that anyone checked the work.
+
+Choose what counts as a revision with `staple source set`.
+
+| Kind | What advances the source |
+|---|---|
+| Repository paths (`paths`) | Use `--repo` and repeat `--path` for files, directories or patterns. `rN` counts first-parent commits touching those paths. A merge counts once. Staple compares a SHA-256 digest of matching `git ls-tree -r` entries, so a revert to identical content reads **Current** again. |
+| Release tags (`tags`) | The latest matching tag reachable from the tracked branch defines the release. Prereleases are excluded unless you pass `--prereleases`. Optional `--path` filters changes. `--next-release` names the draft. Only a tag publishes it. |
+| Ticket outcome (`outcome`) | Each transition into a done status counts, including completion after a reopen. A linked pull request with a recorded merge time after the first completion also adds a revision. |
+| Manual (`manual`) | For a policy or specification outside Git, record each change on its producer, for example `staple source bump SDK-8 --ws sdk -m "Tokens expire after 30 minutes"`. The first bump is `r1`. |
+
+**What this computer can see.** Staple reads local Git refs and never fetches.
+For a global workspace, map the remote to a clone in
+[`sources.repositories` in config.json](configuration.md#local-clones-for-tracked-sources).
+Staple tries `--branch` first, then the remote's default branch, remote
+`main` or `master`, then local `main` or `master`. Checking out a feature
+branch or editing files leaves the tracked ref unchanged. With no usable
+clone or ref, the source reads **Not tracked here**.
+
+`source show` reports the last fetch from the modification time of `FETCH_HEAD`
+when available. A shallow clone shows a short commit ID in place of a path
+revision number. If the recorded commit is missing, **Ahead of this computer**
+means you need to fetch to compare. The ticket can show **Current** with a
+hint about the other computer. Fetch the branch and tags yourself, deepen
+the clone if needed, then check again. Inconclusive ancestry reads **Unknown**.
+
+### Verify a source change
+
+Read **Compatibility** and **Verification** separately in Readiness. A ticket
+can be **Current** and **Not verified**. A pin records where work started,
+whereas verification records what someone checked.
+
+1. APP-4 shipped against v1.20. New commits on the tracked branch make it
+   **May be behind**. A draft raises no Inbox row. Before the first release,
+   the source reads **No release yet** and verification must wait.
+2. Once v1.21 is tagged and visible here, APP-4 reads **Behind**. A previous
+   verification now reads **Re-verify**. The Inbox groups affected tickets by
+   source revision. Inspect the changes and run the relevant checks.
+3. Record the result on the consumer. **Done tickets stay done.** Staple
+   never reopens them automatically when a source moves.
+
+```bash
+staple verify APP-4 --ws app --source SDK-3 --expected v1.21 \
+  --evidence https://ci.example.org/runs/42
+```
+
+This records the actor, revision and evidence, clears **Behind** for this
+source and shows **Verified**. If the change cannot affect the ticket,
+explain why instead.
+
+```bash
+staple verify APP-4 --ws app --source SDK-3 --expected v1.21 \
+  --not-affected -m "Only the desktop client uses the changed method"
+```
+
+This clears the warning without adding a verification. If closing a ticket
+while it is still behind, explain why with `--behind-reason`.
+See [single and bulk verification](cli.md#verify-consumers) and
+[MCP verification](mcp-tools.md#verify-a-source).
+
 ## 4. Put it in the queue
 
 ```bash
@@ -114,6 +193,13 @@ A ticket counts only while it is done, so a mark made early waits for the work (
 If that ticket is reopened, the criterion reads `unknown` until it is done again. If
 the criterion is reworded, mark it again. Use `--unmet` with a note to record what is
 missing.
+
+With coordination on, marking a checkpoint met in the web UI saves the
+readable source revisions of its **Verified with** tickets. A confirmed
+change since that snapshot can put the checkpoint under **To re-verify**
+in Readiness. A draft alone cannot. Check the evidence and mark the
+checkpoint again. Verifying a consumer and judging the checkpoint are
+separate decisions.
 
 Two devices can disagree while they are apart. A criterion marked on one device and
 removed on another, or marked on both at once, leaves a mark that counts for nothing:

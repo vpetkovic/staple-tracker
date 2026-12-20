@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 111 tools, grouped the same way as the
+type for the same thing. The server offers 112 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -36,13 +36,14 @@ The loop an agent follows, described in
 | Tool | What it does | CLI | Writes |
 |---|---|---|---|
 | `inbox` | What is ready, waiting on a person, or blocked, in pickup order | `staple inbox` | no |
-| `attention` | The work waiting on a person, as rows: gates, resubmitted gates, person-owned blockers, reviews, pull requests with failing checks, open tickets whose pull request merged, tickets made ready by closed cross-workspace blockers, stopped runs, live runs whose driver stopped, silent claims and sync conflicts. Each row names its workspace, age and one action. `hub: true` covers every workspace | `staple attention` | no |
+| `attention` | The work waiting on a person, as rows: gates, resubmitted gates, person-owned blockers, reviews, pull requests with failing checks, open tickets whose pull request merged, tickets made ready by closed cross-workspace blockers, stopped runs, live runs whose driver stopped, silent claims, [consumers behind a source](#verify-a-source) and sync conflicts. Each row names its workspace, age and one action. `hub: true` covers every workspace | `staple attention` | no |
 | `dismiss_attention` | Take a dismissible row (`unblocked` or `run_stopped`) off the attention list without acting on it, recording an `attention_dismissed` event. Non-dismissible rows (gates, reviews, blockers, pull request rows, silent claims, incoming external issues and sync conflicts) are refused | `staple attention dismiss` | yes |
 | `catch_up` | Read-only, zero-network catch-up briefing for one ticket, an epic/parent with its open descendants, or the whole workspace: linked PR states (merged, closed, failing checks), local git drift and overlapping files against the default branch, silent claims, worklog standing, unresolved blockers, open `blocks` dependents, signals, and triage posture | `staple catchup` | no |
 | `list_tasks` | List tickets by status, kind, assignee or text | `staple ls` | no |
 | `get_task` | One ticket with claim, time, gate, blockers, attempts and file metadata. Completed tasks without sub-tasks include [predictions at checkout](budget-and-estimates.md#2-compare-with-what-it-took) in `predictionsAtStart`. `foundIn` names the ticket a finding was filed from, and `findings` lists what was found in this one; each carries `disposition`, `blocker` or `follow-up`. With planning on, `scaffoldedFrom` names the idea (`ideaNumber`) and breakdown row (`rowKey`, null once the row was removed) a scaffolded ticket came from, `sparkedBy` the ticket that sparked an idea or the epic it became, and `sparked` the ideas this ticket's work sparked; null and `[]` while planning is off. `scaffoldedFrom.parentUnsettled` flags an open ticket whose idea has an idea above it that went back to exploring or was dropped since it was scaffolded (the ticket stays; null otherwise). On a parent, `subtreePullRequests` lists the pull requests of the parent and all its descendants, each once with `own` and the `tickets` it is linked on (each with `childId`, the parent's direct child it sits under) | `staple show` | no |
 | `create_task` | File a ticket, with parent, blockers and estimate. For a review finding, `found_in` names the ticket it was found in, and `blocks` (`true`, or a parent, ancestor or milestone of that ticket) blocks it in the same write. With planning on, its description routes a brainstorm or a new, unplanned capability found while working a ticket to `capture_idea` instead ([Idea or ticket](plan.md#idea-or-ticket)) | `staple new --found-in` | yes |
-| `update_task` | Change status or fields; `status: "done"` finishes it. `acceptance_criteria` replaces the criteria, `remove_criteria` (1-based positions) and `add_criteria` edit them in place (answers `criteriaChange`, naming any mark it cleared); `parent` moves the ticket and its subtree, null to the top level (answers `parentChange`); `unblock_owner` and `unblock_action` go together with a blocked status, both non-blank; a missing, null or blank half is refused, and the descriptor clears when the ticket leaves blocked | `staple status`, `staple done`, `staple criteria`, `staple move` | yes |
+| `update_task` | Change status or fields. For `status: "done"` while behind a source, supply `behind_reason`. `acceptance_criteria` replaces the criteria, `remove_criteria` (1-based positions) and `add_criteria` edit them in place (answers `criteriaChange`, naming any mark it cleared); `parent` moves the ticket and its subtree, null to the top level (answers `parentChange`); `unblock_owner` and `unblock_action` go together with a blocked status, both non-blank; a missing, null or blank half is refused, and the descriptor clears when the ticket leaves blocked | `staple status`, `staple done`, `staple criteria`, `staple move` | yes |
+| `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |
 | `checkout_task` | Claim a ticket and start it; a milestone or horizon is refused, since it holds work rather than being work | `staple start` | yes |
 | `release_task` | Give a claim back | `staple release` | yes |
 | `set_branch` | Record the branch a ticket is worked on and its base commit (`null` clears). Answers the branch and every linked pull request with its state and checks. The pull requests on that branch are found and linked by `integration_write` `discover` and the web UI's poll | `staple branch` | yes |
@@ -58,6 +59,34 @@ The loop an agent follows, described in
 | `remove_file` | Remove a file | `staple file rm` | yes |
 | `events_since` | What changed since a point in the event log | `staple events --since` | no |
 | `record_attempt_event` | Report a pause, resume, checkpoint, heartbeat or interruption on the ticket you hold. A heartbeat keeps your claim from reading as silent and stays on this machine | `staple attempt pause` (and `resume`, `milestone`, `heartbeat`, `interrupt`) | yes |
+
+### Verify a source
+
+With coordination enabled, `attention` groups consumers that are **Behind**
+by source revision. A `behind_source` row has `action.verb` set to `assess`,
+a command to inspect the source and `children` naming the consumers.
+Draft changes (**May be behind**) raise no row.
+
+After checking the change, call `verify_source` with the source ticket,
+the revision you reviewed and your evidence.
+
+```json
+{
+  "ws": "app",
+  "actor": "agent-1",
+  "ref": "APP-4",
+  "source": "SDK-3",
+  "expected": "v1.21",
+  "evidence": ["https://ci.example.org/runs/42"]
+}
+```
+
+Supply exactly one of `ref` or `refs` (an array for bulk verification).
+The default `kind` is `verify`. For `kind: "not_affected"`, supply a
+`reason` instead of evidence. The optional `expected` rejects a moved
+source before writing. Inspect each bulk result, as one ticket can be
+refused while others succeed. See the [CLI examples](cli.md#verify-consumers)
+for evidence formats and result states.
 
 ## Planning
 

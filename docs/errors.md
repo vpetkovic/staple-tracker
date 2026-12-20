@@ -38,10 +38,10 @@ and on the CLI each code has its own exit status.
 | 1 | `unknown` | Something failed that staple has no code for, or `staple doctor` found a failing check | Read the message; `staple doctor` prints the fix for a failing check |
 | 2 | `validation` | The input is wrong: an unknown flag, kind, status or setting value, a bad duration. A preview that needs `--yes` (for example `install`, `add`, `config home --move`, `budget setup`, `budget forget`) also exits 2 and changes nothing | Fix the input the message names, or add `--yes` after reading the preview |
 | 3 | `not_found` | No such ticket, document, workspace, run or reading | Check the reference with `staple ls` or `staple hub`, or pass `--ws` |
-| 4 | `conflict` | Someone else got there first: the ticket is claimed, its status does not allow the move, or it still has unresolved blockers | Pick a different ticket. Do not retry |
+| 4 | `conflict` | A claim, status or blocker prevents the move, or the ticket is behind a source at close | For a refused checkout, pick a different ticket. For a closure, [check the source](cli.md#verify-consumers) or explain why with `--behind-reason` |
 | 5 | `duplicate` | An open ticket with this title already exists under the same parent, or the status or kind already exists | Use the existing one, or pass `--allow-duplicate` to `staple new` |
 | 6 | `cycle` | The blockers you set would make tickets wait on each other in a loop | Remove one of the blockers |
-| 7 | `revision_conflict` | Someone changed the document, queue or milestone order since you read it (`--base N`) | Read it again, merge your change, and retry |
+| 7 | `revision_conflict` | The document, queue or milestone order changed since `--base N`, or the source moved since `verify --expected` | Read it again. For verification, check the new revision before submitting evidence |
 | 8 | `timeout` | `staple wait` ran out of time; nothing failed | Wait again with a longer `--timeout` |
 | 9 | `gated` | The ticket is held by an [approval gate](approval-gates.md) above it | Pick a different ticket. The gate's owner runs `staple approve` |
 | 10 | `out_of_order` | `queue.policy` is `strict` and the [pickup queue](queue.md) puts another ticket first | Take the ticket in `detail.expected`, or a person uses `checkout --override -m <why>` |
@@ -59,7 +59,7 @@ These come only from [cloud sync](cloud-sync.md) (`staple cloud …` and
 | 15 | `cursor_invalid` | This machine's sync position belongs to another repository or cannot be read | Run `staple doctor`. A workspace copied from another one needs `staple cloud fork-id` |
 | 16 | `payload_too_large` | A change is bigger than the service accepts | Shorten the description, comment or document the message names |
 | 17 | `schema_ahead` | Another machine wrote data with a newer staple | Upgrade staple on this machine |
-| 18 | `protocol_unsupported` | This staple and the service have no version in common | Upgrade staple, or the service |
+| 18 | `protocol_unsupported` | The service does not support this client protocol or a requested entity needs a newer client | Upgrade the Worker first, then the clients. [Source verdicts require protocol 6](cloud-sync.md#before-you-start) |
 | 19 | `rate_limited` | The service asked you to slow down; `detail.retryAfter` says how long | Try again after that |
 | 20 | `unavailable` | A passing failure on the service | Try again later |
 | 21 | `offline` | The service could not be reached. Local work carries on | Try again when you are online |

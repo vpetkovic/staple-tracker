@@ -61,6 +61,7 @@ export function skillExamples(markdown: string): string[] {
 let home: string;
 let repo: string;
 let elsewhere: string;
+let source: string;
 
 /** Example `index` as argv: placeholders filled, `[optional]` parts kept, `...` as "none". */
 function argv(example: string, index: number): string[] {
@@ -68,6 +69,7 @@ function argv(example: string, index: number): string[] {
     .replace(/\[([^\]]+)\]/g, "$1")
     .replaceAll("...", "none")
     .replaceAll("<ref>", "SKI-3")
+    .replaceAll("<source>", source)
     .replaceAll("<idea>", "I-SKI-1")
     .replaceAll("<slug>", "skill")
     .replaceAll("<name>", "eng-skill")
@@ -95,6 +97,12 @@ beforeAll(() => {
   // The horizons Now and Next every workspace starts with are SKI-1 and SKI-2, so this is SKI-3.
   expect(JSON.parse(staple(["new", "First task", "--json"]).stdout).identifier).toBe("SKI-3");
   expect(staple(["idea", "new", "First idea", "--json"]).status).toBe(0);
+  // Exercise the manual bump and both verification decisions against a real linked source.
+  expect(staple(["config", "set", "humanName", "Mira"]).status).toBe(0);
+  expect(staple(["labs", "on", "coordination", "--person"]).status).toBe(0);
+  source = JSON.parse(staple(["new", "Reset policy", "--json"]).stdout).identifier;
+  expect(staple(["source", "set", source, "--kind", "manual", "--name", "Reset policy"]).status).toBe(0);
+  expect(staple(["link", source, "SKI-3", "--type", "may-affect"]).status).toBe(0);
 }, 60_000);
 
 afterAll(() => {

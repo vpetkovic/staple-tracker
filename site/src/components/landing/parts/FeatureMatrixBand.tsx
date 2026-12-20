@@ -76,8 +76,10 @@ export default function FeatureMatrixBand(): ReactNode {
 
         <div className={styles.bandFoot}>
           <p className={styles.footNote}>
-            Plus <strong>{labs.length} experiments in Labs</strong> ({labs.map((l) => l.name).join(' and ')}) and{' '}
-            <strong>{comingNext.length} additions</strong> in progress.
+            Try <strong>{labs.length} features in Labs</strong>.{' '}
+            <Link to="/docs/milestones#track-source-revisions">Track source revisions</Link> to see which tickets
+            fell behind a release. Verify them with evidence and leave completed work closed.{' '}
+            <strong>{comingNext.length} additions</strong> are in progress.
           </p>
           <Link to="/features" className={styles.ctaBtn}>
             Explore the full feature matrix →

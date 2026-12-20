@@ -56,6 +56,32 @@ destination   ask  (default)
 The label after each value says where it came from: `default` until you set it,
 `config` after.
 
+### Local clones for tracked sources
+
+For [tracked Git sources](milestones.md#track-source-revisions), Staple first
+checks `sources.repositories` in this computer's `config.json`, then the Git
+remotes of registered checkouts. A global workspace such as `sdk` has no
+checkout of its own. If its repository is missing here, run `staple config`
+to find the file (normally `~/.staple/config.json`). Merge the following
+mapping into it, keeping your other settings.
+
+```json
+{
+  "schemaVersion": 1,
+  "sources": {
+    "repositories": {
+      "github.com/example/reset": "/home/me/code/reset"
+    }
+  }
+}
+```
+
+Use the remote name as the key and an absolute path to your clone as the
+value. `git@github.com:example/reset.git` and `https://github.com/example/reset`
+resolve to the same key. Each computer keeps its own map. Check the selected
+ref and last fetch with `staple source show SDK-3 --ws sdk`. Staple never
+fetches on your behalf.
+
 ### Your name in the views
 
 When you click Approve or Request changes on the ticket card, Approve on the queue
@@ -157,7 +183,7 @@ the data it created.
 | Experiment | Id | Where | What it does |
 |---|---|---|---|
 | Unified workflow | `unifiedWorkflow` | This computer | Organises the web UI as Tasks, Features and Milestones, with Graph, Roadmap and Timeline as lenses and a page for each feature and milestone ([Tasks, Features and Milestones](unified-workflow.md)). The CLI and MCP are unchanged, except that a person can schedule an epic with no plan on a horizon (`staple idea set <epic> --horizon H --person`) |
-| Cross-workspace coordination | `coordination` | Workspace | Enables [milestone references](milestones.md#reference-work-across-workspaces), streams, checkpoint links, [typed dependencies](epics-and-dependencies.md#choose-a-dependency) and producer agreements. Web editing also needs Unified workflow. Saved blockers and contracts still govern pickup when editing is off. |
+| Cross-workspace coordination | `coordination` | Workspace | Enables [milestone references](milestones.md#reference-work-across-workspaces), streams, checkpoint links, [typed dependencies](epics-and-dependencies.md#choose-a-dependency) and producer agreements, including [revision tracking and verification](milestones.md#track-source-revisions). Web editing also needs Unified workflow. Saved blockers and contracts still govern pickup when editing is off. |
 
 When an experiment graduates it becomes part of staple for everybody: Labs lists it
 under *No longer experiments*, its switch goes away and a value stored for it is no

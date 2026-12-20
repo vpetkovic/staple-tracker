@@ -101,11 +101,11 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple tree [ref]` | Tickets as a tree under their epics. |
 | `staple board` | A kanban board in the terminal. |
 | `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. |
-| `staple attention` | The work waiting on a person, one row each: pending and resubmitted gates, blockers whose owner is a person, tickets in review, pull requests with failing checks on open tickets, open tickets whose pull request merged, tickets made ready because their blockers in other workspaces closed, stopped autopilot runs, live runs whose `staple run drive` process on this machine stopped without detaching, claims silent past `queue.silentClaimMinutes`, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers come first; within a kind the longest waiting comes first. A ready ticket is never listed only because it is in the pickup queue. A blocker's owner counts as a person unless the workspace has only seen that name act as an agent (holding a claim, an attempt or a run, or writing agent comments); members, your `humanName` and gate owners always count. `--hub` covers every workspace; `--json` prints the rows. The web UI's Inbox and the `attention` MCP tool show the same rows. |
+| `staple attention` | The work waiting on a person, one row each: pending and resubmitted gates, blockers whose owner is a person, tickets in review, pull requests with failing checks on open tickets, open tickets whose pull request merged, tickets made ready because their blockers in other workspaces closed, stopped autopilot runs, live runs whose `staple run drive` process on this machine stopped without detaching, claims silent past `queue.silentClaimMinutes`, [tickets behind a source](#verify-consumers) grouped by revision, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers come first; within a kind the longest waiting comes first. A ready ticket is never listed only because it is in the pickup queue. A blocker's owner counts as a person unless the workspace has only seen that name act as an agent (holding a claim, an attempt or a run, or writing agent comments); members, your `humanName` and gate owners always count. `--hub` covers every workspace; `--json` prints the rows. The web UI's Inbox and the `attention` MCP tool show the same rows. |
 | `staple attention dismiss <ref\|run-id>` | Take a row off the list without acting on it. Only a ticket made ready by closed cross-workspace blockers and a stopped run can be dismissed; the other rows leave when someone acts. |
 | `staple catchup [<ref>] [--all] [--behind N]` | Read-only, zero-network catch-up briefing for one ticket, an epic/parent with its open descendants, or the whole workspace. Reports linked pull-request state (merged, closed without merging, failing checks), local git drift and overlapping files against the default branch, silent claims, worklog standing, unresolved blockers, open `blocks` dependents, signals, and triage posture (`likely_done`, `review_drop`, `needs_reconcile`, `resume`, `fresh`). `--all` includes tickets with no signals in workspace mode; `--behind N` sets the branch-drift threshold (default 5); `--json` matches MCP `catch_up`. |
 | `staple start <ref>` | Claim a ticket and move it to `in_progress`. `checkout` is the same command. A milestone, a plan's horizon included, is refused: it holds work and is never claimed itself. |
-| `staple done <ref> [-m text]` | Finish it. `cancel` drops it. |
+| `staple done <ref> [-m text] [--behind-reason <why>]` | Finish it. Explain why if [still behind a source](#verify-consumers). `cancel` drops it. |
 | `staple release <ref>` | Give the claim back; the ticket returns to `todo`. |
 | `staple status <ref> <status>` | Move a ticket to any status the rules allow. |
 | `staple criteria <ref>` | Edit a ticket's acceptance criteria instead of recreating it. `--set "a;b"` replaces them, `--clear` empties them, `--rm 2,3` removes by position and `--add "c"` appends (repeatable). With no flag it lists them, numbered. A milestone criterion's met or unmet mark follows its words; the output names any mark the change cleared. |
@@ -216,16 +216,52 @@ Repeat `--path` for multiple paths. For releases, use `--kind tags --repo <remot
 --pattern 'v*'` with an optional `--next-release v2`. The `outcome` and `manual`
 kinds require only a name. You can also give the source options to
 `contract agree` to declare and agree in one step. Updating with `source set`
-preserves agreement status. These commands record the definition and decision
-without reading revisions.
+preserves agreement status. Use `--branch` to select a Git branch for paths
+or tags and `--prereleases` to include prerelease tags. For a manual source,
+record each revision with `staple source bump <ref> -m "<what changed>"`.
 
-`source show` lists consumers visible on this computer. Revoking the agreement
+`source show` lists consumers visible on this computer and the
+[revision it can read](milestones.md#track-source-revisions). Revoking the agreement
 or cancelling the producer holds new pickups again. Current claimants keep
 their work and see an Inbox notice. Moving a consumer to review releases its
 claim. It can finish review, but starting again requires agreement. Completing
 the producer does not imply agreement. An unavailable producer or disputed
 source also holds pickup. Switching off the experiment leaves stored sources
 and hold reasons visible and disables edits. Existing contracts still apply.
+
+### Verify consumers
+
+With coordination enabled, review a `contract` or `may-affect` source with
+`staple source show` in the producer workspace. Use `staple verify` in the
+consumer workspace. These examples show alternative answers.
+
+```bash
+staple verify APP-4 --source SDK-3 --expected v1.21 --evidence APP-8
+staple verify APP-4 APP-7 --source SDK-3 --expected v1.21 \
+  --evidence https://ci.example.org/runs/42 --evidence "Both clients passed" --json
+staple verify APP-7 --source SDK-3 --expected v1.21 --not-affected -m "Uses only sign-in"
+```
+
+- Verification requires at least one `--evidence`. Repeat it for an HTTPS
+  run URL, a ticket, an existing file reference (`attachment:<uuid>` in
+  the consumer workspace) or a note. An optional `--note` adds context.
+  **Not affected** requires a reason instead.
+- Pass the commit, tag, label or revision number you reviewed as `--expected`.
+  A mismatch returns `revision_conflict` before any answer is recorded.
+  Read the new revision and check it again.
+- Multiple refs share one source read and the same answer. Each ticket
+  commits separately. Check every entry in `results` for `recorded`,
+  `replayed`, `already_decided` or `refused`. Repeating the same decision
+  at the same revision returns the existing verdict. If someone else
+  recorded a different answer there, review their decision. A refusal
+  leaves other successes intact.
+
+To finish while **Behind**, use
+`staple done APP-4 --behind-reason "This release still ships SDK v1.20"`
+or `staple update APP-4 --status done --behind-reason "..."`. Both accept
+the `-m` comment as the reason if the flag is absent. A reason explains
+the closure without clearing the warning. [Source changes](milestones.md#verify-a-source-change)
+never reopen done tickets automatically.
 
 ### Approval gates
 

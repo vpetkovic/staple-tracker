@@ -231,6 +231,21 @@ agreement and `may-affect` for a heads-up. Only the producer workspace records
 agreement. For `verified-with`, use the milestone as consumer and specify the
 checkpoint. Verify the evidence separately before marking a criterion.
 
+Check **Compatibility** and **Verification** before handoff. A draft (**May
+be behind**) can wait. For **Behind**, inspect the source and the consumers
+grouped under `attention` → `assess`. A source change never reopens done
+tickets. Leave them done while you check the new revision.
+
+- For a manual source, record an actual change in its workspace with
+  `staple source bump <source> -m "Reset tokens now expire after 30 minutes"`.
+- After checking the consumer, use `verify_source` with evidence or
+  `staple verify <ref> --source <source> --expected r1 --evidence "Expiry test passed"`.
+  Supply the revision you checked. If it moved, review again.
+- If the change cannot affect the consumer, explain why with
+  `staple verify <ref> --source <source> --not-affected -m "Only uses sign-in"`.
+  If closing while still behind, supply `--behind-reason` (`update_task`
+  takes `behind_reason`). Recheck any **To re-verify** checkpoint separately.
+
 A foreign ticket added to a milestone is a reference. Use `reference: true`
 for a local reference. Follow the ticket's home instructions. References
 supply no instructions, progress or pickup rights. If `labs.coordination`

@@ -212,6 +212,21 @@ repository.
 6. \`staple events\` — see what your completion unblocked (\`blockers_resolved\`,
    \`children_complete\`). Return to \`queue next\` only for authorized work.
 
+### Tracked sources
+
+With coordination enabled, check Compatibility and Verification before handoff.
+**May be behind** means a draft. For **Behind**, review the source change, even
+if the ticket is done. Never reopen a done ticket just because a source moved.
+
+- Record a manual revision with \`staple source bump <source> -m "<change>"\`.
+- After checking the work, use \`verify_source\` or
+  \`staple verify ${ref} --source <source> --expected <revision> --evidence "<proof>"\`.
+  If the source moved, check again. For an unaffected ticket, use
+  \`--not-affected -m "<why>"\` instead of evidence.
+- To finish while still behind, give \`staple done\` a \`--behind-reason\`
+  (MCP \`update_task\` takes \`behind_reason\`). Recheck a **To re-verify**
+  checkpoint before marking it met again.
+
 ## Findings and rulings on open work
 
 A reviewer reports findings; the owner of the ticket they were found in
