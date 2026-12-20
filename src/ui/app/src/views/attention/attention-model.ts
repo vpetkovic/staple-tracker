@@ -57,6 +57,15 @@ export function attentionGo(row: AttentionRow): AttentionGo | null {
  * Opening or dismissing the row is reading the news, so the notice is marked seen with it;
  * dismissing the notice leaves the row, which waits until a person acts on it.
  */
+/**
+ * What Dismiss sends: the row's own key, never its ticket or run. One ticket can be on the list
+ * twice (unblocked, and an urgent follow-up), and the store dismisses the first row a reference
+ * matches, so a reference could dismiss the other row. The key names exactly one.
+ */
+export function dismissTarget(row: Pick<AttentionRow, "key">): string {
+  return row.key;
+}
+
 export function rowStopKey(row: Pick<AttentionRow, "kind" | "workspace" | "runId">): string | null {
   return row.kind === "run_stopped" && row.runId ? stopKey({ workspace: row.workspace, run: { id: row.runId } }) : null;
 }

@@ -559,6 +559,11 @@ describe("registered workspace settings", () => {
       { key: "queue.silentClaimMinutes", scope: "workspace", value: 30, source: "default", version: 1 },
       { key: "queue.requireEstimate", scope: "workspace", value: false, source: "default", version: 1 },
       { key: "queue.preserveAssignee", scope: "workspace", value: false, source: "default", version: 1 },
+      { key: "queue.followUps", scope: "workspace", value: "off", source: "default", version: 1 },
+      { key: "queue.followUpRuns", scope: "workspace", value: "park", source: "default", version: 1 },
+      { key: "queue.followUpRunCap", scope: "workspace", value: 3, source: "default", version: 1 },
+      { key: "queue.followUpUrgentAttention", scope: "workspace", value: true, source: "default", version: 1 },
+      { key: "queue.followUpStaleDays", scope: "workspace", value: 14, source: "default", version: 1 },
       ...ANALYTICS_DEFAULTS,
       { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
@@ -629,6 +634,11 @@ describe("registered workspace settings", () => {
       "queue.silentClaimMinutes",
       "queue.requireEstimate",
       "queue.preserveAssignee",
+      "queue.followUps",
+      "queue.followUpRuns",
+      "queue.followUpRunCap",
+      "queue.followUpUrgentAttention",
+      "queue.followUpStaleDays",
       ...ANALYTICS_DEFAULTS.map((value) => value.key),
       "plan.discoveryPaths",
       "filters.saved",
@@ -738,6 +748,11 @@ describe("registered workspace settings", () => {
       { key: "queue.silentClaimMinutes", scope: "workspace", value: 30, source: "default", version: 1 },
       { key: "queue.requireEstimate", scope: "workspace", value: false, source: "default", version: 1 },
       { key: "queue.preserveAssignee", scope: "workspace", value: false, source: "default", version: 1 },
+      { key: "queue.followUps", scope: "workspace", value: "off", source: "default", version: 1 },
+      { key: "queue.followUpRuns", scope: "workspace", value: "park", source: "default", version: 1 },
+      { key: "queue.followUpRunCap", scope: "workspace", value: 3, source: "default", version: 1 },
+      { key: "queue.followUpUrgentAttention", scope: "workspace", value: true, source: "default", version: 1 },
+      { key: "queue.followUpStaleDays", scope: "workspace", value: 14, source: "default", version: 1 },
       ...ANALYTICS_DEFAULTS,
       { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
@@ -926,4 +941,18 @@ describe("stable team assignment", () => {
     const { id } = store.createIssue({ title: "Unassigned" });
     expect(store.checkoutIssue(id, "First")).toMatchObject({ assignee: "First", checkoutAgent: "First" });
   });
+});
+
+it("requires a person for every follow-up setting including reset and validates exact limits", () => {
+  for (const [name, value, invalid] of [
+    ["followUps", "band", "on"], ["followUpRuns", "drain_high", "drain"],
+    ["followUpRunCap", 50, 51], ["followUpUrgentAttention", false, 0], ["followUpStaleDays", 365, 366],
+  ] as const) {
+    const key = `queue.${name}`;
+    expect(() => store.setSetting(key, value, "worker")).toThrow(/person/);
+    expect(() => store.setSetting(key, invalid, "vp", { via: "cli" })).toThrow();
+    store.setSetting(key, value, "vp", { via: "cli" });
+    expect(store.getSetting(key)).toBe(value);
+    expect(() => store.resetSetting(key, "worker")).toThrow(/person/);
+  }
 });

@@ -55,7 +55,7 @@ export function groupRuns(entries: readonly RunEntry[]) {
   const scopes = new Map<string, RunGroup>();
   for (const entry of entries) {
     const { scope } = entry.run;
-    const key = scope.kind !== "queue" ? claimKey(entry.workspace, scope.issueId) : null;
+    const key = "issueId" in scope ? claimKey(entry.workspace, scope.issueId) : null;
     const workers = key === null ? undefined : scopes.get(key);
     if (workers) {
       workers.push(entry);

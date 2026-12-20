@@ -171,3 +171,23 @@ describe("what this browser has seen", () => {
     expect(prunedSeen({ since: SERVER, seen: ["staple/run-1"] }, served).seen).toEqual(["staple/run-1"]);
   });
 });
+
+describe("follow-ups a finished run left", () => {
+  const parked = (n: number) => ({ followUps: { policy: "park", cap: 3, drained: [], parked: Array.from({ length: n }, (_, i) => ({ identifier: `ABC-9${i}`, why: "policy" })) } });
+
+  it("are named in the notice of a run that completed or met its goal", () => {
+    expect(stopNotice({ workspace: "w", run: stopped("scope_empty", parked(2)) })!.reason).toBe("Finished: nothing left to do · 2 follow-ups left for you");
+    expect(stopNotice({ workspace: "w", run: stopped("goal_met", { milestone: "ABC-332", ...parked(1) }) })!.reason).toBe(
+      "Goal met: ABC-332 is waiting for approval · 1 follow-up left for you",
+    );
+  });
+
+  it("say nothing when none were left, or the detail is not the expected shape", () => {
+    expect(stopNotice({ workspace: "w", run: stopped("scope_empty", parked(0)) })!.reason).toBe("Finished: nothing left to do");
+    expect(stopNotice({ workspace: "w", run: stopped("scope_empty", { followUps: { parked: "nope" } }) })!.reason).toBe("Finished: nothing left to do");
+  });
+
+  it("name the follow-ups scope as such", () => {
+    expect(stopNotice({ workspace: "w", run: stopped("scope_empty", {}, {}, { scope: { kind: "follow_ups" } }) })!.title).toBe("Autopilot finished · follow-ups");
+  });
+});

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { EffectiveQueueRow } from "@/lib/types";
-import { effective, entry, queue } from "./fixtures";
-import { planRows } from "./queue-model";
-import { NO_FOLDS, revealOf, rowKey, sectionLayout, takesPlace, withReveal, type SectionFolds, type SectionInput } from "./queue-lines";
+import { effective, entry, followUpExample, queue } from "./fixtures";
+import { nextEligible, planRows } from "./queue-model";
+import { NO_FOLDS, revealKey, revealOf, rowKey, sectionLayout, takesPlace, withReveal, type SectionFolds, type SectionInput } from "./queue-lines";
+import { afterThePlan } from "./use-workspace-queue";
 
 /** A plan: STA-1 an epic expanding to eight tasks (the next pick is the seventh), STA-2 a leaf; twelve open tasks after it. */
 function input(over: { entries?: boolean } = {}): SectionInput {
@@ -124,5 +125,84 @@ describe("the row that takes a departed row's place", () => {
     expect(takesPlace(["a", "b"], ["b", "a"], "b")).toBe("b");
     expect(takesPlace(["a"], [], "a")).toBeNull();
     expect(takesPlace(["a"], ["x"], "z")).toBeNull();
+  });
+
+  it("follows a ticket promoted across bands before falling back to neighbours", () => {
+    const before = [rowKey("test", "follow_up", "TST-2")];
+    const after = [rowKey("test", "entry", "TST-2")];
+    expect(takesPlace(before, after, rowKey("test", "follow_up", "TST-2"))).toBe(rowKey("test", "entry", "TST-2"));
+    const withPlan = [rowKey("test", "entry", "TST-1"), rowKey("test", "follow_up", "TST-2")];
+    const afterAdd = [rowKey("test", "entry", "TST-1"), rowKey("test", "entry", "TST-2")];
+    expect(takesPlace(withPlan, afterAdd, rowKey("test", "follow_up", "TST-2"))).toBe(rowKey("test", "entry", "TST-2"));
+  });
+});
+
+describe("follow-ups and riders in a section's layout", () => {
+  const view = followUpExample();
+  const base: SectionInput = {
+    workspace: "staple",
+    view,
+    rows: planRows(view, [], "staple"),
+    ...afterThePlan(view),
+    next: nextEligible(view.effective),
+    known: new Map(),
+  };
+
+  it("partitions once by band: follow-ups in their band, never in the band after the plan", () => {
+    expect(base.followUps!.map((row) => row.identifier)).toEqual(["STA-91", "STA-93", "STA-88"]);
+    expect(base.unqueued.map((row) => row.identifier)).toEqual(["STA-12"]);
+  });
+
+  it("merges container riders inside the expansion in monotonic effective order, while keeping direct-leaf riders above their entry", () => {
+    const layout = sectionLayout(base, { ...NO_FOLDS, bandOpen: true });
+    expect(layout.keys).toEqual([
+      rowKey("staple", "entry", "STA-50"),
+      rowKey("staple", "nested", "STA-52"),
+      rowKey("staple", "nested", "STA-81"),
+      rowKey("staple", "nested", "STA-55"),
+      rowKey("staple", "rider", "STA-80"),
+      rowKey("staple", "entry", "STA-70"),
+      rowKey("staple", "follow_up", "STA-91"),
+      rowKey("staple", "follow_up", "STA-93"),
+      rowKey("staple", "follow_up", "STA-88"),
+      rowKey("staple", "band", "STA-12"),
+    ]);
+    // Container expansion tasks are monotonically ordered by effective position (#1, #2, #3).
+    const epic = layout.entries[0]!;
+    expect(epic.riders).toEqual([]);
+    const positions = epic.children.filter((line) => line.kind === "task").map((line) => line.row.position);
+    expect(positions).toEqual([1, 2, 3]);
+    // STA-70 stays a leaf: its rider sits above it, not as an expansion.
+    const leaf = layout.entries[1]!;
+    expect([leaf.container, leaf.children.length, leaf.riders.map((line) => line.row.identifier)]).toEqual([false, 0, ["STA-80"]]);
+  });
+
+  it("opens the follow-up band by default and folds and pages it on its own", () => {
+    expect(sectionLayout(base, NO_FOLDS).followUps!.open).toBe(true);
+    const folded = sectionLayout(base, { ...NO_FOLDS, followUpsOpen: false });
+    expect(folded.followUps).toMatchObject({ open: false, total: 3, rows: [] });
+    expect(folded.keys.some((key) => key.includes("|follow_up|"))).toBe(false);
+    const many = Array.from({ length: 12 }, (_, i) => effective({ identifier: `STA-3${i}`, unqueued: true, band: "follow_up", position: 20 + i }));
+    const paged = sectionLayout({ ...base, followUps: many, next: many[11]! }, NO_FOLDS).followUps!;
+    expect(paged.rows).toHaveLength(10);
+    expect(paged.more).toEqual({ total: 12, page: 10, whole: false, holdsNext: true });
+    expect(sectionLayout({ ...base, followUps: many }, { ...NO_FOLDS, followUpsWhole: true }).followUps!.rows).toHaveLength(12);
+  });
+
+  it("has no follow-up band when there are none", () => {
+    expect(sectionLayout({ ...base, followUps: [] }, NO_FOLDS).followUps).toBeNull();
+    expect(sectionLayout({ ...base, followUps: undefined }, NO_FOLDS).followUps).toBeNull();
+  });
+
+  it("reveals a direct-leaf rider directly, a container rider by opening its container, and a follow-up by opening its band", () => {
+    expect(revealOf(base, "STA-80")).toEqual({ place: "rider", identifier: "STA-80" });
+    expect(withReveal(NO_FOLDS, { place: "rider", identifier: "STA-80" })).toBe(NO_FOLDS);
+    expect(revealOf(base, "STA-81")).toEqual({ place: "nested", entry: "STA-50", identifier: "STA-81", whole: false });
+    const reveal = revealOf(base, "STA-88")!;
+    expect(reveal).toEqual({ place: "follow_up", identifier: "STA-88", whole: false });
+    expect(withReveal({ ...NO_FOLDS, followUpsOpen: false }, reveal)).toMatchObject({ followUpsOpen: true, followUpsWhole: false, bandOpen: null });
+    expect(revealKey("staple", reveal)).toBe(rowKey("staple", "follow_up", "STA-88"));
+    expect(withReveal(NO_FOLDS, { place: "follow_up", identifier: "STA-3", whole: true }).followUpsWhole).toBe(true);
+    expect(revealOf(base, "STA-12")).toEqual({ place: "band", identifier: "STA-12", whole: false });
   });
 });

@@ -95,6 +95,8 @@
  * name no issue, so the journal never re-emits them. Writes still run inside
  * `store.journaled()`, because an event must be written inside a transaction.
  */
+import { FOLLOW_UP_RUN_CAP_MAX, FOLLOW_UP_RUN_POLICIES, FOLLOW_UPS_SCOPE, isFollowUpsScope, planDrain, type FollowUpRunPolicy, type FollowUpParkReason } from "./follow-ups.js";
+import type { EffectiveQueueRow } from "./queue-store.js";
 import { earliestWait, type PlanStep } from "./plan-steps.js";
 import { type InstructionChange, type ResolvedInstruction, type RunInstruction, instructionChangesSince, instructionSourceIds, latestEventSeq, normalizeRunInstructions, parseRunInstructions, resolveInstructions } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -159,11 +161,12 @@ export const DEFAULT_GATE_OWNER = "VP";
 /** Consecutive failed outcomes that stop a run. */
 export const FAILURE_STREAK_LIMIT = 2;
 
-export type RunScopeKind = "queue" | "issue" | "milestone";
+export type RunScopeKind = "queue" | "follow_ups" | "issue" | "milestone";
 
 /** What a run works. `issue` is an epic or any parent; `identifier` is resolved on every read. */
 export type RunScope =
   | { kind: "queue" }
+  | { kind: "follow_ups" }
   | { kind: "issue" | "milestone"; issueId: string; identifier: string | null };
 
 export interface RunTicket {
@@ -216,7 +219,32 @@ export type RunGoalChildPurpose = "goal_check" | "follow_up";
 
 const GOAL_CHILD_LABELS: Record<RunGoalChildPurpose, string> = { goal_check: "goal-check", follow_up: "goal-follow-up" };
 
+interface FollowUpMeta {
+  v: 1;
+  policy: FollowUpRunPolicy | null;
+  cap: number | null;
+  drained: string[];
+}
+
+interface RunFollowUps {
+  policy: FollowUpRunPolicy;
+  cap: number;
+  drained: string[];
+  invalid?: true;
+}
+
+type DrainRow = NonNullable<EffectiveQueueRow["followUp"]> & {
+  issueId: string;
+  identifier: string;
+  held: boolean;
+  eligible: boolean;
+};
+interface DrainFacts extends RunFollowUps {
+  parked: Array<DrainRow & { why: FollowUpParkReason }>;
+}
+
 export interface Run {
+  followUps?: RunFollowUps;
   id: string;
   actor: string;
   scope: RunScope;
@@ -252,6 +280,8 @@ export interface Run {
 
 /** Facts about the scope and the budget, read off the store at one instant. */
 export interface RunFacts {
+  followUps?: DrainFacts;
+  drainable?: DrainRow[];
   now: string;
   /** Rows in scope the run could take (`held: false`) or the actor already holds (`held: true`), in scoped order. */
   workable: Array<{ issueId: string; identifier: string; held: boolean }>;
@@ -362,6 +392,51 @@ export type RunForRules = Pick<Run, "state" | "scope" | "budget" | "tickets" | "
  * stopped: pausing is not a stop rule, and whether a paused run waits is the caller's call.
  */
 export function evaluateStopRules(run: RunForRules, facts: RunFacts): StopDecision {
+  return selectNextAction(run, facts).decision;
+}
+
+type RunPick = RunFacts["workable"][number];
+type ProspectiveAction = { decision: StopDecision; pick?: RunPick; drain?: DrainRow };
+
+/** Decide on one ticket before checking its cost. A goal may drain only in idle time. */
+export function selectNextAction(run: RunForRules, facts: RunFacts, resume?: RunPick | null): ProspectiveAction {
+  const current = run.tickets.find(t => t.outcome === null);
+  const held = resume ?? [...facts.workable, ...(facts.drainable ?? [])].find(r => r.held && r.issueId === current?.issueId);
+  const primary = facts.workable.find(r => r.held) ?? facts.workable[0];
+  // Evaluate all unconditional stops in one place. For a goal the only opening
+  // for optional work is the ordinary waiting_on_others decision.
+  const optional = !primary && !facts.goal ? facts.drainable?.[0] : undefined;
+  const heldDrain = held && facts.drainable?.find(r => r.issueId === held.issueId);
+  const ordinary = ordinaryDecision(run, facts, heldDrain || optional ? "drain" : held || primary ? "primary" : null);
+  if (run.state === "completed" || run.state === "stopped") return { decision: ordinary };
+  const idle = !ordinary.stop && ordinary.wait?.reason === "waiting_on_others";
+  const drain = held ? heldDrain : idle ? facts.drainable?.[0] : optional;
+  const pick = ordinary.stop ? undefined : held ?? primary ?? drain;
+  const decision: StopDecision = pick ? { stop: false } : ordinary;
+  const taken = new Set(run.tickets.map(ticket => ticket.issueId)).size;
+  const retry = pick && run.tickets.some(ticket => ticket.issueId === pick.issueId && ticket.outcome !== null)
+    && !run.tickets.some(ticket => ticket.issueId === pick.issueId && ticket.outcome === null);
+  const finishing = decision.stop && (decision.reason === "goal_met" || decision.reason === "scope_empty");
+  const { maxTickets } = run.budget;
+  if (maxTickets !== null && taken >= maxTickets && !retry && !held && !finishing &&
+      !(decision.stop && decision.reason === "failure_streak")) {
+    return { decision: { stop: true, reason: "budget", state: "stopped", detail: { budget: "tickets", maxTickets, taken },
+      message: `The run took ${taken} of its ${maxTickets} ticket(s).` } };
+  }
+  if (decision.stop && (finishing || decision.detail.budget === "goal_children") && facts.followUps) {
+    const parked = [...facts.followUps.parked, ...(facts.drainable ?? []).map(row => ({ ...row, why: "policy" as const }))];
+    if (parked.length || facts.followUps.drained.length) decision.detail.followUps = { ...facts.followUps, parked };
+  }
+  return pick ? { decision, pick, drain } : { decision };
+}
+
+function parkOutOfOrder(run: Run, facts: RunFacts, drain: DrainRow): ProspectiveAction {
+  const parked = [...facts.followUps!.parked, { ...drain, why: "out_of_order" as const },
+    ...(facts.drainable ?? []).filter(r => r.issueId !== drain.issueId).map(r => ({ ...r, why: "out_of_order" as const }))];
+  return selectNextAction(run, { ...facts, drainable: [], followUps: { ...facts.followUps!, parked } });
+}
+
+function ordinaryDecision(run: RunForRules, facts: RunFacts, pick: "drain" | "primary" | null): StopDecision {
   const stop = (reason: RunStopReason, detail: Record<string, unknown>, message: string): StopDecision => ({
     stop: true,
     reason,
@@ -381,25 +456,7 @@ export function evaluateStopRules(run: RunForRules, facts: RunFacts): StopDecisi
     };
   }
 
-  // Distinct tickets: retrying a ticket the run already took (after a failure) is not a
-  // second ticket against the budget, so the budget stops only a take of a NEW ticket. The
-  // next take is what `continue` would pick: a held row first, else the first workable one.
-  const taken = new Set(run.tickets.map((ticket) => ticket.issueId)).size;
-  const next = facts.workable.find((entry) => entry.held) ?? facts.workable.find((entry) => !entry.held);
-  // (One the run took and recorded: an OPEN row is the ticket being worked, not a retry.)
-  const retry =
-    next !== undefined &&
-    run.tickets.some((ticket) => ticket.issueId === next.issueId) &&
-    !run.tickets.some((ticket) => ticket.issueId === next.issueId && ticket.outcome === null);
-  const { maxTickets, until, ceilingPercent } = run.budget;
-  /**
-   * Finishing takes no ticket: a goal run whose scope is empty and whose goal is met ends
-   * `goal_met` (below) whatever its ticket budget says. Every other rule still comes first.
-   */
-  const finishing = facts.goal != null && facts.goal.met && facts.workable.length === 0 && facts.waiting.length === 0;
-  if (maxTickets !== null && taken >= maxTickets && !retry && !finishing) {
-    return stop("budget", { budget: "tickets", maxTickets, taken }, `The run took ${taken} of its ${maxTickets} ticket(s).`);
-  }
+  const { until, ceilingPercent } = run.budget;
   if (until !== null && Date.parse(facts.now) >= Date.parse(until)) {
     return stop("budget", { budget: "time", until, now: facts.now }, `The run's time ran out at ${until}.`);
   }
@@ -426,15 +483,15 @@ export function evaluateStopRules(run: RunForRules, facts: RunFacts): StopDecisi
   }
 
   if (facts.scopeGone) {
-    return stop("scope_gone", { why: facts.scopeGone }, `The run's scope ${run.scope.kind === "queue" ? "" : `${run.scope.identifier ?? run.scope.issueId} `}can no longer be worked: ${facts.scopeGone}`);
+    return stop("scope_gone", { why: facts.scopeGone }, `The run's scope ${"issueId" in run.scope ? `${run.scope.identifier ?? run.scope.issueId} ` : ""}can no longer be worked: ${facts.scopeGone}`);
   }
 
   const takenIds = new Set(run.tickets.map((ticket) => ticket.issueId));
   const ownBlock = facts.personBlocks.find((block) => takenIds.has(block.issueId));
-  if (ownBlock) {
+  if (ownBlock && pick !== "drain") {
     return stop("vp_blocked", { blocks: [ownBlock] }, `${ownBlock.identifier}, which this run took, is blocked on ${ownBlock.owner}.`);
   }
-  const rootId = run.scope.kind === "queue" ? null : run.scope.issueId;
+  const rootId = "issueId" in run.scope ? run.scope.issueId : null;
   /** What a gate holds the work on: approval, or the changes its owner asked for. */
   const waitsOn = (gate: RunFacts["pendingGates"][number]): string =>
     gate.state === "changes_requested"
@@ -443,7 +500,7 @@ export function evaluateStopRules(run: RunForRules, facts: RunFacts): StopDecisi
   const rootGate = rootId === null ? undefined : facts.pendingGates.find((gate) => gate.issueId === rootId);
   if (rootGate) return stop("gate_pending", { gates: [rootGate] }, `${rootGate.identifier} ${waitsOn(rootGate)}.`);
 
-  if (facts.workable.length > 0) return { stop: false };
+  if (pick) return { stop: false };
   if (facts.pendingGates.length > 0) {
     return stop("gate_pending", { gates: facts.pendingGates }, `Nothing in scope is workable: ${facts.pendingGates.map((gate) => `${gate.identifier} ${waitsOn(gate)}`).join("; ")}.`);
   }
@@ -539,6 +596,8 @@ interface TicketRow {
 }
 
 export interface StartRunInput {
+  followUps?: FollowUpRunPolicy;
+  followUpCap?: number;
   actor: string;
   /** A new worker team must never adopt a ticket already held under a worker name. */
   parallel?: boolean;
@@ -585,6 +644,7 @@ export const CONTINUE_RETRY_AFTER_SECONDS = 60;
 export type ContinueAnswer =
   | {
       action: "take";
+      followUp?: NonNullable<EffectiveQueueRow["followUp"]>;
       ref: string;
       issueId: string;
       title: string;
@@ -739,6 +799,10 @@ export class RunStore {
   private pendingInstructionChanges(run: Run): InstructionChange[] {
     const row = this.requireRow(run.id);
     if (row.instructions_seq === null) return [];
+    if (run.scope.kind === "follow_ups") {
+      const work = this.store.queue().scopeMembership(FOLLOW_UPS_SCOPE);
+      return instructionChangesSince(this.db, row.instructions_seq, run.instructions, id => work.contains(id));
+    }
     if (run.scope.kind === "queue" || row.scope_issue_id === null) return instructionChangesSince(this.db, row.instructions_seq, run.instructions);
     const scopeId = row.scope_issue_id;
     const sources = instructionSourceIds(this.db, scopeId);
@@ -754,7 +818,7 @@ export class RunStore {
     // continue settles that ticket, until the next take advances the watermark.
     const lastTaken = run.tickets.at(-1)?.issueId;
     return instructionChangesSince(this.db, row.instructions_seq, run.instructions, (id, inheritance) =>
-      (inheritance ? id === scopeId || id === lastTaken : sources.has(id)) || (membership !== null && membership.contains(id)),
+      (inheritance ? id === scopeId || id === lastTaken : sources.has(id)) || (membership !== null && (membership.contains(id) || membership.pulledBlockers.has(id) || membership.scopeFollowUps.has(id))),
     );
   }
 
@@ -782,24 +846,37 @@ export class RunStore {
    * disagree about what a run may take.
    */
   facts(run: Run, now = nowIso()): RunFacts {
-    const rootId = run.scope.kind === "queue" ? null : run.scope.issueId;
+    const rootId = "issueId" in run.scope ? run.scope.issueId : null;
     const ceiling = run.budget.ceilingPercent === null ? null : this.ceilingFact(run.budget.ceilingAccount, now);
     const queue = this.store.queue();
     let membership: ReturnType<typeof queue.scopeMembership> | null = null;
-    if (rootId !== null) {
+    // A claim survives a provenance change. The ledger alone is insufficient:
+    // a released or finished ticket must never be revived by a preview.
+    const current = run.tickets.find(ticket => ticket.outcome === null);
+    const retained: RunPick[] = [];
+    if (current && run.followUps?.drained.includes(current.issueId)) {
+      const claim = this.store.stmt("SELECT identifier, status FROM issues WHERE id = ? AND checkout_agent = ?")
+        .get(current.issueId, run.actor) as { identifier: string; status: string } | undefined;
+      if (claim && this.store.isActiveStatus(claim.status)) retained.push({ issueId: current.issueId, identifier: claim.identifier, held: true });
+    }
+    const scopeRef = run.scope.kind === "follow_ups" ? FOLLOW_UPS_SCOPE : rootId;
+    const options = { actor: run.actor, pickup: this.store.members() };
+    let effective;
+    if (scopeRef !== null) {
       /**
        * A scope that no longer resolves (its issue deleted, or a parent that lost every
        * child) holds nothing. That is a fact the rules stop on (`scope_gone`), never an
        * error: a status listing or a driver's continue must not fail because of it.
        */
       try {
-        membership = queue.scopeMembership(rootId);
+        ({ membership, effective } = queue.resolveScopeWork(scopeRef, options));
       } catch (error) {
         if (!(error instanceof StapleError) || (error.code !== "not_found" && error.code !== "validation")) throw error;
-        return { now, workable: [], waiting: [], pendingGates: [], personBlocks: [], ceiling, scopeGone: error.message };
+        return { now, workable: retained, waiting: [], pendingGates: [], personBlocks: [], ceiling, scopeGone: retained.length ? null : error.message };
       }
     }
-    const inScope = (issueId: string): boolean => membership === null || issueId === rootId || membership.contains(issueId);
+    effective ??= queue.effectiveQueue(options);
+    const inScope = (issueId: string): boolean => membership === null || issueId === rootId || membership.contains(issueId) || membership.pulledBlockers.has(issueId);
     // A ticket another live run of the same actor is working is that run's, not this one's.
     const elsewhere = new Set(
       (this.db
@@ -814,11 +891,28 @@ export class RunStore {
     const waiting: RunFacts["waiting"] = [];
     // In a shared workspace, another member's ticket is theirs: it waits here as
     // `assigned_to_other_member` rather than being taken (`QueueStore`'s member rung).
-    for (const row of queue.effectiveQueue({ actor: run.actor, scope: rootId, pickup: this.store.members() }).rows) {
+    for (const row of effective.rows) {
       if (row.issueId === rootId || row.eligibility === "resolved") continue;
       const held = row.eligibility === "claimed" && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId);
       if (row.eligibility === "eligible" || held) workable.push({ issueId: row.issueId, identifier: row.identifier, held });
       else waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: row.eligibility, reason: row.reason });
+    }
+
+    let drains: Pick<RunFacts, "followUps" | "drainable"> = {};
+    if (membership && run.followUps && !run.followUps.invalid) {
+      const { policy, cap, drained } = run.followUps;
+      const candidates = membership.followUps.map(row => ({
+        ...row.followUp!, issueId: row.issueId, identifier: row.identifier,
+        held: row.eligibility === "claimed" && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId)
+          && (drained.includes(row.issueId) || current?.issueId === row.issueId),
+        eligible: row.eligibility === "eligible",
+      }));
+      const { take, parked } = planDrain(candidates, policy, cap, new Set(drained));
+      drains = { followUps: { policy, cap, drained, parked }, drainable: take };
+    }
+
+    for (const held of retained) {
+      if (!workable.some(r => r.issueId === held.issueId) && !drains.drainable?.some(r => r.issueId === held.issueId)) workable.push(held);
     }
 
     const unresolved = (this.store.stmt("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, pickup_hold, unblock_owner, unblock_action FROM issues ORDER BY identifier")
@@ -852,14 +946,9 @@ export class RunStore {
       ceiling,
       scopeGone: null,
       goal: this.goalFacts(run),
-      ...this.planStepsOf(rootId, null),
+      ...drains,
+      ...queue.pickupSteps(effective.scope, null),
     };
-  }
-
-  /** The plan steps a run answer carries, with planning on only (`PlanStore.pickupPlanSteps`). */
-  private planStepsOf(scope: string | null, next: string | null): { planSteps?: PlanStep[] } {
-    const planSteps = this.store.plan().pickupPlanSteps({ scope, next });
-    return planSteps === undefined ? {} : { planSteps };
   }
 
   // ---------- goal mode ----------
@@ -887,6 +976,32 @@ export class RunStore {
     const { scope, goal } = this.checkStart(input, nowIso());
     if (goal === null) return { goal: null };
     return { goal: this.goalReport({ scope, goal: { gateOwner: goal.gateOwner, childCap: goal.childCap, children: [], gatedAt: null } }) };
+  }
+
+  /** A read-only candidate for the driver, including the same ticket and drain budgets. */
+  previewAction(input: StartRunInput | Run): ProspectiveAction {
+    const now = nowIso();
+    let run: Run;
+    if ("id" in input) run = input;
+    else {
+      const { actor, scope, budget, override, goal } = this.checkStart(input, now);
+      run = {
+        id: "<new run>", actor, scope, state: "active", budget, override, tickets: [], instructions: [],
+        goal: goal && { ...goal, children: [], gatedAt: null },
+        counts: { tickets: 0, taken: 0, done: 0, failed: 0, open: 0 },
+        stop: null, startedAt: now, updatedAt: now, endedAt: null,
+        ...("issueId" in scope ? { followUps: this.effectiveFollowUps(this.initialFollowUps(input)) } : {}),
+      };
+    }
+    if (run.state === "paused") return { decision: { stop: false, wait: { reason: "paused", detail: {}, message: "Run paused." } } };
+    const facts = this.facts(run, now);
+    const action = selectNextAction(run, facts);
+    if (action.pick && !action.pick.held && !run.override && this.store.getSetting("queue.policy") === "strict") {
+      const detail = this.store.queueOrderCheck(action.pick.issueId, run.actor);
+      if (detail.expected.length) return action.drain ? parkOutOfOrder(run, facts, action.drain)
+        : { decision: { stop: false, wait: { reason: "out_of_order", detail, message: `Take ${detail.expected[0]} first.` } } };
+    }
+    return action;
   }
 
   /** The goal as every answer carries it; null on a run that is not a goal run, or whose milestone is gone. */
@@ -1100,7 +1215,8 @@ export class RunStore {
       this.store.stmt(`INSERT INTO runs (id, actor, scope_kind, scope_key, scope_issue_id, state, max_tickets, until_at, ceiling_percent, ceiling_account, override_reason,
                              goal_gate_owner, goal_child_cap, instructions, instructions_seq, started_at, updated_at)
            VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, actor, scope.kind, key, scope.kind === "queue" ? null : scope.issueId, budget.maxTickets, budget.until, budget.ceilingPercent, budget.ceilingAccount, override, goal?.gateOwner ?? null, goal?.childCap ?? null, instructions.length === 0 ? null : JSON.stringify(instructions), latestEventSeq(this.db), now, now);
+        .run(id, actor, scope.kind, key, "issueId" in scope ? scope.issueId : null, budget.maxTickets, budget.until, budget.ceilingPercent, budget.ceilingAccount, override, goal?.gateOwner ?? null, goal?.childCap ?? null, instructions.length === 0 ? null : JSON.stringify(instructions), latestEventSeq(this.db), now, now);
+      if ("issueId" in scope) this.writeFollowUps(id, this.initialFollowUps(input));
       this.emit("run_started", actor, { runId: id, actor, scope: scopeJson(scope), budget, override, goal, instructions: instructions.map((entry) => entry.key) });
       if (goal !== null && scope.kind === "milestone") {
         this.ensureGoalGate(
@@ -1257,7 +1373,7 @@ export class RunStore {
             action: "stop",
             reason: "no_run",
             detail: { actor },
-            message: `${actor} has no active or paused run (staple run start --scope <queue|ref>).`,
+            message: `${actor} has no active or paused run (staple run start --scope <queue|follow-ups|ref>).`,
             recorded: null,
             run: null,
             goal: null,
@@ -1296,6 +1412,7 @@ export class RunStore {
           goal: this.goalReport(run),
         };
       }
+      if (row.scope_issue_id && run.followUps?.invalid) this.readFollowUps(row.id);
 
       const now = nowIso();
       const facts = this.facts(run, now);
@@ -1305,8 +1422,10 @@ export class RunStore {
        * run that will never come back to it: it fails and is released, on the record.
        */
       if (resume !== null && run.scope.kind !== "queue") {
-        const rootId = run.scope.issueId;
-        const outside = facts.scopeGone ? true : !this.store.queue().scopeMembership(rootId).contains(resume.issueId);
+        const id = resume.issueId;
+        const outside = !run.followUps?.drained.includes(id) && !facts.workable.some(r => r.issueId === id)
+          && !facts.waiting.some(r => r.issueId === id) && !facts.drainable?.some(r => r.issueId === id)
+          && !facts.followUps?.parked.some(r => r.issueId === id);
         if (outside) {
           const why = `${resume.identifier} is no longer inside ${scopeLabel(run.scope)}${facts.scopeGone ? `: ${facts.scopeGone}` : "."}`;
           ({ recorded } = this.settleCurrent(row, "failed", why));
@@ -1314,78 +1433,87 @@ export class RunStore {
           run = this.get(row.id);
         }
       }
-      const rulesRun = resume === null ? run : { ...run, budget: { ...run.budget, maxTickets: null } };
-      const decision = evaluateStopRules(rulesRun, facts);
-      if (decision.stop) {
-        if (decision.reason === "goal_met") {
-          const identifier = String(decision.detail.milestone);
-          this.ensureGoalGate(
-            row,
-            `Goal run ${run.id} (${run.actor}): every criterion of ${identifier} is met. Review the goal check (staple milestone show ${identifier}) and approve, or request changes.`,
-            true,
-          );
+      const dispatch = (prospective: ProspectiveAction): ContinueAnswer => {
+        const { decision, drain } = prospective;
+        if (decision.stop) {
+          if (decision.reason === "goal_met") {
+            const identifier = String(decision.detail.milestone);
+            this.ensureGoalGate(
+              row,
+              `Goal run ${run.id} (${run.actor}): every criterion of ${identifier} is met. Review the goal check (staple milestone show ${identifier}) and approve, or request changes.`,
+              true,
+            );
+          }
+          run = this.finish(run.id, decision);
+          // An ended run holds nothing: the ticket it would have handed back fails for the stop's reason.
+          if (resume !== null) {
+            ({ recorded } = this.settleCurrent(this.requireRow(row.id), undefined, null));
+            run = this.get(row.id);
+          }
+          return { action: "stop", reason: decision.reason, detail: decision.detail, message: decision.message, recorded, run, goal: this.goalReport(run) };
         }
-        run = this.finish(run.id, decision);
-        // An ended run holds nothing: the ticket it would have handed back fails for the stop's reason.
-        if (resume !== null) {
-          ({ recorded } = this.settleCurrent(this.requireRow(row.id), undefined, null));
-          run = this.get(row.id);
+        if (decision.wait) {
+          return { action: "wait", ...decision.wait, retryAfterSeconds: CONTINUE_RETRY_AFTER_SECONDS, recorded, run, goal: this.goalReport(run) };
         }
-        return { action: "stop", reason: decision.reason, detail: decision.detail, message: decision.message, recorded, run, goal: this.goalReport(run) };
-      }
-      if (decision.wait) {
-        return { action: "wait", ...decision.wait, retryAfterSeconds: CONTINUE_RETRY_AFTER_SECONDS, recorded, run, goal: this.goalReport(run) };
-      }
 
-      let pick: RunFacts["workable"][number];
-      let why: string;
-      if (decision.goalCheck) {
-        // The goal check: the scope is empty short of the goal, so the run creates the ticket
-        // that judges it, inside this transaction, and takes it like any other.
-        const ticket = this.createGoalChild(run.id, "goal_check", this.goalCheckTicket(run, row.scope_issue_id!));
-        pick = { issueId: ticket.id, identifier: ticket.identifier, held: false };
-        why = `${ticket.identifier} is the goal check: ${decision.goalCheck.message}`;
-      } else {
-        const held = facts.workable.find((entry) => entry.held);
-        pick = resume ?? held ?? facts.workable.find((entry) => !entry.held)!;
-        why =
-          resume !== null
-            ? `${pick.identifier} is this run's current ticket and you still hold it: carry on with it.`
-            : pick.held
-              ? `${pick.identifier} is in scope and already held by you: finish it before taking more.`
-              : `${pick.identifier} is next in ${scopeLabel(run.scope)} by the pickup queue's order.`;
-      }
-      let issue;
-      try {
-        issue = this.store.checkoutIssue(pick.issueId, run.actor);
-      } catch (error) {
-        if (!(error instanceof StapleError) || error.code !== "out_of_order") throw error;
-        if (run.override === null) {
-          /**
-           * A goal-check ticket the plan refuses stays created and in scope: the next
-           * continue offers it again as ordinary work (and creates no second one), so the
-           * cap counts it once.
-           */
-          return {
-            action: "wait",
-            reason: "out_of_order",
-            detail: error.detail ?? {},
-            message: `${error.message} This run follows the plan: queue its scope ahead, or start it with --override -m <why>.`,
-            retryAfterSeconds: CONTINUE_RETRY_AFTER_SECONDS,
-            recorded,
-            run: (run = this.get(row.id)),
-            goal: this.goalReport(run),
-          };
+        let pick: RunFacts["workable"][number];
+        let why: string;
+        if (decision.goalCheck) {
+          // The goal check: the scope is empty short of the goal, so the run creates the ticket
+          // that judges it, inside this transaction, and takes it like any other.
+          const ticket = this.createGoalChild(run.id, "goal_check", this.goalCheckTicket(run, row.scope_issue_id!));
+          pick = { issueId: ticket.id, identifier: ticket.identifier, held: false };
+          why = `${ticket.identifier} is the goal check: ${decision.goalCheck.message}`;
+        } else {
+          pick = prospective.pick!;
+          why =
+            resume !== null
+              ? `${pick.identifier} is this run's current ticket and you still hold it: carry on with it.`
+              : pick.held
+                ? `${pick.identifier} is in scope and already held by you: finish it before taking more.`
+                : `${pick.identifier} is next in ${scopeLabel(run.scope)} by the pickup queue's order.`;
         }
-        // The refused checkout wrote nothing (its savepoint rolled back): take it again, on the record.
-        issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override });
-        why = `${why} It steps over the plan by this run's override: ${run.override}`;
-      }
-      this.writeTaken(row, issue.id, issue.identifier);
-      const handed = this.takeInstructions(row, issue.id, run);
-      const taken = this.get(row.id);
-      const steps = this.planStepsOf(run.scope.kind === "queue" ? null : run.scope.issueId, issue.id);
-      return { action: "take", ref: issue.identifier, issueId: issue.id, title: issue.title, why, resumed: resume !== null, recorded, run: taken, goal: this.goalReport(taken), ...handed, ...steps };
+        let issue;
+        try {
+          issue = this.store.checkoutIssue(pick.issueId, run.actor);
+        } catch (error) {
+          if (!(error instanceof StapleError) || error.code !== "out_of_order") throw error;
+          if (run.override === null) {
+            if (drain) return dispatch(parkOutOfOrder(run, facts, drain));
+            /**
+             * A goal-check ticket the plan refuses stays created and in scope: the next
+             * continue offers it again as ordinary work (and creates no second one), so the
+             * cap counts it once.
+             */
+            return {
+              action: "wait",
+              reason: "out_of_order",
+              detail: error.detail ?? {},
+              message: `${error.message} This run follows the plan: queue its scope ahead, or start it with --override -m <why>.`,
+              retryAfterSeconds: CONTINUE_RETRY_AFTER_SECONDS,
+              recorded,
+              run: (run = this.get(row.id)),
+              goal: this.goalReport(run),
+            };
+          }
+          // The refused checkout wrote nothing (its savepoint rolled back): take it again, on the record.
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override });
+          why = `${why} It steps over the plan by this run's override: ${run.override}`;
+        }
+        if (this.writeTaken(row, issue.id, issue.identifier) && drain) {
+          const meta = this.readFollowUps(run.id);
+          if (!meta.drained.includes(issue.id)) this.writeFollowUps(run.id, { ...meta, drained: [...meta.drained, issue.id] });
+        }
+        const handed = this.takeInstructions(row, issue.id, run);
+        const taken = this.get(row.id);
+        const steps = this.store.queue().pickupSteps(run.scope, issue.id);
+        const followUp = drain ?? (issue.originKind === "finding" || run.followUps?.drained.includes(issue.id)
+          ? this.store.queue().effectiveQueue({ scope: FOLLOW_UPS_SCOPE }).rows.find(r => r.issueId === issue.id)?.followUp : null);
+        const context = followUp ? { followUp: { foundIn: followUp.foundIn, priority: followUp.priority, proximity: followUp.proximity, createdAt: followUp.createdAt } } : {};
+        if (followUp) why += ` Follow-up from ${followUp.foundIn} (${followUp.priority}).`;
+        return { action: "take", ref: issue.identifier, issueId: issue.id, title: issue.title, why, resumed: resume !== null, recorded, run: taken, goal: this.goalReport(taken), ...context, ...handed, ...steps };
+      };
+      return dispatch(selectNextAction(run, facts, resume));
     });
   }
 
@@ -1481,8 +1609,9 @@ export class RunStore {
         throw new StapleError("conflict", `Run ${row.id} is ${row.state}; it takes no tickets.`, { runId: row.id, state: row.state });
       }
       const issue = this.store.getIssue(issueRef);
-      const scopeId = row.scope_issue_id;
-      if (scopeId !== null && (issue.id === scopeId || !this.store.queue().scopeMembership(scopeId).contains(issue.id))) {
+      const scopeId = row.scope_kind === "follow_ups" ? FOLLOW_UPS_SCOPE : row.scope_issue_id;
+      const work = scopeId ? this.store.queue().scopeMembership(scopeId) : null;
+      if (work && !work.contains(issue.id) && !work.pulledBlockers.has(issue.id)) {
         throw new StapleError("validation", `${issue.identifier} is not work inside ${scopeLabel(this.scopeOf(row))}.`, { identifier: issue.identifier, runId: row.id });
       }
       this.writeTaken(row, issue.id, issue.identifier);
@@ -1560,6 +1689,10 @@ export class RunStore {
 
   private end(row: RunRow, stop: { reason: RunStopReason; state: "stopped" | "completed"; detail: Record<string, unknown>; by: string | null; note: string | null }): void {
     const now = nowIso();
+    if (row.scope_issue_id) {
+      const read = this.readFollowUpsSafe(row.id);
+      if (!read.invalid) this.writeFollowUps(row.id, { v: 1, ...this.effectiveFollowUps(read.meta) });
+    }
     this.store.stmt("UPDATE runs SET state = ?, stop_reason = ?, stop_detail = ?, stopped_by = ?, stop_note = ?, updated_at = ?, ended_at = ? WHERE id = ?")
       .run(stop.state, stop.reason, JSON.stringify(stop.detail), stop.by, stop.note, now, now, row.id);
     this.emit("run_stopped", stop.by ?? row.actor, {
@@ -1598,6 +1731,15 @@ export class RunStore {
       throw new StapleError("validation", "An override needs a reason. Pass a non-empty reason (CLI `run start --override -m \"<why>\"`, MCP `override_reason`).");
     }
     const scope = this.resolveScope(input.scope);
+    if ((input.followUps !== undefined || input.followUpCap !== undefined) && !("issueId" in scope)) {
+      throw new StapleError("validation", "--followups and --followup-cap require an issue or milestone scope.");
+    }
+    if (input.followUps !== undefined && !FOLLOW_UP_RUN_POLICIES.includes(input.followUps)) {
+      throw new StapleError("validation", "--followups must be park, drain_high or drain_all.");
+    }
+    if (input.followUpCap !== undefined && !validCap(input.followUpCap)) {
+      throw new StapleError("validation", `--followup-cap must be an integer from 0 to ${FOLLOW_UP_RUN_CAP_MAX}.`);
+    }
     if (input.parallel) {
       if (scope.kind !== "issue" || budget.maxTickets !== null) {
         throw new StapleError("validation", "Parallel workers need a new epic or parent scope without --max-tickets.");
@@ -1606,11 +1748,12 @@ export class RunStore {
         .all(actor) as Array<{ id: string; identifier: string; status: string }>;
       if (held.length > 0) {
         const membership = this.store.queue().scopeMembership(scope.issueId);
-        const claim = held.find((row) => this.store.isActiveStatus(row.status) && membership.contains(row.id));
+        const claim = held.find((row) => this.store.isActiveStatus(row.status) &&
+          (membership.contains(row.id) || membership.pulledBlockers.has(row.id) || membership.scopeFollowUps.has(row.id)));
         if (claim) throw new StapleError("conflict", `${actor} already holds ${claim.identifier}. Choose a different --actor for the worker team.`);
       }
     }
-    const key = scope.kind === "queue" ? "queue" : scope.issueId;
+    const key = "issueId" in scope ? scope.issueId : scope.kind === "queue" ? "queue" : FOLLOW_UPS_SCOPE;
     const live = this.db
       .prepare(`SELECT * FROM runs WHERE actor = ? AND scope_key = ? AND state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")})`)
       .get(actor, key, ...LIVE_RUN_STATES) as unknown as RunRow | undefined;
@@ -1692,7 +1835,8 @@ export class RunStore {
    */
   private resolveScope(raw: string): RunScope {
     const text = raw.trim();
-    if (text === "") throw new StapleError("validation", "--scope is queue or the reference of an epic, a parent or a milestone.");
+    if (text === "") throw new StapleError("validation", "--scope is queue, follow-ups or the reference of an epic, a parent or a milestone.");
+    if (isFollowUpsScope(text)) return { kind: "follow_ups" };
     if (text.toLowerCase() === "queue") return { kind: "queue" };
     const issue = this.store.getIssue(text);
     if (this.store.isResolvedStatus(issue.status)) {
@@ -1724,12 +1868,50 @@ export class RunStore {
   }
 
   private scopeOf(row: RunRow): RunScope {
+    if (row.scope_kind === "follow_ups") return { kind: "follow_ups" };
     if (row.scope_kind === "queue" || row.scope_issue_id === null) return { kind: "queue" };
     const identifier =
       row.scope_identifier !== undefined
         ? row.scope_identifier
         : ((this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(row.scope_issue_id) as { identifier: string } | undefined)?.identifier ?? null);
     return { kind: row.scope_kind === "milestone" ? "milestone" : "issue", issueId: row.scope_issue_id, identifier };
+  }
+
+  private initialFollowUps(input: StartRunInput): FollowUpMeta {
+    return { v: 1, policy: input.followUps ?? null, cap: input.followUpCap ?? null, drained: [] };
+  }
+
+  private writeFollowUps(id: string, meta: FollowUpMeta): void {
+    this.store.stmt("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(`run_follow_ups:${id}`, JSON.stringify(meta));
+  }
+
+  private readFollowUpsSafe(id: string): { meta: FollowUpMeta; invalid: boolean } {
+    const row = this.store.stmt("SELECT value FROM meta WHERE key = ?").get(`run_follow_ups:${id}`) as { value: string } | undefined;
+    if (!row) return { meta: { v: 1, policy: null, cap: null, drained: [] }, invalid: false };
+    let meta: FollowUpMeta | null = null;
+    try { meta = JSON.parse(row.value); } catch { /* fail closed below */ }
+    if (!meta || meta.v !== 1 || (meta.policy !== null && !FOLLOW_UP_RUN_POLICIES.includes(meta.policy)) ||
+        (meta.cap !== null && !validCap(meta.cap)) || !Array.isArray(meta.drained) ||
+        !meta.drained.every(item => typeof item === "string" && item.length > 0) || new Set(meta.drained).size !== meta.drained.length) {
+      return { meta: { v: 1, policy: null, cap: null, drained: [] }, invalid: true };
+    }
+    return { meta, invalid: false };
+  }
+
+  private readFollowUps(id: string): FollowUpMeta {
+    const { meta, invalid } = this.readFollowUpsSafe(id);
+    if (invalid) throw new StapleError("validation", `Invalid follow-up metadata for run ${id}.`);
+    return meta;
+  }
+
+  private effectiveFollowUps(meta: FollowUpMeta, invalid = false): RunFollowUps {
+    return {
+      policy: meta.policy ?? this.store.getSetting("queue.followUpRuns") as FollowUpRunPolicy,
+      cap: meta.cap ?? this.store.getSetting("queue.followUpRunCap") as number,
+      drained: meta.drained,
+      ...(invalid ? { invalid: true as const } : {}),
+    };
   }
 
   private toRun(row: RunRow, read?: { tickets: readonly TicketRow[]; children: RunGoal["children"] }): Run {
@@ -1745,10 +1927,12 @@ export class RunStore {
         recordedAt: ticket.recorded_at,
       }),
     );
+    const followUpRead = row.scope_issue_id ? this.readFollowUpsSafe(row.id) : null;
     return {
       id: row.id,
       actor: row.actor,
       scope: this.scopeOf(row),
+      ...(followUpRead ? { followUps: this.effectiveFollowUps(followUpRead.meta, followUpRead.invalid) } : {}),
       state: row.state as RunState,
       budget: { maxTickets: row.max_tickets, until: row.until_at, ceilingPercent: row.ceiling_percent, ceilingAccount: row.ceiling_account },
       override: row.override_reason,
@@ -1777,6 +1961,10 @@ export class RunStore {
 }
 
 /** One goal child as a run reports it: a goal check or a follow-up, by its label. */
+function validCap(cap: number): boolean {
+  return Number.isInteger(cap) && cap >= 0 && cap <= FOLLOW_UP_RUN_CAP_MAX;
+}
+
 function goalChild(row: { identifier: string; title: string; status: string; labels: string }): RunGoal["children"][number] {
   return {
     identifier: row.identifier,
@@ -1792,11 +1980,12 @@ function isLive(state: string): boolean {
 
 /** The scope as events carry it. */
 function scopeJson(scope: RunScope): Record<string, unknown> {
-  return scope.kind === "queue" ? { kind: "queue" } : { kind: scope.kind, issueId: scope.issueId, identifier: scope.identifier };
+  return { ...scope };
 }
 
 /** `the queue`, `issue ABC-12`, `milestone ABC-40`: the scope in a sentence. */
 export function scopeLabel(scope: RunScope): string {
   if (scope.kind === "queue") return "the queue";
+  if (scope.kind === "follow_ups") return "follow-ups";
   return `${scope.kind === "milestone" ? "milestone" : "issue"} ${scope.identifier ?? scope.issueId}`;
 }

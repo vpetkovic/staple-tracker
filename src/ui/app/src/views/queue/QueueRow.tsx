@@ -360,7 +360,39 @@ export function EntryNote({ note }: { note: string }) {
   );
 }
 
-/** A task under a plan entry, or after the plan. */
+/**
+ * Where a row came from and what it is for: "from STA-52" on a follow-up (in any band), "blocks
+ * STA-55" on a finding riding ahead of the work it blocks. Each reference jumps to its row.
+ */
+function RowChips({ row, tabIndex, onJump }: { row: EffectiveQueueRow; tabIndex: number; onJump: (identifier: string) => void }) {
+  const from = row.followUp?.foundIn ?? null;
+  const blocks = row.ridesWith ?? null;
+  if (!from && !blocks) return null;
+  return (
+    <>
+      {blocks ? (
+        <span className="q-chip q-chip-blocks" data-queue-rides-with={blocks} title={`Finishing it unblocks ${blocks}`}>
+          blocks <JumpLink identifier={blocks} tabIndex={tabIndex} onJump={onJump} />
+        </span>
+      ) : null}
+      {from ? (
+        <span className="q-chip" data-queue-found-in={from} title={`Found while working on ${from}`}>
+          from <JumpLink identifier={from} tabIndex={tabIndex} onJump={onJump} />
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+/** The chips' words in a row's spoken name. */
+function chipWords(row: EffectiveQueueRow): string {
+  return [row.ridesWith ? `, blocks ${row.ridesWith}` : "", row.followUp ? `, follow-up from ${row.followUp.foundIn}` : ""].join("");
+}
+
+/**
+ * A task under a plan entry (`nested`), a finding riding above an entry (`rider`), a row of the
+ * follow-up band (`follow_up`), or after the plan (`band`).
+ */
 export function TaskRow({
   line,
   place,
@@ -368,7 +400,7 @@ export function TaskRow({
   onAdd,
 }: {
   line: TaskLine;
-  place: "nested" | "band";
+  place: "nested" | "rider" | "follow_up" | "band";
   wiring: RowWiring;
   /** After the plan: the row's Add. */
   onAdd?: (identifier: string) => void;
@@ -378,20 +410,23 @@ export function TaskRow({
   const tabIndex = wiring.active ? 0 : -1;
   const claimed = row.eligibility === "claimed";
   const resolved = row.eligibility === "resolved";
-  const ordinal = place === "nested" && !resolved && !row.unqueued ? `#${row.position}` : null;
+  // A rider has an effective place and no plan number: it is shown, and is never a drag handle.
+  const ordinal = (place === "nested" || place === "rider") && !resolved && !row.unqueued ? `#${row.position}` : null;
   const state = rowState(row);
   return (
     <div
       role="listitem"
       ref={wiring.rowRef}
       tabIndex={tabIndex}
-      aria-label={`${ordinal ? `${ordinal} ` : ""}${identifier} ${row.title}, ${spoken(state.words)}${line.isNext ? ", next pick" : ""}`}
+      aria-label={`${ordinal ? `${ordinal} ` : ""}${identifier} ${row.title}${chipWords(row)}, ${spoken(state.words)}${line.isNext ? ", next pick" : ""}`}
       data-queue-tree-row={identifier}
       data-queue-row={line.key}
       data-identifier={identifier}
       data-queue-inflight={claimed ? "true" : undefined}
       data-queue-resolved={resolved ? "true" : undefined}
       data-child={place === "nested" ? "" : undefined}
+      data-rider={place === "rider" || Boolean(row.ridesWith) ? "" : undefined}
+      data-follow-up={row.followUp ? "" : undefined}
       data-next={line.isNext ? "" : undefined}
       className="q-row q-task"
       onClick={rowClick(wiring.onOpen, identifier)}
@@ -408,6 +443,7 @@ export function TaskRow({
         <span className="q-title" title={row.title}>
           {row.title}
         </span>
+        <RowChips row={row} tabIndex={tabIndex} onJump={wiring.onJump} />
       </span>
       <StateCell state={state} identifier={identifier} eligibility={row.eligibility} tabIndex={tabIndex} onJump={wiring.onJump} />
       <span className="q-actions">

@@ -288,6 +288,32 @@ describe("a ticket made ready by its cross-repository blockers", () => {
     expect(workspaceAttention(web.store).filter((row) => row.kind === "unblocked")).toEqual([]);
   });
 
+  it("dismisses one row by its key when the ticket is also an urgent follow-up (the page sends the key)", () => {
+    const app = workspace("app");
+    const web = workspace("web");
+    const blocker = app.store.createIssue({ title: "Send the reset email" });
+    const origin = web.store.createIssue({ title: "Origin" });
+    const waiting = web.store.createIssue({ title: "Reset page", priority: "high", foundIn: origin.id });
+    const hub = Hub.open();
+    try {
+      hub.addCrossLink(blocker.identifier, waiting.identifier);
+    } finally {
+      hub.close();
+    }
+    app.store.updateIssue(blocker.identifier, { status: "done" }, "agent-a");
+    const notify = Hub.open();
+    try {
+      notify.notifyResolved("app", blocker.identifier);
+    } finally {
+      notify.close();
+    }
+    const rows = workspaceAttention(web.store).filter((row) => row.ref === waiting.identifier);
+    expect(rows.map((row) => row.kind).sort()).toEqual(["follow_up_urgent", "unblocked"]);
+    const unblocked = rows.find((row) => row.kind === "unblocked")!;
+    expect(dismissAttention(web.store, unblocked.key, "VP").kind).toBe("unblocked");
+    expect(workspaceAttention(web.store).map((row) => row.kind)).toEqual(["follow_up_urgent"]);
+  });
+
   it("is a row until a person dismisses it", () => {
     const { web, waiting } = crossSetup();
     const row = dismissAttention(web.store, waiting, "VP");
@@ -471,7 +497,54 @@ describe("personRule", () => {
   it("keeps the registry one entry per kind", () => {
     const kinds = ATTENTION_KINDS.map((spec) => spec.kind);
     expect(new Set(kinds).size).toBe(kinds.length);
-    expect(kinds.slice(0, 4)).toEqual(["external_issue", "gate_pending", "gate_resubmitted", "person_blocked"]);
+    expect(kinds.slice(0, 5)).toEqual(["external_issue", "gate_pending", "gate_resubmitted", "person_blocked", "follow_up_urgent"]);
+    expect(kinds[kinds.indexOf("claim_silent") + 1]).toBe("follow_up_stale");
+  });
+});
 
+describe("detached findings", () => {
+  it("keys urgent dismissals by UUID and priority, suppresses stale overlap, resurfaces escalation", () => {
+    const { store } = workspace("app");
+    const origin = store.createIssue({ title: "Origin" });
+    const f = earlier(16 * 24 * HOUR, () => store.createIssue({ title: "Old urgent", priority: "high", foundIn: origin.id }));
+    const key = `app/follow_up_urgent/${f.id}@high`;
+    expect(workspaceAttention(store).map(r => r.key)).toEqual([key]);
+    dismissAttention(store, key, "person");
+    store.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run("APP-989", f.id);
+    expect(workspaceAttention(store)).toEqual([]);
+    store.updateIssue(f.id, { priority: "critical" });
+    expect(workspaceAttention(store).map(r => r.key)).toEqual([`app/follow_up_urgent/${f.id}@critical`]);
+    store.setSetting("queue.followUpUrgentAttention", false, "person", { via: "cli" });
+    expect(workspaceAttention(store).map(r => r.key)).toEqual([`app/follow_up_stale/${f.id}`]);
+    store.setSetting("queue.followUpStaleDays", 0, "person", { via: "cli" });
+    expect(workspaceAttention(store)).toEqual([]);
+  });
+
+  it("checks parked findings live before reporting a completed run", () => {
+    const { store } = workspace("app");
+    const root = store.createIssue({ title: "Parent", kind: "epic" });
+    const child = store.createIssue({ title: "Child", parent: root.id });
+    const f = store.createIssue({ title: "Parked", foundIn: child.id });
+    const run = store.runs().start({ scope: root.id, actor: "bot" });
+    store.updateIssue(child.id, { status: "done" });
+    store.runs().continue({ run: run.id });
+    expect(workspaceAttention(store)).toMatchObject([{ kind: "run_stopped", runId: run.id, dismissible: true }]);
+    store.queue().enqueue(f.id);
+    expect(workspaceAttention(store)).toEqual([]);
+    store.queue().dequeue(f.id);
+    store.updateIssue(f.id, { status: "done" });
+    expect(workspaceAttention(store)).toEqual([]);
+  });
+
+  it("dismisses by exact key even when a hub registers the workspace under a different slug", () => {
+    const { store } = workspace("app");
+    const origin = store.createIssue({ title: "Origin" });
+    const f = store.createIssue({ title: "Urgent", foundIn: origin.id, priority: "high" });
+    const rows = workspaceAttention(store, "registered-alias");
+    expect(rows.map((r) => r.key)).toEqual([`registered-alias/follow_up_urgent/${f.id}@high`]);
+    const dismissed = dismissAttention(store, rows[0]!.key, "person", { slug: "registered-alias" });
+    expect(dismissed.key).toBe(`registered-alias/follow_up_urgent/${f.id}@high`);
+    expect(workspaceAttention(store, "registered-alias")).toEqual([]);
+    expect(workspaceAttention(store)).toEqual([]);
   });
 });

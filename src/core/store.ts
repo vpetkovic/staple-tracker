@@ -128,7 +128,7 @@ import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
 import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
-import { QueueStore } from "./queue-store.js";
+import { QueueStore, type EffectiveQueueRow } from "./queue-store.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import { RunStore } from "./run-store.js";
@@ -418,6 +418,9 @@ export interface IssueFilters {
  * entry before is still there, in the same place.
  */
 export type InboxEntry = Issue & {
+  band: EffectiveQueueRow["band"] | null;
+  followUp: EffectiveQueueRow["followUp"];
+  ridesWith: string | null;
   unresolvedBlockers: string[];
   contractHolds?: string[];
   queuedBy: QueuedBy | null;
@@ -3682,6 +3685,11 @@ export class WorkspaceStore {
         payload: { blockedBy: deduped.map((blocker) => blocker.id), edges: blockerFacts(this.db, row.id) },
         actor: actor ?? null,
       });
+      // Removing the last external finding can release an otherwise complete container.
+      if (held.some(edge => !keep.has(edge.blocker_id) && this.requireRow(edge.blocker_id).origin_kind === FINDING_ORIGIN_KIND)
+          && (row.kind === "epic" || row.kind === MILESTONE_KIND)) {
+        this.deriveHolders([row.id], row.identifier, actor ?? null, new Set([row.id]), { mayCloseStart: true });
+      }
       // Level check: the new set may already be fully resolved.
       this.maybeEmitBlockersResolved(row);
       return this.toIssue(this.requireRow(row.id));
@@ -4378,16 +4386,23 @@ export class WorkspaceStore {
     const now = this.journal.mutationAt();
     const order: string[] = [];
     const reached = new Set<string>(start);
+    // Include finding targets before the first pass. A blocker container may itself
+    // derive done in this pass, releasing its target in the same transaction.
     const holdersOf = this.db.prepare(
       `SELECT parent_id AS id FROM issues WHERE id = ? AND parent_id IS NOT NULL
         UNION ALL
-       SELECT milestone_id AS id FROM ${MILESTONE_MEMBERSHIP} WHERE issue_id = ?`,
+       SELECT milestone_id AS id FROM ${MILESTONE_MEMBERSHIP} WHERE issue_id = ?
+        UNION ALL
+       SELECT r.blocked_id AS id FROM relations r JOIN issues f ON f.id = r.blocker_id
+         JOIN issues p ON p.id = r.blocked_id
+        WHERE r.type = 'blocks' AND f.id = ? AND f.origin_kind = 'finding'
+          AND p.kind IN ('epic', 'milestone')`,
     );
     let frontier = [...start];
     for (let depth = 0; frontier.length > 0 && depth < MAX_TREE_DEPTH; depth += 1) {
       const next: string[] = [];
       for (const id of frontier) {
-        for (const { id: holder } of holdersOf.all(id, id) as Array<{ id: string }>) {
+        for (const { id: holder } of holdersOf.all(id, id, id) as Array<{ id: string }>) {
           if (reached.has(holder)) continue;
           reached.add(holder);
           order.push(holder);
@@ -4525,6 +4540,13 @@ export class WorkspaceStore {
      * that is a report, and reports are what derivation is for.
      */
     if ((target === "done" || target === "cancelled") && isActiveGate(ancestor.gate_state)) return false;
+    // An external blocker holds the close without contributing to child progress.
+    // Parent edges generated for children are already represented in the ladder.
+    if ((target === "done" || target === "cancelled") && (ancestor.kind === "epic" || ancestor.kind === MILESTONE_KIND)
+        && this.stmt(`SELECT 1 FROM relations r JOIN issues f ON f.id = r.blocker_id
+          WHERE r.blocked_id = ? AND r.type = 'blocks' AND f.origin_kind = 'finding'
+            AND f.status NOT IN ${this.resolvedSql()}
+            AND NOT (f.block_parent_until_done = 1 AND f.parent_id IS r.blocked_id) LIMIT 1`).get(ancestor.id)) return false;
     // A membership edit reports, it never closes: see `rederiveMilestones`.
     if ((target === "done" || target === "cancelled") && options.mayClose === false) return false;
     // The upgrade's repair closes as `done` only: see `rederiveEveryMilestone`.
@@ -8090,7 +8112,7 @@ export class WorkspaceStore {
    * queue and what makes "refuses unqueued work while any plan row is eligible"
    * true, out of the same expression.
    */
-  private queueOrderCheck(
+  queueOrderCheck(
     issueId: string,
     actor: string,
   ): { expected: string[]; position: number | null; expectedPosition: number | null } {
@@ -9367,7 +9389,7 @@ export class WorkspaceStore {
     const NOT_IN_PLAN = Number.MAX_SAFE_INTEGER;
     const planRank = new Map<string, number>();
     for (const row of effective.rows) {
-      if (row.unqueued) continue;
+      if (row.band === "unqueued") continue;
       let cursor: string | null = row.issueId;
       for (let hops = 0; cursor !== null && hops < MAX_TREE_DEPTH; hops += 1) {
         const seen = planRank.get(cursor);
@@ -9389,6 +9411,9 @@ export class WorkspaceStore {
       const row = effectiveByIssue.get(issue.id) ?? null;
       const entry: InboxEntry = {
         ...issue,
+        band: row?.band ?? null,
+        followUp: row?.followUp ?? null,
+        ridesWith: row?.ridesWith ?? null,
         unresolvedBlockers: unresolved,
         ...(!issue.checkoutAgent && contracts.has(issue.id) ? { contractHolds: contracts.get(issue.id)!.map(hold => hold.reason) } : {}),
         queuedBy: queuedByIssue.get(issue.id) ?? null,

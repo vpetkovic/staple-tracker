@@ -5,7 +5,9 @@
 import { describe, expect, it } from "vitest";
 import { pendingStopNotices, stopKey, withSeen } from "@/lib/run-stops";
 import type { AttentionRow, RunEntry } from "@/lib/types";
-import { afterRowLeft, inboxOrder, rowStopKey } from "./attention-model";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { afterRowLeft, dismissTarget, inboxOrder, rowStopKey } from "./attention-model";
 
 const RUN_ID = "cfe86469-75c5-465b-ae80-c5d4f9510448";
 
@@ -90,5 +92,21 @@ describe("the Inbox's order for the drawer", () => {
     const before = [row("APP-1", "gate_pending", "web"), row("APP-2")];
     expect(afterRowLeft(before, [row("APP-2")], at("APP-1", "web"), new Set(["web"]))).toBeNull();
     expect(afterRowLeft(before, [row("APP-2")], at("APP-1", "web"))).toEqual(at("APP-2"));
+  });
+});
+
+describe("what Dismiss sends", () => {
+  it("is the row's own key, not its ticket or run, so a ticket listed twice loses only the row dismissed", () => {
+    const unblocked = { key: "web/unblocked/WEB-7", kind: "unblocked", ref: "WEB-7", runId: null } as AttentionRow;
+    const urgent = { key: "web/follow_up_urgent/7f1c@high", kind: "follow_up_urgent", ref: "WEB-7", runId: null } as AttentionRow;
+    expect(dismissTarget(unblocked)).toBe("web/unblocked/WEB-7");
+    expect(dismissTarget(urgent)).toBe("web/follow_up_urgent/7f1c@high");
+    expect(dismissTarget({ ...stoppedRow, key: `app/run_stopped/${RUN_ID}`, ref: "APP-3" } as AttentionRow)).toBe(`app/run_stopped/${RUN_ID}`);
+  });
+
+  it("is what the Inbox's dismiss handler posts", () => {
+    const source = readFileSync(fileURLToPath(new URL("./use-attention.ts", import.meta.url)), "utf8");
+    expect(source).toContain("target: dismissTarget(row)");
+    expect(source).not.toMatch(/target: row\.runId \?\? row\.ref/);
   });
 });

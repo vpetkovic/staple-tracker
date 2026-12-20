@@ -239,6 +239,26 @@
 .q-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-kind { flex: none; display: inline-flex; color: var(--text-tertiary); }
 
+/* where a row came from, and what a riding finding unblocks */
+.q-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.q-chip .q-link { font-family: var(--font-mono); text-decoration: none; }
+.q-chip .q-link:hover { text-decoration: underline; }
+.q-chip-blocks { border-color: color-mix(in oklab, var(--q-amber) 55%, var(--border)); color: var(--q-amber-text); }
+.q-row[data-rider] .q-ord { color: var(--q-amber-text); }
+
 .q-caption { min-height: 26px; cursor: default; border-bottom-color: transparent; }
 .q-caption:hover { background: none; }
 .q-caption .q-title, .q-caption .q-ref { color: var(--text-tertiary); font-size: 12px; }
@@ -410,6 +430,10 @@
 .q-band-chev { flex: none; color: var(--text-tertiary); transition: transform 0.12s; }
 .q-band[data-open] .q-band-chev { transform: rotate(90deg); }
 
+/* the follow-up band, between the plan and the band after it: findings from other work */
+.q-followups .q-band-head b { color: var(--q-amber-text); }
+.q-followups [data-queue-followups] { background: color-mix(in oklab, var(--q-amber) 5%, transparent); }
+
 /* No plan, open work under it: the pane-size empty state, hairline below as the rows have. */
 .q-noplan { border-bottom: 1px solid var(--q-hair); }
 /*
@@ -515,6 +539,7 @@
   /* Two-line rows drop the kind icon so every title starts on one edge; the caption rows keep theirs. */
   .q-entry .q-main > .q-kind, .q-task .q-main > .q-kind { display: none; }
   .q-row .q-main .q-ref { display: none; }
+  .q-row .q-main > .q-chip { margin-top: 1px; }
   .q-row .q-title {
     display: -webkit-box;
     -webkit-line-clamp: 2;

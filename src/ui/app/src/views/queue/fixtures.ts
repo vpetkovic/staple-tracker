@@ -71,3 +71,39 @@ export function workedExample(): QueueView {
     ],
   });
 }
+
+/**
+ * Follow-ups and riders (design/queue.md, step 2), under `queue.followUps = band`:
+ *
+ *   plan   STA-50 an epic expanding to STA-52 and STA-55; STA-81 (a finding blocking STA-55)
+ *          rides above the epic's entry. STA-70 a leaf entry, blocked by the finding STA-80,
+ *          which rides right above it with no plan number of its own.
+ *   follow-ups  STA-91 (high, from STA-52); STA-93 a finding blocking STA-88 rides ahead of
+ *          it; STA-88 (medium, from STA-55).
+ *   after  STA-12.
+ */
+export function followUpExample(over: { planReady?: boolean } = {}): QueueView {
+  const ready = over.planReady ?? true;
+  const followUp = (foundIn: string, priority: "high" | "medium") => ({ foundIn, priority, proximity: "active_commitment" as const, createdAt: "2026-11-01T00:00:00.000Z" });
+  const rider = (identifier: string, blocks: string, entryId: string, rest: Partial<EffectiveQueueRow>) =>
+    effective({ identifier, band: "plan", ridesWith: blocks, ridesBefore: entryId, ridesBeforeEntry: entryId, followUp: null, ...rest });
+  return queue({
+    revision: 9,
+    followUps: "band",
+    entries: [
+      entry({ identifier: "STA-50", title: "Epic A", kind: "epic", planPosition: 1, rank: 1024 }),
+      entry({ identifier: "STA-70", title: "Ship the leaf", planPosition: 2, rank: 2048 }),
+    ],
+    effective: [
+      effective({ identifier: "STA-52", position: 1, planPosition: 1, via: "STA-50", band: "plan", eligibility: ready ? "eligible" : "claimed", claim: null, detail: ready ? null : { heldBy: "fable" } }),
+      rider("STA-81", "STA-55", "id-STA-50", { position: 2, eligibility: ready ? "eligible" : "claimed", detail: ready ? null : { heldBy: "sol" } }),
+      effective({ identifier: "STA-55", position: 3, planPosition: 1, via: "STA-50", band: "plan", eligibility: "blocked", reason: "blocked by STA-81", detail: { blockers: ["STA-81"] } }),
+      rider("STA-80", "STA-70", "id-STA-70", { position: 4, eligibility: "blocked", reason: "blocked by STA-1", detail: { blockers: ["STA-1"] } }),
+      effective({ identifier: "STA-70", position: 5, planPosition: 2, band: "plan", eligibility: "blocked", reason: "blocked by STA-80", detail: { blockers: ["STA-80"] } }),
+      effective({ identifier: "STA-91", title: "Auth leak", position: 6, unqueued: true, band: "follow_up", followUp: followUp("STA-52", "high") }),
+      effective({ identifier: "STA-93", position: 7, unqueued: true, band: "follow_up", ridesWith: "STA-88", ridesBefore: "id-STA-88", ridesBeforeEntry: null, followUp: null }),
+      effective({ identifier: "STA-88", title: "Retry edge", position: 8, unqueued: true, band: "follow_up", followUp: followUp("STA-55", "medium"), eligibility: "blocked", detail: { blockers: ["STA-93"] } }),
+      effective({ identifier: "STA-12", title: "Cleanup logs", position: 9, unqueued: true, band: "unqueued" }),
+    ],
+  });
+}
