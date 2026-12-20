@@ -5,6 +5,7 @@ import { gatherStanding, loadRevisions, primeStanding, readStanding, standingFro
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
 import { SourceRefScanner } from "../core/ref-scanner.js";
+import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, type Answer } from "../core/coordination/verify.js";
 import { bumpSource, editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
@@ -49,7 +50,6 @@ import {
   errorEnvelope,
   nowIso,
   type IssuePriority,
-  type IssueStatus,
   type ProjectKind,
   type ProjectSourceKind,
 } from "../core/types.js";
@@ -66,7 +66,7 @@ import { contentDisposition, servedFileHeaders, sniffMediaType } from "../core/a
 import { evidenceFilename, parseEvidenceDocument, summarizeEvidence } from "../core/legacy-evidence.js";
 import { sanitizeSvg } from "../core/svg-sanitize.js";
 import { MILESTONE_KIND, assertNotReservedActor } from "../core/milestones.js";
-import type { CriterionVerdict } from "../core/milestone-goal.js";
+import type { CriterionVerdict, RevisionSnapshot } from "../core/milestone-goal.js";
 import { readStoredRepositoryId } from "../core/repo-identity.js";
 import { taskSession } from "../core/hook-pairing.js";
 import { hookOverview } from "../core/hook-health.js";
@@ -2616,6 +2616,10 @@ export function startUiServer(options: UiOptions): UiHandle {
          */
         const expected =
           url.pathname === "/api/action" ||
+          url.pathname === "/api/issue/status" ||
+          url.pathname === "/api/issue/update" ||
+          url.pathname === "/api/sources/verify" ||
+          url.pathname === "/api/sources/answer" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -6117,16 +6121,20 @@ export function startUiServer(options: UiOptions): UiHandle {
       }
 
       // Method and Origin were already enforced by the gate above.
-      if (url.pathname === "/api/action") {
+      if (url.pathname === "/api/action" || url.pathname === "/api/issue/status" || url.pathname === "/api/issue/update") {
         const body = await readBody(req);
         const handle = handleFor((body.ws as string) ?? undefined);
         const ref = body.ref as string;
         const actor = bodyActor(body);
-        const type = body.type as string;
+        const type = url.pathname === "/api/action" ? body.type : url.pathname.slice("/api/issue/".length);
+        const statusWrite = async (patch: UpdateIssueInput = {}) => {
+          if (typeof body.status !== "string") throw new StapleError("validation", "Supply a status.");
+          const completion = await checkCompletion(handle.store, ref, body.status, (body.behindReason ?? body.reason) as string | undefined);
+          return writeRowStatus(handle, ref, body.status, body.comment as string | undefined, actor, undefined, { ...patch, ...completion });
+        };
         let result: unknown;
         if (type === "status") {
-          // The same write a selection's Cancel makes (batch-actions.ts), hub notice included.
-          const updated = writeRowStatus(handle, ref, body.status as IssueStatus, body.comment as string | undefined, actor);
+          const updated = await statusWrite();
           // The attempt this write opened, ended or kept, as the CLI and MCP return it: same store, same handle.
           result = { ...updated, attempt: handle.store.attempts().result() };
         } else if (type === "checkout") {
@@ -6380,9 +6388,8 @@ export function startUiServer(options: UiOptions): UiHandle {
            * and anything else as "set to this", so blindly copying the body would let
            * a title edit blank out the label set.
            *
-           * Status is deliberately not routable here. It has its own branch, its own
-           * hub fan-out on done/cancelled, and letting a second path set it would mean
-           * two places that must remember to call notifyHubResolvedSafe().
+           * The dedicated update route can include a status in the same mutation,
+           * through the same close check and hub notification as a status write.
            */
           const patch: UpdateIssueInput = {};
           if (body.title !== undefined) patch.title = body.title as string;
@@ -6412,13 +6419,14 @@ export function startUiServer(options: UiOptions): UiHandle {
           if (body.estimateSeconds !== undefined) {
             patch.estimatedSeconds = optionalEstimate(body.estimateSeconds) ?? null;
           }
-          if (Object.keys(patch).length === 0) {
+          const changesStatus = url.pathname === "/api/issue/update" && body.status !== undefined;
+          if (!changesStatus && Object.keys(patch).length === 0) {
             throw new StapleError(
               "validation",
               "update requires one of title, priority, labels, estimateSeconds",
             );
           }
-          result = handle.store.updateIssue(ref, patch, actor);
+          result = changesStatus ? await statusWrite(patch) : handle.store.updateIssue(ref, patch, actor);
         } else {
           throw new StapleError("validation", `Unknown action "${type}"`);
         }
@@ -6826,6 +6834,31 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
+      if (url.pathname === "/api/sources/verify" || url.pathname === "/api/sources/answer") {
+        const body = await readBody(req);
+        const { store } = handleFor(body.ws as string | undefined);
+        const target = { source: body.source as string, expected: (body.expected ?? body.to) as string | number | undefined };
+        const actor = bodyActor(body);
+        const person = { via: "ui" };
+        const answer = (item: Record<string, unknown>) => ({
+          ...item, consumer: item?.consumer ?? item?.ref,
+          kind: item?.kind ?? item?.verdict ?? (url.pathname === "/api/sources/verify" ? "verify" : undefined),
+        }) as Answer;
+        const result = await withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
+          if (body.answers !== undefined) {
+            if (!Array.isArray(body.answers)) throw new StapleError("validation", "Supply a list of answers.");
+            return bulkAnswerSource(store, { ...target, answers: body.answers.map(answer) }, actor, person);
+          }
+          if (body.refs !== undefined) {
+            if (!Array.isArray(body.refs)) throw new StapleError("validation", "Supply a list of tickets.");
+            return bulkAnswerSource(store, { ...target, answers: body.refs.map(consumer => answer({ ...body, consumer })) }, actor, person);
+          }
+          return answerSource(store, { ...answer(body), ...target }, actor, person);
+        });
+        json(res, 200, result);
+        return;
+      }
+
       if (url.pathname === "/api/source" || url.pathname === "/api/sources/bump") {
         const body = await readBody(req);
         if (typeof body.ref !== "string" || !body.ref.trim()) throw new StapleError("validation", "Supply a source ticket.");
@@ -6921,12 +6954,16 @@ export function startUiServer(options: UiOptions): UiHandle {
               action: body.action, ticket: body.ticket, checkpoint: body.checkpoint, from: body.from, repositoryId: body.repositoryId, baseRevision,
             }, actor));
             break;
-          case "/api/milestone/criterion":
+          case "/api/milestone/criterion": {
+            const snapshot = body.verdict === "met" && body.revisions === undefined && handle.store.labFlagState("coordination").effective
+              ? await withRenumberAcknowledged(body.acknowledgeRenumber === true, () => checkpointRevisions(handle.store, ref, body.position as number))
+              : undefined;
             payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.markCriterion(
               ref,
               body.position as number,
               {
-                criterionId: body.criterionId as string | undefined,
+                criterionId: (body.criterionId as string | undefined) ?? snapshot?.criterionId,
+                revisions: snapshot?.revisions ?? (body.revisions as RevisionSnapshot[] | undefined),
                 verdict: body.verdict as CriterionVerdict,
                 evidence: (body.evidence as string[] | undefined) ?? [],
                 note: (body.note as string | undefined) ?? null,
@@ -6936,6 +6973,7 @@ export function startUiServer(options: UiOptions): UiHandle {
               actor,
             ));
             break;
+          }
           case "/api/milestone/add":
             if (body.picks !== undefined) {
               payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>

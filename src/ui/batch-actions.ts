@@ -14,7 +14,7 @@
  */
 import { tx } from "../core/db.js";
 import { notifyHubResolvedSafe } from "../core/hub.js";
-import type { WorkspaceStore } from "../core/store.js";
+import type { UpdateIssueInput, WorkspaceStore } from "../core/store.js";
 import { assertPriority, StapleError, type Issue, type IssuePriority, type IssueStatus } from "../core/types.js";
 
 /** What the batch needs of a workspace handle. */
@@ -56,9 +56,10 @@ export function writeRowStatus(
   comment: string | undefined,
   actor: string,
   notifyResolved: (slug: string, identifier: string) => void = notifyHubResolvedSafe,
+  patch: UpdateIssueInput = {},
 ): Issue {
-  const updated = handle.store.updateIssue(ref, { status, comment }, actor);
-  if (status === "done" || status === "cancelled") {
+  const updated = handle.store.updateIssue(ref, { ...patch, status, comment }, actor);
+  if (handle.store.isResolvedStatus(status)) {
     notifyResolved(handle.slug, updated.identifier);
   }
   return updated;

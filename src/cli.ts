@@ -70,6 +70,7 @@ import {
   type QueuedBy,
   type StapleEvent,
 } from "./core/types.js";
+import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
 import type { UpdateIssueInput, WorkspaceStore } from "./core/store.js";
 import { requireMineLens, splitMine } from "./core/cloud/member-lens.js";
 import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
@@ -635,7 +636,7 @@ function persistentUiToken(): string {
   return token;
 }
 
-function completeWithHub(
+async function completeWithHub(
   store: WorkspaceStore,
   ref: string,
   status: IssueStatus,
@@ -643,10 +644,12 @@ function completeWithHub(
   estimatedSeconds?: number | null,
   actor: string = agentName(),
   attempt?: AttemptOptions,
+  behindReason?: string,
 ) {
+  const completion = await checkCompletion(store, ref, status, behindReason);
   const updated = store.updateIssue(
     ref,
-    { status, comment, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
+    { status, comment, ...completion, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
     actor,
     attempt,
   );
@@ -1212,7 +1215,10 @@ Flow
               steps over a cross-repository blocker (staple link), and records
               who did it and why (the reason is mandatory). It never bypasses a
               local blocker, a gate or a live claim
-  done <ref> [--agent A] [-m comment]   complete (+ cross-workspace fan-out)
+  done <ref> [--agent A] [-m comment] [--behind-reason <why>]
+              complete and notify dependents. When behind a source, explain why
+              with --behind-reason or use the -m comment as the reason
+  update <ref> --status <status> [--behind-reason <why>]
   cancel <ref> [--agent A] [-m comment]
   status <ref> <status> [--agent A] [--estimate <dur>|--no-estimate]
               any status, guards enforced; --estimate/--no-estimate re-record
@@ -1271,6 +1277,9 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   wait <ref> [--timeout S] [--interval MS]
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
+  verify <ref...> --source <producer> --evidence <url|ticket|attachment:id|note> [--note <text>]
+                     [--expected <revision>] [--json]  repeat --evidence for additional items
+  verify <ref...> --source <producer> --not-affected -m <reason> [--expected <revision>]
   source set <ref> --name <name> --kind paths|tags|outcome|manual
               For paths, pass --repo <remote> and repeat --path <pattern>.
               For tags, pass --repo <remote> --pattern <pattern> [--next-release <tag>].
@@ -2238,12 +2247,12 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, agent: { type: "string" }, message: { type: "string", short: "m" }, ...ATTEMPT_OPEN_OPTIONS, ...ATTEMPT_END_OPTIONS },
+        options: { ...common, "behind-reason": { type: "string" }, agent: { type: "string" }, message: { type: "string", short: "m" }, ...ATTEMPT_OPEN_OPTIONS, ...ATTEMPT_END_OPTIONS },
       });
       const ref = requireRef(positionals[0], command);
       const { store } = getStore(values);
       if (command === "done") assertHandoffWorklog(store, ref, agentName(values.agent), "done");
-      const issue = completeWithHub(
+      const issue = await completeWithHub(
         store,
         ref,
         command === "done" ? "done" : "cancelled",
@@ -2251,6 +2260,7 @@ async function main() {
         undefined,
         agentName(values.agent),
         attemptOptionsFrom(values),
+        values["behind-reason"] ?? values.message,
       );
       if (values.json) {
         outJson(withAttempt(store, issue));
@@ -2260,6 +2270,7 @@ async function main() {
       break;
     }
 
+    case "update":
     case "status": {
       const { values, positionals } = parseArgs({
         args: rest,
@@ -2267,12 +2278,19 @@ async function main() {
         options: {
           ...common,
           agent: { type: "string" },
+          status: { type: "string" },
+          "behind-reason": { type: "string" },
+          message: { type: "string", short: "m" },
           estimate: { type: "string" },
           "no-estimate": { type: "boolean" },
           ...ATTEMPT_OPEN_OPTIONS,
           ...ATTEMPT_END_OPTIONS,
         },
       });
+      if (command === "update") {
+        if (positionals.length !== 1 || !values.status) throw new StapleError("validation", "usage: staple update <ref> --status <status>");
+        positionals.push(values.status);
+      }
       if (positionals.length < 2 || !positionals[0]!.trim() || !positionals[1]!.trim()) {
         throw new StapleError("validation", "usage: staple status <ref> <status>");
       }
@@ -2293,10 +2311,11 @@ async function main() {
       const issue =
         // By category, as MCP does: a workspace's own finished status wakes its dependents too.
         store.isResolvedStatus(target)
-          ? completeWithHub(store, positionals[0]!, target, undefined, estimatedSeconds, agentName(values.agent), attempt)
+          ? await completeWithHub(store, positionals[0]!, target, values.message, estimatedSeconds, agentName(values.agent), attempt,
+              values["behind-reason"] ?? values.message)
           : store.updateIssue(
               positionals[0]!,
-              { status: target, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
+              { status: target, comment: values.message, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
               agentName(values.agent),
               attempt,
             );
@@ -2734,6 +2753,33 @@ async function main() {
       }
       console.log(line(snapshot.issue, `  [${snapshot.reason} after ${(waitedMs / 1000).toFixed(1)}s]`));
       if (moved) console.log(`note: ${moved.message}`);
+      break;
+    }
+
+    case "verify": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, source: { type: "string" }, expected: { type: "string" },
+        evidence: { type: "string", multiple: true }, note: { type: "string" },
+        "not-affected": { type: "boolean" }, reason: { type: "string", short: "m" },
+      } });
+      if (!values.source || !positionals.length) throw new StapleError("validation", "Use staple verify <ref...> --source <producer>.");
+      const { store } = getStore(values);
+      const refs = positionals.length === 1 ? positionals[0]! : positionals;
+      const result = await answerRefs(store, refs, { source: values.source, expected: values.expected }, {
+        kind: values["not-affected"] ? "not_affected" : "verify", reason: values.reason, evidence: values.evidence, note: values.note,
+      }, agentName());
+      if (values.json) outJson(result);
+      else if ("results" in result) {
+        for (const item of result.results) {
+          const detail = item.error?.message ?? result.revision.label;
+          console.log(`${item.workspace}:${item.consumer} · ${item.status} · ${detail}`);
+        }
+      } else {
+        const v = result.status === "already_decided" ? result.existing : result.verdict;
+        const revision = v.tag ?? (v.number == null ? v.commit : "r" + v.number);
+        const action = v.kind === "verify" ? "Verified" : "Not affected";
+        console.log(`${positionals[0]} · ${result.status} · ${action} at ${revision} by ${v.actor} at ${v.at}`);
+      }
       break;
     }
 

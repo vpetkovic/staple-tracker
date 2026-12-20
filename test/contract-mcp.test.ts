@@ -343,7 +343,7 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 111 tools with these annotations and output schemas", async () => {
+  it("exposes exactly these 112 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -403,6 +403,11 @@ describe("tool inventory", () => {
           openWorldHint: false,
         },
         hasOutputSchema: true,
+      },
+      {
+        name: "verify_source",
+        annotations: { title: "Verify source", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: false,
       },
       {
         name: "update_task",
@@ -2167,6 +2172,8 @@ describe("tool response shapes (31/31)", () => {
       // `staple forecast --json` and `/api/forecast`.
       "forecast",
       "create_task",
+      // Verified against CLI and HTTP in verify-source.test.ts.
+      "verify_source",
       "update_task",
       "set_estimate",
       // Pinned in test/ticket-pull-requests-surfaces.test.ts, against `staple branch --json`.

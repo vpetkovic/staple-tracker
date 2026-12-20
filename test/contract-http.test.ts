@@ -864,6 +864,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/integrations",
       "/api/integrations/write",
       "/api/issue",
+      "/api/issue/status",
+      "/api/issue/update",
       "/api/issues",
       /**
        * Settings → Labs (`core/labs-report.ts`): GET reads every experiment on this computer and
@@ -953,8 +955,10 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/settings",
       "/api/source",
       "/api/source-repositories",
+      "/api/sources/answer",
       "/api/sources/bump",
       "/api/sources/detect",
+      "/api/sources/verify",
       "/api/timing/quality",
     ]);
   });

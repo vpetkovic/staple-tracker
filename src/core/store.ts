@@ -1,5 +1,6 @@
 import { startGateSql } from "./coordination/gates.js";
 import { crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
+import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { blockerFacts } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
@@ -256,6 +257,9 @@ export interface CreateIssueInput {
 }
 
 export interface UpdateIssueInput {
+  behindReason?: string;
+  /** Foreign and git sources checked before opening the status transaction. */
+  closedBehind?: { reason: string; sources: string[] };
   /**
    * A person's edit from a view (`via` names it): a title or description it changes is recorded
    * as an `issue_edited` event under the person, as a gate event carries the view a person decided in.
@@ -5899,7 +5903,13 @@ export class WorkspaceStore {
           }
           next.started_at = row.started_at ?? now;
         }
-        if (categoryAfter === "done") next.completed_at = now;
+        if (categoryAfter === "done") {
+          if (categoryBefore !== "done") {
+            const closed = patch.closedBehind ?? localCloseDecision(this, row.id, patch.behindReason);
+            if (closed) this.emitEvent({ kind: "closed_behind_source", issueId: row.id, actor, payload: closed });
+          }
+          next.completed_at = now;
+        }
         if (categoryAfter === "cancelled") next.cancelled_at = now;
         if (categoryAfter === "blocked") {
           next.blocked_transition_at = now;

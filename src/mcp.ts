@@ -24,6 +24,7 @@ import { z } from "zod";
 import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } from "./core/workspace.js";
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
+import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
 import { CRITERION_VERDICTS, PACE_VERDICTS } from "./core/milestone-goal.js";
@@ -1987,6 +1988,28 @@ server.registerTool(
 );
 
 server.registerTool(
+  "verify_source",
+  {
+    description: "Verify one ref or several refs against a source with evidence, or record not_affected with a reason. Pass expected from the review to refuse a moved revision. Bulk answers report refusals per ticket.",
+    inputSchema: {
+      ref: refSchema.optional(), refs: z.array(refSchema).min(1).optional(), source: refSchema,
+      kind: z.enum(["verify", "not_affected"]).optional(), evidence: z.array(z.string()).optional(),
+      reason: z.string().optional(), note: z.string().optional(), expected: z.string().optional(),
+      actor: actorSchema, ws: wsSchema,
+    },
+    annotations: { title: "Verify source", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => {
+    try {
+      if ((input.ref === undefined) === (input.refs === undefined)) throw new StapleError("validation", "Supply either ref or refs.");
+      const actor = requireActor(input.actor);
+      return ok(await answerRefs(storeFor(input.ws), input.refs ?? input.ref!, { source: input.source, expected: input.expected },
+        { kind: input.kind ?? "verify", evidence: input.evidence, reason: input.reason, note: input.note }, actor));
+    } catch (error) { return fail(error); }
+  },
+);
+
+server.registerTool(
   "update_task",
   {
     description:
@@ -1996,6 +2019,7 @@ server.registerTool(
       title: z.string().optional(),
       description: z.string().optional(),
       status: statusEnum.optional(),
+      behind_reason: z.string().optional().describe("Why it is safe to close while behind a source."),
       kind: kindSchema.optional().describe("Re-declare the kind. Omit to leave unchanged."),
       parent: refSchema
         .nullable()
@@ -2040,8 +2064,8 @@ server.registerTool(
       openWorldHint: false,
     },
   },
-  (input) =>
-    run(() => {
+  async (input) => {
+    try {
       const actor = requireActor(input.actor);
       const store = storeFor(input.ws);
       assertHandoffStatus(store, input.ref, input.status, actor);
@@ -2051,6 +2075,7 @@ server.registerTool(
           title: input.title,
           description: input.description,
           status: input.status,
+          ...await checkCompletion(store, input.ref, input.status, input.behind_reason),
           kind: input.kind,
           parent: input.parent,
           priority: input.priority,
@@ -2070,12 +2095,13 @@ server.registerTool(
         attemptOptionsFromInput(input, server.server.getClientVersion()?.name),
       );
       notifyHubIfResolved(store, input.ref, input.status);
-      return withAttemptResult(store, {
+      return ok(withAttemptResult(store, {
         ...updated,
         ...(criteriaChange === null ? {} : { criteriaChange }),
         ...(parentChange === null ? {} : { parentChange }),
-      });
-    }),
+      }));
+    } catch (error) { return fail(error); }
+  },
 );
 
 /**
