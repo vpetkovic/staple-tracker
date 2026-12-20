@@ -1,3 +1,4 @@
+import { readGitRevision, resolveHistoricalCommit } from "../src/core/source-revisions.js";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { startUiServer } from "../src/ui/server.js";
@@ -114,3 +115,53 @@ it("polls from memory and refreshes after a tracked ref moves, ignoring fetch ti
     await vi.waitFor(async () => expect(await poll()).toContain("|sources1"), { timeout: 5000, interval: 150 });
   } finally { ui.close(); }
 }, 12_000);
+
+it("pins default-branch trees, counts a five-commit merge once and recognizes reverts", async () => {
+  expect(await readGitRevision(paths)).toMatchObject({ state: "not_tracked_here" });
+  map(machine.dir);
+  const initial = await readGitRevision(paths);
+  const tree = git("ls-tree", "-r", "main", "--", "api") + "\n";
+  expect(initial).toMatchObject({ state: "current", number: 1, digest: createHash("sha256").update(tree).digest("hex") });
+  git("switch", "-c", "feature");
+  for (let n = 0; n < 5; n++) commit("change " + n);
+  writeFileSync(join(machine.dir, "api/schema"), "dirty");
+  expect(await readGitRevision(paths, initial)).toMatchObject({ state: "current", number: 1, commit: initial.commit });
+  git("restore", "api/schema");
+  git("switch", "main");
+  git("merge", "--no-ff", "feature", "-m", "merge");
+  const merged = await readGitRevision(paths, initial);
+  expect(merged).toMatchObject({ state: "behind", number: 2, delta: 1 });
+  expect(merged.history).toHaveLength(1);
+  git("revert", "-m", "1", "--no-edit", "HEAD");
+  expect(await readGitRevision(paths, initial)).toMatchObject({ state: "current", number: 3, digest: initial.digest });
+  expect(await readGitRevision({ ...paths, paths: ["api/**", "gone"] })).toMatchObject({
+    digest: initial.digest, warnings: [expect.stringContaining("gone")] });
+  expect(await resolveHistoricalCommit(join(machine.dir, ".git"), "refs/heads/main", "2000-01-01T00:00:00Z")).toBeNull();
+  expect(await resolveHistoricalCommit(join(machine.dir, ".git"), "refs/heads/main", "2099-01-01T00:00:00Z")).toBe(git("rev-parse", "main"));
+});
+
+it("never calls an unfetched, ahead or rewritten pin behind", async () => {
+  map(machine.dir);
+  const initial = await readGitRevision(paths);
+  const ahead = commit("future");
+  git("branch", "-f", "old", initial.commit!);
+  const old = { ...paths, branch: "old" };
+  expect(await readGitRevision(old, { commit: ahead })).toMatchObject({ state: "ahead", message: expect.stringMatching(/another computer/) });
+  expect(await readGitRevision(old, { commit: "b".repeat(40) })).toMatchObject({ state: "ahead", message: "Ahead of this computer, fetch to compare" });
+  git("switch", "old");
+  commit("different history");
+  expect(await readGitRevision(old, { commit: ahead })).toMatchObject({ state: "unknown", message: expect.stringContaining("not in") });
+});
+
+it("omits numbering on shallow clones and recovers the full count when deepened", async () => {
+  const before = git("rev-parse", "HEAD");
+  const tip = commit("new");
+  const path = join(machine.home, "shallow");
+  git("clone", "--depth=1", "file://" + machine.dir, path);
+  map(path);
+  const result = await readGitRevision(paths, { commit: before });
+  expect(result).toMatchObject({ state: "ahead", label: tip.slice(0, 7) });
+  expect(result.number).toBeUndefined();
+  git("-C", path, "fetch", "--unshallow");
+  expect(await readGitRevision(paths, { commit: before })).toMatchObject({ state: "behind", number: 2 });
+});
