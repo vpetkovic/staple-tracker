@@ -36,11 +36,14 @@ it.skipIf(Boolean(skip))("agrees, edits and revokes a source on a narrow ticket,
     await card.getByText("Agree contract").click();
     await dialog.getByLabel("Source name").fill("SDK schema");
     await choose("Repo paths");
+    expect(await dialog.getByRole("button", { name: "Repo paths" }).getAttribute("aria-pressed")).toBe("true");
+    expect(await dialog.locator("fieldset").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await dialog.getByLabel("Repository").fill("github.com/example/sdk");
     await dialog.getByLabel("Paths", { exact: true }).fill("api/**");
     await choose("Agree");
     await card.getByText("SDK schema", { exact: true }).waitFor();
     expect(await card.textContent()).toContain("Used by 2");
+    expect(await card.locator("time[datetime][title]").count()).toBe(1);
     await card.getByText("Update source").click();
     await choose("Release tags");
     await dialog.getByLabel("Next release").fill("v2");
@@ -60,6 +63,7 @@ it.skipIf(Boolean(skip))("agrees, edits and revokes a source on a narrow ticket,
     await dialog.getByLabel("Reason").fill("Schema changed");
     await choose("Revoke");
     await card.getByText(/Schema changed/).waitFor();
+    expect(await card.getByText(/Revoked by/).locator("time[datetime][title]").count()).toBe(1);
     store.setSetting("labs.coordination", false, "lee", { via: "settings" });
     await open(producer.identifier);
     await card.getByText(/Schema changed/).waitFor();

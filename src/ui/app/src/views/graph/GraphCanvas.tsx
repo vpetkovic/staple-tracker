@@ -30,7 +30,7 @@
  * updated by drag, and written to storage on drag end. The nodes React Flow renders are
  * a pure function of (graph, positions, lineage). One place a coordinate can come from.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Background,
   Controls,
@@ -122,12 +122,12 @@ import {
 } from "./graph-share";
 import { GraphToolbar } from "./GraphToolbar";
 import { EdgeLegend, legendFacts } from "./EdgeLegend";
-import { GraphEdgeList } from "./GraphEdgeList";
+import { End, GraphEdgeList, listEnd } from "./GraphEdgeList";
 import type { CanvasNode } from "./graph-clusters";
 import { EpicPicker } from "./EpicPicker";
 import { initialFit } from "./phone-fit";
 import { nodeTypes, type GraphFlowNode } from "./node-types";
-import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, type CanvasLanes } from "./graph-lanes";
+import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, visibleCheckpointEdges, type CanvasLanes } from "./graph-lanes";
 import { graphState } from "./graph-state";
 import { useRowPlan } from "@/components/task-list/useRowPlan";
 import { clearMapReveal, useMapReveal } from "@/lib/map-reveal";
@@ -237,19 +237,29 @@ function minimapColor(node: Node): string {
 const NO_IDS: ReadonlySet<string> = new Set();
 
 /** The List alternative's "Verified with" rows on a coordinated milestone's Map: each ticket and the checkpoint it is checked with. */
-function VerifiedWithList({ lanes, present }: { lanes: CanvasLanes; present: ReadonlySet<string> }) {
-  const edges = lanes.checkpointEdges.filter((edge) => present.has(edge.from));
-  if (edges.length === 0) return null;
+function VerifiedWithList({ lanes, edges, nodes, resolved, onOpen, localWorkspace }: {
+  edges: ReturnType<typeof visibleCheckpointEdges>;
+  lanes: CanvasLanes;
+  nodes: readonly CanvasNode[];
+  resolved: (status: string) => boolean;
+  onOpen: (id: string) => void;
+  localWorkspace?: string;
+}) {
+  const byId = new Map(nodes.map(node => [node.id, node]));
   return (
-    <section aria-label="Verified with" className="mt-3" data-graph-verified-list="">
-      <h3 className="m-0 mb-1 text-caption font-medium text-text-tertiary">Verified with</h3>
-      <ul className="m-0 list-none rounded-lg border p-0">
+    <section aria-label="Verified with" data-graph-verified-list="" className="border-t border-border first:border-t-0">
+      <h3 className="px-3 pt-2.5 pb-1 text-caption font-medium text-text-tertiary">Verified with</h3>
+      <ul className="pb-1.5">
         {edges.map((edge) => {
           const checkpoint = lanes.checkpoints.find((candidate) => candidate.position === edge.checkpoint);
           return (
-            <li key={`${edge.from}:${edge.checkpoint}`} className="border-b px-3 py-1.5 text-label last:border-b-0">
-              <span className="font-mono text-caption text-text-tertiary">{edge.from}</span> is verified with checkpoint {checkpoint?.displayPosition ?? edge.checkpoint}
-              {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
+            <li key={`${edge.from}:${edge.checkpoint}`} className="flex min-h-11 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3">
+              <End end={listEnd(byId.get(edge.source)!, resolved)} onOpen={onOpen} localWorkspace={localWorkspace} />
+              <span className="text-caption text-text-tertiary">is verified with</span>
+              <span className="min-w-0 text-body">
+                checkpoint {checkpoint?.displayPosition ?? edge.checkpoint}
+                {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
+              </span>
             </li>
           );
         })}
@@ -419,8 +429,11 @@ export function GraphCanvas({
   grammar = "legacy",
   classNameFor,
   lanes = null,
+  actions,
 }: {
   graph: Graph;
+  /** Record Map actions also belong to its empty state. */
+  actions?: ReactNode;
   /**
    * Ticket ids the global filter (V4/STA-89) excluded, EXCLUDING resolved work — that is
    * handled by `doneMode` below, which also bridges the edges it hides.
@@ -1228,7 +1241,10 @@ export function GraphCanvas({
    * for a real epic ticket with a real detail panel. Expanding is the chevron's job (see
    * ClusterNode), so that "click a node, read the node" survives collapsing.
    */
-  const openTicket = session.open;
+  const localWorkspace = session.mode === "workspace" ? session.workspaces[0]?.slug : undefined;
+  const openTicket = useCallback((workspace: string, id: string) => {
+    if (!localWorkspace || workspace === localWorkspace) session.open(workspace, id);
+  }, [localWorkspace, session.open]);
   const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>(
     (_event, node) => {
       // A lane or a checkpoint (a coordinated Map) is not a ticket.
@@ -1259,13 +1275,14 @@ export function GraphCanvas({
 
   // Same distinction the tree makes: a graph with nothing in it, one with only hidden finished
   // work, and one the filter emptied are different facts (views/graph/graph-state.ts).
+  const verified = useMemo(() => lanes ? visibleCheckpointEdges(lanes, new Set(nodes.map(node => node.id))) : [], [lanes, nodes]);
   /** What the legend lists: the kinds on the canvas, and planned or outside nodes. */
   const facts = useMemo(() => {
     const found = legendFacts(nodes, links);
     // A "verified with" edge ending on a checkpoint (a coordinated milestone's Map) is on the canvas too.
-    if (lanes && checkpointFlowEdges(lanes, new Set(nodes.map((node) => node.id))).length > 0) return { ...found, kinds: new Set([...found.kinds, "verified" as const]) };
+    if (verified.length > 0) return { ...found, kinds: new Set([...found.kinds, "verified" as const]) };
     return found;
-  }, [nodes, links, lanes]);
+  }, [nodes, links, verified]);
   /** The List alternative opens what a row names, as a click on its box does. */
   const openFromList = useCallback(
     (id: string) => {
@@ -1286,7 +1303,7 @@ export function GraphCanvas({
   // A record's Map with nothing but the record itself has no work to draw yet.
   if (!tasks && (state === "empty" || (scope.kind !== "ticket" && graph.nodes.every((candidate) => candidate.id === scope.root)))) {
     return (
-      <EmptyState kind="empty" size="pane" icon={viewIcon("graph")} title="No work yet">
+      <EmptyState kind="empty" size="pane" icon={viewIcon("graph")} title="No work yet" action={actions}>
         {scope.kind === "milestone" ? "Add tasks or features from any workspace, and the map draws them." : "Scaffold the plan, or add a task, and the map draws it."}
       </EmptyState>
     );
@@ -1296,7 +1313,7 @@ export function GraphCanvas({
   }
   if (state === "done") {
     return (
-      <EmptyState kind="done" title="Everything here is done" action={<EmptyStateAction onClick={() => setDoneMode("show")}>Show done tasks</EmptyStateAction>}>
+      <EmptyState kind="done" title="Everything here is done" footer={actions} action={<EmptyStateAction onClick={() => setDoneMode("show")}>Show done tasks</EmptyStateAction>}>
         Finished tasks are hidden from the graph.
       </EmptyState>
     );
@@ -1320,6 +1337,7 @@ export function GraphCanvas({
   ) : (
     <Legend />
   );
+  const listProps = { nodes, resolved: (status: string) => isResolved(status as IssueStatus), onOpen: openFromList, localWorkspace };
   /** The grammar's text alternative: a toggle button, pressed while the list stands in for the canvas. */
   const listToggle = unified ? (
     <Button type="button" variant="outline" size="sm" aria-pressed={asList} data-graph-list-toggle onClick={() => setAsList((on) => !on)}>
@@ -1382,15 +1400,17 @@ export function GraphCanvas({
               Auto-arrange
             </Button>
           )}
-          {listToggle}
+          {actions ? <div className="flex items-center gap-1.5">{listToggle}{actions}</div> : listToggle}
         </div>
         )}
       </div>
       {asList ? (
-        <>
-          <GraphEdgeList nodes={nodes} links={links} resolved={(status) => isResolved(status as IssueStatus)} onOpen={openFromList} />
-          {lanes ? <VerifiedWithList lanes={lanes} present={new Set(nodes.map((node) => node.id))} /> : null}
-        </>
+        <GraphEdgeList
+          {...listProps}
+          links={links}
+          className={tasks ? undefined : "flex-none overflow-visible"}
+          footer={lanes && verified.length > 0 ? <VerifiedWithList lanes={lanes} edges={verified} {...listProps} /> : null}
+        />
       ) : (
       <div ref={canvasBox} className={CANVAS_CLASS} data-testid="graph-canvas">
         <ReactFlow<GraphFlowNode>
@@ -1412,11 +1432,11 @@ export function GraphCanvas({
           // Only on the first arrangement: re-fitting after every poll would yank the
           // viewport out from under someone who had zoomed in on a corner.
           // A canvas inside another page frames itself (FitOnShape).
-          fitView={ticket || (tasks && fitOnArrival)}
+          fitView={ticket || !!lanes || (tasks && fitOnArrival)}
           // A phone frames the first screen of the graph at a readable zoom — phone-fit.ts.
-          // The ticket map includes checkpoint pills outside the task layout.
+          // Checkpoint pills and lane labels extend beyond the task layout.
           // Frame them on mount, including when the nodes arrive with fixed dimensions.
-          fitViewOptions={ticket ? { padding: 0.16, maxZoom: 1 } : fitOptions}
+          fitViewOptions={ticket || lanes ? { padding: 0.16, maxZoom: 1 } : fitOptions}
         >
           <Background gap={20} size={1} />
           <Controls showInteractive={false} />

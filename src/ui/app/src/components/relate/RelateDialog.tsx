@@ -1,6 +1,7 @@
 import { ArrowLeftRight, ArrowRight, Check, Search } from "lucide-react";
 import { useState } from "react";
 import { relationQuestions, type RelationChoice } from "../../../../../core/coordination/relation-questions.js";
+import { WorkspaceFilterSelect } from "@/components/filters/WorkspaceFilterSelect";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -29,14 +30,11 @@ function TicketPicker({ tickets, label, pick }: { tickets: IssueRow[]; label: st
     (issue.identifier + " " + issue.title).toLowerCase().includes(query.trim().toLowerCase()));
   return <div className="space-y-2">
     <div className="flex gap-2">
-      <div className="relative flex-1">
+      <div className="relative min-w-0 flex-1">
         <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-text-tertiary" aria-hidden />
-        <Input aria-label={label} className="pl-8 max-md:text-base" placeholder="Search tickets" value={query} onChange={event => setQuery(event.target.value)} />
+        <Input aria-label={label} className="pl-8" placeholder="Search tickets" value={query} onChange={event => setQuery(event.target.value)} />
       </div>
-      <select className="max-w-[44%] rounded-md border bg-surface-raised px-2 text-label" aria-label="Workspace" value={ws} onChange={event => setWs(event.target.value)}>
-        <option value="">All workspaces</option>
-        {[...new Set(tickets.map(item => item.workspace))].map(name => <option key={name}>{name}</option>)}
-      </select>
+      <WorkspaceFilterSelect value={ws} onChange={setWs} workspaces={[...new Set(tickets.map(item => item.workspace))]} />
     </div>
     <div className="max-h-40 overflow-y-auto rounded-lg border p-1 max-md:max-h-none">
       {matches.slice(0, 100).map(item => <button type="button" className={row} key={keyOf(item)} onClick={() => pick(item)}>
@@ -120,6 +118,7 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
   return <Dialog open onOpenChange={open => { if (!open && !busy) close(); }}>
     <DialogContent data-relate="" className="flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[560px] max-md:top-0 max-md:h-dvh max-md:max-h-dvh max-md:max-w-full max-md:rounded-none"
       onKeyDown={event => {
+        if ((event.target as HTMLElement).closest("[data-slot='select-trigger'], [data-slot='select-content']")) return;
         if (agree || busy || event.ctrlKey || event.altKey || event.metaKey) return;
         if (isTyping(event.target) && !(event.target instanceof HTMLInputElement && event.target.type === "radio")) return;
         const choice = relationQuestions[Number(event.key) - 1];
@@ -127,7 +126,7 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
         if (event.key.toLowerCase() === "x") { event.preventDefault(); swap(); }
         if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); void save(); }
       }}>
-      <DialogTitle className="px-5 pb-3 pt-5 text-lg">Relate</DialogTitle>
+      <DialogTitle className="px-5 pb-3 pt-5">Relate</DialogTitle>
       <DialogDescription className="sr-only">Choose how this ticket depends on another ticket or checkpoint.</DialogDescription>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-4 text-label">
         <div className="space-y-2">
@@ -135,7 +134,7 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
           {current ? <div className="flex items-center gap-2">
             <div className={chip}><span className="font-mono text-caption">{current.issue.identifier}</span><span className="truncate">{current.issue.title}</span></div>
             {!initial.change && !resolve(initial) && <Button variant="link" size="xs" onClick={() => { setFirst({}); setOther(undefined); setTarget(null); setType("blocks"); }}>Change</Button>}
-          </div> : issues.loading ? <p>Loading tickets…</p> : initial.change ? <p role="alert">The ticket is no longer available.</p> :
+          </div> : issues.loading ? <p>Loading tickets…</p> : initial.change ? <p role="alert" className="text-destructive">The ticket is no longer available.</p> :
             <TicketPicker label="This ticket" tickets={tickets.filter(t => enabled(t.workspace))}
               pick={t => setFirst({ workspace: t.workspace, ref: t.issue.id })} />}
         </div>
@@ -145,7 +144,7 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
             {relationQuestions.map(item => {
               const disabled = item.type === "verified-with" && (!choices.length || !!initial.change);
               return <label key={item.type} className={cn(row, "cursor-pointer", item.type === type && "bg-surface-hover", disabled && "cursor-default text-text-tertiary")}>
-                <input type="radio" name="behaviour" className="size-4 shrink-0 accent-foreground" checked={item.type === type}
+                <input type="radio" name="behaviour" className="size-4 shrink-0 accent-primary" checked={item.type === type}
                   disabled={disabled} onChange={() => choose(item.type)} />
                 <span className="min-w-0 flex-1">{item.question}</span>
                 <span className="flex w-32 items-center gap-2 text-caption text-text-secondary max-md:w-20 max-md:flex-col max-md:gap-0">
@@ -169,7 +168,7 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
             </div> : selected ? <div className="flex items-center gap-2">
               <div className={chip}><span className="font-mono text-caption">{selected.issue.identifier}</span><span className="truncate">{selected.issue.title}</span></div>
               {!initial.change && <Button variant="link" size="xs" onClick={() => { setOther(undefined); setError(""); }}>Change</Button>}
-            </div> : initial.change ? <p role="alert">The other ticket is no longer available.</p> : <TicketPicker label="The other" tickets={tickets.filter(t => keyOf(t) !== id)} pick={t => { setOther(keyOf(t)); setError(""); }} />}
+            </div> : initial.change ? <p role="alert" className="text-destructive">The other ticket is no longer available.</p> : <TicketPicker label="The other" tickets={tickets.filter(t => keyOf(t) !== id)} pick={t => { setOther(keyOf(t)); setError(""); }} />}
             {contract && source.data && <div className="text-label text-text-secondary">
               {agreement === "agreed" ? "Agreed. This contract allows work to start." :
                 (agreement === "pending" ? "Not agreed yet" : agreement === "revoked" ? "Agreement revoked" : "Agreement unavailable") +

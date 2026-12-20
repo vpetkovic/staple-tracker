@@ -230,19 +230,21 @@ export function FoldButton({ folded, label, onClick, className, ...data }: { fol
 }
 
 /**
- * Add work, as the section header's popover holds it: the reference, an optional note, and Add.
+ * Add work stacks in the section popover and spans the Work tab as a single row when it fits.
  * Enter adds and keeps the fields for the next one: they clear once the add has landed, and a
  * refused add keeps them, with the store's sentence, to be fixed. The fields stay focusable while
  * the write is in flight (read-only, not disabled), so the focus is still there for the next one.
  * `ready` false: the milestone has not been read yet, so there is no revision to add against.
  */
 export function AddWorkForm({
+  layout = "stacked",
   busy,
   ready,
   exampleRef,
   failure,
   onAdd,
 }: {
+  layout?: "stacked" | "inline";
   busy: boolean;
   ready: boolean;
   exampleRef: string | null;
@@ -266,11 +268,18 @@ export function AddWorkForm({
     setSent(true);
     onAdd(ref.trim(), note.trim());
   };
+  const inline = layout === "inline";
   return (
-    <form onSubmit={submit} className="flex flex-col gap-2.5" data-milestone-add="">
+    <form
+      onSubmit={submit}
+      className={inline
+        ? "grid w-full grid-cols-1 items-center gap-2.5 rounded-lg border bg-surface-sunken/50 px-3 py-2.5 @lg/ms:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto]"
+        : "flex flex-col gap-2.5"}
+      data-milestone-add=""
+    >
       <Input
         value={ref}
-        autoFocus
+        autoFocus={!inline}
         aria-label="Identifier to add"
         placeholder={exampleRef ? `Task or epic, like ${exampleRef}` : "Task or epic"}
         readOnly={busy}
@@ -287,13 +296,13 @@ export function AddWorkForm({
         className={cn("h-8 min-h-0", fieldText)}
       />
       {failure && !busy ? (
-        <p role="alert" className="m-0 text-label text-[var(--plain-risk-fg)]" data-milestone-add-error="">
+        <p role="alert" className={cn("m-0 text-label text-[var(--plain-risk-fg)]", inline && "order-last col-span-full wrap-anywhere")} data-milestone-add-error="">
           {failure.refusal.message}
         </p>
       ) : null}
       <div className="flex justify-end">
         {/* In a popover, outside the page's container: its tap follows the window's width. */}
-        <Button type="submit" size="sm" className={POPOVER_TAP_TEXT} disabled={busy || !ready || ref.trim() === ""}>
+        <Button type="submit" size="sm" className={inline ? "h-8 min-h-0" : POPOVER_TAP_TEXT} disabled={busy || !ready || ref.trim() === ""}>
           Add
         </Button>
       </div>

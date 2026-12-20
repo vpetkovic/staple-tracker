@@ -281,7 +281,7 @@ export function DocumentsTab({ detail, workspace, onAuthError, refresh }: TabPro
   const defaultFrom = Math.max(1, currentRevision - 1);
 
   return (
-    <div className="w-full max-w-readable space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       {detail.documents.length > 1 ? (
         <div role="group" aria-label="Documents" className="flex flex-wrap gap-1.5">
           {detail.documents.map((doc) => (
@@ -398,9 +398,9 @@ export function DocumentsTab({ detail, workspace, onAuthError, refresh }: TabPro
                   body={body.data.body}
                 />
               ) : body.data.body.trim() ? (
-                <Markdown text={body.data.body} className="tab-prose text-reading text-foreground" />
+                <Markdown text={body.data.body} className="tab-prose max-w-readable text-reading text-foreground" />
               ) : (
-                <p className="text-reading text-text-secondary">This revision is empty.</p>
+                <p className="max-w-readable text-reading text-text-secondary">This revision is empty.</p>
               )}
             </article>
           ) : null}

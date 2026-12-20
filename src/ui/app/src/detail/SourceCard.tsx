@@ -3,6 +3,8 @@ import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
 import { Textarea } from "@/components/ui/textarea";
 import { getSourceRepositories, saveSource } from "@/lib/api";
 import { labEnabled } from "@/lib/labs";
@@ -11,6 +13,7 @@ import { useSession } from "@/lib/session";
 import type { IssueDetail, ProducerView, SourceDefinition } from "@/lib/types";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
+import { RelativeTime } from "./parts/RelativeTime";
 import { personActor } from "./parts/person";
 
 const kinds = {
@@ -96,8 +99,8 @@ function Producer({ detail, view }: Props) {
         </div>
         {view.contested && <p>Resolve the source sync conflict before editing this agreement.</p>}
         {def && <div className="grid gap-2 text-caption text-text-secondary">
-          {source?.agreement && <div>Agreed by {source.agreement.by} · {new Date(source.agreement.at).toLocaleString()}</div>}
-          {source?.revocation && <div>Revoked by {source.revocation.by} · {new Date(source.revocation.at).toLocaleString()} · {source.revocation.reason}</div>}
+          {source?.agreement && <div>Agreed by {source.agreement.by} · <RelativeTime iso={source.agreement.at} inSentence /></div>}
+          {source?.revocation && <div>Revoked by {source.revocation.by} · <RelativeTime iso={source.revocation.at} inSentence /> · {source.revocation.reason}</div>}
           <div>Tracks {kinds[def.kind].label}
             {"repository" in def && <span className="font-mono"> · {def.repository} · {def.kind === "paths" ? def.paths.join(", ") : [def.pattern, def.nextRelease].filter(Boolean).join(" · ")}</span>}
           </div>
@@ -178,32 +181,49 @@ export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode
             {claimed.length > 0 && <p>{claimed.length === 1 ? "1 ticket keeps its claim" : claimed.length + " tickets keep their claims"} · {refs(claimed)}</p>}
             {waiting.length > 0 && <p>{waiting.length === 1 ? "1 ticket waits again" : waiting.length + " tickets wait again"} · {refs(waiting)}</p>}
             {released.length > 0 && <p>Work can finish, but needs agreement to start again · {refs(released)}</p>}
-            <label>Reason<Textarea required value={reason} onChange={event => setReason(event.target.value)} /></label>
+            <div className="grid gap-1.5">
+              <Label htmlFor={list + "-reason"}>Reason</Label>
+              <Textarea id={list + "-reason"} required value={reason} onChange={event => setReason(event.target.value)} />
+            </div>
           </> : <>
-            <label>Source name<Input value={name} onChange={event => setName(event.target.value)} /></label>
+            <div className="grid gap-1.5">
+              <Label htmlFor={list + "-name"}>Source name</Label>
+              <Input id={list + "-name"} value={name} onChange={event => setName(event.target.value)} />
+            </div>
             <fieldset className="min-w-0 space-y-2">
-              <legend>Where revisions come from</legend>
-              <div className="grid grid-cols-2 gap-1 rounded-lg bg-surface-hover p-1 sm:grid-cols-4">
+              <legend className="text-label font-medium">Where revisions come from</legend>
+              <div className={cn(SEGMENT_TRACK, "grid h-auto grid-cols-2 sm:grid-cols-4")}>
                 {(Object.keys(kinds) as SourceDefinition["kind"][]).map(key => {
                   const Icon = kinds[key].icon;
-                  return <Button type="button" key={key} variant={kind === key ? "outline" : "ghost"} size="sm"
-                    className={cn("px-1 text-caption", kind === key && "bg-card")} aria-pressed={key === kind} onClick={() => setKind(key)}>
-                    <Icon aria-hidden />{kinds[key].label}
-                  </Button>;
+                  return <button type="button" key={key} aria-pressed={key === kind} onClick={() => setKind(key)}
+                    className={cn(SEGMENT, kind === key ? SEGMENT_PRESSED : SEGMENT_IDLE, "flex-1 px-1 max-sm:h-auto max-sm:min-h-11 max-sm:before:inset-y-0 sm:h-7")}>
+                    <Icon aria-hidden className="size-3.5 shrink-0" />{kinds[key].label}
+                  </button>;
                 })}
               </div>
               <p className="text-caption text-text-secondary">{kinds[kind].hint}</p>
             </fieldset>
-            {remote && <label>Repository<Input list={list} value={repository} placeholder="github.com/team/project" onChange={event => setRepository(event.target.value)} />
+            {remote && <div className="grid gap-1.5">
+              <Label htmlFor={list + "-repository"}>Repository</Label>
+              <Input id={list + "-repository"} list={list} value={repository} placeholder="github.com/team/project" onChange={event => setRepository(event.target.value)} />
               <datalist id={list}>{repositories.map(repo => <option key={repo} value={repo} />)}</datalist>
-            </label>}
+            </div>}
             {kind === "paths" && <div>
-              <label>Paths<Textarea value={paths} className="font-mono" placeholder="One path or pattern per line" onChange={event => setPaths(event.target.value)} /></label>
+              <div className="grid gap-1.5">
+                <Label htmlFor={list + "-paths"}>Paths</Label>
+                <Textarea id={list + "-paths"} value={paths} className="font-mono" placeholder="One path or pattern per line" onChange={event => setPaths(event.target.value)} />
+              </div>
               <div className="mt-1 flex flex-wrap gap-1">{entries.map((path, i) => <code className="max-w-full rounded bg-surface-hover px-1.5 text-caption" key={i}>{path}</code>)}</div>
             </div>}
             {kind === "tags" && <div className="grid grid-cols-2 gap-3">
-              <label>Tag pattern<Input className="font-mono" value={pattern} onChange={event => setPattern(event.target.value)} /></label>
-              <label>Next release<Input className="font-mono" placeholder="Optional" value={release} onChange={event => setRelease(event.target.value)} /></label>
+              <div className="grid gap-1.5">
+                <Label htmlFor={list + "-pattern"}>Tag pattern</Label>
+                <Input id={list + "-pattern"} className="font-mono" value={pattern} onChange={event => setPattern(event.target.value)} />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor={list + "-release"}>Next release</Label>
+                <Input id={list + "-release"} className="font-mono" placeholder="Optional" value={release} onChange={event => setRelease(event.target.value)} />
+              </div>
             </div>}
             {mode === "agree" && waiting.length > 0 && <div>{waiting.length === 1 ? "1 ticket waits" : waiting.length + " tickets wait"} on this agreement · {refs(waiting)}</div>}
             <div className="rounded-lg bg-surface-hover p-3 text-caption text-text-secondary">
@@ -212,8 +232,8 @@ export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode
           </>}
           {error && <p role="alert" className="text-destructive">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
-            <Button type="submit" variant={revoke ? "outline" : "default"} className={revoke ? "border-destructive text-destructive" : ""} disabled={!valid || busy}>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>Cancel</Button>
+            <Button type="submit" variant={revoke ? "destructive" : "default"} disabled={!valid || busy}>
               {revoke ? "Revoke" : mode === "agree" ? "Agree" : "Save source"}
             </Button>
           </DialogFooter>

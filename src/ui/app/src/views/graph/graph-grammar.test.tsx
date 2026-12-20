@@ -142,6 +142,16 @@ describe("the List alternative", () => {
     expect(unlinked.map((end) => end.label)).toEqual(["APP-12"]);
   });
 
+  it("shows a footer alone instead of the empty state", () => {
+    const draw = (footer?: React.ReactNode) => renderToStaticMarkup(
+      <GraphEdgeList nodes={[]} links={[]} resolved={resolved} onOpen={() => {}} footer={footer} />,
+    );
+    expect(draw()).toContain("Nothing is drawn here.");
+    const html = draw(<section>Verified with</section>);
+    expect(html).toContain("Verified with");
+    expect(html).not.toContain("Nothing is drawn here.");
+  });
+
   it("renders the rows as a named list whose ends are buttons", () => {
     const html = renderToStaticMarkup(
       <GraphEdgeList nodes={[task(node("APP-4")), task(node("APP-6"))]} links={[link("APP-4", "APP-6")]} resolved={resolved} onOpen={() => {}} />,

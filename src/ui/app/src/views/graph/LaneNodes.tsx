@@ -1,11 +1,12 @@
 /**
  * A coordinated milestone's Map (graph-lanes.ts): a stream's lane, drawn behind its nodes as a
  * band with its 112px label column, and a checkpoint, a pill in the Checkpoints column that
- * "verified with" edges end on. Neither is a ticket: neither opens, drags or takes a selection.
+ * "verified with" edges end on. A milestone pill opens its checkpoint without selecting a ticket.
  */
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { Goal } from "lucide-react";
-import { memo } from "react";
+import { MilestoneMap } from "./MilestoneMap";
+import { memo, useContext } from "react";
 import { cn } from "@/lib/utils";
 import { LANE_LABEL_W, type CheckpointPillData, type ColumnHeadingData, type LaneLabelData } from "./graph-lanes";
 
@@ -38,10 +39,13 @@ export const LaneNode = memo(function LaneNode({ data, width }: NodeProps<LaneFl
 });
 
 export const CheckpointNode = memo(function CheckpointNode({ data }: NodeProps<CheckpointFlowNode>) {
-  return (
-    <div
+  const map = useContext(MilestoneMap);
+  const Tag = map ? "button" : "div";
+  const pill = (
+    <Tag
+      onClick={event => event.stopPropagation()}
       className={cn(
-        "flex h-9 w-44 items-center gap-2 rounded-full border bg-card px-3 text-label",
+        "nodrag flex h-9 w-44 items-center gap-2 rounded-full border bg-card px-3 text-label",
         data.status === "reverify" && "border-[var(--plain-tight-border)]",
       )}
       title={data.text}
@@ -59,6 +63,7 @@ export const CheckpointNode = memo(function CheckpointNode({ data }: NodeProps<C
       />
       <span className="shrink-0 text-caption text-text-tertiary tabular-nums">{data.position}</span>
       <span className="min-w-0 truncate">{data.text}</span>
-    </div>
+    </Tag>
   );
+  return map ? map.checkpoint(data, pill) : pill;
 });

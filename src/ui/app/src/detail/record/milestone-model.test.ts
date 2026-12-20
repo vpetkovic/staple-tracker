@@ -224,3 +224,23 @@ it.each(["Not on this computer", "Ticket not found"])("reports unavailable check
   const [line] = checkpointLines(linked, milestoneDisclosure(linked, "acme-api"), facts, day);
   expect(line?.evidence).toBe(`APP-1 · ${unavailable}`);
 });
+
+it("ignores stale agreement cues for completed and cancelled work", () => {
+  const disclosure = milestoneDisclosure(simple, "acme-api");
+  const [ticket] = memberFacts(simple, "acme-api", lookupIn([]), categoryOf);
+  for (const category of ["done", "cancelled"] as const) {
+    expect(memberCue({ ...ticket!, category, needsAgreement: true }, disclosure)).toBeNull();
+  }
+});
+
+it("preserves unknown readiness for an offline stream without inventing verification requirements", () => {
+  const two = view({ members: [member({ identifier: "APP-1" }), member({ identifier: "WEB-1", workspace: "web" })] });
+  const disclosure = milestoneDisclosure(two, "acme-api");
+  const members = memberFacts(two, "acme-api", lookupIn([]), categoryOf);
+  members[1]!.unavailable = "Not on this computer";
+  const readiness = milestoneReadiness(two, "acme-api", disclosure, members);
+  expect(readiness.total.cells.verification).toMatchObject({ word: "Unknown", figure: null });
+  const offline = readiness.streams.find(row => row.workspace === "web")!;
+  for (const cell of Object.values(offline.cells)) expect(cell.word).toBe("Unknown");
+  expect(readiness.streams[0]!.cells.verification.word).toBe("Not needed");
+});

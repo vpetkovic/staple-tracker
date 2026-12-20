@@ -2,11 +2,9 @@
  * THE RECORD PAGE — a feature's or a milestone's page inside the content card, while the
  * unified workflow is on. `?issue=APP-12&page=full&tab=overview`.
  *
- * A row opens the drawer, as everywhere. The drawer of a feature or a milestone has Open page
- * (and Cmd/Ctrl+Enter), and a link can name the page directly. The page is the open ticket
- * (`session.selection`) shown another way: this module holds only the one fact the selection
- * does not, that it is shown as a page, and on which tab. The address is the truth for it, so a
- * reload, a shared link, Back and Forward all land where they should.
+ * A page keeps the record it opened on while the selection visits another ticket in a drawer.
+ * Explicit page navigation starts a fresh record on Overview. Each surface has its own address,
+ * so Back from the drawer restores the page with its tab and scroll intact.
  *
  * ── HISTORY ───────────────────────────────────────────────────────────────────────────────
  *
@@ -24,7 +22,8 @@
  */
 import { useSyncExternalStore } from "react";
 import { afterHistorySettles, openIds, overlayEntryIsOpen, popOverlay, pushOverlayEntry, replaceUrl } from "./back-to-close";
-import { ISSUE_PARAM } from "./issue-url";
+import { ISSUE_PARAM, sameIssue } from "./issue-url";
+import type { Selection } from "./session";
 
 export const PAGE_PARAM = "page";
 export const TAB_PARAM = "tab";
@@ -36,7 +35,9 @@ export const FIRST_TAB = "overview";
 /** The record page as the address and the page hold it. */
 export interface RecordPageState {
   tab: string;
-  /** Opened from the drawer: Back to drawer is offered, and Escape and Back return to it. */
+  /** Bound on mount, including its pinned id. A new page request clears this binding. */
+  record?: Selection;
+  /** Opened from the drawer: Escape and Back return to it. */
   fromDrawer: boolean;
   /** The overlay entry Open page pushed, or null (a link, a reload). */
   entry: string | null;
@@ -76,8 +77,18 @@ let state: RecordPageState | null = null;
  * a reload keeps the history and its entries but not this module.
  */
 const ENTRIES_KEY = "staple.recordPageEntries";
+const NESTED_KEY = "staple.recordPageNestedHosts";
 const MAX_ENTRIES = 50;
 const pageEntries = new Set<string>(readEntries());
+
+export interface NestedDrawerHost {
+  record: Selection;
+  tab: string;
+  fromDrawer: boolean;
+  entry: string | null;
+}
+
+const nestedHosts = new Map<string, NestedDrawerHost>(readNestedHosts());
 
 function tabStorage(): Storage | null {
   try {
@@ -110,6 +121,66 @@ function rememberEntry(id: string): void {
     // A tab that cannot store keeps them for this load only, as before.
   }
 }
+function readNestedHosts(): [string, NestedDrawerHost][] {
+  try {
+    const raw = tabStorage()?.getItem(NESTED_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((pair): pair is [string, NestedDrawerHost] => {
+      if (!Array.isArray(pair) || pair.length !== 2) return false;
+      const [id, host] = pair;
+      if (typeof id !== "string" || !host || typeof host !== "object") return false;
+      const rec = (host as { record?: unknown }).record;
+      return (
+        !!rec &&
+        typeof rec === "object" &&
+        typeof (rec as { workspace?: unknown }).workspace === "string" &&
+        typeof (rec as { ref?: unknown }).ref === "string" &&
+        typeof (host as { tab?: unknown }).tab === "string" &&
+        typeof (host as { fromDrawer?: unknown }).fromDrawer === "boolean" &&
+        ((host as { entry?: unknown }).entry === null || typeof (host as { entry?: unknown }).entry === "string")
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Remember which record page sat behind a nested drawer's overlay entry, so Forward and reload restore it. */
+export function rememberNestedDrawerHost(entryId: string, host: NestedDrawerHost): void {
+  nestedHosts.set(entryId, host);
+  const kept = [...nestedHosts.entries()].slice(-MAX_ENTRIES);
+  if (kept.length < nestedHosts.size) {
+    nestedHosts.clear();
+    for (const [k, v] of kept) nestedHosts.set(k, v);
+  }
+  try {
+    tabStorage()?.setItem(NESTED_KEY, JSON.stringify(kept));
+  } catch {
+    // A tab that cannot store keeps them for this load only.
+  }
+}
+
+/** Forget a nested drawer overlay entry (e.g. when Open page promoted the nested ticket to the page itself). */
+export function forgetNestedDrawerHost(entryId: string): void {
+  if (!nestedHosts.delete(entryId)) return;
+  try {
+    tabStorage()?.setItem(NESTED_KEY, JSON.stringify([...nestedHosts.entries()]));
+  } catch {
+    // nothing stored
+  }
+}
+
+/** If the active history entry is a nested drawer over a record page, return its id and host page. */
+export function nestedDrawerEntryInHistory(): { entryId: string; host: NestedDrawerHost } | null {
+  const ids = [...openIds(typeof window === "undefined" ? null : window.history.state)].reverse();
+  for (const entryId of ids) {
+    const host = nestedHosts.get(entryId);
+    if (host) return { entryId, host };
+  }
+  return null;
+}
+
 const listeners = new Set<() => void>();
 
 function set(next: RecordPageState | null): void {
@@ -126,6 +197,18 @@ function subscribe(listener: () => void): () => void {
 /** The record page now, or null while the open ticket (if any) is a drawer. */
 export function recordPageState(): RecordPageState | null {
   return state;
+}
+
+/** Keep the page bound to its original selection while a drawer opens over it. */
+export function bindRecordPage(selection: Selection): void {
+  if (!state || state.record === selection) return;
+  if (!state.record || sameIssue(state.record, selection)) set({ ...state, record: selection });
+}
+
+/** The record underneath the selected ticket, if this is a drawer over a page. */
+export function recordBehindDrawer(selection: Selection | null): Selection | null {
+  const record = state?.record;
+  return record && selection && !sameIssue(record, selection) ? record : null;
 }
 
 /** The record page, re-rendering when it opens, closes, changes tab or learns its title. */
@@ -146,6 +229,14 @@ export function withRecordPageState(href: string): string {
 export function syncRecordPageFromUrl(search: string): void {
   const asked = readRecordPageUrl(search);
   if (!asked) {
+    const nested = nestedDrawerEntryInHistory();
+    if (nested) {
+      // If a record page is already live underneath, keep its up-to-date record, tab and crumb
+      // instead of clobbering it with an older snapshot saved when the nested drawer first opened.
+      if (state?.record) return;
+      set({ tab: nested.host.tab, record: nested.host.record, fromDrawer: nested.host.fromDrawer, entry: nested.host.entry, crumb: null });
+      return;
+    }
     set(null);
     return;
   }
@@ -161,6 +252,13 @@ export function syncRecordPageFromUrl(search: string): void {
 
 /** Open page, from the drawer: the page, on Overview, and one Back step that returns to the drawer. */
 export function openPageFromDrawer(tab: string = FIRST_TAB): void {
+  // A drawer over a record replaces that record, just like a page chip. Its own
+  // overlay entry closes with the drawer, leaving the page's history intact.
+  if (state) {
+    const nested = nestedDrawerEntryInHistory();
+    if (nested) forgetNestedDrawerHost(nested.entryId);
+    return askRecordPage(tab);
+  }
   set({ tab, fromDrawer: true, entry: null, crumb: null });
   afterHistorySettles(() => {
     // Closed again before the history was free: nothing to push.
@@ -304,8 +402,10 @@ export function isRecordPageOf(page: RecordPageState | null, workspace: string, 
 export function resetRecordPageForTests(): void {
   state = null;
   pageEntries.clear();
+  nestedHosts.clear();
   try {
     tabStorage()?.removeItem(ENTRIES_KEY);
+    tabStorage()?.removeItem(NESTED_KEY);
   } catch {
     // nothing stored
   }

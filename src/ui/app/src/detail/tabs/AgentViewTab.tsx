@@ -89,8 +89,8 @@ export function AgentViewTab({ detail, workspace, onAuthError }: TabProps) {
   const relations = stats.payload.blockedBy.length + stats.payload.blocks.length;
 
   return (
-    <div className="w-full max-w-readable space-y-4">
-      <div className="space-y-1">
+    <div className="w-full min-w-0 space-y-4">
+      <div className="max-w-readable space-y-1">
         <p className="text-reading text-foreground">This is exactly what an AI agent sees when it opens this task.</p>
         <p className="text-body text-text-secondary">
           It is the same data the agent tools return, word for word, so you can check the task says what you think it

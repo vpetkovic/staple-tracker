@@ -58,7 +58,20 @@ import {
 import { issueHistoryStep, readIssueUrl, resolveIssueWorkspace, sameIssue, withIssue } from "@/lib/issue-url";
 import { isTyping } from "@/lib/keyboard";
 import { useSession, type Selection, type StapleSession } from "@/lib/session";
-import { forgetRecordPage, syncRecordPageFromUrl, useRecordPage, withRecordPage, withRecordPageState } from "@/lib/record-page";
+import {
+  askRecordPage,
+  forgetNestedDrawerHost,
+  forgetRecordPage,
+  nestedDrawerEntryInHistory,
+  readRecordPageUrl,
+  recordBehindDrawer,
+  recordPageState,
+  rememberNestedDrawerHost,
+  syncRecordPageFromUrl,
+  useRecordPage,
+  withRecordPage,
+  withRecordPageState,
+} from "@/lib/record-page";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
 import { loadMode, otherMode, panelClass, presentationFor, saveMode, SHEET_BELOW, type DetailMode } from "./drawer";
@@ -128,8 +141,10 @@ function useViewportWidth(): number {
  * Back and Forward follow the address: an entry without `issue` closes the detail, one
  * with a different `issue` opens that ticket.
  */
-function useIssueAddress(session: StapleSession): void {
-  const selection = session.selection;
+function useIssueAddress(session: StapleSession, host: Selection | null): void {
+  // Keep the page's entry under the drawer. Back removes only the top entry,
+  // and moving between tickets in the drawer rewrites only that entry.
+  const selection = host ?? session.selection;
   const hub = session.mode === "hub";
   /*
    * While the unified workflow is on, a feature's or a milestone's address can say it is shown as
@@ -147,15 +162,102 @@ function useIssueAddress(session: StapleSession): void {
   const shown = useRef<Selection | null>(null);
   /** The entry is queued behind a traversal (a menu closing as its Open opened this). */
   const pushing = useRef(false);
+  /** The overlay entry pushed for a nested drawer over a record page, or null. */
+  const nestedEntry = useRef<string | null>(null);
+  const nestedHost = useRef<Selection | null>(null);
+  const nestedPushing = useRef(false);
   const live = useRef(session);
   live.current = session;
+
+  useEffect(() => {
+    if (host) {
+      nestedHost.current = host;
+      const id = nestedEntry.current;
+      if (id && overlayEntryIsOpen(id)) {
+        whenHistoryIsFree(() => {
+          // Back may have landed on the host before React commits the new selection.
+          if (!overlayEntryIsOpen(id)) return;
+          const current = live.current.selection;
+          if (!current || !recordBehindDrawer(current)) return;
+          const href = withRecordPage(withIssue(window.location.href, current, hub), null);
+          if (href !== window.location.href) replaceUrl(href);
+        });
+        return;
+      }
+      const restored = nestedDrawerEntryInHistory();
+      if (restored && sameIssue(restored.host.record, host)) {
+        nestedEntry.current = restored.entryId;
+        return;
+      }
+      if (nestedPushing.current) return;
+      nestedPushing.current = true;
+      const hostSnapshot = host;
+      whenHistoryIsFree(() => {
+        nestedPushing.current = false;
+        const current = live.current.selection;
+        const page = recordPageState();
+        if (!current || !page || !recordBehindDrawer(current)) return;
+        const id = pushOverlayEntry(withRecordPage(withIssue(window.location.href, current, hub), null));
+        rememberNestedDrawerHost(id, {
+          record: page.record ?? hostSnapshot,
+          tab: page.tab,
+          fromDrawer: page.fromDrawer,
+          entry: page.entry,
+        });
+        nestedEntry.current = id;
+      });
+      return;
+    }
+    const openId = nestedEntry.current;
+    const closedHost = nestedHost.current;
+    nestedEntry.current = null;
+    nestedHost.current = null;
+    if (closedHost) {
+      if (openId) popOverlay(openId);
+      // Reconcile the host page's record and tab once history lands back on it (not when Open page promoted another record).
+      afterHistorySettles(() => {
+        const current = live.current.selection;
+        const ideaAliases = unifiedWorkflowOn(live.current.labs);
+        if (!ideaAliases || !current || !sameIssue(current, closedHost) || recordBehindDrawer(current)) return;
+        const landed = readIssueUrl(window.location.search);
+        const asked = readRecordPageUrl(window.location.search);
+        // A missing overlay tag or a refused traversal leaves the drawer URL in
+        // place. Keep the mounted page and its tab instead of reading it as a drawer.
+        if (landed && !asked && recordPageState()?.record) {
+          if (openId) forgetNestedDrawerHost(openId);
+          replaceUrl(withRecordPageState(withIssue(window.location.href, current, hub)));
+          return;
+        }
+        if (landed && asked) {
+          const target = { workspace: resolveIssueWorkspace(landed, live.current, { ideaAliases }), ref: landed.ref };
+          if (!sameIssue(current, target)) {
+            askRecordPage(asked.tab);
+            shown.current = target;
+            live.current.open(target.workspace, target.ref);
+            return;
+          }
+        }
+        syncRecordPageFromUrl(window.location.search);
+      });
+    }
+  }, [host, session.selection, hub]);
+
+  useEffect(
+    () => () => {
+      const openId = nestedEntry.current;
+      nestedEntry.current = null;
+      if (openId && overlayEntryIsOpen(openId)) popOverlay(openId);
+    },
+    [],
+  );
 
   // Arrival: the address names a ticket. The mount renders only once bootstrap is in, so
   // the workspace list the ref is resolved against is already known.
   useEffect(() => {
     const request = readIssueUrl(window.location.search);
     const ideaAliases = unifiedWorkflowOn(live.current.labs);
-    // A link that names the page opens the page (unified workflow only).
+    // Restore the page now. Only the host effect above adopts the drawer entry once
+    // its selection exists, so Strict Mode's mount cleanup cannot pop it on reload.
     if (request && ideaAliases) syncRecordPageFromUrl(window.location.search);
     if (request) live.current.open(resolveIssueWorkspace(request, live.current, { ideaAliases }), request.ref);
   }, []);
@@ -182,6 +284,7 @@ function useIssueAddress(session: StapleSession): void {
     } else if (step === "replace") {
       const showing = selection;
       afterHistorySettles(() => {
+        if (live.current.selection && recordBehindDrawer(live.current.selection)) return;
         if (!sameIssue(shown.current, showing)) return;
         const href = address.current(withIssue(window.location.href, showing, hub));
         if (href !== window.location.href) replaceUrl(href);
@@ -217,6 +320,14 @@ function useIssueAddress(session: StapleSession): void {
   const pageWs = session.ws;
   useEffect(() => {
     whenHistoryIsFree(() => {
+      const current = live.current.selection;
+      if (current && recordBehindDrawer(current)) {
+        if (!nestedEntry.current || !overlayEntryIsOpen(nestedEntry.current) || !readIssueUrl(window.location.search)) return;
+        const href = withRecordPage(withIssue(window.location.href, current, hub), null);
+        if (href !== window.location.href) replaceUrl(href);
+        return;
+      }
+      if (nestedDrawerEntryInHistory()) return;
       const showing = shown.current;
       // A navigation closed the ticket and took `issue` off the address: nothing to redo.
       if (!showing || readIssueUrl(window.location.search) === null) return;
@@ -233,11 +344,52 @@ function useIssueAddress(session: StapleSession): void {
        * overlay this page closed is stepping back to the entry beneath it. Neither is the
        * person leaving the ticket.
        */
-      if (pushing.current || traversalKind() === "close") return;
+      if (pushing.current || nestedPushing.current || traversalKind() === "close") return;
       const request = readIssueUrl(window.location.search);
       const ideaAliases = unifiedWorkflowOn(live.current.labs);
+      // Back popped the nested drawer's own overlay entry: restore the record page behind it.
+      if (nestedEntry.current && !overlayEntryIsOpen(nestedEntry.current)) {
+        nestedEntry.current = null;
+        if (ideaAliases) syncRecordPageFromUrl(window.location.search);
+        const behind = recordBehindDrawer(live.current.selection);
+        if (behind) {
+          const asked = ideaAliases ? readRecordPageUrl(window.location.search) : null;
+          if (request && asked) {
+            const target = { workspace: resolveIssueWorkspace(request, live.current, { ideaAliases }), ref: request.ref };
+            if (!sameIssue(behind, target)) {
+              askRecordPage(asked.tab);
+              shown.current = target;
+              live.current.open(target.workspace, target.ref);
+              return;
+            }
+          }
+          live.current.close();
+          return;
+        }
+      }
+      // A popover or dialog opened above the nested drawer handles its own Back.
+      if (traversalKind() === "overlay-back" && recordBehindDrawer(live.current.selection)) return;
       // Back and Forward bring the page in and out with the address (unified workflow only).
       if (ideaAliases) syncRecordPageFromUrl(window.location.search);
+      // Forward onto a nested drawer's overlay entry: restore both the host page and the drawer.
+      const restoredNested = ideaAliases ? nestedDrawerEntryInHistory() : null;
+      if (restoredNested && request !== null) {
+        const target = { workspace: resolveIssueWorkspace(request, live.current, { ideaAliases }), ref: request.ref };
+        const livePage = recordPageState();
+        const liveHost = livePage?.record ?? restoredNested.host.record;
+        if (livePage?.record) {
+          rememberNestedDrawerHost(restoredNested.entryId, {
+            record: livePage.record,
+            tab: livePage.tab,
+            fromDrawer: livePage.fromDrawer,
+            entry: livePage.entry,
+          });
+        }
+        nestedEntry.current = restoredNested.entryId;
+        shown.current = liveHost;
+        live.current.open(target.workspace, target.ref);
+        return;
+      }
       const held = shown.current;
       if (request === null) {
         if (held === null) return;
@@ -280,14 +432,13 @@ export function IssueDetailMount() {
    */
   const [mode, setMode] = useState<DetailMode>(() => loadMode(safeStorage()));
   /*
-   * THE UNIFIED WORKFLOW (a computer experiment, off by default). A feature or a milestone opens
-   * as the drawer from a row whatever the stored mode says, and as its page from Open page or a
-   * link; the page is drawn inside the content card (record/RecordPageMount.tsx), so while it is
-   * shown this dialog is closed. A task keeps the stored mode. Off, none of this applies.
+   * In the unified workflow, the record is drawn in the content card. A different selection
+   * opens a drawer over that page. A task opened from a list keeps the stored mode.
    */
   const unified = unifiedWorkflowOn(session.labs);
   const page = useRecordPage();
-  const pageShown = unified && page !== null;
+  const host = unified ? recordBehindDrawer(selection) : null;
+  const pageShown = unified && page !== null && !host;
   /** The panel's answer: the open ticket is a feature or a milestone (reported only while unified). */
   const [record, setRecord] = useState<{ key: string; record: boolean } | null>(null);
   const selectionKey = selection ? `${selection.workspace}:${selection.ref}` : null;
@@ -304,7 +455,14 @@ export function IssueDetailMount() {
     return selection.ref.startsWith("~") || /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(selection.ref);
   }, [unified, selection, rows]);
   const isRecord = unified && (record !== null && record.key === selectionKey ? record.record : guessed);
-  const presentation = presentationFor(useViewportWidth(), isRecord ? "drawer" : mode);
+  // Inspecting a task over a page always starts beside it. Expanding it for this
+  // visit leaves the user's ordinary task preference alone.
+  const [nestedMode, setNestedMode] = useState<DetailMode>("drawer");
+  useEffect(() => {
+    if (!host) setNestedMode("drawer");
+  }, [host]);
+  const detailMode = isRecord ? "drawer" : host ? nestedMode : mode;
+  const presentation = presentationFor(useViewportWidth(), detailMode);
   /*
    * Back to the drawer from the page: the focus goes to the drawer, not with the page that held it
    * (Radix focuses on open only once its content has mounted afresh, and a drawer that was still
@@ -323,12 +481,13 @@ export function IssueDetailMount() {
   }, [pageShown, selection]);
   const onRecord = useCallback((key: string, value: boolean) => setRecord((current) => (current?.key === key && current.record === value ? current : { key, record: value })), []);
   const toggleMode = useCallback(() => {
+    if (host) return setNestedMode(otherMode);
     setMode((current) => {
       const next = otherMode(current);
       saveMode(safeStorage(), next);
       return next;
     });
-  }, []);
+  }, [host]);
 
   /**
    * `useResource` requires a handler, and this one deliberately does almost nothing.
@@ -374,14 +533,14 @@ export function IssueDetailMount() {
     [session],
   );
 
-  useIssueAddress(session);
+  useIssueAddress(session, host);
 
   /**
    * The task the detail showed last, for focus return. Kept past the close, because the
    * close is what clears `selection` and the focus decision runs after it.
    */
   const lastRef = useRef<string | null>(null);
-  if (selection) lastRef.current = selection.ref;
+  if (selection && !pageShown) lastRef.current = selection.ref;
 
   return (
     <DialogPrimitive.Root
@@ -442,7 +601,10 @@ export function IssueDetailMount() {
            * after Previous/Next, a different task's row). See focus-return.ts.
            */
           onCloseAutoFocus={(event) => {
-            if (focusRow(document, lastRef.current)) event.preventDefault();
+            if (recordPageState()) {
+              event.preventDefault();
+              document.querySelector<HTMLElement>("[data-record-page]")?.focus({ preventScroll: true });
+            } else if (focusRow(document, lastRef.current)) event.preventDefault();
           }}
           onEscapeKeyDown={(event) => {
             if (isTyping(event.target)) event.preventDefault();
@@ -507,7 +669,7 @@ export function IssueDetailMount() {
             // boundary, correctly does not reset.
             key={`${selection.workspace}:${selection.ref}`}
             selection={selection}
-            mode={isRecord ? "drawer" : mode}
+            mode={detailMode}
             presentation={presentation}
             onRecord={unified ? onRecord : undefined}
             onToggleMode={toggleMode}

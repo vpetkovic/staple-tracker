@@ -1,3 +1,4 @@
+import { MapUsage } from "./MilestoneMap";
 /**
  * A collapsed epic, as one box — G3 (STA-56).
  *
@@ -76,6 +77,7 @@ export const ClusterNode = memo(function ClusterNode({ data }: NodeProps<Cluster
           {showWorkspace ? `${epic.workspace} · ` : ""}
           {epic.id}
         </span>
+        <MapUsage node={epic} />
         <EpicProgress resolved={epic.resolved} total={epic.total} inlineBar={false} />
         <button
           type="button"

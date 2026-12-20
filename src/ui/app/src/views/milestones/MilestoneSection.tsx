@@ -58,10 +58,9 @@ import {
 import { MilestoneDueControl } from "./MilestoneDue";
 import { isFinishedMilestone } from "./milestones-model";
 import { useMilestoneWork, type MilestoneWork } from "./useMilestoneWork";
-import { clickOnPageKey } from "@/lib/record-page";
-import { useUnifiedWorkflow } from "@/lib/unified-workflow";
+import { clickOnPageKey, openRecordPage } from "@/lib/record-page";
 import { WorkFailure, WorkTree } from "./WorkTree";
-import { useTouchReach } from "@/lib/unified-workflow";
+import { unifiedWorkflowOn, useTouchReach } from "@/lib/unified-workflow";
 
 /** Writing the milestone's own row in the pickup queue, and what went wrong with the last write. */
 export interface SectionQueue {
@@ -230,8 +229,8 @@ export function SectionView({
   onAsking?: (asking: boolean) => void;
   sectionRef?: (element: HTMLElement | null) => void;
 }) {
-  // Cmd/Ctrl+Enter on the milestone's name opens its page (unified workflow).
-  const unified = useUnifiedWorkflow();
+  const session = useSession();
+  const unified = unifiedWorkflowOn(session.labs);
   const [requestOpen, setRequestOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
@@ -317,8 +316,8 @@ export function SectionView({
             <button
               type="button"
               className="focus-ring block min-h-0 max-w-full truncate rounded-sm text-left underline-offset-2 hover:underline @max-[760px]/ms:-my-[5px] @max-[760px]/ms:py-[5px]"
-              title="Open details"
-              onClick={() => work.onOpen("", milestone.identifier)}
+              title={unified ? "Open page" : "Open details"}
+              onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier) : work.onOpen("", milestone.identifier)}
               onKeyDown={(event) => clickOnPageKey(event, unified)}
               data-milestone-open={milestone.identifier}
             >
@@ -587,7 +586,7 @@ export function SectionBody({ work, workspace, row, defaultGoalOpen, defaultPlan
 /** A finished or cancelled milestone on the shelf: one 40px line; its goal and its work open under it, read-only. */
 export function FinishedLine({ row, workspace, onAuthError, open, onToggle }: { row: MilestoneListRow; workspace: string; onAuthError: (error: AuthError) => void; open: boolean; onToggle: () => void }) {
   const session = useSession();
-  const unified = useUnifiedWorkflow();
+  const unified = unifiedWorkflowOn(session.labs);
   const now = new Date();
   const { milestone, progress } = row;
   return (
@@ -599,7 +598,7 @@ export function FinishedLine({ row, workspace, onAuthError, open, onToggle }: { 
           type="button"
           // A 32px tap under 760px, as the open section's name: padding inside the box (a `::before` would be clipped by the truncation), taken back by a negative margin.
           className={cn("focus-ring min-h-0 rounded-sm text-left underline-offset-2 hover:underline @max-[760px]/ms:-my-1.5 @max-[760px]/ms:py-1.5", FINISHED_NAME)}
-          onClick={() => session.open(workspace, milestone.identifier)}
+          onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier) : session.open(workspace, milestone.identifier)}
           onKeyDown={(event) => clickOnPageKey(event, unified)}
           data-milestone-open={milestone.identifier}
         >

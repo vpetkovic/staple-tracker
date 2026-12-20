@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { openReadOnly, withHub } from "./hub-read.js";
+import { parseIdentifier } from "./ids.js";
 import { resolveDeviceId } from "./journal.js";
 import { guardedFormerHolders, renumbersAcknowledged } from "./identifier-moves.js";
 import { readStoredRepositoryId, readWorkspaceManifest } from "./repo-identity.js";
@@ -57,4 +58,21 @@ export function foreignTicket(prefix: string, ref: string, change: "add" | "remo
     throw new StapleError("not_found", `${identifier} · Not on this computer. ${hint}`);
   }
   return target;
+}
+
+/** A picker names both the displayed number and its current holder. Never
+ * follow a historical alias or use a number alone to authorize the write. */
+export function referenceCandidate(store: { db: DatabaseSync; prefix: string; slug: string }, ref: string) {
+  const identifier = ref.trim().toUpperCase();
+  const prefix = parseIdentifier(identifier.replace(/\+\d+$/, ""))?.prefix;
+  if (!prefix) return null;
+  function lookup(db: DatabaseSync, row: Pick<Registration, "repositoryId" | "slug">) {
+    const issue = db.prepare(`SELECT id, identifier, kind, title, status, updated_at AS updatedAt
+      FROM issues WHERE identifier = ? AND kind NOT IN ('milestone', 'idea')`).get(identifier) as
+      (Ticket & { updatedAt: string }) | undefined;
+    return issue ? { repositoryId: row.repositoryId, workspace: row.slug, issue } : null;
+  }
+  if (prefix !== store.prefix) return withHub(stapleHome(), null, hub => readRegistered(hub, "prefix", prefix, lookup));
+  const repositoryId = readStoredRepositoryId(store.db);
+  return repositoryId ? lookup(store.db, { repositoryId, slug: store.slug }) : null;
 }

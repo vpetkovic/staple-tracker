@@ -69,7 +69,7 @@ import { asksForGraphLens, featuresOffered, filterScopeView, isTasksLensSwitch }
 import { forgetCheckedRows } from "@/lib/tasks-lens-memory";
 import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
-import { askRecordPage, forgetRecordPage, hasRecordPage, leaveRecordPage, notePageKey, recordPageState, takePageKey, withRecordPage } from "@/lib/record-page";
+import { askRecordPage, forgetRecordPage, hasRecordPage, leaveRecordPage, notePageKey, recordBehindDrawer, recordPageState, takePageKey, withRecordPage } from "@/lib/record-page";
 import { requestMapReveal } from "@/lib/map-reveal";
 import { DESK_QUERY } from "@/lib/use-media";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
@@ -1105,7 +1105,7 @@ export function App() {
     (workspace: string, ref: string, id: string) => setSelection((current) => pinSelection(current, { workspace, ref, id })),
     [],
   );
-  const close = useCallback(() => setSelection(null), []);
+  const close = useCallback(() => setSelection(recordBehindDrawer(selectionNow.current)), []);
 
   const settingsSnapshot = settings.settings;
   const effectiveFilters = useMemo(() => {

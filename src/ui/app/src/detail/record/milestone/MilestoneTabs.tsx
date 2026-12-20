@@ -4,7 +4,7 @@
  * first look at one.
  *
  *   Overview, simple       left "Work, in order", right "Checkpoints" and the pace sentence.
- *   Overview, coordinated  left "Streams" (a card per stream) and "Sources", right "Checkpoints".
+ *   Overview, coordinated  left "Streams" (a card per stream), right "Checkpoints", "Sources" below.
  *   Work                   the milestone's work list as on Milestones (reorder, add, remove);
  *                          with streams, the work grouped by stream, in the milestone's order.
  *   Readiness              the behind-source card, the five-question matrix and the contracts;
@@ -14,11 +14,16 @@
  * What a part shows, and when, is `milestone-model.ts`. Everything is read from the milestone the
  * page loaded and the task list's rows; nothing is invented.
  */
+import { CheckpointMarker, Tile } from "./MilestoneMarkers";
+import { UsedBy } from "./UsedBy";
+import { labEnabled } from "@/lib/labs";
 import { ChangedCheckpoint, CheckpointPopover } from "./CheckpointPopover";
 import { AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useFieldText } from "@/lib/unified-workflow";
 import { action } from "@/lib/api";
 import { formatEffort } from "@/lib/forecast-text";
 import { describeRefusal } from "@/lib/refusal";
@@ -40,7 +45,7 @@ import {
   memberFacts,
   milestoneDisclosure,
   milestoneReadiness,
-  streamCards,
+  streamCards, sourceLabel,
   type BehindPin,
   type CheckpointLine,
   type Disclosure,
@@ -72,15 +77,6 @@ function SectionTitle({ children, count }: { children: ReactNode; count?: ReactN
   );
 }
 
-/** A workspace's tile: its initial in a 16px square. */
-function Tile({ name }: { name: string }) {
-  return (
-    <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-foreground text-[10px] leading-none font-semibold text-background">
-      {(name || "?").slice(0, 1).toUpperCase()}
-    </span>
-  );
-}
-
 /** A 28 or 32px button's 44px reach under a finger, drawn at desk size (settings/page/blocks.tsx `TAP`). */
 const TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
@@ -94,17 +90,20 @@ export function MilestoneOverviewTab({ detail }: TabProps) {
   const { view, disclosure, members } = facts;
   const checkpoints = checkpointLines(view, disclosure, members, day);
   return (
-    <div className="flex flex-col gap-6 lg:flex-row lg:items-start" data-milestone-overview={disclosure.shows.streams ? "coordinated" : "simple"}>
-      <div className="flex min-w-0 flex-1 flex-col gap-6">
-        {disclosure.shows.streams ? <Streams detail={detail} disclosure={disclosure} members={members} next={view.next?.identifier ?? null} /> : <WorkInOrder detail={detail} view={view} members={members} />}
-        {disclosure.shows.sources ? <Sources disclosure={disclosure} /> : null}
-      </div>
-      <div className="flex w-full shrink-0 flex-col gap-6 lg:w-[340px]">
-        <Checkpoints lines={checkpoints} view={view} workspace={detail.workspace} />
-        <section data-milestone-pace="">
-          <SectionTitle>Pace</SectionTitle>
-          <p className="m-0 text-body text-text-secondary">{view.goal.pace.message}</p>
-        </section>
+    <div className="@container/overview">
+      <div className="grid grid-cols-1 gap-6 @4xl/overview:grid-cols-[minmax(0,1fr)_340px] @4xl/overview:items-start"
+        data-milestone-overview={disclosure.shows.streams ? "coordinated" : "simple"}>
+        <div className="flex min-w-0 flex-col gap-6">
+          {disclosure.shows.streams ? <Streams detail={detail} disclosure={disclosure} members={members} next={view.next?.identifier ?? null} /> : <WorkInOrder detail={detail} view={view} members={members} />}
+        </div>
+        <div className="flex min-w-0 flex-col gap-6">
+          <Checkpoints lines={checkpoints} view={view} workspace={detail.workspace} />
+          <section data-milestone-pace="">
+            <SectionTitle>Pace</SectionTitle>
+            <p className="m-0 text-body text-text-secondary">{view.goal.pace.message}</p>
+          </section>
+        </div>
+        {disclosure.shows.sources ? <div className="col-span-full min-w-0"><Sources disclosure={disclosure} /></div> : null}
       </div>
     </div>
   );
@@ -113,13 +112,13 @@ export function MilestoneOverviewTab({ detail }: TabProps) {
 /** "Work, in order": the numbered members with status, title, who and estimate; the pickup cue marks the one an agent takes next. */
 function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; view: MilestoneView; members: MemberFacts[] }) {
   const session = useSession();
-  const counted = members.filter((member) => member.category !== "cancelled");
+  const counted = members.filter((member) => !member.reference && member.category !== "cancelled");
   const done = counted.filter((member) => member.category === "done").length;
   const next = view.next?.identifier ?? null;
   const nextIsMember = next !== null && members.some((member) => member.identifier === next);
   return (
     <section data-milestone-work-in-order="">
-      <SectionTitle count={members.length > 0 ? `${done} of ${counted.length} done` : undefined}>Work, in order</SectionTitle>
+      <SectionTitle count={counted.length > 0 ? `${done} of ${counted.length} done` : undefined}>Work, in order</SectionTitle>
       {members.length === 0 ? (
         <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-tertiary" data-milestone-no-work="">
           No work yet. Add tasks or features from any workspace on Work.
@@ -128,11 +127,12 @@ function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; vi
         <ol className="m-0 list-none overflow-hidden rounded-lg border p-0">
           {members.map((member, index) => (
             <li key={`${member.workspace}:${member.identifier}`} className="border-b last:border-b-0" data-milestone-overview-member={member.identifier}>
-              <button type="button" className={cn(ROW_BUTTON, "min-h-9 py-1.5 pointer-coarse:min-h-11")} onClick={() => session.open(member.workspace || detail.workspace, member.identifier)}>
+              <button type="button" className={cn(ROW_BUTTON, "min-h-9 py-1.5 pointer-coarse:min-h-11")} disabled={!!member.unavailable || (session.mode === "workspace" && member.workspace !== detail.workspace)} onClick={() => session.open(member.workspace, member.issueId ?? member.identifier)}>
                 <span className="w-5 shrink-0 text-right text-caption text-text-tertiary tabular-nums">{index + 1}</span>
-                <StatusIcon status={member.status} category={member.category} className="shrink-0" />
+                {!member.unavailable && <StatusIcon status={member.status} category={member.category} className="shrink-0" />}
                 <span className="shrink-0 font-mono text-caption text-text-tertiary">{member.identifier}</span>
                 <span className={cn("min-w-0 flex-1 truncate text-body", member.category === "done" && "text-text-secondary")}>{member.title}</span>
+                {member.reference && <span className="text-caption text-text-tertiary">{member.unavailable ?? "Reference"}</span>}
                 {member.identifier === next ? (
                   <span className="shrink-0 text-caption text-text-secondary" data-pickup-cue="next">
                     ▸ next
@@ -154,14 +154,14 @@ function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; vi
   );
 }
 
-/** "Streams": one card per stream, side by side, each 256px or wider. */
+/** "Streams": one card per stream, side by side where the panel has room. */
 function Streams({ detail, disclosure, members, next }: { detail: TabProps["detail"]; disclosure: Disclosure; members: MemberFacts[]; next: string | null }) {
   const session = useSession();
   const cards = streamCards(disclosure, members, next);
   return (
     <section data-milestone-streams="">
       <SectionTitle count={cards.length}>Streams</SectionTitle>
-      <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(256px,1fr))]">
+      <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(256px,100%),1fr))]">
         {cards.map((card) => (
           <article key={card.stream.id} className="flex min-w-0 flex-col rounded-lg border" data-milestone-stream={card.stream.id}>
             <header className="flex flex-col gap-1 border-b px-3 py-2">
@@ -180,22 +180,27 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
               </div>
             </header>
             <ul className="m-0 flex-1 list-none p-0">
-              {card.members.map((member) => (
-                <li key={member.identifier} className="border-b last:border-b-0">
-                  <button type="button" className={cn(ROW_BUTTON, "flex-col items-stretch gap-0.5 py-2")} onClick={() => session.open(member.workspace || detail.workspace, member.identifier)}>
-                    <span className="flex items-center gap-1.5">
-                      <StatusIcon status={member.status} category={member.category} className="shrink-0" />
-                      <span className="font-mono text-caption text-text-tertiary">{member.identifier}</span>
-                      {member.cue ? (
-                        <span className={cn("ms-auto truncate text-caption", member.cue.startsWith("behind") ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")} data-stream-cue="">
-                          {member.cue}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="line-clamp-2 text-label">{member.title}</span>
-                  </button>
-                </li>
-              ))}
+              {card.members.map((member) => {
+                const source = disclosure.sources.find(s => s.producer.workspace === member.workspace && s.producer.ref === member.identifier);
+                const tracked = source?.usedBy !== undefined;
+                return (
+                  <li key={member.identifier} className="relative border-b last:border-b-0">
+                    <button type="button" className={cn(ROW_BUTTON, "flex-col items-stretch gap-0.5 py-2")} disabled={!!member.unavailable || (session.mode === "workspace" && member.workspace !== detail.workspace)} onClick={() => session.open(member.workspace, member.issueId ?? member.identifier)}>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {!member.unavailable && <StatusIcon status={member.status} category={member.category} className="shrink-0" />}
+                        <span className="shrink-0 font-mono text-caption text-text-tertiary">{member.identifier}</span>
+                        {member.cue ? (
+                          <span className={cn("ms-auto min-w-0 truncate text-caption", member.cue.startsWith("behind") ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")} data-stream-cue="">
+                            {member.cue}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className={cn("line-clamp-2 text-label wrap-anywhere", tracked && "pe-24")}>{member.title}</span>
+                    </button>
+                    {tracked ? <span className="absolute right-3 bottom-2 flex"><UsedBy source={source} /></span> : null}
+                  </li>
+                );
+              })}
             </ul>
             <footer className="border-t px-3 py-1.5 text-caption text-text-tertiary">{card.next ? `Next: ${card.next}` : "Nothing next"}</footer>
           </article>
@@ -207,19 +212,21 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
 
 /** "Sources": a row per tracked source, its producer, its revision and who uses it at which revision. */
 function Sources({ disclosure }: { disclosure: Disclosure }) {
+  const session = useSession();
   return (
     <section data-milestone-sources="">
       <SectionTitle count={disclosure.sources.length}>Sources</SectionTitle>
-      <ul className="m-0 list-none overflow-hidden rounded-lg border p-0">
+      <ul className="m-0 list-none overflow-hidden rounded-lg border p-0 @2xl/overview:grid @2xl/overview:grid-cols-[minmax(10rem,1fr)_auto_auto_auto]">
         {disclosure.sources.map((source) => (
-          <li key={source.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-3 py-2 text-label last:border-b-0" data-milestone-source={source.id}>
-            <span className="min-w-40 flex-1 font-medium">{source.name}</span>
+          <li key={source.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-3 py-2 text-label last:border-b-0 @2xl/overview:col-span-full @2xl/overview:grid @2xl/overview:grid-cols-subgrid @2xl/overview:items-baseline" data-milestone-source={source.id}>
+            <button type="button" className="focus-ring min-w-40 flex-1 rounded-sm text-left font-medium enabled:hover:underline"
+              disabled={!source.producer.workspace || (session.mode === "workspace" && source.producer.workspace !== session.workspaces[0]?.slug)}
+              onClick={() => session.open(source.producer.workspace, source.producer.issueId ?? source.producer.ref)}>{source.name}</button>
             <span className="text-text-tertiary">
               from <span className="font-mono">{source.producer.ref}</span>
             </span>
-            <span className="font-mono text-caption text-text-secondary">{source.revision}</span>
-            {source.revisedAt ? <span className="text-caption text-text-tertiary">{day(source.revisedAt)}</span> : null}
-            <ConsumerList source={source} />
+            <SourceRevision source={source} />
+            <span className="justify-self-end"><ConsumerList source={source} /></span>
           </li>
         ))}
       </ul>
@@ -227,7 +234,17 @@ function Sources({ disclosure }: { disclosure: Disclosure }) {
   );
 }
 
+function SourceRevision({ source }: { source: Disclosure["sources"][number] }) {
+  return (
+    <span className="text-caption text-text-secondary">
+      <span className={source.revision ? "font-mono" : undefined}>{sourceLabel(source)}</span>
+      {source.revisedAt ? <span className="ml-2 text-text-tertiary">{day(source.revisedAt)}</span> : null}
+    </span>
+  );
+}
+
 function ConsumerList({ source }: { source: Disclosure["sources"][number] }) {
+  if (source.usedBy !== undefined) return <UsedBy source={source} />;
   return (
     <span className="flex flex-wrap gap-x-2 text-caption">
       {source.consumers.map((consumer) => {
@@ -281,30 +298,29 @@ function Checkpoints({ lines, view, workspace }: { lines: CheckpointLine[]; view
   );
 }
 
-function CheckpointMarker({ line }: { line: CheckpointLine }) {
-  return (
-    <span
-      aria-label={line.status === "met" ? "Met" : line.status === "reverify" ? "To verify again" : "Not met"}
-      className={cn(
-        "mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold tabular-nums",
-        line.status === "met" && "border-transparent bg-[var(--status-task-done)] text-background",
-        line.status === "reverify" && "border-[var(--plain-tight-fg)] text-[var(--plain-tight-fg)]",
-        line.status === "unmet" && "text-text-tertiary",
-      )}
-    >
-      {line.status === "met" ? "✓" : line.position}
-    </span>
-  );
-}
-
 // ---------------------------------------------------------------- Work
 
 export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
+  const session = useSession();
   const facts = useMilestoneFacts(detail);
   const finished = detail.milestonePlan ? ["done", "cancelled"].includes(detail.milestonePlan.milestone.state) : false;
-  const work = useMilestoneWork(workspace, detail.issue.identifier, onAuthError, { showAll: finished, milestoneId: detail.issue.id });
+  const work = useMilestoneWork(workspace, detail.issue.identifier, onAuthError, { showAll: finished || !!facts?.disclosure.shows.streams, milestoneId: detail.issue.id });
   if (!work.view) return <p className="m-0 text-label text-text-tertiary">{work.error ? work.error.message : "Loading…"}</p>;
   const streams = facts?.disclosure.shows.streams ? facts.disclosure.streams : null;
+  const references = (stream?: string) => work.view?.references?.filter(r => !stream || r.streamKey === stream).map(r => (
+    <div key={r.repositoryId + r.issueId} data-milestone-reference={r.identifier} className="flex items-center gap-2 border-t px-3 py-2 text-label first:border-t-0">
+      <button type="button" className="focus-ring flex min-w-0 flex-1 items-center gap-2 text-left enabled:hover:underline"
+        disabled={!!r.unavailable || (session.mode === "workspace" && r.workspace !== detail.workspace)}
+        onClick={() => session.open(r.workspace!, r.issueId)}>
+        <span className="font-mono text-caption text-text-tertiary">{r.identifier}</span>
+        <span className="truncate">{r.unavailable ?? r.title}</span>
+        <span className="text-caption text-text-tertiary">{r.workspace ? r.workspace + " · " : ""}Reference</span>
+      </button>
+      {!finished && labEnabled(session.labs, "coordination", workspace) &&
+        <Button variant="ghost" size="sm" disabled={work.busy} aria-label={`Remove reference ${r.identifier}`}
+          onClick={() => work.onRemove(r.issueId, true)}>Remove</Button>}
+    </div>
+  ));
   // The member each row belongs to: its own, the one it stands for, or the member above a child.
   const owners: string[] = [];
   let owner = "";
@@ -317,13 +333,11 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
     // The work list's own width rules (`@container/ms`), as on Milestones.
     <div className="@container/ms flex flex-col gap-4" data-milestone-work-tab={streams ? "streams" : "order"}>
       {finished ? null : (
-        <div className="max-w-[640px]">
-          <AddWorkForm busy={work.busy} ready={work.view !== null} exampleRef={work.exampleRef} failure={work.failure} onAdd={work.onAdd} />
-        </div>
+        <AddWorkForm layout="inline" busy={work.busy} ready={work.view !== null} exampleRef={work.exampleRef} failure={work.failure} onAdd={work.onAdd} />
       )}
       {streams ? (
         streams.map((stream) => {
-          const members = work.members.filter((_, index) => stream.members.includes(owners[index]!));
+          const members = work.members.filter((_, index) => stream.workspace === detail.workspace && stream.members.includes(owners[index]!));
           return (
             <section key={stream.id} className="overflow-hidden rounded-lg border" data-milestone-work-stream={stream.id}>
               <header className="flex items-center gap-2 border-b bg-surface-sunken px-3 py-2">
@@ -332,13 +346,15 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
                 <span className="text-caption text-text-tertiary">{stream.from}</span>
               </header>
               {/* A stream's part of the work list: moves act on the milestone's order, so a row keeps its place within its stream. */}
-              <WorkTree work={{ ...work, members, hiddenDone: 0 }} items={stream.members.length} />
+              {members.length > 0 && <WorkTree work={{ ...work, members, hiddenDone: 0 }} items={members.length} />}
+              {references(stream.id)}
             </section>
           );
         })
       ) : (
         <div className="overflow-hidden rounded-lg border">
-          <WorkTree work={work} />
+          {(!work.view.references?.length || work.view.members.length > 0) && <WorkTree work={work} />}
+          {references()}
         </div>
       )}
     </div>
@@ -461,7 +477,7 @@ function Contracts({ disclosure }: { disclosure: Disclosure }) {
             <tr className="border-b bg-surface-sunken text-caption text-text-tertiary">
               <th className="px-3 py-2 font-medium">Source</th>
               <th className="px-3 py-2 font-medium">Produced by</th>
-              <th className="px-3 py-2 font-medium">Revision</th>
+              <th className="px-3 py-2 font-medium">{disclosure.sources.some(s => s.revision) ? "Revision" : "Agreement"}</th>
               <th className="px-3 py-2 font-medium">Used by</th>
             </tr>
           </thead>
@@ -473,7 +489,7 @@ function Contracts({ disclosure }: { disclosure: Disclosure }) {
                   <span className="font-mono text-caption text-text-tertiary">{source.producer.ref}</span> {source.producer.title}
                 </td>
                 <td className="px-3 py-2">
-                  <span className="font-mono">{source.revision}</span> {source.revisedAt ? <span className="text-text-tertiary">{day(source.revisedAt)}</span> : null}
+                  <SourceRevision source={source} />
                 </td>
                 <td className="px-3 py-2">
                   <ConsumerList source={source} />
@@ -530,6 +546,7 @@ function BehindSourceCard({ pins, refresh }: { pins: BehindPin[]; refresh: () =>
 }
 
 function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
+  const fieldText = useFieldText("text-body");
   const [asking, setAsking] = useState<PinAction | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -588,12 +605,12 @@ function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
       </div>
       {asking ? (
         <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={submit} data-pin-form={asking}>
-          <input
+          <Input
             aria-label={PIN_ACTION_WORDS[asking].field}
             placeholder={PIN_ACTION_WORDS[asking].field}
             value={text}
             onChange={(event) => setText(event.target.value)}
-            className="h-8 min-w-64 flex-1 rounded-md border bg-transparent px-2 text-base focus-ring md:text-body"
+            className={cn("h-8 min-h-0 min-w-64 flex-1", fieldText)}
             autoFocus
           />
           <Button type="submit" size="sm" className={cn("h-8 min-h-0", TAP)} disabled={busy || !text.trim()}>
@@ -602,7 +619,7 @@ function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
           <Button type="button" variant="ghost" size="sm" className={cn("h-8 min-h-0", TAP)} onClick={() => setAsking(null)}>
             Cancel
           </Button>
-          {error ? <p className="m-0 w-full text-caption text-[var(--status-task-blocked)]">{error}</p> : null}
+          {error ? <p className="m-0 w-full text-caption text-destructive">{error}</p> : null}
         </form>
       ) : null}
     </div>
