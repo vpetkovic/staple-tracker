@@ -111,6 +111,18 @@ const param = (p: Page, name: string) => new URL(p.url()).searchParams.get(name)
 const PAGE = "[data-record-page]";
 const activeTab = (p: Page) => p.locator(`${PAGE} [data-record-tabs] [role="tab"][aria-selected="true"]`).textContent();
 
+// A drawer and the page it becomes can name the same issue. Wait for the entire
+// address before another traversal, including the absence of page and tab on a drawer.
+function waitForRecordUrl(page: Page, issue: string, tab: string | null) {
+  return page.waitForURL(
+    ({ searchParams }) =>
+      searchParams.get("issue") === issue &&
+      searchParams.get("page") === (tab === null ? null : "full") &&
+      searchParams.get("tab") === tab,
+    { timeout: 5_000 },
+  );
+}
+
 describe.skipIf(Boolean(reason))("the record page", () => {
   it("fills the active panel with Activity and Documents and measures only their prose", async () => {
     setUnified(true);
@@ -282,11 +294,13 @@ describe.skipIf(Boolean(reason))("the record page", () => {
   it("keeps a scrolled feature mounted behind its task through drawer dismissals", async () => {
     setUnified(true);
     const { page, close } = await open(`/?ws=acme&view=plan&issue=${refs.tall}&page=full&tab=work`);
+    page.setDefaultTimeout(5_000);
     await page.evaluate(() => localStorage.setItem("staple:detail-mode", "full"));
     await page.reload();
     const scroller = page.locator("[data-record-scroll]");
     const task = page.locator("[data-feature-work] [data-identifier]").last();
     await task.waitFor();
+    const taskRef = (await task.getAttribute("data-identifier"))!;
     await task.scrollIntoViewIfNeeded();
     const original = await scroller.elementHandle();
     const top = await scroller.evaluate(el => el.scrollTop);
@@ -301,63 +315,62 @@ describe.skipIf(Boolean(reason))("the record page", () => {
       await drawer.locator("[data-detail-identifier]").waitFor();
       expect(await drawer.getAttribute("data-mode")).toBe("drawer");
       expect(await original.evaluate(el => el.isConnected)).toBe(true);
+      await waitForRecordUrl(page, taskRef, null);
       await dismiss();
       await drawer.waitFor({ state: "detached" });
-      await expect.poll(() => param(page, "issue")).toBe(refs.tall);
+      await waitForRecordUrl(page, refs.tall!, "work");
       expect(param(page, "view")).toBe("plan");
-      expect(param(page, "tab")).toBe("work");
       expect(await scroller.evaluate(el => el.scrollTop)).toBe(top);
     }
     // Browser Back → Forward → Escape keeps the underlying record page mounted and side-drawer sized.
     await task.click();
     await drawer.locator("[data-detail-identifier]").waitFor();
-    await expect.poll(() => param(page, "page")).toBeNull();
+    await waitForRecordUrl(page, taskRef, null);
     await page.goBack();
     await drawer.waitFor({ state: "detached" });
-    await expect.poll(() => param(page, "issue")).toBe(refs.tall);
-    expect(param(page, "page")).toBe("full");
-    expect(param(page, "tab")).toBe("work");
+    await waitForRecordUrl(page, refs.tall!, "work");
     await page.goForward();
     await drawer.locator("[data-detail-identifier]").waitFor();
     expect(await drawer.getAttribute("data-mode")).toBe("drawer");
     expect(await page.locator(`${PAGE}[data-record-page="feature"]`).count()).toBe(1);
     await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "detached" });
-    await expect.poll(() => param(page, "issue")).toBe(refs.tall);
-    expect(param(page, "page")).toBe("full");
-    expect(param(page, "tab")).toBe("work");
+    await waitForRecordUrl(page, refs.tall!, "work");
     expect(await page.locator(`${PAGE}[data-record-page="feature"]`).count()).toBe(1);
     expect(await page.locator("[data-record-crumb]").textContent()).toBe("Features");
     expect((await page.locator("[data-top-bar] [data-record-title]").textContent())?.length).toBeGreaterThan(0);
     // Changing tab before Forward must not resurrect the stale tab on Escape.
     await page.locator(`${PAGE} [data-record-tabs] [role="tab"]`, { hasText: "Files" }).click();
-    await expect.poll(() => param(page, "tab")).toBe("files");
+    await waitForRecordUrl(page, refs.tall!, "files");
     await page.goForward();
     await drawer.locator("[data-detail-identifier]").waitFor();
     await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "detached" });
-    await expect.poll(() => param(page, "tab")).toBe("files");
+    await waitForRecordUrl(page, refs.tall!, "files");
     expect(await activeTab(page)).toBe("Files");
     expect(await page.locator("[data-record-crumb]").textContent()).toBe("Features");
     // Navigating the host record via a chip before Forward + reload + Escape keeps the new host record rendered.
     await page.locator(`${PAGE} [data-record-tabs] [role="tab"]`, { hasText: "Overview" }).click();
     await page.goto(`${at(hub)}/?ws=acme&view=plan&issue=${refs.plain}&page=full&tab=work&token=${hub.token}`);
     await page.locator(`${PAGE}[data-record-page="feature"]`).waitFor();
-    await page.locator("[data-feature-work] [data-identifier]").first().click();
+    await page.locator(`[data-feature-work] [data-identifier="${refs.openTask}"]`).click();
     await drawer.locator("[data-detail-identifier]").waitFor();
-    await expect.poll(() => param(page, "page")).toBeNull();
+    await waitForRecordUrl(page, refs.openTask!, null);
     await page.goBack();
     await drawer.waitFor({ state: "detached" });
     await page.locator(`${PAGE} [data-record-chip="milestone"]`).click();
     await page.locator(`${PAGE}[data-record-page="milestone"]`).waitFor();
-    await expect.poll(() => param(page, "issue")).toBe(refs.milestone);
+    await waitForRecordUrl(page, refs.milestone!, "overview");
     await page.goForward();
     await drawer.locator("[data-detail-identifier]").waitFor();
+    await waitForRecordUrl(page, refs.openTask!, null);
     await page.reload();
     await drawer.locator("[data-detail-identifier]").waitFor();
+    await page.locator(`${PAGE}[data-record-page="milestone"]`).waitFor();
+    await waitForRecordUrl(page, refs.openTask!, null);
     await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "detached" });
-    await expect.poll(() => param(page, "issue")).toBe(refs.milestone);
+    await waitForRecordUrl(page, refs.milestone!, "overview");
     await page.locator(`${PAGE}[data-record-page="milestone"]`).waitFor();
     expect(await page.locator(`${PAGE} [data-record-identifier]`).allTextContents()).toEqual([refs.milestone]);
     expect(await page.locator("[data-record-crumb]").textContent()).toBe("Milestones");
@@ -367,6 +380,7 @@ describe.skipIf(Boolean(reason))("the record page", () => {
   it("preserves a milestone page behind its task across Back, Forward, reload and Escape", async () => {
     setUnified(true);
     const { page, errors, close } = await open(`/?ws=acme&view=milestones&issue=${refs.milestone}&page=full&tab=overview`);
+    page.setDefaultTimeout(5_000);
     await page.evaluate(() => localStorage.setItem("staple:detail-mode", "full"));
     await page.reload();
     await page.locator(`${PAGE}[data-record-page="milestone"]`).waitFor();
@@ -377,42 +391,61 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     await drawer.locator("[data-detail-identifier]").waitFor();
     const nestedRef = (await drawer.locator("[data-detail-identifier]").textContent())!.trim();
     expect(await drawer.getAttribute("data-mode")).toBe("drawer");
-    await expect.poll(() => param(page, "page")).toBeNull();
+    await waitForRecordUrl(page, nestedRef, null);
     // Reloading on the nested drawer keeps both the nested ticket URL and the milestone page behind it.
     await page.reload();
     await drawer.locator("[data-detail-identifier]").waitFor();
     await page.locator(`${PAGE}[data-record-page="milestone"]`).waitFor();
-    expect(param(page, "issue")).toBe(nestedRef);
-    expect(param(page, "page")).toBeNull();
+    await waitForRecordUrl(page, nestedRef, null);
     await page.goBack();
     await drawer.waitFor({ state: "detached" });
-    await expect.poll(() => param(page, "issue")).toBe(refs.milestone);
-    expect(param(page, "page")).toBe("full");
+    await waitForRecordUrl(page, refs.milestone!, "overview");
     await page.goForward();
     await drawer.locator("[data-detail-identifier]").waitFor();
     expect(await drawer.getAttribute("data-mode")).toBe("drawer");
     expect(await page.locator(`${PAGE}[data-record-page="milestone"]`).count()).toBe(1);
     await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "detached" });
-    await expect.poll(() => param(page, "issue")).toBe(refs.milestone);
-    expect(param(page, "page")).toBe("full");
+    await waitForRecordUrl(page, refs.milestone!, "overview");
     expect(await page.locator(`${PAGE}[data-record-page="milestone"]`).count()).toBe(1);
     expect(await page.locator("[data-record-crumb]").textContent()).toBe("Milestones");
     expect((await page.locator("[data-top-bar] [data-record-title]").textContent())?.length).toBeGreaterThan(0);
     // Promoting an epic from the milestone's nested drawer via Open page, then Forward → Back, keeps the epic page.
     await page.locator(`${PAGE} [data-milestone-overview-member="${refs.plain}"] button`).click();
-    await drawer.locator("[data-detail-open-page]").waitFor();
+    await waitForRecordUrl(page, refs.plain!, null);
     await drawer.locator("[data-detail-open-page]").click();
     await page.locator(`${PAGE}[data-record-page="feature"]`).waitFor();
-    await expect.poll(() => param(page, "issue")).toBe(refs.plain);
+    await waitForRecordUrl(page, refs.plain!, "overview");
+    await drawer.waitFor({ state: "detached" });
     await page.goForward();
+    await waitForRecordUrl(page, refs.plain!, null);
     await drawer.locator("[data-detail-identifier]").waitFor();
     await page.goBack();
     await drawer.waitFor({ state: "detached" });
-    await expect.poll(() => param(page, "issue")).toBe(refs.plain);
+    await waitForRecordUrl(page, refs.plain!, "overview");
     await page.locator(`${PAGE}[data-record-page="feature"]`).waitFor();
     expect(errors).toEqual([]);
     await close();
+  });
+
+  it.each(["missing entry", "refused traversal"])("restores the host URL when a nested drawer cannot step back (%s)", async (failure) => {
+    setUnified(true);
+    const { page, close } = await open(`/?ws=acme&view=plan&issue=${refs.plain}&page=full&tab=work`);
+    try {
+      await page.locator(`[data-feature-work] [data-identifier="${refs.openTask}"]`).click();
+      await waitForRecordUrl(page, refs.openTask!, null);
+      await page.locator("[data-detail-identifier]").waitFor();
+      await page.evaluate((failure) => {
+        if (failure === "missing entry") window.addEventListener("keydown", () => history.replaceState(null, ""), { capture: true, once: true });
+        else history.go = () => {};
+      }, failure);
+      await page.keyboard.press("Escape");
+      await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
+      await waitForRecordUrl(page, refs.plain!, "work");
+      await page.reload();
+      await page.locator("[data-feature-work]").waitFor();
+      expect(await page.locator("[data-detail-overlay]").count()).toBe(0);
+    } finally { await close(); }
   });
 
   it.each([

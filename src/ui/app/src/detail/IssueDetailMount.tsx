@@ -60,6 +60,7 @@ import { isTyping } from "@/lib/keyboard";
 import { useSession, type Selection, type StapleSession } from "@/lib/session";
 import {
   askRecordPage,
+  forgetNestedDrawerHost,
   forgetRecordPage,
   nestedDrawerEntryInHistory,
   readRecordPageUrl,
@@ -171,10 +172,15 @@ function useIssueAddress(session: StapleSession, host: Selection | null): void {
   useEffect(() => {
     if (host) {
       nestedHost.current = host;
-      if (nestedEntry.current && overlayEntryIsOpen(nestedEntry.current)) {
+      const id = nestedEntry.current;
+      if (id && overlayEntryIsOpen(id)) {
         whenHistoryIsFree(() => {
+          // Back may have landed on the host before React commits the new selection.
+          if (!overlayEntryIsOpen(id)) return;
           const current = live.current.selection;
-          if (current && recordBehindDrawer(current)) replaceUrl(withRecordPage(withIssue(window.location.href, current, hub), null));
+          if (!current || !recordBehindDrawer(current)) return;
+          const href = withRecordPage(withIssue(window.location.href, current, hub), null);
+          if (href !== window.location.href) replaceUrl(href);
         });
         return;
       }
@@ -206,15 +212,22 @@ function useIssueAddress(session: StapleSession, host: Selection | null): void {
     const closedHost = nestedHost.current;
     nestedEntry.current = null;
     nestedHost.current = null;
-    if (openId && overlayEntryIsOpen(openId)) {
-      popOverlay(openId);
+    if (closedHost) {
+      if (openId) popOverlay(openId);
       // Reconcile the host page's record and tab once history lands back on it (not when Open page promoted another record).
       afterHistorySettles(() => {
         const current = live.current.selection;
         const ideaAliases = unifiedWorkflowOn(live.current.labs);
-        if (!ideaAliases || !closedHost || !current || !sameIssue(current, closedHost) || recordBehindDrawer(current)) return;
+        if (!ideaAliases || !current || !sameIssue(current, closedHost) || recordBehindDrawer(current)) return;
         const landed = readIssueUrl(window.location.search);
         const asked = readRecordPageUrl(window.location.search);
+        // A missing overlay tag or a refused traversal leaves the drawer URL in
+        // place. Keep the mounted page and its tab instead of reading it as a drawer.
+        if (landed && !asked && recordPageState()?.record) {
+          if (openId) forgetNestedDrawerHost(openId);
+          replaceUrl(withRecordPageState(withIssue(window.location.href, current, hub)));
+          return;
+        }
         if (landed && asked) {
           const target = { workspace: resolveIssueWorkspace(landed, live.current, { ideaAliases }), ref: landed.ref };
           if (!sameIssue(current, target)) {
@@ -243,12 +256,9 @@ function useIssueAddress(session: StapleSession, host: Selection | null): void {
   useEffect(() => {
     const request = readIssueUrl(window.location.search);
     const ideaAliases = unifiedWorkflowOn(live.current.labs);
-    // A link that names the page opens the page (unified workflow only).
-    if (request && ideaAliases) {
-      syncRecordPageFromUrl(window.location.search);
-      const restored = nestedDrawerEntryInHistory();
-      if (restored) nestedEntry.current = restored.entryId;
-    }
+    // Restore the page now. Only the host effect above adopts the drawer entry once
+    // its selection exists, so Strict Mode's mount cleanup cannot pop it on reload.
+    if (request && ideaAliases) syncRecordPageFromUrl(window.location.search);
     if (request) live.current.open(resolveIssueWorkspace(request, live.current, { ideaAliases }), request.ref);
   }, []);
 
@@ -312,7 +322,7 @@ function useIssueAddress(session: StapleSession, host: Selection | null): void {
     whenHistoryIsFree(() => {
       const current = live.current.selection;
       if (current && recordBehindDrawer(current)) {
-        if (readIssueUrl(window.location.search) === null) return;
+        if (!nestedEntry.current || !overlayEntryIsOpen(nestedEntry.current) || !readIssueUrl(window.location.search)) return;
         const href = withRecordPage(withIssue(window.location.href, current, hub), null);
         if (href !== window.location.href) replaceUrl(href);
         return;
