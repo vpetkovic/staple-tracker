@@ -319,3 +319,39 @@ it("ignores releases outside the selected paths and keeps draft information alon
   commit("future API");
   expect(await readGitRevision(tags, pin)).toMatchObject({ state: "behind", tag: "v1.2", draftCount: 1 });
 });
+
+it("recognizes reverts on lazy pins without a saved digest and resolves historical revisions", async () => {
+  map(machine.dir);
+  const initial = await readGitRevision(paths);
+  commit("changed");
+  git("revert", "--no-edit", "HEAD");
+  expect(await readGitRevision(paths, { commit: initial.commit })).toMatchObject({ state: "current", digest: initial.digest });
+  const resolved = await revisions.resolveHistoricalRevision(paths, "2099-01-01T00:00:00Z");
+  expect(resolved).toMatchObject({ commit: git("rev-parse", "main"), digest: initial.digest, number: 3, tag: null });
+});
+
+it("orders every final tag ahead of its own prereleases when prereleases are enabled", async () => {
+  map(machine.dir);
+  git("tag", "v1.20-rc.1");
+  git("tag", "v1.20");
+  commit("next");
+  git("tag", "v1.21-rc.1");
+  git("tag", "v1.21");
+  const repo = await resolveSourceRepository(paths);
+  expect((await revisions.releases(repo!, { ...tags, prereleases: true })).map(r => r.tag))
+    .toEqual(["v1.21", "v1.21-rc.1", "v1.20", "v1.20-rc.1"]);
+});
+
+it("preserves manual revision bumps across fresh cloud snapshot hydration", async () => {
+  const { bumpSource } = await import("../src/core/sources.js");
+  const { store } = machine;
+  store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const issue = store.createIssue({ title: "Manual spec" });
+  editSource(store, issue.id, { action: "agree", definition: { name: "Spec", kind: "manual" } }, "sam");
+  bumpSource(store, issue.id, "First manual cut", "sam");
+  bumpSource(store, issue.id, "Second manual cut", "sam");
+  await machine.sync();
+  const second = fleet.machine("b");
+  await second.sync();
+  expect(revisions.ticketRevision(second.store, issue.id, "manual")).toMatchObject({ state: "current", number: 2, label: "r2" });
+});

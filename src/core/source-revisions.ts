@@ -110,6 +110,10 @@ async function compare(repo: SourceRepo, source: GitSource, revision: SourceRevi
   if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/i.test(previous)) return { ...revision, state: "unknown", message: "Invalid recorded commit" };
   try { await read(repo, ["cat-file", "-e", previous + "^{commit}"]); }
   catch { return { ...revision, state: "ahead", message: "Ahead of this computer, fetch to compare" }; }
+  if (source.kind === "paths" && revision.digest && !pin.digest) {
+    const pinTree = await tree(repo, previous, source.paths);
+    if (pinTree.digest === revision.digest) return revision;
+  }
   if (await ancestor(repo, current, previous)) {
     return { ...revision, state: "ahead",
       message: `Verified at ${pin.tag ?? previous.slice(0, 7)} on another computer; ${source.repository} here is at ${current.slice(0, 7)}` };
@@ -140,13 +144,23 @@ export async function releases(repo: SourceRepo, source: TagSource) {
     list = parseTags(await tagRefs(repo, source.pattern, "-creatordate"));
   }
   if (!source.prereleases) return list.filter(item => !version.exec(item.tag)?.[2]);
-  // Git version sort puts rc.1 above the final version of the same release.
-  const first = list[0] && version.exec(list[0].tag);
-  if (first?.[2]) {
-    const final = list.findIndex(item => item.tag === first[1]);
-    if (final > 0) list.unshift(...list.splice(final, 1));
+  // Git version sort puts rc.1 above the final version of the same release; lift every final release ahead of its prereleases.
+  const ordered: Release[] = [];
+  const emitted = new Set<number>();
+  for (let i = 0; i < list.length; i++) {
+    if (emitted.has(i)) continue;
+    const match = version.exec(list[i]!.tag);
+    if (match?.[2]) {
+      const finalIndex = list.findIndex((item, idx) => idx > i && !emitted.has(idx) && item.tag === match[1]);
+      if (finalIndex >= 0) {
+        ordered.push(list[finalIndex]!);
+        emitted.add(finalIndex);
+      }
+    }
+    ordered.push(list[i]!);
+    emitted.add(i);
   }
-  return list;
+  return ordered;
 }
 
 async function tagRevision(repo: SourceRepo, source: TagSource, pin?: SourcePin, known?: Release[]): Promise<SourceRevision> {
@@ -171,6 +185,28 @@ async function tagRevision(repo: SourceRepo, source: TagSource, pin?: SourcePin,
     }
   }
   return compared;
+}
+
+export async function resolveHistoricalRevision(
+  source: GitSource,
+  beforeIso: string,
+): Promise<{ commit: string | null; digest: string | null; number: number | null; tag: string | null } | null> {
+  const repo = await resolveSourceRepository(source);
+  if (!repo) return null;
+  const commit = await resolveHistoricalCommit(repo.gitDir, repo.ref, beforeIso);
+  if (!commit) return null;
+  if (source.kind === "paths") {
+    const [content, latest] = await Promise.all([
+      tree(repo, commit, source.paths),
+      changes(repo, commit, source.paths, true, 1),
+    ]);
+    return { commit, digest: content.digest, number: latest.count ?? null, tag: null };
+  }
+  const historicalRepo: SourceRepo = { ...repo, commit };
+  const list = await releases(historicalRepo, source);
+  const latest = list[0];
+  if (!latest) return { commit, digest: null, number: null, tag: null };
+  return { commit: latest.commit, digest: null, number: null, tag: latest.tag };
 }
 
 export async function readGitRevision(source: GitSource, pin?: SourcePin): Promise<SourceRevision> {
@@ -200,9 +236,14 @@ export async function revisionAt(repo: SourceRepo, source: GitSource, pin?: Sour
 export function ticketRevision(store: WorkspaceStore, id: string, kind: "manual" | "outcome", pin?: SourcePin): SourceRevision {
   const history: RevisionEntry[] = [];
   if (kind === "manual") {
-    const rows = store.stmt(`SELECT created_at AS at, actor, json_extract(payload, '$.note') AS message
-      FROM events WHERE issue_id=? AND kind='source_revised' ORDER BY ${EVENT_ORDER}`).all(id);
-    for (const row of rows) history.push({ at: String(row.at), actor: String(row.actor), message: String(row.message) });
+    const bumps = producerFact(store.db, id)?.source?.bumps;
+    if (bumps?.length) {
+      for (const item of bumps) history.push({ at: item.at, actor: item.actor, message: item.note, number: item.number });
+    } else {
+      const rows = store.stmt(`SELECT created_at AS at, actor, json_extract(payload, '$.note') AS message
+        FROM events WHERE issue_id=? AND kind='source_revised' ORDER BY ${EVENT_ORDER}`).all(id);
+      for (const row of rows) history.push({ at: String(row.at), actor: String(row.actor), message: String(row.message) });
+    }
   } else {
     const done = store.stmt(`SELECT created_at AS at, actor FROM events WHERE issue_id=? AND
       kind IN ('issue_created', 'status_changed') AND

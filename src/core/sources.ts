@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
-import { insertEvent } from "./event-log.js";
+import { EVENT_ORDER, insertEvent } from "./event-log.js";
 import { withHub } from "./hub-read.js";
 import { newId } from "./ids.js";
 import { repositoryName } from "./repository-name.js";
@@ -29,9 +29,11 @@ export const sourceDefinition = z.discriminatedUnion("kind", [
 export type SourceDefinition = z.infer<typeof sourceDefinition>;
 const stamp = z.object({ by: text, at: z.string().datetime() });
 const reason = z.string().trim().min(1).max(2000);
+const manualBump = z.object({ number: z.number().int().positive(), note: reason, actor: text, at: z.string().datetime() }).strict();
 const record = z.object({
   version: z.string().uuid(), definition: sourceDefinition, updated: stamp,
   agreement: stamp.nullable(), revocation: stamp.extend({ reason }).nullable(),
+  bumps: z.array(manualBump).optional(),
 }).strict().refine(value => !value.revocation || !!value.agreement);
 const expected = z.string().uuid().nullable().optional();
 const change = z.discriminatedUnion("action", [
@@ -123,6 +125,7 @@ export function editSource(store: WorkspaceStore, ref: string, input: unknown, a
       version: newId(), definition: next, updated,
       agreement: edit.action === "agree" ? updated : old?.agreement ?? null,
       revocation: edit.action === "revoke" ? { ...updated, reason: edit.reason } : edit.action === "agree" ? null : old?.revocation ?? null,
+      ...(old?.bumps?.length ? { bumps: old.bumps } : {}),
     };
     store.stmt("UPDATE issues SET source=?, updated_at=? WHERE id=?").run(JSON.stringify(source), updated.at, issue.id);
     insertEvent(store.db, { issueId: issue.id, actor, kind: edit.action === "set" ? "source_set" :
@@ -146,12 +149,25 @@ export function bumpSource(store: WorkspaceStore, ref: string, message: unknown,
     const fact = producerFact(store.db, issue.id);
     if (fact?.contested || fact?.unsupported) throw new StapleError("conflict", "Resolve the source conflict or update Staple first.");
     if (fact?.source?.definition.kind !== "manual") throw new StapleError("validation", "Declare a manual source on this ticket first.");
-    const count = store.stmt("SELECT COUNT(*) AS n FROM events WHERE issue_id=? AND kind='source_revised'").get(issue.id)!;
-    const number = Number(count.n) + 1;
+    const existingBumps = fact.source.bumps ?? (store.stmt(`SELECT created_at AS at, actor, json_extract(payload, '$.note') AS note, json_extract(payload, '$.number') AS number FROM events WHERE issue_id=? AND kind='source_revised' ORDER BY ${EVENT_ORDER}`).all(issue.id) as Array<{ at: string; actor: string; note: string; number: number | null }>).map((row, idx) => ({
+      number: typeof row.number === "number" ? row.number : idx + 1,
+      note: String(row.note),
+      actor: String(row.actor),
+      at: String(row.at),
+    }));
+    const number = existingBumps.length + 1;
     const at = store.journal.mutationAt();
-    store.stmt("UPDATE issues SET updated_at=? WHERE id=?").run(at, issue.id);
-    insertEvent(store.db, { issueId: issue.id, actor, kind: "source_revised", payload: { number, note: note.data } });
-    store.journal.record({ entity: "issue", entityId: issue.id, verb: "update", payload: { updated_at: at }, actor });
-    return { identifier: issue.identifier, number, at, actor, message: note.data };
+    const by = actor.trim();
+    const entry = { number, note: note.data, actor: by, at };
+    const source: z.infer<typeof record> = {
+      ...fact.source,
+      version: newId(),
+      updated: { by, at },
+      bumps: [...existingBumps, entry],
+    };
+    store.stmt("UPDATE issues SET source=?, updated_at=? WHERE id=?").run(JSON.stringify(source), at, issue.id);
+    insertEvent(store.db, { issueId: issue.id, actor: by, kind: "source_revised", payload: { number, note: note.data } });
+    store.journal.record({ entity: "issue", entityId: issue.id, verb: "update", payload: { source, updated_at: at }, actor: by });
+    return { identifier: issue.identifier, number, at, actor: by, message: note.data };
   });
 }
