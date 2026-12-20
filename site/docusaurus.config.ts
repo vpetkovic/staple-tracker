@@ -163,6 +163,7 @@ const config: Config = {
         // A plain link, not a `doc` item: a doc item reads as active on every
         // page of the sidebar, which would highlight both entries in the docs.
         {to: '/docs/getting-started', label: 'Get started', position: 'left', activeBaseRegex: '^$'},
+        {to: '/features', label: 'Features', position: 'left'},
         {to: '/demo', label: 'Try Staple', position: 'left'},
         {type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs'},
         {href: repo, label: 'GitHub', position: 'right'},
@@ -176,6 +177,7 @@ const config: Config = {
           title: 'Docs',
           items: [
             {label: 'Overview', to: '/docs'},
+            {label: 'Features', to: '/features'},
             {label: 'Why staple', to: '/docs/why-staple'},
             {label: 'Get started', to: '/docs/getting-started'},
             {label: 'CLI', to: '/docs/cli'},
