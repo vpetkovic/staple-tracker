@@ -147,6 +147,7 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   gateResolvedBy: col("gate_resolved_by"),
   gateResolvedAt: col("gate_resolved_at"),
   pickupHold: col("pickup_hold", "json"),
+  paths: col("paths", "json"),
   source: col("source", "json"),
   gateRecalledBy: col("gate_recalled_by", "json"),
   gateReleased: col("gate_released", "bool"),
@@ -207,6 +208,7 @@ export const SPARSE_ISSUE_FIELDS: ReadonlySet<string> = new Set([
   "planTicketNumber",
   "planExplored",
   "pickupHold",
+  "paths",
   "gateRecalledBy",
   "source",
 ]);

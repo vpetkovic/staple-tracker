@@ -648,6 +648,7 @@ export interface BlockerRef {
 
 /** One task Scaffold creates from a breakdown row. */
 export interface ScaffoldTask {
+  paths?: string[];
   /** The breakdown row it comes from; its task's identity follows from it and the idea's. */
   rowId: string;
   key: string;
@@ -3309,6 +3310,7 @@ export class PlanStore {
         const inherited = !task.acceptance && sections.acceptance.length > 0;
         return {
           rowId: task.id,
+          ...(task.paths ? { paths: task.paths } : {}),
           key: task.key,
           title: taskTitle(task),
           estimate: task.estimate,
@@ -3389,6 +3391,7 @@ export class PlanStore {
             parent: epic.identifier,
             createdBy: actor,
             acceptanceCriteria: planned.acceptance,
+            paths: planned.paths,
             labels: planned.acceptanceInherited ? [INHERITED_ACCEPTANCE_LABEL] : [],
             estimatedSeconds: planned.estimatedSeconds,
             blockedBy: blockers,

@@ -10,6 +10,7 @@
  * A row's id never changes, so renaming its key is an edit of that one field.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { pathFields } from "./ticket-paths.js";
 import type { BreakdownRow } from "./plan-sections.js";
 
 export const PLAN_ROW_PREFIX = "planRow.";
@@ -31,6 +32,7 @@ export interface PlanRowValue {
   title: string;
   estimate: string | null;
   dependsOn: string[];
+  paths?: string[];
   acceptance: string | null;
   owner: string | null;
   notes: string | null;
@@ -50,11 +52,13 @@ export function planRowFromValue(value: unknown): PlanRowValue | null {
   const owner = textOrNull(v.owner);
   const notes = textOrNull(v.notes);
   if (estimate === undefined || acceptance === undefined || owner === undefined || notes === undefined) return null;
-  return { key: v.key, title: v.title, estimate, dependsOn: v.dependsOn as string[], acceptance, owner, notes, rank: v.rank };
+  try {
+    return { key: v.key, title: v.title, estimate, dependsOn: v.dependsOn as string[], ...pathFields(v.paths), acceptance, owner, notes, rank: v.rank };
+  } catch { return null; }
 }
 
 export function planRowValue(row: BreakdownRow, rank: number): PlanRowValue {
-  return { key: row.key, title: row.title, estimate: row.estimate, dependsOn: [...row.dependsOn], acceptance: row.acceptance, owner: row.owner, notes: row.notes, rank };
+  return { key: row.key, title: row.title, estimate: row.estimate, dependsOn: [...row.dependsOn], ...pathFields(row.paths), acceptance: row.acceptance, owner: row.owner, notes: row.notes, rank };
 }
 
 /** Write one row, or remove it with null. */
@@ -85,7 +89,7 @@ export function planRowsOf(db: DatabaseSync, ideaId: string): Array<BreakdownRow
   for (const row of db.prepare("SELECT row_id, body FROM plan_rows WHERE idea_id = ? ORDER BY rank, row_id").all(ideaId) as Array<{ row_id: string; body: string }>) {
     const value = planRowFromValue(JSON.parse(row.body));
     if (!value) continue;
-    out.push({ id: row.row_id, key: value.key, title: value.title, estimate: value.estimate, dependsOn: value.dependsOn, acceptance: value.acceptance, owner: value.owner, notes: value.notes, rank: value.rank });
+    out.push({ id: row.row_id, ...value });
   }
   return out;
 }
@@ -97,7 +101,8 @@ export function planRowsByRecord(db: DatabaseSync): Map<string, BreakdownRow[]> 
     const value = planRowFromValue(JSON.parse(row.body));
     if (!value) continue;
     const list = out.get(row.idea_id) ?? [];
-    list.push({ id: row.row_id, key: value.key, title: value.title, estimate: value.estimate, dependsOn: value.dependsOn, acceptance: value.acceptance, owner: value.owner, notes: value.notes });
+    const { rank: _rank, ...task } = value;
+    list.push({ id: row.row_id, ...task });
     out.set(row.idea_id, list);
   }
   return out;

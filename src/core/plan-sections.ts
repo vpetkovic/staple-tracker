@@ -8,6 +8,7 @@
  * synchronized one row at a time (`plan-rows.ts`), because a row's estimate, dependencies and
  * acceptance become a task's fields when the idea is scaffolded. Pure: no store.
  */
+import { pathFields } from "./ticket-paths.js";
 import { StapleError } from "./types.js";
 
 /** One proposed task. `key` is how other rows depend on it (`42.1`); `id` is what never changes. */
@@ -20,6 +21,7 @@ export interface BreakdownRow {
   estimate: string | null;
   /** Keys of other rows, or anything else it waits on (another plan, an outside event). */
   dependsOn: string[];
+  paths?: string[];
   /** Its own "done when"; null inherits the plan's acceptance criteria. */
   acceptance: string | null;
   owner: string | null;
@@ -131,6 +133,7 @@ export function normalizeRow(raw: BreakdownRowInput | null | undefined): Omit<Br
     title,
     estimate: field("estimate", raw.estimate),
     dependsOn,
+    ...pathFields(raw.paths),
     acceptance: field("acceptance", raw.acceptance),
     owner: field("owner", raw.owner),
     notes: field("notes", raw.notes),
@@ -473,7 +476,7 @@ function cells(line: string): string[] | null {
 const isDivider = (row: string[]) => row.every((cell) => /^:?-{2,}:?$/.test(cell) || cell === "");
 
 /** Which column of a breakdown table holds what, from its header row. */
-function columnsOf(header: string[]): Record<"key" | "title" | "estimate" | "depends" | "acceptance" | "owner" | "notes", number> {
+function columnsOf(header: string[]): Record<"key" | "title" | "estimate" | "depends" | "acceptance" | "owner" | "notes" | "paths", number> {
   const find = (pattern: RegExp) => header.findIndex((cell) => pattern.test(cell.toLowerCase().replace(/[*`]/g, "")));
   const key = find(/^(#|id|key|step)$/);
   const title = find(/^(task|title|step|what|work)\b/);
@@ -484,6 +487,7 @@ function columnsOf(header: string[]): Record<"key" | "title" | "estimate" | "dep
     depends: find(/^(depend|blocked|after|needs)/),
     acceptance: find(/^(accept|done when|definition)/),
     owner: find(/^(owner|who|agent|assignee)/),
+    paths: find(/^paths?$/),
     notes: find(/^(notes?|comment|remarks?)/),
   };
 }
@@ -713,11 +717,15 @@ function parseBreakdown(lines: readonly string[], rows: ImportedRow[], warnings:
     }
     const at = (index: number) => (index >= 0 ? cellOrNull(row[index]) : null);
     const columns = new Set(Object.values(header));
+    // Keep glob stars intact: the ordinary cell reader strips Markdown emphasis.
+    const paths = row[header.paths]?.trim();
+
     rows.push({
       key,
       title,
       estimate: at(header.estimate),
       dependsOn: header.depends >= 0 ? splitDepends(unmark(row[header.depends])) : [],
+      ...pathFields(paths && !/^(—|-|–)$/.test(paths) ? paths.replaceAll("`", "").split(/[,;]|<br\s*\/?>/i) : undefined),
       acceptance: at(header.acceptance),
       owner: at(header.owner),
       notes: [at(header.notes), ...row.map((_, index) => index).filter((index) => !columns.has(index)).map(at)].filter(Boolean).join(" · ") || null,

@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a workspace database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 036. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 036, 037. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -47,7 +47,7 @@ CREATE TABLE issues (
   cancelled_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
-, estimated_seconds INTEGER, kind TEXT NOT NULL DEFAULT 'task', gate_state TEXT, gate_owner TEXT, gate_requested_by TEXT, gate_requested_at TEXT, gate_resolved_by TEXT, gate_resolved_at TEXT, gate_released INTEGER NOT NULL DEFAULT 0, project_id TEXT, derived_status TEXT, plan_maturity TEXT, plan_horizon_id TEXT, plan_start TEXT, plan_target TEXT, plan_baseline_start TEXT, plan_baseline_target TEXT, plan_rank INTEGER, plan_run_mode TEXT, plan_delivered_on TEXT, branch TEXT, base_commit TEXT, plan_idea_number TEXT, plan_ticket_number TEXT, plan_explored INTEGER, pickup_hold TEXT, gate_recalled_by TEXT, source TEXT);
+, estimated_seconds INTEGER, kind TEXT NOT NULL DEFAULT 'task', gate_state TEXT, gate_owner TEXT, gate_requested_by TEXT, gate_requested_at TEXT, gate_resolved_by TEXT, gate_resolved_at TEXT, gate_released INTEGER NOT NULL DEFAULT 0, project_id TEXT, derived_status TEXT, plan_maturity TEXT, plan_horizon_id TEXT, plan_start TEXT, plan_target TEXT, plan_baseline_start TEXT, plan_baseline_target TEXT, plan_rank INTEGER, plan_run_mode TEXT, plan_delivered_on TEXT, branch TEXT, base_commit TEXT, plan_idea_number TEXT, plan_ticket_number TEXT, plan_explored INTEGER, pickup_hold TEXT, gate_recalled_by TEXT, source TEXT, paths TEXT);
 
 CREATE UNIQUE INDEX issues_idempotency_uq
   ON issues(idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -357,7 +357,7 @@ CREATE TABLE runs (
         started_at      TEXT NOT NULL,
         updated_at      TEXT NOT NULL,
         ended_at        TEXT
-      , goal_gate_owner TEXT, goal_child_cap INTEGER, goal_gated_at TEXT, instructions TEXT, instructions_seq INTEGER);
+      , goal_gate_owner TEXT, goal_child_cap INTEGER, goal_gated_at TEXT, instructions TEXT, instructions_seq INTEGER, started_by TEXT, scope_milestone_ref TEXT);
 
 CREATE UNIQUE INDEX runs_live_scope_uq ON runs (actor, scope_key) WHERE state IN ('active', 'paused');
 
@@ -372,7 +372,7 @@ CREATE TABLE run_tickets (
         outcome     TEXT,
         reason      TEXT,
         attempt_id  TEXT,
-        recorded_at TEXT,
+        recorded_at TEXT, workspace TEXT, speculative TEXT,
         PRIMARY KEY (run_id, seq)
       );
 
@@ -617,4 +617,19 @@ CREATE TABLE source_verdicts (
 CREATE INDEX source_verdicts_edge_idx ON source_verdicts(consumer_issue_id, source_repository_id, source_issue_id, at);
 
 CREATE INDEX source_verdicts_source_idx ON source_verdicts(source_repository_id, source_issue_id);
+
+CREATE TABLE overlap_decisions (
+        pair_key TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        other_repository_id TEXT NOT NULL,
+        other_issue_id TEXT NOT NULL,
+        other_identifier TEXT NOT NULL,
+        files_json TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK (decision IN ('defer', 'proceed')),
+        actor TEXT NOT NULL,
+        at TEXT NOT NULL,
+        cleared_at TEXT
+      );
+
+CREATE INDEX overlap_decisions_issue_idx ON overlap_decisions(issue_id, decision) WHERE cleared_at IS NULL;
 `;

@@ -1,3 +1,4 @@
+import { overlapFeedback, type OverlapFeedback } from "./coordination/overlap.js";
 import { startGateSql } from "./coordination/gates.js";
 import { crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { localCloseDecision } from "./coordination/verify.js";
@@ -131,6 +132,7 @@ import { LISTED_HORIZON } from "./plan-members.js";
 import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
 import { QueueStore } from "./queue-store.js";
+import { normalizePaths } from "./ticket-paths.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import { RunStore } from "./run-store.js";
@@ -231,6 +233,7 @@ export interface CreateIssueInput {
   createdBy?: string | null;
   labels?: string[];
   acceptanceCriteria?: string[];
+  paths?: string[];
   blockedBy?: string[];
   blockParentUntilDone?: boolean;
   unblockOwner?: string | null;
@@ -286,6 +289,7 @@ export interface UpdateIssueInput {
   labels?: string[];
   /** Replace the acceptance criteria whole (trimmed, blanks dropped; [] clears them). */
   acceptanceCriteria?: string[];
+  paths?: string[];
   /** Append criteria, after any removals in the same write. Not with `acceptanceCriteria`. */
   addCriteria?: string[];
   /** Remove criteria by 1-based position in the list as it stands. Not with `acceptanceCriteria`. */
@@ -462,6 +466,7 @@ interface IssueRow {
   acceptance_criteria: string | null;
   block_parent_until_done: number;
   pickup_hold: string | null;
+  paths: string | null;
   unblock_owner: string | null;
   unblock_action: string | null;
   origin_kind: string;
@@ -520,6 +525,7 @@ function rowToIssue(row: IssueRow): Issue {
       ? (JSON.parse(row.acceptance_criteria) as string[])
       : null,
     blockParentUntilDone: row.block_parent_until_done === 1,
+    ...(row.paths ? { paths: JSON.parse(row.paths) as string[] } : {}),
     ...(row.pickup_hold ? { pickupHold: JSON.parse(row.pickup_hold) as Issue["pickupHold"] } : {}),
     unblockOwner: row.unblock_owner,
     unblockAction: row.unblock_action,
@@ -1500,13 +1506,14 @@ export class WorkspaceStore {
       /** The attempt to act on, by id: the other way to say which lane. */
       attemptId?: string;
     } = {},
-  ): QualifiedAttempt {
+  ): QualifiedAttempt & Partial<OverlapFeedback> {
     if (!actor?.trim()) throw new StapleError("validation", "An attempt event needs an actor: pass --agent, or set STAPLE_AGENT.");
-    return this.journaled(() => {
+    const result = this.journaled(() => {
       const row = this.requireTarget(ref);
       const attempt = this.attempts().record(row, event, actor, input);
       return qualifyAttempt(this.db, viewAttempt(this.db, attempt.id)!);
     });
+    return event === "heartbeat" ? { ...result, ...overlapFeedback(this, ref) } : result;
   }
 
   /**
@@ -3405,13 +3412,14 @@ export class WorkspaceStore {
        */
       const identifier = kind === IDEA_KIND ? nextIdeaNumber(this.db, this.prefix) : `${this.prefix}-${this.nextIssueNumber()}`;
       const now = this.journal.mutationAt();
+      const paths = normalizePaths(input.paths);
       const row = this.stmt(`INSERT INTO issues (
              id, identifier, title, normalized_title, description, status, kind, priority,
              parent_id, depth, assignee, created_by, labels, acceptance_criteria,
              block_parent_until_done, unblock_owner, unblock_action, origin_kind, origin_id,
              idempotency_key, blocked_transition_at, estimated_seconds, started_at,
-             project_id, created_at, updated_at
-           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             project_id, created_at, updated_at, paths
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            RETURNING *`)
         .get(
           id,
@@ -3440,6 +3448,7 @@ export class WorkspaceStore {
           project?.id ?? null,
           now,
           now,
+          paths ? JSON.stringify(paths) : null,
         ) as unknown as IssueRow;
 
       for (const blocker of blockerRows) {
@@ -3531,6 +3540,7 @@ export class WorkspaceStore {
           createdBy: input.createdBy ?? null,
           labels: input.labels ?? [],
           acceptanceCriteria: input.acceptanceCriteria ?? null,
+          ...(paths ? { paths } : {}),
           blockParentUntilDone: input.blockParentUntilDone ?? false,
           unblockOwner: row.unblock_owner,
           unblockAction: row.unblock_action,
@@ -5772,6 +5782,10 @@ export class WorkspaceStore {
       if (patch.priority !== undefined) next.priority = patch.priority;
       if (patch.assignee !== undefined) next.assignee = patch.assignee;
       if (patch.labels !== undefined) next.labels = JSON.stringify(patch.labels);
+      if (patch.paths !== undefined) {
+        const paths = normalizePaths(patch.paths);
+        next.paths = paths ? JSON.stringify(paths) : null;
+      }
       if (criteria?.changed) next.acceptance_criteria = JSON.stringify(criteria.to);
       if (move?.changed) next.parent_id = move.to?.id ?? null;
       // Three-state, exactly like assignee above: absent -> untouched,
