@@ -6,7 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
 import { Textarea } from "@/components/ui/textarea";
-import { getSourceRepositories, saveSource } from "@/lib/api";
+import { repositoryName } from "../../../../core/repository-name.js";
+import { detectSource, getSourceRepositories, saveSource } from "@/lib/api";
 import { labEnabled } from "@/lib/labs";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
@@ -19,7 +20,7 @@ import { personActor } from "./parts/person";
 const kinds = {
   paths: { label: "Repo paths", icon: FileCode2, hint: "Only changes merged to the default branch under these paths count." },
   tags: { label: "Release tags", icon: Tags, hint: "Each new tag is a revision. Changes past the newest tag are a draft." },
-  outcome: { label: "Ticket outcome", icon: GitPullRequest, hint: "The revision is this ticket’s merged pull request." },
+  outcome: { label: "Ticket outcome", icon: GitPullRequest, hint: "Finishing this ticket and merging linked pull requests afterwards each add a revision." },
   manual: { label: "Manual", icon: NotebookPen, hint: "You raise the revision by hand with a note." },
 };
 type Mode = "agree" | "set" | "revoke";
@@ -134,7 +135,9 @@ export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode
   const [kind, setKind] = useState<SourceDefinition["kind"]>(def?.kind ?? "paths");
   const [repository, setRepository] = useState(def && "repository" in def ? def.repository : "");
   const [repositories, setRepositories] = useState<string[]>([]);
-  const [paths, setPaths] = useState(def?.kind === "paths" ? def.paths.join("\n") : "");
+  const [paths, setPaths] = useState(def && "paths" in def ? def.paths?.join("\n") ?? "" : "");
+  const [branch, setBranch] = useState(def && "branch" in def ? def.branch ?? "" : "");
+  const [prereleases, setPrereleases] = useState(def?.kind === "tags" && !!def.prereleases);
   const [pattern, setPattern] = useState(def?.kind === "tags" ? def.pattern : "v*");
   const [release, setRelease] = useState(def?.kind === "tags" ? def.nextRelease ?? "" : "");
   const [reason, setReason] = useState("");
@@ -155,14 +158,45 @@ export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode
     if (enabled && !revoke && remote) void getSourceRepositories(detail.workspace).then(setRepositories, () => setRepositories([]));
   }, [enabled, detail.workspace, remote, revoke]);
 
+  // Normalize before composing a GET URL so credentials never enter a query string.
+  const repo = repositoryName(repository);
+  const query = new URLSearchParams({ ws: detail.workspace, ref: detail.issue.id, type: kind });
+  if (remote && repo) {
+    query.set("repo", repo);
+    if (branch.trim()) query.set("branch", branch);
+    for (const path of entries) query.append("path", path);
+    if (kind === "tags") {
+      query.set("tagPattern", pattern);
+      query.set("prereleases", String(prereleases));
+    }
+  }
+  const preview = enabled && !revoke && valid && (!remote || repo) ? query.toString() : "";
+  const [detected, setDetected] = useState("");
+  useEffect(() => {
+    setDetected("");
+    if (!preview) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void detectSource(preview).then(result => {
+        if (!active) return;
+        if (result.state === "slow") return setDetected("Still reading the repository");
+        setDetected([result.label, result.message, result.commit?.slice(0, 7), result.ref,
+          result.draftCount && result.draftCount + " draft commits",
+          result.lastFetchAt && "as of last fetch " + result.lastFetchAt, ...(result.warnings ?? [])].filter(Boolean).join(" · "));
+      }, () => { if (active) setDetected("Revision unavailable"); });
+    }, 300);
+    return () => { active = false; clearTimeout(timer); };
+  }, [preview]);
+
   if (!enabled) return null;
 
   async function save() {
     if (busy || !valid) return;
     setBusy(true);
     setError("");
-    const definition: SourceDefinition = kind === "paths" ? { kind, name, repository, paths: entries }
-      : kind === "tags" ? { kind, name, repository, pattern, ...(release.trim() ? { nextRelease: release } : {}) }
+    const git = { repository, ...(branch.trim() ? { branch } : {}), ...(entries.length ? { paths: entries } : {}) };
+    const definition: SourceDefinition = kind === "paths" ? { kind, name, ...git, paths: entries }
+      : kind === "tags" ? { kind, name, ...git, pattern, ...(prereleases ? { prereleases } : {}), ...(release.trim() ? { nextRelease: release } : {}) }
       : { kind, name };
     try {
       await saveSource({ ws: detail.workspace, ref: detail.issue.id, actor: personActor(),
@@ -214,9 +248,13 @@ export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode
               <Input id={list + "-repository"} list={list} value={repository} placeholder="github.com/team/project" onChange={event => setRepository(event.target.value)} />
               <datalist id={list}>{repositories.map(repo => <option key={repo} value={repo} />)}</datalist>
             </div>}
-            {kind === "paths" && <div>
+            {remote && <div className="grid gap-1.5">
+              <Label htmlFor={list + "-branch"}>Branch</Label>
+              <Input id={list + "-branch"} value={branch} placeholder="Default branch" onChange={event => setBranch(event.target.value)} />
+            </div>}
+            {remote && <div>
               <div className="grid gap-1.5">
-                <Label htmlFor={list + "-paths"}>Paths</Label>
+                <Label htmlFor={list + "-paths"}>{kind === "tags" ? "Paths (optional)" : "Paths"}</Label>
                 <Textarea id={list + "-paths"} value={paths} className="font-mono" placeholder="One path or pattern per line" onChange={event => setPaths(event.target.value)} />
               </div>
               <div className="mt-1 flex flex-wrap gap-1">{entries.map((path, i) => <code className="max-w-full rounded bg-surface-hover px-1.5 text-caption" key={i}>{path}</code>)}</div>
@@ -231,9 +269,16 @@ export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode
                 <Input id={list + "-release"} className="font-mono" placeholder="Optional" value={release} onChange={event => setRelease(event.target.value)} />
               </div>
             </div>}
+            {kind === "tags" && <label className="flex items-center gap-2 text-label">
+              <input type="checkbox" checked={prereleases} onChange={event => setPrereleases(event.target.checked)} />
+              Include prereleases
+            </label>}
+            {kind === "paths" && def?.kind === "paths" && entries.join("\n") !== def.paths.join("\n") &&
+              <p role="status">Changing paths counts revisions again. Revision numbers may change.</p>}
             {mode === "agree" && waiting.length > 0 && <div>{waiting.length === 1 ? "1 ticket waits" : waiting.length + " tickets wait"} on this agreement · {refs(waiting)}</div>}
             <div className="rounded-lg bg-surface-hover p-3 text-caption text-text-secondary">
-              {mode === "agree" ? "Recorded as agreed by " + (personActor() ?? "ui") + " with the current time." : "Saving keeps the current agreement status."} No revision is recorded yet.
+              {preview && <p aria-live="polite">Detected now · {detected || "Reading…"}</p>}
+              {mode === "agree" ? "Recorded as agreed by " + (personActor() ?? "ui") + " with the current time." : "Saving keeps the current agreement status."}
             </div>
           </>}
           {error && <p role="alert" className="text-destructive">{error}</p>}

@@ -1,16 +1,19 @@
-import { readGitRevision, resolveHistoricalCommit } from "../src/core/source-revisions.js";
-import { once } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
-import { startUiServer } from "../src/ui/server.js";
-import { editSource } from "../src/core/sources.js";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import { once } from "node:events";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readConfig, updateConfig } from "../src/config/file.js";
-import { repositoryName } from "../src/core/sources.js";
+import { sourceGit } from "../src/core/source-cache.js";
 import { resolveSourceRepository, sourceRepositories } from "../src/core/source-repositories.js";
+import * as revisions from "../src/core/source-revisions.js";
+import { readGitRevision, resolveHistoricalCommit } from "../src/core/source-revisions.js";
+import { editSource, repositoryName } from "../src/core/sources.js";
+import { initWorkspace } from "../src/core/workspace.js";
+import { startUiServer } from "../src/ui/server.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
 
@@ -47,6 +50,8 @@ it("normalizes portable remote URLs and keeps self-hosted path case", () => {
   for (const raw of ["git@GitHub.COM:Team/API.git", "ssh://user@GITHUB.COM/Team/API", "https://github.com/Team/API.git/"]) {
     expect(repositoryName(raw)).toBe(repository);
   }
+  expect(repositoryName("git@GitLab.COM:Org/Project.git")).toBe("gitlab.com/org/project");
+  expect(repositoryName("https://BITBUCKET.org/Org/Project.git")).toBe("bitbucket.org/org/project");
   expect(repositoryName("git@h:o/r")).toBe("h/o/r");
   expect(repositoryName("ssh://user@Git.EXAMPLE.org/Team/API")).toBe("git.example.org/Team/API");
 });
@@ -206,4 +211,111 @@ it("uses creator dates for non-version releases", async () => {
     execFileSync("git", ["tag", "-a", name, "-m", name], { cwd: machine.dir, env: { ...process.env, GIT_COMMITTER_DATE: date + "T12:00:00Z" } });
   }
   expect((await readGitRevision({ ...tags, pattern: "release-*" })).tag).toBe("release-a");
+});
+
+it("detects unsaved candidates read-only, handles invalid paths and returns slow after 1.5 seconds", async () => {
+  map(machine.dir);
+  const { store } = machine;
+  store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const ui = startUiServer({ port: 0, hub: true });
+  try {
+    await once(ui.server, "listening");
+    const address = ui.server.address();
+    if (!address || typeof address === "string") throw new Error("Missing port");
+    const get = async (query: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/sources/detect?ws=${store.slug}&repo=${repository}&${query}`,
+        { headers: { "x-staple-token": ui.token } });
+      return response.json();
+    };
+    const before = store.listEvents();
+    expect(await get("type=paths&paths=api")).toMatchObject({ state: "current", number: 1, commit: git("rev-parse", "main") });
+    expect(await get("type=paths&paths=../private")).toMatchObject({ code: "validation" });
+    git("tag", "v1.20");
+    expect(await get("type=tags&tagPattern=v*")).toMatchObject({ state: "current", tag: "v1.20" });
+    vi.spyOn(revisions, "readGitRevision").mockImplementationOnce(() => new Promise(() => {}));
+    const started = Date.now();
+    expect(await get("type=paths&paths=api")).toEqual({ state: "slow" });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1450);
+    expect(store.listEvents()).toEqual(before);
+  } finally { ui.close(); }
+}, 8000);
+
+it("caps asynchronous Git reads at four and coalesces concurrent and warm reads of the same tree", async () => {
+  map(machine.dir);
+  const launched: string[][] = [];
+  let active = 0;
+  let peak = 0;
+  const children = channel("child_process");
+  function observe(event: unknown) {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("spawn", () => {
+      if (child.spawnfile !== "git") return;
+      launched.push(child.spawnargs);
+      peak = Math.max(peak, ++active);
+      child.once("close", () => active--);
+    });
+  }
+  children.subscribe(observe);
+  try {
+    await Promise.all(Array.from({ length: 15 }, () => sourceGit(machine.dir, ["--version"])));
+    expect(peak).toBe(4);
+    await Promise.all(Array.from({ length: 12 }, () => readGitRevision(paths)));
+    expect(launched.filter(args => args.includes("ls-tree"))).toHaveLength(1);
+    expect(launched.filter(args => args.includes("for-each-ref"))).toHaveLength(1);
+    const before = launched.length;
+    await readGitRevision(paths);
+    expect(launched).toHaveLength(before);
+  } finally { children.unsubscribe(observe); }
+});
+
+it("falls back to local master and reports no tracked reference when only feature branches exist", async () => {
+  map(machine.dir);
+  git("branch", "-m", "master");
+  expect(await readGitRevision(paths)).toMatchObject({ ref: "refs/heads/master" });
+  git("branch", "-m", "feature");
+  expect(await readGitRevision(paths)).toMatchObject({ state: "not_tracked_here" });
+  expect(await readGitRevision({ ...paths, branch: "feature" })).toMatchObject({ ref: "refs/heads/feature" });
+});
+
+it("tracks matching tags on a mapped global producer from a standalone consumer poll", async () => {
+  const { store } = machine;
+  const fds = initWorkspace({ global: true, slug: "fds" }).store;
+  map(machine.dir);
+  for (const ws of [store, fds]) ws.setSetting("labs.coordination", true, "sam", { via: "settings" });
+  const producer = fds.createIssue({ title: "Publish" });
+  editSource(fds, producer.id, { action: "agree", definition: tags }, "sam");
+  const consumer = store.createIssue({ title: "Adopt" });
+  store.relation("set", { type: "contract", producer: producer.identifier, consumer: consumer.id });
+  git("tag", "v1.20");
+  const ui = startUiServer({ port: 0, hub: false, db: machine.dbPath, discoverPullRequests: false });
+  try {
+    await once(ui.server, "listening");
+    const address = ui.server.address();
+    if (!address || typeof address === "string") throw new Error("Missing port");
+    const poll = async () => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/poll`, { headers: { "x-staple-token": ui.token } });
+      return (await response.json() as { fingerprint: string }).fingerprint;
+    };
+    const spy = vi.spyOn(revisions, "revisionAt");
+    expect(await poll()).toContain("|sources0");
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { timeout: 3000 });
+    git("tag", "unrelated");
+    await vi.waitFor(async () => { await poll(); expect(spy).toHaveBeenCalledTimes(2); }, { interval: 150, timeout: 4000 });
+    expect(await poll()).toContain("|sources0");
+    git("tag", "v1.21");
+    await vi.waitFor(async () => expect(await poll()).toContain("|sources1"), { interval: 150, timeout: 4000 });
+  } finally { ui.close(); fds.db.close(); }
+}, 15_000);
+
+it("ignores releases outside the selected paths and keeps draft information alongside confirmed drift", async () => {
+  map(machine.dir);
+  git("tag", "v1.0");
+  const pin = await readGitRevision(tags);
+  commit("other component", "README");
+  git("tag", "v1.1");
+  expect(await readGitRevision(tags, pin)).toMatchObject({ state: "current", tag: "v1.1" });
+  commit("API update");
+  git("tag", "v1.2");
+  commit("future API");
+  expect(await readGitRevision(tags, pin)).toMatchObject({ state: "behind", tag: "v1.2", draftCount: 1 });
 });

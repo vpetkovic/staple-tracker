@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { matchesGlob } from "node:path";
+import { EVENT_ORDER } from "./event-log.js";
+import { producerFact, type SourceDefinition } from "./sources.js";
+import type { WorkspaceStore } from "./store.js";
 import { sourceCache, sourceGit } from "./source-cache.js";
 import { resolveSourceRepository, tagRefs, type SourceRepo } from "./source-repositories.js";
-import type { SourceDefinition } from "./sources.js";
 
 export type GitSource = Extract<SourceDefinition, { repository: string }>;
 export interface SourcePin {
@@ -80,14 +82,14 @@ async function changes(repo: SourceRepo, range: string, paths: string[], firstPa
   const flags = firstParent ? ["--first-parent"] : [];
   const args = [range, "--", ...paths];
   const [count, log] = await Promise.all([
-    read(repo, ["rev-list", ...flags, "--count", ...args]),
+    firstParent && repo.shallow && range === repo.commit ? undefined : read(repo, ["rev-list", ...flags, "--count", ...args]),
     read(repo, ["log", ...flags, "-" + limit, "--format=%H%x00%aI%x00%s", ...args]),
   ]);
   const history = log.trimEnd().split("\n").filter(Boolean).map(line => {
     const [commit, at, message] = line.split("\0");
     return { commit: commit!, at: at!, message };
   });
-  return { count: Number(count), history };
+  return { count: count === undefined ? undefined : Number(count), history };
 }
 
 const ancestry = sourceCache<boolean>();
@@ -116,7 +118,7 @@ async function compare(repo: SourceRepo, source: GitSource, revision: SourceRevi
     return { ...revision, state: "unknown", message: `its recorded revision is not in ${source.repository}` };
   }
   const delta = await changes(repo, previous + ".." + current, source.paths ?? [], source.kind === "paths", 100);
-  if (!delta.count && source.paths) return revision;
+  if (delta.count === 0 && source.paths) return revision;
   return { ...revision, state: "behind", delta: delta.count, history: delta.history };
 }
 
@@ -187,10 +189,51 @@ export async function revisionAt(repo: SourceRepo, source: GitSource, pin?: Sour
     ]);
     return await compare(repo, source, {
       state: "current", ref, commit, lastFetchAt, ...content, newestAt: latest.history[0]?.at,
-      ...(repo.shallow ? { label: commit.slice(0, 7) } : { label: "r" + latest.count, number: latest.count }),
+      ...(latest.count === undefined ? { label: commit.slice(0, 7) } : { label: "r" + latest.count, number: latest.count }),
     }, pin);
   } catch {
     // Git failures can contain private paths. Never expose stderr to a client.
     return { state: "unknown", ref, lastFetchAt, message: "Could not read this revision" };
   }
+}
+
+export function ticketRevision(store: WorkspaceStore, id: string, kind: "manual" | "outcome", pin?: SourcePin): SourceRevision {
+  const history: RevisionEntry[] = [];
+  if (kind === "manual") {
+    const rows = store.stmt(`SELECT created_at AS at, actor, json_extract(payload, '$.note') AS message
+      FROM events WHERE issue_id=? AND kind='source_revised' ORDER BY ${EVENT_ORDER}`).all(id);
+    for (const row of rows) history.push({ at: String(row.at), actor: String(row.actor), message: String(row.message) });
+  } else {
+    const done = store.stmt(`SELECT created_at AS at, actor FROM events WHERE issue_id=? AND
+      kind IN ('issue_created', 'status_changed') AND
+      CASE kind WHEN 'issue_created' THEN json_extract(payload,'$.status') ELSE json_extract(payload,'$.to') END
+        IN (SELECT id FROM workspace_statuses WHERE category='done') AND
+      COALESCE(json_extract(payload,'$.from'), '') NOT IN (SELECT id FROM workspace_statuses WHERE category='done')
+      ORDER BY ${EVENT_ORDER}`).all(id);
+    for (const row of done) history.push({ at: String(row.at), actor: String(row.actor), message: "Done" });
+    const first = history[0];
+    if (first) {
+      for (const pr of store.externalLinks().pullRequests([id]).get(id) ?? []) {
+        // A cache refresh time says nothing about when a PR was merged.
+        if (pr.state === "merged" && pr.mergedAt && Date.parse(pr.mergedAt) > Date.parse(first.at)) {
+          history.push({ at: pr.mergedAt, prNumber: pr.number ?? undefined, commit: pr.mergeCommit, message: pr.key + " merged" });
+        }
+      }
+      history.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    }
+  }
+  const number = history.length;
+  if (!number) return { state: "current", message: "no revision yet", history };
+  history.forEach((item, index) => { item.number = index + 1; });
+  const delta = number - (pin?.number ?? number);
+  return { number, label: "r" + number, history, newestAt: history.at(-1)?.at,
+    state: delta > 0 ? "behind" : delta < 0 ? "ahead" : "current", delta };
+}
+
+export async function readSourceRevision(store: WorkspaceStore, ref: string, pin?: SourcePin): Promise<SourceRevision> {
+  const { id } = store.getIssue(ref);
+  const fact = producerFact(store.db, id);
+  const source = fact?.source?.definition;
+  if (!source || fact?.contested) return { state: "unknown", message: "No unambiguous source" };
+  return "repository" in source ? readGitRevision(source, pin) : ticketRevision(store, id, source.kind, pin);
 }

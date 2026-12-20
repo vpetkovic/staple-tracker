@@ -1297,6 +1297,8 @@ type _CrossBlockerShapeMatchesInterface = Expect<
 >;
 
 const linkedPullRequestShape = z.object({
+  mergedAt: z.string().optional(),
+  mergeCommit: z.string().optional(),
   resourceId: z.string(),
   providerId: z.string(),
   ref: z

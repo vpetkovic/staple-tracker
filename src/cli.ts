@@ -1275,7 +1275,9 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               For paths, pass --repo <remote> and repeat --path <pattern>.
               For tags, pass --repo <remote> --pattern <pattern> [--next-release <tag>].
               Updates preserve the existing agreement or revocation.
-  source show <ref>                     show the agreement and who uses it
+              Both accept --branch <name>. Tags also accept --path and --prereleases.
+  source show <ref>                     show the agreement, revision and who uses it
+  source bump <ref> -m <why>            record a manual revision with a note
   contract agree <ref>                  agree the declared source, or supply source set options
   contract revoke <ref> -m <reason>     hold new work again and notify claimants
   link <blocker> <blocked>              cross-workspace dependency (identifiers, via hub)
@@ -2737,35 +2739,50 @@ async function main() {
 
     case "source":
     case "contract": {
-      const { editSource, sourceView } = await import("./core/sources.js");
+      const { bumpSource, editSource, sourceView } = await import("./core/sources.js");
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
         ...common, name: { type: "string" }, kind: { type: "string" }, repo: { type: "string" },
+        branch: { type: "string" }, prereleases: { type: "boolean" },
         path: { type: "string", multiple: true }, pattern: { type: "string" }, "next-release": { type: "string" },
         reason: { type: "string", short: "m" },
       } });
       const [action, ref] = positionals;
-      const allowed = command === "source" ? ["set", "show"] : ["agree", "revoke"];
+      const allowed = command === "source" ? ["set", "show", "bump"] : ["agree", "revoke"];
       if (!action || !allowed.includes(action) || !ref?.trim() || positionals.length !== 2) {
         throw new StapleError("validation", `Use staple ${command} ${allowed.join("|")} <ref>.`);
       }
       const fields = { name: values.name, kind: values.kind, repository: values.repo, paths: values.path,
-        pattern: values.pattern, nextRelease: values["next-release"] };
+        branch: values.branch, prereleases: values.prereleases, pattern: values.pattern, nextRelease: values["next-release"] };
       const definition = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
       const supplied = Object.keys(definition).length > 0;
-      if ((supplied && (action === "show" || action === "revoke")) || (values.reason !== undefined && action !== "revoke")) {
-        throw new StapleError("validation", "Source options apply to set and agree. Only revoke accepts a reason.");
+      if ((supplied && (action === "show" || action === "revoke" || action === "bump")) || (values.reason !== undefined && action !== "revoke" && action !== "bump")) {
+        throw new StapleError("validation", "Source options apply to set and agree. Use -m for revoke or bump.");
       }
       const { store } = getStore(values);
+      if (action === "bump") {
+        const bump = bumpSource(store, ref, values.reason, agentName());
+        if (values.json) outJson(bump);
+        else console.log(`${bump.identifier} · r${bump.number} · ${bump.message}`);
+        break;
+      }
       const result = action === "show" ? sourceView(store, ref) : editSource(store, ref, {
         action, ...(supplied ? { definition } : {}), ...(action === "revoke" ? { reason: values.reason } : {}),
       }, agentName());
-      if (values.json) outJson(result);
+      const revision = action === "show" && result.source
+        ? await (await import("./core/source-revisions.js")).readSourceRevision(store, ref) : null;
+      if (values.json) outJson(revision ? { ...result, revision } : result);
       else {
         const source = result.source;
         console.log(`${result.identifier} · ${source?.definition.name ?? result.title} · ${result.state[0]!.toUpperCase() + result.state.slice(1).replaceAll("_", " ")}`);
         if (source) {
           const def = source.definition;
           console.log([def.kind, ...("repository" in def ? [def.repository, ...(def.kind === "paths" ? def.paths : [def.pattern, def.nextRelease])] : [])].filter(Boolean).join(" · "));
+          if (revision) {
+            console.log([revision.label, revision.message, revision.ref, revision.lastFetchAt && "as of last fetch " + revision.lastFetchAt].filter(Boolean).join(" · "));
+            if (revision.draftCount) console.log(`${revision.draftCount} draft commits · newest ${revision.newestDraftAt}`);
+            for (const warning of revision.warnings ?? []) console.log(warning);
+            for (const item of revision.history ?? []) console.log(`r${item.number} · ${item.at} · ${item.message}`);
+          }
           if (source.agreement) console.log(`Agreed by ${source.agreement.by} · ${source.agreement.at}`);
           if (source.revocation) console.log(`Revoked by ${source.revocation.by} · ${source.revocation.at} · ${source.revocation.reason}`);
         }

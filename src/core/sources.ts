@@ -1,16 +1,17 @@
-import { repositoryName } from "./repository-name.js";
-export { repositoryName } from "./repository-name.js";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
 import { insertEvent } from "./event-log.js";
 import { withHub } from "./hub-read.js";
 import { newId } from "./ids.js";
+import { repositoryName } from "./repository-name.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
 import { readRegistered } from "./workspace-tickets.js";
 import { settleLocalAgreement } from "./source-verdicts.js";
+
+export { repositoryName };
 
 const text = z.string().trim().min(1).max(512).regex(/^[^\x00-\x1f]+$/);
 
@@ -19,23 +20,23 @@ const relative = text.refine(value => !/^[-~/:]|^[a-z]:/i.test(value) && !value.
   value.split("/").every(part => part !== ".." && part !== "." && part !== ""));
 const branch = relative.refine(value => !/[~^:?*\[\s]|\.\.|@\{|\.lock(?:\/|$)|(?:^|\/)\.|\.$/.test(value) && value !== "HEAD").optional();
 const paths = z.array(relative).min(1).max(100);
-export const definition = z.discriminatedUnion("kind", [
+export const sourceDefinition = z.discriminatedUnion("kind", [
   z.object({ name: text, kind: z.literal("paths"), repository, branch, paths }).strict(),
   z.object({ name: text, kind: z.literal("tags"), repository, branch, paths: paths.optional(), prereleases: z.boolean().optional(), pattern: relative, nextRelease: relative.optional() }).strict(),
   z.object({ name: text, kind: z.literal("outcome") }).strict(),
   z.object({ name: text, kind: z.literal("manual") }).strict(),
 ]);
-export type SourceDefinition = z.infer<typeof definition>;
+export type SourceDefinition = z.infer<typeof sourceDefinition>;
 const stamp = z.object({ by: text, at: z.string().datetime() });
 const reason = z.string().trim().min(1).max(2000);
 const record = z.object({
-  version: z.string().uuid(), definition, updated: stamp,
+  version: z.string().uuid(), definition: sourceDefinition, updated: stamp,
   agreement: stamp.nullable(), revocation: stamp.extend({ reason }).nullable(),
 }).strict().refine(value => !value.revocation || !!value.agreement);
 const expected = z.string().uuid().nullable().optional();
 const change = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("set"), definition, expected }).strict(),
-  z.object({ action: z.literal("agree"), definition: definition.optional(), expected }).strict(),
+  z.object({ action: z.literal("set"), definition: sourceDefinition, expected }).strict(),
+  z.object({ action: z.literal("agree"), definition: sourceDefinition.optional(), expected }).strict(),
   z.object({ action: z.literal("revoke"), reason, expected }).strict(),
 ]);
 
@@ -132,4 +133,25 @@ export function editSource(store: WorkspaceStore, ref: string, input: unknown, a
     return issue.id;
   });
   return sourceView(store, id);
+}
+
+export function bumpSource(store: WorkspaceStore, ref: string, message: unknown, actor: string) {
+  store.assertLabFlag("coordination");
+  const note = reason.safeParse(message);
+  if (!note.success || !text.safeParse(actor).success) {
+    throw new StapleError("validation", "A manual revision needs an actor and a note of 1 to 2000 characters.");
+  }
+  return store.journaled(() => {
+    const issue = store.writeTarget(ref);
+    const fact = producerFact(store.db, issue.id);
+    if (fact?.contested || fact?.unsupported) throw new StapleError("conflict", "Resolve the source conflict or update Staple first.");
+    if (fact?.source?.definition.kind !== "manual") throw new StapleError("validation", "Declare a manual source on this ticket first.");
+    const count = store.stmt("SELECT COUNT(*) AS n FROM events WHERE issue_id=? AND kind='source_revised'").get(issue.id)!;
+    const number = Number(count.n) + 1;
+    const at = store.journal.mutationAt();
+    store.stmt("UPDATE issues SET updated_at=? WHERE id=?").run(at, issue.id);
+    insertEvent(store.db, { issueId: issue.id, actor, kind: "source_revised", payload: { number, note: note.data } });
+    store.journal.record({ entity: "issue", entityId: issue.id, verb: "update", payload: { updated_at: at }, actor });
+    return { identifier: issue.identifier, number, at, actor, message: note.data };
+  });
 }

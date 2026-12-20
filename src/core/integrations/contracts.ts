@@ -41,7 +41,13 @@ export function isExternalStatusCategory(value: unknown): value is ExternalStatu
  */
 export interface ExternalStatus { id: string; name: string; category?: ExternalStatusCategory }
 
-export interface ExternalItem extends ResolvedExternalItem {
+/** GitHub can report a merge time even when the issue endpoint omits its commit. */
+export interface MergeDetails {
+  mergedAt?: string;
+  mergeCommit?: string;
+}
+
+export interface ExternalItem extends ResolvedExternalItem, MergeDetails {
   /** Present on discovery reads. Missing labels means membership is unknown, never a rule match. */
   discovery?: { openedAt: string; active: boolean; labels?: string[] };
   title: string;

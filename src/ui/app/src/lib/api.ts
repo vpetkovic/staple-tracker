@@ -1130,6 +1130,9 @@ const milestoneWrite = (route: string, body: Record<string, unknown>) =>
 export const getSourceRepositories = (ws: string) =>
   request<string[]>("/api/source-repositories?ws=" + encodeURIComponent(ws));
 
+export const detectSource = (query: string) =>
+  request<import("../../../../core/source-revisions.js").SourceRevision | { state: "slow" }>("/api/sources/detect?" + query);
+
 export const saveSource = (target: {
   ws: string; ref: string; actor?: string;
   edit: { action: "agree" | "set" | "revoke"; expected: string | null; definition?: import("./types").SourceDefinition; reason?: string };

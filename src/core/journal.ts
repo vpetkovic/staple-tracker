@@ -286,7 +286,7 @@ export interface OriginEvent {
   readonly payload: Record<string, unknown>;
 }
 
-/** The event kinds an operation carries for re-emission: every status-moving kind, and the blocker set. */
+/** The event kinds an operation carries for re-emission: status moves, blocker sets and manual source revisions. */
 export const REEMITTED_EVENT_KINDS: ReadonlySet<string> = new Set([
   "issue_created",
   "status_changed",
@@ -295,6 +295,7 @@ export const REEMITTED_EVENT_KINDS: ReadonlySet<string> = new Set([
   "release",
   "claim_released_stale",
   "blockers_changed",
+  "source_revised",
 ]);
 
 class JournalScope {

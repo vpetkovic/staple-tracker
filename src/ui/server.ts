@@ -3,7 +3,7 @@ import { milestonePage } from "../core/coordination/milestone-page.js";
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
 import { SourceRefScanner } from "../core/ref-scanner.js";
-import { editSource, sourceView } from "../core/sources.js";
+import { bumpSource, editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
 import { agentCoordination, ticketCoordination } from "../core/coordination/resolver.js";
@@ -1626,7 +1626,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     }
   }
 
-  const sourceRefs = new SourceRefScanner();
+  const sourceRefs = new SourceRefScanner(!!options.hub);
   function fingerprint(handles: StoreHandle[] = allHandles()): string {
     return (
       handles
@@ -2595,6 +2595,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           url.pathname.startsWith("/api/gate/") ||
           url.pathname.startsWith("/api/milestone/") ||
           url.pathname === "/api/source" ||
+          url.pathname === "/api/sources/bump" ||
           url.pathname.startsWith("/api/relations/") ||
           /**
            * The plan writes. The reads are `/api/plan` and `/api/plan-idea`, which do not
@@ -6732,6 +6733,12 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
+      if (url.pathname === "/api/sources/detect") {
+        const { detectSource } = await import("./source-detect.js");
+        json(res, 200, await detectSource(handleFor(url.searchParams.get("ws") ?? undefined).store, url.searchParams));
+        return;
+      }
+
       if (url.pathname === "/api/source-repositories") {
         handleFor(url.searchParams.get("ws") ?? undefined).store.assertLabFlag("coordination");
         const { sourceRepositories } = await import("../core/source-repositories.js");
@@ -6739,12 +6746,13 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
-      if (url.pathname === "/api/source") {
+      if (url.pathname === "/api/source" || url.pathname === "/api/sources/bump") {
         const body = await readBody(req);
         if (typeof body.ref !== "string" || !body.ref.trim()) throw new StapleError("validation", "Supply a source ticket.");
         const { store } = handleFor(body.ws as string | undefined);
         const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>
-          editSource(store, body.ref as string, body.edit, bodyActor(body)));
+          url.pathname === "/api/sources/bump" ? bumpSource(store, body.ref as string, body.message, bodyActor(body)) :
+            editSource(store, body.ref as string, body.edit, bodyActor(body)));
         json(res, 200, result);
         return;
       }

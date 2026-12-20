@@ -1,3 +1,4 @@
+import { readSourceRevision } from "../src/core/source-revisions.js";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { sourceRepositories } from "../src/core/source-repositories.js";
@@ -11,7 +12,7 @@ import { workspaceAttention } from "../src/core/attention.js";
 import { applyToDatabase } from "../src/core/cloud/apply.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { moveIdentifier } from "../src/core/identifier-moves.js";
-import { editSource, sourceView } from "../src/core/sources.js";
+import { bumpSource, editSource, sourceView } from "../src/core/sources.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
@@ -33,7 +34,7 @@ function setup() {
   const row = () => store.queue().effectiveQueue().rows.find(item => item.issueId === consumer.id)!;
   return { a, store, producer, consumer, link, edit, flag, row, view };
 }
-afterEach(() => fleet.close());
+afterEach(() => { vi.unstubAllEnvs(); fleet.close(); });
 
 it("holds new work until agreement, never conflates it with blockers and keeps active claims on revocation", () => {
   const { store, producer, consumer, link, edit, flag, row, view } = setup();
@@ -363,3 +364,42 @@ it("reuses hub detail connections and resolves a foreign producer once per inbox
     lib.store.db.close();
   }
 });
+
+it("records manual bumps through CLI and HTTP, validates the source, and replays notes on a peer", async () => {
+  const { a, store, edit, flag, producer } = setup();
+  const ref = producer.identifier;
+  expect(() => bumpSource(store, ref, "new", "sam")).toThrow(/manual/i);
+  edit({ action: "set", definition: manual });
+  flag(false);
+  expect(() => bumpSource(store, ref, "new", "sam")).toThrow(expect.objectContaining({ code: "feature_off" }));
+  flag(true);
+  expect(() => bumpSource(store, ref, "  ", "sam")).toThrow(/note/i);
+  const cli = (...args: string[]) => runCliAsync(["source", ...args, "--ws", store.slug, "--agent", "sam", "--json"], { STAPLE_HOME: a.home });
+  // Establish a peer before the bumps. Snapshot hydration has no event log.
+  await a.sync();
+  const peer = fleet.machine("peer");
+  await peer.sync();
+  a.use();
+  // Fleet binds its store directly. The CLI and server open independent connections.
+  vi.stubEnv("STAPLE_DEVICE_ID", a.deviceId);
+  const first = await cli("bump", ref, "-m", "New API");
+  expect(first.status, first.stderr).toBe(0);
+  expect(JSON.parse(first.stdout)).toMatchObject({ number: 1 });
+  const ui = startUiServer({ port: 0, hub: true });
+  try {
+    await once(ui.server, "listening");
+    const address = ui.server.address();
+    if (!address || typeof address === "string") throw new Error("Missing port");
+    const base = "http://127.0.0.1:" + address.port + "/api/sources/";
+    const headers = { "x-staple-token": ui.token, "content-type": "application/json" };
+    expect((await fetch(base + "bump", { headers })).status).toBe(405);
+    const response = await fetch(base + "bump", { method: "POST", headers, body: JSON.stringify({ ws: store.slug, ref, message: "Revised", actor: "lee" }) });
+    expect(await response.json()).toMatchObject({ number: 2 });
+    const history = [{ number: 1, actor: "sam", message: "New API" }, { number: 2, actor: "lee", message: "Revised" }];
+    expect(JSON.parse((await cli("show", ref)).stdout).revision).toMatchObject({ number: 2, history });
+    vi.unstubAllEnvs();
+    await a.sync();
+    await peer.sync();
+    expect(await readSourceRevision(peer.store, producer.id)).toMatchObject({ number: 2, history });
+  } finally { ui.close(); }
+}, 15_000);

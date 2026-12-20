@@ -5,10 +5,13 @@ export function repositoryName(raw: string): string | null {
   if (!/^(?:(?:https?|ssh|git):\/\/)?[^/]+\/[^/]/i.test(remote) || /[\s\\?#]/.test(remote)) return null;
   try {
     const url = new URL(remote.includes("://") ? remote : "https://" + remote);
-    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol) || (!hostName.test(url.hostname) && !(/^[a-z0-9-]+$/i.test(url.hostname) && /^\/[^/]+\//.test(url.pathname))) ||
-      /^(?:127\.|0\.|localhost$)|\.localhost$/i.test(url.hostname)) return null;
-    const path = url.pathname.replace(/\/$/, "").replace(/\.git$/, "");
+    const host = url.hostname.toLowerCase();
+    // Single-label SSH hosts need an owner and repo, so "repos/sdk" remains a relative path.
+    const alias = /^[a-z0-9-]+$/.test(host) && /^\/[^/]+\//.test(url.pathname);
+    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol) || (!hostName.test(host) && !alias) ||
+      /^(?:127\.|0\.|localhost$)|\.localhost$/.test(host)) return null;
+    const path = url.pathname.replace(/\/$/, "").replace(/\.git$/i, "");
     if (!/^\/[\w.~+-]+(?:\/[\w.~+-]+)*$/.test(path)) return null;
-    return url.host.toLowerCase() + (["github.com", "gitlab.com", "bitbucket.org"].includes(url.hostname.toLowerCase()) ? path.toLowerCase() : path);
+    return url.host.toLowerCase() + (["github.com", "gitlab.com", "bitbucket.org"].includes(host) ? path.toLowerCase() : path);
   } catch { return null; }
 }

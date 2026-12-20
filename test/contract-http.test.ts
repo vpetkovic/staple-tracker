@@ -949,6 +949,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/settings",
       "/api/source",
       "/api/source-repositories",
+      "/api/sources/bump",
+      "/api/sources/detect",
       "/api/timing/quality",
     ]);
   });

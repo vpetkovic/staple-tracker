@@ -20,7 +20,7 @@ const issueDetails = sourceIssue.extend({
 /** A pull request as `repos/{repo}/pulls` answers it: what an issue read lacks is the head. */
 const sourcePull = z.object({
   number: identifier, title: z.string(), body: z.string().nullable(), state: z.enum(["open", "closed"]), draft: z.boolean().optional(),
-  merged_at: z.string().nullable().optional(), html_url: z.string(), created_at: z.string().max(64).optional(),
+  merged_at: z.string().nullable().optional(), merge_commit_sha: z.string().nullable().optional(), html_url: z.string(), created_at: z.string().max(64).optional(),
   head: z.object({ ref: z.string().min(1).max(255), sha: z.string().regex(/^[0-9a-f]{40,64}$/), repo: z.object({ id: identifier }).nullable() }),
 });
 const checkRuns = z.object({
@@ -257,6 +257,7 @@ export class GitHubCliAdapter implements IntegrationAdapter {
       ref: { ...this.scope, containerId: String(repo.id), id: String(pull.number), kind: "pull_request" },
       key: `${repo.full_name}#${pull.number}`, url, title: pull.title, body: pull.body,
       status: { id: state, name: state }, fetchedAt: this.now().toISOString(),
+      ...(pull.merged_at ? { mergedAt: pull.merged_at, mergeCommit: pull.merge_commit_sha ?? undefined } : {}),
       pullRequest: { headBranch: pull.head.ref, headSha: pull.head.sha, createdAt: pull.created_at ?? null, checks: live ? await this.checks(repo, pull.head.sha, options) : null },
     };
   }
@@ -366,6 +367,7 @@ export class GitHubCliAdapter implements IntegrationAdapter {
       ref: { ...this.scope, containerId: String(repo.id), id: String(source.number), kind },
       key: `${repo.full_name}#${source.number}`, url, title: source.title, body: source.body,
       status: { id: state, name: state }, fetchedAt: this.now().toISOString(),
+      ...(source.pull_request?.merged_at ? { mergedAt: source.pull_request.merged_at } : {}),
       ...(kind === "issue" && source.created_at ? { discovery: {
         openedAt: source.created_at, active: state === "open",
         labels: source.labels?.map(label => typeof label === "string" ? label : label.name),
