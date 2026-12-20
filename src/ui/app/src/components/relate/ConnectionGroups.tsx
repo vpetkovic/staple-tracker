@@ -10,11 +10,14 @@ import { labEnabled } from "@/lib/labs";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { openRelate } from "@/lib/shell-events";
-import type { IssueDetail } from "@/lib/types";
+import type { IssueDetail, PillState, RevisionPill } from "@/lib/types";
+import { Rev, toneOfWords, VerdictDot } from "@/components/coordination/standing";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { checkpointState, LineSample } from "./LineSample";
 
-type Link = Connections["incoming"][number];
+/** A contract or may-affect row carries where it stands (STA-797): its pill and verdict. Absent from an older server. */
+type Standing = Partial<{ pill: RevisionPill; state: PillState; compatibility: string; speculative: boolean }>;
+type Link = Connections["incoming"][number] & Standing;
 type Props = { detail: IssueDetail; links: Connections };
 const states = { agreed: "Agreed", pending: "Not agreed yet", revoked: "Revoked", cancelled: "Cancelled",
   unknown: "Unknown source", unknown_status: "Unknown status", conflict: "Sync conflict" };
@@ -91,7 +94,7 @@ export function ConnectionGroups({ detail, links }: Props) {
   const source = detail.producer;
   const verified = links.checkpoints.filter(item => item.linked);
   function group(title: string, type: Link["type"], reverse: boolean) {
-    const rows = (reverse ? links.outgoing : links.incoming).filter(row => row.type === type);
+    const rows: Link[] = (reverse ? links.outgoing : links.incoming).filter(row => row.type === type);
     if (!rows.length) return null;
     const usedBy = type === "contract" && reverse && source;
     return <section aria-label={title}>
@@ -112,6 +115,14 @@ export function ConnectionGroups({ detail, links }: Props) {
               {link.workspace ? [link.identifier, link.source && link.title, link.workspace, link.agreement ? states[link.agreement] : link.status, link.watches].filter(Boolean).join(" · ") : "Not on this computer"}
             </span>
           </button>
+          {link.pill ? <Rev pill={link.pill} /> : null}
+          {link.compatibility ? (
+            <span className="flex shrink-0 items-center gap-1 text-caption text-text-secondary" data-connection-verdict={link.state}>
+              <VerdictDot tone={toneOfWords(link.compatibility)} />
+              {link.compatibility.split(" · ")[0]}
+              {link.speculative ? <span className="text-text-tertiary"> · speculative</span> : null}
+            </span>
+          ) : null}
           <LinkMenu detail={detail} link={link} reverse={reverse} />
         </li>)}
       </ul>

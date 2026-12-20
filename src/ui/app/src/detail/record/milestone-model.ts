@@ -16,7 +16,10 @@
  * the goal and, from the coordination layer, `coordination` (streams, sources, checkpoint edges).
  * Older servers may send the raw inputs without the disclosure decisions.
  */
-import type { GoalCriterion, CheckpointEdge, IssueRow, MilestoneMemberRow, MilestoneStream, MilestoneView, StatusCategory, TrackedSource } from "@/lib/types";
+import type {
+  BehindGroup, CheckpointEdge, CriterionStanding, GoalCriterion, IssueRow, MemberCue, MilestoneMemberRow, MilestoneReadinessView,
+  MilestoneStream, MilestoneView, StatusCategory, TicketReadiness, TrackedSource,
+} from "@/lib/types";
 
 /** The member's row in the task list, where the page has it: status, who, estimate, blockers. */
 export type RowLookup = (workspace: string, identifier: string) => IssueRow | undefined;
@@ -30,6 +33,18 @@ export interface Disclosure {
   checkpointEdges: CheckpointEdge[];
   /** Every ticket verified at a revision its source has moved past. */
   behind: BehindPin[];
+  /**
+   * What the server computed from where the work stands (STA-797), when it sent it: one group per
+   * source revision the work is behind, the band's line, the matrix, each checkpoint's standing and
+   * each member's one cue. Empty or null from an older server, which the page reads as before.
+   */
+  standing: {
+    behind: BehindGroup[];
+    behindLine: string | null;
+    readiness: MilestoneReadinessView | null;
+    criteria: CriterionStanding[];
+    cues: Map<string, MemberCue>;
+  };
   shows: {
     workspacesLine: boolean;
     streams: boolean;
@@ -48,6 +63,10 @@ export interface BehindPin {
   status: string;
   /** The revision it was verified at. */
   at: string;
+  /** It is done: answering never reopens it. */
+  isDone?: boolean;
+  /** The server's group: one per source revision. */
+  group?: string;
 }
 
 /** The lane of the members no named stream lists. */
@@ -61,11 +80,13 @@ export function memberWorkspace(member: Pick<MilestoneMemberRow, "workspace">, h
 export function milestoneDisclosure(view: MilestoneView, home: string): Disclosure {
   const coordination = view.coordination ?? {};
   const named = coordination.streams ?? [];
+  const standing = standingOf(view);
   if (coordination.shows && coordination.workspaces) {
+    const sources = coordination.sources ?? [];
     return {
       workspaces: coordination.workspaces, shows: coordination.shows,
-      streams: coordination.shows.streams ? named : [], sources: coordination.sources ?? [],
-      checkpointEdges: coordination.checkpointEdges ?? [], behind: [],
+      streams: coordination.shows.streams ? named : [], sources,
+      checkpointEdges: coordination.checkpointEdges ?? [], behind: behindPins(standing.behind, sources), standing,
     };
   }
   const workspaces = [home];
@@ -108,6 +129,7 @@ export function milestoneDisclosure(view: MilestoneView, home: string): Disclosu
     sources,
     checkpointEdges,
     behind,
+    standing,
     shows: {
       workspacesLine: workspaces.length >= 2,
       streams: streams.length >= 2,
@@ -119,8 +141,36 @@ export function milestoneDisclosure(view: MilestoneView, home: string): Disclosu
   };
 }
 
+/** A member's key in the server's per-ticket facts. */
+const memberKey = (workspace: string, identifier: string) => `${workspace}/${identifier}`;
+
+function standingOf(view: MilestoneView): Disclosure["standing"] {
+  const coordination = view.coordination ?? {};
+  return {
+    behind: coordination.behind ?? [],
+    behindLine: coordination.behindLine ?? null,
+    readiness: coordination.readiness ?? null,
+    criteria: coordination.criteria ?? [],
+    cues: new Map((coordination.tickets ?? []).flatMap((ticket) => (ticket.cue ? [[memberKey(ticket.workspace, ticket.identifier), ticket.cue] as const] : []))),
+  };
+}
+
+/** The server's behind groups as pins, one per ticket, each with the source record it moved. */
+function behindPins(groups: readonly BehindGroup[], sources: readonly TrackedSource[]): BehindPin[] {
+  return groups.flatMap((group) => {
+    const source: TrackedSource = sources.find((candidate) => candidate.producer.ref === group.source.ref && (candidate.producer.workspace ?? null) === group.source.workspace)
+      ?? { id: group.source.key, name: group.source.name, producer: { ref: group.source.ref, workspace: group.source.workspace ?? "", title: group.source.name }, consumers: [] };
+    const moved = { ...source, revision: group.revision ?? source.revision, revisedAt: group.revisedAt ?? source.revisedAt };
+    return group.tickets.map((ticket) => ({
+      source: moved, ref: ticket.ref, workspace: ticket.workspace ?? "", title: ticket.title ?? ticket.ref, status: ticket.status ?? "unknown",
+      at: ticket.at ?? ticket.verifiedAt ?? "?", isDone: ticket.isDone, group: group.id,
+    }));
+  });
+}
+
 /** The checkpoints verified with a ticket that is behind its source: to verify again, on the track and on Overview. */
 export function reverifyCheckpoints(disclosure: Disclosure): Set<number> {
+  if (disclosure.standing.criteria.length) return new Set(disclosure.standing.criteria.filter((criterion) => criterion.toReverify).map((criterion) => criterion.position));
   const refs = new Set(disclosure.behind.map((pin) => pin.ref));
   return new Set(disclosure.checkpointEdges.filter((edge) => refs.has(edge.from)).map((edge) => edge.checkpoint));
 }
@@ -209,7 +259,7 @@ export const DIMENSION_NAMES: Record<Dimension, string> = {
 };
 
 /** green for the good end, amber for Behind, May be behind and Re-verify, red for Blocked and Stopped, neutral for the rest. */
-export type VerdictTone = "good" | "warn" | "bad" | "neutral";
+export type VerdictTone = "good" | "warn" | "bad" | "neutral" | "hollow";
 
 export interface Verdict {
   word: string;
@@ -356,6 +406,8 @@ function summarise(tickets: readonly { facts: TicketFacts; cells: Record<Dimensi
  * streams the milestone's work is one row, under its workspace's name.
  */
 export function milestoneReadiness(view: MilestoneView, home: string, disclosure: Disclosure, members: readonly MemberFacts[]): Readiness {
+  const served = disclosure.standing.readiness;
+  if (served) return servedReadiness(served, members);
   const metAt = (position: number) => view.goal.criteria.find((criterion) => criterion.position === position)?.verdict === "met";
   const factsOf = (member: MemberFacts): TicketFacts => ({
     member,
@@ -398,6 +450,51 @@ export function milestoneReadiness(view: MilestoneView, home: string, disclosure
   return { streams, total: { id: "all", label: "All", sub: `${all.length} ${all.length === 1 ? "ticket" : "tickets"}`, workspace: home, cells: summarise(all, integration), tickets: [] } };
 }
 
+/** The server's five cells as the matrix reads them: the word, the figure and the tone (hollow for May be behind). */
+export function cellsOf(readiness: TicketReadiness): Record<Dimension, Verdict> {
+  const cells = {} as Record<Dimension, Verdict>;
+  for (const dimension of DIMENSIONS) {
+    const cell = readiness[dimension];
+    cells[dimension] = { word: cell.verdict, figure: cell.detail, tone: cell.tone };
+  }
+  return cells;
+}
+
+/** Every dimension Unknown: work in a workspace this computer cannot read. */
+function unknownCells(figure: string | null = null): Record<Dimension, Verdict> {
+  const unknown = verdict("Unknown", "neutral", figure);
+  return { execution: unknown, dependencies: unknown, compatibility: unknown, integration: unknown, verification: unknown };
+}
+
+/**
+ * The matrix as the server computed it (DESIGN-SPEC §9.8): a row per stream, each unfolding to its
+ * tickets, and All. The server reads only the work it can open, so a stream whose work is in a
+ * workspace not on this computer reads Unknown, and All says so wherever it cannot be sure.
+ */
+function servedReadiness(served: MilestoneReadinessView, members: readonly MemberFacts[]): Readiness {
+  const titleOf = (workspace: string, identifier: string) => memberIn(members, identifier, workspace)?.title ?? null;
+  const offline = members.filter((member) => member.unavailable);
+  const streams = served.rows.map((row): ReadinessRow => {
+    const away = !row.workspace || (row.tickets.length === 0 && offline.some((member) => member.workspace === row.workspace));
+    return {
+      id: row.id, label: row.name, sub: row.from, workspace: row.workspace, cells: away ? unknownCells() : cellsOf(row.cells),
+      tickets: row.tickets.map((ticket) => ({
+        id: ticket.identifier, label: ticket.identifier, sub: ticket.title ?? titleOf(ticket.workspace, ticket.identifier),
+        workspace: ticket.workspace, cells: cellsOf(ticket.cells), tickets: [],
+      })),
+    };
+  });
+  const n = served.all.count + offline.length;
+  let total = cellsOf(served.all.cells);
+  if (offline.length) {
+    // Some work is unavailable: what it would add is unknown, unless something here already asks for a decision.
+    const sure = (cell: Verdict) => cell.tone === "warn" || cell.tone === "bad";
+    total = Object.fromEntries(DIMENSIONS.map((dimension) => [dimension,
+      dimension === "execution" ? verdict("Unknown", "neutral", "Some work is unavailable") : sure(total[dimension]) ? total[dimension] : verdict("Unknown", "neutral")])) as Record<Dimension, Verdict>;
+  }
+  return { streams, total: { id: "all", label: "All", sub: `${n} ${n === 1 ? "ticket" : "tickets"}`, workspace: "", cells: total, tickets: [] } };
+}
+
 // ---------------------------------------------------------------- checkpoints (§6.5)
 
 export interface CheckpointLine {
@@ -406,6 +503,9 @@ export interface CheckpointLine {
   status: "met" | "reverify" | "unmet";
   /** One evidence line: "Met · APP-531 · ana, Dec 4"; "Waits on APP-44"; "Not marked yet". */
   evidence: string;
+  /** To re-verify: the revision it was verified at, and the source's now. */
+  from?: string;
+  to?: string;
 }
 
 /** An open citation waits for completion. A lapsed or reworded mark needs another judgment. */
@@ -417,8 +517,18 @@ export function checkpointStatus(criterion: GoalCriterion, behind: boolean): Che
 
 export function checkpointLines(view: MilestoneView, disclosure: Disclosure, members: readonly MemberFacts[], dayOf: (iso: string) => string): CheckpointLine[] {
   return view.goal.criteria.map((criterion) => {
+    const served = disclosure.standing.criteria.find((item) => item.position === criterion.position);
+    if (served?.toReverify) {
+      // The server judged it against a revision that has moved (§4.2): Verified at r1. Source is at r2.
+      const moved = /moved (\S+)→(\S+)/.exec(served.why ?? "");
+      return {
+        position: criterion.position, text: criterion.text, status: "reverify" as const,
+        evidence: moved ? `Verified at ${moved[1]}. Source is at ${moved[2]}` : (served.why ?? "Its source moved after it was met"),
+        ...(moved ? { from: moved[1], to: moved[2] } : {}),
+      };
+    }
     // A checkpoint verified with a ticket that is behind its source is to verify again (§7.4).
-    const behind = disclosure.checkpointEdges
+    const behind = disclosure.standing.criteria.length ? undefined : disclosure.checkpointEdges
       .filter((edge) => edge.checkpoint === criterion.position)
       .map((edge) => disclosure.behind.find((pin) => pin.ref === edge.from))
       .find((pin): pin is BehindPin => pin !== undefined);
@@ -453,7 +563,7 @@ export function checkpointLines(view: MilestoneView, disclosure: Disclosure, mem
 
 export interface StreamCard {
   stream: MilestoneStream;
-  members: Array<MemberFacts & { cue: string | null }>;
+  members: Array<MemberFacts & { cue: string | null; tone: MemberCue["tone"] }>;
   done: number;
   total: number;
   next: string | null;
@@ -464,11 +574,27 @@ export function streamCards(disclosure: Disclosure, members: readonly MemberFact
     const rows = stream.members
       .map((identifier) => memberIn(members, identifier, stream.workspace))
       .filter((member): member is MemberFacts => member !== undefined)
-      .map((member) => ({ ...member, cue: memberCue(member, disclosure) }));
+      .map((member) => {
+        const cue = memberCueOf(member, disclosure);
+        return { ...member, cue: cue?.text ?? null, tone: cue?.tone ?? "neutral" };
+      });
     const countable = rows.filter((row) => row.category !== "cancelled");
     const nextHere = next && rows.some((row) => row.identifier === next) ? next : (rows.find((row) => !row.reference && !row.needsAgreement && OPEN(row.category) && row.waitsOn.length === 0)?.identifier ?? null);
     return { stream, members: rows, done: countable.filter((row) => row.category === "done").length, total: countable.length, next: nextHere };
   });
+}
+
+/**
+ * A row's one cue (§4.1.2), by precedence: `behind · r1` (amber), `source · r2 · 1 behind` (the count
+ * amber), `may be behind · v1.20` (hollow ring), `speculative · r1`, `waits on FDS-42`, the holder.
+ * The server's cue when it sent one; else what the page can tell from the sources it has.
+ */
+export function memberCueOf(member: MemberFacts, disclosure: Disclosure): MemberCue | null {
+  const served = disclosure.standing.cues.get(memberKey(member.workspace, member.identifier));
+  // The server's last resort is the status word, which the row's status icon already says: the page's own cue reads better there.
+  if (served && served.text !== member.status) return served;
+  const words = memberCue(member, disclosure);
+  return words ? { text: words, tone: words.startsWith("behind") ? "warn" : "neutral" } : null;
 }
 
 /** At most one cue on a stream card's row: behind its source, the source itself, or what it waits on. */
@@ -496,16 +622,24 @@ export function milestoneBandExtras(disclosure: Disclosure, waiting: readonly Me
     const on = [...new Set(waiting.flatMap((member) => member.waitsOn))];
     cells.push({ id: "waiting", figure: String(waiting.length), label: "Waiting", line: !on.length ? "Needs agreement" : `on ${on.slice(0, 3).join(", ")}${on.length > 3 ? ` and ${on.length - 3} more` : ""}` });
   }
-  if (disclosure.shows.behind) {
+  if (disclosure.shows.behind && disclosure.behind.length > 0) {
     const first = disclosure.behind[0]!;
-    cells.push({ id: "behind-source", figure: String(disclosure.behind.length), label: "Behind source", line: `${first.ref} at ${first.at}`, tone: "warn" });
+    const count = new Set(disclosure.behind.map((pin) => `${pin.workspace}/${pin.ref}`)).size;
+    cells.push({ id: "behind-source", figure: String(count), label: "Behind source", line: disclosure.standing.behindLine ?? `${first.ref} at ${first.at}`, tone: "warn" });
   }
   return cells;
 }
 
 /** The notice strip above the tabs while something is behind its source: one line, and Review opens Readiness. */
 export function behindNotice(disclosure: Disclosure): string | null {
-  if (!disclosure.shows.behind) return null;
+  if (!disclosure.shows.behind || disclosure.behind.length === 0) return null;
+  const groups = disclosure.standing.behind;
+  if (groups.length > 0) {
+    const first = groups[0]!;
+    const count = groups.reduce((sum, group) => sum + group.behindCount, 0);
+    const moved = groups.length === 1 ? `${first.source.name} moved to ${first.revision}` : `${groups.length} sources moved`;
+    return `${moved}. ${count} ${count === 1 ? "ticket is" : "tickets are"} behind ${groups.length === 1 ? "it" : "them"}.`;
+  }
   const sources = [...new Map(disclosure.behind.map((pin) => [pin.source.id, pin.source])).values()];
   const source = sources[0]!;
   const count = disclosure.behind.length;

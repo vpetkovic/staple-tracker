@@ -19,7 +19,7 @@ import {
   gateCalls,
   overflowItems,
   plainRefusal,
-  primaryItem,
+  primaryItem as primaryOrNone,
   rekindReason,
   queueAheadOf,
   statusChoices,
@@ -27,9 +27,13 @@ import {
   statusSentence,
   toRequest,
   type ActionContext,
+  type ActionItem,
   type SentenceInput,
   type WriteCall,
 } from "./plain-actions";
+/** None of these contexts is done and behind its source, so each has a primary. */
+const primaryItem = (context: ActionContext): ActionItem => primaryOrNone(context)!;
+
 
 const noop = () => {};
 

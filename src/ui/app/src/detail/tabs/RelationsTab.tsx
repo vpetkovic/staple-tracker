@@ -419,7 +419,7 @@ function Summary({ detail, graph, links }: { detail: IssueDetail; links?: Connec
   const [primary, ...rest] = stats.filter(stat => stat.key !== "children" &&
     !(stat.key === "blocks" && usedBy && !detail.blocks.length && !links?.outgoing.some(link => link.type === "blocks")));
   if (!primary) return null;
-  const waiting = detail.coordination?.dependencies === "Waiting" && detail.coordination.contracts.length && !detail.issue.checkoutAgent;
+  const waiting = detail.coordination?.dependencies === "Waiting" && detail.coordination.contracts?.length && !detail.issue.checkoutAgent;
   const lead = waiting ? { blocked: true, text: primary.blocked
     ? primary.text + " and a contract agreement" : "Waiting for a contract agreement" } : primary;
   const LeadIcon = lead.blocked ? OctagonAlert : CircleCheck;

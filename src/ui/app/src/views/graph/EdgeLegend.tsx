@@ -2,7 +2,7 @@
  * THE GRAPH'S LEGEND, in the unified workflow's grammar (design/web-ui.md, Graph).
  *
  * It lists only what is on the canvas: the edge kinds present, Behind its source when an edge
- * is, Planned when a planned row is, and Outside this feature (or milestone) when an outside node
+ * is, May be behind (a dashed pill) when a source has a draft past a line, Planned when a planned row is, and Outside this feature (or milestone) when an outside node
  * is. A canvas of Blocks edges alone keeps the two lines Tasks › Graph always had: what the
  * picture means in one sentence, then the line style in plain words.
  */
@@ -22,6 +22,8 @@ export const EDGE_KIND_LABELS: ReadonlyArray<{ kind: GraphEdgeKind; label: strin
 export interface LegendFacts {
   kinds: ReadonlySet<GraphEdgeKind>;
   behind: boolean;
+  /** A line whose source has a draft past it: May be behind, a dashed neutral pill. */
+  mayBeBehind?: boolean;
   planned: boolean;
   outside: boolean;
 }
@@ -32,6 +34,7 @@ export function legendFacts(nodes: readonly CanvasNode[], links: readonly Canvas
   return {
     kinds,
     behind: links.some((link) => link.behind),
+    mayBeBehind: links.some((link) => link.draft),
     planned: tasks.some((task) => task.planned),
     outside: tasks.some((task) => task.outside),
   };
@@ -74,6 +77,13 @@ export function EdgeLegend({
           <li className="flex items-center gap-1.5 text-[var(--plain-tight-fg)]" data-legend-kind="behind">
             <Swatch kind="blocks" behind />
             Behind its source
+          </li>
+        ) : null}
+        {facts.mayBeBehind ? (
+          <li className="flex items-center gap-1.5" data-legend-kind="may-be-behind">
+            <span aria-hidden className="rev" data-state="may_be_behind">draft</span>
+            May be behind
+            <span className="text-text-tertiary">a draft, not released</span>
           </li>
         ) : null}
         {facts.planned ? (

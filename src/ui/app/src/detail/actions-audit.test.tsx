@@ -29,7 +29,10 @@ import { setClock } from "../../../../core/types.ts";
 import { initWorkspace } from "../../../../core/workspace.ts";
 import { startUiServer } from "../../../server.ts";
 import { actionContextOf } from "./IssueActions";
-import { overflowItems, primaryItem, queueAheadOf, statusItems, toRequest, type ActionContext, type ActionItem, type StatusItem, type WriteCall } from "./plain-actions";
+import { overflowItems, primaryItem as primaryOrNone, queueAheadOf, statusItems, toRequest, type ActionContext, type ActionItem, type StatusItem, type WriteCall } from "./plain-actions";
+/** None of these contexts is done and behind its source, so each has a primary. */
+const primaryItem = (context: ActionContext): ActionItem => primaryOrNone(context)!;
+
 
 type Store = ReturnType<typeof initWorkspace>["store"];
 

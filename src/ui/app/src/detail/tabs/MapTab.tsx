@@ -154,7 +154,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
             },
             usedBy: (ws, id) => {
               const source = usage.get(id);
-              return source?.producer.workspace === ws && <UsedBy source={source} />;
+              return source?.producer.workspace === ws && <UsedBy source={source} compact />;
             },
           } : null}>
             <MapCanvas graph={resource.data} lanes={lanes} canRelate={labEnabled(session.labs, "coordination", workspace)} />

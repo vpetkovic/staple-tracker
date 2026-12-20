@@ -90,7 +90,7 @@ export function milestonePage(store: WorkspaceStore, view: MilestoneListRow | Mi
       agreement: fact?.state ?? "unavailable", usedBy: consumers.length, incomplete: index.incomplete || !fact,
       consumers: rows,
       ...(standingOf && {
-        kind: standingOf.kind, revision: standingOf.revision ?? undefined, revisedAt: standingOf.revisedAt,
+        kind: standingOf.kind, tracks: fact?.source?.definition ?? null, revision: standingOf.revision ?? undefined, revisedAt: standingOf.revisedAt,
         verdict: standingOf.verdict, state: standingOf.state, draft: standingOf.draft, draftCount: standingOf.draftCount,
         lastFetchAt: standingOf.lastFetchAt, behindCount: count("behind"), mayBeBehindCount: count("may_be_behind"),
         outsideBehind: rows.filter(row => row.outside && "state" in row && row.state === "behind").length,

@@ -331,9 +331,9 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
       <Band cells={band} />
       <SourceCard detail={detail} className="mx-4 md:mx-6" />
       {notice && active !== "readiness" && tabs.some((entry) => entry.id === "readiness") ? (
-        <div role="status" className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] px-3 py-1.5 text-label md:mx-6" data-record-notice="behind-source">
-          <AlertTriangle aria-hidden className="size-4 shrink-0 text-[var(--plain-tight-fg)]" />
-          <span className="min-w-0 flex-1 truncate">{notice}</span>
+        <div role="status" className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-[var(--warn-ground-border)] bg-[var(--warn-ground)] px-3 py-1.5 text-label text-[var(--plain-tight-fg)] md:mx-6" data-record-notice="behind-source">
+          <AlertTriangle aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate" title={notice}>{notice}</span>
           <Button variant="outline" size="sm" className={cn("h-7 min-h-0 px-2 text-label", BUTTON_TAP)} onClick={() => selectTab("readiness")} data-record-notice-review="">
             Review
           </Button>

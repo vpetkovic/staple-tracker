@@ -38,6 +38,8 @@ export interface AttentionHandlers {
   link?: (row: AttentionRow) => void;
   resolve: (row: AttentionRow, take: "local" | "remote") => void;
   dismiss: (row: AttentionRow) => void;
+  /** An answer was recorded under a grouped row: the list re-reads. */
+  answered?: () => void;
 }
 
 export interface AttentionState {
@@ -122,6 +124,7 @@ export function useAttention(): AttentionState {
         session.openRun(go.runId);
       }
     },
+    answered: () => session.refresh(),
     resolve: (row, take) =>
       void write(row.key, () => resolveCloudConflict({ ws: row.workspace, id: row.conflictId!, take, actor: personActor() })),
     dismiss: (row) =>

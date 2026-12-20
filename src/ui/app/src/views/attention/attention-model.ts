@@ -48,6 +48,10 @@ export type AttentionGo =
 export function attentionGo(row: AttentionRow): AttentionGo | null {
   if (row.action.verb === "inspect" && row.runId) return { to: "run", workspace: row.workspace, runId: row.runId };
   if (row.action.verb === "resolve" && row.conflictId) return { to: "resolve", workspace: row.workspace, conflictId: row.conflictId };
+  // A grouped row's subject is its source, often in another workspace: it opens the first ticket on it,
+  // whose drawer carries the answers.
+  const first = row.children?.[0];
+  if (first) return { to: "issue", workspace: first.workspace ?? row.workspace, ref: first.identifier };
   return row.ref ? { to: "issue", workspace: row.workspace, ref: row.ref } : null;
 }
 

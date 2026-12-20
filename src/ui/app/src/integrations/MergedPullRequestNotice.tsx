@@ -43,7 +43,7 @@ export function MergedPullRequestNotice({
   const offer = mergedOffer(detail, ctx);
   if (!offer) return null;
   // When the primary action already is Mark done, the line points at it instead of drawing a second one.
-  const primaryIsDone = primaryItem(ctx).id === "done";
+  const primaryIsDone = primaryItem(ctx)?.id === "done";
   const keys = offer.merged.map((link) => link.resource.key.slice(link.resource.key.lastIndexOf("#")));
   const sentence = offer.merged.length === 1 ? `Pull request ${keys[0]} merged.` : `Pull requests ${keys.join(", ")} merged.`;
   return (

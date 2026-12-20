@@ -1140,6 +1140,39 @@ export const saveSource = (target: {
   method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(target),
 });
 
+/**
+ * An answer to a source revision (I-STA-9 §4.10): Verify at rN with evidence, or Not affected
+ * with a reason. `expected` is the revision the person reviewed: a source that moved since is
+ * refused (`revision_conflict`, "… moved to r3 while you were reviewing. Nothing was recorded.").
+ * A done ticket stays done. `source` is the source's ticket, `<workspace>:<ref>` from elsewhere.
+ */
+export interface SourceAnswer {
+  ws: string;
+  source: string;
+  expected?: string;
+  consumer: string;
+  workspace?: string;
+  kind: "verify" | "not_affected";
+  evidence?: string[];
+  note?: string;
+  reason?: string;
+  actor?: string;
+}
+
+export type SourceVerdictRecord = import("../../../../core/source-verdicts.js").SourceVerdict;
+export type SourceAnswerResult =
+  | { status: "recorded" | "replayed"; verdict: SourceVerdictRecord }
+  | { status: "already_decided"; existing: SourceVerdictRecord };
+
+export const answerSource = (answer: SourceAnswer) => postJson<SourceAnswerResult>("/api/sources/answer", answer);
+
+export const verifySource = (answer: Omit<SourceAnswer, "kind" | "reason">) =>
+  postJson<SourceAnswerResult>("/api/sources/verify", { ...answer, kind: "verify" });
+
+/** Raise a manual source's revision by hand, with a note (`staple source bump`). */
+export const bumpSource = (target: { ws: string; ref: string; message: string; actor?: string }) =>
+  postJson<{ identifier: string; number: number; at: string; actor: string; message: string }>("/api/sources/bump", target);
+
 export const markCheckpoint = (target: {
   ws: string; ref: string; actor?: string; position: number; criterionId: string;
   verdict: "met" | "unknown"; evidence: string[]; note: string;

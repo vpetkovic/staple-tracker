@@ -85,6 +85,10 @@ export interface CanvasLink {
   planned?: true;
   /** One edge it stands for is behind its source. */
   behind?: { at: string; source: string };
+  /** One edge it stands for may be behind: a dashed neutral pill (`v1.20 → v1.21 draft`). */
+  draft?: string;
+  /** A lone current contract line's revision (`r2`). */
+  revision?: string;
 }
 
 /** The canvas, derived once. Every field is a pure function of the same four inputs. */
@@ -111,15 +115,19 @@ export interface CanvasShape {
  * planned when all are, behind when one is. Nothing when none of them carried a kind, so the
  * whole graph's arrows stay exactly what they were.
  */
-function linkGrammar(edges: readonly CanvasEdge[]): Pick<CanvasLink, "kind" | "planned" | "behind"> {
+function linkGrammar(edges: readonly CanvasEdge[]): Pick<CanvasLink, "kind" | "planned" | "behind" | "draft" | "revision"> {
   const kinds = new Set(edges.map((edge) => edge.kind));
   if (kinds.size === 1 && kinds.has(undefined)) return {};
   const kind = kinds.size === 1 ? [...kinds][0] : "blocks";
   const behind = edges.find((edge) => edge.behind)?.behind;
+  const draft = edges.find((edge) => edge.draft)?.draft;
+  const revision = edges.length === 1 ? edges[0]!.revision : undefined;
   return {
     kind: kind ?? "blocks",
     ...(edges.every((edge) => edge.planned) ? { planned: true as const } : {}),
     ...(behind ? { behind } : {}),
+    ...(!behind && draft ? { draft } : {}),
+    ...(!behind && !draft && revision ? { revision } : {}),
   };
 }
 
@@ -407,11 +415,16 @@ export function canvasFlowEdges(
   });
 }
 
-/** The pill on an arrow, in the grammar: `r1 → r2` behind, `×3` several, `hidden` through hidden work. */
-export function edgePill(link: Pick<CanvasLink, "derived" | "count" | "behind">): string | undefined {
+/**
+ * The pill on an arrow, in the grammar: `r1 → r2` behind, `v1.20 → v1.21 draft` may be behind,
+ * `hidden` through hidden work, `×3` several, `r2` a current contract.
+ */
+export function edgePill(link: Pick<CanvasLink, "derived" | "count" | "behind"> & Partial<Pick<CanvasLink, "draft" | "revision">>): string | undefined {
   if (link.behind) return `${link.behind.at} → ${link.behind.source}`;
+  if (link.draft) return link.draft;
   if (link.derived) return "hidden";
-  return link.count > 1 ? `×${link.count}` : undefined;
+  if (link.count > 1) return `×${link.count}`;
+  return link.revision;
 }
 
 /**
@@ -432,16 +445,21 @@ function unifiedFlowEdges(links: readonly CanvasLink[], emphasis: Emphasis | nul
       source: from,
       target: to,
       type: "smoothstep",
-      className: ["staple-rf-edge", "grammar", `kind-${kind}`, link.behind ? "behind" : "", link.planned ? "planned" : "", emphasis ? (lit ? "lineage" : "dim") : ""]
+      className: ["staple-rf-edge", "grammar", `kind-${kind}`, link.behind ? "behind" : "", link.draft ? "may-be-behind" : "", link.planned ? "planned" : "", emphasis ? (lit ? "lineage" : "dim") : ""]
         .filter(Boolean)
         .join(" "),
       data: { kind },
       label: edgePill(link),
       labelShowBg: true,
       labelBgPadding: [4, 1] as [number, number],
-      labelBgBorderRadius: 4,
-      labelBgStyle: { fill: "var(--surface-raised, var(--card))", stroke: "var(--border)" },
-      labelStyle: { fill: link.behind ? "var(--plain-tight-fg)" : "var(--text-secondary, var(--muted-foreground))", fontSize: 10 },
+      labelBgBorderRadius: 8,
+      // The revision pill (§3.2): amber border and text behind; neutral text on a dashed border may be behind.
+      labelBgStyle: {
+        fill: "var(--surface-raised, var(--card))",
+        stroke: link.behind ? "var(--plain-tight-fg)" : link.draft ? "var(--text-tertiary)" : "var(--border)",
+        ...(link.draft ? { strokeDasharray: "3 2" } : {}),
+      },
+      labelStyle: { fill: link.behind ? "var(--plain-tight-fg)" : "var(--text-secondary, var(--muted-foreground))", fontSize: 10, fontFamily: link.behind || link.draft || link.revision ? "var(--font-mono)" : undefined },
       markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
       zIndex: 1,
     };

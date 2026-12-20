@@ -1,4 +1,8 @@
-import { Circle, CircleCheck, FileCode2, GitPullRequest, NotebookPen, Tags } from "lucide-react";
+import { FileCode2, GitPullRequest, NotebookPen, Tags } from "lucide-react";
+import { Rev, toneOfWords, VerdictDot } from "@/components/coordination/standing";
+import { StatusIcon } from "@/components/task-list";
+import { statusCategory } from "@/lib/settings";
+import { dayLabel } from "@/views/plan/plan-model";
 import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -7,11 +11,11 @@ import { Label } from "@/components/ui/label";
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
 import { Textarea } from "@/components/ui/textarea";
 import { repositoryName } from "../../../../core/repository-name.js";
-import { detectSource, getSourceRepositories, saveSource } from "@/lib/api";
+import { bumpSource, detectSource, getSourceRepositories, saveSource } from "@/lib/api";
 import { labEnabled } from "@/lib/labs";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
-import type { IssueDetail, ProducerView, SourceDefinition } from "@/lib/types";
+import type { IssueDetail, ProducerStandingView, ProducerView, SourceDefinition } from "@/lib/types";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
 import { RelativeTime } from "./parts/RelativeTime";
@@ -52,10 +56,12 @@ export function SourceCard({ detail, className }: { detail: IssueDetail; classNa
   const { producer, contractHolds = [] } = detail;
   if (!unified) return null;
   const show = producer && hasCard(producer);
+  const revokedNotice = detail.coordination?.notices?.some(notice => notice.kind === "agreement_revoked") ?? false;
   if (!show && !contractHolds.length) return null;
   return (
     <div className={cn("mt-4 min-w-0 space-y-2 text-label break-words", className)}>
-      {contractHolds.map(hold => (
+      {/* A revoked or cancelled agreement on a claimed ticket is a notice card already (CoordinationNotices). */}
+      {contractHolds.filter(hold => !revokedNotice || (hold.state !== "revoked" && hold.state !== "cancelled")).map(hold => (
         <section key={hold.workspace + "/" + hold.producer} className="rounded-lg border bg-surface-hover p-3">
           <strong>{hold.state === "cancelled" ? "Its source’s ticket was cancelled" :
             hold.state === "revoked" ? "Its contract is no longer agreed" : "Contract pending"}</strong>
@@ -73,15 +79,20 @@ function OpenTicket({ workspace, identifier }: { workspace: string; identifier: 
   return <Button size="xs" variant="link" className="px-0" onClick={() => session.open(workspace, identifier)}>Open {identifier}</Button>;
 }
 
-function Producer({ detail, view }: Props) {
+function Producer({ detail, view }: { detail: IssueDetail; view: ProducerStandingView }) {
   const session = useSession();
   const [dialog, setDialog] = useState<{ mode: Mode; view: ProducerView } | null>(null);
+  const [raising, setRaising] = useState(false);
   const { source, usedBy, state } = view;
   const def = source?.definition;
   const Icon = def ? kinds[def.kind].icon : FileCode2;
   const locked = !labEnabled(session.labs, "coordination", detail.workspace) ||
     view.unsupported || view.contested || state === "cancelled" || state === "unknown_status";
   const waits = usedBy.filter(pending).length;
+  const behind = view.behindCount ?? usedBy.filter(item => item.state === "behind").length;
+  const current = view.currentCount ?? usedBy.filter(item => item.state === "current").length;
+  const maybe = view.mayBeBehindCount ?? 0;
+  const summary = [behind && `${behind} behind`, maybe && `${maybe} may be behind`, current && `${current} current`].filter(Boolean) as string[];
   return (
     <section data-source-card="" aria-label="Source" className="min-w-0 rounded-lg border bg-card">
       <div className="space-y-3 p-3">
@@ -92,6 +103,7 @@ function Producer({ detail, view }: Props) {
             {{ agreed: "Agreed", pending: "Not agreed yet", cancelled: "Cancelled", revoked: "Revoked", conflict: "Sync conflict", unknown: "Unknown source", unknown_status: "Unknown ticket status" }[state]}
           </span>
           {!locked && <div className="ml-auto flex flex-wrap gap-1">
+            {def?.kind === "manual" && state === "agreed" && <Button variant="ghost" size="sm" aria-pressed={raising} onClick={() => setRaising(!raising)} data-raise-revision="">Raise revision</Button>}
             {def && <Button variant="ghost" size="sm" onClick={() => setDialog({ mode: "set", view })}>Update source</Button>}
             {state === "agreed"
               ? <Button variant="ghost" size="sm" onClick={() => setDialog({ mode: "revoke", view })}>Revoke</Button>
@@ -99,29 +111,132 @@ function Producer({ detail, view }: Props) {
           </div>}
         </div>
         {view.contested && <p>Resolve the source sync conflict before editing this agreement.</p>}
-        {def && <div className="grid gap-2 text-caption text-text-secondary">
-          {source?.agreement && <div>Agreed by {source.agreement.by} · <RelativeTime iso={source.agreement.at} inSentence /></div>}
-          {source?.revocation && <div>Revoked by {source.revocation.by} · <RelativeTime iso={source.revocation.at} inSentence /> · {source.revocation.reason}</div>}
-          <div>Tracks {kinds[def.kind].label}
-            {"repository" in def && <span className="font-mono"> · {def.repository} · {def.kind === "paths" ? def.paths.join(", ") : [def.pattern, def.nextRelease].filter(Boolean).join(" · ")}</span>}
+        {raising && def?.kind === "manual" && <RaiseRevision detail={detail} next={nextManual(view.revision)} close={() => setRaising(false)} />}
+        {def && <dl className="m-0 grid gap-x-6 gap-y-2 text-caption sm:grid-cols-[auto_auto_minmax(0,1fr)]" data-source-facts="">
+          {source?.agreement && <div className="min-w-0">
+            <dt className="text-text-tertiary">Agreed</dt>{" "}
+            <dd className="m-0 text-text-secondary">by {source.agreement.by} · <RelativeTime iso={source.agreement.at} inSentence /></dd>
+          </div>}
+          {source?.revocation && <div className="min-w-0">
+            <dt className="text-text-tertiary">Revoked</dt>{" "}
+            <dd className="m-0 text-text-secondary">by {source.revocation.by} · <RelativeTime iso={source.revocation.at} inSentence /> · {source.revocation.reason}</dd>
+          </div>}
+          {view.revision !== undefined && <div className="min-w-0" data-source-now="">
+            <dt className="text-text-tertiary">Now</dt>{" "}
+            <dd className="m-0 flex flex-wrap items-center gap-1.5 text-text-secondary">
+              {view.revision ? <Rev pill={{ state: "current", text: view.revision }} /> : <span>{view.verdict?.detail ?? "no revision yet"}</span>}
+              {view.commit ? <span className="font-mono">{view.commit.slice(0, 7)}</span> : null}
+              {view.revisedAt ? <span>{revisedWord(def.kind)} {day(view.revisedAt)}</span> : null}
+              {view.draft && view.draft.count > 0 ? <span className="flex items-center gap-1"><VerdictDot tone="hollow" />{view.draft.label}</span> : null}
+              {view.lastFetchAt ? <span className="text-text-tertiary" title={view.lastFetchAt}>as of the last fetch, {day(view.lastFetchAt)}</span> : null}
+            </dd>
+          </div>}
+          <div className="min-w-0">
+            <dt className="text-text-tertiary">Tracks</dt>{" "}
+            <dd className="m-0 text-text-secondary">{kinds[def.kind].label}
+              {"repository" in def && <span className="block font-mono break-all">{def.repository}{def.kind === "paths" ? def.paths.map(path => <span key={path} className="block">{path}</span>) : <span className="block">{[def.pattern, def.nextRelease].filter(Boolean).join(" · ")}</span>}</span>}
+            </dd>
           </div>
-        </div>}
-        {state !== "agreed" && waits > 0 && <div>{waits === 1 ? "1 ticket waits" : waits + " tickets wait"} on this agreement.</div>}
+        </dl>}
+        {state !== "agreed" && waits > 0 && <div>Not agreed yet. {waits === 1 ? "1 ticket waits" : waits + " tickets wait"} on this agreement.</div>}
       </div>
-      <div className="border-t p-3">
-        <strong className="font-medium">Used by {usedBy.length}</strong>
+      <div className="border-t p-3" data-source-used-by="">
+        <div className="flex items-baseline gap-2">
+          <strong className="font-medium">Used by {usedBy.length}</strong>
+          {summary.length ? <span className="text-caption text-text-secondary">
+            {summary.map((part, index) => <span key={part} className={index === 0 && behind ? "text-[var(--plain-tight-fg)]" : undefined}>{index > 0 ? " · " : ""}{part}</span>)}
+          </span> : null}
+        </div>
         {usedBy.map(item => (
-          <button key={item.workspace + item.issueId} className="focus-ring flex min-h-9 w-full items-center gap-2 text-left hover:underline"
+          <button key={item.workspace + item.issueId} className="focus-ring flex min-h-9 w-full flex-wrap items-center gap-x-2 gap-y-0.5 py-1 text-left hover:underline" data-source-user={item.identifier} data-state={item.state ?? "current"}
             onClick={() => session.open(item.workspace, item.identifier)}>
-            {item.category === "done" ? <CircleCheck className="size-4 shrink-0" /> : <Circle className="size-4 shrink-0" />}
+            <StatusIcon status={item.status} category={statusCategory(item.status)} className="shrink-0" />
             <span className="font-mono text-caption">{item.identifier}</span>
-            <span className="min-w-0 flex-1 truncate">{item.title}</span>
+            <span className="min-w-24 flex-1 basis-24 truncate">{item.title}</span>
             <span className="max-w-24 truncate text-caption text-text-secondary">{item.workspace}</span>
-            <span className="max-w-24 truncate text-caption">{item.claimedBy ?? item.status}</span>
+            {item.pill ? <Rev pill={item.pill} /> : null}
+            {item.compatibility
+              ? <span className="flex shrink-0 items-center gap-1 text-caption text-text-secondary"><VerdictDot tone={toneOfWords(item.compatibility)} />{item.compatibility.split(" · ")[0]}</span>
+              : <span className="max-w-24 truncate text-caption">{item.claimedBy ?? item.status}</span>}
           </button>
         ))}
       </div>
       {!locked && dialog && <SourceDialog {...dialog} detail={detail} close={() => setDialog(null)} />}
+    </section>
+  );
+}
+
+const day = (iso: string) => dayLabel(iso.slice(0, 10), false);
+
+/** How a revision arrived, by kind: `merged Dec 8`, `tagged Dec 8`, `raised Dec 8`. */
+function revisedWord(kind: SourceDefinition["kind"]): string {
+  return kind === "tags" ? "tagged" : kind === "manual" ? "raised" : "merged";
+}
+
+/** The revision a manual raise makes: r1 after none, r3 after r2. */
+export function nextManual(revision: string | null | undefined): string {
+  const n = revision ? Number(/^r(\d+)$/.exec(revision)?.[1] ?? 0) : 0;
+  return `r${n + 1}`;
+}
+
+/**
+ * Raise revision, on a manual source: a short note and it becomes the next revision. Every ticket
+ * that uses it at an older one is then behind it, and asked to check again.
+ */
+function RaiseRevision({ detail, next, close }: { detail: IssueDetail; next: string; close: () => void }) {
+  const session = useSession();
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || !note.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await bumpSource({ ws: detail.workspace, ref: detail.issue.id, message: note.trim(), actor: personActor() });
+      session.refresh();
+      close();
+    } catch (failure) {
+      setError(describeRefusal(failure).message);
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="flex flex-col gap-2 rounded-md border bg-surface-sunken p-2.5" onSubmit={save} data-raise-revision-form=""
+      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(); } }}>
+      <Label htmlFor={detail.issue.id + "-raise"} className="text-label">Raise to {next}</Label>
+      <Input id={detail.issue.id + "-raise"} autoFocus value={note} onChange={event => setNote(event.target.value)} placeholder="What changed" className="h-8 min-h-0 text-base md:text-body" />
+      {error && <p role="alert" className="m-0 text-caption text-destructive">{error}</p>}
+      <div className="flex gap-1.5">
+        <Button type="submit" size="sm" disabled={busy || !note.trim()}>Raise to {next}</Button>
+        <Button type="button" variant="ghost" size="sm" onClick={close} disabled={busy}>Cancel</Button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * The Details tab of a source (§4.6 C): its revisions, newest first. The pill, the commit, the
+ * day, how it arrived, and its note.
+ */
+export function SourceRevisions({ detail }: { detail: IssueDetail }) {
+  const history = detail.producer?.history ?? [];
+  if (!history.length) return null;
+  return (
+    <section aria-label="Revisions" className="mt-8" data-source-revisions="">
+      <h3 className="m-0 mb-2 flex items-baseline gap-1.5 text-label font-semibold">Revisions <span className="font-normal text-text-tertiary tabular-nums">{history.length}</span></h3>
+      <ul className="m-0 list-none divide-y overflow-hidden rounded-lg border p-0">
+        {history.map((entry, index) => (
+          <li key={entry.label + index} className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1.5 text-label" data-source-revision={entry.label}>
+            <Rev pill={{ state: "current", text: entry.label }} />
+            {entry.commit ? <span className="font-mono text-caption text-text-tertiary">{entry.commit.slice(0, 7)}</span> : null}
+            {entry.at ? <span className="text-text-secondary">{day(entry.at)}</span> : null}
+            <span className="text-text-secondary">{entry.prNumber ? `merged in #${entry.prNumber}` : entry.message ?? (index === history.length - 1 ? "first revision" : "")}</span>
+            {entry.actor ? <span className="ms-auto text-caption text-text-tertiary">{entry.actor}</span> : null}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

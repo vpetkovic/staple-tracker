@@ -14,6 +14,9 @@
 import {
   Link2, ExternalLink,
   ArrowLeftRight,
+  FileX,
+  GitCompareArrows,
+  ScanSearch,
   ArrowUpRight,
   Bot,
   ChevronDown,
@@ -26,13 +29,17 @@ import {
 } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { ProviderMark } from "@/integrations/parts";
+import { AnswerButtons } from "@/components/coordination/SourceAnswerForm";
+import { Rev } from "@/components/coordination/standing";
+import { StatusIcon } from "@/components/task-list";
+import { statusCategory } from "@/lib/settings";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { formatAgo } from "@/lib/claim";
 import type { AttentionRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { type AttentionSection, ageText, attentionGo, rowSubject } from "./attention-model";
-import { type AttentionVerb, actionWord, conflictValue, oldestAge, stageWords, subjectCell, unblockTodo } from "./inbox-model";
+import { type AttentionVerb, actionWord, conflictValue, oldestAge, stageWords, subRows, subjectCell, unblockTodo, unfolds } from "./inbox-model";
 import type { AttentionHandlers } from "./use-attention";
 
 const SECTION_GLYPH: Record<AttentionVerb, LucideIcon> = {
@@ -41,6 +48,13 @@ const SECTION_GLYPH: Record<AttentionVerb, LucideIcon> = {
   open: ArrowUpRight,
   inspect: Bot,
   resolve: ArrowLeftRight,
+  assess: ScanSearch,
+};
+
+/** A kind whose glyph says more than its verb's (I-STA-9 §4.13). Any other kind wears its verb's. */
+const KIND_GLYPH: Record<string, LucideIcon> = {
+  behind_source: GitCompareArrows,
+  agreement_revoked: FileX,
 };
 
 /** A section: its sticky header folds it, and a folded section draws no rows. */
@@ -55,7 +69,8 @@ export function InboxSection({
   onToggle: () => void;
   children: ReactNode;
 }) {
-  const Glyph = SECTION_GLYPH[section.rows[0]!.action.verb] ?? ArrowUpRight;
+  const first = section.rows[0]!;
+  const Glyph = KIND_GLYPH[first.kind] ?? SECTION_GLYPH[first.action.verb] ?? ArrowUpRight;
   return (
     <section aria-label={section.label} data-attention-section={section.kind}>
       <h2 className="sticky top-0 z-[2] m-0">
@@ -88,7 +103,7 @@ export function actOnRow(
   onExpand: (open: boolean) => void,
 ): void {
   if (state.busy || (!row.incoming && attentionGo(row) === null)) return;
-  if (row.action.verb === "resolve") onExpand(!state.expanded);
+  if (row.action.verb === "resolve" || unfolds(row)) onExpand(!state.expanded);
   else handlers.act(row);
 }
 
@@ -129,6 +144,7 @@ export function InboxRow({
   const named = subject ? `${subject} ${row.title}` : row.title;
   const verb = row.action.verb;
   const resolves = verb === "resolve";
+  const grouped = unfolds(row);
   const todo = unblockTodo(row);
   const tabIndex = active ? 0 : -1;
   // A row that names nothing to open is not actionable at all. A busy row keeps its buttons
@@ -143,13 +159,15 @@ export function InboxRow({
       tabIndex={tabIndex}
       aria-current={selected ? "true" : undefined}
       aria-busy={busy || undefined}
+      aria-expanded={grouped ? expanded : undefined}
+      aria-controls={grouped && expanded ? conflictId : undefined}
       data-attention-row={row.key}
       data-attention-kind={row.kind}
       // Where the drawer returns focus when it closes (detail/focus-return.ts).
       data-identifier={row.ref ?? undefined}
       onClick={(event) => {
         // The buttons and the conflict's own buttons do their own thing.
-        if ((event.target as HTMLElement).closest("button, a, [data-attention-conflict]")) return;
+        if ((event.target as HTMLElement).closest("button, a, input, form, [data-attention-conflict], [data-attention-children]")) return;
         actOnRow(row, { busy, expanded }, handlers, onExpand);
       }}
       className={cn(
@@ -281,6 +299,9 @@ export function InboxRow({
           <X aria-hidden className="size-3.5" />
         </button>
       ) : null}
+      {grouped && expanded ? (
+        <ChildrenInPlace id={conflictId} row={row} tabIndex={tabIndex} handlers={handlers} />
+      ) : null}
       {resolves && expanded ? (
         <ConflictInPlace
           id={conflictId}
@@ -354,6 +375,52 @@ function RowAction({
     >
       {content}
     </button>
+  );
+}
+
+/**
+ * A row that stands for several tickets, opened in place (I-STA-9 §4.13): one 36px sub-row per
+ * ticket (status, reference, title, its pill) with the answers as small text buttons, eight at
+ * most, then `and N more`. An answer is a short form in place; the row leaves once every ticket
+ * on it has one. The sub-rows' buttons join the tab order only while the row is the active one.
+ */
+function ChildrenInPlace({ id, row, tabIndex, handlers }: { id: string; row: AttentionRow; tabIndex: number; handlers: AttentionHandlers }) {
+  const { shown, more } = subRows(row.children);
+  const behind = row.kind === "behind_source";
+  return (
+    <div
+      id={id}
+      role="group"
+      aria-label={`Tickets on ${row.title}`}
+      data-attention-children=""
+      className="col-[2/-1] row-start-4 flex cursor-default flex-col pt-1.5 pb-1 text-label @min-[860px]/inbox:col-[3/-1] @min-[860px]/inbox:row-auto @min-[860px]/inbox:pt-0 @min-[860px]/inbox:pb-2"
+    >
+      {shown.map((child) => (
+        <div key={`${child.workspace}/${child.issueId}`} className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1 py-1" data-attention-child={child.identifier} data-state={child.pillState}>
+          {child.status ? <StatusIcon status={child.status} category={statusCategory(child.status)} className="shrink-0" /> : null}
+          <span className="shrink-0 font-mono text-caption text-text-tertiary">{child.identifier}</span>
+          <span className="min-w-0 flex-1 truncate text-foreground">{child.title ?? child.identifier}</span>
+          {behind && child.fromRevision && child.toRevision ? <Rev pill={{ state: child.pillState, text: `${child.fromRevision} → ${child.toRevision}` }} /> : null}
+          {!behind && child.claimedBy ? <span className="shrink-0 text-caption text-text-secondary">{child.claimedBy} keeps its claim</span> : null}
+          {behind && row.ref ? (
+            <AnswerButtons
+              size="xs"
+              tabIndex={tabIndex}
+              className="w-full items-end @min-[860px]/inbox:w-auto"
+              formClassName="w-full max-w-md self-stretch"
+              target={{
+                ws: child.workspace ?? row.workspace,
+                source: { ref: row.ref, workspace: null, name: row.title },
+                revision: child.toRevision,
+                consumer: { ref: child.identifier, workspace: child.workspace, isDone: child.isDone },
+              }}
+              onSaved={() => handlers.answered?.()}
+            />
+          ) : null}
+        </div>
+      ))}
+      {more > 0 ? <p className="m-0 py-1 text-caption text-text-secondary">and {more} more</p> : null}
+    </div>
   );
 }
 

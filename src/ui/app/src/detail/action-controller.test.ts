@@ -8,7 +8,10 @@ import type { StatusCategory } from "@/lib/types";
 import { createActionController, gateHandlers, overflowEntries, primaryEntry, resolveActor, statusEntries, type ControllerDeps, type Names } from "./action-controller";
 import { claim, detail, issue } from "./detail-fixture";
 import { actionContextOf } from "./IssueActions";
-import { SIGN, overflowItems, primaryItem, statusItems, toRequest, type ActionContext, type WriteCall } from "./plain-actions";
+import { SIGN, overflowItems, primaryItem as primaryOrNone, statusItems, toRequest, type ActionContext, type ActionItem, type WriteCall } from "./plain-actions";
+/** None of these contexts is done and behind its source, so each has a primary. */
+const primaryItem = (context: ActionContext): ActionItem => primaryOrNone(context)!;
+
 
 const CATEGORY: Record<string, StatusCategory> = {
   backlog: "unstarted",

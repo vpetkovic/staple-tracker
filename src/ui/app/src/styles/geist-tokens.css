@@ -455,6 +455,78 @@
   --priority-high: var(--ds-amber-700);
 }
 
+/* ── Coordination: the warn ground and the revision pill (I-STA-9 §3.2, §3.4) ──
+ *
+ * A warn card and the behind-source notice strip sit on `--warn-ground`. In light it is the
+ * plain-language tight tint as it was. In dark the full-strength tint is right for a chip and
+ * too loud for a panel the width of a page, so it is 55% of it over the card colour, with the
+ * border at 55% too: body text on it measures 6.0:1 and the amber text 9.3:1.
+ */
+:root {
+  --warn-ground: var(--plain-tight-bg);
+  --warn-ground-border: var(--plain-tight-border);
+}
+
+.dark {
+  --warn-ground: color-mix(in oklab, var(--plain-tight-bg) 55%, var(--card));
+  --warn-ground-border: color-mix(in oklab, var(--plain-tight-border) 55%, var(--card));
+}
+
+/*
+ * `.rev`: a revision, always in mono, beside a word that says what it is. 16px high, fully
+ * rounded, mono 10px medium, a hairline border on the card colour. Current is neutral; Behind
+ * its source is amber border and text (`r1 → r2`); May be behind keeps neutral text on a dashed
+ * border (`v1.20 → v1.21 draft`); Not tracked here is tertiary with no border.
+ */
+.rev {
+  display: inline-flex;
+  height: 16px;
+  flex-shrink: 0;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background-color: var(--card);
+  padding-inline: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.rev[data-state="behind"] {
+  border-color: var(--plain-tight-fg);
+  color: var(--plain-tight-fg);
+}
+.rev[data-state="may_be_behind"] {
+  border-style: dashed;
+  border-color: var(--text-tertiary);
+}
+.rev[data-state="not_tracked_here"] {
+  border-color: transparent;
+  background-color: transparent;
+  padding-inline: 0;
+  color: var(--text-tertiary);
+}
+
+/* A verdict's 6px dot: filled for what is confirmed, a hollow amber ring for what is not yet. */
+.verdict-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background-color: var(--ds-gray-600);
+}
+.verdict-dot[data-tone="good"] { background-color: var(--status-task-done); }
+.verdict-dot[data-tone="warn"] { background-color: var(--plain-tight-fg); }
+.verdict-dot[data-tone="bad"] { background-color: var(--status-task-blocked); }
+.verdict-dot[data-tone="hollow"] {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--plain-tight-fg);
+}
+
 /* ── Type ────────────────────────────────────────────────────────────────────
  *
  * "Letter-spacing restraint" is the brief, and the biggest single win is here.

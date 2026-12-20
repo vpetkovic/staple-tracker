@@ -1,4 +1,7 @@
 import { SourceCard } from "./SourceCard";
+import { CoordinationNotices } from "./CoordinationNotices";
+import { ReadinessStrip } from "./ReadinessStrip";
+import { Rev, SourceKindIcon, VerdictWord } from "@/components/coordination/standing";
 import { BranchDiscoveryNote } from "@/integrations/BranchDiscoveryNote";
 import { ExternalLinkAdd, ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
 import { ideaPlanHref } from "./PlannedIdeaLinks";
@@ -295,7 +298,7 @@ export function IssueDetailPanel({
  * so the reason the desk gets as a tooltip is said out loud here.
  */
 function PrimaryReason({ detail, controller }: { detail: IssueDetail; controller: IssueActionsController }) {
-  const reason = primaryItem(contextOf(detail, controller)).disabledReason;
+  const reason = primaryItem(contextOf(detail, controller))?.disabledReason;
   if (!reason) return null;
   return (
     <p className="m-0 text-center text-label text-text-secondary wrap-anywhere" data-primary-reason="">
@@ -694,6 +697,9 @@ export function DetailContent({
             </div>
           )}
         </StatusLine>
+        {/* Where it stands against its sources (I-STA-9 §4.6): the strip, the notice cards, then the Source card. */}
+        {detail.readiness ? <ReadinessStrip readiness={detail.readiness} className="mt-3" /> : null}
+        <CoordinationNotices detail={detail} refresh={refresh} className="mt-3" />
         <SourceCard detail={detail} />
 
         {/* Where it came from: the idea and row Scaffold made it from, the ticket that sparked it. */}
@@ -883,6 +889,18 @@ export function Properties({
             <MilestoneValue milestone={detail.milestone} workspace={workspace} />
           </PropertyRow>
         ) : null}
+        {detail.uses?.length ? (
+          <PropertyRow label="Uses" span>
+            <UsesValue uses={detail.uses} />
+          </PropertyRow>
+        ) : null}
+        {detail.uses?.some((use) => use.watches.length) ? (
+          <PropertyRow label="Watches" span>
+            <span className="min-w-0 font-mono text-label wrap-anywhere" data-watches="">
+              {[...new Set(detail.uses.flatMap((use) => use.watches))].join(", ")}
+            </span>
+          </PropertyRow>
+        ) : null}
         {plan ? (
           <>
             <PropertyRow label="Due">
@@ -942,6 +960,35 @@ export function Properties({
       </PropertyList>
       {phone ? null : <MoreDetails facts={detailFacts(detail, mode)} />}
     </div>
+  );
+}
+
+/**
+ * The Uses row (I-STA-9 §4.6): each source this ticket uses, its revision pill and its verdict,
+ * `FDS equipment vocabulary  r1 → r2  ● Behind`. The name opens the source's ticket.
+ */
+function UsesValue({ uses }: { uses: NonNullable<IssueDetail["uses"]> }) {
+  const session = useSession();
+  return (
+    <span className="flex min-w-0 flex-col gap-1" data-uses="">
+      {uses.map((use) => (
+        <span key={`${use.workspace}/${use.ref}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5" data-use={use.ref} data-state={use.state}>
+          <SourceKindIcon kind={use.kind} />
+          <button
+            type="button"
+            className="focus-ring min-w-0 truncate rounded-sm text-left enabled:hover:underline"
+            disabled={!use.workspace || (session.mode === "workspace" && use.workspace !== session.workspaces[0]?.slug)}
+            onClick={() => use.workspace && session.open(use.workspace, use.ref)}
+          >
+            {use.source}
+          </button>
+          <Rev pill={use.pill} />
+          <VerdictWord verdict={use.compatibility} figure={false} className="text-label" />
+          {use.speculative ? <span className="text-caption text-text-tertiary">speculative</span> : null}
+          {use.hint ? <span className="w-full text-caption text-text-tertiary">{use.hint}</span> : null}
+        </span>
+      ))}
+    </span>
   );
 }
 

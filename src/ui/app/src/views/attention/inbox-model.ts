@@ -16,6 +16,7 @@ const ACTION_WORDS: Record<AttentionVerb, string> = {
   open: "Open",
   inspect: "View run",
   resolve: "Resolve",
+  assess: "Review",
 };
 
 /** The word on a row's action. The row's own action label is not a button label: on a block it is the to-do. */
@@ -44,6 +45,23 @@ export function conflictValue(value: unknown): string {
 /** The narrow subject column: the ticket, or "run" for a run with no ticket (the full run id is in the meta line). */
 export function subjectCell(row: Pick<AttentionRow, "ref" | "runId">): string {
   return row.ref ?? (row.runId ? "run" : "");
+}
+
+/**
+ * A row that stands for several tickets (one row per source revision, I-STA-9 §4.13) opens in
+ * place, as a sync conflict does: Right arrow or a click outside its button unfolds its sub-rows.
+ */
+export function unfolds(row: Pick<AttentionRow, "children">): boolean {
+  return (row.children?.length ?? 0) > 0;
+}
+
+/** At most this many sub-rows are drawn under a grouped row; the rest are counted. */
+export const SUB_ROW_LIMIT = 8;
+
+/** The sub-rows drawn under a grouped row, and how many more there are. */
+export function subRows<T>(children: readonly T[] | undefined): { shown: T[]; more: number } {
+  const all = children ?? [];
+  return { shown: all.slice(0, SUB_ROW_LIMIT), more: Math.max(0, all.length - SUB_ROW_LIMIT) };
 }
 
 /** The section header's "oldest": the longest wait among its rows. */

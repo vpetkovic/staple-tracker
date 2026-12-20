@@ -20,6 +20,9 @@ import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { action, approveGate, recallGate, planWrite, requestGate, requestGateChanges } from "@/lib/api";
 import { isStaleClaim } from "@/lib/claim";
 import { useOptionalSession, type StapleSession } from "@/lib/session";
@@ -99,6 +102,18 @@ export function openBlockerCount(detail: Pick<IssueDetail, "blockedBy" | "crossB
   return detail.blockedBy.filter((ref) => open(ref.status)).length + detail.crossBlockers.filter((b) => b.unresolvable || !b.resolved).length;
 }
 
+/**
+ * The sources a ticket is behind, by name (I-STA-9 §4.6): its Behind notice cards, and any Uses
+ * row whose pill says behind. A source that moved never reopens a ticket.
+ */
+export function behindSources(detail: Pick<IssueDetail, "coordination" | "uses">): string[] {
+  const names = [
+    ...(detail.coordination?.notices ?? []).filter((notice) => notice.kind === "behind" || notice.kind === "behind_in_progress").map((notice) => notice.source.name),
+    ...(detail.uses ?? []).filter((use) => use.state === "behind").map((use) => use.source),
+  ];
+  return [...new Set(names)];
+}
+
 /** What the page knows beyond the detail payload: the strict queue's head and the workspaces. */
 export interface ContextExtras {
   queueAhead?: { identifier: string; title: string } | null;
@@ -118,6 +133,7 @@ export function actionContextOf(detail: IssueDetail, names: Names, extras: Conte
     childCount: detail.children.length,
     openBlockers: openBlockerCount(detail),
     contractHold: detail.contractHolds?.[0]?.reason,
+    behindSource: behindSources(detail),
     unreachable: unreachableBlockers(detail, extras.workspaces ?? []),
     queueAhead: extras.queueAhead ?? null,
     worker: names.worker,
@@ -142,6 +158,8 @@ export type Feedback = { kind: "refused"; refusal: Refusal } | { kind: "notice";
 export function useIssueActions(refresh: () => void, extras: ContextExtras = {}) {
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [busy, setBusy] = useState(false);
+  /** A status write into done on a ticket behind its source, waiting on the person's reason. */
+  const [closingBehind, setClosingBehind] = useState<Extract<WriteCall, { route: "action" }> | null>(null);
   const [names, setNames] = useState<Names>(() =>
     typeof window === "undefined" ? { worker: null, person: null } : { worker: readName("worker"), person: readName("person") },
   );
@@ -167,6 +185,12 @@ export function useIssueActions(refresh: () => void, extras: ContextExtras = {})
   const run = useCallback(
     async (call: WriteCall): Promise<boolean> => {
       if (busy) return false;
+      // Marking a ticket done while it is behind its source asks for a reason first (§4.6).
+      if (call.route === "action" && call.confirmBehind?.length && call.payload.type === "status" && !call.payload.behindReason) {
+        setFeedback(null);
+        setClosingBehind(call);
+        return false;
+      }
       setBusy(true);
       setFeedback(null);
       try {
@@ -174,6 +198,13 @@ export function useIssueActions(refresh: () => void, extras: ContextExtras = {})
         if (outcome.kind === "sent") {
           refresh();
           return true;
+        }
+        // The server knew of a source this page did not (a repository read since): ask the same question.
+        const behind = outcome.kind === "refused" && call.route === "action" && call.payload.type === "status" && !call.payload.behindReason
+          ? behindRefusal(outcome.error) : null;
+        if (behind && call.route === "action") {
+          setClosingBehind({ ...call, confirmBehind: behind });
+          return false;
         }
         setFeedback(outcome.kind === "cancelled" ? { kind: "notice", message: outcome.message } : { kind: "refused", refusal: describeRefusal(outcome.error) });
         return false;
@@ -186,7 +217,66 @@ export function useIssueActions(refresh: () => void, extras: ContextExtras = {})
 
   const report = useCallback((refusal: Refusal | null) => setFeedback(refusal ? { kind: "refused", refusal } : null), []);
 
-  return { busy, feedback, names, extras, run, report, dismiss: () => setFeedback(null) };
+  return {
+    busy, feedback, names, extras, run, report, dismiss: () => setFeedback(null),
+    closingBehind, cancelClosingBehind: () => setClosingBehind(null),
+  };
+}
+
+/** The store's refusal to close a ticket behind its source without a reason: the sources it names. */
+export function behindRefusal(error: unknown): string[] | null {
+  const message = describeRefusal(error).message;
+  const match = /^Behind (.+)\. Supply a reason to mark done/.exec(message);
+  return match ? match[1]!.split(", ") : null;
+}
+
+/**
+ * `Mark done while behind its source?` (I-STA-9 §4.6): a small confirmation with a required
+ * reason, recorded with the status write as `behindReason`. The ticket is not reopened later by
+ * the source moving; the reason is what the record keeps.
+ */
+export function CloseBehindDialog({ controller }: { controller: IssueActionsController }) {
+  const call = controller.closingBehind;
+  const [reason, setReason] = useState("");
+  const id = useId();
+  if (!call) return null;
+  const sources = call.confirmBehind ?? [];
+  const close = () => {
+    setReason("");
+    controller.cancelClosingBehind();
+  };
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !controller.busy) close(); }}>
+      <DialogContent data-close-behind="" className="sm:max-w-[440px]">
+        <DialogHeader>
+          <DialogTitle>Mark done while behind its source?</DialogTitle>
+          <DialogDescription>
+            {sources.length === 1 ? `It is behind ${sources[0]}.` : `It is behind ${sources.join(", ")}.`} The reason is recorded with the change.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!reason.trim() || call.payload.type !== "status") return;
+            const sent: WriteCall = { ...call, confirmBehind: undefined, payload: { ...call.payload, behindReason: reason.trim() } };
+            controller.cancelClosingBehind();
+            setReason("");
+            void controller.run(sent);
+          }}
+        >
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${id}-reason`}>Reason</Label>
+            <Textarea id={`${id}-reason`} autoFocus required value={reason} onChange={(event) => setReason(event.target.value)} className="text-base md:text-body" placeholder="Why it is done although its source moved" />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={close}>Cancel</Button>
+            <Button type="submit" disabled={!reason.trim() || controller.busy} data-close-behind-confirm="">Mark done</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /** The context for a detail, as the controller's names and extras see it. */
@@ -315,6 +405,8 @@ export function PrimaryAction({
   reopenLabel?: string;
 }) {
   const chosen = primaryItem(contextOf(detail, controller));
+  // Done and behind its source: no filled button. The Behind card's answers are the actions.
+  if (!chosen) return null;
   const item = primaryEntry(reopenLabel && chosen.id === "reopen" ? { ...chosen, label: reopenLabel } : chosen, controller.run, onReview);
   const Icon = ICON[item.id];
   return (
@@ -467,8 +559,10 @@ export function OverflowMenu({
  * the thumb that caused it.
  */
 export function ActionRefusal({ controller, className }: { controller: IssueActionsController; className?: string }) {
-  if (!controller.feedback) return null;
-  return <RefusalNotice feedback={controller.feedback} onDismiss={controller.dismiss} className={className} />;
+  // The close-behind question rides with the refusal slot: every layout renders exactly one.
+  const asking = <CloseBehindDialog controller={controller} />;
+  if (!controller.feedback) return asking;
+  return <>{asking}<RefusalNotice feedback={controller.feedback} onDismiss={controller.dismiss} className={className} /></>;
 }
 
 /**

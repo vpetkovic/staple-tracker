@@ -1263,8 +1263,79 @@ export interface AgentSession {
 export type ProducerView = ReturnType<typeof import("../../../../core/sources.js").sourceView>;
 export type SourceDefinition = NonNullable<ProducerView["source"]>["definition"];
 
+/**
+ * WHERE WORK STANDS AGAINST ITS SOURCES (I-STA-9, STA-797): the drawer's readiness strip, notice
+ * cards, Uses rows, Verification list and the Source card's revisions. Mirrors
+ * `src/core/coordination/standing.ts` and `issue-standing.ts`; every field is additive.
+ */
+type StandingModule = typeof import("../../../../core/coordination/standing.js");
+/** One readiness cell or compatibility verdict: `Behind · at r1, source r2`. */
+export type StandingVerdict = import("../../../../core/coordination/standing.js").Verdict;
+/** `good`, `warn`, `bad`, `neutral`, and `hollow`: the amber ring of May be behind. */
+export type StandingTone = import("../../../../core/coordination/standing.js").Tone;
+export type PillState = import("../../../../core/coordination/standing.js").PillState;
+/** A revision pill: `r2`, `r1 → r2`, `v1.20 → v1.21 draft`, `not tracked here`. */
+export type RevisionPill = import("../../../../core/coordination/standing.js").Pill;
+/** The five cells of one ticket, in their fixed order. */
+export type TicketReadiness = import("../../../../core/coordination/standing.js").Readiness;
+/** A drawer notice card. The server picks them and their order (at most three). */
+export type CoordinationNotice = import("../../../../core/coordination/standing.js").Notice;
+/** A recorded verification, not-affected or follow-up answer on a ticket. */
+export type VerificationRecord = ReturnType<StandingModule["verificationRecords"]>[number];
+export type SourceRevisionEntry = import("../../../../core/coordination/standing.js").ProducerStanding["history"][number];
+
+/** A Uses row: one source this ticket uses, where it stands against it. */
+export interface SourceUse {
+  type: "contract" | "may-affect";
+  source: string;
+  ref: string;
+  workspace: string | null;
+  kind: SourceDefinition["kind"] | null;
+  watches: string[];
+  pin: string | null;
+  verifiedAt: string | null;
+  revision: string | null;
+  state: PillState;
+  pill: RevisionPill;
+  compatibility: StandingVerdict;
+  verification: StandingVerdict;
+  hint: string | null;
+  speculative: boolean;
+}
+
+/** A Used by row on a source's card, with where that ticket stands (absent on an older server). */
+export type ProducerUsedBy = ProducerView["usedBy"][number] & Partial<{
+  pin: string | null; verifiedAt: string | null; state: PillState; pill: RevisionPill; compatibility: string; speculative: boolean;
+}>;
+
+/** The Source card's view: the agreement, plus the revision now, its history and who is behind. */
+export type ProducerStandingView = Omit<ProducerView, "usedBy"> & { usedBy: ProducerUsedBy[] } & Partial<{
+  revision: string | null;
+  revisedAt: string | null;
+  commit: string | null;
+  verdict: StandingVerdict;
+  draft: { count: number; label: string; newestAt: string | null } | null;
+  lastFetchAt: string | null;
+  history: SourceRevisionEntry[];
+  behindCount: number;
+  mayBeBehindCount: number;
+  currentCount: number;
+  standingIncomplete: boolean;
+}>;
+
+/** The resolver's gates on a ticket, and the notice cards standing adds to them. */
+export type TicketCoordinationView = Partial<import("../../../../core/coordination/resolver.js").TicketCoordination> & {
+  notices?: CoordinationNotice[];
+};
+
 export interface IssueDetail {
-  producer?: ProducerView;
+  producer?: ProducerStandingView;
+  /** The readiness strip's five cells; null on a ticket with nothing to coordinate. Absent from an older server. */
+  readiness?: TicketReadiness | null;
+  /** Its recorded answers against its sources, newest first. */
+  verifications?: VerificationRecord[];
+  /** The sources it uses, each with its pill and verdict. */
+  uses?: SourceUse[];
   contractHolds?: import("../../../../core/coordination/resolver.js").ContractHold[];
   agentSession?: AgentSession;
   /** First worker checkout on a finished leaf. Absent on older servers. */
@@ -1308,7 +1379,7 @@ export interface IssueDetail {
   /** The instructions that reach this issue, nearest first: its own, its parents', its milestone's. */
   instructions: ResolvedInstruction[];
   crossBlockers: CrossBlocker[];
-  coordination?: import("../../../../core/coordination/resolver.js").TicketCoordination;
+  coordination?: TicketCoordinationView;
   claim: ClaimActivity | null;
   /** Estimate vs actual for this issue. What the Analytics tab renders. */
   timing: IssueTiming;
@@ -1523,8 +1594,13 @@ export interface GraphEdge {
   kind?: GraphEdgeKind;
   /** The edge comes from a breakdown row's depends-on, not a relation (scoped graph). */
   planned?: true;
-  /** The revisions an edge is behind its source by ("r1 → r2"): drawn amber. No producer sends it yet. */
+  /** The revisions an edge is behind its source by ("r1 → r2"): drawn amber. */
   behind?: { at: string; source: string } | null;
+  /** A contract or may-affect line's standing (STA-797): the revision it is at, the source's now, the state and the pill's words. */
+  revisionAt?: string | null;
+  sourceRevision?: string | null;
+  state?: PillState;
+  pill?: string;
 }
 
 export interface Graph {
@@ -1549,7 +1625,8 @@ export interface ScopedGraph extends Graph {
  * src/ui/server.ts's /api/action handler. Keep them in step.
  */
 export type ActionPayload =
-  | { type: "status"; status: IssueStatus; comment?: string }
+  /** `behindReason`: why it is marked done while behind its source (I-STA-9 §4.6); the server refuses without one. */
+  | { type: "status"; status: IssueStatus; comment?: string; behindReason?: string }
   /**
    * Claim the issue. `stealIfIdleSeconds` (C3) turns this into an explicit TAKEOVER: the
    * store hands the claim over only if the current holder has been silent at least that
@@ -1782,13 +1859,62 @@ export interface MilestoneView {
 export interface MilestoneCoordination {
   workspaces?: string[];
   shows?: Record<"workspacesLine" | "streams" | "sources" | "readiness" | "checkpointsColumn" | "behind", boolean>;
-  tickets?: Array<{ workspace: string; identifier: string; category: StatusCategory | null; waitsOn: string[]; needsAgreement: boolean }>;
+  tickets?: Array<{ workspace: string; identifier: string; category: StatusCategory | null; waitsOn: string[]; needsAgreement: boolean; cue?: MemberCue }>;
   /** Lanes a person named: a workspace or an epic each, with the members that run in it. */
   streams?: MilestoneStream[];
   /** Sources the milestone's work tracks: what moved, and the revision each consumer was verified at. */
   sources?: TrackedSource[];
   /** "Verified with" edges: a ticket checked together with a checkpoint. */
   checkpointEdges?: CheckpointEdge[];
+  /** The readiness matrix, computed by the server: a row per stream and the All row. */
+  readiness?: MilestoneReadinessView;
+  /** One item per source revision the milestone's work is behind. */
+  behind?: BehindGroup[];
+  /** The band's Behind source line: `EXE-418 at r1 · 1 may be behind`. */
+  behindLine?: string | null;
+  /** Each checkpoint's revisions and whether it is to verify again. */
+  criteria?: CriterionStanding[];
+}
+
+/** A member's one cue on a stream card: `behind · r1` (warn), `may be behind · v1.20` (hollow). */
+export interface MemberCue {
+  text: string;
+  tone: StandingTone;
+}
+
+export interface MilestoneReadinessView {
+  rows: StreamReadiness[];
+  all: { count: number; cells: TicketReadiness };
+}
+
+export interface StreamReadiness {
+  id: string;
+  name: string;
+  workspace: string;
+  from: string;
+  count: number;
+  cells: TicketReadiness;
+  tickets: Array<{ identifier: string; workspace: string; title: string | null; cells: TicketReadiness }>;
+}
+
+/** The work of a milestone behind one source revision. */
+export interface BehindGroup {
+  id: string;
+  source: { key: string; name: string; ref: string; workspace: string | null };
+  revision: string | null;
+  revisedAt: string | null;
+  tickets: Array<{ ref: string; workspace: string | null; title: string | null; status: string | null; at: string | null; verifiedAt: string | null; isDone: boolean }>;
+  behindCount: number;
+  outsideBehind: number;
+  mayBeBehindCount: number;
+}
+
+export interface CriterionStanding {
+  position: number;
+  revisions: import("../../../../core/milestone-goal.js").RevisionSnapshot[];
+  toReverify: boolean;
+  verdict?: "unknown";
+  why?: string | null;
 }
 
 export interface MilestoneStream {
@@ -1815,6 +1941,18 @@ export interface TrackedSource {
   usedBy?: number;
   incomplete?: boolean;
   consumers: SourceConsumer[];
+  /** Where its revisions come from, and where it stands now (STA-797). */
+  kind?: SourceDefinition["kind"] | null;
+  /** What it tracks: the agreed definition (repository and paths, the tag pattern), when readable. */
+  tracks?: SourceDefinition | null;
+  state?: "current" | "may_be_behind" | "not_tracked_here" | "unknown" | "none" | "unread";
+  verdict?: StandingVerdict;
+  draft?: { count: number; label: string; newestAt: string | null } | null;
+  draftCount?: number;
+  lastFetchAt?: string | null;
+  behindCount?: number;
+  mayBeBehindCount?: number;
+  outsideBehind?: number;
 }
 
 export interface SourceConsumer {
@@ -1826,6 +1964,12 @@ export interface SourceConsumer {
   status: StatusId;
   /** The revision it was verified at, or null when it never was. */
   verifiedAt: string | null;
+  /** The revision it started or was last checked at, its pill and verdict (STA-797). */
+  pin?: string | null;
+  state?: PillState;
+  pill?: RevisionPill;
+  compatibility?: string;
+  speculative?: boolean;
 }
 
 export interface CheckpointEdge {
@@ -4037,11 +4181,17 @@ export interface AttentionRow {
   detail: string;
   since: string;
   ageSeconds: number;
-  action: { verb: "review" | "open" | "unblock" | "inspect" | "resolve"; label: string; command: string };
+  action: { verb: "review" | "open" | "unblock" | "inspect" | "resolve" | "assess"; label: string; command: string };
   dismissible: boolean;
+  /** Rows that share a group are one fact seen from several workspaces (`behind:<source>@<revision>`). */
+  group?: string;
+  /** The tickets a grouped row is about: one row per source revision unfolds into them. */
+  children?: AttentionChild[];
   /** Reserved for Flows (`AttentionStage`): the row is a ticket that reached a person's stage. */
   stage?: AttentionStage | null;
 }
+
+export type AttentionChild = import("../../../../core/attention.js").AttentionChild;
 
 export interface AttentionList {
   rows: AttentionRow[];

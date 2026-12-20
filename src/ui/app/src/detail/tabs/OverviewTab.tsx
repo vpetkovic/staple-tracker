@@ -59,6 +59,9 @@ import { MilestoneMembers } from "../MilestoneParts";
 import { MilestoneGoalSection } from "../MilestoneGoal";
 import { InstructionsSection } from "../InstructionsSection";
 import { SparkedIdeas } from "../Provenance";
+import { SourceRevisions } from "../SourceCard";
+import { Rev } from "@/components/coordination/standing";
+import { dayLabel } from "@/views/plan/plan-model";
 
 /**
  * A related task as one quiet row: its status icon, its title, and its reference at the end.
@@ -284,6 +287,10 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
         </section>
       ) : null}
 
+      {/* Its answers against its sources, and on a source its revisions (I-STA-9 §4.6). */}
+      <VerificationList detail={detail} />
+      <SourceRevisions detail={detail} />
+
       {/* The rules an agent works this ticket under, and where each comes from. */}
       <InstructionsSection instructions={detail.instructions ?? []} issueKind={issue.kind} issueRef={issue.identifier} workspace={workspace} />
 
@@ -393,5 +400,33 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
         </section>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Verification (I-STA-9 §4.6): one line per answer the ticket has against a source, newest
+ * first: the revision, the day, who, and the evidence or the reason. A withdrawn answer is
+ * struck through.
+ */
+function VerificationList({ detail }: { detail: TabProps["detail"] }) {
+  const records = detail.verifications ?? [];
+  if (!records.length) return null;
+  const word = { verify: "Verified", not_affected: "Not affected", follow_up: "Follow-up" } as const;
+  return (
+    <section aria-label="Verification" className="mt-8" data-verification-list="">
+      <SectionHeading action={<span className="text-text-tertiary">{records.length}</span>}>Verification</SectionHeading>
+      <ul className="m-0 list-none divide-y overflow-hidden rounded-lg border p-0">
+        {records.map((record) => (
+          <li key={record.id} className={cn("flex min-h-9 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1.5 text-label", record.withdrawn && "line-through opacity-60")} data-verification={record.kind}>
+            {record.revision ? <Rev pill={{ state: "current", text: record.revision }} /> : null}
+            <span className="font-medium">{word[record.kind as keyof typeof word] ?? record.kind}</span>
+            <span className="text-text-secondary">{dayLabel(record.at.slice(0, 10), false)}</span>
+            <span className="text-text-secondary">{record.actor}</span>
+            <span className="min-w-0 flex-1 truncate text-text-secondary">{record.evidence.length ? record.evidence.join(", ") : record.reason}</span>
+            <span className="text-caption text-text-tertiary">{record.source}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

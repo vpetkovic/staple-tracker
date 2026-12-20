@@ -38,7 +38,10 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
   const session = useSession();
   const criterion = view.goal.criteria[line.position - 1]!;
   const links = view.checkpointLinks?.filter(link => link.checkpoint === line.position) ?? [];
-  const [mode, setMode] = useState<typeof modes[number]>("Ticket");
+  const reverify = line.status === "reverify";
+  // To re-verify (I-STA-9 §4.2): the revision it was verified at moved; the act is Verify at the new one.
+  const to = line.to ?? null;
+  const [mode, setMode] = useState<typeof modes[number]>(reverify ? "CI run" : "Ticket");
   const [value, setValue] = useState("");
   const [note, setNote] = useState("");
   const [reopening, setReopening] = useState(false);
@@ -70,9 +73,11 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
         <div className="flex items-start gap-2">
           <CheckpointMarker line={line} />
           <h3 className="m-0 line-clamp-3 flex-1 text-body font-medium">{line.text}</h3>
-          <span className="rounded-full bg-surface-hover px-2 py-0.5 text-caption">{met ? "Met" : line.status === "reverify" ? "To re-verify" : "Not met"}</span>
+          <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-caption", reverify ? "border border-[var(--plain-tight-border)] bg-[var(--warn-ground)] text-[var(--plain-tight-fg)]" : "bg-surface-hover")} data-checkpoint-tag="">
+            {met ? "Met" : reverify ? "To re-verify" : "Not met"}
+          </span>
         </div>
-        <p className="m-0 mt-1 pl-7 text-caption text-text-secondary">{line.evidence}</p>
+        {reverify ? null : <p className="m-0 mt-1 pl-7 text-caption text-text-secondary">{line.evidence}</p>}
       </div>
       <div className="space-y-2 border-t pt-3">
         <h4 className="m-0 font-medium">Verified with</h4>
@@ -90,21 +95,24 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
       </div>
       {criterion.marked && (
         <div className="space-y-1 border-t pt-3 text-caption text-text-secondary">
-          <div>{[criterion.markedBy, criterion.markedAt && dayLabel(criterion.markedAt.slice(0, 10))].filter(Boolean).join(" · ")}</div>
+          <div>{[reverify && line.from ? `Verified at ${line.from}` : null, criterion.markedAt && dayLabel(criterion.markedAt.slice(0, 10)), criterion.markedBy].filter(Boolean).join(" · ")}</div>
           {criterion.evidence.map((item, i) => (
             <div key={i} className="break-words">
               Evidence · {item.kind === "ticket" ? (item.status === null ? item.problem : item.ref) : item.value}
             </div>
           ))}
           {criterion.note && <div className="break-words">{criterion.note}</div>}
+          {reverify && to ? <div className="text-[var(--plain-tight-fg)]" data-checkpoint-source-at="">Source is at {to}</div> : null}
         </div>
       )}
+      {reverify && to && !criterion.marked ? <p className="m-0 text-caption text-[var(--plain-tight-fg)]" data-checkpoint-source-at="">Source is at {to}</p> : null}
       {met && !reopening ? (
         <Button variant="outline" size="sm" onClick={() => setReopening(true)}>Reopen checkpoint</Button>
       ) : (
         <form className="flex flex-col gap-2 border-t pt-3" onSubmit={event => { event.preventDefault(); void save(); }}>
           {!reopening && <>
-            <label className="font-medium">Evidence</label>
+            <h4 className="m-0 font-medium" data-checkpoint-act="">{reverify && to ? `Verify at ${to}` : "Mark met"}</h4>
+            <label className="text-caption text-text-secondary">Evidence</label>
             <div role="group" aria-label="Evidence kind" className={cn(SEGMENT_TRACK, "flex w-full")}>
               {modes.map(kind => <button key={kind} type="button" aria-pressed={mode === kind}
                 className={cn(SEGMENT, mode === kind ? SEGMENT_PRESSED : SEGMENT_IDLE, "flex-1")}
@@ -119,7 +127,7 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
           {error && <p role="alert" className="m-0 text-caption text-destructive">{error}</p>}
           <div className="mt-1 flex justify-end gap-1">
             <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={close}>Cancel</Button>
-            <Button type="submit" size="sm" disabled={!valid || saving}>{saving && <LoaderCircle aria-hidden className="size-4 animate-spin" />}{reopening ? "Reopen checkpoint" : "Mark met"}</Button>
+            <Button type="submit" size="sm" disabled={!valid || saving}>{saving && <LoaderCircle aria-hidden className="size-4 animate-spin" />}{reopening ? "Reopen checkpoint" : reverify && to ? `Mark verified at ${to}` : "Mark met"}</Button>
           </div>
         </form>
       )}

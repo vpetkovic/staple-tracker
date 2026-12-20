@@ -857,7 +857,9 @@ export class Standing {
 
   /** A ticket's Verification across its sources and the checkpoints it is verified with. */
   verification(ticket: { repositoryId: string; issueId: string }): Verdict {
-    const edges = this.uses(ticket).filter(edge => edge.compatibility.verdict !== "None" && edge.compatibility.verdict !== "Not agreed");
+    // A source this computer cannot read never blocks (DESIGN-SPEC §3.3): it asks for no verification here.
+    const edges = this.uses(ticket).filter(edge => edge.compatibility.verdict !== "None" && edge.compatibility.verdict !== "Not agreed"
+      && edge.state !== "not_tracked_here");
     const checkpoints = this.checkpoints(ticket);
     if (!edges.length && !checkpoints.length) return verdictOf("Not needed", "neutral");
     const reverify = edges.find(edge => edge.verification.verdict === "Re-verify");

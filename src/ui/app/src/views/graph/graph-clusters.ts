@@ -369,6 +369,23 @@ export interface CanvasEdge {
   planned?: true;
   /** One bundled edge is behind its source. */
   behind?: { at: string; source: string };
+  /** One bundled edge may be behind: its source has a draft past it (`v1.20 → v1.21 draft`). Neutral, dashed. */
+  draft?: string;
+  /** A lone contract line's current revision (`r2`). */
+  revision?: string;
+}
+
+/**
+ * Where a contract or may-affect line stands, from the payload (STA-797): behind its source
+ * (amber, `r1 → r2`), may be behind (a dashed neutral pill, `v1.20 → v1.21 draft`), or current
+ * with its revision. An older payload's `behind` is kept as it is.
+ */
+export function edgeStanding(edge: GraphEdge): Pick<CanvasEdge, "behind" | "draft" | "revision"> {
+  if (edge.behind) return { behind: edge.behind };
+  if (edge.state === "behind" && edge.revisionAt && edge.sourceRevision) return { behind: { at: edge.revisionAt, source: edge.sourceRevision } };
+  if (edge.state === "may_be_behind" && edge.pill) return { draft: edge.pill };
+  if (edge.state === "current" && edge.kind === "contract" && edge.pill && edge.pill !== "no revision yet") return { revision: edge.pill };
+  return {};
 }
 
 /**
@@ -463,7 +480,10 @@ export function collapseGraph(
       existing.cross = existing.cross && edge.cross;
       if (existing.kind !== undefined && existing.kind !== (edge.kind ?? "blocks")) existing.kind = "blocks";
       if (existing.planned && !edge.planned) delete existing.planned;
-      if (!existing.behind && edge.behind) existing.behind = edge.behind;
+      const standing = edgeStanding(edge);
+      if (!existing.behind && standing.behind) existing.behind = standing.behind;
+      if (!existing.draft && standing.draft) existing.draft = standing.draft;
+      delete existing.revision;
     } else {
       // The grammar's fields only when the payload carried them: the whole graph's edges stay as they were.
       bundled.set(key, {
@@ -473,7 +493,7 @@ export function collapseGraph(
         count: 1,
         ...(edge.kind ? { kind: edge.kind } : {}),
         ...(edge.planned ? { planned: true as const } : {}),
-        ...(edge.behind ? { behind: edge.behind } : {}),
+        ...edgeStanding(edge),
       });
     }
   }
