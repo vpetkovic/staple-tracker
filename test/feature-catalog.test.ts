@@ -11,7 +11,7 @@ import {
   PILLARS,
   featureScore,
   featureTier,
-} from "../site/src/data/featureCatalog.js";
+} from "../src/core/feature-catalog.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DOCS_DIR = path.join(REPO_ROOT, "docs");
@@ -92,7 +92,7 @@ describe("feature catalog drift checks", () => {
     for (const flagId of activeFlags.keys()) {
       expect(
         catalogedLabFlags.has(flagId) || excludedLabFlags.has(flagId),
-        `Active Lab flag "${flagId}" is missing from site/src/data/featureCatalog.ts — add it to FEATURES or EXCLUDED_FEATURES`,
+        `Active Lab flag "${flagId}" is missing from src/core/feature-catalog.ts — add it to FEATURES or EXCLUDED_FEATURES`,
       ).toBe(true);
     }
   });
