@@ -535,7 +535,7 @@ describe("schema migration against a live database", () => {
       legacyDb.exec("DROP INDEX IF EXISTS issues_plan_ticket_number");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_ticket_number");
       // 029's column.
-      legacyDb.exec("DROP TABLE milestone_refs; DROP TABLE milestone_streams; DROP TABLE milestone_checkpoint_links; DROP TABLE foreign_relations; ALTER TABLE issues DROP COLUMN source");
+      legacyDb.exec("DROP TABLE milestone_refs; DROP TABLE milestone_streams; DROP TABLE milestone_checkpoint_links; DROP TABLE foreign_relations; DROP TABLE IF EXISTS source_verdicts; ALTER TABLE issues DROP COLUMN source");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN gate_recalled_by");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN pickup_hold");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_explored");
