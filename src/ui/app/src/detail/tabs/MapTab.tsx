@@ -15,6 +15,7 @@ import { UsedBy } from "../record/milestone/UsedBy";
  */
 import { labEnabled } from "@/lib/labs";
 import { openRelate } from "@/lib/shell-events";
+import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
 import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
@@ -119,17 +120,22 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
       {laned && laned.lanes.length > 0 ? (
         <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
           Lanes
-          {(["streams", "none"] as const).map((choice) => (
-            <button
-              key={choice}
-              type="button"
-              aria-pressed={(choice === "streams") === byStream}
-              onClick={() => setByStream(choice === "streams")}
-              className={cn("focus-ring relative h-6 rounded-md border px-2 text-label pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[10px] pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']", (choice === "streams") === byStream ? "bg-segment-thumb text-foreground" : "border-transparent text-text-secondary")}
-            >
-              {choice === "streams" ? "Streams" : "None"}
-            </button>
-          ))}
+          <div className={SEGMENT_TRACK}>
+            {(["streams", "none"] as const).map((choice) => {
+              const pressed = (choice === "streams") === byStream;
+              return (
+                <button
+                  key={choice}
+                  type="button"
+                  aria-pressed={pressed}
+                  onClick={() => setByStream(choice === "streams")}
+                  className={cn(SEGMENT, pressed ? SEGMENT_PRESSED : SEGMENT_IDLE)}
+                >
+                  {choice === "streams" ? "Streams" : "None"}
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : null}
       {resource.error ? (

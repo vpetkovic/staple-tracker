@@ -122,7 +122,7 @@ import {
 } from "./graph-share";
 import { GraphToolbar } from "./GraphToolbar";
 import { EdgeLegend, legendFacts } from "./EdgeLegend";
-import { GraphEdgeList } from "./GraphEdgeList";
+import { End, GraphEdgeList, listEnd } from "./GraphEdgeList";
 import type { CanvasNode } from "./graph-clusters";
 import { EpicPicker } from "./EpicPicker";
 import { initialFit } from "./phone-fit";
@@ -237,19 +237,29 @@ function minimapColor(node: Node): string {
 const NO_IDS: ReadonlySet<string> = new Set();
 
 /** The List alternative's "Verified with" rows on a coordinated milestone's Map: each ticket and the checkpoint it is checked with. */
-function VerifiedWithList({ lanes, present }: { lanes: CanvasLanes; present: ReadonlySet<string> }) {
-  const edges = visibleCheckpointEdges(lanes, present);
-  if (edges.length === 0) return null;
+function VerifiedWithList({ lanes, edges, nodes, resolved, onOpen, localWorkspace }: {
+  edges: ReturnType<typeof visibleCheckpointEdges>;
+  lanes: CanvasLanes;
+  nodes: readonly CanvasNode[];
+  resolved: (status: string) => boolean;
+  onOpen: (id: string) => void;
+  localWorkspace?: string;
+}) {
+  const byId = new Map(nodes.map(node => [node.id, node]));
   return (
-    <section aria-label="Verified with" className="mt-3" data-graph-verified-list="">
-      <h3 className="m-0 mb-1 text-caption font-medium text-text-tertiary">Verified with</h3>
-      <ul className="m-0 list-none rounded-lg border p-0">
+    <section aria-label="Verified with" data-graph-verified-list="" className="border-t border-border first:border-t-0">
+      <h3 className="px-3 pt-2.5 pb-1 text-caption font-medium text-text-tertiary">Verified with</h3>
+      <ul className="pb-1.5">
         {edges.map((edge) => {
           const checkpoint = lanes.checkpoints.find((candidate) => candidate.position === edge.checkpoint);
           return (
-            <li key={`${edge.from}:${edge.checkpoint}`} className="border-b px-3 py-1.5 text-label last:border-b-0">
-              <span className="font-mono text-caption text-text-tertiary">{edge.from}</span> is verified with checkpoint {checkpoint?.displayPosition ?? edge.checkpoint}
-              {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
+            <li key={`${edge.from}:${edge.checkpoint}`} className="flex min-h-11 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3">
+              <End end={listEnd(byId.get(edge.source)!, resolved)} onOpen={onOpen} localWorkspace={localWorkspace} />
+              <span className="text-caption text-text-tertiary">is verified with</span>
+              <span className="min-w-0 text-body">
+                checkpoint {checkpoint?.displayPosition ?? edge.checkpoint}
+                {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
+              </span>
             </li>
           );
         })}
@@ -1265,13 +1275,14 @@ export function GraphCanvas({
 
   // Same distinction the tree makes: a graph with nothing in it, one with only hidden finished
   // work, and one the filter emptied are different facts (views/graph/graph-state.ts).
+  const verified = useMemo(() => lanes ? visibleCheckpointEdges(lanes, new Set(nodes.map(node => node.id))) : [], [lanes, nodes]);
   /** What the legend lists: the kinds on the canvas, and planned or outside nodes. */
   const facts = useMemo(() => {
     const found = legendFacts(nodes, links);
     // A "verified with" edge ending on a checkpoint (a coordinated milestone's Map) is on the canvas too.
-    if (lanes && visibleCheckpointEdges(lanes, new Set(nodes.map((node) => node.id))).length > 0) return { ...found, kinds: new Set([...found.kinds, "verified" as const]) };
+    if (verified.length > 0) return { ...found, kinds: new Set([...found.kinds, "verified" as const]) };
     return found;
-  }, [nodes, links, lanes]);
+  }, [nodes, links, verified]);
   /** The List alternative opens what a row names, as a click on its box does. */
   const openFromList = useCallback(
     (id: string) => {
@@ -1326,6 +1337,7 @@ export function GraphCanvas({
   ) : (
     <Legend />
   );
+  const listProps = { nodes, resolved: (status: string) => isResolved(status as IssueStatus), onOpen: openFromList, localWorkspace };
   /** The grammar's text alternative: a toggle button, pressed while the list stands in for the canvas. */
   const listToggle = unified ? (
     <Button type="button" variant="outline" size="sm" aria-pressed={asList} data-graph-list-toggle onClick={() => setAsList((on) => !on)}>
@@ -1393,10 +1405,12 @@ export function GraphCanvas({
         )}
       </div>
       {asList ? (
-        <>
-          <GraphEdgeList nodes={nodes} links={links} resolved={(status) => isResolved(status as IssueStatus)} onOpen={openFromList} localWorkspace={localWorkspace} />
-          {lanes ? <VerifiedWithList lanes={lanes} present={new Set(nodes.map((node) => node.id))} /> : null}
-        </>
+        <GraphEdgeList
+          {...listProps}
+          links={links}
+          className={tasks ? undefined : "flex-none overflow-visible"}
+          footer={lanes && verified.length > 0 ? <VerifiedWithList lanes={lanes} edges={verified} {...listProps} /> : null}
+        />
       ) : (
       <div ref={canvasBox} className={CANVAS_CLASS} data-testid="graph-canvas">
         <ReactFlow<GraphFlowNode>

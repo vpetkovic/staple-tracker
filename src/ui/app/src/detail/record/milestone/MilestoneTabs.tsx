@@ -4,7 +4,7 @@
  * first look at one.
  *
  *   Overview, simple       left "Work, in order", right "Checkpoints" and the pace sentence.
- *   Overview, coordinated  left "Streams" (a card per stream) and "Sources", right "Checkpoints".
+ *   Overview, coordinated  left "Streams" (a card per stream), right "Checkpoints", "Sources" below.
  *   Work                   the milestone's work list as on Milestones (reorder, add, remove);
  *                          with streams, the work grouped by stream, in the milestone's order.
  *   Readiness              the behind-source card, the five-question matrix and the contracts;
@@ -14,6 +14,7 @@
  * What a part shows, and when, is `milestone-model.ts`. Everything is read from the milestone the
  * page loaded and the task list's rows; nothing is invented.
  */
+import { CheckpointMarker, Tile } from "./MilestoneMarkers";
 import { UsedBy } from "./UsedBy";
 import { labEnabled } from "@/lib/labs";
 import { ChangedCheckpoint, CheckpointPopover } from "./CheckpointPopover";
@@ -21,6 +22,8 @@ import { AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useFieldText } from "@/lib/unified-workflow";
 import { action } from "@/lib/api";
 import { formatEffort } from "@/lib/forecast-text";
 import { describeRefusal } from "@/lib/refusal";
@@ -74,15 +77,6 @@ function SectionTitle({ children, count }: { children: ReactNode; count?: ReactN
   );
 }
 
-/** A workspace's tile: its initial in a 16px square. */
-function Tile({ name }: { name: string }) {
-  return (
-    <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-foreground text-[10px] leading-none font-semibold text-background">
-      {(name || "?").slice(0, 1).toUpperCase()}
-    </span>
-  );
-}
-
 /** A 28 or 32px button's 44px reach under a finger, drawn at desk size (settings/page/blocks.tsx `TAP`). */
 const TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
@@ -96,21 +90,22 @@ export function MilestoneOverviewTab({ detail }: TabProps) {
   const { view, disclosure, members } = facts;
   const checkpoints = checkpointLines(view, disclosure, members, day);
   return (
-    <>
-    <div className="flex flex-col gap-6 lg:flex-row lg:items-start" data-milestone-overview={disclosure.shows.streams ? "coordinated" : "simple"}>
-      <div className="flex min-w-0 flex-1 flex-col gap-6">
-        {disclosure.shows.streams ? <Streams detail={detail} disclosure={disclosure} members={members} next={view.next?.identifier ?? null} /> : <WorkInOrder detail={detail} view={view} members={members} />}
-      </div>
-      <div className="flex w-full shrink-0 flex-col gap-6 lg:w-[340px]">
-        <Checkpoints lines={checkpoints} view={view} workspace={detail.workspace} />
-        <section data-milestone-pace="">
-          <SectionTitle>Pace</SectionTitle>
-          <p className="m-0 text-body text-text-secondary">{view.goal.pace.message}</p>
-        </section>
+    <div className="@container/overview">
+      <div className="grid grid-cols-1 gap-6 @4xl/overview:grid-cols-[minmax(0,1fr)_340px] @4xl/overview:items-start"
+        data-milestone-overview={disclosure.shows.streams ? "coordinated" : "simple"}>
+        <div className="flex min-w-0 flex-col gap-6">
+          {disclosure.shows.streams ? <Streams detail={detail} disclosure={disclosure} members={members} next={view.next?.identifier ?? null} /> : <WorkInOrder detail={detail} view={view} members={members} />}
+        </div>
+        <div className="flex min-w-0 flex-col gap-6">
+          <Checkpoints lines={checkpoints} view={view} workspace={detail.workspace} />
+          <section data-milestone-pace="">
+            <SectionTitle>Pace</SectionTitle>
+            <p className="m-0 text-body text-text-secondary">{view.goal.pace.message}</p>
+          </section>
+        </div>
+        {disclosure.shows.sources ? <div className="col-span-full min-w-0"><Sources disclosure={disclosure} /></div> : null}
       </div>
     </div>
-    {disclosure.shows.sources ? <div className="mt-6"><Sources disclosure={disclosure} /></div> : null}
-    </>
   );
 }
 
@@ -159,14 +154,14 @@ function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; vi
   );
 }
 
-/** "Streams": one card per stream, side by side, each 256px or wider. */
+/** "Streams": one card per stream, side by side where the panel has room. */
 function Streams({ detail, disclosure, members, next }: { detail: TabProps["detail"]; disclosure: Disclosure; members: MemberFacts[]; next: string | null }) {
   const session = useSession();
   const cards = streamCards(disclosure, members, next);
   return (
     <section data-milestone-streams="">
       <SectionTitle count={cards.length}>Streams</SectionTitle>
-      <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(256px,1fr))]">
+      <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(256px,100%),1fr))]">
         {cards.map((card) => (
           <article key={card.stream.id} className="flex min-w-0 flex-col rounded-lg border" data-milestone-stream={card.stream.id}>
             <header className="flex flex-col gap-1 border-b px-3 py-2">
@@ -185,23 +180,27 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
               </div>
             </header>
             <ul className="m-0 flex-1 list-none p-0">
-              {card.members.map((member) => (
-                <li key={member.identifier} className="flex items-center gap-1 border-b pr-2 last:border-b-0">
-                  <button type="button" className={cn(ROW_BUTTON, "flex-col items-stretch gap-0.5 py-2")} disabled={!!member.unavailable || (session.mode === "workspace" && member.workspace !== detail.workspace)} onClick={() => session.open(member.workspace, member.issueId ?? member.identifier)}>
-                    <span className="flex items-center gap-1.5">
-                      {!member.unavailable && <StatusIcon status={member.status} category={member.category} className="shrink-0" />}
-                      <span className="font-mono text-caption text-text-tertiary">{member.identifier}</span>
-                      {member.cue ? (
-                        <span className={cn("ms-auto truncate text-caption", member.cue.startsWith("behind") ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")} data-stream-cue="">
-                          {member.cue}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="line-clamp-2 text-label">{member.title}</span>
-                  </button>
-                  <UsedBy source={disclosure.sources.find(s => s.producer.workspace === member.workspace && s.producer.ref === member.identifier)} />
-                </li>
-              ))}
+              {card.members.map((member) => {
+                const source = disclosure.sources.find(s => s.producer.workspace === member.workspace && s.producer.ref === member.identifier);
+                const tracked = source?.usedBy !== undefined;
+                return (
+                  <li key={member.identifier} className="relative border-b last:border-b-0">
+                    <button type="button" className={cn(ROW_BUTTON, "flex-col items-stretch gap-0.5 py-2")} disabled={!!member.unavailable || (session.mode === "workspace" && member.workspace !== detail.workspace)} onClick={() => session.open(member.workspace, member.issueId ?? member.identifier)}>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {!member.unavailable && <StatusIcon status={member.status} category={member.category} className="shrink-0" />}
+                        <span className="shrink-0 font-mono text-caption text-text-tertiary">{member.identifier}</span>
+                        {member.cue ? (
+                          <span className={cn("ms-auto min-w-0 truncate text-caption", member.cue.startsWith("behind") ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")} data-stream-cue="">
+                            {member.cue}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className={cn("line-clamp-2 text-label wrap-anywhere", tracked && "pe-24")}>{member.title}</span>
+                    </button>
+                    {tracked ? <span className="absolute right-3 bottom-2 flex"><UsedBy source={source} /></span> : null}
+                  </li>
+                );
+              })}
             </ul>
             <footer className="border-t px-3 py-1.5 text-caption text-text-tertiary">{card.next ? `Next: ${card.next}` : "Nothing next"}</footer>
           </article>
@@ -217,22 +216,30 @@ function Sources({ disclosure }: { disclosure: Disclosure }) {
   return (
     <section data-milestone-sources="">
       <SectionTitle count={disclosure.sources.length}>Sources</SectionTitle>
-      <ul className="m-0 list-none overflow-hidden rounded-lg border p-0">
+      <ul className="m-0 list-none overflow-hidden rounded-lg border p-0 @2xl/overview:grid @2xl/overview:grid-cols-[minmax(10rem,1fr)_auto_auto_auto]">
         {disclosure.sources.map((source) => (
-          <li key={source.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-3 py-2 text-label last:border-b-0" data-milestone-source={source.id}>
-            <button type="button" className="min-w-40 flex-1 text-left font-medium enabled:hover:underline"
+          <li key={source.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-3 py-2 text-label last:border-b-0 @2xl/overview:col-span-full @2xl/overview:grid @2xl/overview:grid-cols-subgrid @2xl/overview:items-baseline" data-milestone-source={source.id}>
+            <button type="button" className="focus-ring min-w-40 flex-1 rounded-sm text-left font-medium enabled:hover:underline"
               disabled={!source.producer.workspace || (session.mode === "workspace" && source.producer.workspace !== session.workspaces[0]?.slug)}
               onClick={() => session.open(source.producer.workspace, source.producer.issueId ?? source.producer.ref)}>{source.name}</button>
             <span className="text-text-tertiary">
               from <span className="font-mono">{source.producer.ref}</span>
             </span>
-            <span className="font-mono text-caption text-text-secondary">{sourceLabel(source)}</span>
-            {source.revisedAt ? <span className="text-caption text-text-tertiary">{day(source.revisedAt)}</span> : null}
-            <ConsumerList source={source} />
+            <SourceRevision source={source} />
+            <span className="justify-self-end"><ConsumerList source={source} /></span>
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+function SourceRevision({ source }: { source: Disclosure["sources"][number] }) {
+  return (
+    <span className="text-caption text-text-secondary">
+      <span className={source.revision ? "font-mono" : undefined}>{sourceLabel(source)}</span>
+      {source.revisedAt ? <span className="ml-2 text-text-tertiary">{day(source.revisedAt)}</span> : null}
+    </span>
   );
 }
 
@@ -288,22 +295,6 @@ function Checkpoints({ lines, view, workspace }: { lines: CheckpointLine[]; view
         <ChangedCheckpoint key={link.criterionId + link.repositoryId + link.issueId} view={view} workspace={workspace} link={link} />
       ))}
     </section>
-  );
-}
-
-function CheckpointMarker({ line }: { line: CheckpointLine }) {
-  return (
-    <span
-      aria-label={line.status === "met" ? "Met" : line.status === "reverify" ? "To verify again" : "Not met"}
-      className={cn(
-        "mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold tabular-nums",
-        line.status === "met" && "border-transparent bg-[var(--status-task-done)] text-background",
-        line.status === "reverify" && "border-[var(--plain-tight-fg)] text-[var(--plain-tight-fg)]",
-        line.status === "unmet" && "text-text-tertiary",
-      )}
-    >
-      {line.status === "met" ? "✓" : line.position}
-    </span>
   );
 }
 
@@ -498,7 +489,7 @@ function Contracts({ disclosure }: { disclosure: Disclosure }) {
                   <span className="font-mono text-caption text-text-tertiary">{source.producer.ref}</span> {source.producer.title}
                 </td>
                 <td className="px-3 py-2">
-                  <span className="font-mono">{sourceLabel(source)}</span> {source.revisedAt ? <span className="text-text-tertiary">{day(source.revisedAt)}</span> : null}
+                  <SourceRevision source={source} />
                 </td>
                 <td className="px-3 py-2">
                   <ConsumerList source={source} />
@@ -555,6 +546,7 @@ function BehindSourceCard({ pins, refresh }: { pins: BehindPin[]; refresh: () =>
 }
 
 function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
+  const fieldText = useFieldText("text-body");
   const [asking, setAsking] = useState<PinAction | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -613,12 +605,12 @@ function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
       </div>
       {asking ? (
         <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={submit} data-pin-form={asking}>
-          <input
+          <Input
             aria-label={PIN_ACTION_WORDS[asking].field}
             placeholder={PIN_ACTION_WORDS[asking].field}
             value={text}
             onChange={(event) => setText(event.target.value)}
-            className="h-8 min-w-64 flex-1 rounded-md border bg-transparent px-2 text-base focus-ring md:text-body"
+            className={cn("h-8 min-h-0 min-w-64 flex-1", fieldText)}
             autoFocus
           />
           <Button type="submit" size="sm" className={cn("h-8 min-h-0", TAP)} disabled={busy || !text.trim()}>
@@ -627,7 +619,7 @@ function BehindRow({ pin, refresh }: { pin: BehindPin; refresh: () => void }) {
           <Button type="button" variant="ghost" size="sm" className={cn("h-8 min-h-0", TAP)} onClick={() => setAsking(null)}>
             Cancel
           </Button>
-          {error ? <p className="m-0 w-full text-caption text-[var(--status-task-blocked)]">{error}</p> : null}
+          {error ? <p className="m-0 w-full text-caption text-destructive">{error}</p> : null}
         </form>
       ) : null}
     </div>

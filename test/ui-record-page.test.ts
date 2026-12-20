@@ -52,6 +52,9 @@ beforeAll(async () => {
   store.updateIssue(form.id, { status: "done" }, "agent");
   refs.plain = checkout.identifier;
   refs.task = form.identifier;
+  store.addComment(checkout.id, "Check the receipt before releasing.");
+  store.putDocument(checkout.id, "notes", "## Receipts");
+  store.addComment(form.id, "Review form fields.");
   refs.loose = store.createIssue({ title: "Refund flow" }).identifier;
   // A shaped idea promoted to an epic: it keeps its idea number.
   const plan = store.plan();
@@ -109,6 +112,50 @@ const PAGE = "[data-record-page]";
 const activeTab = (p: Page) => p.locator(`${PAGE} [data-record-tabs] [role="tab"][aria-selected="true"]`).textContent();
 
 describe.skipIf(Boolean(reason))("the record page", () => {
+  it("fills the active panel with Activity and Documents and measures only their prose", async () => {
+    setUnified(true);
+    const { page, close } = await open(`/?ws=acme&issue=${refs.plain}&page=full&tab=activity`);
+    try {
+      const panel = page.locator("[data-record-tabpanels] [role=tabpanel]:visible");
+      for (const width of [1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const details of [false, true]) {
+          if (await page.locator("[data-record-details]").isVisible() !== details) await page.locator("[data-record-details-toggle]").click();
+          for (const [name, prose, wide] of [
+            ["Activity", ".activity-comment-body", ".activity-tab h3, [data-activity-composer], article"],
+            ["Documents", ".tab-prose", "article"],
+          ] as const) {
+            await page.locator("[data-record-tabs]").getByRole("tab", { name: new RegExp(name) }).click();
+            await panel.locator(prose).waitFor();
+            const right = await panel.evaluate(el => el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight));
+            const edges = await panel.locator(wide).evaluateAll(els => els.map(el => el.getBoundingClientRect().right));
+            expect(edges.length).toBeGreaterThanOrEqual(name === "Activity" ? 3 : 1);
+            for (const edge of edges) expect(edge).toBeCloseTo(right, 0);
+            expect((await panel.locator(prose).boundingBox())!.width).toBeLessThanOrEqual(720);
+          }
+        }
+      }
+    } finally { await close(); }
+  });
+
+  it("keeps Activity within the drawer and expanded reading column", async () => {
+    setUnified(true);
+    const { page, close } = await open(`/?ws=acme&issue=${refs.task}`);
+    try {
+      const drawer = page.locator("[data-detail-overlay]");
+      page.setDefaultTimeout(4000);
+      await drawer.getByRole("tab", { name: /Activity/ }).click();
+      for (const mode of ["drawer", "full"]) {
+        if (mode === "full") await drawer.getByLabel("Expand to full screen").click();
+        await expect.poll(() => drawer.getAttribute("data-mode")).toBe(mode);
+        await drawer.locator(".activity-comment-body").waitFor();
+        const width = (await drawer.locator(".activity-tab").boundingBox())!.width;
+        expect(width).toBeLessThanOrEqual(720);
+        expect((await drawer.locator("[data-activity-composer]").boundingBox())!.width).toBe(width);
+      }
+    } finally { await close(); }
+  });
+
   it("renders a plain epic inside the content card with the rail, crumb, track, band, tabs and Details", async () => {
     setUnified(true);
     const { page, errors, close } = await open(`/?ws=acme&view=plan&issue=${refs.plain}&page=full&tab=overview`);

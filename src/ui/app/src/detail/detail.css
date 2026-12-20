@@ -728,6 +728,12 @@
   height: clamp(22rem, 62vh, 44rem);
 }
 
+/* List mode takes its content’s height and the page scrolls. Only React Flow needs a measured canvas. */
+.staple-map-canvas:has(> [data-graph-list]),
+.staple-relations-canvas:has(> [data-graph-list]) {
+  height: auto;
+}
+
 /*
  * On a phone a record's Map sits below the page header and fills most of the screen, so its
  * bottom edge starts under the fold and a swipe on the canvas pans the graph, not the page.

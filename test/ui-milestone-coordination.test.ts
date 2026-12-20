@@ -225,9 +225,21 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("adds and rem
     await page.goto(url.replace(goal.identifier, simple.identifier));
     await page.getByRole("button", { name: "Add work", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Add work to Small" });
-    await dialog.getByRole("searchbox").fill("Build SDK");
-    await dialog.getByRole("checkbox", { name: /Build SDK/ }).check();
+    expect(await dialog.locator("select").count()).toBe(0);
+    const filter = dialog.getByRole("combobox", { name: "Workspace" });
+    expect(await filter.evaluate(el => getComputedStyle(el).height)).toBe("36px");
+    await filter.click();
+    await page.getByRole("option", { name: "sdk" }).click();
+    expect(await dialog.getByText("Update help").count()).toBe(0);
+    await filter.click();
+    await page.getByRole("option", { name: "All workspaces" }).click();
+    await dialog.getByText("Update help").waitFor();
+    await dialog.getByRole("textbox").fill("Build SDK");
+    const pick = dialog.getByRole("checkbox", { name: /Build SDK/ });
+    expect(await pick.evaluate(el => getComputedStyle(el).accentColor)).not.toBe("auto");
+    await pick.check();
     await dialog.getByLabel("Add as its own stream").check();
+    expect(await dialog.getByLabel("Stream name").evaluate(el => getComputedStyle(el).height)).toBe("32px");
     await dialog.getByLabel("Stream name").fill("Client library");
     await dialog.getByRole("button", { name: "Add 1" }).click();
     await page.locator("[data-milestone-stream]").getByText("Client library").waitFor();
@@ -345,7 +357,7 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("picks a fore
     expect(await overview.innerText()).toContain("0 of 1 done");
     await page.getByRole("button", { name: "Add work", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Add work to Small" });
-    await dialog.getByRole("searchbox").fill(producer.identifier);
+    await dialog.getByRole("textbox").fill(producer.identifier);
     await dialog.getByRole("checkbox", { name: /Build SDK again/ }).check();
     await dialog.getByRole("button", { name: "Add 1" }).click();
     await page.locator("[data-milestone-stream]").getByText(replacement.title, { exact: true }).waitFor();
@@ -432,7 +444,10 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("keeps foreig
     const list = page.getByTestId("graph-list");
     expect.soft(await list.getByRole("button", { name: /Export types/ }).first().isDisabled()).toBe(true);
     expect(await list.getByRole("button", { name: /Ship mobile search/ }).first().isEnabled()).toBe(true);
-    expect.soft(await page.locator("[data-graph-verified-list]").allInnerTexts()).toEqual([expect.stringContaining(producer.identifier + " is verified with checkpoint 1")]);
+    const verified = list.locator("[data-graph-verified-list]");
+    expect(await verified.getByRole("button", { name: /Build SDK/ }).isDisabled()).toBe(true);
+    expect(await verified.innerText()).toContain(producer.identifier);
+    expect(await verified.innerText()).toContain("checkpoint 1: Works offline");
     await page.locator("[data-graph-list-toggle]").click();
     const box = (id: string) => page.locator('.react-flow [data-issue="' + id + '"]');
     await box(child.identifier).click();
@@ -571,5 +586,197 @@ browserTest("keeps Relate beside List on desktop and phone and available on an e
     await scope.getByText("No work yet").waitFor();
     await relate.click();
     await page.locator("[data-relate]").waitFor();
+  } finally { await browser.close(); close(); }
+});
+
+browserTest("sizes a short Map list to its three sections and opens the verified epic", async () => {
+  const { url, app, goal, producer, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    app.milestones().addMember(goal.id, app.createIssue({ title: "Release notes" }).id, {}, "sam");
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(5000);
+    await page.goto(url.replace("tab=overview", "tab=map"));
+    const map = page.locator(".staple-map-canvas");
+    const toggle = map.locator("[data-graph-list-toggle]");
+    await toggle.waitFor();
+    expect((await map.boundingBox())!.height).toBeCloseTo(558, 0);
+    await toggle.click();
+    const list = map.getByTestId("graph-list");
+    expect(await list.locator("[data-edge-row]").count()).toBe(4);
+    expect(await list.getByRole("region", { name: "Not linked" }).getByRole("listitem").count()).toBe(1);
+    const verified = list.locator("[data-graph-verified-list]");
+    expect(await verified.count()).toBe(1);
+    expect(await verified.innerText()).toContain("checkpoint 1: Works offline");
+    expect(await list.evaluate(el => el.scrollHeight === el.clientHeight &&
+      Math.abs(el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom) <= 1)).toBe(true);
+    expect((await map.boundingBox())!.height).toBeLessThan(558);
+    await verified.getByRole("button", { name: /Build SDK/ }).click();
+    await page.waitForURL(target => target.searchParams.get("issue") === producer.identifier);
+    await page.locator("[data-detail-identifier]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
+    await toggle.click();
+    await map.getByTestId("graph-canvas").waitFor();
+    expect((await map.boundingBox())!.height).toBeCloseTo(558, 0);
+  } finally { await browser.close(); close(); }
+});
+
+browserTest("scrolls a long Map list with the record but keeps Tasks Graph scrolling internally", async () => {
+  const { url, app, consumer, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    const blockers = Array.from({ length: 41 }, (_, i) => app.createIssue({ title: "Check " + i }).id);
+    app.setBlockedBy(consumer.id, blockers, "sam");
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(5000);
+    await page.goto(url.replace("tab=overview", "tab=map"));
+    const list = page.getByTestId("graph-list");
+    const toggle = page.locator("[data-graph-list-toggle]");
+    await toggle.click();
+    expect(await list.locator("[data-edge-row]").count()).toBeGreaterThanOrEqual(41);
+    expect(await list.evaluate(el => el.scrollHeight === el.clientHeight && el.clientHeight > innerHeight)).toBe(true);
+    await list.locator("[data-edge-row]").last().scrollIntoViewIfNeeded();
+    expect(await page.locator("[data-record-scroll]").evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    const graph = new URL(url);
+    for (const param of ["issue", "page", "tab"]) graph.searchParams.delete(param);
+    graph.searchParams.set("view", "tasks");
+    graph.searchParams.set("lens", "graph");
+    await page.goto(graph.href);
+    await toggle.click();
+    expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto")).toBe(true);
+  } finally { await browser.close(); close(); }
+});
+
+browserTest("fits streams and Sources to the available Overview width with or without Details", async () => {
+  const { url, app, sdk, goal, producer, consumer, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    sdk.updateIssue(producer.id, { title: "Build SDK and publish typed clients with a second line of release instructions for mobile developers" });
+    // Measure settled columns, without the navigation rail's width transition.
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(5000);
+    const overview = page.locator("[data-milestone-overview]");
+    const streams = overview.locator("[data-milestone-streams]");
+    const cards = streams.locator("[data-milestone-stream]");
+    const checks = overview.locator("[data-milestone-checkpoints]");
+    const sources = overview.locator("[data-milestone-sources]");
+    const toggle = page.locator("[data-record-details-toggle]");
+    for (const count of [2, 3, 4, 5]) {
+      if (count > 2) {
+        const epic = sdk.createIssue({ title: "Deliver module " + count, kind: "epic" });
+        app.milestones().addMember(goal.id, epic.identifier, {}, "sam");
+        app.milestones().editStream(goal.id, { action: "add", name: epic.title, epic: epic.identifier }, "sam");
+        app.relation("set", { type: "contract", producer: epic.identifier, consumer: consumer.id });
+      }
+      await page.goto(url);
+      await overview.waitFor();
+      expect(await cards.count()).toBe(count);
+      // With the rail collapsed, even the panel beside Details has room for both columns.
+      for (const [rail, details] of [["full", false], ["narrow", false], ["narrow", true], ["full", true]] as const) {
+        if (await page.locator("[data-nav-rail]").getAttribute("data-rail-mode") !== rail) {
+          await page.keyboard.press("[");
+          await page.locator(`[data-rail-mode="${rail}"]`).waitFor();
+        }
+        if (await page.locator("[data-record-details]").isVisible() !== details) await toggle.click();
+        const bounds = (await streams.boundingBox())!;
+        expect(await cards.first().evaluate(el => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth)).toBe(true);
+        const right = await cards.evaluateAll(els => Math.max(...els.map(el => el.getBoundingClientRect().right)));
+        expect(right).toBeCloseTo(bounds.x + bounds.width, 0);
+        expect((await sources.boundingBox())!.width).toBe((await overview.boundingBox())!.width);
+        const checkpoint = (await checks.boundingBox())!;
+        if ((await overview.boundingBox())!.width >= 896) expect(checkpoint.y).toBe(bounds.y);
+        else expect(checkpoint.y).toBeGreaterThanOrEqual(bounds.y + bounds.height);
+        if (count === 2) {
+          const cues = await streams.locator("[data-stream-cue]").evaluateAll(els => els.map(el =>
+            el.closest("li")!.getBoundingClientRect().right - el.getBoundingClientRect().right));
+          expect(cues).toEqual([12, 12]);
+          const pill = streams.getByRole("button", { name: "Used by 2" });
+          expect(await pill.evaluate(el => {
+            const rect = el.getBoundingClientRect();
+            const row = el.closest("li")!;
+            const title = row.querySelector("button")!.lastElementChild!;
+            const box = title.getBoundingClientRect();
+            return row.getBoundingClientRect().right - rect.right === 12 && Math.abs(box.bottom - rect.bottom) < 1 &&
+              box.height > parseFloat(getComputedStyle(title).lineHeight) && box.right - parseFloat(getComputedStyle(title).paddingRight) < rect.left;
+          })).toBe(true);
+        } else {
+          const columns = await sources.locator("li").evaluateAll(rows => rows.map(row =>
+            Array.from(row.children, (cell, index) => cell.getBoundingClientRect()[index === 3 ? "right" : "left"])));
+          expect(columns).toHaveLength(count - 1);
+          for (const cells of columns) expect(cells).toEqual(columns[0]);
+          expect(await sources.getByText("Not agreed yet").first().evaluate(el => getComputedStyle(el).fontFamily)).not.toMatch(/mono/i);
+        }
+      }
+    }
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await page.locator('[data-rail-mode="full"]').waitFor();
+    await page.locator("[data-record-details]").waitFor();
+    const stack = (await streams.boundingBox())!;
+    expect((await checks.boundingBox())!.y).toBeGreaterThan(stack.y + stack.height);
+    expect(await overview.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
+    expect(await page.locator("[data-record-scroll]").evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
+  } finally { await browser.close(); close(); }
+}, 30_000);
+
+browserTest("keeps compact controls reachable and opens full-height coordination sheets on touch", async () => {
+  const { url, close } = await setup();
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    page.setDefaultTimeout(5000);
+    await page.goto(url);
+    const used = page.locator("[data-milestone-streams]").getByRole("button", { name: "Used by 2" });
+    const add = page.getByRole("button", { name: "Add work", exact: true });
+    const reach = (el: Element) => [Math.round(el.getBoundingClientRect().height), parseFloat(getComputedStyle(el, "::before").height)];
+    expect(await used.evaluate(reach)).toEqual([16, 44]);
+    expect(await add.evaluate(reach)).toEqual([28, 44]);
+    await used.tap();
+    const popover = page.locator("[data-used-by-popover]");
+    const item = popover.getByRole("button").first();
+    expect(await item.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.marginLeft, style.paddingLeft, parseFloat(style.borderRadius) > 0];
+    })).toEqual(["-4px", "4px", true]);
+    await page.keyboard.press("Escape");
+    await add.tap();
+    const sheet = page.getByRole("dialog");
+    const checkSheet = async () => {
+      await expect.poll(() => sheet.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return [Math.round(rect.top), Math.round(rect.height), el.scrollWidth <= el.clientWidth];
+      })).toEqual([0, 844, true]);
+      for (const field of [sheet.getByRole("textbox"), sheet.getByRole("combobox")]) {
+        expect(await field.evaluate(el => getComputedStyle(el).fontSize)).toBe("16px");
+      }
+    };
+    await checkSheet();
+    await sheet.getByRole("button", { name: "Cancel" }).tap();
+    await page.locator('[data-record-tabs] [role="tab"]', { hasText: "Map" }).tap();
+    const lanes = page.locator("[data-map-lanes]");
+    const none = lanes.getByRole("button", { name: "None" });
+    expect(await none.evaluate(reach)).toEqual([24, 44]);
+    await none.tap();
+    expect(await none.getAttribute("aria-pressed")).toBe("true");
+    // In Map › List on a phone, wrapped two-end rows must not steal taps from the first endpoint,
+    // while single-end Verified-with rows keep an inline 20px button with a 44px touch reach.
+    await page.locator("[data-graph-list-toggle]").tap();
+    const list = page.getByTestId("graph-list");
+    const firstRow = list.locator("[data-edge-row]").first();
+    const firstEnd = firstRow.getByRole("button").first();
+    const firstId = (await firstEnd.locator("span").first().innerText()).trim();
+    const endBox = (await firstEnd.boundingBox())!;
+    expect(endBox.height).toBeGreaterThanOrEqual(44);
+    const verifiedEnd = list.locator("[data-graph-verified-list] button").first();
+    const [verifiedDrawn, verifiedReach] = await verifiedEnd.evaluate(reach);
+    expect(verifiedDrawn).toBeLessThanOrEqual(24);
+    expect(verifiedReach).toBeGreaterThanOrEqual(44);
+    await page.touchscreen.tap(endBox.x + endBox.width / 2, endBox.y + endBox.height - 4);
+    await page.locator("[data-detail-overlay]").waitFor();
+    await expect.poll(() => new URL(page.url()).searchParams.get("issue")).toBe(firstId);
+    await page.locator("[data-detail-back]").tap();
+    await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
+    await page.locator("[data-graph-scope]").getByRole("button", { name: "Relate" }).tap();
+    await checkSheet();
   } finally { await browser.close(); close(); }
 });

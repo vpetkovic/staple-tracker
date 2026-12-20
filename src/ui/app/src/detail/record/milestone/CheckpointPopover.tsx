@@ -3,6 +3,9 @@ import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
 import { editCheckpoint, markCheckpoint } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import { labEnabled } from "@/lib/labs";
@@ -10,6 +13,7 @@ import { useSession } from "@/lib/session";
 import type { CheckpointLink, MilestoneView } from "@/lib/types";
 import { dayLabel } from "@/views/plan/plan-model";
 import { personActor } from "../../parts/person";
+import { CheckpointMarker } from "./MilestoneMarkers";
 import type { CheckpointLine } from "../milestone-model";
 
 type Props = { view: MilestoneView; workspace: string };
@@ -64,7 +68,7 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
     <div className="flex flex-col gap-3 text-label">
       <div>
         <div className="flex items-start gap-2">
-          <span className="flex size-5 shrink-0 items-center justify-center rounded-full border text-caption">{line.position}</span>
+          <CheckpointMarker line={line} />
           <h3 className="m-0 line-clamp-3 flex-1 text-body font-medium">{line.text}</h3>
           <span className="rounded-full bg-surface-hover px-2 py-0.5 text-caption">{met ? "Met" : line.status === "reverify" ? "To re-verify" : "Not met"}</span>
         </div>
@@ -101,9 +105,9 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
         <form className="flex flex-col gap-2 border-t pt-3" onSubmit={event => { event.preventDefault(); void save(); }}>
           {!reopening && <>
             <label className="font-medium">Evidence</label>
-            <div role="group" aria-label="Evidence kind" className="flex rounded-md bg-muted p-0.5">
+            <div role="group" aria-label="Evidence kind" className={cn(SEGMENT_TRACK, "flex w-full")}>
               {modes.map(kind => <button key={kind} type="button" aria-pressed={mode === kind}
-                className="focus-ring flex-1 rounded-sm py-1.5 text-caption text-text-secondary aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
+                className={cn(SEGMENT, mode === kind ? SEGMENT_PRESSED : SEGMENT_IDLE, "flex-1")}
                 onClick={() => { if (kind !== mode) { setMode(kind); setValue(""); setError(""); } }}>{kind}</button>)}
             </div>
             <Input aria-label={mode === "Ticket" ? "Ticket number" : mode} value={value} onChange={e => setValue(e.target.value)}
@@ -145,12 +149,18 @@ export function ChangedCheckpoint({ view, workspace, link }: Props & { link: Che
       <div className="font-medium">Checkpoint changed, relink</div>
       <div className="break-words text-text-secondary">{link.identifier} · {link.criterionText}</div>
       {labEnabled(session.labs, "coordination", workspace) && <div className="flex gap-2">
-        <select aria-label={`New checkpoint for ${link.identifier}`} className="focus-ring min-w-0 flex-1 rounded-md border bg-card px-2"
-          value={choice} onChange={event => setChoice(event.target.value)}>
-          <option value="">Choose a checkpoint</option>
-          {view.goal.criteria.map(c => <option key={c.criterionId} value={c.criterionId}>{c.position}. {c.text}</option>)}
-          <option value="remove">Remove link</option>
-        </select>
+        <Select value={choice || undefined} onValueChange={setChoice}>
+          <SelectTrigger size="sm" aria-label={`New checkpoint for ${link.identifier}`} className="min-w-0 flex-1">
+            <SelectValue placeholder="Choose a checkpoint" />
+          </SelectTrigger>
+          <SelectContent position="popper" align="start" className="max-w-[min(360px,calc(100vw-24px))]">
+            {view.goal.criteria.filter(c => c.criterionId).map(c => (
+              <SelectItem key={c.criterionId} value={c.criterionId!}>{c.position}. {c.text}</SelectItem>
+            ))}
+            <SelectSeparator />
+            <SelectItem value="remove">Remove link</SelectItem>
+          </SelectContent>
+        </Select>
         <Button size="sm" disabled={!choice || saving} onClick={() => void change()}>{choice === "remove" ? "Remove" : "Relink"}</Button>
       </div>}
       {error && <p role="alert" className="m-0 text-destructive">{error}</p>}

@@ -7,6 +7,7 @@
  * from the list. It reads what the canvas drew (after folding, filtering and hiding done work),
  * so the two always agree.
  */
+import type { ReactNode } from "react";
 import type { GraphEdgeKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import type { CanvasLink } from "./graph-canvas";
@@ -88,14 +89,30 @@ export function edgeRows(nodes: readonly CanvasNode[], links: readonly CanvasLin
   return { rows, unlinked };
 }
 
-function End({ end, onOpen, localWorkspace }: { end: ListEnd; localWorkspace?: string; onOpen: (id: string) => void }) {
+export function End({
+  end,
+  onOpen,
+  localWorkspace,
+  stacked = false,
+}: {
+  end: ListEnd;
+  localWorkspace?: string;
+  onOpen: (id: string) => void;
+  /** Two-end rows can wrap on phones: reserve real 44px layout height with centered text instead of overhanging reach. */
+  stacked?: boolean;
+}) {
   return (
     <button
       type="button"
       disabled={!!localWorkspace && end.workspace !== localWorkspace}
       onClick={() => onOpen(end.id)}
       title={end.title}
-      className="focus-ring inline-flex min-w-0 max-w-full items-baseline gap-1.5 rounded-md px-1 text-left enabled:hover:bg-surface-hover pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
+      className={cn(
+        "focus-ring inline-flex min-w-0 max-w-full items-baseline gap-1.5 rounded-md px-1 text-left enabled:hover:bg-surface-hover",
+        stacked
+          ? "pointer-coarse:min-h-11 pointer-coarse:items-center"
+          : "pointer-coarse:relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']",
+      )}
     >
       <span className="shrink-0 font-mono text-[11px] text-text-secondary">{end.label}</span>
       <span className="truncate text-body text-foreground">{end.title}</span>
@@ -110,6 +127,7 @@ export function GraphEdgeList({
   resolved,
   onOpen,
   localWorkspace,
+  footer,
   className,
 }: {
   nodes: readonly CanvasNode[];
@@ -117,21 +135,22 @@ export function GraphEdgeList({
   resolved: (status: string) => boolean;
   onOpen: (id: string) => void;
   localWorkspace?: string;
+  footer?: ReactNode;
   className?: string;
 }) {
   const { rows, unlinked } = edgeRows(nodes, links, resolved);
   return (
-    <div className={cn("min-h-0 w-full flex-1 overflow-auto rounded-lg border bg-card", className)} data-testid="graph-list">
-      {rows.length === 0 && unlinked.length === 0 ? (
+    <div className={cn("min-h-0 w-full flex-1 overflow-auto rounded-lg border bg-card", className)} data-graph-list="" data-testid="graph-list">
+      {rows.length === 0 && unlinked.length === 0 && !footer ? (
         <p className="px-3 py-4 text-body text-text-secondary">Nothing is drawn here.</p>
       ) : null}
       {rows.length > 0 ? (
         <ul aria-label="Dependencies" className="divide-y divide-border">
           {rows.map((row) => (
             <li key={row.key} data-edge-row title={row.sentence} className="flex min-h-11 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-1.5">
-              <End end={row.waiting} onOpen={onOpen} localWorkspace={localWorkspace} />
+              <End end={row.waiting} onOpen={onOpen} localWorkspace={localWorkspace} stacked />
               <span className="text-caption text-text-tertiary">{row.verb}</span>
-              <End end={row.on} onOpen={onOpen} localWorkspace={localWorkspace} />
+              <End end={row.on} onOpen={onOpen} localWorkspace={localWorkspace} stacked />
               <span className="text-caption text-text-tertiary">{row.tail}</span>
             </li>
           ))}
@@ -149,6 +168,7 @@ export function GraphEdgeList({
           </ul>
         </section>
       ) : null}
+      {footer}
     </div>
   );
 }

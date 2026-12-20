@@ -1,7 +1,9 @@
-import { Plus } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import { useState } from "react";
+import { PHONE_SHEET_CLASS } from "@/components/CreateIssueDialog";
+import { WorkspaceFilterSelect } from "@/components/filters/WorkspaceFilterSelect";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { StatusIcon } from "@/components/task-list";
 import { addMilestoneReferences, getIssues, getMilestoneCandidate } from "@/lib/api";
@@ -9,6 +11,8 @@ import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import type { MilestoneView } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
+import { cn } from "@/lib/utils";
+import { BUTTON_TAP } from "../record-taps";
 import { personActor } from "../../parts/person";
 
 type Props = { view: MilestoneView; workspace: string };
@@ -18,7 +22,7 @@ export function AddWorkDialog(props: Props) {
   const [open, setOpen] = useState(false);
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild>
-      <Button variant="outline" size="sm" className="h-7 gap-1.5 px-2 text-label"><Plus aria-hidden />Add work</Button>
+      <Button variant="outline" size="sm" className={cn("h-7 gap-1.5 px-2 text-label", BUTTON_TAP)}><Plus aria-hidden />Add work</Button>
     </DialogTrigger>
     {open && <Picker {...props} close={() => setOpen(false)} />}
   </Dialog>;
@@ -42,6 +46,7 @@ function Picker({ view, workspace, close }: Props & { close: () => void }) {
     ...view.references?.map(r => r.workspace + "/" + r.issueId) ?? [],
   ]);
   const rows = lookup && candidate.data ? [candidate.data, ...issues.data ?? []] : issues.data ?? [];
+  const searchError = (lookup ? candidate : issues).error;
   const matches = rows.filter(row => row.issue.identifier && !["idea", "milestone"].includes(row.issue.kind)
     && (!ws || row.workspace === ws)
     && (row.issue.identifier + " " + row.issue.title).toLowerCase().includes(query.toLowerCase().trim()))
@@ -65,44 +70,48 @@ function Picker({ view, workspace, close }: Props & { close: () => void }) {
       setBusy(false);
     }
   };
-  return <DialogContent className="max-h-[90dvh] max-w-[560px] overflow-y-auto">
-    <DialogTitle className="pr-6">Add work to {view.milestone.title}</DialogTitle>
-    <DialogDescription>Add references without moving tickets or changing their status, claim or home milestone.</DialogDescription>
+  return <DialogContent className={cn("max-h-[90dvh] overflow-y-auto sm:max-w-[560px] max-md:max-h-dvh max-md:content-start max-md:px-4", PHONE_SHEET_CLASS)}>
+    <DialogHeader>
+      <DialogTitle className="pr-6">Add work to {view.milestone.title}</DialogTitle>
+      <DialogDescription>Add references without moving tickets or changing their status, claim or home milestone.</DialogDescription>
+    </DialogHeader>
     <div className="flex gap-2">
-      <Input type="search" aria-label="Search tasks and epics" placeholder={standalone ? "Search here or enter another workspace’s ticket number" : "Search tasks and epics"} value={query} onChange={e => setQuery(e.target.value)} />
-      {!standalone && <select className="max-w-[40%] rounded-md border bg-surface-raised px-2 text-label" aria-label="Workspace" value={ws} onChange={e => setWs(e.target.value)}>
-        <option value="">All workspaces</option>
-        {session.workspaces.map(w => <option key={w.slug} value={w.slug}>{w.slug}</option>)}
-      </select>}
+      <div className="relative min-w-0 flex-1">
+        <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-text-tertiary" aria-hidden />
+        <Input className="pl-8" aria-label="Search tasks and epics" placeholder={standalone ? "Search here or enter another workspace’s ticket number" : "Search tickets"} value={query} onChange={e => setQuery(e.target.value)} />
+      </div>
+      {!standalone && <WorkspaceFilterSelect value={ws} onChange={setWs} workspaces={session.workspaces.map(w => w.slug)} />}
     </div>
-    <fieldset disabled={busy} className="max-h-[42dvh] min-w-0 overflow-y-auto rounded-lg border p-1 text-label">
+    <fieldset disabled={busy} className="max-h-[42dvh] max-md:max-h-none min-w-0 overflow-y-auto rounded-lg border p-1 text-label">
       {matches.slice(0, 100).map(({ workspace: slug, issue }) => {
         const key = slug + "/" + issue.id;
         const pick = selected.get(key);
         return <div key={key}>
           <label className="flex min-h-9 items-center gap-2 rounded-md px-2 hover:bg-surface-hover">
-            {!existing.has(key) && <input type="checkbox" checked={!!pick} onChange={e => choose(key, e.target.checked ? { ref: issue.identifier, issueId: issue.id } : undefined)} />}
+            {existing.has(key)
+              ? <span aria-hidden className="size-4 shrink-0" />
+              : <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={!!pick} onChange={e => choose(key, e.target.checked ? { ref: issue.identifier, issueId: issue.id } : undefined)} />}
             <StatusIcon status={issue.status} className="shrink-0" />
             <span className="font-mono text-caption text-text-secondary">{issue.identifier}</span>
             <span className="min-w-0 flex-1 truncate">{issue.title}</span>
             <span className="text-caption text-text-tertiary">{existing.has(key) ? "In this milestone" : slug}</span>
           </label>
           {pick && issue.kind === "epic" && <div className="flex flex-wrap items-center gap-2 py-1 pl-8">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={pick.stream !== undefined}
+            <label className="flex items-center gap-2"><input type="checkbox" className="size-4 shrink-0 accent-primary" checked={pick.stream !== undefined}
               onChange={e => choose(key, { ...pick, stream: e.target.checked ? issue.title : undefined })} />Add as its own stream</label>
-            {pick.stream !== undefined && <Input className="min-w-36 flex-1" aria-label="Stream name" value={pick.stream}
+            {pick.stream !== undefined && <Input className="h-8 min-w-36 flex-1" aria-label="Stream name" value={pick.stream}
               onChange={e => choose(key, { ...pick, stream: e.target.value })} />}
           </div>}
         </div>;
       })}
-      {!matches.length && <p className="p-2">{(lookup ? candidate : issues).error?.message ?? (issues.data && !(lookup && candidate.loading) ? "No matching tickets" : "Loading…")}</p>}
+      {!matches.length && <p className={cn("p-2", searchError && "text-destructive")}>{searchError?.message ?? (issues.data && !(lookup && candidate.loading) ? "No matching tickets" : "Loading…")}</p>}
       {matches.length > 100 && <p className="p-2 text-caption">Showing 100 tickets. Search to narrow the list.</p>}
     </fieldset>
-    {error && <p role="alert" className="text-label text-[var(--status-task-blocked)]">{error}</p>}
-    <div className="flex items-center justify-end gap-2">
+    {error && <p role="alert" className="text-label text-destructive">{error}</p>}
+    <DialogFooter>
       <Button variant="outline" onClick={close}>Cancel</Button>
       <Button disabled={busy || !selected.size || selected.size > 100 || [...selected.values()].some(p => p.stream?.trim() === "")}
         onClick={save}>Add {selected.size}</Button>
-    </div>
+    </DialogFooter>
   </DialogContent>;
 }

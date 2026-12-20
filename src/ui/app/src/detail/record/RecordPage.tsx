@@ -1,3 +1,4 @@
+import { Tile } from "./milestone/MilestoneMarkers";
 import { AddWorkDialog } from "./milestone/AddWorkDialog";
 import { labEnabled } from "@/lib/labs";
 /**
@@ -234,6 +235,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isTyping(event.target) || surfaceOpen()) return;
+      if (event.target instanceof HTMLElement && event.target.closest("[data-slot='select-trigger'], [data-slot='select-content']")) return;
       if (event.key === "d" || event.key === "D") {
         if (event.shiftKey) return;
         event.preventDefault();
@@ -391,9 +393,7 @@ function WorkspacesLine({ disclosure }: { disclosure: Disclosure }) {
       {disclosure.workspaces.map((ws, index) => (
         <span key={ws} className="flex items-center gap-1 text-text-secondary">
           {index > 0 ? <span className="text-text-tertiary">{index === disclosure.workspaces.length - 1 ? "and" : ","}</span> : null}
-          <span aria-hidden className="flex size-4 items-center justify-center rounded-[4px] bg-foreground text-[10px] leading-none font-semibold text-background">
-            {(ws || "?").slice(0, 1).toUpperCase()}
-          </span>
+          <Tile name={ws} />
           {ws}
         </span>
       ))}
