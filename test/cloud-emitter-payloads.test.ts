@@ -36,6 +36,7 @@ import { bindJournal } from "../src/core/journal.js";
 import { writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { recordVerdict } from "../src/core/source-verdicts.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
 import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
@@ -151,6 +152,15 @@ function exerciseTheSeam(store: WorkspaceStore): void {
   store.releaseIssue(blocker.identifier, actor);
   store.gateIssue(epic.identifier, { owner: "vp", comment: "please look" }, actor);
   store.approveGate(epic.identifier, { comment: "approved" }, "vp");
+
+  // A source verdict (protocol 6): create-only, the whole record in one payload.
+  recordVerdict(store, {
+    consumer: child.identifier,
+    source: { repositoryId: REPO_ID, issueId: blocker.id, identifier: blocker.identifier },
+    kind: "verify",
+    number: 1,
+    evidence: ["https://ci.example.com/runs/1"],
+  }, actor);
 
   // The vocabularies and settings.
   store.addStatus({ id: "triage", category: "unstarted" }, actor);

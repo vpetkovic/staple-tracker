@@ -8,6 +8,7 @@ import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
 import { readRegistered } from "./workspace-tickets.js";
+import { settleLocalAgreement } from "./source-verdicts.js";
 
 const text = z.string().trim().min(1).max(512).regex(/^[^\x00-\x1f]+$/);
 
@@ -136,6 +137,8 @@ export function editSource(store: WorkspaceStore, ref: string, input: unknown, a
     insertEvent(store.db, { issueId: issue.id, actor, kind: edit.action === "set" ? "source_set" :
       edit.action === "agree" ? "contract_agreed" : "contract_revoked", payload: { source } });
     store.journal.record({ entity: "issue", entityId: issue.id, verb: "update", payload: { source, updated_at: updated.at }, actor });
+    // A consumer here that started over this contract with an override pins at the agreement.
+    if (edit.action === "agree") settleLocalAgreement(store, issue.id, updated.at, updated.by);
     return issue.id;
   });
   return sourceView(store, id);

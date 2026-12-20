@@ -36,23 +36,48 @@ export interface TicketCitation {
   identifier: string;
 }
 
+/**
+ * The revision of one source a mark was judged against (I-STA-12 Phase 2): the source by its
+ * portable identity and whichever of commit, digest, number and tag its kind has. Stored with
+ * the mark and carried in its `criterion<n>` field, so every device reads the same snapshot.
+ */
+export interface RevisionSnapshot {
+  sourceRepositoryId: string;
+  sourceIssueId: string;
+  sourceIdentifier: string;
+  commit: string | null;
+  digest: string | null;
+  number: number | null;
+  tag: string | null;
+}
+
 /** One stored mark, as `milestone_criterion_marks` holds it. */
 export interface CriterionMark {
   position: number;
   /** The criterion's text when it was marked. */
   criterion: string;
   verdict: CriterionVerdict;
-  /** As given: an issue reference, `<ref>:<document key>`, or free text. */
+  /**
+   * As given: an issue reference, `<ref>:<document key>`, an `https://` URL (a CI run),
+   * `attachment:<id>`, `revision:<ref>@<revision>`, or free text.
+   */
   evidence: string[];
   tickets?: TicketCitation[];
+  /** The source revisions the mark was judged against, when it names any. */
+  revisions?: RevisionSnapshot[];
   note: string | null;
   markedBy: string;
   runId: string | null;
   markedAt: string;
 }
 
-/** What a piece of evidence names, read off its text. */
-export type EvidenceKind = "ticket" | "document" | "text";
+/**
+ * What a piece of evidence names, read off its text. `url` (a CI run), `attachment` (a file on
+ * a ticket) and `revision` (a source revision snapshot) came with Phase 2; text that reads as
+ * none of them is still `text`, so every stored mark reads as it did.
+ */
+export const EVIDENCE_KINDS = ["ticket", "document", "text", "url", "attachment", "revision"] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 /** One piece of evidence and whether it still holds at the check. */
 export interface EvidenceItem {
@@ -63,9 +88,14 @@ export interface EvidenceItem {
   ref: string | null;
   /** The document key, for a document. */
   document: string | null;
+  /** The attachment id, or `<ref>@<revision>` for a revision. Absent for the older kinds. */
+  target?: string;
   /** The cited ticket's status now, for a ticket. */
   status: string | null;
-  /** Text always holds; a ticket holds while it is done; a document while it exists. */
+  /**
+   * Text, a URL and a revision always hold; a ticket holds while it is done; a document and an
+   * attachment while they exist.
+   */
   holds: boolean;
   /** Why it does not hold; null when it does. */
   problem: string | null;
@@ -107,13 +137,31 @@ export interface GoalCounts {
 const TICKET_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+)$/;
 const PROVISIONAL_TICKET_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+\+\d+)$/;
 const DOCUMENT_PATTERN = /^([A-Za-z][A-Za-z0-9]*-\d+):([A-Za-z0-9][A-Za-z0-9_.-]*)$/;
+const URL_PATTERN = /^https?:\/\/[^\s/?#]+[^\s]*$/i;
+const ATTACHMENT_PATTERN = /^attachment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const REVISION_PATTERN = /^revision:([A-Za-z][A-Za-z0-9]*-\d+)@([A-Za-z0-9][A-Za-z0-9._\/+-]{0,255})$/;
+
+export interface ParsedEvidence {
+  kind: EvidenceKind;
+  value: string;
+  ref: string | null;
+  document: string | null;
+  target?: string;
+}
 
 /**
  * What a piece of evidence text names: `ABC-12` a ticket, `ABC-12:plan` a document on it,
- * anything else free text. Whether the ticket is in this workspace is the store's question.
+ * `https://…` a URL (a CI run), `attachment:<uuid>` a file, `revision:ABC-12@r2` (or a commit
+ * or tag after the `@`) a source revision, anything else free text. Whether the ticket or the
+ * file is in this workspace is the store's question.
  */
-export function parseEvidence(raw: string, portable = false): { kind: EvidenceKind; value: string; ref: string | null; document: string | null } {
+export function parseEvidence(raw: string, portable = false): ParsedEvidence {
   const value = raw.trim();
+  if (URL_PATTERN.test(value)) return { kind: "url", value, ref: null, document: null };
+  const attachment = ATTACHMENT_PATTERN.exec(value);
+  if (attachment) return { kind: "attachment", value, ref: null, document: null, target: attachment[1]!.toLowerCase() };
+  const revision = REVISION_PATTERN.exec(value);
+  if (revision) return { kind: "revision", value, ref: null, document: null, target: `${revision[1]!.toUpperCase()}@${revision[2]!}` };
   const document = DOCUMENT_PATTERN.exec(value);
   if (document) return { kind: "document", value, ref: document[1]!.toUpperCase(), document: document[2]! };
   // Earlier builds treated provisional numbers as notes. Only reinterpret
@@ -441,6 +489,8 @@ export interface CriterionMarkValue {
   verdict: CriterionVerdict;
   evidence: string[];
   tickets?: TicketCitation[];
+  /** Additive: a build without it ignores the key, and a mark without revisions omits it. */
+  revisions?: RevisionSnapshot[];
   note: string | null;
   markedBy: string;
   runId: string | null;
@@ -453,6 +503,7 @@ export function criterionMarkValue(mark: Omit<CriterionMark, "position">): Crite
     verdict: mark.verdict,
     evidence: [...mark.evidence],
     ...(mark.tickets?.length ? { tickets: mark.tickets } : {}),
+    ...(mark.revisions?.length ? { revisions: mark.revisions.map(revisionSnapshot) } : {}),
     note: mark.note,
     markedBy: mark.markedBy,
     runId: mark.runId,
@@ -484,15 +535,62 @@ export function criterionMarkFromValue(position: number, value: unknown): Criter
       tickets.push({ repositoryId, issueId, identifier });
     }
   }
+  // Like the ticket identities: a list this build cannot read whole is not read in part.
+  let revisions: RevisionSnapshot[] = [];
+  if (v.revisions !== undefined) {
+    const read = parseRevisionSnapshots(v.revisions);
+    if (read === null) return null;
+    revisions = read;
+  }
   return {
     position,
     criterion: v.criterion,
     verdict: v.verdict as CriterionVerdict,
     evidence,
     ...(tickets.length ? { tickets } : {}),
+    ...(revisions.length ? { revisions } : {}),
     note: typeof v.note === "string" ? v.note : null,
     markedBy: v.markedBy,
     runId: typeof v.runId === "string" ? v.runId : null,
     markedAt: v.markedAt,
   };
+}
+
+/** One snapshot in its one key order, so a mark compares as JSON the same on every device. */
+export function revisionSnapshot(snapshot: RevisionSnapshot): RevisionSnapshot {
+  return {
+    sourceRepositoryId: snapshot.sourceRepositoryId,
+    sourceIssueId: snapshot.sourceIssueId,
+    sourceIdentifier: snapshot.sourceIdentifier,
+    commit: snapshot.commit ?? null,
+    digest: snapshot.digest ?? null,
+    number: snapshot.number ?? null,
+    tag: snapshot.tag ?? null,
+  };
+}
+
+const nullableText = (value: unknown, max: number): value is string | null | undefined =>
+  value === undefined || value === null || (typeof value === "string" && value.trim().length > 0 && value.length <= max);
+
+/**
+ * A revision list as given (a mark input) or as stored (a wire value), or null when any entry
+ * is not a snapshot: each names its source and at least one of commit, digest, number or tag.
+ */
+export function parseRevisionSnapshots(value: unknown): RevisionSnapshot[] | null {
+  if (!Array.isArray(value) || value.length > 100) return null;
+  const out: RevisionSnapshot[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const v = item as Record<string, unknown>;
+    for (const key of ["sourceRepositoryId", "sourceIssueId", "sourceIdentifier"] as const) {
+      if (typeof v[key] !== "string" || !(v[key] as string).trim() || (v[key] as string).length > 512) return null;
+    }
+    if (!nullableText(v.commit, 64) || (typeof v.commit === "string" && !/^[0-9a-f]{7,64}$/i.test(v.commit))) return null;
+    if (!nullableText(v.digest, 128) || !nullableText(v.tag, 256)) return null;
+    if (v.number !== undefined && v.number !== null && (typeof v.number !== "number" || !Number.isSafeInteger(v.number) || v.number < 0)) return null;
+    const snapshot = revisionSnapshot(v as unknown as RevisionSnapshot);
+    if (snapshot.commit === null && snapshot.digest === null && snapshot.number === null && snapshot.tag === null) return null;
+    out.push(snapshot);
+  }
+  return out;
 }

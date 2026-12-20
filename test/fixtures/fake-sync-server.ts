@@ -359,6 +359,8 @@ const ENTITIES_BY_PROTOCOL: ReadonlyArray<readonly [number, ReadonlySet<string>]
   // Typed file attachments — `worker/src/envelope.ts`.
   [4, new Set(["attachment"])],
   [5, new Set(["externalResource", "externalLink", "externalStack"])],
+  // Source verdicts, create-only — `worker/src/envelope.ts`.
+  [6, new Set(["verdict"])],
 ];
 const REGISTRY_ENTITIES = new Set(["registration", "crossLink"]);
 const VERBS = new Set(["create", "update", "delete", "replace", "renumber"]);
@@ -469,7 +471,7 @@ export class FakeSyncServer {
       orphanEndReasons: [...ORPHAN_END_REASONS].sort(),
       // Matches `worker/src/limits.ts`. `min` did not move with `max`, which is what
       // keeps every protocol-1 client working.
-      protocol: { min: 1, max: 5 },
+      protocol: { min: 1, max: 6 },
       vocabulary: null,
       enrollmentSecret: null,
       rateLimit: null,
@@ -1322,6 +1324,9 @@ export class FakeSyncServer {
     }
     if (entity === "attemptTransition" && verb !== "create") {
       throw new ServerError(400, "validation", `${at}.verb '${verb}' is never valid for an attempt transition: it is immutable once written`);
+    }
+    if (entity === "verdict" && verb !== "create") {
+      throw new ServerError(400, "validation", `${at}.verb '${verb}' is never valid for a verdict: it is immutable once written`);
     }
     if (entity === "externalLink" && verb !== "create" && verb !== "delete") {
       throw new ServerError(400, "validation", "Associations are created or deleted; stack choices are separate");

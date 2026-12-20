@@ -1864,7 +1864,7 @@ export type MilestoneListRow = Omit<MilestoneView, "members" | "goal"> & {
 export const CRITERION_VERDICTS = ["met", "unmet", "unknown"] as const;
 export type CriterionVerdict = (typeof CRITERION_VERDICTS)[number];
 
-export type EvidenceKind = "ticket" | "document" | "text";
+export type EvidenceKind = "ticket" | "document" | "text" | "url" | "attachment" | "revision";
 
 export interface EvidenceItem {
   kind: EvidenceKind;
@@ -1874,9 +1874,14 @@ export interface EvidenceItem {
   ref: string | null;
   /** The document key, for a document. */
   document: string | null;
+  /** The attachment id, or `<ref>@<revision>` for a revision. Absent for the older kinds. */
+  target?: string;
   /** The cited ticket's status now, for a ticket. */
   status: string | null;
-  /** Text always holds; a ticket holds while it is done; a document while it exists. */
+  /**
+   * Text, a URL and a revision always hold; a ticket holds while it is done; a document and an
+   * attachment while they exist.
+   */
   holds: boolean;
   /** Why it does not hold; null when it does. */
   problem: string | null;

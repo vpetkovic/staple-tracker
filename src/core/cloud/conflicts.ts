@@ -294,7 +294,8 @@ function policy(entity: string, key: string): FieldPolicy | null {
       return (ATTEMPT_END_FIELDS as readonly string[]).includes(key) ? { name: "end" } : null;
     /**
      * Not screened, and each for its own reason. `documentRevision` rows are
-     * *"immutable once written"*; a `lease` is arbitrated by the server's fencing token, not by this
+     * *"immutable once written"*, and so are `verdict` rows (`source-verdicts.ts`): a second
+     * verdict is another id, never a second value of the same field; a `lease` is arbitrated by the server's fencing token, not by this
      * device; and a `conflict` operation is itself the resolution machinery.
      */
     default:

@@ -58,7 +58,7 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
   // Milestone goal mode: each criterion's mark, the milestone field `criterion<n>`.
   milestone_criterion_marks: {
     key: ["milestone_id", "position"],
-    sql: "SELECT milestone_id, position, criterion, verdict, evidence, note, marked_by, run_id, marked_at FROM milestone_criterion_marks ORDER BY milestone_id, position",
+    sql: "SELECT milestone_id, position, criterion, verdict, evidence, note, marked_by, run_id, marked_at, revisions FROM milestone_criterion_marks ORDER BY milestone_id, position",
   },
   settings: { key: ["key"], sql: "SELECT key, value FROM meta WHERE key LIKE 'setting:%' ORDER BY key" },
   queue_entries: { key: ["issue_id"], ordered: true, sql: "SELECT issue_id, added_by, added_at, note FROM queue_entries ORDER BY rank" },
@@ -87,6 +87,11 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
   external_links: {
     key: ["id"],
     sql: "SELECT id,issue_id,resource_id,parent_resource_id,position,created_by,created_at FROM external_links ORDER BY id",
+  },
+  // Source verdicts (protocol 6): immutable, so every column converges.
+  source_verdicts: {
+    key: ["id"],
+    sql: "SELECT * FROM source_verdicts ORDER BY id",
   },
   // File metadata (protocol 4). The bytes in attachment_bytes do not travel as a table.
   attachments: {

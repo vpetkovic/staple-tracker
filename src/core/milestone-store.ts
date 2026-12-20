@@ -71,6 +71,8 @@ import {
   isGoalMet,
   judgeCriterion,
   parseEvidence,
+  parseRevisionSnapshots,
+  type RevisionSnapshot,
   placeCriterionMarks,
 } from "./milestone-goal.js";
 import { COMPARE_MAX_REFS } from "./plan-rollup.js";
@@ -218,8 +220,13 @@ export type MilestoneCriteriaCheck = Omit<MilestoneGoal, "pace">;
 export interface MarkCriterionInput {
   criterionId?: string;
   verdict: CriterionVerdict;
-  /** An issue reference, `<ref>:<document key>`, or free text; a `met` mark needs at least one. */
+  /**
+   * An issue reference, `<ref>:<document key>`, an `https://` URL, `attachment:<id>`,
+   * `revision:<ref>@<revision>`, or free text; a `met` mark needs at least one.
+   */
   evidence?: readonly string[];
+  /** The source revisions the mark was judged against (`milestone-goal.ts`). */
+  revisions?: readonly RevisionSnapshot[] | null;
   note?: string | null;
   /**
    * A follow-up ticket for an `unmet` criterion. Created by the marker's live goal run over
@@ -1114,7 +1121,17 @@ export class MilestoneStore {
    */
   private evidenceItem(value: string, markedAt: string, factOf: ReturnType<typeof checkpointFacts>, tickets?: TicketCitation[]): EvidenceItem {
     const parsed = parseEvidence(value, !!tickets);
-    if (parsed.kind === "text") return { ...parsed, status: null, holds: true, problem: null, lapsed: false };
+    // A note, a CI run's URL and a revision snapshot are what they say, and always hold.
+    if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") {
+      return { ...parsed, status: null, holds: true, problem: null, lapsed: false };
+    }
+    if (parsed.kind === "attachment") {
+      // A mark cites only a file that exists, so a cited file that is gone was there and has lapsed.
+      const exists = this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!);
+      return exists
+        ? { ...parsed, status: null, holds: true, problem: null, lapsed: false }
+        : { ...parsed, status: null, holds: false, problem: `attachment ${parsed.target} is gone`, lapsed: true };
+    }
     const ticket = parsed.kind === "ticket" && tickets?.find(item => item.identifier === parsed.ref);
     if (ticket) {
       const fact = factOf(ticket);
@@ -1288,6 +1305,10 @@ export class MilestoneStore {
       throw new StapleError("validation", "Evidence must be a list of tickets, documents or notes.");
     }
     if (input.note != null && typeof input.note !== "string") throw new StapleError("validation", "Supply a text note.");
+    const revisions = input.revisions == null ? [] : parseRevisionSnapshots(input.revisions);
+    if (revisions === null) {
+      throw new StapleError("validation", "Each revision names its source (repository, issue and identifier) and a commit, digest, number or tag.");
+    }
     const tickets: TicketCitation[] = [];
     const portable = this.store.labFlagState("coordination").effective && readStoredRepositoryId(this.db);
     const evidence = (input.evidence ?? []).map((value) => value.trim()).filter(Boolean);
@@ -1299,7 +1320,13 @@ export class MilestoneStore {
         throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
       }
       const parsed = parseEvidence(value, !!portable);
-      if (parsed.kind === "text") continue;
+      if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") continue;
+      if (parsed.kind === "attachment") {
+        if (!this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!)) {
+          throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
+        }
+        continue;
+      }
       if (parsed.kind === "ticket" && portable) {
         const { repositoryId, issueId, identifier } = checkpointTicket(this.store, parsed.ref!);
         if (identifier !== parsed.ref) {
@@ -1322,7 +1349,7 @@ export class MilestoneStore {
     if (input.verdict === "met" && evidence.length === 0) {
       throw new StapleError(
         "validation",
-        `A met criterion needs evidence: --evidence <ticket, ticket:document, or text> (${milestone.identifier} criterion ${position}).`,
+        `A met criterion needs evidence: --evidence <ticket, ticket:document, URL, attachment:<id>, revision:<ticket>@<revision>, or text> (${milestone.identifier} criterion ${position}).`,
       );
     }
     const text = criteria[position - 1]!;
@@ -1353,6 +1380,7 @@ export class MilestoneStore {
         verdict: input.verdict,
         evidence,
         tickets,
+        revisions,
         note: input.note?.trim() ? input.note.trim() : null,
         markedBy: actor ?? "user",
         runId: run?.id ?? null,

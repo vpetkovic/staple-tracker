@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a workspace database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 036. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -385,7 +385,7 @@ CREATE TABLE milestone_criterion_marks (
         note         TEXT,
         marked_by    TEXT    NOT NULL,
         run_id       TEXT,
-        marked_at    TEXT    NOT NULL,
+        marked_at    TEXT    NOT NULL, revisions TEXT,
         PRIMARY KEY (milestone_id, position)
       );
 
@@ -592,4 +592,29 @@ CREATE TABLE foreign_relations (
       );
 
 CREATE INDEX foreign_relations_producer_idx ON foreign_relations(other_repository_id, other_issue_id);
+
+CREATE TABLE source_verdicts (
+        id TEXT PRIMARY KEY,
+        consumer_issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        source_repository_id TEXT NOT NULL,
+        source_issue_id TEXT NOT NULL,
+        source_identifier TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('pin', 'verify', 'not_affected', 'follow_up', 'withdraw', 'assessing')),
+        commit_sha TEXT,
+        digest TEXT,
+        number INTEGER,
+        tag TEXT,
+        evidence TEXT,
+        reason TEXT,
+        follow_up_issue_id TEXT,
+        supersedes TEXT,
+        actor TEXT NOT NULL,
+        at TEXT NOT NULL,
+        expires_at TEXT,
+        assumed INTEGER NOT NULL DEFAULT 0
+      );
+
+CREATE INDEX source_verdicts_edge_idx ON source_verdicts(consumer_issue_id, source_repository_id, source_issue_id, at);
+
+CREATE INDEX source_verdicts_source_idx ON source_verdicts(source_repository_id, source_issue_id);
 `;

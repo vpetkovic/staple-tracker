@@ -68,6 +68,7 @@ import { ORIGIN_RELEASING_STATUSES, StapleError, holdsLiveOrigin, normalizeTitle
 import { type OwnRevision, holderYields, oweSettlement, ownClaimSeq, ownOriginClaimSeq, ownRevisionOf, ownRevisions, ownValueClaimSeq } from "./claims.js";
 import { applyAttempt, applyAttemptTransition } from "./apply-attempts.js";
 import { applyExternal } from "./apply-external.js";
+import { applyVerdict } from "./apply-verdicts.js";
 import { applyAttachment } from "./apply-attachments.js";
 import { writeEventRow } from "../event-row.js";
 import { placeRevision, sameRevision, summaryAt } from "./revision-placement.js";
@@ -670,6 +671,8 @@ export function applyToDatabase(db: DatabaseSync, input: ApplyInput): boolean {
       return applyExternal(db, input);
     case "attachment":
       return applyAttachment(db, input);
+    case "verdict":
+      return applyVerdict(db, input);
     case "conflict":
       /**
        * Not applied by this build, and not an error either.

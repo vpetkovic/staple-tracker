@@ -53,6 +53,7 @@ import { VOCABULARY_ORDER_ID, hydrate } from "./hydrate.js";
 import { completeSnapshot, recordReconciledEpoch } from "./sync-state.js";
 import { attemptPayload, noteAttemptsSeededHere, readAttempt, readTransition, transitionPayload } from "../telemetry/attempt-records.js";
 import type { SnapshotEntity } from "./wire.js";
+import { listVerdicts, verdictPayload } from "../source-verdict-records.js";
 import { criterionMarkPosition } from "../milestone-goal.js";
 import { criterionMarkFields } from "../milestone-marks.js";
 import { planLinkFields, planLinkIssue } from "../plan-links.js";
@@ -202,6 +203,7 @@ const NOUNS: Record<string, [string, string]> = {
   attachment: ["file", "files"],
   externalResource: ["external resource", "external resources"],
   externalLink: ["external link", "external links"],
+  verdict: ["source verdict", "source verdicts"],
 };
 
 function counted(n: number, entity: string): string {
@@ -309,6 +311,7 @@ export function workspaceHoldings(db: DatabaseSync): { total: number; summary: s
     externalResource: count("SELECT COUNT(*) AS n FROM external_resources"),
     externalLink: count("SELECT COUNT(*) AS n FROM external_links"),
     attachment: count("SELECT COUNT(*) AS n FROM attachments"),
+    verdict: count("SELECT COUNT(*) AS n FROM source_verdicts"),
   };
   const total = Object.values(byEntity).reduce((sum, n) => sum + n, 0);
   return { total, summary: breakdown(byEntity) };
@@ -352,6 +355,8 @@ function isComplete(entity: SnapshotEntity): boolean {
       return typeof state.attemptId === "string";
     case "attachment":
       return typeof state.issueId === "string" && typeof state.filename === "string";
+    case "verdict":
+      return typeof state.consumerIssueId === "string";
     default:
       return true;
   }
@@ -758,6 +763,21 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
       payload: attachmentPayload(seeded, held !== null && byteSyncFor(meta.size) === "inline" ? held : null),
       actor: meta.author,
       at: meta.createdAt,
+    });
+  }
+
+  /**
+   * Source verdicts, in log order, each after the issue it names. A verdict is immutable, so
+   * the seed sends the record as it stands.
+   */
+  for (const verdict of listVerdicts(db)) {
+    out.push({
+      entity: "verdict",
+      entityId: verdict.id,
+      label: `${verdict.kind} of ${verdict.sourceIdentifier} on ${identifierOf(db, verdict.consumerIssueId)}`,
+      payload: verdictPayload(verdict),
+      actor: verdict.actor,
+      at: verdict.at,
     });
   }
 

@@ -1,5 +1,6 @@
 import { startGateSql } from "./coordination/gates.js";
 import { crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
+import { pinAtCheckout } from "./source-verdicts.js";
 import { blockerFacts } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
 import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
@@ -6020,6 +6021,10 @@ export class WorkspaceStore {
           payload: { identifier: row.identifier, from: row.status, to: patch.status },
         });
         this.attempts().statusMoved(updated, this.factsOf(row), categoryBefore, categoryAfter, actor ?? null, attempt);
+        // Work started by a status move pins its sources as a checkout does (`source-verdicts.ts`).
+        if (categoryAfter === "active" && categoryBefore !== "active") {
+          pinAtCheckout(this, row.id, actor ?? updated.assignee ?? "staple", now);
+        }
         /**
          * The wake goes FIRST, and the order is load-bearing since STA-153.
          * `afterResolution` asks "is the parent still open?" before it wakes it,
@@ -8326,6 +8331,8 @@ export class WorkspaceStore {
         });
       };
       const now = this.journal.mutationAt();
+      // Contracts this checkout steps over with an override: their pins wait for the agreement.
+      const awaitingAgreement = new Set(overrideReason !== undefined ? (contracts ?? []).map(hold => hold.producer) : []);
       const placeholders = expected.map(() => "?").join(",");
       const claimed = this.db
         .prepare(
@@ -8430,6 +8437,7 @@ export class WorkspaceStore {
                   actor: agent,
                 });
                 emitOverride();
+                pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
                 this.attempts().stolen(stolen, agent, this.factsOf(row), opts.attempt);
                 // Transition site 4 of 5. A takeover is a fresh start by a new
                 // agent; if the epic went quiet in the meantime it must light up
@@ -8487,6 +8495,12 @@ export class WorkspaceStore {
         actor: agent,
       });
       emitOverride();
+      /**
+       * One pin per contract or may-affect edge that has none yet (`source-verdicts.ts`): two
+       * indexed reads in this transaction and never git, so pickup stays fast. A pin resolves to
+       * a revision later, on a machine that can read the source.
+       */
+      pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets

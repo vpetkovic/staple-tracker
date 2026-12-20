@@ -497,5 +497,30 @@ export const EMITTED_PAYLOADS: ReadonlyArray<{
     "payload": {
       "label": "Triage"
     }
+  },
+  {
+    "entity": "verdict",
+    "verb": "create",
+    "payload": {
+      "consumerIssueId": "00000000-0000-4000-8000-000000000000",
+      "sourceRepositoryId": "00000000-0000-4000-8000-000000000000",
+      "sourceIssueId": "00000000-0000-4000-8000-000000000000",
+      "sourceIdentifier": "TST-7",
+      "kind": "verify",
+      "commit": null,
+      "digest": null,
+      "number": 1,
+      "tag": null,
+      "evidence": [
+        "https://ci.example.com/runs/1"
+      ],
+      "reason": null,
+      "followUpIssueId": null,
+      "supersedes": null,
+      "actor": "emitter",
+      "at": "2026-09-10T00:00:00.000Z",
+      "expiresAt": null,
+      "assumed": false
+    }
   }
 ];
