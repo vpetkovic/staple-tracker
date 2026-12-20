@@ -280,7 +280,9 @@ function ghChecksCommand(pr: { key: string; url: string }): string {
 }
 
 const openFollowUps = (context: AttentionContext) => once(context, "follow-ups", () =>
-  context.store.queue().effectiveQueue({ scope: FOLLOW_UPS_SCOPE }).rows);
+  context.issues.some((issue) => issue.originKind === "finding")
+    ? context.store.queue().effectiveQueue({ scope: FOLLOW_UPS_SCOPE }).rows
+    : []);
 
 function findingNotices(context: AttentionContext, urgent: boolean): RowDraft[] {
   const alert = context.store.getSetting("queue.followUpUrgentAttention") === true;
