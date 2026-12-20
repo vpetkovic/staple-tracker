@@ -8,8 +8,8 @@ import { checkpointIds, checkpointPlacement, checkpointTicket } from "../milesto
 import { parseEvidence, type RevisionSnapshot } from "../milestone-goal.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { workspaceSchemaState } from "../schema.js";
-import { readSourceRevision, ticketRevision, type SourceRevision } from "../source-revisions.js";
-import { currentPins, hasRevision, listVerdicts, pinnedEdges, readVerdict, writeVerdict,
+import { readSourceRevision, resolveHistoricalRevision, ticketRevision, type SourcePin, type SourceRevision } from "../source-revisions.js";
+import { currentPins, hasRevision, listVerdicts, pinResolutionAt, pinnedEdges, readVerdict, writeVerdict,
   type SourceVerdict, type VerdictSource } from "../source-verdicts.js";
 import { producerFact } from "../sources.js";
 import { WorkspaceStore } from "../store.js";
@@ -214,11 +214,11 @@ export function answerRefs(store: WorkspaceStore, refs: string | string[], targe
   return bulkAnswerSource(store, { ...target, answers: refs.map(consumer => ({ ...answer, consumer })) }, actor);
 }
 
-function pinnedBaselines(store: WorkspaceStore, id: string) {
+function pinnedBaselines(store: WorkspaceStore, id: string, includePending = false) {
   const pins = currentPins(store.db, [id]);
   return pinnedEdges(store.db, id).flatMap(({ source }) => {
     const pin = pins.find(v => v.sourceIssueId === source.issueId && v.sourceRepositoryId === source.repositoryId);
-    if (!pin || !hasRevision(pin)) return [];
+    if (!pin || (!includePending && !hasRevision(pin))) return [];
     const answer = clearingVerdict(store, id, source);
     return [{ source, pin, answer }];
   });
@@ -264,12 +264,29 @@ export async function assertCloseBehindReason(store: WorkspaceStore, ref: string
   const issue = store.writeTarget(ref);
   if (store.categoryOf(issue.status) === "done") return;
   const sources = [];
-  for (const { source, pin, answer } of pinnedBaselines(store, issue.id)) {
+  for (const { source, pin, answer } of pinnedBaselines(store, issue.id, true)) {
     const behind = await available(store, source.repositoryId, async producer => {
-      const revision = await readSourceRevision(producer, source.issueId, pin);
+      const fact = producerFact(producer.db, source.issueId);
+      const def = fact?.source?.definition;
+      if (!def || fact?.contested) return;
+      let effectivePin: SourcePin | null = hasRevision(pin) ? pin : null;
+      if (!effectivePin) {
+        const at = pinResolutionAt(pin, fact?.source?.agreement?.at ?? null);
+        if (!at) return;
+        if ("repository" in def) {
+          effectivePin = await resolveHistoricalRevision(def, at);
+        } else {
+          const hist = ticketRevision(producer, source.issueId, def.kind).history ?? [];
+          const atMs = Date.parse(at);
+          const count = hist.filter(item => Date.parse(item.at) <= atMs).length;
+          effectivePin = count > 0 ? { number: count } : null;
+        }
+        if (!effectivePin) return;
+      }
+      const revision = await readSourceRevision(producer, source.issueId, effectivePin);
       if (revision.state !== "behind") return;
       if (answer && (await readSourceRevision(producer, source.issueId, answer)).state !== "behind") return;
-      return producerFact(producer.db, source.issueId)?.source?.definition.name;
+      return def.name;
     });
     if (behind) sources.push(behind);
   }

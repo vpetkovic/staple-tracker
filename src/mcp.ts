@@ -5383,11 +5383,26 @@ const attentionRowShape = {
   since: z.string().describe("When it started waiting"),
   ageSeconds: z.number(),
   action: z.object({
-    verb: z.enum(["review", "open", "unblock", "inspect", "resolve"]),
+    verb: z.enum(["review", "open", "unblock", "inspect", "resolve", "assess"]),
     label: z.string(),
     command: z.string().describe("The CLI command that acts on it"),
   }),
   dismissible: z.boolean(),
+  group: z.string().optional(),
+  children: z.array(z.object({
+    workspace: z.string().nullable(),
+    issueId: z.string(),
+    identifier: z.string(),
+    title: z.string().nullable(),
+    status: z.string().nullable(),
+    category: z.string().nullable(),
+    fromRevision: z.string().nullable(),
+    toRevision: z.string().nullable(),
+    pillState: z.enum(["current", "behind", "may_be_behind", "not_tracked_here", "unknown"]),
+    verifiedAt: z.string().nullable(),
+    isDone: z.boolean(),
+    claimedBy: z.string().nullable().optional(),
+  })).optional(),
 };
 
 server.registerTool(
@@ -5407,10 +5422,25 @@ server.registerTool(
     },
     annotations: { title: "Attention: waiting on a person", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ hub, ws }) => {
+  async ({ hub, ws }) => {
     try {
       if (hub && ws) throw new StapleError("validation", "hub reads every workspace; it does not combine with ws.");
-      const list = hub ? attentionList(hubAttentionSources(storeFor)) : (() => { const store = storeFor(ws); return scopedAttention(store, storeFor); })();
+      const { primeStanding } = await import("./core/coordination/standing.js");
+      let list;
+      if (hub) {
+        const opened: WorkspaceStore[] = [];
+        const sources = hubAttentionSources((slug) => {
+          const s = storeFor(slug);
+          opened.push(s);
+          return s;
+        });
+        await primeStanding(opened);
+        list = attentionList(sources);
+      } else {
+        const store = storeFor(ws);
+        await primeStanding([store]);
+        list = scopedAttention(store, storeFor);
+      }
       return { content: [{ type: "text" as const, text: attentionText(list) }], structuredContent: { ...list } };
     } catch (error) {
       return fail(error);

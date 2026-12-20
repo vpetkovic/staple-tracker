@@ -3629,7 +3629,7 @@ async function main() {
     /** `staple attention` — the work waiting on a person (src/commands/attention.ts). */
     case "attention": {
       const { runAttentionCommand } = await import("./commands/attention.js");
-      runAttentionCommand(rest);
+      await runAttentionCommand(rest);
       break;
     }
 
