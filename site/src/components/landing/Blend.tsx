@@ -9,6 +9,7 @@ import CopyCommand from '@site/src/components/CopyCommand';
 import {Analytics, IdeaToShipped, ReturnOnSpend, StatusGlyph, TrackerSync} from '@site/src/components/scenes';
 import CompareTable, {Planned} from './parts/CompareTable';
 import Faq from './parts/Faq';
+import FeatureMatrixBand from './parts/FeatureMatrixBand';
 import Install from './parts/Install';
 import PlanFolder from './parts/PlanFolder';
 import SerifFont from './parts/SerifFont';
@@ -598,6 +599,8 @@ export default function Blend(): ReactNode {
           </section>
 
           <Tour />
+
+          <FeatureMatrixBand />
 
           <section className={clsx(styles.band, styles.split)} aria-labelledby="blend-analytics">
             <div className={styles.legend}>
