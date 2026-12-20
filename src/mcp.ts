@@ -91,7 +91,7 @@ import { ideasOnHorizon } from "./core/plan-store.js";
 import type { CrossBlockerState } from "./core/hub.js";
 import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
-import { INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
+import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
 import { unifiedWorkflowOn } from "./core/unified-workflow.js";
@@ -1676,7 +1676,8 @@ server.registerTool(
   "get_task",
   {
     description:
-      "Full context for one issue: the issue, ancestors (the why), children, blockers/dependents, latest 20 comments (when commentPage is present, use list_comments for history), document list, file metadata, and cross-workspace blockers from the hub (same view the web UI shows). Pass include_documents to inline document bodies. File bytes are never included.",
+      "Full context for one issue: the issue, ancestors (the why), children, blockers/dependents, latest 20 comments (when commentPage is present, use list_comments for history), document list, file metadata, and cross-workspace blockers. Pass include_documents to inline document bodies. File bytes are never included. " +
+      COORDINATION_GUIDANCE,
     inputSchema: {
       ref: refSchema,
       include_documents: z

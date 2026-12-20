@@ -84,6 +84,8 @@ describe("evidence and verdicts", () => {
     expect(parseEvidence(" tst-12 ")).toEqual({ kind: "ticket", value: "tst-12", ref: "TST-12", document: null });
     expect(parseEvidence("TST-12:plan")).toEqual({ kind: "document", value: "TST-12:plan", ref: "TST-12", document: "plan" });
     expect(parseEvidence("the README says so")).toMatchObject({ kind: "text", ref: null });
+    expect(parseEvidence("iOS-17")).toMatchObject({ kind: "ticket", ref: "IOS-17" });
+    expect(parseEvidence("Tested on iOS-17")).toMatchObject({ kind: "text", ref: null });
   });
 
   const mark = (over: Partial<CriterionMark> = {}): CriterionMark => ({
@@ -258,13 +260,29 @@ describe("milestone criterion: judging one criterion", () => {
     expect(view.goal.criteria[0]!.evidence[0]).toMatchObject({ holds: false, lapsed: true });
   });
 
+  it("refuses foreign evidence without a repository identity before it can count as a note", () => {
+    const { m } = goalMilestone();
+    store.setSetting("labs.coordination", true, "vp", { via: "settings" });
+    const ms = store.milestones();
+    const before = ms.markCriterion(m, 1, { verdict: "unmet", note: "Still waiting" }, BOT);
+    for (const ref of ["SDK-3+1", "SDK-3"]) {
+      const error = refused(() => ms.markCriterion(m, 1, { verdict: "met", evidence: [ref] }, BOT), "validation");
+      expect(error.message).toContain("repository identity");
+      expect(ms.get(m).goal.criteria[0]).toEqual(before.goal.criteria[0]);
+    }
+  });
+
   it("cites a document by ticket:key and refuses what it cannot find", () => {
     const { m, a } = goalMilestone();
     store.putDocument(a, "plan", "the plan", { author: BOT });
     expect(store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [`${a}:plan`] }, BOT).goal.criteria[1]).toMatchObject({ verdict: "met" });
     expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [`${a}:nope`] }, BOT), "not_found").message).toContain('no document "nope"');
     expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["TST-999"] }, BOT), "not_found").message).toContain("TST-999");
-    expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["ZZZ-1"] }, BOT), "validation").message).toContain("ZZZ");
+    expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["ZZZ-1:plan"] }, BOT), "validation").message).toContain("ZZZ");
+    for (const ref of ["ZZZ-1", "ZZZ-1+2"]) {
+      expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [ref] }, BOT), "feature_off").detail)
+        .toMatchObject({ flag: "coordination", ws: "test" });
+    }
   });
 
   it("refuses a met verdict without evidence, a position out of range, a milestone without criteria, and a follow-up without a goal run", () => {

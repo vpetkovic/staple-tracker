@@ -463,6 +463,8 @@ describe("the brief a driven session reads", () => {
   it("has no instructions section when none apply", () => {
     const brief = buildBrief({ ref: "TST-1", title: "t", workspace: "/w", db: "/w/db", runId: "r", actor: BOT, finish: "done", instructions: null, ticketInstructions: [] });
     expect(brief).not.toContain("## Instructions for this ticket");
+    expect(brief).toContain("waitingOn");
+    expect(brief).toContain("contracts");
   });
 });
 
