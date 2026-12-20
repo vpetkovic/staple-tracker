@@ -2,6 +2,7 @@ import { referenceCandidate } from "../core/workspace-tickets.js";
 import { milestonePage } from "../core/coordination/milestone-page.js";
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
+import { SourceRefScanner } from "../core/ref-scanner.js";
 import { editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
@@ -1625,6 +1626,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     }
   }
 
+  const sourceRefs = new SourceRefScanner();
   function fingerprint(handles: StoreHandle[] = allHandles()): string {
     return (
       handles
@@ -1655,7 +1657,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
         .join("|") +
-      configFingerprint() + incoming.preferences().position + hubFingerprint(handles[0]) +
+      configFingerprint() + incoming.preferences().position + hubFingerprint(handles[0]) + `|sources${sourceRefs.revision}` +
       // The list itself: a workspace gone missing or moved changes no served database.
       (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
@@ -5101,6 +5103,7 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/poll") {
         const handles = allHandles();
+        sourceRefs.schedule(handles.map(h => h.store));
         if (options.discoverPullRequests !== false) for (const h of handles) schedulePullRequestDiscovery(h);
         json(res, 200, { fingerprint: fingerprint(handles), ...(options.hub ? { registryVersion } : {}) });
         return;

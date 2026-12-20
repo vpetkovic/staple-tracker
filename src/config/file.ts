@@ -16,7 +16,8 @@
  *    connector receipts with it.
  */
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { repositoryName } from "../core/repository-name.js";
+import { isAbsolute, join } from "node:path";
 import { StapleError } from "../core/types.js";
 import {
   BROWSER_PREFERENCES,
@@ -71,6 +72,7 @@ export interface StapleConfig {
   tailnetUrl: string;
   /** Which Open in Staple destination is used without asking (`machine.openDestination`). */
   openDestination: OpenDestinationPreference;
+  sources: { repositories: Record<string, string> };
   connectors: Record<string, ConnectorReceipt>;
   /**
    * Budget capture and its source bindings (design/execution-telemetry.md). A structured
@@ -115,12 +117,13 @@ export const SETTING_KEYS = GLOBAL_SETTINGS.map((definition) => definition.confi
 ];
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
-const KNOWN_KEYS = new Set(["schemaVersion", "connectors", "telemetry", "labs", ...SETTING_KEYS]);
+const KNOWN_KEYS = new Set(["schemaVersion", "connectors", "telemetry", "labs", "sources", ...SETTING_KEYS]);
 
 /** The plan's Quick setup defaults table — each default read off its registry definition. */
 export const DEFAULT_CONFIG: StapleConfig = Object.freeze({
   schemaVersion: CONFIG_SCHEMA_VERSION,
   ...Object.fromEntries(GLOBAL_SETTINGS.map((definition) => [definition.configKey, definition.default])),
+  sources: { repositories: {} },
   connectors: {},
   telemetry: DEFAULT_TELEMETRY,
   labs: {},
@@ -153,7 +156,7 @@ export function configPath(home: string): string {
 }
 
 function freshDefaults(): StapleConfig {
-  return { ...DEFAULT_CONFIG, connectors: {}, telemetry: DEFAULT_TELEMETRY, labs: {} };
+  return { ...DEFAULT_CONFIG, sources: { repositories: {} }, connectors: {}, telemetry: DEFAULT_TELEMETRY, labs: {} };
 }
 
 /**
@@ -229,6 +232,20 @@ function assertLabsPatch(value: unknown, where: string): Record<string, boolean 
   return patch as Record<string, boolean | null>;
 }
 
+function readSources(value: unknown, where: string): StapleConfig["sources"] {
+  const invalid = () => new StapleError("validation", `${where}: "sources.repositories" must map remote names to absolute local Git paths`);
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid();
+  const raw = "repositories" in value ? value.repositories : {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
+  const repositories: Record<string, string> = {};
+  for (const [remote, path] of Object.entries(raw)) {
+    const name = repositoryName(remote);
+    if (!name || name in repositories || typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) throw invalid();
+    repositories[name] = path;
+  }
+  return { ...value, repositories };
+}
+
 function assertConnectors(value: unknown, where: string): Record<string, ConnectorReceipt> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new StapleError("validation", `${where}: "connectors" must be a JSON object`);
@@ -302,6 +319,10 @@ export function readConfig(home: string): LoadedConfig {
     );
     explicitKeys.push(definition.configKey);
   }
+  if (record.sources !== undefined) {
+    config.sources = readSources(record.sources, path);
+    explicitKeys.push("sources");
+  }
   if (record.connectors !== undefined) {
     config.connectors = assertConnectors(record.connectors, path);
     explicitKeys.push("connectors");
@@ -347,6 +368,7 @@ export interface ConfigPatch {
   openScope?: OpenScope;
   tailnetUrl?: string;
   openDestination?: OpenDestinationPreference;
+  sources?: StapleConfig["sources"];
   /** Merged key-by-key into the existing receipts rather than replacing them. */
   connectors?: Record<string, ConnectorReceipt>;
   /** Replaces the whole `telemetry` value; callers read, change and write it back. */
@@ -387,6 +409,10 @@ export function updateConfig(home: string, patch: ConfigPatch): StapleConfig {
     );
     chosen.add(definition.configKey);
   }
+  if (patch.sources !== undefined) {
+    next.sources = { ...next.sources, ...readSources(patch.sources, where) };
+    chosen.add("sources");
+  }
   if (patch.connectors !== undefined) {
     next.connectors = { ...next.connectors, ...assertConnectors(patch.connectors, where) };
     chosen.add("connectors");
@@ -414,7 +440,7 @@ export function updateConfig(home: string, patch: ConfigPatch): StapleConfig {
 
   // Unknown keys first so a future field cannot shadow one this binary owns.
   const body: Record<string, unknown> = { ...loaded.unknown, schemaVersion: CONFIG_SCHEMA_VERSION };
-  for (const key of [...SETTING_KEYS, "connectors", "telemetry"] as const) {
+  for (const key of [...SETTING_KEYS, "connectors", "telemetry", "sources"] as const) {
     if (chosen.has(key)) body[key] = next[key];
   }
   // Sparse: a map with nothing left in it is not written.

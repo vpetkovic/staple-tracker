@@ -1,3 +1,5 @@
+import { repositoryName } from "./repository-name.js";
+export { repositoryName } from "./repository-name.js";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
@@ -12,30 +14,18 @@ import { settleLocalAgreement } from "./source-verdicts.js";
 
 const text = z.string().trim().min(1).max(512).regex(/^[^\x00-\x1f]+$/);
 
-// A portable Git remote. Never persist a credential, checkout path or URL query.
-const hostName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
-export function repositoryName(raw: string): string | null {
-  const remote = raw.trim().replace(/^git@([^:/]+):/, "ssh://git@$1/");
-  if (!/^(?:(?:https?|ssh|git):\/\/)?[^/]+\/[^/]/i.test(remote) || /[\s\\?#]/.test(remote)) return null;
-  try {
-    const url = new URL(remote.includes("://") ? remote : "https://" + remote);
-    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol) || !hostName.test(url.hostname) ||
-      /^(?:127\.|0\.)|\.localhost$/i.test(url.hostname)) return null;
-    const path = url.pathname.replace(/\/$/, "").replace(/\.git$/, "");
-    if (!/^\/[\w.~+-]+(?:\/[\w.~+-]+)*$/.test(path)) return null;
-    return url.host + (["github.com", "gitlab.com", "bitbucket.org"].includes(url.hostname) ? path.toLowerCase() : path);
-  } catch { return null; }
-}
-
 const repository = text.transform(repositoryName).pipe(z.string());
 const relative = text.refine(value => !/^[-~/:]|^[a-z]:/i.test(value) && !value.includes("\\") &&
   value.split("/").every(part => part !== ".." && part !== "." && part !== ""));
-const definition = z.discriminatedUnion("kind", [
-  z.object({ name: text, kind: z.literal("paths"), repository, paths: z.array(relative).min(1).max(100) }).strict(),
-  z.object({ name: text, kind: z.literal("tags"), repository, pattern: relative, nextRelease: relative.optional() }).strict(),
+const branch = relative.refine(value => !/[~^:?*\[\s]|\.\.|@\{|\.lock(?:\/|$)|(?:^|\/)\.|\.$/.test(value) && value !== "HEAD").optional();
+const paths = z.array(relative).min(1).max(100);
+export const definition = z.discriminatedUnion("kind", [
+  z.object({ name: text, kind: z.literal("paths"), repository, branch, paths }).strict(),
+  z.object({ name: text, kind: z.literal("tags"), repository, branch, paths: paths.optional(), prereleases: z.boolean().optional(), pattern: relative, nextRelease: relative.optional() }).strict(),
   z.object({ name: text, kind: z.literal("outcome") }).strict(),
   z.object({ name: text, kind: z.literal("manual") }).strict(),
 ]);
+export type SourceDefinition = z.infer<typeof definition>;
 const stamp = z.object({ by: text, at: z.string().datetime() });
 const reason = z.string().trim().min(1).max(2000);
 const record = z.object({
@@ -50,7 +40,7 @@ const change = z.discriminatedUnion("action", [
 ]);
 
 /** Unknown records may come from another build. Never silently overwrite or authorize from one. */
-function decode(raw: string) {
+export function decodeSource(raw: string) {
   try { return record.safeParse(JSON.parse(raw)).data ?? null; } catch { return null; }
 }
 
@@ -60,7 +50,7 @@ export function producerFact(db: DatabaseSync, id: string) {
     FROM issues i LEFT JOIN workspace_statuses s ON i.status=s.id WHERE i.id=? AND i.kind <> 'idea'`).get(id) as
     { identifier: string; title: string; source: string | null; category: string | null; cancelled_at: string | null; contested: number } | undefined;
   if (!row) return null;
-  const source = row.source === null ? null : decode(row.source);
+  const source = row.source === null ? null : decodeSource(row.source);
   const state = row.category === "cancelled" ? "cancelled" : row.contested ? "conflict" :
     row.source !== null && !source ? "unknown" : !row.category ? "unknown_status" :
     source?.revocation ? "revoked" : source?.agreement ? "agreed" : "pending";
