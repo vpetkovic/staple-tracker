@@ -44,6 +44,7 @@
  * local fact like the `cross_blockers_resolved` event it answers.
  */
 import { holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
+import { listWords, revisionKey, sourceName, standingFromMemory, type EdgeStanding, type PillState, type Standing } from "./coordination/standing.js";
 import { pendingReports, type IncomingReport } from "./integrations/issue-inbox.js";
 import { InboxRecords } from "./integrations/issue-inbox-store.js";
 import { storedMapping } from "./integrations/mapping.js";
@@ -73,7 +74,7 @@ export const ATTENTION_DISMISSED_EVENT = "attention_dismissed";
 /** Who a stop was recorded by when `staple run drive` itself stopped the run (not a person). */
 const DRIVER_ACTOR = "staple run drive";
 
-export type AttentionVerb = "review" | "open" | "unblock" | "inspect" | "resolve";
+export type AttentionVerb = "review" | "open" | "unblock" | "inspect" | "resolve" | "assess";
 
 /** The one thing a person does with a row: what it is called, and the command that does it. */
 export interface AttentionAction {
@@ -107,6 +108,30 @@ export interface AttentionRow {
   action: AttentionAction;
   /** A person may take it off the list without acting on it. */
   dismissible: boolean;
+  /**
+   * Rows that share a group are one fact seen from several workspaces: All workspaces merges
+   * them into one row whose `children` are the union (`behind:<source>@<revision>`).
+   */
+  group?: string;
+  /** The tickets a grouped row is about, each with its own revision pill. */
+  children?: AttentionChild[];
+}
+
+/** One ticket under a grouped row: a ticket behind its source, or one whose contract was revoked. */
+export interface AttentionChild {
+  workspace: string | null;
+  issueId: string;
+  identifier: string;
+  title: string | null;
+  status: string | null;
+  category: string | null;
+  fromRevision: string | null;
+  toRevision: string | null;
+  pillState: PillState;
+  verifiedAt: string | null;
+  isDone: boolean;
+  /** The agent holding it, on an agreement-revoked row. */
+  claimedBy?: string | null;
 }
 
 /** What two devices disagree about: one field of one record, and each side's value. */
@@ -139,7 +164,9 @@ export interface AttentionContext {
   isPerson(name: string): boolean;
 }
 
-type RowDraft = Omit<AttentionRow, "key" | "workspace" | "kind" | "label" | "ageSeconds" | "dismissible" | "runId" | "conflictId" | "conflict"> & {
+type RowDraft = Omit<AttentionRow, "key" | "workspace" | "kind" | "label" | "ageSeconds" | "dismissible" | "runId" | "conflictId" | "conflict" | "group" | "children"> & {
+  group?: string;
+  children?: AttentionChild[];
   id: string;
   runId?: string;
   conflictId?: string;
@@ -306,6 +333,18 @@ export const ATTENTION_KINDS = [
     label: "Gates resubmitted",
     dismissible: false,
     collect: (context) => gateRows(context, true),
+  },
+  {
+    kind: "behind_source",
+    label: "Behind its source",
+    dismissible: false,
+    collect: (context) => behindRows(context),
+  },
+  {
+    kind: "agreement_revoked",
+    label: "Agreement revoked",
+    dismissible: false,
+    collect: (context) => revokedRows(context),
   },
   {
     kind: "person_blocked",
@@ -504,29 +543,6 @@ export const ATTENTION_KINDS = [
     },
   },
   {
-    kind: "contract_withdrawn",
-    label: "Contract agreements withdrawn",
-    dismissible: false,
-    collect: (context) => {
-      const active = context.issues.filter(issue => issue.checkoutAgent);
-      if (!active.length) return [];
-      const { contracts } = resolveGates(context.store, { ids: active.map(issue => issue.id), home: context.home, contractsOnly: true });
-      const rows: RowDraft[] = [];
-      for (const issue of active) {
-        for (const hold of contracts.get(issue.id) ?? []) {
-          if (hold.state !== "revoked" && hold.state !== "cancelled") continue;
-          rows.push({
-            id: [issue.id, hold.workspace, hold.producer].join("/"), ref: issue.identifier, title: issue.title,
-            detail: hold.reason + " · " + issue.checkoutAgent + " keeps the claim",
-            since: hold.since ?? issue.updatedAt,
-            action: { verb: "open", label: "Open", command: `staple show ${issue.identifier} ${ws(context)}` },
-          });
-        }
-      }
-      return rows;
-    },
-  },
-  {
     kind: "claim_silent",
     label: "Silent claims",
     dismissible: false,
@@ -639,6 +655,125 @@ function dismissedKeys(store: WorkspaceStore): Set<string> {
   return new Set(rows.flatMap((row) => (row.key ? [row.key] : [])));
 }
 
+// ------------------------------------------------------------------ sources (I-STA-12, STA-797)
+
+/**
+ * The workspace's edges and where each stands, read once per context. Revisions of a source in
+ * a repository are those this process last read (the web server reads them before the list);
+ * a ticket-outcome or manual source is always exact.
+ */
+const standingOf = (context: AttentionContext): Standing =>
+  once(context, "standing", () => standingFromMemory(context.store, { consumers: "local" }, { home: context.home }));
+
+function childOf(edge: EdgeStanding): AttentionChild {
+  return {
+    workspace: edge.consumer.workspace, issueId: edge.consumer.issueId, identifier: edge.consumer.identifier,
+    title: edge.consumer.title, status: edge.consumer.status, category: edge.consumer.category,
+    fromRevision: edge.baseline.label, toRevision: edge.now.revision?.label ?? null, pillState: edge.state,
+    verifiedAt: edge.verifiedAt, isDone: edge.consumer.category === "done", claimedBy: edge.consumer.claimedBy,
+  };
+}
+
+/** `2 tickets are behind it. Nothing was reopened`: a done ticket is never reopened by a move. */
+export function behindDetail(children: readonly AttentionChild[]): string {
+  const n = children.length;
+  return `${n} ${n === 1 ? "ticket is" : "tickets are"} behind it. Nothing was reopened`;
+}
+
+/** `EXE-329 keeps its claim. EXE-328 waits again`, led by the cancellation when that is why. */
+export function revokedDetail(children: readonly AttentionChild[], cancelled: boolean): string {
+  const claimed = children.filter(child => child.claimedBy).map(child => child.identifier);
+  const waiting = children.filter(child => !child.claimedBy).map(child => child.identifier);
+  return [
+    ...(cancelled ? ["Its ticket was cancelled"] : []),
+    ...(claimed.length ? [`${listWords(claimed)} ${claimed.length === 1 ? "keeps its claim" : "keep their claims"}`] : []),
+    ...(waiting.length ? [`${listWords(waiting)} ${waiting.length === 1 ? "waits" : "wait"} again`] : []),
+  ].join(". ");
+}
+
+/**
+ * One row per source revision that tickets here are behind. Collected in the workspace of the
+ * tickets that are behind, because that is who acts; its subject is the source's ticket. A
+ * draft (may be behind) raises nothing, and a cancelled ticket is never behind.
+ */
+function behindRows(context: AttentionContext): RowDraft[] {
+  const groups = new Map<string, EdgeStanding[]>();
+  for (const edge of standingOf(context).edges) {
+    if (edge.state !== "behind" || edge.unread || edge.consumer.workspace !== context.workspace) continue;
+    const id = `${edge.source.ref.repositoryId}/${edge.source.ref.issueId}@${revisionKey(edge.now.revision)}`;
+    groups.set(id, [...groups.get(id) ?? [], edge]);
+  }
+  return [...groups].map(([id, edges]) => {
+    const { source, now } = edges[0]!;
+    const children = edges.map(childOf);
+    const where = source.ticket?.workspace ? ` --ws ${source.ticket.workspace}` : "";
+    return {
+      id, ref: source.ref.identifier, title: `${sourceName(source)} moved to ${now.revision?.label}`,
+      detail: behindDetail(children),
+      since: now.revision?.at ?? edges.map(edge => edge.baseline.at).filter((at): at is string => !!at).sort()[0] ?? context.now,
+      action: { verb: "assess" as const, label: "Review", command: `staple source show ${source.ref.identifier}${where}` },
+      group: `behind:${id}`, children,
+    };
+  });
+}
+
+/**
+ * A source whose agreement was revoked, or whose ticket was cancelled, while tickets here hold a
+ * claim on work built against it. Unstarted tickets go back to waiting and the Queue says so:
+ * without a live claim there is no row.
+ */
+function revokedRows(context: AttentionContext): RowDraft[] {
+  const groups = new Map<string, EdgeStanding[]>();
+  for (const edge of standingOf(context).edges) {
+    const state = edge.source.fact?.state;
+    const category = edge.consumer.category;
+    if (edge.type !== "contract" || (state !== "revoked" && state !== "cancelled")) continue;
+    if (edge.consumer.workspace !== context.workspace || category === "done" || category === "cancelled") continue;
+    const since = state === "revoked" ? edge.source.fact?.source?.revocation?.at : edge.source.fact?.cancelledAt;
+    const id = `${edge.source.ref.repositoryId}/${edge.source.ref.issueId}@${since ?? "unknown"}`;
+    groups.set(id, [...groups.get(id) ?? [], edge]);
+  }
+  return [...groups].flatMap(([id, edges]) => {
+    if (!edges.some(edge => edge.consumer.claimedBy)) return [];
+    const { source } = edges[0]!;
+    const cancelled = source.fact?.state === "cancelled";
+    const children = edges.map(childOf);
+    const where = source.ticket?.workspace ? ` --ws ${source.ticket.workspace}` : "";
+    return [{
+      id, ref: source.ref.identifier, title: `${sourceName(source)} is no longer agreed`,
+      detail: revokedDetail(children, cancelled),
+      since: (cancelled ? source.fact?.cancelledAt : source.fact?.source?.revocation?.at) ?? context.now,
+      action: { verb: "open" as const, label: "Open", command: `staple show ${source.ref.identifier}${where}` },
+      group: `${cancelled ? "cancelled" : "revoked"}:${id}`, children,
+    }];
+  });
+}
+
+/**
+ * Rows of different workspaces that share a group are one fact: merge them into the first, its
+ * children the union, so All workspaces shows and notifies it once.
+ */
+export function mergeAttentionGroups(rows: readonly AttentionRow[]): AttentionRow[] {
+  const merged = new Map<string, AttentionRow>();
+  const out: AttentionRow[] = [];
+  for (const row of rows) {
+    if (!row.group) { out.push(row); continue; }
+    const first = merged.get(row.group);
+    if (!first) {
+      const copy = { ...row, children: [...row.children ?? []] };
+      merged.set(row.group, copy);
+      out.push(copy);
+      continue;
+    }
+    const held = new Set(first.children!.map(child => `${child.workspace}/${child.issueId}`));
+    for (const child of row.children ?? []) if (!held.has(`${child.workspace}/${child.issueId}`)) first.children!.push(child);
+    first.detail = first.kind === "behind_source" ? behindDetail(first.children!)
+      : revokedDetail(first.children!, row.group.startsWith("cancelled:"));
+    if (row.ageSeconds > first.ageSeconds) { first.ageSeconds = row.ageSeconds; first.since = row.since; }
+  }
+  return out;
+}
+
 const secondsBetween = (from: string, to: string): number => {
   const delta = (Date.parse(to) - Date.parse(from)) / 1000;
   return Number.isFinite(delta) ? Math.max(0, Math.floor(delta)) : 0;
@@ -679,7 +814,7 @@ function workspaceAttentionInScope(
   };
   const rows: AttentionRow[] = [];
   for (const spec of ATTENTION_KINDS as readonly AttentionKindSpec[]) {
-    for (const { id, runId, conflictId, conflict, ...draft } of spec.collect(context)) {
+    for (const { id, runId, conflictId, conflict, group, children, ...draft } of spec.collect(context)) {
       rows.push({
         key: `${workspace}/${spec.kind}/${id}`,
         workspace,
@@ -691,6 +826,8 @@ function workspaceAttentionInScope(
         ...draft,
         ageSeconds: secondsBetween(draft.since, now),
         dismissible: spec.dismissible,
+        ...(group ? { group } : {}),
+        ...(children ? { children } : {}),
       });
     }
   }
@@ -768,7 +905,7 @@ export function attentionList(sources: ReadonlyArray<AttentionSource>, options: 
       failed.push({ workspace: source.slug, message: error instanceof Error ? error.message : String(error) });
     }
   }
-  return { rows: sortAttention(rows, options.position), workspaces: sources.map((source) => source.slug), failed, now };
+  return { rows: mergeAttentionGroups(sortAttention(rows, options.position)), workspaces: sources.map((source) => source.slug), failed, now };
 }
 
 /**
@@ -823,6 +960,9 @@ export function attentionText(list: AttentionList): string {
     }
     lines.push(`  ${subjectOf(row).padEnd(subjectWidth)}  ${row.workspace.padEnd(wsWidth)}  ${formatAgo(row.ageSeconds).padStart(4)}  ${row.title}`);
     lines.push(`${indent}${row.detail}`);
+    for (const child of row.children ?? []) {
+      lines.push(`${indent}  ${child.identifier}${child.workspace && child.workspace !== row.workspace ? ` (${child.workspace})` : ""}  ${child.fromRevision ?? "-"} → ${child.toRevision ?? "-"}  ${child.title ?? ""}`.trimEnd());
+    }
     lines.push(`${indent}${row.action.label}: ${row.action.command}`);
   }
   for (const failure of list.failed) lines.push(`(could not read ${failure.workspace}: ${failure.message})`);

@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { matchesGlob } from "node:path";
 import { EVENT_ORDER } from "./event-log.js";
-import { producerFact, type SourceDefinition } from "./sources.js";
+import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "./db.js";
+import { ExternalLinkStore } from "./integrations/link-store.js";
+import { decodeSource, producerFact, type SourceDefinition } from "./sources.js";
 import type { WorkspaceStore } from "./store.js";
 import { sourceCache, sourceGit } from "./source-cache.js";
 import { resolveSourceRepository, tagRefs, type SourceRepo } from "./source-repositories.js";
@@ -190,8 +193,9 @@ async function tagRevision(repo: SourceRepo, source: TagSource, pin?: SourcePin,
 export async function resolveHistoricalRevision(
   source: GitSource,
   beforeIso: string,
+  resolved?: SourceRepo | null,
 ): Promise<{ commit: string | null; digest: string | null; number: number | null; tag: string | null } | null> {
-  const repo = await resolveSourceRepository(source);
+  const repo = resolved === undefined ? await resolveSourceRepository(source) : resolved;
   if (!repo) return null;
   const commit = await resolveHistoricalCommit(repo.gitDir, repo.ref, beforeIso);
   if (!commit) return null;
@@ -233,10 +237,45 @@ export async function revisionAt(repo: SourceRepo, source: GitSource, pin?: Sour
   }
 }
 
-export function ticketRevision(store: WorkspaceStore, id: string, kind: "manual" | "outcome", pin?: SourcePin): SourceRevision {
+/** What a ticket-kind revision reads: a workspace store, or `ticketReader` over a read-only peer database. */
+export type TicketRevisionReader = Pick<WorkspaceStore, "stmt" | "externalLinks">;
+
+/** A ticket-kind revision reader over a bare connection, for a producer in another workspace. */
+export function ticketReader(db: DatabaseSync): TicketRevisionReader {
+  const reader: TicketRevisionReader = {
+    stmt: (sql: string) => stmt(db, sql),
+    externalLinks: () => new ExternalLinkStore(reader as WorkspaceStore),
+  };
+  return reader;
+}
+
+/**
+ * A source's revisions, newest first, as this computer's clone has them: the merged path
+ * changes (numbered like `rN`, or by short commit on a shallow clone) or the releases. Cached
+ * like every other source read.
+ */
+export async function sourceHistory(repo: SourceRepo, source: GitSource, limit = 20): Promise<Array<RevisionEntry & { label: string }>> {
+  if (source.kind === "paths") {
+    const { count, history } = await changes(repo, repo.commit, source.paths, true, limit);
+    return history.map((entry, index) => count === undefined
+      ? { ...entry, label: entry.commit.slice(0, 7) }
+      : { ...entry, number: count - index, label: "r" + (count - index) });
+  }
+  const list = (await releases(repo, source)).slice(0, limit);
+  if (!list.length) return [];
+  const raw = await read(repo, ["log", "--no-walk=unsorted", "--format=%H%x00%aI%x00%s", ...list.map(item => item.commit), "--"]);
+  const dates = new Map(raw.trimEnd().split("\n").filter(Boolean).map(line => {
+    const [commit, at, message] = line.split("\0");
+    return [commit!, { at: at!, message }] as const;
+  }));
+  return list.map(item => ({ commit: item.commit, at: dates.get(item.commit)?.at ?? "", message: dates.get(item.commit)?.message, label: item.tag }));
+}
+
+export function ticketRevision(store: TicketRevisionReader, id: string, kind: "manual" | "outcome", pin?: SourcePin): SourceRevision {
   const history: RevisionEntry[] = [];
   if (kind === "manual") {
-    const bumps = producerFact(store.db, id)?.source?.bumps;
+    const raw = store.stmt("SELECT source FROM issues WHERE id = ?").get(id) as { source: string | null } | undefined;
+    const bumps = raw?.source ? decodeSource(raw.source)?.bumps : undefined;
     if (bumps?.length) {
       for (const item of bumps) history.push({ at: item.at, actor: item.actor, message: item.note, number: item.number });
     } else {

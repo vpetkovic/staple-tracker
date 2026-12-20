@@ -99,13 +99,16 @@ it.each([true, false])("draws a foreign stream, its descendants, one-hop typed e
     expect(nodes.get(advisory.identifier)?.outside).toBe(true);
     expect(graph.edges).toEqual(expect.arrayContaining([
       { from: child.identifier, to: consumer.identifier, cross: true, kind: "blocks" },
-      { from: producer.identifier, to: consumer.identifier, cross: true, kind: "contract" },
-      { from: advisory.identifier, to: consumer.identifier, cross: true, kind: "affects" },
+      // A contract or may-affect line carries where its pin stands (STA-797). Nothing is pinned yet.
+      { from: producer.identifier, to: consumer.identifier, cross: true, kind: "contract",
+        revisionAt: null, sourceRevision: null, state: "current", pill: "no revision yet" },
+      { from: advisory.identifier, to: consumer.identifier, cross: true, kind: "affects",
+        revisionAt: null, sourceRevision: null, state: "current", pill: "no revision yet" },
     ]));
     expect(graph.checkpoints).toMatchObject([{ position: 1, text: "Works offline", status: "unmet" }, { position: 2 }]);
     expect(graph.checkpointEdges).toMatchObject([{ from: producer.identifier, checkpoint: 1, kind: "verified" }]);
     const ticket = await get("graph?ws=app&root=" + consumer.identifier);
-    expect(ticket.edges).toContainEqual({ from: producer.identifier, to: consumer.identifier, cross: true, kind: "contract" });
+    expect(ticket.edges).toContainEqual(expect.objectContaining({ from: producer.identifier, to: consumer.identifier, cross: true, kind: "contract", state: "current" }));
     expect(ticket.nodes.map((n: { id: string }) => n.id)).not.toContain(other.identifier);
     expect(ticket.edges).not.toContainEqual(expect.objectContaining({ to: other.identifier }));
   } finally { close(); }

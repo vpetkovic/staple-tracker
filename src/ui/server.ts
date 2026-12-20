@@ -1,5 +1,7 @@
 import { referenceCandidate } from "../core/workspace-tickets.js";
-import { milestonePage } from "../core/coordination/milestone-page.js";
+import { milestonePage, milestoneSnapshots, milestoneStandingRequest } from "../core/coordination/milestone-page.js";
+import { issueStandingFields, issueStandingOf, primeIssueStanding } from "../core/coordination/issue-standing.js";
+import { gatherStanding, loadRevisions, primeStanding, readStanding, standingFromMemory, ticketKey, type Standing } from "../core/coordination/standing.js";
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
 import { SourceRefScanner } from "../core/ref-scanner.js";
@@ -994,9 +996,29 @@ export function startUiServer(options: UiOptions): UiHandle {
     return new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]));
   }
 
+  /**
+   * A milestone's page read. Where it stands against its sources (STA-797) needs the revisions
+   * read first: `milestoneDetailRead` reads them; a synchronous caller (the drawer's milestone
+   * plan) uses what this process last read.
+   */
   function milestoneDetail(handle: StoreHandle, ref: string) {
     const view = handle.store.milestones().get(ref);
-    return unifiedWorkflowOn() ? milestonePage(handle.store, view, pageRelations(handle.store, coordinationReaders(), milestoneWork([handle.store], view.milestone.id))) : view;
+    if (!unifiedWorkflowOn()) return view;
+    const openByPath = coordinationReaders();
+    const work = milestoneWork([handle.store], view.milestone.id);
+    const index = pageRelations(handle.store, openByPath, work);
+    const request = milestoneStandingRequest(index, work, milestoneSnapshots(handle.store, [view.milestone.id]));
+    return milestonePage(handle.store, view, index, standingFromMemory(handle.store, request, { openByPath }));
+  }
+
+  /** Read a milestone's source revisions off the database, so its synchronous page read sees them. */
+  async function primeMilestoneStanding(handle: StoreHandle, ref: string): Promise<void> {
+    if (!unifiedWorkflowOn()) return;
+    const { id } = handle.store.milestones().get(ref).milestone;
+    const openByPath = coordinationReaders();
+    const work = milestoneWork([handle.store], id);
+    const request = milestoneStandingRequest(pageRelations(handle.store, openByPath, work), work, milestoneSnapshots(handle.store, [id]));
+    await loadRevisions(gatherStanding(handle.store, request, { openByPath }));
   }
 
   function openStoreMap(): Map<string, WorkspaceStore> {
@@ -1762,12 +1784,17 @@ export function startUiServer(options: UiOptions): UiHandle {
     const ticket = context.issue.kind !== "idea";
     const producer = ticket ? sourceView(handle.store, context.issue.id, openByPath) : null;
     const editing = ticket && handle.store.labFlagState("coordination").effective;
+    const shownProducer = producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested) ? producer : null;
+    const gates = ticketCoordination(handle.store, context.issue, { openByPath, includeRelationIds: true });
+    // Additive (STA-797): the readiness strip, notice cards, Uses rows, Verification list and Source standing.
+    const standing = ticket ? orNull(() => issueStandingFields(handle.store, context.issue, gates, shownProducer,
+      milestones.effectiveMilestone(context.issue.id)?.id ?? null, { openByPath })) : null;
     return {
       workspace: handle.slug,
       ...context,
-      ...(producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested)
-        ? { producer } : {}),
-      ...ticketCoordination(handle.store, context.issue, { openByPath, includeRelationIds: true }),
+      ...(shownProducer ? { producer: shownProducer } : {}),
+      ...gates,
+      ...(standing ?? {}),
       claim: handle.store.claimActivity(context.issue.id),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
@@ -5257,13 +5284,33 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/connections") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, ticketConnections(handle.store, url.searchParams.get("ref")!, allHandles()));
+        const ref = url.searchParams.get("ref")!;
+        const connections = ticketConnections(handle.store, ref, allHandles());
+        await primeIssueStanding(handle.store, ref, { openByPath: coordinationReaders() }).catch(() => undefined);
+        const issue = handle.store.getIssue(ref);
+        const standing = issue.kind === "idea" ? null : issueStandingOf(handle.store, issue, { openByPath: coordinationReaders() });
+        // Uses and Used by rows carry their revision pill and verdict (DESIGN-SPEC §4.7).
+        const own = standing?.input.own;
+        const pillOf = (edge: { pill: unknown; state: string; compatibility: { text: string }; speculative: boolean } | undefined) =>
+          edge ? { pill: edge.pill, state: edge.state, compatibility: edge.compatibility.text, speculative: edge.speculative } : {};
+        json(res, 200, !standing || !own ? connections : {
+          ...connections,
+          incoming: connections.incoming.map(row => row.type === "contract" || row.type === "may-affect"
+            ? { ...row, ...pillOf(standing.uses({ repositoryId: own, issueId: issue.id }).find(edge => edge.source.ref.issueId === row.issueId)) } : row),
+          outgoing: connections.outgoing.map(row => row.type === "contract" || row.type === "may-affect"
+            ? { ...row, ...pillOf(standing.users(ticketKey({ repositoryId: own, issueId: issue.id }))
+              .find(edge => edge.consumer.issueId === row.issueId && edge.consumer.workspace === row.workspace)) } : row),
+        });
         return;
       }
 
       if (url.pathname === "/api/issue") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, issueDetail(handle, url.searchParams.get("ref")!));
+        // Read where its sources stand before the detail's one synchronous read; a failed read is the detail without it.
+        const ref = url.searchParams.get("ref")!;
+        await primeIssueStanding(handle.store, ref, { openByPath: coordinationReaders() }).catch(() => undefined);
+        if (handle.store.getIssue(ref).kind === MILESTONE_KIND) await primeMilestoneStanding(handle, ref).catch(() => undefined);
+        json(res, 200, issueDetail(handle, ref));
         return;
       }
 
@@ -5608,6 +5655,13 @@ export function startUiServer(options: UiOptions): UiHandle {
           // legacy hub links live outside it. Keep the older graph as a
           // fallback for workspaces without a readable portable identity.
           const index = pageRelations(handle.store, coordinationReaders());
+          // Contract and may-affect lines carry where their pin stands (DESIGN-SPEC §4.4).
+          const consumers = index.links.filter(link => link.type !== "blocks").flatMap(link => {
+            const repositoryId = index.repositoryOf.get(link.consumer);
+            return repositoryId ? [{ repositoryId, issueId: link.consumer.id }] : [];
+          });
+          const standing = consumers.length
+            ? await readStanding(handle.store, { consumers }, { openByPath: coordinationReaders() }).catch(() => null) : null;
           const legacy = options.hub && (index.incomplete || index.repos.size < openListed().length);
           const full = legacy ? sharedHub().graph(openStoreMap()) : {
             nodes: [],
@@ -5615,7 +5669,16 @@ export function startUiServer(options: UiOptions): UiHandle {
               from: link.blockerIdentifier, to: link.blockedIdentifier, cross: true,
             })) : [],
           };
-          json(res, 200, scopeGraph(full, facts, index));
+          const graph = scopeGraph(full, facts, index);
+          if (standing) {
+            const byLine = new Map(standing.edges.map(edge => [`${edge.source.ref.identifier}>${edge.consumer.identifier}`, edge]));
+            graph.edges = graph.edges.map(edge => {
+              if (edge.kind !== "contract" && edge.kind !== "affects") return edge;
+              const at = byLine.get(`${edge.from}>${edge.to}`);
+              return at ? { ...edge, revisionAt: at.baseline.label, sourceRevision: at.now.revision?.label ?? null, state: at.state, pill: at.pill.text } : edge;
+            });
+          }
+          json(res, 200, graph);
           return;
         }
         if (options.hub) {
@@ -6443,6 +6506,8 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (url.pathname === "/api/attention") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        // The list is synchronous: read where the sources stand first, so Behind its source is current.
+        await primeStanding(targets.map((h) => h.store), { openByPath: coordinationReaders() });
         json(res, 200, attentionList(targets.map((h) => ({ slug: h.slug, store: h.store })), { ...incoming.preferences(), peers: integrationWorkspaces() }));
         return;
       }
@@ -6704,12 +6769,25 @@ export function startUiServer(options: UiOptions): UiHandle {
          */
         const unified = unifiedWorkflowOn();
         let index: ReturnType<typeof pageRelations> | undefined;
+        let standing: Standing | undefined;
+        const owners = (options.hub && !wanted ? allHandles() : [handleFor(wanted)])
+          .filter((h) => h.store.getKinds().some((kind) => kind.id === MILESTONE_KIND));
+        if (unified && owners.length) {
+          // One index and one read of where the sources stand, for every milestone listed.
+          const work = milestoneWork(owners.map(handle => handle.store));
+          if (work.size) {
+            const openByPath = coordinationReaders();
+            index = pageRelations(owners[0]!.store, openByPath, work);
+            const snapshots = owners.flatMap(h => milestoneSnapshots(h.store, h.store.milestones().list({ all }).map(row => row.milestone.id)));
+            standing = await readStanding(owners[0]!.store, milestoneStandingRequest(index, work, snapshots), { openByPath }).catch(() => undefined);
+          }
+        }
         const listed = (h: StoreHandle) => {
           const rows = h.store.milestones().list({ all, ...(unified ? { horizons: false } : {}) });
           if (!unified || !rows.length) return rows;
           const facts = index ??= pageRelations(h.store, coordinationReaders(),
             milestoneWork(options.hub && !wanted ? allHandles().map(handle => handle.store) : [h.store]));
-          return rows.map(row => milestonePage(h.store, row, facts));
+          return rows.map(row => milestonePage(h.store, row, facts, standing));
         };
         if (options.hub && !wanted) {
           // Every workspace, as /api/issues and /api/projects read them. One without the
@@ -6729,7 +6807,9 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/milestone") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, milestoneDetail(handle, url.searchParams.get("ref") ?? ""));
+        const ref = url.searchParams.get("ref") ?? "";
+        await primeMilestoneStanding(handle, ref).catch(() => undefined);
+        json(res, 200, milestoneDetail(handle, ref));
         return;
       }
 

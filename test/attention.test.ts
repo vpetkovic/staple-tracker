@@ -471,7 +471,8 @@ describe("personRule", () => {
   it("keeps the registry one entry per kind", () => {
     const kinds = ATTENTION_KINDS.map((spec) => spec.kind);
     expect(new Set(kinds).size).toBe(kinds.length);
-    expect(kinds.slice(0, 4)).toEqual(["external_issue", "gate_pending", "gate_resubmitted", "person_blocked"]);
+    // DESIGN-SPEC §9.7: approvals, then a source that moved and a revoked agreement, then blockers.
+    expect(kinds.slice(0, 6)).toEqual(["external_issue", "gate_pending", "gate_resubmitted", "behind_source", "agreement_revoked", "person_blocked"]);
 
   });
 });

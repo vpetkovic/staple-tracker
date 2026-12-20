@@ -11,6 +11,8 @@ import { holdingCrossBlockers, resolveGates } from "./resolver.js";
 type Ticket = {
   id: string; identifier: string; workspace: string; title: string; status: string; kind: string;
   parent: string | null; category: StatusCategory | null; claimed: number; declared: number;
+  /** The agent holding its claim, when one does. */
+  holder?: string | null;
 };
 type Edge = {
   repository: string; producer: string; consumer: string; identifier: string; type: "contract" | "blocks" | "may-affect";
@@ -51,7 +53,7 @@ function readEdges(db: DatabaseSync, repository: string, graph: boolean) {
 
 function readTickets({ db, slug }: Owner, selected?: Set<string>) {
   const tickets = db.prepare(`SELECT i.id, i.identifier, ? AS workspace, i.title, i.status, i.kind, parent.identifier AS parent,
-    s.category, i.checkout_agent IS NOT NULL AS claimed, i.source IS NOT NULL AS declared
+    s.category, i.checkout_agent IS NOT NULL AS claimed, i.checkout_agent AS holder, i.source IS NOT NULL AS declared
     FROM issues i LEFT JOIN issues parent ON parent.id=i.parent_id
     LEFT JOIN workspace_statuses s ON s.id=i.status WHERE i.kind <> 'idea'
     ${selected ? "AND i.id IN (SELECT value FROM json_each(?))" : ""}`)
@@ -161,6 +163,10 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
     sources.push(producer);
     uses.set(consumer, sources);
   }
-  return { repos, links, consumers, producers, ticket, incomplete, uses, waitsOn, held };
+  /** The repository of each ticket the index read, for a portable key. */
+  const repositoryOf = new Map<Ticket, string>();
+  for (const [repository, tickets] of repos) for (const ticket of tickets.values()) repositoryOf.set(ticket, repository);
+  for (const [key, producer] of missing) repositoryOf.set(producer, key.slice(0, key.indexOf("/")));
+  return { repos, links, consumers, producers, ticket, incomplete, uses, waitsOn, held, repositoryOf };
 }
 export type PageRelations = ReturnType<typeof pageRelations>;

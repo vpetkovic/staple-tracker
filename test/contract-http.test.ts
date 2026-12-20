@@ -333,6 +333,10 @@ describe("read shapes", () => {
       // Plan detail, UI-only: CON-3 is neither a plan record nor a horizon, so both are null.
       planRecord: null,
       horizonPlan: null,
+      // STA-797, UI-only: where it stands against its sources. CON-3 has no contract, no
+      // checkpoint and no coordinated milestone, so no strip, and no verdicts on record.
+      readiness: null,
+      verifications: [],
     });
   });
 

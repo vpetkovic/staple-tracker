@@ -1,4 +1,5 @@
 import { stapleHome } from "../config/home.js";
+import { resolveStandingPins } from "./coordination/standing.js";
 import { withHub } from "./hub-read.js";
 import { readRegistered } from "./workspace-tickets.js";
 import { sourceResolver } from "./source-repositories.js";
@@ -57,6 +58,12 @@ export class SourceRefScanner {
             .iterate(String(peer.ids))) track(String(row.source));
         });
       });
+    }
+    // Record the checkout pins this computer can now read (STA-797). Checkout never runs git;
+    // this background pass does, outside any transaction. A store that cannot write is skipped.
+    for (const store of stores) {
+      if (!store.db.isOpen || !store.labFlagState("coordination").effective) continue;
+      await resolveStandingPins(store, "staple").catch(() => undefined);
     }
     const resolve = tracked.size ? sourceResolver() : null;
     if (!resolve) { this.previous.clear(); return; }

@@ -62,14 +62,17 @@ it("holds new work until agreement, never conflates it with blockers and keeps a
   expect(store.checkoutIssue(other.id, "bot").checkoutAgent).toBe("bot");
   expect(() => store.checkoutIssue(other.id, "lee", ["in_progress"])).toThrow(/revoked/i);
   expect(() => store.checkoutIssue(other.id, "lee", undefined, { stealIfIdleSeconds: 1 })).toThrow(/revoked/i);
-  const notices = () => workspaceAttention(store).filter(item => item.kind === "contract_withdrawn");
-  expect(notices()).toMatchObject([{ ref: other.identifier, detail: expect.stringMatching(/lee.*Breaking wire change.*bot/) }]);
+  const notices = () => workspaceAttention(store).filter(item => item.kind === "agreement_revoked");
+  // One row per revoked source, subject its ticket, for the work that holds a claim on it.
+  expect(notices()).toMatchObject([{ ref: producer.identifier, title: expect.stringMatching(/is no longer agreed$/),
+    detail: expect.stringContaining(`${other.identifier} keeps its claim`), action: { verb: "open" },
+    children: expect.arrayContaining([expect.objectContaining({ identifier: other.identifier, claimedBy: "bot" })]) }]);
   flag(true);
   edit({ action: "agree" });
   expect(notices()).toEqual([]);
   store.updateIssue(producer.id, { status: "cancelled" });
   expect(row().reason).toMatch(/cancelled/);
-  expect(notices()).toMatchObject([{ ref: other.identifier, detail: expect.stringContaining("cancelled") }]);
+  expect(notices()).toMatchObject([{ ref: producer.identifier, detail: expect.stringContaining("cancelled") }]);
   expect(() => edit({ action: "agree" })).toThrow(/cancelled/);
 });
 
@@ -91,13 +94,14 @@ it("reads across repositories by UUID, including reverse usage, and holds when t
     store.checkoutIssue(second.id, "sam");
     editSource(lib, remote.id, { action: "revoke", reason: "Schema change" }, "lee");
     expect(row().eligibility).toBe("blocked");
-    expect(workspaceAttention(store).filter(r => r.kind === "contract_withdrawn")).toMatchObject([
-      { ref: second.identifier, detail: expect.stringMatching(/LIB-99.*Schema change/) },
+    expect(workspaceAttention(store).filter(r => r.kind === "agreement_revoked")).toMatchObject([
+      { ref: "LIB-99", detail: expect.stringContaining(`${second.identifier} keeps its claim`),
+        children: expect.arrayContaining([expect.objectContaining({ identifier: second.identifier })]) },
     ]);
     fleet.prepare("other-home");
-    expect(workspaceAttention(store).filter(r => r.kind === "contract_withdrawn")).toEqual([]);
+    expect(workspaceAttention(store).filter(r => r.kind === "agreement_revoked")).toEqual([]);
     expect(workspaceAttention(store, store.slug, { home: a.home })).toContainEqual(
-      expect.objectContaining({ kind: "contract_withdrawn", ref: second.identifier }));
+      expect.objectContaining({ kind: "agreement_revoked", ref: "LIB-99" }));
     a.use();
     editSource(lib, remote.id, { action: "agree" }, "lee");
     await a.sync();
@@ -247,7 +251,7 @@ it("records an explicit override and names contracts separately in inbox and wai
   expect(wait.status).not.toBe(0);
   expect(wait.stderr + wait.stdout).toContain("Contract " + producer.identifier);
   store.checkoutIssue(consumer.id, "sam", undefined, { overrideReason: "Prototype" });
-  expect(workspaceAttention(store).filter(row => row.kind === "contract_withdrawn")).toEqual([]);
+  expect(workspaceAttention(store).filter(row => row.kind === "agreement_revoked")).toEqual([]);
   expect(store.listEvents().find(event => event.kind === "contract_overridden")?.payload).toMatchObject({ reason: "Prototype" });
 });
 
@@ -304,7 +308,7 @@ it("lets released work finish review but requires agreement to start again", () 
   store.updateIssue(consumer.id, { status: "in_review" }, "bot");
   expect(view().usedBy[0]).toMatchObject({ category: "review", claimedBy: null });
   edit({ action: "revoke", reason: "API changed" });
-  expect(workspaceAttention(store).filter(r => r.kind === "contract_withdrawn")).toEqual([]);
+  expect(workspaceAttention(store).filter(r => r.kind === "agreement_revoked")).toEqual([]);
   expect(() => store.updateIssue(consumer.id, { status: "in_progress", assignee: "bot" }, "bot")).toThrow(/revoked/);
   expect(() => store.checkoutIssue(consumer.id, "bot", ["in_review"])).toThrow(/revoked/);
   expect(store.updateIssue(consumer.id, { status: "done" }, "bot").status).toBe("done");

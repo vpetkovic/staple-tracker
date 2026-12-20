@@ -120,7 +120,7 @@ it("skips unrelated legacy producers when checking a claim for withdrawn agreeme
     store.checkoutIssue(task.id, "bot");
     hub.addCrossLink(api.identifier, store.createIssue({ title: "Another consumer" }).identifier);
     reads.mockClear();
-    expect(workspaceAttention(store).filter(item => item.kind === "contract_withdrawn")).toEqual([]);
+    expect(workspaceAttention(store).filter(item => item.kind === "agreement_revoked")).toEqual([]);
     expect(reads).not.toHaveBeenCalledWith(libPath);
   } finally { reads.mockRestore(); close(); }
 });
