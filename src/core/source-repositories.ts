@@ -132,9 +132,9 @@ export async function tagStamp(gitDir: string) {
 }
 
 const tags = sourceCache<string>(64);
-export async function tagRefs(repo: SourceRepo, pattern: string, sort = "-v:refname") {
+export async function tagRefs(repo: SourceRepo, pattern: string, sort = "-v:refname", merged = true) {
   const { gitDir, commit, boundary } = repo;
-  return tags([gitDir, commit, boundary, pattern, sort, await tagStamp(gitDir)], () =>
-    sourceGit(gitDir, ["--git-dir", gitDir, "tag", "--list", pattern, "--merged", commit, "--sort=" + sort,
+  return tags([gitDir, commit, boundary, pattern, sort, merged, await tagStamp(gitDir)], () =>
+    sourceGit(gitDir, ["--git-dir", gitDir, "tag", "--list", pattern, ...(merged ? ["--merged", commit] : []), "--sort=" + sort,
       "--format=%(refname:strip=2) %(objectname) %(*objectname)"]));
 }

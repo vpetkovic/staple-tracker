@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { matchesGlob } from "node:path";
 import { sourceCache, sourceGit } from "./source-cache.js";
-import { resolveSourceRepository, type SourceRepo } from "./source-repositories.js";
+import { resolveSourceRepository, tagRefs, type SourceRepo } from "./source-repositories.js";
 import type { SourceDefinition } from "./sources.js";
 
 export type GitSource = Extract<SourceDefinition, { repository: string }>;
@@ -120,16 +120,67 @@ async function compare(repo: SourceRepo, source: GitSource, revision: SourceRevi
   return { ...revision, state: "behind", delta: delta.count, history: delta.history };
 }
 
+type Release = { tag: string; commit: string };
+type TagSource = Extract<GitSource, { kind: "tags" }>;
+
+// Match version tags with an optional product prefix (sdk/v1.20, v1.20.0).
+const version = /^(.*?\d+(?:\.\d+)+)(-[\w.-]+)?(?:\+[\w.-]+)?$/;
+function parseTags(raw: string): Release[] {
+  return raw.split("\n").filter(Boolean).map(line => {
+    const [tag, object, peeled] = line.split(" ");
+    return { tag: tag!, commit: peeled || object! };
+  });
+}
+
+export async function releases(repo: SourceRepo, source: TagSource) {
+  let list = parseTags(await tagRefs(repo, source.pattern));
+  if (!list.some(item => version.test(item.tag))) {
+    list = parseTags(await tagRefs(repo, source.pattern, "-creatordate"));
+  }
+  if (!source.prereleases) return list.filter(item => !version.exec(item.tag)?.[2]);
+  // Git version sort puts rc.1 above the final version of the same release.
+  const first = list[0] && version.exec(list[0].tag);
+  if (first?.[2]) {
+    const final = list.findIndex(item => item.tag === first[1]);
+    if (final > 0) list.unshift(...list.splice(final, 1));
+  }
+  return list;
+}
+
+async function tagRevision(repo: SourceRepo, source: TagSource, pin?: SourcePin, known?: Release[]): Promise<SourceRevision> {
+  const list = known ?? await releases(repo, source);
+  const latest = list[0];
+  const warnings: string[] = [];
+  if (pin?.tag && pin.commit) {
+    const recorded = list.find(item => item.tag === pin.tag) ??
+      parseTags(await tagRefs(repo, source.pattern, "-v:refname", false)).find(item => item.tag === pin.tag);
+    if (recorded && recorded.commit !== pin.commit) warnings.push(`${pin.tag} was moved`);
+  }
+  const range = latest ? latest.commit + ".." + repo.commit : repo.commit;
+  const drafts = await changes(repo, range, source.paths ?? [], false, 1);
+  const facts = { ref: repo.ref, lastFetchAt: repo.lastFetchAt, warnings, draftCount: drafts.count, newestDraftAt: drafts.history[0]?.at };
+  if (!latest) return { ...facts, state: "may_be_behind", message: "No release yet" };
+  const revision: SourceRevision = { ...facts, ...latest, label: latest.tag, state: drafts.count ? "may_be_behind" : "current" };
+  const compared = await compare(repo, source, revision, pin);
+  if (!source.paths && !warnings.length && pin?.tag) {
+    const index = list.findIndex(item => item.tag === pin.tag);
+    if (index > 0 && (compared.state === "behind" || latest.commit === pin.commit)) {
+      return { ...compared, state: "behind", delta: index };
+    }
+  }
+  return compared;
+}
+
 export async function readGitRevision(source: GitSource, pin?: SourcePin): Promise<SourceRevision> {
   const repo = await resolveSourceRepository(source);
   if (!repo) return { state: "not_tracked_here", message: "Not tracked here" };
   return revisionAt(repo, source, pin);
 }
 
-export async function revisionAt(repo: SourceRepo, source: GitSource, pin?: SourcePin): Promise<SourceRevision> {
+export async function revisionAt(repo: SourceRepo, source: GitSource, pin?: SourcePin, known?: Release[]): Promise<SourceRevision> {
   const { ref, commit, lastFetchAt } = repo;
   try {
-    if (source.kind !== "paths") return { state: "unknown" };
+    if (source.kind === "tags") return await tagRevision(repo, source, pin, known);
     const [content, latest] = await Promise.all([
       tree(repo, commit, source.paths),
       changes(repo, commit, source.paths, true, 1),

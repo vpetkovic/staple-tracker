@@ -1,5 +1,5 @@
-import { resolveSourceRepository, tagRefs } from "./source-repositories.js";
-import { revisionAt } from "./source-revisions.js";
+import { resolveSourceRepository } from "./source-repositories.js";
+import { releases, revisionAt } from "./source-revisions.js";
 import { decodeSource, type SourceDefinition } from "./sources.js";
 import type { WorkspaceStore } from "./store.js";
 
@@ -8,8 +8,8 @@ type Tracked = Extract<SourceDefinition, { repository: string }>;
 async function snapshot(source: Tracked) {
   const repo = await resolveSourceRepository(source);
   if (!repo) return null;
-  const tags = source.kind === "tags" ? await tagRefs(repo, source.pattern) : "";
-  await revisionAt(repo, source);
+  const tags = source.kind === "tags" ? await releases(repo, source) : undefined;
+  await revisionAt(repo, source, undefined, tags);
   return JSON.stringify([repo.ref, repo.commit, tags]);
 }
 

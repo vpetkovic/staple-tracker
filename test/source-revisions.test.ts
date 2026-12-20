@@ -165,3 +165,45 @@ it("omits numbering on shallow clones and recovers the full count when deepened"
   git("-C", path, "fetch", "--unshallow");
   expect(await readGitRevision(paths, { commit: before })).toMatchObject({ state: "behind", number: 2 });
 });
+
+const tags = { kind: "tags" as const, repository, pattern: "v*", name: "API release", paths: ["api"] };
+
+it("separates path-scoped drafts, prereleases and released changes, even with a stationary branch tip", async () => {
+  map(machine.dir);
+  expect(await readGitRevision(tags)).toMatchObject({ state: "may_be_behind", message: "No release yet", draftCount: 1 });
+  git("tag", "v1.9");
+  git("tag", "-a", "v1.20", "-m", "published");
+  const pin = await readGitRevision(tags);
+  expect(pin).toMatchObject({ state: "current", tag: "v1.20", commit: git("rev-parse", "HEAD") });
+  commit("irrelevant", "README");
+  expect(await readGitRevision(tags, pin)).toMatchObject({ state: "current", draftCount: 0 });
+  const draft = commit("draft");
+  git("tag", "v1.21-rc.1");
+  expect(await readGitRevision(tags, pin)).toMatchObject({ state: "may_be_behind", tag: "v1.20", draftCount: 1, newestDraftAt: expect.any(String) });
+  expect(await readGitRevision({ ...tags, prereleases: true }, pin)).toMatchObject({ state: "behind", tag: "v1.21-rc.1" });
+  git("tag", "v1.21");
+  expect(await readGitRevision(tags, pin)).toMatchObject({ state: "behind", tag: "v1.21", commit: draft, delta: 1 });
+  git("tag", "-f", "v1.20");
+  expect((await readGitRevision(tags, pin)).warnings).toContain("v1.20 was moved");
+});
+
+it("warns on a moved tag and compares commits even when the release name did not change", async () => {
+  map(machine.dir);
+  git("tag", "v1.20");
+  const pin = await readGitRevision(tags);
+  commit("replacement");
+  git("tag", "-f", "v1.20");
+  expect(await readGitRevision(tags, pin)).toMatchObject({ state: "behind", tag: "v1.20", warnings: ["v1.20 was moved"] });
+  git("switch", "-c", "unmerged");
+  commit("on feature");
+  git("tag", "v2.0");
+  expect((await readGitRevision(tags)).tag).toBe("v1.20");
+});
+
+it("uses creator dates for non-version releases", async () => {
+  map(machine.dir);
+  for (const [name, date] of [["release-z", "2021-01-01"], ["release-a", "2022-01-01"]] as const) {
+    execFileSync("git", ["tag", "-a", name, "-m", name], { cwd: machine.dir, env: { ...process.env, GIT_COMMITTER_DATE: date + "T12:00:00Z" } });
+  }
+  expect((await readGitRevision({ ...tags, pattern: "release-*" })).tag).toBe("release-a");
+});
