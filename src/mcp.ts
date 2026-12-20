@@ -55,6 +55,7 @@ import {
   unfollowItems,
   unfollowOutputShape,
 } from "./mcp-threads.js";
+import { FOLLOW_UP_PROXIMITIES, FOLLOW_UP_RUN_CAP_MAX, FOLLOW_UP_RUN_POLICIES } from "./core/follow-ups.js";
 import { ATTENTION_KINDS, attentionList, scopedAttention, attentionText, dismissAttention, hubAttentionSources } from "./core/attention.js";
 import { CATCHUP_POSTURES, CATCHUP_SIGNAL_CODES, catchupReport, catchupText } from "./core/catchup.js";
 import { progressText, ticketProgress, type TicketProgress } from "./mcp-progress.js";
@@ -1110,7 +1111,17 @@ const gateFields = {
     ),
 };
 
+const followUpShape = {
+  foundIn: z.string(), priority: priorityEnum, proximity: z.enum(FOLLOW_UP_PROXIMITIES), createdAt: z.string(),
+};
+const pickupFields = {
+  band: z.enum(["plan", "follow_up", "unqueued"]),
+  followUp: z.object(followUpShape).nullable(),
+  ridesWith: z.string().nullable().describe("Identifier of the ticket this finding blocks"),
+};
 const inboxEntryShape = {
+  ...pickupFields,
+  band: pickupFields.band.nullable(),
   ...issueShape,
   unresolvedBlockers: z.array(z.string()),
   contractHolds: z.array(z.string()).optional(),
@@ -1437,6 +1448,7 @@ type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<t
 
 /** The queue lanes. show_queue answers with them; approve_gate_from_view from the queue carries them too. */
 const queueLaneRowShape = {
+  ...pickupFields,
   identifier: z.string(),
   title: z.string(),
   position: z.number().int().describe("1-based position in EFFECTIVE order, as next_task and staple queue next speak it"),
@@ -1555,7 +1567,7 @@ server.registerTool(
   "inbox",
   {
     description:
-      "Ready work in EFFECTIVE pickup order, dependency-aware. `ready` is not a presentation sort you may re-rank: it is the pickup queue resolved — the plan a human wrote, with every queued container expanded to its open leaf work, then everything unqueued in the ordinary sort (in_progress -> in_review -> todo -> backlog). Each entry carries its effective `position`, and a row the plan reaches carries `planPosition` too; `list_queue` shows the raw plan beside it. Three buckets: `ready` (take the FIRST one, or call next_task), `queued` (a HUMAN must approve a gate above it — checkout_task is refused with code `gated`, and retrying or waiting will not help), and `blocked` (waiting on other WORK, with its unresolved blockers). Start every session here. Paginated: the three buckets partition ONE page of open issues, so a page can be entirely one of them.",
+      "Ready work in EFFECTIVE pickup order, dependency-aware. `ready` is not a presentation sort you may re-rank: it is the pickup queue resolved — the plan a human wrote, with every queued container expanded to its open leaf work, then the optional follow_up band, then remaining unqueued work in the ordinary sort (in_progress -> in_review -> todo -> backlog). Each entry carries its effective `position`, and a row the plan reaches carries `planPosition` too; `list_queue` shows the raw plan beside it. Three buckets: `ready` (take the FIRST one, or call next_task), `queued` (a HUMAN must approve a gate above it — checkout_task is refused with code `gated`, and retrying or waiting will not help), and `blocked` (waiting on other WORK, with its unresolved blockers). Start every session here. Paginated: the three buckets partition ONE page of open issues, so a page can be entirely one of them.",
     inputSchema: {
       assignee: z.string().optional().describe("Filter to one assignee (e.g. your agent name)"),
       mine: z
@@ -1932,7 +1944,7 @@ server.registerTool(
       block_parent_until_done: z.boolean().optional(),
       found_in: refSchema
         .optional()
-        .describe("File this as a finding: the ticket it was found in (same workspace). Recorded on the new ticket; the origin lists it under findings."),
+        .describe("File this as a finding: the ticket it was found in (same workspace). For a follow-up use found_in alone, without a parent or placement. Set urgent findings high or critical."),
       blocks: z
         .union([z.boolean(), refSchema])
         .optional()
@@ -4363,6 +4375,9 @@ const queueEntryShape = {
 };
 
 const effectiveRowShape = {
+  ...pickupFields,
+  ridesBefore: z.string().nullable().optional(),
+  ridesBeforeEntry: z.string().nullable().optional(),
   issueId: z.string(),
   identifier: z.string(),
   title: z.string(),
@@ -4403,7 +4418,7 @@ server.registerTool(
   "list_queue",
   {
     description:
-      "The pickup plan and the effective agent order it resolves to, at one revision. `entries` is PLAN order — what a human queued, containers and milestones included. `effective` is what agents actually receive: every container expanded depth-first to its open leaf work, then the unqueued band in presentation sort, every row classified resolved | gated | blocked | claimed | unavailable | eligible with a reason and full claim metadata. Resolved entries are hidden unless `all`.",
+      "The pickup plan and the effective agent order it resolves to, at one revision. `entries` is PLAN order — what a human queued, containers and milestones included. `effective` is what agents actually receive: every container expanded depth-first to its open leaf work, then the optional follow_up band and the unqueued band. Finding blockers ride before their targets (ridesWith), every row classified resolved | gated | blocked | claimed | unavailable | eligible with a reason and full claim metadata. Resolved entries are hidden unless `all`.",
     inputSchema: {
       all: z.boolean().optional().describe("Include done and cancelled plan entries"),
       actor: z.string().optional().describe("Whose view; every held row is `claimed`, including this actor's"),
@@ -4419,13 +4434,13 @@ server.registerTool(
   "next_task",
   {
     description:
-      "The ONE fresh leaf you should take next and everything it stepped over. `next` is the first eligible row in effective order; `skipped` lists what came before it with why (resolved, gated, blocked, claimed, unavailable, and in a shared workspace assigned_to_other_member: another member's ticket, which `anyAssignee: true` stops skipping). Each row carries full claim metadata or null. Under queue.policy = strict this is exactly what checkout_task will let you claim — call it before claiming and you will never see out_of_order. With `scope` the answer is limited to the work inside one container (an epic, a milestone, or any issue with children; a milestone means its members plus their descendants; inside means whatever queueing the scope would reach), queued or not: rows the plan reaches keep their effective order, then the scope's unqueued work in the order queueing the scope would give it, and the answer echoes `scope`. A null `next` with nothing unresolved in `skipped` means the scope has no open work left. An unknown scope is not_found; a leaf is validation. Under queue.policy = strict checkout_task still checks a scoped `next` against the WHOLE plan, so it is refused out_of_order whenever an eligible plan row outside the scope comes first — queued or not. With planning on the answer also carries planSteps: the plan steps of the scope's horizon, of the horizon of `next` and, unscoped, of every queued horizon, in plan order. `next` is still a ticket or null, never an idea; with next null and planSteps non-empty, take the first step whose who is agent and stop for the person on the rest.",
+      "The ONE fresh leaf you should take next and everything it stepped over. `next` is the first eligible row in effective order; `skipped` lists what came before it with why (resolved, gated, blocked, claimed, unavailable, and in a shared workspace assigned_to_other_member: another member's ticket, which `anyAssignee: true` stops skipping). Each row carries full claim metadata or null. Under queue.policy = strict this is exactly what checkout_task will let you claim — call it before claiming and you will never see out_of_order. Scope follow-ups orders detached findings by priority, proximity and age without planSteps. Container scopes pull mandatory finding blockers. With a container `scope` the answer is limited to the work inside one container (an epic, a milestone, or any issue with children; a milestone means its members plus their descendants; inside means whatever queueing the scope would reach), queued or not: rows the plan reaches keep their effective order, then the scope's unqueued work in the order queueing the scope would give it, and the answer echoes `scope`. A null `next` with nothing unresolved in `skipped` means the scope has no open work left. An unknown scope is not_found; a leaf is validation. Under queue.policy = strict checkout_task still checks a scoped `next` against the WHOLE plan, so it is refused out_of_order whenever an eligible plan row outside the scope comes first — queued or not. With planning on the answer also carries planSteps: the plan steps of the scope's horizon, of the horizon of `next` and, unscoped, of every queued horizon, in plan order. `next` is still a ticket or null, never an idea; with next null and planSteps non-empty, take the first step whose who is agent and stop for the person on the rest.",
     inputSchema: {
       actor: z.string().optional().describe("Whose view (defaults to unattributed)"),
       scope: z
         .string()
         .optional()
-        .describe("Limit the answer to one container: an epic, a milestone, or any issue with children (identifier, bare number, or uuid)"),
+        .describe("Use follow-ups for detached findings without plan steps, or limit to one container: an epic, a milestone, or any issue with children (identifier, bare number, or uuid)"),
       anyAssignee: z
         .boolean()
         .optional()
@@ -4435,7 +4450,10 @@ server.registerTool(
     outputSchema: {
       revision: z.number(),
       scope: z
-        .object({ issueId: z.string(), identifier: z.string(), title: z.string(), kind: kindSchema, status: statusEnum })
+        .union([
+          z.object({ issueId: z.string(), identifier: z.string(), title: z.string(), kind: kindSchema, status: statusEnum }),
+          z.object({ issueId: z.null(), identifier: z.literal("follow-ups"), title: z.literal("Follow-ups"), kind: z.literal("follow_ups"), status: z.null(), virtual: z.literal("follow_ups") }),
+        ])
         .optional(),
       next: z.object(effectiveRowShape).nullable(),
       skipped: z.array(z.object(effectiveRowShape)),
@@ -4453,8 +4471,7 @@ server.registerTool(
         .queue()
         .effectiveQueue({ actor, scope: scopeRef, pickup: anyAssignee === true ? null : store.members() });
       const instructions = next ? store.instructions(next.issueId) : [];
-      const planSteps = store.plan().pickupPlanSteps({ scope: scope?.issueId ?? null, next: next?.issueId ?? null });
-      const steps = planSteps === undefined ? {} : { planSteps };
+      const steps = store.queue().pickupSteps(scope, next?.issueId ?? null);
       return scope ? { revision, scope, next, skipped, instructions, ...steps } : { revision, next, skipped, instructions, ...steps };
     }),
 );
@@ -4570,13 +4587,20 @@ server.registerTool(
  */
 const runScopeShape = z
   .object({
-    kind: z.enum(["queue", "issue", "milestone"]),
+    kind: z.enum(["queue", "follow_ups", "issue", "milestone"]),
     issueId: z.string().optional(),
     identifier: z.string().nullable().optional(),
   })
   .describe("queue, or the epic/parent (`issue`) or milestone the run works; identifier is resolved on every read");
 
+const runFollowUps = {
+  policy: z.enum(FOLLOW_UP_RUN_POLICIES), cap: z.number().int().min(0).max(FOLLOW_UP_RUN_CAP_MAX), drained: z.array(z.string()), invalid: z.boolean().optional(),
+};
+const drainRow = {
+  ...followUpShape, issueId: z.string(), identifier: z.string(), eligible: z.boolean(), held: z.boolean(),
+};
 const runShape = {
+  followUps: z.object(runFollowUps).optional(),
   id: z.string(),
   actor: z.string(),
   scope: runScopeShape,
@@ -4657,6 +4681,10 @@ const stopDecisionShape = z
 const runFactsShape = z
   .object({
     now: z.string(),
+    followUps: z.object({ ...runFollowUps, parked: z.array(z.object({
+      ...drainRow, why: z.enum(["policy", "cap", "not_eligible", "out_of_order"]),
+    })) }).optional(),
+    drainable: z.array(z.object(drainRow)).optional(),
     workable: z.array(z.object({ issueId: z.string(), identifier: z.string(), held: z.boolean() })),
     waiting: z.array(z.object({ issueId: z.string(), identifier: z.string(), eligibility: z.string(), reason: z.string().nullable() })),
     pendingGates: z.array(z.object({ issueId: z.string(), identifier: z.string(), owner: z.string().nullable(), state: z.string().optional().describe("pending, or a person's changes_requested") })),
@@ -4735,14 +4763,16 @@ server.registerTool(
   "start_run",
   {
     description:
-      "Start an autopilot run: you (actor) work a scope ticket after ticket until the tracker's stop rules say stop. scope is `queue` (the whole pickup queue) or the ref of an epic, a parent or a milestone; a leaf or a resolved issue is refused with validation. Optional budget: max_tickets, until (ISO instant with a zone, or a duration from now: 90m, 2h, 1d), ceiling_percent (stop once a current rate-limit window on this machine reaches that % used; ceiling_account narrows it to one account). One live run per actor per scope: a second start is refused with `conflict` whose detail.runId names the existing run. A run over a milestone is a GOAL run (design/runs.md \"Goal mode\"): it gates the milestone to gate_owner (default VP) so it never closes unreviewed, may create up to goal_cap tickets itself (default 5: goal checks and follow-ups), and ends goal_met once every acceptance criterion is met. Runs are machine-local and never synchronized; the gate a goal run opens is an ordinary gate and replicates. Same payload as `staple run start --json`.",
+      "Start an autopilot run: you (actor) work a scope ticket after ticket until the tracker's stop rules say stop. scope is `follow-ups` (detached findings as primary work, no plan steps), `queue` (the whole pickup queue) or the ref of an epic, a parent or a milestone; a leaf or a resolved issue is refused with validation. Optional budget: max_tickets, until (ISO instant with a zone, or a duration from now: 90m, 2h, 1d), ceiling_percent (stop once a current rate-limit window on this machine reaches that % used; ceiling_account narrows it to one account). One live run per actor per scope: a second start is refused with `conflict` whose detail.runId names the existing run. A run over a milestone is a GOAL run (design/runs.md \"Goal mode\"): it gates the milestone to gate_owner (default VP) so it never closes unreviewed, may create up to goal_cap tickets itself (default 5: goal checks and follow-ups), and ends goal_met once every acceptance criterion is met. Runs are machine-local and never synchronized; the gate a goal run opens is an ordinary gate and replicates. Same payload as `staple run start --json`.",
     inputSchema: {
-      scope: z.string().describe("`queue`, or an epic / parent / milestone reference"),
+      scope: z.string().describe("`queue`, `follow-ups`, or an epic / parent / milestone reference"),
       max_tickets: z.number().optional(),
       until: z.string().optional(),
       ceiling_percent: z.number().optional(),
       ceiling_account: z.string().optional(),
       gate_owner: z.string().optional().describe("A milestone run: the person the milestone is gated to (default VP)"),
+      followups: z.enum(FOLLOW_UP_RUN_POLICIES).optional().describe("Issue or milestone scope only. A person's choice; never set on your own initiative. Override optional follow-up pickup for this run."),
+      followup_cap: z.number().int().min(0).max(FOLLOW_UP_RUN_CAP_MAX).optional().describe("A person's choice; never set on your own initiative. Distinct optional follow-ups this run can take"),
       goal_cap: z.number().int().min(0).optional().describe("A milestone run: how many tickets it may create itself (default 5)"),
       override_reason: z
         .string()
@@ -4760,7 +4790,7 @@ server.registerTool(
     outputSchema: runShape,
     annotations: { title: "Start run", ...runWriteAnnotations, idempotentHint: false },
   },
-  ({ scope, max_tickets, until, ceiling_percent, ceiling_account, override_reason, gate_owner, goal_cap, instructions, actor, ws }) =>
+  ({ scope, max_tickets, until, ceiling_percent, ceiling_account, override_reason, gate_owner, goal_cap, followups, followup_cap, instructions, actor, ws }) =>
     run(() =>
       storeFor(ws)
         .runs()
@@ -4773,6 +4803,8 @@ server.registerTool(
           ceilingAccount: ceiling_account,
           gateOwner: gate_owner,
           goalChildCap: goal_cap,
+          followUps: followups,
+          followUpCap: followup_cap,
           override: override_reason,
           instructions,
         }),
@@ -4783,7 +4815,7 @@ server.registerTool(
   "run_status",
   {
     description:
-      "Autopilot runs and what the stop rules make of them now, without changing anything. A run whose scope no longer resolves reads decision scope_gone rather than failing. With run_id (full id, or a prefix of 8+ characters): that run. Without: actor's live (active or paused) runs; with all: every run of every actor, newest first. Each entry is {run, decision, facts}. decision.reason is one of, first match wins: stopped_by_human, touched_main_line (run drive saw a session move master or main), budget (detail.budget tickets | time | ceiling | goal_children), failure_streak (two failed tickets in a row), scope_gone (the scope issue was deleted or holds nothing any more), vp_blocked (a ticket the run took is blocked on a person, or nothing is workable and something in scope is), gate_pending (the scope issue holds a person's open gate, pending or with changes requested, or nothing is workable and something in scope does; detail.gates[].state says which; a goal run's gate on its milestone is not one), planning_needed (with planning on: nothing left to take but a horizon in scope still lists plan steps, in detail.planSteps, with detail.earliestWait when every one waits), goal_met (a goal run: nothing left and every criterion met; ends completed, the milestone left gated), scope_empty (nothing left; the run ends completed). A goal run with its scope empty short of its goal answers {stop:false, goalCheck}: the next continue_run creates and takes a goal-check ticket; past its cap it stops budget (detail.budget goal_children). goal is the goal run's goal check (criteria with verdicts and evidence, pace, the run's tickets against its cap, the gate), null on any other run. driver is the `staple run drive` process working the run ({pid, host, agent, heartbeatAt, ticket, sessionPid, logDir, alive}), or null when none is attached; stop_run stops it mid-ticket. Same payload as `staple run status --json`.",
+      "Autopilot runs, their followUps policy, cap, drained and parked findings, and what the stop rules make of them now, without changing anything. A run whose scope no longer resolves reads decision scope_gone rather than failing. With run_id (full id, or a prefix of 8+ characters): that run. Without: actor's live (active or paused) runs; with all: every run of every actor, newest first. Each entry is {run, decision, facts}. decision.reason is one of, first match wins: stopped_by_human, touched_main_line (run drive saw a session move master or main), budget (detail.budget tickets | time | ceiling | goal_children), failure_streak (two failed tickets in a row), scope_gone (the scope issue was deleted or holds nothing any more), vp_blocked (a ticket the run took is blocked on a person, or nothing is workable and something in scope is), gate_pending (the scope issue holds a person's open gate, pending or with changes requested, or nothing is workable and something in scope does; detail.gates[].state says which; a goal run's gate on its milestone is not one), planning_needed (with planning on: nothing left to take but a horizon in scope still lists plan steps, in detail.planSteps, with detail.earliestWait when every one waits), goal_met (a goal run: nothing left and every criterion met; ends completed, the milestone left gated), scope_empty (nothing left; the run ends completed). A goal run with its scope empty short of its goal answers {stop:false, goalCheck}: the next continue_run creates and takes a goal-check ticket; past its cap it stops budget (detail.budget goal_children). goal is the goal run's goal check (criteria with verdicts and evidence, pace, the run's tickets against its cap, the gate), null on any other run. driver is the `staple run drive` process working the run ({pid, host, agent, heartbeatAt, ticket, sessionPid, logDir, alive}), or null when none is attached; stop_run stops it mid-ticket. Same payload as `staple run status --json`.",
     inputSchema: {
       run_id: z.string().optional(),
       all: z.boolean().optional().describe("Every run, any actor or state"),
@@ -4861,7 +4893,7 @@ server.registerTool(
   "continue_run",
   {
     description:
-      "THE call an autopilot agent makes after finishing or failing each ticket; the tracker decides, never the prompt. It records how the run's current ticket ended (outcome if you state it; else read off your ended attempt; else the ticket's status: done/review/gated count as done, anything else you no longer hold as failed; a ticket you still hold is handed back to resume), evaluates the stop rules and answers one action. take: {ref, issueId, title, why, resumed, instructions, instructionsChanged} and the ticket is ALREADY CLAIMED for you (do not check it out again); work it under its `instructions` (its own, its parents', its milestone's and the run's instruction documents, nearest first; on a shared key the nearest wins), then call continue_run again. instructionsChanged lists instruction edits and inheritance changes in the run's scope since its last take. With planning on a take also carries planSteps: the plan steps of the horizons it concerns, in plan order; they are never claimed. wait: {reason: paused | waiting_on_others | out_of_order, message, retryAfterSeconds}; take nothing, ask again later or end your session (out_of_order: under queue.policy strict the run's next row is later than an eligible plan row elsewhere and the run has no override). stop: {reason, detail, message}; the run has ended (stopped_by_human, touched_main_line, budget, failure_streak, scope_gone, vp_blocked, gate_pending, planning_needed, goal_met, scope_empty; planning_needed, with planning on: nothing is left to take but a horizon in scope still lists plan steps, in detail.planSteps, with detail.earliestWait when every one waits: take the first step whose who is agent, stop for the person on the rest) or you have no live run (no_run, run null); end your loop. With no live run, your most recently ended run that still has an unsettled ticket is the one continued: the ticket is settled and that run's stop reason answered. Every answer carries `recorded` (the outcome this call recorded, or null), `run`, and `goal`: on a goal run (a run over a milestone) the goal check (each criterion met/unmet/unknown with its evidence, the pace, the run's tickets against its cap, the gate), else null. On a goal run whose scope empties short of its goal, the take is a goal-check ticket the run created: judge each criterion with mark_milestone_criterion (follow_up for unmet ones), comment `review: …`, then close it. outcome failed on a ticket you still hold also releases it with that reason; outcome done on a ticket you still hold is refused (move it to review or done first). Same payload as `staple run continue --json`.",
+      "Follow-up takes carry followUp context. Optional drains count against the distinct ticket budget and park on strict refusal. THE call an autopilot agent makes after finishing or failing each ticket; the tracker decides, never the prompt. It records how the run's current ticket ended (outcome if you state it; else read off your ended attempt; else the ticket's status: done/review/gated count as done, anything else you no longer hold as failed; a ticket you still hold is handed back to resume), evaluates the stop rules and answers one action. take: {ref, issueId, title, why, resumed, instructions, instructionsChanged} and the ticket is ALREADY CLAIMED for you (do not check it out again); work it under its `instructions` (its own, its parents', its milestone's and the run's instruction documents, nearest first; on a shared key the nearest wins), then call continue_run again. instructionsChanged lists instruction edits and inheritance changes in the run's scope since its last take. With planning on a take also carries planSteps: the plan steps of the horizons it concerns, in plan order; they are never claimed. wait: {reason: paused | waiting_on_others | out_of_order, message, retryAfterSeconds}; take nothing, ask again later or end your session (out_of_order: under queue.policy strict the run's next row is later than an eligible plan row elsewhere and the run has no override). stop: {reason, detail, message}; the run has ended (stopped_by_human, touched_main_line, budget, failure_streak, scope_gone, vp_blocked, gate_pending, planning_needed, goal_met, scope_empty; planning_needed, with planning on: nothing is left to take but a horizon in scope still lists plan steps, in detail.planSteps, with detail.earliestWait when every one waits: take the first step whose who is agent, stop for the person on the rest) or you have no live run (no_run, run null); end your loop. With no live run, your most recently ended run that still has an unsettled ticket is the one continued: the ticket is settled and that run's stop reason answered. Every answer carries `recorded` (the outcome this call recorded, or null), `run`, and `goal`: on a goal run (a run over a milestone) the goal check (each criterion met/unmet/unknown with its evidence, the pace, the run's tickets against its cap, the gate), else null. On a goal run whose scope empties short of its goal, the take is a goal-check ticket the run created: judge each criterion with mark_milestone_criterion (follow_up for unmet ones), comment `review: …`, then close it. outcome failed on a ticket you still hold also releases it with that reason; outcome done on a ticket you still hold is refused (move it to review or done first). Same payload as `staple run continue --json`.",
     inputSchema: {
       run_id: z.string().optional().describe("The run; without it, actor's one live run"),
       outcome: z.enum(RUN_TICKET_OUTCOMES).optional().describe("How the current ticket ended, when you know"),
@@ -4875,6 +4907,7 @@ server.registerTool(
       issueId: z.string().optional(),
       title: z.string().optional(),
       why: z.string().optional(),
+      followUp: z.object(followUpShape).optional(),
       resumed: z.boolean().optional(),
       reason: z.union([z.enum(CONTINUE_STOP_REASONS), z.enum(RUN_WAIT_REASONS)]).optional(),
       detail: z.record(z.string(), z.unknown()).optional(),
@@ -5366,7 +5399,7 @@ server.registerTool(
   "attention",
   {
     description:
-      "The work waiting on a PERSON, as rows: pending gates, resubmitted gates, blockers whose unblock owner is a person, tickets in review, pull requests with failing checks, open tickets whose pull request merged, tickets made ready because their cross-workspace blockers closed, stopped autopilot runs, live autopilot runs whose driver process on this machine stopped, claims silent past queue.silentClaimMinutes, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers first; within a kind the longest waiting first. The same rows as `staple attention` and the web view's Attention page. A ready ticket is never on it because it is in the pickup queue (that is inbox/list_queue). A silent claim is shown, never something to steal from here. Call it when a person asks what is waiting on them; it is not where an agent picks work.",
+      "The work waiting on a PERSON, as rows: pending gates, resubmitted gates, blockers whose unblock owner is a person, tickets in review, pull requests with failing checks, open tickets whose pull request merged, tickets made ready because their cross-workspace blockers closed, stopped autopilot runs, live autopilot runs whose driver process on this machine stopped, claims silent past queue.silentClaimMinutes, urgent and stale detached findings, completed runs with open parked findings, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers first; within a kind the longest waiting first. The same rows as `staple attention` and the web view's Attention page. A ready ticket is never on it because it is in the pickup queue (that is inbox/list_queue). A silent claim is shown, never something to steal from here. Call it when a person asks what is waiting on them; it is not where an agent picks work.",
     inputSchema: {
       hub: z.boolean().optional().describe("Every workspace this machine's hub knows, instead of one"),
       ws: wsSchema,
@@ -5394,7 +5427,7 @@ server.registerTool(
   "dismiss_attention",
   {
     description:
-      "Take a dismissible row off the attention list without acting on it, recording an `attention_dismissed` event. Only a ticket made ready because its cross-workspace blockers closed (`unblocked`) and a stopped autopilot run (`run_stopped`) can be dismissed; gates, reviews, blockers, pull request rows, silent claims, incoming external issues and sync conflicts are refused with validation because they leave the list when someone acts on them. Same payload as `staple attention dismiss --json`.",
+      "Take a dismissible row off the attention list without acting on it, recording an `attention_dismissed` event. Dismiss urgent and stale follow-ups, unblocked tickets and run notices by exact row key. gates, reviews, blockers, pull request rows, silent claims, incoming external issues and sync conflicts are refused with validation because they leave the list when someone acts on them. Same payload as `staple attention dismiss --json`.",
     inputSchema: {
       target: z.string().describe("The ticket ref, run id, or row key from `attention`"),
       actor: actorSchema,
@@ -5551,12 +5584,12 @@ server.registerTool(
   "show_queue",
   {
     description:
-      "Show a person the pickup queue in the thread, in lanes: Ready in pickup order (the first is what next_task answers), Gated with the gate's owner, and In progress with who holds each ticket and how its attempt is going; blocked work is counted. Under queue.policy strict it shows the one row checkout_task accepts now. In a host with MCP Apps it renders as the queue card, which leads with the next ticket (under strict, the row checkout_task accepts, even when the scope hides it) and the gates waiting on a person, folds In progress and Blocked away, and has the snapshot time as its Refresh button: Take on a ready row posts \"Work <REF>\" into the thread as the person's message (the host asks them first), and Approve on a gated row is the person's: the host asks them first and the approval is recorded under their name, marked as from the queue. Any other host gets the lanes as text. Display only: call it when a person asks what is in the queue or what to work on next; to pick work for yourself call next_task. For everything waiting on a person in the workspace, call attention.",
+      "Use scope follow-ups for detached findings ordered by priority, proximity and age. Show a person the pickup queue in the thread, in lanes: Ready in pickup order (the first is what next_task answers), Gated with the gate's owner, and In progress with who holds each ticket and how its attempt is going; blocked work is counted. Under queue.policy strict it shows the one row checkout_task accepts now. In a host with MCP Apps it renders as the queue card, which leads with the next ticket (under strict, the row checkout_task accepts, even when the scope hides it) and the gates waiting on a person, folds In progress and Blocked away, and has the snapshot time as its Refresh button: Take on a ready row posts \"Work <REF>\" into the thread as the person's message (the host asks them first), and Approve on a gated row is the person's: the host asks them first and the approval is recorded under their name, marked as from the queue. Any other host gets the lanes as text. Display only: call it when a person asks what is in the queue or what to work on next; to pick work for yourself call next_task. For everything waiting on a person in the workspace, call attention.",
     inputSchema: {
       scope: z
         .string()
         .optional()
-        .describe("Limit the lanes to one container: an epic, a milestone, or any issue with children (identifier, bare number, or uuid)"),
+        .describe("Use follow-ups for detached findings, or limit the lanes to one container: an epic, a milestone, or any issue with children (identifier, bare number, or uuid)"),
       ws: wsSchema,
     },
     outputSchema: { queue: z.object(queueLanesShape) },

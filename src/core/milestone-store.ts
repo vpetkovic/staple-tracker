@@ -852,20 +852,9 @@ export class MilestoneStore {
      * in the milestone's own order, members by rank. The unqueued band of the whole
      * queue is in presentation sort, which a `milestone mv` does not move.
      */
-    const nextOf = new Map<string, { identifier: string; position: number; rank: number }>();
-    for (const row of effective.rows) {
-      if (row.eligibility !== "eligible") continue;
-      for (const milestone of row.milestonePath) {
-        const rank = row.unqueued
-          ? (effective.memberOrder?.get(milestone)?.get(row.issueId) ?? Number.MAX_SAFE_INTEGER)
-          : -1;
-        const held = nextOf.get(milestone);
-        if (held === undefined || rank < held.rank) nextOf.set(milestone, { identifier: row.identifier, position: row.position, rank });
-      }
-    }
     return {
       planPositionOf: new Map(queue.entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition])),
-      nextOf: new Map([...nextOf].map(([milestone, { identifier, position }]) => [milestone, { identifier, position }])),
+      nextOf: effective.memberNext!,
     };
   }
 

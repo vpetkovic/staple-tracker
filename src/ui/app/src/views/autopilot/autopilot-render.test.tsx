@@ -374,3 +374,64 @@ it("shows the current worker session, checkpoint and usage scope on wide and nar
     expect(session).toContain("ACP session total");
   }
 });
+
+describe("a run's follow-ups", () => {
+  const scope = { kind: "issue", issueId: "epic", identifier: "APP-50" } as const;
+  const parked = (identifier: string, why: string) => ({ issueId: `id-${identifier}`, identifier, why, eligible: true, held: false, foundIn: "APP-52", priority: "medium", proximity: "active_commitment", createdAt: NOW.toISOString() });
+
+  it("says the policy, what it took of its limit and what it left, live from the facts, with links", () => {
+    const live = workingEntry({
+      run: { ...workingEntry().run, scope, followUps: { policy: "drain_high", cap: 3, drained: ["id-APP-91"] } },
+      facts: { ...workingEntry().facts!, followUps: { policy: "drain_high", cap: 3, drained: ["id-APP-91"], parked: [parked("APP-88", "policy")] } } as RunEntry["facts"],
+      issues: [issue({ issueId: "id-APP-88", identifier: "APP-88" })],
+    });
+    const line = part(render({ entries: [live], selectedRunId: live.run.id }), "data-run-follow-ups");
+    expect(text(line).replace("Status: Todo", "")).toBe("Follow-ups·Takes urgent follow-ups · 1 of 3 taken · left: APP-88 (not urgent)");
+    expect(line).toMatch(/<button[^>]*>[\s\S]*APP-88/);
+    expect(line).not.toContain("data-run-follow-ups-invalid");
+  });
+
+  it("reads what an ended run left from its stop by immutable issueId, and warns without claiming a policy when settings are invalid", () => {
+    const renumbered = entry({
+      run: run({
+        scope,
+        state: "completed",
+        followUps: { policy: "park", cap: 3, drained: [] },
+        stop: { reason: "scope_empty", detail: { followUps: { policy: "park", cap: 3, drained: [], parked: [parked("APP-91", "policy"), parked("APP-88", "policy")] } }, by: null, note: null, at: NOW.toISOString() },
+        endedAt: NOW.toISOString(),
+      }),
+      // APP-91 was renumbered to APP-999 while an unrelated issue now holds APP-91.
+      issues: [
+        issue({ issueId: "id-APP-91", identifier: "APP-999", title: "Real parked finding" }),
+        issue({ issueId: "id-other", identifier: "APP-91", title: "Unrelated ticket" }),
+      ],
+    });
+    const html = render({ entries: [renumbered], selectedRunId: renumbered.run.id });
+    const fact = text(part(html, "data-run-follow-ups"));
+    expect(fact).toContain("APP-999");
+    expect(fact).not.toContain("APP-91");
+    expect(text(part(html, "data-run-now"))).toContain("Finished: nothing left to do · 2 follow-ups left for you");
+
+    const invalid = entry({
+      run: run({
+        scope,
+        state: "completed",
+        followUps: { policy: "drain_all", cap: 3, drained: [], invalid: true },
+        stop: { reason: "scope_empty", detail: {}, by: null, note: null, at: NOW.toISOString() },
+        endedAt: NOW.toISOString(),
+      }),
+    });
+    const invalidHtml = render({ entries: [invalid], selectedRunId: invalid.run.id });
+    expect(text(part(invalidHtml, "data-run-follow-ups"))).not.toContain("Takes all follow-ups");
+    expect(part(invalidHtml, "data-run-follow-ups-invalid")).toContain("Follow-up settings could not be read, so this run refuses to continue until they are repaired.");
+  });
+
+  it("has no follow-up line for the whole queue or the follow-ups scope, which names itself", () => {
+    expect(render({ entries: [workingEntry()], selectedRunId: workingEntry().run.id })).not.toContain("data-run-follow-ups");
+    const virtual = entry({ title: undefined, run: run({ scope: { kind: "follow_ups" } }) });
+    const html = render({ entries: [virtual], selectedRunId: virtual.run.id });
+    expect(html).not.toContain("data-run-follow-ups");
+    expect(text(part(html, "data-run-meta"))).toContain("Follow-ups");
+    expect(text(part(html, "data-run-title"))).toBe("Follow-ups");
+  });
+});

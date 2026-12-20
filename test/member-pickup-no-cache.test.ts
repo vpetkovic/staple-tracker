@@ -8,7 +8,8 @@
  * of it. Ids and clock readings are normalised; nothing else is. When planning became part of
  * every workspace it was regenerated for that change alone: the default Now and Next horizons
  * take MEM-1 and MEM-2 (so the tickets start at MEM-3 and `ls` lists the horizons) and
- * `queue next --json` carries an empty `planSteps`.
+ * `queue next --json` carries an empty `planSteps`. Follow-up ordering added
+ * band, followUp and ridesWith to queue and inbox JSON without changing pickup.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

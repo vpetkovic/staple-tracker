@@ -2,7 +2,7 @@
  * `staple queue` — the CLI half of design/queue.md (STA-168, R2c).
  *
  *   queue [ls] [--all] [--effective] [--actor A]
- *   queue next [--actor A] [--scope <ref>] [--any-assignee]
+ *   queue next [--actor A] [--scope <ref|follow-ups>] [--any-assignee]
  *   queue add <ref> [--before R | --after R | --at N] [--base N] [-m note] [--override -m why]
  *   queue rm <ref> [--base N]
  *   queue mv <ref> (--before R | --after R | --at N) [--base N]
@@ -59,10 +59,10 @@ TWO ORDERS, and the difference is the whole command.
                       resolved entries visible.
   EFFECTIVE ORDER     what an AGENT receives: every container expanded
                       depth-first to its open leaf work (an epic is never a
-                      checkout target), then every open leaf nobody queued, in
-                      the ordinary presentation sort — the plan is a prefix,
-                      not a filter. --effective prints it with its eligibility
-                      column; the default listing shows it as a "-> n" cue per
+                      checkout target). Finding blockers can precede their
+                      targets. An optional follow-up band comes next, then
+                      unqueued leaves in presentation order. --effective prints
+                      eligibility. The default listing shows a "-> n" cue per
                       leaf, and "queue next" is its first takeable row.
 
 Every row is classified resolved | gated | blocked | claimed | unavailable | eligible, first
@@ -90,6 +90,10 @@ out_of_order (exit 10), naming what to take instead — it is neither conflict
 (exit 4, somebody got there first) nor gated (exit 9, a human must act), and
 retrying clears none of the three. A human steps over the plan on the record
 with "staple checkout <ref> --override -m <why>".
+
+FOLLOW-UPS. --scope follow-ups orders detached findings by priority, proximity
+and age, even when queue.followUps is off. It never returns plan steps.
+Scoped pickup also includes finding blockers of the scope and its members.
 
 ESTIMATES. With queue.requireEstimate on (off by default), "queue add" refuses
 work that has no estimate, with validation (exit 2): a task by its own
@@ -150,34 +154,49 @@ function pathLabel(row: EffectiveQueueRow): string {
 /** The `path` column's width, in the header and in every row. */
 const PATH_WIDTH = 20;
 
+function findingTag(row: EffectiveQueueRow): string {
+  return row.ridesWith ? `  blocks ${row.ridesWith}` : row.followUp ? `  from ${row.followUp.foundIn}` : "";
+}
+
 function effectiveLine(row: EffectiveQueueRow): string {
-  const band = row.unqueued ? "·" : String(row.planPosition ?? "");
+  const band = row.unqueued ? "·" : row.planPosition !== null ? String(row.planPosition) : "↳";
   const label = pathLabel(row);
   // Elided rather than cut mid-identifier: a half-written ref reads as a real one.
   const path = label.length > PATH_WIDTH ? `${label.slice(0, PATH_WIDTH - 1)}…` : label;
-  return `${String(row.position).padStart(3)}  ${band.padStart(3)}  ${row.identifier.padEnd(9)} ${row.eligibility.padEnd(9)} ${path.padEnd(PATH_WIDTH)} ${row.title.slice(0, 46).padEnd(46)}${row.reason ? `  ${row.reason}` : ""}`;
+  return `${String(row.position).padStart(3)}  ${band.padStart(3)}  ${row.identifier.padEnd(9)} ${row.eligibility.padEnd(9)} ${path.padEnd(PATH_WIDTH)} ${row.title.slice(0, 46).padEnd(46)}${findingTag(row)}${row.reason ? `  ${row.reason}` : ""}`;
 }
 
 function printPlan(view: QueueView): void {
   console.log(`queue revision ${view.revision}`);
-  if (view.entries.length === 0) {
+  if (view.entries.length === 0 && !view.effective.some(row => row.followUp || row.ridesWith)) {
     console.log("(empty plan — every open issue is in the unqueued band)");
     return;
   }
   const own = new Map(view.effective.map((row) => [row.issueId, row]));
   for (const entry of view.entries) {
     const expansion = view.effective.filter((row) => row.via === entry.identifier);
+    for (const row of view.effective.filter(r => r.ridesBeforeEntry === entry.issueId)) console.log(effectiveLine(row));
     console.log(planLine(entry, own.get(entry.issueId), expansion.length));
     for (const row of expansion) {
       console.log(`      ${row.identifier.padEnd(9)} ${row.title.slice(0, 46).padEnd(46)} ${cue(row)}`);
     }
+  }
+  if (view.effective.some(row => row.unqueued && (row.followUp || row.ridesWith))) printBands(view.effective.filter(row => row.unqueued));
+}
+
+function printBands(rows: EffectiveQueueRow[]): void {
+  let prior;
+  for (const row of rows) {
+    if (row.band !== prior && row.unqueued) console.log(row.band === "follow_up" ? "— follow-ups —" : "— after the plan —");
+    console.log(effectiveLine(row));
+    prior = row.band;
   }
 }
 
 function printEffective(view: QueueView): void {
   console.log(`queue revision ${view.revision}`);
   console.log("pos  plan  issue     eligibility  path                 title");
-  for (const row of view.effective) console.log(effectiveLine(row));
+  printBands(view.effective);
 }
 
 export function runQueueCommand(rest: string[]): void {
@@ -250,8 +269,7 @@ export function runQueueCommand(rest: string[]): void {
       // What `next` is worked under, as MCP next_task answers it (core/instructions.ts).
       const instructions = next ? store.instructions(next.issueId) : [];
       // The plan steps beside it, with planning on only (design/plan.md, "Plan steps"), as next_task answers them.
-      const planSteps = store.plan().pickupPlanSteps({ scope: scope?.issueId ?? null, next: next?.issueId ?? null });
-      const steps = planSteps === undefined ? {} : { planSteps };
+      const steps = store.queue().pickupSteps(scope, next?.issueId ?? null);
       return console.log(JSON.stringify(scope ? { revision, scope, next, skipped, instructions, ...steps } : { revision, next, skipped, instructions, ...steps }));
     }
     if (result.scope) console.log(`scope    ${result.scope.identifier} (${result.scope.kind}) ${result.scope.title}`);

@@ -534,3 +534,38 @@ describe("queue.requireEstimate refuses and overrides the same way on every surf
     ]);
   });
 });
+
+it("orders detached findings on all pickup surfaces without leaking horizon steps", async () => {
+  const src = await cliJson("new", "Detached origin", "--ws", WS);
+  const finding = await cliJson("new", "Urgent follow-up", "--found-in", String(src.identifier), "-p", "high", "--ws", WS);
+  const answers = [
+    await cliJson("queue", "next", "--scope", "follow-ups", "--ws", WS),
+    await mcpJson("next_task", { scope: "follow-ups" }),
+    await httpJson(`/api/queue/next?ws=${WS}&scope=follow-ups`),
+  ];
+  for (const answer of answers) {
+    expect(answer).toMatchObject({ scope: { issueId: null, virtual: "follow_ups" }, next: {
+      identifier: finding.identifier, followUp: { foundIn: src.identifier, priority: "high" },
+    } });
+    expect(answer).not.toHaveProperty("planSteps");
+  }
+  const blocker = await cliJson("new", "Direct blocker", "--found-in", String(src.identifier), "--blocks", "--ws", WS);
+  await cliJson("queue", "add", String(src.identifier), "--ws", WS);
+  const text = (await cli("queue", "ls", "--ws", WS)).stdout;
+  expect(text).toContain(`blocks ${src.identifier}`);
+  expect(text.indexOf(String(blocker.identifier))).toBeLessThan(text.indexOf("Detached origin"));
+  expect(text).toContain(`from ${src.identifier}`);
+  await httpJson("/api/settings", { target: "settings", ops: [{ op: "set", key: "queue.followUps", value: "band" }] });
+  const hub = await httpJson(`/api/queues?ws=${WS}`);
+  const views = [await mcpJson("list_queue", {}), await httpJson(`/api/queue?ws=${WS}`), ...(hub.workspaces as Array<Record<string, unknown>>)];
+  expect(views).toHaveLength(3);
+  for (const view of views) {
+    expect(view.effective).toEqual(expect.arrayContaining([
+      expect.objectContaining({ identifier: finding.identifier, band: "follow_up", unqueued: true }),
+      expect.objectContaining({ identifier: blocker.identifier, band: "plan", via: null, ridesWith: src.identifier }),
+    ]));
+  }
+  const listing = (await cli("queue", "ls", "--effective", "--ws", WS)).stdout;
+  expect(listing).toContain("— follow-ups —");
+  expect(listing.indexOf("— after the plan —")).toBeGreaterThan(listing.indexOf("— follow-ups —"));
+});

@@ -213,7 +213,7 @@ const COMMANDS: ReadonlyArray<{
   // `--run`, `--outcome` and `--reason` are continue's.
   {
     name: "run",
-    strings: ["db", "ws", "actor", "scope", "max-tickets", "until", "ceiling", "ceiling-account", "message", "run", "outcome", "reason"],
+    strings: ["db", "ws", "actor", "scope", "max-tickets", "followups", "followup-cap", "until", "ceiling", "ceiling-account", "message", "run", "outcome", "reason"],
     booleans: ["json", "help", "all", "override"],
     shorts: ["h", "m"],
   },

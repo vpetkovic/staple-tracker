@@ -111,7 +111,7 @@ describe("workspace migration 015", () => {
     const insert = () =>
       store.db
         .prepare(`INSERT INTO runs (id, actor, scope_kind, scope_key, state, started_at, updated_at) VALUES ('x', ?, 'issue', ?, 'paused', 'now', 'now')`)
-        .run(BOT, run.scope.kind === "queue" ? "queue" : run.scope.issueId);
+        .run(BOT, "issueId" in run.scope ? run.scope.issueId : run.scope.kind);
     expect(insert).toThrow(/UNIQUE/);
   });
 });

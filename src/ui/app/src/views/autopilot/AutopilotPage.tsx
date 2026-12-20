@@ -182,7 +182,7 @@ export function AutopilotPage(props: AutopilotPageProps) {
     const fromScope = previousScope.current;
     previous.current = selectedRunId;
     const selected = props.entries.find((entry) => entry.run.id === selectedRunId);
-    previousScope.current = selected && selected.run.scope.kind !== "queue" ? claimKey(selected.workspace, selected.run.scope.issueId) : null;
+    previousScope.current = selected && "issueId" in selected.run.scope ? claimKey(selected.workspace, selected.run.scope.issueId) : null;
     if (from === selectedRunId || wide !== false) return;
     const root = ref.current;
     if (!root || (document.activeElement !== null && document.activeElement !== document.body)) return;

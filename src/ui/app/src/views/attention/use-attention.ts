@@ -31,7 +31,7 @@ import { useSession } from "@/lib/session";
 import { markStopsSeen } from "@/lib/stop-seen-store";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
-import { afterRowLeft, attentionGo, inboxOrder, rowStopKey } from "./attention-model";
+import { afterRowLeft, attentionGo, dismissTarget, inboxOrder, rowStopKey } from "./attention-model";
 
 export interface AttentionHandlers {
   act: (row: AttentionRow) => void;
@@ -127,7 +127,7 @@ export function useAttention(): AttentionState {
     dismiss: (row) =>
       void write(
         row.key,
-        () => dismissAttention({ ws: row.workspace, target: row.runId ?? row.ref ?? row.key, actor: personActor() }),
+        () => dismissAttention({ ws: row.workspace, target: dismissTarget(row), actor: personActor() }),
         () => seenFor(row),
       ),
   };

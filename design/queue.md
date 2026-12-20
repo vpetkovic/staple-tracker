@@ -83,15 +83,30 @@ membership order, then each member by the tree rule"*, *"a milestone's own
 children follow its members"*, *"reordering membership updates effective order
 on the next read"*.)
 
-**Step 2 — the unqueued band.** After the last plan row, every open LEAF not
-reached by step 1 follows in presentation sort. The queue is a prefix, not a
-filter: unqueued work is still work, it is just later. Containers stay out of the
-band for the same reason they stay out of step 1 — "never emits a container as a
-row" is absolute, and a row here is something an agent may be TOLD to take. The
-inbox still LISTS containers; it takes only its order from here. (Pinned by
-`store-queue-resolver.test.ts` — *"appends unqueued work after the plan in
-presentation sort"*, *"a reopened issue whose entry was pruned lands in the
-unqueued band"*.)
+**Step 2 — detached findings and ordinary pickup.** A finding records the UUID
+of its origin before the slash in `origin_id`. An open leaf finding is detached
+when the plan did not reach it, neither it nor an ancestor belongs to a milestone,
+and it blocks no unresolved ticket. Its `followUp` field gives the origin reference,
+priority, proximity and creation time. With `queue.followUps=off` it stays in ordinary
+presentation order. With `band` the order is `plan`, `follow_up`, then `unqueued`.
+Both later bands have `unqueued: true`. Inbox keeps containers with their children.
+
+Detached findings sort by priority (critical first), then proximity, oldest creation
+time and finally immutable UUID. An active commitment means open planned work in the
+origin's ancestry, an active or reviewing milestone, or the earliest open horizon.
+Open work means an open origin or ancestor epic. Other origins, including missing
+ones, count as shipped. The virtual scope `follow-ups` always uses this ordering,
+pulls finding blockers of its own rows ahead of their targets so a follow-ups run
+never stalls on its own blocker, and excludes planning steps.
+
+A finding blocking open work travels before the earliest target it can unblock.
+The resolver follows blocker chains once, expands containers to open leaves and
+preserves explicit plan placement. Only a blocked, unclaimed, non-held plan target
+can give a rider strict precedence. Riders keep `planPosition` null and identify
+the immediate target in `ridesWith` and placement in `ridesBefore` and
+`ridesBeforeEntry`. The structural expansion field `via` stays unchanged. An
+external finding also holds automatic container completion until the edge is
+removed or the finding resolves.
 
 **Step 3 — classify.** Each effective row gets one `eligibility`, the first
 rule that matches; the ladder is hard constraints only, and rank is not on it:
@@ -164,14 +179,16 @@ row — the ones inside the scope.
   and "take this one" is `checkout`. A ref from another workspace is
   `validation`, as it is for every plan write; an unknown one is `not_found`
   (exit 3). `--scope` on anything but `queue next` is `validation`.
-- **What is inside.** Exactly what queueing the scope would reach, over the
+- **Structural membership.** Exactly what queueing the scope would reach, over the
   whole tree rather than the open one: every child at any depth, and every
   member of any milestone met on the way — the scope's own members (the
   progress rollup's "members plus their descendants"), and the members of a
   milestone parented under the scope — with their descendants. An open leaf
   under a resolved parent is therefore still inside its epic, and a member of a
   child milestone is inside the parent. The scope is never a row of its own
-  scope.
+  scope. Pickup also pulls unresolved finding blockers of the scope or any
+  member and their open leaves, transitively. This leaves progress and the
+  milestone path unchanged. Milestone next uses the same scoped ordering.
 - **Order.** The plan first, then the scope's own shape. Rows the plan reaches
   — queued directly or through any queued container — keep their effective
   order. The scope's UNQUEUED work follows in the order queueing the scope would
@@ -484,7 +501,7 @@ mutation carries the actor and the resulting revision"*.)
 | CLI | MCP | HTTP |
 |---|---|---|
 | `staple queue [ls] [--all] [--effective] [--actor A]` | `list_queue` | `GET /api/queue` |
-| `staple queue next [--actor A] [--scope <ref>]` | `next_task {scope}` | `GET /api/queue/next?scope=` |
+| `staple queue next [--actor A] [--scope <ref or follow-ups>]` | `next_task {scope}` | `GET /api/queue/next?scope=` |
 | `staple queue add <ref> [--before R \| --after R \| --at N] [--base N] [-m note] [--override -m why]` | `enqueue_task {override_reason}` | `POST /api/queue/enqueue` (`overrideReason`) |
 | `staple queue rm <ref> [--base N]` | `dequeue_task` | `POST /api/queue/remove` |
 | `staple queue mv <ref> (--before R \| --after R \| --at N) [--base N]` | `move_queue_entry` | `POST /api/queue/move` |

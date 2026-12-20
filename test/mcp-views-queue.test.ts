@@ -648,3 +648,14 @@ describe.skipIf(Boolean(reason))("the queue view in a host", () => {
     }
   });
 });
+
+it("shows only detached findings in the follow-ups lanes with their provenance", async () => {
+  const f = withStore(store => store.createIssue({ title: "Detached lane", foundIn: refs.scopeChild }));
+  try {
+    const shown = await lanes(await connect({ apps: true }), { scope: "follow-ups" });
+    expect(shown.scope?.kind).toBe("follow_ups");
+    expect(shown.ready).toMatchObject([{ identifier: f.identifier, followUp: { foundIn: refs.scopeChild } }]);
+  } finally {
+    withStore(store => store.updateIssue(f.id, { status: "done" }));
+  }
+});

@@ -440,6 +440,9 @@ describe("the guide teaches the whole protocol", () => {
     expect(section).toContain("--blocks <scope>");
     expect(section).toContain("`found_in`");
     expect(section).toContain("`blocks: true`");
+    expect(section).toContain("Leave the follow-up detached");
+    for (const word of ["--parent", "queue add", "milestone add", "high", "critical", "--scope follow-ups"]) expect(section).toContain(word);
+    expect(section).not.toContain("queued next");
     expect(section).toContain("finding: <what> -> <disposition> (<where>)");
   });
 
@@ -530,6 +533,9 @@ describe("the shipped skill teaches the same findings framework", () => {
     expect(order.every((index) => index >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
     for (const flag of ["`found_in`", "`blocks: true`", "--found-in <ref> --blocks", "--blocks <scope>"]) expect(section, flag).toContain(flag);
+    expect(section).toContain("Leave the follow-up detached");
+    for (const word of ["--parent", "queue add", "milestone add", "high", "critical", "--scope follow-ups"]) expect(section).toContain(word);
+    expect(section).not.toContain("queued next");
     expect(section).toContain("finding: <what> -> <disposition> (<where>)");
     expect(section).toMatch(/ruling\s+on\s+an\s+open\s+ticket\s+never\s+gets\s+its\s+own\s+ticket/i);
   });

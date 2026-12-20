@@ -13,6 +13,7 @@ import {
   type EvidenceItem,
   type MemberPlan,
 } from "../src/core/milestone-goal.js";
+import { takeReason } from "../src/core/run-hook.js";
 import { buildBrief } from "../src/core/run-brief.js";
 import { RunStore, type ContinueAnswer } from "../src/core/run-store.js";
 import { WorkspaceStore } from "../src/core/store.js";
@@ -633,5 +634,42 @@ describe("where a stored mark reads", () => {
     expect(read(["B", "C", "D"], [mark(2, "C", "t2"), mark(3, "C", "t1")])).toEqual({ placed: { 2: "C@t2" }, superseded: ["C@t1"], cleared: [] });
     // Two criteria with the same words keep a mark each.
     expect(read(["X", "X"], [mark(1, "X", "t1"), mark(2, "X", "t2")])).toEqual({ placed: { 1: "X@t1", 2: "X@t2" }, superseded: [], cleared: [] });
+  });
+});
+
+describe("detached findings during a goal run", () => {
+  it.each(["goal_met", "goal_check", "goal_children"])("preserves %s before optional work", mode => {
+    const { m, a, b } = goalMilestone(mode === "goal_met" ? [] : ["Check evidence"]);
+    const finding = issue("Detached finding", { foundIn: a });
+    runs.start({ actor: BOT, scope: m, followUps: "drain_all", goalChildCap: mode === "goal_children" ? 0 : 1 });
+    for (const ref of [a, b]) store.updateIssue(ref, { status: "done" });
+    const answer = cont();
+    if (mode === "goal_check") expect(answer).toMatchObject({ action: "take", title: "Goal check: October" });
+    else expect(answer).toMatchObject({
+      reason: mode === "goal_met" ? "goal_met" : "budget",
+      detail: { followUps: { parked: [{ identifier: finding }] }, ...(mode === "goal_children" ? { budget: mode } : {}) },
+    });
+    expect(store.getIssue(finding).checkoutAgent).toBeNull();
+  });
+
+  it("fills a wait without using the goal cap or adding membership", () => {
+    const { m, a, b } = goalMilestone();
+    const f = issue("Optional while waiting", { foundIn: a });
+    store.checkoutIssue(a, "peer");
+    store.checkoutIssue(b, "peer");
+    runs.start({ actor: BOT, scope: m, followUps: "drain_all", goalChildCap: 0 });
+    const answer = cont();
+    expect(answer).toMatchObject({ action: "take", ref: f, followUp: { foundIn: a }, goal: { children: { created: 0 } } });
+    if (answer.action !== "take") throw new Error("expected a drain");
+    const brief = buildBrief({
+      ref: answer.ref, title: answer.title, workspace: "/w", db: "/w/db", runId: answer.run.id,
+      actor: BOT, finish: "in_review", instructions: null, goal: answer.goal, followUp: answer.followUp,
+    });
+    for (const text of [brief, takeReason({ answer, db: "/w/db" })]) {
+      expect(text.split(`Follow-up from ${a}`)).toHaveLength(2);
+      expect(text).not.toContain("staple milestone criterion");
+      expect(text).toContain(`--found-in ${f}`);
+    }
+    expect(store.queue().scopeMembership(m).contains(store.getIssue(f).id)).toBe(false);
   });
 });

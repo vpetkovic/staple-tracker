@@ -33,6 +33,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
 import type { Journal } from "./journal.js";
 import type { MemberLens } from "./cloud/member-lens.js";
+import { compareFollowUps, FOLLOW_UPS_SCOPE, isFollowUpsScope, type FollowUpKey, type FollowUpProximity } from "./follow-ups.js";
 import { ticketPrefix } from "./ids.js";
 import { milestoneProgress, milestoneDateBounds, MILESTONE_KIND, nearestMilestone, rankBetween, renumberedRanks } from "./milestones.js";
 import { isPlanKind, planKindRefusal } from "./plan.js";
@@ -731,7 +732,7 @@ export class QueueStore {
   /** Every issue in the file, keyed by id: the tree the expansion walks. */
   private nodes(): ReadonlyMap<string, IssueNode> {
     return this.store.inScope("queue.nodes", () => {
-      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee FROM issues")
+      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, priority, created_at, origin_kind, origin_id, plan_rank FROM issues")
         .all() as unknown as IssueNode[];
       // The resolver never sees a plan: no idea or horizon is ever an effective row.
       return new Map(rows.filter((row) => !isPlanKind(row.kind)).map((row) => [row.id, row]));
@@ -752,12 +753,13 @@ export class QueueStore {
     return this.store.readScope(() => this.effectiveQueueInScope(options));
   }
 
-  private effectiveQueueInScope(options: EffectiveQueueOptions | string | null): EffectiveQueue {
+  private effectiveQueueInScope(options: EffectiveQueueOptions | string | null, capture?: (work: ScopeWork) => void): EffectiveQueue {
     const opts: EffectiveQueueOptions =
       typeof options === "string" || options === null ? { actor: options } : options;
     const nodes = this.nodes();
     // Resolved before any of the work below, so a bad scope costs one lookup.
-    const scope = opts.scope === undefined || opts.scope === null ? null : this.scopeOf(opts.scope, nodes);
+    const virtual = isFollowUpsScope(opts.scope);
+    const scope = opts.scope == null || virtual ? null : this.scopeOf(opts.scope, nodes);
     /**
      * The milestone side, for the whole workspace, in two queries (R3d,
      * STA-174): what a queued milestone expands to, the date those rows inherit,
@@ -883,6 +885,7 @@ export class QueueStore {
      * they stay out of step 1 — a row here is a thing an agent may be told to
      * take, and an epic with open children is not one.
      */
+    const planReached = new Set(emitted);
     for (const issue of presentation) {
       if (emitted.has(issue.id)) continue;
       if ((openChildren.get(issue.id) ?? []).length > 0) continue;
@@ -903,7 +906,29 @@ export class QueueStore {
      * human can see what their order is waiting on.
      */
     const ids = raw.map((row) => row.node.id);
-    const blockers = this.store.unresolvedBlockersFor(ids);
+    const blockers = this.store.unresolvedBlockersFor([...nodes.keys()]);
+    const findings = new Map<string, IssueNode>();
+    const origins = new Map<string, string>();
+    const open = (node: IssueNode | undefined): node is IssueNode => !!node && !this.store.isResolvedStatus(node.status);
+    let horizon: IssueNode | undefined;
+    for (const node of nodes.values()) {
+      if (node.origin_kind === "finding") {
+        findings.set(node.identifier, node);
+        if (node.origin_id) origins.set(node.id, node.origin_id.split("/")[0]!);
+      }
+      if (node.kind === MILESTONE_KIND && node.plan_rank !== null && open(node) &&
+          (!horizon || node.plan_rank < horizon.plan_rank! || (node.plan_rank === horizon.plan_rank && node.id < horizon.id))) horizon = node;
+    }
+    if (!this.store.planningOn()) horizon = undefined;
+    const reverse = new Map<string, IssueNode[]>();
+    const blocksOpen = new Set<string>();
+    for (const [id, refs] of blockers) {
+      if (!refs.length || !open(nodes.get(id))) continue;
+      const incoming = refs.map(ref => findings.get(ref)).filter(open).sort((a, b) => a.id.localeCompare(b.id));
+      if (incoming.length) reverse.set(id, incoming);
+      for (const node of incoming) blocksOpen.add(node.id);
+    }
+    const band = this.store.getSetting("queue.followUps") === "band";
     // Inbox supplies both maps from the same read, including items outside its page.
     const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids });
     const contracts = opts.contracts ?? dependencies!.contracts;
@@ -924,6 +949,19 @@ export class QueueStore {
       return chain;
     };
 
+    const proximity = (origin: string): FollowUpProximity => {
+      const chain = chainOf(origin);
+      if (chain.some(id => planReached.has(id) && open(nodes.get(id)))) return "active_commitment";
+      const milestone = nodes.get(nearestMilestone(chain, seam.milestoneOf) ?? "");
+      if (open(milestone) && (milestone === horizon || ["active", "review"].includes(this.store.categoryOf(milestone.status) ?? ""))) {
+        return "active_commitment";
+      }
+      return chain.some((id, index) => {
+        const ancestor = nodes.get(id);
+        return open(ancestor) && (index === 0 || ancestor.kind === EPIC_KIND);
+      }) ? "open_work" : "shipped";
+    };
+
     const rows: EffectiveQueueRow[] = raw.map((row, index) => {
       const node = row.node;
       /**
@@ -936,6 +974,10 @@ export class QueueStore {
        */
       const chain = chainOf(node.id);
       const milestoneId = nearestMilestone(chain, seam.milestoneOf);
+      const origin = origins.get(node.id);
+      const followUp = origin && row.unqueued && milestoneId === null && !blocksOpen.has(node.id) && open(node)
+        ? { foundIn: nodes.get(origin)?.identifier ?? origin, priority: node.priority, proximity: proximity(origin), createdAt: node.created_at }
+        : null;
       const milestonePath = milestoneId === null ? [] : [nodes.get(milestoneId)?.identifier ?? milestoneId];
       const epicPath = chain
         .slice(1)
@@ -1021,6 +1063,9 @@ export class QueueStore {
         planPosition: row.planPosition,
         via: row.via,
         unqueued: row.unqueued,
+        band: !row.unqueued ? "plan" : band && followUp ? "follow_up" : "unqueued",
+        followUp,
+        ridesWith: null,
         eligibility,
         claim,
         reason,
@@ -1032,30 +1077,83 @@ export class QueueStore {
       };
     });
 
-    /**
-     * STEP 4 — SCOPE, only when asked (`queue next --scope`). The whole order is
-     * computed first and then NARROWED, so a scoped row carries exactly the
-     * eligibility, reason and `position` the unscoped answer gives it — a scope
-     * changes which rows are considered, never what a row is.
-     *
-     * Membership is WHAT QUEUEING THE SCOPE WOULD REACH, over the whole tree
-     * rather than the open one: every child at any depth, and every member of
-     * any milestone met on the way (the scope's own, or a milestone parented
-     * under it), with their descendants. So an open leaf under a resolved parent
-     * is inside its epic, and a member of a child milestone is inside the
-     * parent. The scope itself is never a row of its own scope: an epic whose
-     * children are all resolved has nothing left inside it. `insideScope` is the
-     * one implementation, shared with `scopeMembership`.
-     *
-     * ORDER inside a scope is the plan first, then the scope's own shape: the
-     * rows the plan reaches keep their effective order, and the scope's unqueued
-     * work follows in the order queueing the scope would give it — a milestone's
-     * membership order, then the tree rule — rather than in presentation sort.
-     * That is the one place a scoped answer is not a plain filter, and it is why
-     * `position` (the row's place in the WHOLE effective order, the number
-     * `out_of_order` speaks) need not rise monotonically through the unqueued
-     * part of a scoped answer: the array order is the answer.
-     */
+    // A blocker can itself be a container. Keep its ID for membership and gates,
+    // but insert only its leaves in pickup order. Walk dependencies before dependants.
+    const byId = new Map(rows.map(row => [row.issueId, row]));
+    const children = new Map<string, string[]>();
+    const leavesOf = (node: IssueNode): string[] => {
+      let leaves = children.get(node.id);
+      if (!leaves) {
+        leaves = [];
+        expand(node, null, null, null, 0, new Set(), leaf => { if (open(leaf)) leaves!.push(leaf.id); });
+        children.set(node.id, leaves);
+      }
+      return leaves;
+    };
+    const closure = (targets: Iterable<string>, visit: (id: string, target: string) => void, ridingSeen?: Set<string>) => {
+      const seen = ridingSeen ?? new Set<string>();
+      const stack = Array.from(targets, id => ({ id, target: id, emit: false }));
+      while (stack.length) {
+        const { id, target, emit } = stack.pop()!;
+        if (emit) { visit(id, target); continue; }
+        if (seen.has(id)) continue;
+        seen.add(id);
+        for (const node of [...(reverse.get(id) ?? [])].reverse()) {
+          // A planned blocker anchors its own dependencies at the person's
+          // chosen position. Scope membership still traverses the entire chain.
+          if (ridingSeen && planReached.has(node.id)) continue;
+          stack.push({ id: node.id, target: id, emit: true });
+          for (const leaf of [...leavesOf(node)].reverse()) {
+            if (ridingSeen && planReached.has(leaf)) continue;
+            if (leaf !== node.id) stack.push({ id: leaf, target: id, emit: true }, { id: leaf, target: id, emit: false });
+          }
+          stack.push({ id: node.id, target: id, emit: false });
+        }
+      }
+    };
+    const compareRows = (a: EffectiveQueueRow, b: EffectiveQueueRow) =>
+      compareFollowUps({ id: a.issueId, ...a.followUp! }, { id: b.issueId, ...b.followUp! });
+    const ordered = [
+      ...rows.filter(row => !row.unqueued),
+      ...rows.filter(row => row.band === "follow_up").sort(compareRows),
+      ...rows.filter(row => row.band === "unqueued"),
+    ];
+    const before = new Map<string, EffectiveQueueRow[]>();
+    const riders = new Set<string>();
+    const visited = new Set<string>();
+    // Anchor whole chains before considering intermediate unqueued blockers
+    // as targets themselves. Otherwise moving B could strand C's bucket in C → B → A.
+    const intermediate = new Set<string>();
+    for (const id of blocksOpen) {
+      for (const leaf of leavesOf(nodes.get(id)!)) if (!planReached.has(leaf)) intermediate.add(leaf);
+    }
+    const anchors = ordered.filter(row => !intermediate.has(row.issueId));
+    // The second pass also covers components with no outer target (cycles).
+    for (const target of [...anchors, ...ordered.filter(row => intermediate.has(row.issueId))]) {
+      if (!reverse.has(target.issueId) || riders.has(target.issueId)) continue;
+      // A held, gated, or pickup-held target cannot be unlocked by completing the finding.
+      const targetNode = nodes.get(target.issueId);
+      if (!target.unqueued && (target.eligibility !== "blocked" || targetNode?.checkout_agent || targetNode?.pickup_hold)) continue;
+      closure([target.issueId], (id, blockedId) => {
+        const rider = byId.get(id);
+        if (!rider || id === target.issueId || planReached.has(id) || riders.has(id)) return;
+        riders.add(id);
+        rider.band = target.band;
+        rider.unqueued = target.unqueued;
+        rider.planPosition = null;
+        rider.ridesWith = nodes.get(blockedId)!.identifier;
+        rider.ridesBeforeEntry = target.planPosition === null ? null : planEntries[target.planPosition - 1]?.issueId ?? null;
+        rider.ridesBefore = rider.ridesBeforeEntry ?? target.issueId;
+        rider.followUp = null;
+        const bucket = before.get(target.issueId) ?? [];
+        bucket.push(rider);
+        before.set(target.issueId, bucket);
+      }, visited);
+    }
+    const whole = ordered.filter(row => !riders.has(row.issueId)).flatMap(row => [...(before.get(row.issueId) ?? []), row]);
+    whole.forEach((row, index) => { row.position = index + 1; });
+    const detached = whole.filter(row => row.followUp !== null).sort(compareRows);
+
     /**
      * The order queueing `container` would give its leaves, as leaf id → index: a
      * milestone's membership order, then the tree rule. A walk of its own, so it
@@ -1074,19 +1172,70 @@ export class QueueStore {
       return new Map(walked.map((id, index) => [id, index]));
     };
 
-    let answer = rows;
-    if (scope !== null) {
-      const scopeRank = shapeRank(scope);
-      const inside = insideScope(scope.id, nodes, seam.membersOf);
-      const scoped = rows.filter((row) => inside(row.issueId));
-      const unqueued = scoped
-        .filter((row) => row.unqueued)
-        .sort(
-          (a, b) =>
-            (scopeRank.get(a.issueId) ?? Number.MAX_SAFE_INTEGER) - (scopeRank.get(b.issueId) ?? Number.MAX_SAFE_INTEGER) ||
-            a.position - b.position,
-        );
-      answer = [...scoped.filter((row) => !row.unqueued), ...unqueued];
+    // Structural membership alone determines progress. Mandatory blockers are
+    // primary work. Provenance can cross closed findings and never creates membership.
+    const scopedRows = (root: IssueNode, ranks: Map<string, number>, report?: (work: ScopeWork) => void) => {
+      const contains = insideScope(root.id, nodes, seam.membersOf);
+      const pulledBlockers = new Set<string>();
+      const roots = [root.id, ...Array.from(reverse.keys()).filter(contains)];
+      closure(roots, id => { if (id !== root.id && !contains(id)) pulledBlockers.add(id); });
+      if (report) {
+        const scopeFollowUps = new Set<string>();
+        for (const row of detached) {
+          if (contains(row.issueId) || pulledBlockers.has(row.issueId)) continue;
+          const seen = new Set<string>();
+          let id = origins.get(row.issueId);
+          while (id && !seen.has(id)) {
+            if (id === root.id || contains(id) || pulledBlockers.has(id)) {
+              scopeFollowUps.add(row.issueId);
+              break;
+            }
+            seen.add(id);
+            id = origins.get(id);
+          }
+        }
+        report({
+          scope: { issueId: root.id, identifier: root.identifier, title: root.title, kind: root.kind, status: root.status },
+          contains, pulledBlockers, scopeFollowUps, followUps: detached.filter(row => scopeFollowUps.has(row.issueId)),
+        });
+      }
+      const scoped = whole.filter(row => contains(row.issueId) || pulledBlockers.has(row.issueId));
+      const rank = (row: EffectiveQueueRow) => ranks.get(row.ridesBefore ?? row.issueId) ?? Number.MAX_SAFE_INTEGER;
+      return [...scoped.filter(row => !row.unqueued), ...scoped.filter(row => row.unqueued)
+        .sort((a, b) => rank(a) - rank(b) || a.position - b.position)];
+    };
+    const virtualRows = (): EffectiveQueueRow[] => {
+      const detachedIds = new Set(detached.map(row => row.issueId));
+      const seenOut = new Set<string>();
+      const out: EffectiveQueueRow[] = [];
+      for (const row of detached) {
+        const ridersBefore: EffectiveQueueRow[] = [];
+        closure([row.issueId], id => {
+          if (id === row.issueId || detachedIds.has(id) || seenOut.has(id)) return;
+          const r = byId.get(id);
+          if (!r) return;
+          seenOut.add(id);
+          ridersBefore.push(r);
+        });
+        for (const r of ridersBefore) out.push(r);
+        if (!seenOut.has(row.issueId)) {
+          seenOut.add(row.issueId);
+          out.push(row);
+        }
+      }
+      return out;
+    };
+    const answer = virtual ? virtualRows() : scope ? scopedRows(scope, shapeRank(scope), capture) : whole;
+    const memberOrder = new Map<string, Map<string, number>>();
+    const memberNext = new Map<string, { identifier: string; position: number }>();
+    if (opts.memberOrder) {
+      for (const node of nodes.values()) {
+        if (node.kind !== MILESTONE_KIND) continue;
+        const ranks = shapeRank(node);
+        memberOrder.set(node.identifier, ranks);
+        const next = scopedRows(node, ranks).find(row => row.eligibility === "eligible");
+        if (next) memberNext.set(node.identifier, { identifier: next.identifier, position: next.position });
+      }
     }
 
     const nextIndex = answer.findIndex((row) => row.eligibility === "eligible");
@@ -1095,15 +1244,8 @@ export class QueueStore {
       rows: answer,
       next: nextIndex < 0 ? null : answer[nextIndex]!,
       skipped: nextIndex < 0 ? answer : answer.slice(0, nextIndex),
-      ...(opts.memberOrder
-        ? {
-            memberOrder: new Map(
-              [...nodes.values()]
-                .filter((node) => node.kind === MILESTONE_KIND)
-                .map((node) => [node.identifier, shapeRank(node)] as const),
-            ),
-          }
-        : {}),
+      ...(opts.memberOrder ? { memberOrder, memberNext } : {}),
+      ...(virtual ? { scope: VIRTUAL_SCOPE } : {}),
       ...(scope === null
         ? {}
         : {
@@ -1125,13 +1267,26 @@ export class QueueStore {
    * as `effectiveQueue({scope})`, so "inside" has one definition. `contains`
    * answers false for the scope itself, as the pickup answer does.
    */
-  scopeMembership(ref: string): { scope: QueueScope; contains: (issueId: string) => boolean } {
-    const nodes = this.nodes();
-    const node = this.scopeOf(ref, nodes);
-    return {
-      scope: { issueId: node.id, identifier: node.identifier, title: node.title, kind: node.kind, status: node.status },
-      contains: insideScope(node.id, nodes, this.store.milestones().queueSeam().membersOf),
-    };
+  scopeMembership(ref: string): ScopeWork {
+    return this.resolveScopeWork(ref).membership;
+  }
+
+  resolveScopeWork(ref: string, options: EffectiveQueueOptions = {}) {
+    return this.store.readScope(() => {
+      let membership!: ScopeWork;
+      const effective = this.effectiveQueueInScope({ ...options, scope: ref }, work => { membership = work; });
+      if (effective.scope?.virtual) {
+        const ids = new Set(effective.rows.map(row => row.issueId));
+        membership = { scope: effective.scope, contains: id => ids.has(id), pulledBlockers: new Set(), scopeFollowUps: new Set(), followUps: [] };
+      }
+      return { effective, membership };
+    });
+  }
+
+  pickupSteps(scope: QueueScope | { kind: "queue" | "follow_ups" } | { kind: "issue" | "milestone"; issueId: string } | undefined, next: string | null) {
+    if (scope?.kind === "follow_ups" && (!("issueId" in scope) || scope.issueId === null)) return {};
+    const planSteps = this.store.plan().pickupPlanSteps({ scope: scope && "issueId" in scope ? scope.issueId : null, next });
+    return planSteps === undefined ? {} : { planSteps };
   }
 
   /** Current ticket progress, independent of who took each ticket or how often it was retried. */
@@ -1265,6 +1420,11 @@ export type QueueEligibility =
 
 /** One row of the effective order — what an agent receives. */
 export interface EffectiveQueueRow {
+  band: "plan" | "follow_up" | "unqueued";
+  followUp: { foundIn: string; priority: FollowUpKey["priority"]; proximity: FollowUpProximity; createdAt: string } | null;
+  ridesWith: string | null;
+  ridesBefore?: string | null;
+  ridesBeforeEntry?: string | null;
   issueId: string;
   identifier: string;
   title: string;
@@ -1328,10 +1488,26 @@ export interface EffectiveQueue {
    * scoped answer puts its unqueued rows in.
    */
   memberOrder?: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  /** The same scoped pickup as queue next, including external finding blockers. */
+  memberNext?: ReadonlyMap<string, { identifier: string; position: number }>;
 }
 
 /** The container a scoped answer was limited to, as `queue next --scope` echoes it. */
-export interface QueueScope {
+const VIRTUAL_SCOPE = {
+  issueId: null, identifier: FOLLOW_UPS_SCOPE, title: "Follow-ups", kind: "follow_ups", status: null, virtual: "follow_ups",
+} as const;
+
+export type QueueScope = IssueQueueScope | typeof VIRTUAL_SCOPE;
+export interface ScopeWork {
+  scope: QueueScope;
+  contains: (id: string) => boolean;
+  pulledBlockers: ReadonlySet<string>;
+  scopeFollowUps: ReadonlySet<string>;
+  followUps: EffectiveQueueRow[];
+}
+
+export interface IssueQueueScope {
+  virtual?: never;
   issueId: string;
   identifier: string;
   title: string;
@@ -1409,6 +1585,11 @@ export interface EffectiveQueueOptions {
 }
 
 interface IssueNode {
+  priority: FollowUpKey["priority"];
+  created_at: string;
+  origin_kind: string;
+  origin_id: string | null;
+  plan_rank: number | null;
   id: string;
   identifier: string;
   title: string;

@@ -14,7 +14,7 @@ import { reorderQueue } from "@/lib/api";
 import type { IssueRow, QueueView as QueueViewData } from "@/lib/types";
 import { row } from "@/components/task-list/fixtures";
 import { describeRefusal } from "@/lib/refusal";
-import { effective, entry, queue, workedExample } from "./fixtures";
+import { effective, entry, followUpExample, queue, workedExample } from "./fixtures";
 import { planRows, nextEligible, skippedBefore } from "./queue-model";
 import { NO_FOLDS, sectionLayout, type SectionFolds } from "./queue-lines";
 import { queueSummary } from "./queue-summary";
@@ -23,7 +23,7 @@ import { BandHead, ConflictBanner, NextRow, PageStrip, PolicyTag, QueueSkeleton,
 import { SectionBody, type SectionBodyProps } from "./QueueSection";
 import { Meter } from "./QueueRow";
 import { PROGRESS_COLOR } from "@/views/progress-palette";
-import type { QueueWriteFailure } from "./use-workspace-queue";
+import { afterThePlan, type QueueWriteFailure } from "./use-workspace-queue";
 
 const noop = () => {};
 
@@ -40,7 +40,7 @@ function renderSection(
 ): string {
   const rows = planRows(view, [], "staple");
   const next = nextEligible(view.effective);
-  const layout = sectionLayout({ workspace: "staple", view, rows, unqueued: view.effective.filter((row) => row.unqueued), next, known }, folds);
+  const layout = sectionLayout({ workspace: "staple", view, rows, ...afterThePlan(view), next, known }, folds);
   return renderToStaticMarkup(
     <SectionBody
       workspace="staple"
@@ -480,5 +480,97 @@ describe("arranging STA-31, STA-66 and STA-146 in that plan order", () => {
     const expansion = html.indexOf('data-queue-expansion="STA-66"');
     expect(expansion).toBeGreaterThan(positions[1]!);
     expect(expansion).toBeLessThan(positions[2]!);
+  });
+});
+
+describe("follow-ups and riders", () => {
+  const view = followUpExample();
+  const html = renderSection(view);
+  const between = (from: string, to: string) => html.slice(html.indexOf(from), html.indexOf(to));
+
+  it("draws the follow-up band once, between the plan and After the plan", () => {
+    const plan = html.indexOf('data-queue-list="staple"');
+    const band = html.indexOf("data-queue-followups-section");
+    const after = html.indexOf("data-queue-unqueued-section");
+    expect(plan).toBeLessThan(band);
+    expect(band).toBeLessThan(after);
+    expect(html.match(/data-queue-tree-row="STA-91"/g)).toHaveLength(1);
+    expect(html.match(/data-queue-tree-row="STA-88"/g)).toHaveLength(1);
+    expect(html).toMatch(/<section class="q-band q-followups" data-open=""[^>]*aria-label="Follow-ups"/);
+    expect(html).toContain('data-queue-followups-toggle="true" aria-expanded="true"');
+    expect(html).toContain("2 follow-ups · 1 blocker");
+    expect(html).toContain("agents take these after the plan, most urgent first");
+    // The band after the plan says it comes after the follow-ups too, and counts only its own rows.
+    expect(html).toContain("1 open task");
+    expect(html).toContain("once the plan and follow-ups run out");
+  });
+
+  it("keeps the follow-up band's order, a riding blocker ahead of what it blocks", () => {
+    const band = between("data-queue-followups-section", "data-queue-unqueued-section");
+    const order = [...band.matchAll(/data-queue-tree-row="([^"]+)"/g)].map((m) => m[1]);
+    expect(order).toEqual(["STA-91", "STA-93", "STA-88"]);
+  });
+
+  it("offers Add to queue on every follow-up row, and no drag handle", () => {
+    const band = between("data-queue-followups-section", "data-queue-unqueued-section");
+    for (const id of ["STA-91", "STA-93", "STA-88"]) expect(band).toContain(`data-queue-band-add="${id}"`);
+    expect(band).not.toContain("data-queue-handle");
+  });
+
+  it("names where a follow-up was found, and what a riding finding blocks, as links", () => {
+    expect(html).toMatch(/data-queue-found-in="STA-52"[^>]*>from <button[^>]*data-queue-jump="STA-52"/);
+    expect(html).toMatch(/data-queue-rides-with="STA-88"[^>]*>blocks <button[^>]*data-queue-jump="STA-88"/);
+    expect(html).toContain('aria-label="STA-91 Auth leak, follow-up from STA-52, Ready"');
+    expect(html).toContain('aria-label="#4 STA-80 STA-80 title, blocks STA-70, Waiting on STA-1"');
+  });
+
+  it("draws a rider right above the directly queued leaf it blocks, with its effective place and no handle", () => {
+    const block = between('data-queue-entry-block="STA-70"', "data-queue-followups-section");
+    expect(block.indexOf('data-queue-tree-row="STA-80"')).toBeGreaterThan(-1);
+    expect(block.indexOf('data-queue-tree-row="STA-80"')).toBeLessThan(block.indexOf('data-queue-entry="STA-70"'));
+    expect(block).toMatch(/data-queue-riders="STA-70"/);
+    expect(block).toMatch(/data-rider=""/);
+    expect(block).toContain('data-queue-rides-with="STA-70"');
+    expect(block).toMatch(/<span class="q-ord"[^>]*>#4<\/span>/);
+    // The leaf keeps its own row and its own handle; the rider gets none.
+    expect(block).toContain('data-queue-handle="STA-70"');
+    expect(block).not.toContain('data-queue-handle="STA-80"');
+    expect(html.match(/data-queue-tree-row="STA-80"/g)).toHaveLength(1);
+  });
+
+  it("merges a container task's rider inside the expansion in monotonic effective order", () => {
+    const block = between('data-queue-entry-block="STA-50"', 'data-queue-entry-block="STA-70"');
+    const expansion = block.slice(block.indexOf('data-queue-expansion="STA-50"'));
+    const p52 = expansion.indexOf('data-queue-tree-row="STA-52"');
+    const p81 = expansion.indexOf('data-queue-tree-row="STA-81"');
+    const p55 = expansion.indexOf('data-queue-tree-row="STA-55"');
+    expect(p52).toBeGreaterThan(-1);
+    expect(p52).toBeLessThan(p81);
+    expect(p81).toBeLessThan(p55);
+  });
+
+  it("folds the follow-up band apart from the band after it and counts blockers separately", () => {
+    expect(html).toContain("2 follow-ups · 1 blocker");
+    const folded = renderSection(view, {}, { ...NO_FOLDS, followUpsOpen: false, bandOpen: true });
+    expect(folded).toContain('data-queue-followups-toggle="true" aria-expanded="false"');
+    expect(folded).not.toContain('data-queue-tree-row="STA-91"');
+    expect(folded).toContain('data-queue-tree-row="STA-12"');
+  });
+
+  it("works the same in a section on All workspaces: direct-leaf riders stay shown while containers fold", () => {
+    const all = renderSection(view, {}, { ...NO_FOLDS, containersOpen: false });
+    expect(all).toContain('data-queue-tree-row="STA-80"');
+    expect(all).not.toContain('data-queue-expansion="STA-50"');
+    expect(all).not.toContain('data-queue-tree-row="STA-81"');
+    expect(all).toContain('data-queue-tree-row="STA-91"');
+  });
+
+  it("says why a follow-up is next when the plan has nothing ready", () => {
+    const idle = followUpExample({ planReady: false });
+    const next = nextEligible(idle.effective)!;
+    expect(next.identifier).toBe("STA-91");
+    expect(whyNext(next, skippedBefore(idle.effective, next), true).wide).toBe(
+      "The plan has nothing ready, so agents take follow-ups next, most urgent first",
+    );
   });
 });

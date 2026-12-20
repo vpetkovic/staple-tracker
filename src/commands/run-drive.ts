@@ -1,7 +1,7 @@
 /**
  * `staple run drive`: the headless driver (`src/core/run-driver.ts`, design/runs.md).
  *
- *   run drive [--run <id> | --scope <queue|ref> [start options]] --agent <claude|codex|custom>
+ *   run drive [--run <id> | --scope <queue|follow-ups|ref> [start options]] --agent <claude|codex|custom>
  *             [--command "<template>"] [--model M] [--full-access] [--finish in_review|done]
  *             [--ticket-timeout D] [--retry-after S] [--poll S] [--instructions <file>]
  *             [--cwd <dir>] [--worker-cwd <dir> ...] [--forget-stale-session] [--dry-run]
@@ -13,6 +13,7 @@
  */
 import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, resolve, sep } from "node:path";
+import type { FollowUpRunPolicy } from "../core/follow-ups.js";
 import { parseArgs } from "node:util";
 import { worktreeDirectory } from "../core/main-line-guard.js";
 import { readInputFile } from "../core/input-file.js";
@@ -29,8 +30,8 @@ import { percentOption, positiveInteger } from "./run.js";
 
 export const DRIVE_HELP = `staple run drive — work a run headless: a FRESH agent session per ticket.
 
-  run drive [--run <id> | --scope <queue|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
-            [--gate-owner W] [--goal-cap N]] --agent <${[...Object.keys(DRIVE_PROVIDERS), "custom"].join("|")}> [--command "<template>"] [--model M]
+  run drive [--run <id> | --scope <queue|follow-ups|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
+            [--gate-owner W] [--goal-cap N] [--followups park|drain_high|drain_all] [--followup-cap N]] --agent <${[...Object.keys(DRIVE_PROVIDERS), "custom"].join("|")}> [--command "<template>"] [--model M]
             [--full-access] [--finish in_review|done] [--ticket-timeout D] [--retry-after S] [--poll S]
             [--instructions F] [--cwd DIR] [--forget-stale-session] [--dry-run] [--json]
 
@@ -131,6 +132,8 @@ export function runDriveCommand(rest: string[]): void {
       "ceiling-account": { type: "string" },
       "gate-owner": { type: "string" },
       "goal-cap": { type: "string" },
+      followups: { type: "string" },
+      "followup-cap": { type: "string" },
       agent: { type: "string" },
       command: { type: "string" },
       model: { type: "string" },
@@ -153,9 +156,9 @@ export function runDriveCommand(rest: string[]): void {
   const finish = (values.finish ?? "in_review") as DriveFinish;
   if (finish !== "in_review" && finish !== "done") throw new StapleError("validation", `--finish is in_review or done; got "${values.finish}".`);
   if (values.run !== undefined && values.scope !== undefined) throw new StapleError("validation", "Give --run <id> to drive a run, or --scope to start one, not both.");
-  const startOptions = ["max-tickets", "until", "ceiling", "ceiling-account", "gate-owner", "goal-cap"] as const;
+  const startOptions = ["max-tickets", "until", "ceiling", "ceiling-account", "gate-owner", "goal-cap", "followups", "followup-cap"] as const;
   if (values.scope === undefined && startOptions.some((flag) => values[flag] !== undefined)) {
-    throw new StapleError("validation", "--max-tickets, --until, --ceiling, --gate-owner and --goal-cap start a run; they need --scope.");
+    throw new StapleError("validation", "--max-tickets, --until, --ceiling, --gate-owner, --goal-cap, --followups and --followup-cap start a run; they need --scope.");
   }
   const timeout = duration(values["ticket-timeout"], "--ticket-timeout");
   const retryAfter = seconds(values["retry-after"], "--retry-after");
@@ -199,6 +202,8 @@ export function runDriveCommand(rest: string[]): void {
           ceilingPercent: percentOption(values.ceiling, "--ceiling"),
           ceilingAccount: values["ceiling-account"],
           gateOwner: values["gate-owner"],
+          followUps: values.followups as FollowUpRunPolicy | undefined,
+          followUpCap: positiveInteger(values["followup-cap"], "--followup-cap"),
           goalChildCap: positiveInteger(values["goal-cap"], "--goal-cap"),
           instructions: runInstructions,
         };
@@ -338,15 +343,9 @@ export function runDriveCommand(rest: string[]): void {
     // First, as start would: a bad option, or a live run of the actor's over the scope, is refused.
     const preview = startInput === null ? null : runs.previewStart(startInput);
     const existing = values.scope === undefined ? (values.run !== undefined ? runs.get(values.run) : runs.liveRunOf(actor)) : null;
-    let next: { ref: string; title: string; issueId: string } | null = null;
-    if (existing !== null) {
-      const facts = runs.status(existing.id).facts;
-      const pick = facts?.workable[0];
-      if (pick) next = { ref: pick.identifier, title: store.getIssue(pick.issueId).title, issueId: pick.issueId };
-    } else {
-      const row = store.queue().effectiveQueue({ actor, scope: values.scope === "queue" ? null : values.scope, pickup: store.members() }).next;
-      if (row) next = { ref: row.identifier, title: row.title, issueId: row.issueId };
-    }
+    const { pick, drain, decision } = runs.previewAction(existing ?? startInput!);
+    const next = pick ? { ref: pick.identifier, title: store.getIssue(pick.issueId).title, issueId: pick.issueId } : null;
+    const followUp = drain ?? (pick ? store.queue().effectiveQueue({ scope: "follow-ups" }).rows.find(row => row.issueId === pick.issueId)?.followUp : null);
     const runId = existing?.id ?? "<new run>";
     const logDir = runDirectory(dbFile, runId);
     const ref = next?.ref ?? "<ref>";
@@ -356,7 +355,7 @@ export function runDriveCommand(rest: string[]): void {
         : existing !== null
           ? store.instructions(next.issueId, { runId: existing.id })
           : withRunInstructions(store.instructions(next.issueId), runInstructions, { runId, actor, startedAt: null });
-    const brief = buildBrief({ ref, title: next?.title ?? "<title>", workspace: cwd, db: dbFile, runId, actor: existing?.actor ?? actor, finish, instructions, goal: existing ? runs.goalReport(existing) : (preview?.goal ?? null), ticketInstructions, instructionsFile: `${logDir}/001-${ref}.instructions.json` });
+    const brief = buildBrief({ ref, title: next?.title ?? "<title>", workspace: cwd, db: dbFile, runId, actor: existing?.actor ?? actor, finish, instructions, followUp, goal: existing ? runs.goalReport(existing) : (preview?.goal ?? null), ticketInstructions, instructionsFile: `${logDir}/001-${ref}.instructions.json` });
     const briefFile = `${logDir}/001-${ref}.brief.md`;
     const shown = sessionCommand(values.agent!, command, {
       ref,
@@ -372,7 +371,7 @@ export function runDriveCommand(rest: string[]): void {
     }, { fullAccess });
     const env = { STAPLE_AGENT: existing?.actor ?? actor, STAPLE_DB: dbFile, STAPLE_RUN: runId, STAPLE_RUN_TICKET: ref, STAPLE_RUN_INSTRUCTIONS: `${logDir}/001-${ref}.instructions.json` };
     if (json) {
-      console.log(JSON.stringify({ dryRun: true, ...(parallel ? { workers } : {}), run: runId, next, cwd, env, unsetEnv: shown.unsetEnv, file: shown.file, args: shown.args, command: shown.display, briefFile, brief }));
+      console.log(JSON.stringify({ dryRun: true, ...(parallel ? { workers } : {}), run: runId, next, decision, cwd, env, unsetEnv: shown.unsetEnv, file: shown.file, args: shown.args, command: shown.display, briefFile, brief }));
       return;
     }
     console.log(`dry run: nothing started, nothing claimed`);

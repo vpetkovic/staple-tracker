@@ -152,3 +152,12 @@ describe("the attention list", () => {
     expect((await cli("attention", "--hub", "--ws", "web")).status).not.toBe(0);
   });
 });
+
+it("dismisses a follow-up by its exact key across HTTP, MCP and CLI", async () => {
+  const source = await cliJson("new", "Attention origin", "--ws", "quiet");
+  const f = await cliJson("new", "Urgent attention", "--found-in", source.identifier, "-p", "critical", "--ws", "quiet");
+  const key = `quiet/follow_up_urgent/${f.id}@critical`;
+  expect((await tool({ ws: "quiet" })).rows).toMatchObject([{ key, ref: f.identifier }]);
+  expect((await http("/api/attention/dismiss", { ws: "quiet", target: key, actor: "VP" })).status).toBe(200);
+  expect((await cliJson("attention", "--ws", "quiet")).rows).toEqual([]);
+});
