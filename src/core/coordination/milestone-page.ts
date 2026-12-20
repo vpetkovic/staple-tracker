@@ -8,7 +8,7 @@ import { readStoredRepositoryId } from "../repo-identity.js";
 import type { WorkspaceStore } from "../store.js";
 import type { milestoneWork, PageRelations } from "./page-relations.js";
 import {
-  listWords, revisionKey, sourceName, ticketKey, verdictOf,
+  listWords, revisionKey, sourceName, speculativeCompatibility, ticketKey, verdictOf,
   type EdgeStanding, type Standing, type StandingRequest, type Tone, type Verdict,
 } from "./standing.js";
 
@@ -41,8 +41,20 @@ export function milestoneStandingRequest(index: PageRelations, work: Work, snaps
   return { consumers, producers: [...producers.values()], checkpoints: consumers, snapshots };
 }
 
-/** A member's one cue on a stream card (DESIGN-SPEC §4.1.2), picked by precedence. */
-export interface Cue { text: string; tone: Tone }
+export type CueKind = "behind" | "source_behind" | "may_be_behind" | "speculative" | "waits_on" | "waits_on_agreement"
+  | "may_be_affected" | "holder" | "status";
+
+/**
+ * A member's one cue on a stream card (DESIGN-SPEC §4.1.2), picked by precedence: behind, a
+ * source with work behind it, may be behind, speculative, waits on, may be affected, then
+ * the holder or status. A speculative cue names its producer for the tooltip and the Map.
+ */
+export interface Cue {
+  text: string;
+  tone: Tone;
+  kind: CueKind;
+  producer?: { ref: string; workspace: string | null; source: string };
+}
 
 const OPEN = (category: string | null) => category !== "done" && category !== "cancelled";
 const RUNNING = (category: string | null) => category === "active" || category === "review" || category === "gated";
@@ -184,22 +196,27 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
     const edges = edgesOf(t);
     const label = (edge: EdgeStanding) => edge.baseline.label ?? edge.now.revision?.label ?? "no revision yet";
     const contractBehind = edges.find(edge => edge.type === "contract" && edge.state === "behind");
-    if (contractBehind) return { text: `behind · ${contractBehind.baseline.label}`, tone: "warn" };
+    if (contractBehind) return { kind: "behind", text: `behind · ${contractBehind.baseline.label}`, tone: "warn" };
     const ref = refOf(index, t);
     const source = ref && standing.isSource(ref) ? standing.producer(ticketKey(ref)) : null;
-    if (source?.behindCount) return { text: `source · ${source.revision ?? "no revision yet"} · ${source.behindCount} behind`, tone: "warn" };
+    if (source?.behindCount) return { kind: "source_behind", text: `source · ${source.revision ?? "no revision yet"} · ${source.behindCount} behind`, tone: "warn" };
     const maybe = edges.find(edge => edge.state === "may_be_behind");
-    if (maybe) return { text: `may be behind · ${label(maybe)}`, tone: "hollow" };
+    if (maybe) return { kind: "may_be_behind", text: `may be behind · ${label(maybe)}`, tone: "hollow" };
     const speculative = edges.find(edge => edge.speculative);
-    if (speculative) return { text: `speculative · ${label(speculative)}`, tone: "neutral" };
+    if (speculative) {
+      const rev = speculative.baseline.label ?? speculative.now.revision?.label ?? null;
+      return { kind: "speculative", text: rev ? `speculative · ${rev}` : "speculative", tone: "neutral",
+        producer: { ref: speculative.source.ref.identifier, workspace: speculative.source.ticket?.workspace ?? null, source: sourceName(speculative.source) } };
+    }
     const waits = index.waitsOn.get(t) ?? [];
-    if (OPEN(t.category) && waits.length) return { text: `waits on ${listWords(waits)}`, tone: "neutral" };
-    if (edges.some(edge => edge.type === "may-affect" && edge.state === "behind")) return { text: "may be affected", tone: "neutral" };
+    if (OPEN(t.category) && waits.length) return { kind: "waits_on", text: `waits on ${listWords(waits)}`, tone: "neutral" };
+    if (OPEN(t.category) && index.held.has(t)) return { kind: "waits_on_agreement", text: "waits on agreement", tone: "neutral" };
+    if (edges.some(edge => edge.type === "may-affect" && edge.state === "behind")) return { kind: "may_be_affected", text: "may be affected", tone: "neutral" };
     if (t.holder) {
       const pinned = edges.find(edge => edge.baseline.label);
-      return { text: pinned ? `${t.holder} · ${pinned.baseline.label}` : t.holder, tone: "neutral" };
+      return { kind: "holder", text: pinned ? `${t.holder} · ${pinned.baseline.label}` : t.holder, tone: "neutral" };
     }
-    return { text: t.status, tone: "neutral" };
+    return { kind: "status", text: t.status, tone: "neutral" };
   }
 
   type Cells = Record<"execution" | "dependencies" | "compatibility" | "integration" | "verification", Verdict>;
@@ -223,7 +240,8 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
     if (verification.verdict !== "Re-verify" && positions.some(position => lapsed.has(position))) {
       verification = verdictOf("Re-verify", "warn", `checkpoint ${positions.filter(position => lapsed.has(position)).join(", ")}`);
     }
-    return { execution, dependencies, compatibility: ref ? standing.compatibility(ref) : verdictOf("None", "neutral"), integration, verification };
+    const compatibility = ref ? speculativeCompatibility(standing.compatibility(ref), speculative) : verdictOf("None", "neutral");
+    return { execution, dependencies, compatibility, integration, verification };
   }
 
   function summary(tickets: Array<{ t: Ticket; cells: Cells }>, positions: number[]): Cells {
@@ -296,7 +314,7 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
         execution: verdictOf(`${done} of ${n}`, done === n && n > 0 ? "good" : "neutral", `${n ? Math.round((done / n) * 100) : 0}%`),
         dependencies: waiting ? verdictOf(`${waiting} waiting`, "neutral") : verdictOf("Clear", "good"),
         compatibility: parts.length ? verdictOf(parts[0]!, behindCount ? "warn" : "hollow", parts[1] ?? null)
-          : allEdges.length ? verdictOf("Current", "good") : verdictOf("None", "neutral"),
+          : allEdges.length ? verdictOf("Current", "good", allEdges.some(edge => edge.speculative) ? "speculative" : null) : verdictOf("None", "neutral"),
         integration: total ? verdictOf(`${met} of ${total} met`, met === total ? "good" : "neutral") : verdictOf("None", "neutral"),
         verification: reverify ? verdictOf(`${reverify} to re-verify`, "warn")
           : !needed ? verdictOf("Not needed", "neutral")

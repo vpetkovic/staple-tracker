@@ -760,8 +760,7 @@ export interface ProducerStanding {
 }
 
 /** A drawer notice card (DESIGN-SPEC §4.6 B). The server picks them and their order. */
-export interface Notice {
-  kind: "behind" | "behind_in_progress" | "agreement_revoked" | "may_be_behind" | "not_tracked_here" | "workspace_absent" | "verified_elsewhere";
+interface NoticeCard {
   tone: "warn" | "neutral";
   heading: string;
   body: string;
@@ -769,9 +768,33 @@ export interface Notice {
   note: string | null;
   actions: Array<{ verb: "verify" | "follow_up" | "not_affected" | "open"; label: string }>;
   link: { label: string; verb: "see_changes" } | null;
-  source: { key: string; ref: string; workspace: string | null; name: string };
   revision: { from: string | null; to: string | null } | null;
 }
+
+export interface Notice extends NoticeCard {
+  kind: "behind" | "behind_in_progress" | "agreement_revoked" | "may_be_behind" | "not_tracked_here" | "workspace_absent"
+    | "verified_elsewhere" | "speculative";
+  source: { key: string; ref: string; workspace: string | null; name: string };
+}
+
+/**
+ * Another ticket changing the same files. Overlap detection supplies these; standing only orders
+ * them. Kept out of `Notice`, whose `source` the drawer reads unconditionally, until it renders them.
+ */
+export interface OverlapNotice extends NoticeCard {
+  kind: "overlap";
+  source: null;
+  overlap: { ref: string; workspace: string | null; agent: string | null; files: string[] };
+}
+
+/** Every notice card the drawer may get. */
+export type AnyNotice = Notice | OverlapNotice;
+
+/** The spec's order of notice kinds: what needs a decision first, what is only worth knowing last. */
+export const NOTICE_ORDER: readonly AnyNotice["kind"][] = [
+  "behind", "behind_in_progress", "agreement_revoked", "overlap", "may_be_behind", "not_tracked_here",
+  "workspace_absent", "verified_elsewhere", "speculative",
+];
 
 const NOTICE_LIMIT = 3;
 
@@ -914,10 +937,12 @@ export class Standing {
     return compared?.state === "behind" ? { from, to } : null;
   }
 
-  /** The drawer's notice cards for one ticket, at most three, in the spec's order. */
-  notices(ticket: { repositoryId: string; issueId: string }): Notice[] {
+  /** The drawer's notice cards for one ticket, at most three, in the spec's order. `extra` cards (overlaps) take their rank. */
+  notices(ticket: { repositoryId: string; issueId: string }): Notice[];
+  notices(ticket: { repositoryId: string; issueId: string }, extra: readonly OverlapNotice[]): AnyNotice[];
+  notices(ticket: { repositoryId: string; issueId: string }, extra: readonly OverlapNotice[] = []): AnyNotice[] {
     const edges = this.uses(ticket);
-    const cards: Notice[] = [];
+    const cards: AnyNotice[] = [];
     const sourceOf = (edge: EdgeStanding) => ({ key: edge.source.key, ref: edge.source.ref.identifier, workspace: edge.source.ticket?.workspace ?? null, name: sourceName(edge.source) });
     const moved = (edge: EdgeStanding) => {
       const day = dayOf(edge.now.revision?.at);
@@ -973,7 +998,7 @@ export class Standing {
     }
     for (const edge of edges.filter(e => e.workspaceAbsent)) {
       cards.push({ kind: "workspace_absent", tone: "neutral", heading: "Waiting on a workspace that is not here",
-        body: `${edge.source.ref.identifier} is in a workspace that is not on this computer. Staple cannot read its agreement, so this ticket waits.`,
+        body: `${notHere(edge.source.ref.identifier, null)}. Staple cannot read its agreement, so this ticket waits.`,
         note: null, actions: [], link: null, source: sourceOf(edge), revision: null });
     }
     for (const edge of edges.filter(e => e.hint)) {
@@ -983,7 +1008,21 @@ export class Standing {
         body: `The ${repoShort(repository)} repository on this computer is at ${edge.now.revision?.label ?? "an older revision"}. Nothing is behind.`,
         note: null, actions: [], link: null, source: sourceOf(edge), revision: { from: edge.baseline.label, to: edge.now.revision?.label ?? null } });
     }
-    return cards.slice(0, NOTICE_LIMIT);
+    // A card already about the same source says more than Speculative would.
+    const named = new Set(cards.map(card => card.source?.key));
+    for (const edge of edges.filter(e => e.speculative && !named.has(e.source.key))) {
+      const rev = edge.baseline.label ?? edge.now.revision?.label ?? null;
+      const name = sourceName(edge.source);
+      cards.push({ kind: "speculative", tone: "neutral", heading: "Speculative",
+        body: `Built against ${name}${rev ? ` ${rev}` : ""}, which ${edge.source.ref.identifier} has agreed and not finished. `
+          + `If ${rev ?? "it"} changes, this ticket is asked to check again.`,
+        note: null, actions: [{ verb: "open", label: `Open ${edge.source.ref.identifier}` }], link: null, source: sourceOf(edge),
+        revision: rev ? { from: rev, to: null } : null });
+    }
+    const rank = (notice: AnyNotice) => NOTICE_ORDER.indexOf(notice.kind);
+    return [...cards, ...extra].map((notice, index) => ({ notice, index }))
+      .sort((a, b) => rank(a.notice) - rank(b.notice) || a.index - b.index)
+      .slice(0, NOTICE_LIMIT).map(({ notice }) => notice);
   }
 
   /** Whether any source this ticket uses is speculative: agreed, its ticket not done. */
@@ -1015,7 +1054,17 @@ export interface TicketCoordinationFacts {
   dependencies: "Blocked" | "Waiting" | "Clear";
   waitingOn: string[];
   /** Contract holds, with their state: an unavailable producer is a workspace that is not here. */
-  holds: Array<{ identifier: string; state: string; workspace: string | null }>;
+  holds: Array<{ identifier: string; state: string; workspace: string | null; missingWorkspace?: string | null }>;
+}
+
+/** `LIB-4 is in lib, which is not on this computer`, or without the name when the hub has none. */
+export function notHere(identifier: string, workspace: string | null | undefined): string {
+  return workspace ? `${identifier} is in ${workspace}, which is not on this computer` : `${identifier} is in a workspace that is not on this computer`;
+}
+
+/** A Current compatibility on a speculative ticket says so: `Current · r1, speculative`. */
+export function speculativeCompatibility(verdict: Verdict, speculative: boolean): Verdict {
+  return speculative && verdict.verdict === "Current" ? verdictOf("Current", verdict.tone, verdict.detail ? `${verdict.detail}, speculative` : "speculative") : verdict;
 }
 
 export type Readiness = Record<"execution" | "dependencies" | "compatibility" | "integration" | "verification", Verdict>;
@@ -1034,7 +1083,7 @@ export function ticketReadiness(
   const dependencies = coordination.dependencies === "Blocked"
     ? verdictOf("Blocked", "bad", coordination.waitingOn.length ? `on ${listWords(coordination.waitingOn)}` : null)
     : coordination.dependencies === "Waiting"
-      ? verdictOf("Waiting", "neutral", absent ? `${absent.identifier} is in a workspace that is not on this computer`
+      ? verdictOf("Waiting", "neutral", absent ? notHere(absent.identifier, absent.missingWorkspace)
         : coordination.waitingOn.length ? `on ${listWords(coordination.waitingOn)}`
         : coordination.holds.length ? `on agreement with ${listWords(coordination.holds.map(hold => hold.identifier))}` : null)
       : verdictOf("Clear", "good", speculative ? "speculative" : null);
@@ -1043,7 +1092,8 @@ export function ticketReadiness(
   const integration = !checkpoints.length ? verdictOf("None", "neutral")
     : open.length ? verdictOf("Open", "neutral", `checkpoint ${open.map(cp => cp.position).join(", ")}`)
     : verdictOf("Met", "good", `checkpoint ${checkpoints.map(cp => cp.position).join(", ")}`);
-  return { execution, dependencies, compatibility: standing.compatibility(ticket), integration, verification: standing.verification(ticket) };
+  return { execution, dependencies, compatibility: speculativeCompatibility(standing.compatibility(ticket), speculative),
+    integration, verification: standing.verification(ticket) };
 }
 
 /** Whether a ticket's milestone shows Readiness: streams, references or checkpoint links. */

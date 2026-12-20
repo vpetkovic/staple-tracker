@@ -86,7 +86,7 @@ it("reads a coordinated milestone, its tickets, the Map and the Inbox as the sou
   expect(page.coordination.shows).toMatchObject({ readiness: true, sources: true, behind: false });
   expect(page.coordination.behind).toEqual([]);
   expect(page.goal.criteria[0]).toMatchObject({ verdict: "met", toReverify: false });
-  expect(byIdentifier(page.coordination.tickets, models).cue).toEqual({ text: "may be behind · v1.20", tone: "hollow" });
+  expect(byIdentifier(page.coordination.tickets, models).cue).toEqual({ kind: "may_be_behind", text: "may be behind · v1.20", tone: "hollow" });
   expect(page.coordination.readiness.all.cells.compatibility).toMatchObject({ text: "1 may be behind", tone: "hollow" });
 
   vocab.commit("schemas/equipment.json", "v2", at(-5));
@@ -99,9 +99,9 @@ it("reads a coordinated milestone, its tickets, the Map and the Inbox as the sou
     tickets: [expect.objectContaining({ ref: conformance.identifier, at: "r1", verifiedAt: "r1", isDone: true })],
   })]);
   expect(coordination.behindLine).toBe(`${conformance.identifier} at r1 · 1 may be behind`);
-  expect(byIdentifier(coordination.tickets, conformance).cue).toEqual({ text: "behind · r1", tone: "warn" });
-  expect(byIdentifier(coordination.tickets, producer).cue).toEqual({ text: "source · r2 · 1 behind", tone: "warn" });
-  expect(byIdentifier(coordination.tickets, models).cue).toEqual({ text: "may be behind · v1.20", tone: "hollow" });
+  expect(byIdentifier(coordination.tickets, conformance).cue).toEqual({ kind: "behind", text: "behind · r1", tone: "warn" });
+  expect(byIdentifier(coordination.tickets, producer).cue).toEqual({ kind: "source_behind", text: "source · r2 · 1 behind", tone: "warn" });
+  expect(byIdentifier(coordination.tickets, models).cue).toEqual({ kind: "may_be_behind", text: "may be behind · v1.20", tone: "hollow" });
   // The checkpoint was judged against r1: it reads To re-verify, and no longer counts as met.
   expect(page.goal.criteria[0]).toMatchObject({ toReverify: true, verdict: "unknown", why: "source moved r1→r2 after this was met" });
   expect(page.goal.counts.met).toBe(0);

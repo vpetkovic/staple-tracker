@@ -3,11 +3,16 @@ import { stapleHome } from "../../config/home.js";
 import { stmt } from "../db.js";
 import type { CrossBlockerDetail } from "../hub.js";
 import { openReadOnly, withHub } from "../hub-read.js";
+import { readStoredRepositoryId } from "../repo-identity.js";
+import { ticketReader, ticketRevision } from "../source-revisions.js";
+import { listVerdicts, type SourceVerdict } from "../source-verdicts.js";
 import { producerFact } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
 import { RESOLVED_CATEGORIES, RESOLVED_STATUSES, type Issue } from "../types.js";
 import { readRegistered } from "../workspace-tickets.js";
+import { coordinationGuidanceLines } from "./brief-lines.js";
 import { startGateSql } from "./gates.js";
+import { baselineOf, revisionLabel } from "./standing.js";
 
 type Producer = NonNullable<ReturnType<typeof producerFact>>;
 export interface TicketCoordination {
@@ -15,6 +20,37 @@ export interface TicketCoordination {
   dependencies: "Blocked" | "Waiting" | "Clear";
   waitingOn: string[];
   contracts: string[];
+  /** Contracts this ticket builds against that are agreed but whose ticket is not done. Derived, never stored. */
+  speculative?: SpeculativeContract[];
+  /** A claimed ticket whose contract was revoked or whose producer was cancelled. The claim stays. */
+  agreementRevoked?: AgreementRevoked[];
+  /** What an agent is told about the above, in the words every surface shares (`brief-lines.ts`). */
+  guidanceLines?: string[];
+}
+
+/**
+ * A contract that is agreed while its ticket is not done: the consumer works speculatively.
+ * The revision is what the consumer is built against (its pin or newest answer), else the
+ * producer's own manual revision; null for a repository source this read cannot see.
+ */
+export interface SpeculativeContract {
+  producerIssueId: string;
+  producerRepositoryId: string | null;
+  producerWorkspace: string | null;
+  producerIdentifier: string;
+  sourceName: string;
+  revisionLabel: string | null;
+  commitSha: string | null;
+  producerStatus: string | null;
+}
+
+export interface AgreementRevoked {
+  producerIdentifier: string;
+  sourceName: string | null;
+  state: "revoked" | "cancelled";
+  by: string | null;
+  at: string | null;
+  reason: string | null;
 }
 
 export interface ContractHold {
@@ -24,6 +60,13 @@ export interface ContractHold {
   state: Exclude<Producer["state"], "agreed"> | "unavailable";
   reason: string;
   since: string | null;
+  /** The source's name, when the producer is readable and declares one. */
+  sourceName?: string | null;
+  /** Who revoked the agreement, and why, when `state` is revoked. */
+  revokedBy?: string | null;
+  revokedReason?: string | null;
+  /** The hub's name for a producer workspace whose database is not on this computer. */
+  missingWorkspace?: string | null;
 }
 
 type CrossRow = CrossBlockerDetail & { resolvedAt: string | null };
@@ -66,11 +109,13 @@ function hardFacts(db: DatabaseSync, column: "id" | "identifier", keys: string[]
   return new Map(facts.map(row => [row.key, row]));
 }
 
+const isResolved = (fact: HardFact) => fact.category === null
+  ? (RESOLVED_STATUSES as readonly string[]).includes(fact.status)
+  : (RESOLVED_CATEGORIES as readonly string[]).includes(fact.category);
+
 function hardRow(workspace: string, identifier: string, facts: Map<string, HardFact> | undefined, key: string): CrossRow {
   const fact = facts?.get(key);
-  const resolved = !!fact && (fact.category === null
-    ? (RESOLVED_STATUSES as readonly string[]).includes(fact.status)
-    : (RESOLVED_CATEGORIES as readonly string[]).includes(fact.category));
+  const resolved = !!fact && isResolved(fact);
   return { identifier: fact?.identifier ?? identifier, workspace, status: fact?.status ?? null, resolved,
     unresolvable: !fact, missing: !facts ? "workspace" : !fact ? "task" : null,
     title: fact?.title ?? null, resolvedAt: fact?.resolvedAt ?? null };
@@ -119,11 +164,13 @@ export function legacyBlockers(hub: DatabaseSync, slug: string, options: Options
  * A missing hub can hide legacy links, never a gate stored in the consumer. */
 export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options: Options & { contractsOnly?: boolean } = {}) {
   const contracts = new Map<string, ContractHold[]>();
+  const speculative = new Map<string, SpeculativeContract[]>();
   let crossBlockers = new Map<string, CrossRow[]>();
   const home = options.home ?? stapleHome();
   const selected = options.ids ? JSON.stringify(options.ids) : null;
   const filter = (column: string) => selected ? " AND " + column + " IN (SELECT value FROM json_each(?))" : "";
   // Local hard blockers already have a batched index and an atomic checkout guard.
+  // Only start gates (blocks, contract) are read: verified-with and may-affect never hold start.
   const edges = stmt(store.db, `SELECT NULL AS relationId, r.blocked_id AS consumer, '' AS target, NULL AS repository,
       r.blocker_id AS producer, i.identifier AS identifier, r.type
     FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.type='contract'${filter("r.blocked_id")}
@@ -131,8 +178,42 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
     FROM foreign_relations r JOIN issues i ON i.id=r.local_issue_id
     WHERE r.type IN ${options.contractsOnly ? "('contract')" : startGateSql}${filter("r.local_issue_id")} ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[];
 
-  function checkContract(edge: Edge, fact: Producer | null, workspace: string | null) {
-    if (fact?.state === "agreed") return;
+  /** The producer facts a contract needs, all from one read of the producer's database. */
+  type Agreement = { fact: Producer | null; status: HardFact | undefined; revision: { label: string; commit: string | null } | null };
+  function agreementsOf(db: DatabaseSync, ids: Iterable<string>): Map<string, Agreement> {
+    const keys = [...new Set(ids)];
+    const facts = new Map(keys.map(key => [key, producerFact(db, key)] as const));
+    // Only an agreed producer can make a consumer speculative; only then is its status worth a read.
+    const agreed = keys.filter(key => facts.get(key)?.state === "agreed");
+    const statuses = agreed.length ? hardFacts(db, "id", agreed) : new Map<string, HardFact>();
+    return new Map(keys.map(key => {
+      const fact = facts.get(key) ?? null;
+      const definition = fact?.source?.definition;
+      let revision: Agreement["revision"] = null;
+      if (fact?.state === "agreed" && definition?.kind === "manual") {
+        const read = ticketRevision(ticketReader(db), key, "manual");
+        if (read.label) revision = { label: read.label, commit: read.history?.at(-1)?.commit ?? null };
+      }
+      return [key, { fact, status: statuses.get(key), revision }];
+    }));
+  }
+
+  function checkContract(edge: Edge, agreement: Agreement | null, workspace: string | null, missingWorkspace: string | null = null) {
+    const fact = agreement?.fact ?? null;
+    if (fact?.state === "agreed") {
+      const status = agreement!.status;
+      if (status && !isResolved(status)) {
+        const list = speculative.get(edge.consumer) ?? [];
+        list.push({
+          producerIssueId: edge.producer, producerRepositoryId: edge.repository, producerWorkspace: workspace,
+          producerIdentifier: fact.identifier, sourceName: fact.source?.definition.name ?? fact.title,
+          revisionLabel: agreement!.revision?.label ?? null, commitSha: agreement!.revision?.commit ?? null,
+          producerStatus: status.status,
+        });
+        speculative.set(edge.consumer, list);
+      }
+      return;
+    }
     const state = fact?.state ?? "unavailable";
     const identifier = fact?.identifier ?? edge.identifier;
     const revoked = fact?.source?.revocation;
@@ -141,39 +222,47 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
       : state === "conflict" ? "resolve the source sync conflict"
       : state === "unknown_status" ? "choose a recognized status for the source ticket"
       : state === "unknown" ? "unrecognized source record"
-      : state === "unavailable" ? (workspace ? "ticket not found" : "workspace not on this computer")
+      : state === "unavailable" ? (workspace ? "ticket not found"
+        : missingWorkspace ? identifier + " is in " + missingWorkspace + ", which is not on this computer"
+        : "workspace not on this computer")
       : "not agreed yet";
     const holds = contracts.get(edge.consumer) ?? [];
     holds.push({ producer: edge.producer, workspace, identifier, state,
       reason: "Contract " + identifier + " · " + why,
-      since: state === "cancelled" ? fact?.cancelledAt ?? null : revoked?.at ?? null });
+      since: state === "cancelled" ? fact?.cancelledAt ?? null : revoked?.at ?? null,
+      sourceName: fact?.source?.definition.name ?? null,
+      revokedBy: state === "revoked" ? revoked?.by ?? null : null,
+      revokedReason: state === "revoked" ? revoked?.reason ?? null : null,
+      ...(state === "unavailable" && !workspace ? { missingWorkspace } : {}) });
     contracts.set(edge.consumer, holds);
   }
 
   const foreign = new Map<string, Edge[]>();
-  const local = new Map<string, Producer | null>();
+  const localContracts = edges.filter(edge => edge.repository === null);
+  if (localContracts.length) {
+    const local = agreementsOf(store.db, localContracts.map(edge => edge.producer));
+    for (const edge of localContracts) checkContract(edge, local.get(edge.producer) ?? null, store.slug);
+  }
   for (const edge of edges) {
-    if (edge.repository === null) {
-      if (!local.has(edge.producer)) local.set(edge.producer, producerFact(store.db, edge.producer));
-      checkContract(edge, local.get(edge.producer) ?? null, store.slug);
-    } else {
-      const group = foreign.get(edge.repository) ?? [];
-      group.push(edge);
-      foreign.set(edge.repository, group);
-    }
+    if (edge.repository === null) continue;
+    const group = foreign.get(edge.repository) ?? [];
+    group.push(edge);
+    foreign.set(edge.repository, group);
   }
   function read(hub: DatabaseSync | null) {
     if (hub && !options.contractsOnly) crossBlockers = legacyBlockers(hub, store.slug, options);
     for (const [id, group] of foreign) {
       const resolved = hub && readRegistered(hub, "repository_id", id, (db, row) => {
         const hard = group.filter(edge => edge.type === "blocks").map(edge => edge.producer);
-        const sources = new Set(group.filter(edge => edge.type === "contract").map(edge => edge.producer));
+        const sources = group.filter(edge => edge.type === "contract").map(edge => edge.producer);
         return { workspace: row.slug, facts: hard.length ? hardFacts(db, "id", hard) : new Map<string, HardFact>(),
-          agreements: new Map([...sources].map(key => [key, producerFact(db, key)])) };
+          agreements: agreementsOf(db, sources) };
       }, { home, openByPath: options.openByPath });
+      // A registered workspace whose file is gone still has a name worth saying.
+      const missing = !resolved && hub ? registeredSlug(hub, id) : null;
       for (const edge of group) {
         if (edge.type === "contract") {
-          checkContract(edge, resolved?.agreements.get(edge.producer) ?? null, resolved?.workspace ?? null);
+          checkContract(edge, resolved?.agreements.get(edge.producer) ?? null, resolved?.workspace ?? null, missing);
         } else {
           const rows = crossBlockers.get(edge.target) ?? [];
           const row = hardRow(resolved?.workspace ?? "", edge.identifier, resolved?.facts, edge.producer);
@@ -191,7 +280,40 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
   if (options.hub) read(options.hub);
   else if (!options.contractsOnly || foreign.size) withHub(home, undefined, read);
   if (foreign.size) read(null);
-  return { crossBlockers, contracts, hasTypedGates: edges.length > 0 };
+  if (speculative.size) builtAgainst(store.db, speculative);
+  return { crossBlockers, contracts, speculative, hasTypedGates: edges.length > 0 };
+}
+
+function registeredSlug(hub: DatabaseSync, repositoryId: string): string | null {
+  try {
+    const row = stmt(hub, "SELECT slug FROM workspaces WHERE repository_id=? ORDER BY last_seen_at DESC, slug LIMIT 1").get(repositoryId) as { slug: string } | undefined;
+    return row?.slug ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Prefer the revision each speculative consumer is built against: its pin or newest answer on
+ * that edge, from the consumer's own database in one query. The producer's revision stays the fallback.
+ */
+function builtAgainst(db: DatabaseSync, speculative: Map<string, SpeculativeContract[]>) {
+  const own = readStoredRepositoryId(db);
+  const verdicts = new Map<string, SourceVerdict[]>();
+  for (const verdict of listVerdicts(db, { consumerIssueIds: [...speculative.keys()] })) {
+    const key = `${verdict.consumerIssueId}\n${verdict.sourceRepositoryId}\n${verdict.sourceIssueId}`;
+    verdicts.set(key, [...verdicts.get(key) ?? [], verdict]);
+  }
+  for (const [consumer, list] of speculative) {
+    for (const item of list) {
+      const repository = item.producerRepositoryId ?? own;
+      const { verdict } = baselineOf(verdicts.get(`${consumer}\n${repository}\n${item.producerIssueId}`) ?? []);
+      const label = revisionLabel(verdict);
+      if (!label) continue;
+      item.revisionLabel = label;
+      item.commitSha = verdict?.commit ?? null;
+    }
+  }
 }
 
 export function ticketCoordination(store: WorkspaceStore, issue: Issue, options: Options = {}): {
@@ -215,6 +337,17 @@ export function ticketCoordination(store: WorkspaceStore, issue: Issue, options:
   const waiting = waitingOn.length > 0 || (!issue.checkoutAgent && contracts.length > 0);
   const dependencies = category === "blocked" ? "Blocked" : waiting && !store.isResolvedStatus(issue.status) ? "Waiting" : "Clear";
   const coordination: TicketCoordination = { execution, dependencies, waitingOn, contracts };
+  // Derived each read: a producer that finishes, or an agreement that is revoked, clears it.
+  const speculative = store.isResolvedStatus(issue.status) ? [] : gates.speculative.get(issue.id) ?? [];
+  const agreementRevoked: AgreementRevoked[] = !issue.checkoutAgent || store.isResolvedStatus(issue.status) ? []
+    : holds.flatMap(hold => hold.state === "revoked" || hold.state === "cancelled" ? [{
+      producerIdentifier: hold.identifier, sourceName: hold.sourceName ?? null, state: hold.state,
+      by: hold.revokedBy ?? null, at: hold.since, reason: hold.revokedReason ?? null,
+    }] : []);
+  if (speculative.length) coordination.speculative = speculative;
+  if (agreementRevoked.length) coordination.agreementRevoked = agreementRevoked;
+  const guidanceLines = coordinationGuidanceLines({ ref: issue.identifier, speculative, agreementRevoked });
+  if (guidanceLines.length) coordination.guidanceLines = guidanceLines;
   return { crossBlockers, coordination, ...(enabled || holds.length ? { contractHolds: holds } : {}) };
 }
 

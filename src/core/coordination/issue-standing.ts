@@ -10,11 +10,15 @@ import type { WorkspaceStore } from "../store.js";
 import type { Issue } from "../types.js";
 import type { ContractHold, TicketCoordination } from "./resolver.js";
 import {
-  gatherStanding, inCoordinatedMilestone, loadRevisions, sourceName, standingFromMemory, ticketReadiness, verificationRecords,
-  type Standing, type StandingRequest, type TicketFact,
+  gatherStanding, inCoordinatedMilestone, loadRevisions, notHere, sourceName, standingFromMemory, ticketReadiness, verificationRecords,
+  type AnyNotice, type OverlapNotice, type Standing, type StandingRequest, type TicketFact,
 } from "./standing.js";
 
 type Options = { home?: string; openByPath?: ReadonlyMap<string, DatabaseSync>; now?: number };
+type FieldOptions = Options & {
+  /** Overlap cards from overlap detection; they take their rank among the ticket's notices. */
+  overlaps?: readonly OverlapNotice[];
+};
 
 function request(store: Pick<WorkspaceStore, "db">, issueId: string, identifier: string): StandingRequest | null {
   const repositoryId = readStoredRepositoryId(store.db);
@@ -45,7 +49,7 @@ type Producer = ReturnType<typeof sourceView>;
  */
 export function issueStandingFields(
   store: WorkspaceStore, issue: Issue, gates: { coordination?: TicketCoordination; contractHolds?: ContractHold[] },
-  producer: Producer | null, milestoneId: string | null, options: Options = {},
+  producer: Producer | null, milestoneId: string | null, options: FieldOptions = {},
 ) {
   if (issue.kind === "idea") return {};
   const standing = issueStandingOf(store, issue, options);
@@ -67,9 +71,11 @@ export function issueStandingFields(
     dependencies: category === "blocked" ? "Blocked" : "Clear", waitingOn: [], contracts: [],
   } satisfies TicketCoordination;
   const readiness = shows ? ticketReadiness(standing, fact, {
-    ...coordination, holds: (gates.contractHolds ?? []).map(hold => ({ identifier: hold.identifier, state: hold.state, workspace: hold.workspace })),
+    ...coordination, holds: (gates.contractHolds ?? []).map(hold => ({
+      identifier: hold.identifier, state: hold.state, workspace: hold.workspace, missingWorkspace: hold.missingWorkspace ?? null,
+    })),
   }, options.now) : null;
-  const notices = standing.notices(ref);
+  const notices = standing.notices(ref, options.overlaps ?? []).map(notice => namedWorkspace(notice, gates.contractHolds ?? []));
   const definitionOf = (key: string) => standing.input.sources.get(key)?.fact?.source?.definition;
   return {
     readiness,
@@ -98,4 +104,11 @@ export function issueStandingFields(
       standingIncomplete: source.incomplete,
     } } : {}),
   };
+}
+
+/** The hub may still know the name of a producer workspace whose database is gone: say it. */
+function namedWorkspace(notice: AnyNotice, holds: readonly ContractHold[]): AnyNotice {
+  if (notice.kind !== "workspace_absent") return notice;
+  const missing = holds.find(hold => hold.identifier === notice.source.ref && hold.missingWorkspace)?.missingWorkspace;
+  return missing ? { ...notice, body: `${notHere(notice.source.ref, missing)}. Staple cannot read its agreement, so this ticket waits.` } : notice;
 }
