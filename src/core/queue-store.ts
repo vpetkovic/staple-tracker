@@ -958,6 +958,9 @@ export class QueueStore {
     const contracts = opts.contracts ?? dependencies!.contracts;
     const crossBlockers = opts.crossBlockers ?? dependencies!.crossBlockers;
     const overlapPolicy = this.store.getSetting("queue.overlapPolicy") as OverlapPolicy;
+    const reportPredictionSkipped = this.store.labFlagState("coordination").effective
+      || overlapPolicy === "hold"
+      || raw.some(({ node }) => Boolean(node.checkout_agent) || this.store.categoryOf(node.status) === "active");
     const speculative = opts.speculative ?? dependencies?.speculative;
     // A warm standing book can fill an unpinned repository revision without invoking git.
     const standing = memoryBook().now.size ? standingFromMemory(this.store, { consumers: "local" }) : null;
@@ -1115,7 +1118,7 @@ export class QueueStore {
         } else if (eligibility === "eligible") {
           const prediction = issue ? predictOverlap(this.store, issue, { policy: overlapPolicy }) : null;
           const first = prediction?.overlaps[0];
-          if (!prediction || prediction.predictionSkipped) coordination.predictionSkipped = "no_declared_paths_or_branch";
+          if (reportPredictionSkipped && (!prediction || prediction.predictionSkipped)) coordination.predictionSkipped = "no_declared_paths_or_branch";
           if (first && prediction) {
             coordination.overlap = overlapDetail(first, true, prediction.held);
             if (prediction.held) {

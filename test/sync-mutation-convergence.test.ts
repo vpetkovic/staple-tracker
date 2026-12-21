@@ -101,6 +101,10 @@ const READS: Record<StoreName, readonly string[]> = {
     "owesPlanHolds",
     // This machine's hub links into the workspace (`hub-cross-blockers.ts`), read-only.
     "crossBlockers",
+    // Read-only coordination guidance for `get_task` and `/api/agent-context`.
+    "agentContextCoordination",
+    // Overlap Defer/Proceed decisions write only `overlap_decisions`, machine-local like `runs`.
+    "decideOverlap",
   ],
   // `criteriaCheck`: the goal check's criteria half, read by a goal run's stop rules.
   // `leafProgress`: the ticket leaves a horizon's accounting starts from.
