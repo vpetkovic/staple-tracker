@@ -176,6 +176,16 @@ staple queue add APP-11 --at 1
 A milestone in the [pickup queue](queue.md) takes one place and expands to its members
 in the order you gave them. Reorder the members and agents feel it on their next ask.
 
+A foreign stream says *taken from the sdk queue* when `sdk` owns the work.
+Its tickets stay there. To work both parts of APP-11, start a
+[run in each workspace](runs.md#run-a-milestone-across-workspaces).
+
+Within each stream, `blocks` waits for the producer to finish or be cancelled.
+`contract` waits for agreement. If the producer workspace cannot be read,
+either link holds pickup. `verified-with` and `may-affect` never hold a start.
+A stream card marked **Speculative** means work can proceed against an
+agreed contract while the producer finishes. See [the pickup rules](queue.md#when-dependencies-hold-pickup).
+
 ## 5. Mark each criterion with evidence
 
 staple never decides on its own that a criterion is met. An agent or a person marks it

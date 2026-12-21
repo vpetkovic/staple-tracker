@@ -149,6 +149,16 @@ asking now would get; below it, your plan in order, each queued epic or mileston
 expanded into its tickets. Drag rows (or Alt-↑ and Alt-↓) to reorder; *Queue a
 task, epic or milestone…* adds work, and a row's `⋯` menu removes it.
 
+**Waits on agreement** holds a start. **Ready · speculative, against SDK-3**
+means the producer agreed and work can start while SDK-3 is still open.
+**Working · alex · agreement revoked** leaves Alex's claim in place.
+Foreign streams say *taken from the sdk queue* so you know where to look.
+
+The [overlap policy](queue.md#file-overlaps) appears as **Overlaps: warn**
+or **Overlaps: hold**. **Ready · overlaps APP-3** can still be taken.
+**Held · overlaps APP-3** waits on a live claim. **Held · deferred for APP-3**
+records a person's decision about the shared files.
+
 ### Inbox: what waits on you
 
 The work only a person can move, one row per thing: gates waiting on approval
@@ -157,6 +167,11 @@ with failing checks, open tickets whose pull request merged, tickets made
 ready again because their blockers in other workspaces closed, stopped autopilot
 runs, live runs whose driver stopped (they take nothing until a driver attaches or
 you stop them), claims silent past `queue.silentClaimMinutes`, and sync conflicts.
+
+**Agreement revoked** names work already under way when a producer withdrew
+agreement or was cancelled. **Overlap** names tickets changing the same files.
+Open the ticket drawer to see the notice and **For agents** to read the
+guidance the agent gets. Milestone stream cards also mark speculative work.
 
 A row says what it is, why it waits and for how long. A blocker you own prints what
 you have to do. Click a row to act on it: a gate, a review or a blocker opens the
@@ -307,11 +322,21 @@ stays open through a reload, Back closes it, and a ref that does not exist shows
 *Autopilot* lists every [autopilot run](runs.md): the ones running now, then the
 earlier ones. Pick one to see it in full: its name, what it is working on now and
 whether a driver is attached, its limits (tickets, time, usage) and how far along
-it is, each ticket it took with how that went, and what it will take next. A run
-over a milestone also shows its goal's criteria. An ended run opens with why it
+it is, each ticket it took with how that went, and what it will take next.
+The milestone owner's run also shows the goal criteria. An ended run opens with why it
 ended and the one thing to do about it. **Pause**, **Resume** and **Stop** are on
 the run. Every run has its own address (`?view=autopilot&run=<run id>`), and every
 ticket it names opens from there.
+
+For a [shared milestone](runs.md#run-a-milestone-across-workspaces), expand
+one group to see the live runs in each stream, including runs on stream
+epics. **Pause all** and **Stop all** act across the workspaces. **Tickets
+taken** shows which contracts were still speculative at pickup.
+
+In the **Overlap** panel, check the tickets and shared files. **Defer**
+asks one agent to checkpoint and release at its next handoff. **Proceed
+anyway** lets both continue without another warning for this pair and
+these files. Only a person can choose. Neither action stops a session.
 
 When several workers run on the same epic or milestone in a workspace, the rail
 and *Running now* show its title once. Select a worker underneath to see its

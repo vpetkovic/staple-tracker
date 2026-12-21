@@ -142,6 +142,9 @@ describe("the skill's CLI examples", () => {
       }
     }
     expect(failed).toEqual([]);
+    // The documented update must leave the next worker a usable path for pickup.
+    const ticket = JSON.parse(staple(["show", "SKI-3", "--json"]).stdout);
+    expect(ticket.issue.paths).toEqual(["src/reset.ts", "test/reset.test.ts"]);
     // The routing table's research row did what it says: linked as research, the raw idea explores.
     const idea = JSON.parse(staple(["idea", "show", "I-SKI-1", "--json"]).stdout);
     expect(idea.idea.maturity).toBe("exploring");

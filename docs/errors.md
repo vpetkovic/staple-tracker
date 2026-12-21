@@ -7,7 +7,7 @@ description: Every error code and exit status staple returns, what each means, a
 
 Use this page when a command or a tool refuses and you want to know why and what to
 do next, or when a script needs to branch on the result. Every error has a `code`,
-and on the CLI each code has its own exit status.
+and the CLI reports an exit status.
 
 ## Reading an error
 
@@ -28,7 +28,8 @@ and on the CLI each code has its own exit status.
 3. Check `retryable`. Only `revision_conflict`, `timeout`, `rate_limited`,
    `unavailable` and `offline` are worth trying again; retrying anything else gives
    the same answer.
-4. In a script, branch on the exit status (`$?`) rather than parsing the message.
+4. In a script, check the exit status (`$?`). For exit 10, read `code` and
+   `detail.code` to distinguish queue order from a predicted overlap.
 
 ## Exit codes
 
@@ -45,6 +46,7 @@ and on the CLI each code has its own exit status.
 | 8 | `timeout` | `staple wait` ran out of time; nothing failed | Wait again with a longer `--timeout` |
 | 9 | `gated` | The ticket is held by an [approval gate](approval-gates.md) above it | Pick a different ticket. The gate's owner runs `staple approve` |
 | 10 | `out_of_order` | `queue.policy` is `strict` and the [pickup queue](queue.md) puts another ticket first | Take the ticket in `detail.expected`, or a person uses `checkout --override -m <why>` |
+| 10 | `conflict` with `detail.code` of `overlap_hold` | `queue.overlapPolicy` is `hold` and the [predicted files](queue.md#file-overlaps) overlap a live claim | Read `detail.overlaps` and take another ticket. Only a person can authorise `checkout --override -m "<why>"`. A warning during work never refuses a write. |
 | 22 | `feature_off` | The command, tool or route belongs to a [Labs experiment](configuration.md#labs-experiments) that is off here. `detail` names the experiment (`flag`, `scope`, `ws`, `stage`) and `enable`, what a person runs to turn it on | A person turns it on in Settings → Labs or runs `detail.enable`. An agent tells the person and does not retry, turn it on or set `STAPLE_LABS` |
 
 These come only from [cloud sync](cloud-sync.md) (`staple cloud …` and

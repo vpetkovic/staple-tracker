@@ -95,14 +95,16 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | Command | What it does |
 |---|---|
 | `staple new <title>` | File a ticket. `-d text`, `-p priority`, `--parent R`, `--kind K`, `--blocked-by R1,R2`, `--estimate 2h`, `--criteria "a;b"`, `--assignee A`. |
+| `staple create <title> --paths p1,p2` | Declare the files a ticket may change. `new` accepts the same flags. |
+| `staple update <ref> --paths p1,p2` | Replace the list for [overlap checks](#file-overlaps). Pass `--paths ""` to clear it. |
 | `staple new <title> --found-in R [--blocks [S]]` | File a review finding. `--found-in R` records the ticket it was found in: `staple show` lists it under that ticket's findings and names R as its found-in ticket. `--blocks` also makes it a blocker of R, in the same write; `--blocks S` blocks S instead (an identifier such as `APP-1`), which must be R's parent, an ancestor or its milestone. A finding is a blocker while it blocks one of those, and a follow-up otherwise. Blocking a finished ticket is refused, naming the open parent or milestone to block instead. |
 | `staple ls` | List open tickets. `--status s1,s2`, `--kind k`, `--assignee A`, `-q text`; `--all` includes finished ones. |
 | `staple show <ref> [--comments-before N]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). |
 | `staple tree [ref]` | Tickets as a tree under their epics. |
 | `staple board` | A kanban board in the terminal. |
 | `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. |
-| `staple attention` | The work waiting on a person, one row each: pending and resubmitted gates, blockers whose owner is a person, tickets in review, pull requests with failing checks on open tickets, open tickets whose pull request merged, tickets made ready because their blockers in other workspaces closed, stopped autopilot runs, live runs whose `staple run drive` process on this machine stopped without detaching, claims silent past `queue.silentClaimMinutes`, [tickets behind a source](#verify-consumers) grouped by revision, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers come first; within a kind the longest waiting comes first. A ready ticket is never listed only because it is in the pickup queue. A blocker's owner counts as a person unless the workspace has only seen that name act as an agent (holding a claim, an attempt or a run, or writing agent comments); members, your `humanName` and gate owners always count. `--hub` covers every workspace; `--json` prints the rows. The web UI's Inbox and the `attention` MCP tool show the same rows. |
-| `staple attention dismiss <ref\|run-id>` | Take a row off the list without acting on it. Only a ticket made ready by closed cross-workspace blockers and a stopped run can be dismissed; the other rows leave when someone acts. |
+| `staple attention` | The work waiting on a person, one row each: pending and resubmitted gates, blockers whose owner is a person, tickets in review, pull requests with failing checks on open tickets, open tickets whose pull request merged, tickets made ready because their blockers in other workspaces closed, stopped autopilot runs, live runs whose `staple run drive` process on this machine stopped without detaching, claims silent past `queue.silentClaimMinutes`, revoked agreements, [file overlaps](#file-overlaps), [tickets behind a source](#verify-consumers) grouped by revision, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers come first; within a kind the longest waiting comes first. A ready ticket is never listed only because it is in the pickup queue. A blocker's owner counts as a person unless the workspace has only seen that name act as an agent (holding a claim, an attempt or a run, or writing agent comments); members, your `humanName` and gate owners always count. `--hub` covers every workspace; `--json` prints the rows. The web UI's Inbox and the `attention` MCP tool show the same rows. |
+| `staple attention dismiss <ref\|run-id>` | Dismiss a row for a ticket made ready by closed cross-workspace blockers, a stopped run or an overlap. |
 | `staple catchup [<ref>] [--all] [--behind N]` | Read-only, zero-network catch-up briefing for one ticket, an epic/parent with its open descendants, or the whole workspace. Reports linked pull-request state (merged, closed without merging, failing checks), local git drift and overlapping files against the default branch, silent claims, worklog standing, unresolved blockers, open `blocks` dependents, signals, and triage posture (`likely_done`, `review_drop`, `needs_reconcile`, `resume`, `fresh`). `--all` includes tickets with no signals in workspace mode; `--behind N` sets the branch-drift threshold (default 5); `--json` matches MCP `catch_up`. |
 | `staple start <ref>` | Claim a ticket and move it to `in_progress`. `checkout` is the same command. A milestone, a plan's horizon included, is refused: it holds work and is never claimed itself. |
 | `staple done <ref> [-m text] [--behind-reason <why>]` | Finish it. Explain why if [still behind a source](#verify-consumers). `cancel` drops it. |
@@ -197,6 +199,11 @@ It reports execution and dependencies. `waitingOn` lists unresolved hard
 blockers and `contracts` lists agreement holds separately. `staple wait`
 rechecks foreign producers even when the consumer workspace is idle.
 
+On `queue next` and `checkout`, read `coordination.guidanceLines` (under
+`next` for the queue). `speculative` names agreed, unfinished producers.
+If agreement is revoked or a producer is cancelled during work, `staple show`
+reports `coordination.agreementRevoked` and the claim stays in place.
+
 ### Producer contracts
 
 With **Cross-workspace coordination** enabled in Labs, a contract lets a
@@ -285,10 +292,40 @@ Guide: [The pickup queue](queue.md).
 | `staple queue add <ref>` | Queue a ticket, an epic or a milestone. `--before R`, `--after R`, `--at N` place it. With `queue.requireEstimate` on, work with no estimate is refused, naming each unestimated ticket (an epic or milestone is judged by its open tickets); a person queues it anyway with `--override -m "<why>"`, recorded as a `queue_estimate_overridden` event with the reason as the entry's note. |
 | `staple queue mv <ref> --at N` | Move an entry. `queue reorder r1,r2,…` sets the whole order. |
 | `staple queue rm <ref>` | Take an entry out. `queue prune` drops the finished ones. |
-| `staple start <ref> --override -m <why>` | Take a ticket out of turn when `queue.policy` is `strict`. Recorded with your reason. |
+| `staple start <ref> --override -m <why>` | With a person's authorisation, take a ticket out of turn or step over an overlap hold. Staple records the reason. |
 
 `--base N` on a queue change refuses it if someone changed the queue since you
 last listed it.
+
+### File overlaps
+
+Use repository-relative paths, directories ending in `/` or globs. Repeat
+`--paths` or separate entries with commas. Quote globs to keep the shell
+from expanding them. Scaffold carries `paths` from a plan row to its ticket.
+
+```bash
+staple new "Check the reset link" --paths 'src/reset/**' --paths test/reset.test.ts
+staple update APP-4 --paths src/reset.ts,test/reset.test.ts
+staple overlaps --json
+```
+
+`staple overlaps` lists live pairs, shared files, unchecked branches and
+decisions. `queue.overlapPolicy` defaults to `warn`. With `hold`, a predicted
+overlap skips the ticket at pickup and [refuses checkout](errors.md#exit-codes)
+with exit 10 (`detail.code` is `overlap_hold`). A checkpoint, `branch` update
+or `attempt heartbeat` can return `overlapWarnings` and `releaseRequested`
+without interrupting work.
+
+Only a person decides. Give the full set of shared files from the
+[overlap](queue.md#file-overlaps) and choose one of these commands.
+
+```bash
+staple overlap defer APP-4 --with APP-3 --files src/reset.ts --person
+staple overlap proceed APP-4 --with APP-3 --files src/reset.ts --person
+```
+
+`defer` asks APP-4's agent to checkpoint and release at the next handoff.
+`proceed` clears the warning for this pair and set of files.
 
 ### Milestones
 
@@ -352,6 +389,7 @@ Guide: [Autopilot runs](runs.md).
 | Command | What it does |
 |---|---|
 | `staple run start --scope <queue\|ref>` | Start one agent working the queue, an epic or a milestone, ticket after ticket. `--max-tickets N`, `--until 4h`, `--ceiling P` (stop at P% of a usage limit). `--instructions <file>` (repeatable) gives the run instructions of its own. |
+| `staple run start --milestone <ref> --ws <ws> [--started-by <name>]` | Start [this workspace's part of a milestone](runs.md#run-a-milestone-across-workspaces). Use a ticket number or `<owner>:<ref>`. `--started-by` records the person starting it. |
 | `staple run continue` | After each ticket: `take` the next (already claimed), `wait`, or `stop`. `--outcome failed --reason R` records a failure. |
 | `staple run status [--all]` | A run, and whether it would stop now and why. |
 | `staple run pause` / `resume` | Hold a run without ending it, then let it go on. |
@@ -368,8 +406,10 @@ take     APP-3 Reset email
   APP-3 is next in issue APP-1 by the pickup queue's order.
 ```
 
-A run over a milestone works toward its goal criteria; `--gate-owner` and
-`--goal-cap` shape it.
+Use `--milestone` in place of `--scope` on `run start` or `run drive`.
+Only the milestone owner checks the goal and accepts `--gate-owner` and
+`--goal-cap`. Other workspaces use scope `milestone-ref`. A cross-workspace
+hold returns `wait` (`waiting_on_others`). An absent workspace is `not_here`.
 
 ## Agent hooks
 

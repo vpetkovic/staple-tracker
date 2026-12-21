@@ -76,9 +76,11 @@ export default function FeatureMatrixBand(): ReactNode {
 
         <div className={styles.bandFoot}>
           <p className={styles.footNote}>
-            Try <strong>{labs.length} features in Labs</strong>.{' '}
-            <Link to="/docs/milestones#track-source-revisions">Track source revisions</Link> to see which tickets
-            fell behind a release. Verify them with evidence and leave completed work closed.{' '}
+            <Link to="/docs/queue#speculative-work">Start speculative work</Link> on an agreed contract.
+            Choose whether to <Link to="/docs/queue#file-overlaps">warn or hold pickup</Link> when files overlap.
+            Follow <Link to="/docs/runs#run-a-milestone-across-workspaces">one milestone across workspaces</Link>.{' '}
+            Try <strong>{labs.length} features in Labs</strong>, including{' '}
+            <Link to="/docs/milestones#track-source-revisions">source tracking and verification</Link>.{' '}
             <strong>{comingNext.length} additions</strong> are in progress.
           </p>
           <Link to="/features" className={styles.ctaBtn}>

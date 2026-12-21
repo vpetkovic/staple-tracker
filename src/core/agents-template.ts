@@ -193,8 +193,8 @@ repository.
    available forecast for the accuracy report. Later estimates change only
    the current plan. \`--clear\` removes the current estimate.
 2. \`staple checkout ${ref}\` — atomic claim, moves it to \`in_progress\`.
-   **A conflict means pick a different task. Never retry the same one.** The
-   claim is already held; retrying just burns turns. (Exit code 4 / \`conflict\`.)
+   **A conflict means pick a different task. Never retry the same one.**
+   A held claim gives exit code 4. A predicted overlap can give exit code 10.
    Record the branch and base commit immediately (see *Branch pointer*).
    **Then show the person what you took:** call the MCP tool \`show_ticket\` with
    the ref, once. Skip it after \`checkout_task\`, which already showed that card,
@@ -211,6 +211,20 @@ repository.
    ran, what passed, what you deliberately left.
 6. \`staple events\` — see what your completion unblocked (\`blockers_resolved\`,
    \`children_complete\`). Return to \`queue next\` only for authorized work.
+
+### Speculative work and shared files
+
+Read \`next.coordination\` on \`next_task\` and \`coordination\` on \`checkout_task\`
+and \`get_task\`. For speculative work, build against the agreed revision.
+The producer is still working. Recheck if the revision changes. If the team
+revokes agreement or cancels the producer, you keep your claim. Check with
+the team before finishing or checkpoint and release at the next handoff.
+
+Declare likely \`paths\` with \`--paths\` on \`staple new\` or \`staple update\`.
+Keep **Files touched** current in the worklog. Check \`overlapWarnings\` at
+pickup and after branch updates, checkpoints and heartbeats. Keep shared
+edits small and record them. Only a person chooses Defer or Proceed anyway.
+On \`releaseRequested\`, checkpoint and release at the next handoff.
 
 ### Tracked sources
 
@@ -331,18 +345,18 @@ are allowed to take, and \`skipped\` tells you why it passed over each row above
 it (\`resolved\`, \`gated\`, \`blocked\`, \`claimed\`). Take that row and you will
 never be refused for order.
 
-**A refusal is an instruction, and none of the three is ever retryable:**
+**A checkout refusal is never retryable.**
 
 | exit | code | what it means | what you do |
 |---|---|---|---|
 | 4 | \`conflict\` | somebody got there first | take a **different** task, now |
 | 9 | \`gated\` | a **person** must act (approval gate above it) | take something from READY; if nothing, say so |
 | 10 | \`out_of_order\` | the plan says something else comes first | take \`detail.expected[0]\` |
+| 10 | \`conflict\` with \`detail.code\` of \`overlap_hold\` | a live claim covers the same files | ask the queue for another task |
 
-Each one names what to take instead. **Stop and take what the refusal names.**
+**Stop and take what the refusal names.** If it names no alternative, ask the queue.
 Do not retry the same ref, do not wait and try again, do not escalate to
-\`--steal-if-stale\` — none of the three clears that way, and all three of them
-are telling you something true about the world rather than reporting a hiccup.
+\`--steal-if-stale\`.
 An \`out_of_order\` in particular is the odd one: the work you asked for is real,
 unclaimed and takeable — just not by you, not yet.
 
@@ -785,8 +799,7 @@ continuing from a stale worklog.
 
 ## Autopilot runs — the tracker says what is next
 
-A person can set you to work a scope ticket after ticket: the whole queue, an
-epic, or a milestone (a goal run over its acceptance criteria). That is a
+A person can set you to work the whole queue, an epic or a milestone. That is a
 **run**, and **the tracker decides whether it goes on, never you.** After every
 ticket you ask one question and do what the answer says:
 
@@ -804,6 +817,12 @@ staple run continue --json      # MCP: continue_run
   \`stopped_by_human\`, …). Stop, and tell the person the reason.
 
 It exits 0 for all three: read \`action\`, not the exit code.
+
+A shared milestone has a separate run in each participating workspace.
+Only the owner checks the goal. A \`milestone-ref\` run takes local work only.
+On \`waiting_on_others\`, take nothing. A workspace marked \`not_here\` may
+still have work. On a resumed take, check \`coordination\` and \`releaseRequested\`
+again before continuing.
 
 A run is worked in one of three ways:
 

@@ -32,10 +32,12 @@ import type { WorkspaceStore } from "./store.js";
 
 /** Shared by agents reading a ticket over MCP and sessions driven through the CLI. */
 export const COORDINATION_GUIDANCE =
-  "When coordination is present, read execution and dependencies separately. " +
-  "The waitingOn list names hard blockers. The contracts list explains agreement holds. " +
-  "Stored gates still apply with coordination off. Follow the queue and checkout decision. " +
+  "Read execution and dependencies separately. Check waitingOn for blockers and contracts for agreement holds. " +
+  "Follow pickup and checkout even with coordination off. " +
   "Never enable the experiment or override a hold on your own. " +
+  "Speculative means agreed but unfinished. Recheck changes. On agreementRevoked (including cancellation), keep your claim and consult the team. " +
+  "Declare paths and update Files touched. On overlapWarnings, limit shared edits and log them. " +
+  "Only a person decides an overlap. A releaseRequested notice overrides the usual rule to keep your claim. Checkpoint and release at the next handoff. " +
   "Check Compatibility and Verification before handoff. Review “Behind” changes. For “May be behind”, wait for a tag. " +
   "Use staple verify <ref> --source <source> --expected <revision> --evidence <proof> or verify_source. " +
   "For unaffected work use --not-affected -m <why>. To close while behind, supply --behind-reason or behind_reason on update_task. " +

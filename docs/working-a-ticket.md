@@ -38,6 +38,12 @@ or dispatching it. Staple saves the original estimate and any available forecast
 at first checkout for [accuracy at completion](budget-and-estimates.md).
 Later edits change only the current plan.
 
+If the likely files are known, declare them before pickup, for example
+`staple update APP-1 --paths src/server/health.ts`. The queue checks for
+[file overlaps](queue.md#file-overlaps) using these paths, the recorded
+branch and the latest worklog. A skipped prediction
+(`no_declared_paths_or_branch`) means there was nothing to compare.
+
 **2. Claim it.** `staple start APP-1` (MCP `checkout_task`) moves the ticket to
 `in_progress` under the agent's name. The claim is atomic: when two agents race for
 one ticket, exactly one gets it.
@@ -46,11 +52,17 @@ one ticket, exactly one gets it.
 claimed ◐  APP-1     in_progress Add a health check endpoint @claude
 ```
 
-The loser is told to move on, and it should take a different ticket, never retry:
+The other agent takes a different ticket without retrying.
 
 ```text
 error(conflict): Checkout refused: status is "in_progress" (held by claude), expected one of todo, backlog, blocked. Pick a different task — do not retry.
 ```
+
+On pickup and checkout, read `coordination.guidanceLines` when present
+(under `next` on `next_task`). **Speculative** means a producer has agreed
+to a contract and is still working on it. Build against the stated revision
+and check again if it changes. The label follows the producer's current
+state. The run brief and the drawer's **For agents** tab carry the guidance.
 
 Right after claiming, the agent records the branch on the ticket and comments where the
 work lives, so the next session can find it: `staple branch APP-1 feat/health-check --base 3f2a1bc`
@@ -127,6 +139,15 @@ Then the agent goes back to step 1.
 
 ## When something gets in the way
 
+- **Agreement revoked.** If the producer withdraws agreement or is cancelled,
+  the claim stays intact. Read `coordination.agreementRevoked` on `get_task`
+  or `continue_run`. Check with the team before finishing or checkpoint and
+  release at the next handoff. Inbox flags the change for a person.
+- **Overlap.** Read `overlapWarnings` at checkout and after a branch update,
+  checkpoint or heartbeat. Keep edits to shared files small and list each
+  path under **Files touched**. The write succeeded. Only a person chooses
+  **Defer** or **Proceed anyway**. On `releaseRequested`, checkpoint and
+  release the ticket at the next handoff.
 - **The ticket turns out to wait on other work.** File or link the blocking ticket
   (`staple blocked-by APP-2 APP-7`), then let the claim go with `staple release APP-2`
   (MCP `release_task`) so the wait reads as blocked, not as work.

@@ -148,6 +148,7 @@ syncs it sees the same value.
 | Key | Values | Default | What it does |
 |---|---|---|---|
 | `queue.policy` | `advisory`, `strict` | `advisory` | Whether the [pickup queue](queue.md) only orders work, or refuses an agent that takes a ticket out of turn |
+| `queue.overlapPolicy` | `warn`, `hold` | `warn` | [File overlaps](queue.md#file-overlaps) at pickup. Warn includes unmerged branches in review. Hold skips work that overlaps a live claim and excludes work in review. Both warn during work and let the write through. |
 | `queue.silentClaimMinutes` | 1 to 10080 | `30` | How long a claim's holder may write nothing and send no attempt heartbeat before `staple attention` lists the claim. It never releases or takes over the claim |
 | `queue.preserveAssignee` | `true`, `false` | `false` | Keep an assigned team or person on checkout and takeover. The worker appears in `checkoutAgent`. An explicit reassignment during work survives release. An unassigned ticket still takes its first worker's name. Existing shared member rules continue to apply. This setting does not restrict who may claim work. |
 | `queue.requireEstimate` | `true`, `false` | `false` | When on, `staple queue add` refuses work with no estimate and names it: a ticket by its own estimate, an epic or milestone by the open tickets it would hand to agents. A person queues it anyway with `--override -m "<why>"` (MCP `override_reason`), which is recorded. The check runs when work is added: entries already queued, and work added later under a queued epic, are not checked |
@@ -164,6 +165,7 @@ staple settings
 kinds.default = task  (default)
 kinds.appearance = {}  (default)
 queue.policy = strict  (workspace)
+queue.overlapPolicy = warn  (default)
 ```
 
 A value outside the list is refused with exit 2 and names the key. Every change is
@@ -173,6 +175,12 @@ are workspace settings too (`labs.<id>`), and only a person changes them.
 
 Statuses and kinds are workspace settings too, with their own commands:
 `staple statuses` and `staple kinds` ([CLI reference](cli.md#set-up-and-diagnose)).
+
+Run `staple settings set queue.overlapPolicy hold` to hold new starts even
+when queue order is advisory. Declare likely files with `--paths` on
+`staple new` or `staple update`. Scaffold copies `paths` from the breakdown
+row and the list syncs with the ticket. The check uses the branches this
+computer can read, so two machines can see different overlaps.
 
 ## Labs: experiments
 

@@ -152,9 +152,45 @@ run stays stopped; start a new one to carry on.
 Work only others can move (a review, another agent's claim, a dependency) makes the
 run wait, not stop.
 
+## Run a milestone across workspaces
+
+Suppose `app` owns APP-11 and it [references SDK-3](milestones.md#reference-work-across-workspaces)
+in `sdk`. Start a run in each workspace you want to work. Each needs its
+own agent session or driver.
+
+```bash
+staple run start --milestone APP-11 --ws app --started-by Mira
+staple run start --milestone app:APP-11 --ws sdk --started-by Mira
+```
+
+`--ws` selects the queue the agent takes work from. `--milestone` names the
+same milestone in both commands. Use it in place of `--scope` on `run start`
+or when starting a run with `run drive`. `--started-by` records the person
+starting the run and defaults to the configured human name. The agent
+still claims tickets under its own name.
+
+- In `sdk`, the scope is `milestone-ref`. The agent takes SDK-3 and any
+  tickets under it in local queue order. When its part is complete, the
+  run can end with `scope_empty`.
+- In `app`, the run works the milestone's local members and waits for open
+  references elsewhere. Only this run checks the goal. Pass `--gate-owner`
+  and `--goal-cap` here.
+
+When the only work left waits on another workspace, agreement, an overlap
+hold or a deferral, `run continue` answers `wait` with `waiting_on_others`.
+The run stays live. An unreadable workspace appears as `not_here` and still
+counts as open. If the owner is already unreadable when you try to start
+the `sdk` run, start is refused with `detail.code` of `not_here`.
+
+In **Autopilot**, expand the milestone to see live runs by stream, including
+runs on an epic in a stream. **Pause all** and **Stop all** apply across
+the group. The **Overlap** panel lists [shared files](queue.md#file-overlaps).
+The run brief names any agreed, unfinished producer. **Tickets taken**
+keeps that snapshot even after the live **Speculative** label clears.
+
 ## Goal runs over a milestone
 
-A run over a [milestone](milestones.md) works toward its goal criteria:
+A run in the [milestone's own workspace](milestones.md) works toward its goal criteria.
 
 ```bash
 staple run start --scope APP-11 --gate-owner VP --goal-cap 5
