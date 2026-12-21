@@ -133,12 +133,12 @@ import {
 } from "./graph-share";
 import { GraphBar, GraphSystemState } from "./GraphToolbar";
 import { GraphKey, EdgeHoverPill, EDGE_KIND_VERBS, legendFacts, keyHasExtra } from "./EdgeLegend";
-import { GraphEdgeList } from "./GraphEdgeList";
+import { End, GraphEdgeList, listEnd } from "./GraphEdgeList";
 import type { CanvasNode } from "./graph-clusters";
 import { EpicPicker } from "./EpicPicker";
 import { frameViewport, workAnchor, zoomLevel, type FrameRect } from "./phone-fit";
 import { nodeTypes, type GraphFlowNode } from "./node-types";
-import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, type CanvasLanes } from "./graph-lanes";
+import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, visibleCheckpointEdges, type CanvasLanes } from "./graph-lanes";
 import { graphState } from "./graph-state";
 import { clearMapReveal, useMapReveal } from "@/lib/map-reveal";
 import { DESK_QUERY, useMediaQuery } from "@/lib/use-media";
@@ -168,19 +168,29 @@ function minimapColor(node: FlowNode): string {
 const NO_IDS: ReadonlySet<string> = new Set();
 
 /** The List alternative's "Verified with" rows on a coordinated milestone's Map: each ticket and the checkpoint it is checked with. */
-function VerifiedWithList({ lanes, present }: { lanes: CanvasLanes; present: ReadonlySet<string> }) {
-  const edges = lanes.checkpointEdges.filter((edge) => present.has(edge.from));
-  if (edges.length === 0) return null;
+function VerifiedWithList({ lanes, edges, nodes, resolved, onOpen, localWorkspace }: {
+  edges: ReturnType<typeof visibleCheckpointEdges>;
+  lanes: CanvasLanes;
+  nodes: readonly CanvasNode[];
+  resolved: (status: string) => boolean;
+  onOpen: (id: string) => void;
+  localWorkspace?: string;
+}) {
+  const byId = new Map(nodes.map(node => [node.id, node]));
   return (
-    <section aria-label="Verified with" className="mt-3" data-graph-verified-list="">
-      <h3 className="m-0 mb-1 text-caption font-medium text-text-tertiary">Verified with</h3>
-      <ul className="m-0 list-none rounded-lg border p-0">
+    <section aria-label="Verified with" data-graph-verified-list="" className="border-t border-border first:border-t-0">
+      <h3 className="px-3 pt-2.5 pb-1 text-caption font-medium text-text-tertiary">Verified with</h3>
+      <ul className="pb-1.5">
         {edges.map((edge) => {
           const checkpoint = lanes.checkpoints.find((candidate) => candidate.position === edge.checkpoint);
           return (
-            <li key={`${edge.from}:${edge.checkpoint}`} className="border-b px-3 py-1.5 text-label last:border-b-0">
-              <span className="font-mono text-caption text-text-tertiary">{edge.from}</span> is verified with checkpoint {checkpoint?.displayPosition ?? edge.checkpoint}
-              {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
+            <li key={`${edge.from}:${edge.checkpoint}`} className="flex min-h-11 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3">
+              <End end={listEnd(byId.get(edge.source)!, resolved)} onOpen={onOpen} localWorkspace={localWorkspace} />
+              <span className="text-caption text-text-tertiary">is verified with</span>
+              <span className="min-w-0 text-body">
+                checkpoint {checkpoint?.displayPosition ?? edge.checkpoint}
+                {checkpoint ? <span className="text-text-secondary">: {checkpoint.text}</span> : null}
+              </span>
             </li>
           );
         })}
@@ -448,12 +458,15 @@ export function GraphCanvas({
   grammar = "legacy",
   classNameFor,
   lanes = null,
+  actions: extraActions,
 }: {
   graph: Graph;
   fullscreenTitle?: string;
   relateSlot?: ReactNode;
   lanesSlot?: ReactNode;
   systemState?: ReactNode;
+  /** Record Map actions also belong to its bar and empty state. */
+  actions?: ReactNode;
   /**
    * Ticket ids the global filter (V4/STA-89) excluded, EXCLUDING resolved work — that is
    * handled by `doneMode` below, which also bridges the edges it hides.
@@ -1135,6 +1148,8 @@ export function GraphCanvas({
     });
   }, [storageKey]);
 
+  const localWorkspace = session.mode === "workspace" ? session.workspaces[0]?.slug : undefined;
+  const verified = useMemo(() => lanes ? visibleCheckpointEdges(lanes, new Set(nodeMap.keys())) : [], [lanes, nodeMap]);
   const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>((_, node) => {
     if (!isLaneLayer(node) && node.type !== "container") actions.current.select(node.id);
   }, []);
@@ -1449,12 +1464,21 @@ export function GraphCanvas({
           minimapOpen={miniOpen} onToggleMinimap={() => setMiniOverride(!miniOpen)} showMinimapToggle={!compact}
           onAutoArrange={ticket || lanes ? undefined : autoArrange} onCopyLink={tasks ? copyLink : undefined}
           copied={copied} onExport={(format) => void exportView(format)} epicsSlot={epicsSlot}
-          relateSlot={relateSlot} lanesSlot={lanesSlot} disabled={!!systemState} />
+          relateSlot={relateSlot ?? extraActions} lanesSlot={lanesSlot} disabled={!!systemState} />
         <span aria-live="polite" className="sr-only">{announced ? `${selection?.id === announced.id ? "Selected" : "Focused"} ${announced.id}, ${announced.title}` : ""}</span>
         {message ? <div className="staple-graph-stage flex items-center justify-center">{message}</div> : (asList ? (
           <div className="min-h-0 flex-1 overflow-auto">
-            <GraphEdgeList nodes={nodes} links={links} resolved={(status) => isResolved(status as IssueStatus)} onOpen={open} />
-            {lanes ? <VerifiedWithList lanes={lanes} present={new Set(nodeMap.keys())} /> : null}
+            <GraphEdgeList
+              nodes={nodes}
+              links={links}
+              resolved={(status) => isResolved(status as IssueStatus)}
+              onOpen={open}
+              localWorkspace={localWorkspace}
+              className={tasks ? undefined : "flex-none overflow-visible"}
+              footer={lanes && verified.length > 0 ? (
+                <VerifiedWithList lanes={lanes} edges={verified} nodes={nodes} resolved={(status) => isResolved(status as IssueStatus)} onOpen={open} localWorkspace={localWorkspace} />
+              ) : null}
+            />
           </div>
         ) : (
           <div className="staple-graph-body">

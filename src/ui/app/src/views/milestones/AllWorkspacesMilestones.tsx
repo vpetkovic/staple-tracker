@@ -5,9 +5,9 @@
  * revision live in one store — so editing one needs that workspace. Reading them does not.
  * This page is the Milestones outline, read-only: per workspace with milestones, a heading
  * strip with its name and counts, its open milestones drawn as the outline's section headers,
- * then its own Finished line. Workspaces with none are left out. Each header is one control:
- * opening it is the moment the page switches to that workspace, landing on the milestone's
- * section — the same place the row's milestone marker takes you. Every milestone is listed,
+ * then its own Finished line. Workspaces with none are left out. Each header opens the
+ * milestone page in the unified workflow. In the classic workflow it switches workspace
+ * and lands on the milestone's section. Every milestone is listed,
  * whatever the header's Done toggle says, as on one workspace's page.
  *
  * MILESTONES NOT TURNED ON. A workspace whose vocabulary has no `milestone` kind cannot hold
@@ -20,6 +20,8 @@ import { useCallback, useId, useMemo, useState, type KeyboardEvent } from "react
 import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
 import { AuthError, getMilestones, getQueue, getQueues } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { openRecordPage } from "@/lib/record-page";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { openMilestoneIn } from "./open-milestone";
 import { openSettings } from "@/lib/shell-events";
 import type { EffectiveQueueRow, MilestoneListRow, QueueView, WorkspaceRef } from "@/lib/types";
@@ -118,7 +120,8 @@ export function AllWorkspacesMilestones({
   );
   const resource = useResource(load, [slugs, session.version], onAuthError);
   const all = useMemo(() => (resource.data ? groupAllMilestones(resource.data) : null), [resource.data]);
-  const open = (workspace: string, ref: string) => openMilestoneIn(session, workspace, ref);
+  const open = (workspace: string, ref: string) =>
+    unifiedWorkflowOn(session.labs) ? openRecordPage(session, workspace, ref) : openMilestoneIn(session, workspace, ref);
   const counts = useMemo(() => {
     if (!all) return null;
     let openCount = 0;

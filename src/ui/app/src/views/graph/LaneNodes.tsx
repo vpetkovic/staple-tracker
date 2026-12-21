@@ -1,7 +1,7 @@
 /**
  * A coordinated milestone's Map (graph-lanes.ts): a stream's lane, drawn behind its nodes as a
  * band with its 112px label column, and a checkpoint, a pill in the Checkpoints column that
- * "verified with" edges end on. Neither is a ticket: neither opens, drags or takes a selection.
+ * "verified with" edges end on. A milestone pill opens its checkpoint without selecting a ticket.
  *
  * STA-789: bands use the epic boxes' two opaque tints (graph.css §5), the label column stays
  * pinned at the canvas's left edge while the band runs off it, and a checkpoint pill takes the
@@ -9,7 +9,8 @@
  */
 import { Handle, Position, useStore, type Node, type NodeProps, type ReactFlowState } from "@xyflow/react";
 import { Goal } from "lucide-react";
-import { memo, useCallback } from "react";
+import { memo, useCallback, useContext } from "react";
+import { MilestoneMap } from "./MilestoneMap";
 import { cn } from "@/lib/utils";
 import type { GraphNodePresentation } from "./graph-contract";
 import { LANE_LABEL_W, type CheckpointPillData, type ColumnHeadingData, type LaneLabelData } from "./graph-lanes";
@@ -61,9 +62,13 @@ export const LaneNode = memo(function LaneNode({ data, width, positionAbsoluteX 
 });
 
 export const CheckpointNode = memo(function CheckpointNode({ data }: NodeProps<CheckpointFlowNode>) {
-  return (
-    <div
-      className="staple-rf-node staple-checkpoint-pill w-44 text-label"
+  const map = useContext(MilestoneMap);
+  const Tag = map ? "button" : "div";
+  const pill = (
+    <Tag
+      type={map ? "button" : undefined}
+      onClick={(event) => event.stopPropagation()}
+      className="nodrag staple-rf-node staple-checkpoint-pill w-44 text-label"
       title={data.text}
       aria-label={`Checkpoint ${data.position}: ${data.text}, ${data.status === "met" ? "met" : data.status === "reverify" ? "to verify again" : "not met"}`}
       data-graph-checkpoint={data.position}
@@ -80,6 +85,7 @@ export const CheckpointNode = memo(function CheckpointNode({ data }: NodeProps<C
       />
       <span className="shrink-0 text-caption text-text-tertiary tabular-nums">{data.position}</span>
       <span className="min-w-0 truncate">{data.text}</span>
-    </div>
+    </Tag>
   );
+  return map ? map.checkpoint(data, pill) : pill;
 });

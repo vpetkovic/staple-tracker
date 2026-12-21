@@ -342,3 +342,16 @@ describe("run continue, driven through the CLI as a driver loop drives it", () =
     }
   }, 120_000);
 });
+
+it("accepts a virtual scope on CLI and MCP and validates independent drain overrides", async () => {
+  expect((await cli("run", "start", "--scope", "queue", "--followup-cap", "0")).status).toBe(2);
+  expect((await cli("run", "status", "--followups", "park")).status).toBe(2);
+  const virtual = await cliAs("virtual", "run", "start", "--scope", "follow-ups");
+  expect(virtual.json.scope).toEqual({ kind: "follow_ups" });
+  expect(await tool("run_status", { run_id: virtual.json.id })).toMatchObject({ runs: [{ run: { scope: { kind: "follow_ups" } } }] });
+  const { epic: scope } = await epicWith("Scoped overrides", 1);
+  const local = await cliAs("local", "run", "start", "--scope", scope, "--followups", "drain_high", "--followup-cap", "0");
+  expect(local.json.followUps).toEqual({ policy: "drain_high", cap: 0, drained: [] });
+  expect((await tool("start_run", { scope, followups: "drain_all", followup_cap: 2 })).followUps)
+    .toEqual({ policy: "drain_all", cap: 2, drained: [] });
+});

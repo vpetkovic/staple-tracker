@@ -1,8 +1,10 @@
+import { referenceCandidate } from "../core/workspace-tickets.js";
+import { milestonePage } from "../core/coordination/milestone-page.js";
+import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
 import { editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
-import { startGateSql } from "../core/coordination/gates.js";
 import { agentCoordination, ticketCoordination } from "../core/coordination/resolver.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
@@ -991,6 +993,11 @@ export function startUiServer(options: UiOptions): UiHandle {
     return new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]));
   }
 
+  function milestoneDetail(handle: StoreHandle, ref: string) {
+    const view = handle.store.milestones().get(ref);
+    return unifiedWorkflowOn() ? milestonePage(handle.store, view, pageRelations(handle.store, coordinationReaders(), milestoneWork([handle.store], view.milestone.id))) : view;
+  }
+
   function openStoreMap(): Map<string, WorkspaceStore> {
     const map = new Map<string, WorkspaceStore>();
     for (const h of stores.values()) map.set(h.slug, h.store);
@@ -1266,6 +1273,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         pickup: params.get("pickup") === "1" ? handle.store.members() : null,
       }),
       policy: queuePolicyOf(handle),
+      followUps: handle.store.getSetting("queue.followUps"),
     };
   }
 
@@ -1532,6 +1540,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     liveRunIds: string[];
     repositoryId: string | null;
     producerIds: string[];
+    hasMilestoneWork: boolean;
   }
   const fpCache = new Map<string, WorkspaceFpCache>();
 
@@ -1574,8 +1583,14 @@ export function startUiServer(options: UiOptions): UiHandle {
       hasStarted,
       liveRunIds,
       repositoryId,
+      hasMilestoneWork: !options.hub && !!h.store.stmt(
+        `SELECT 1 FROM milestone_members UNION ALL SELECT 1 FROM plan_members
+         UNION ALL SELECT 1 FROM milestone_refs LIMIT 1`,
+      ).get(),
       producerIds: options.hub ? [] : (h.store.stmt(
-        `SELECT DISTINCT other_repository_id AS id FROM foreign_relations WHERE type IN ${startGateSql}`,
+        `SELECT other_repository_id AS id FROM foreign_relations
+         UNION SELECT repository_id FROM milestone_refs
+         UNION SELECT repository_id FROM milestone_checkpoint_links`,
       ).all() as { id: string }[]).map(row => row.id),
     };
     fpCache.set(h.dbPath, entry);
@@ -1601,7 +1616,9 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (!pollHub && !existsSync(path)) return "";
       pollHub ??= Hub.openReadOnly();
       const version = dataVersion(pollHub.db);
-      const external = consumer ? producers.fingerprint(pollHub.db, consumer.slug, fpCache.get(consumer.dbPath)?.producerIds ?? []) : "";
+      const entry = consumer && fpCache.get(consumer.dbPath);
+      const external = consumer && entry ? producers.fingerprint(pollHub.db, consumer.slug, entry.producerIds,
+        entry.hasMilestoneWork && unifiedWorkflowOn()) : "";
       return `|h${version}:${external}`;
     } catch {
       closePollHub();
@@ -1667,7 +1684,7 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   function runEntry(h: StoreHandle, status: RunStatus): Record<string, unknown> {
     const { scope } = status.run;
-    const scopeProgress = scope.kind === "queue" ? null : h.store.queue().scopeProgress(scope.issueId);
+    const scopeProgress = "issueId" in scope ? h.store.queue().scopeProgress(scope.issueId) : null;
     const ticket = status.run.tickets.find(t => t.outcome === null);
     const agentSession = ticket ? taskSession(h.store, ticket.issueId, status.run.id) : undefined;
     return { workspace: h.slug, ...status, ...runReferences(h.store, status), scopeProgress, agentSession };
@@ -1775,7 +1792,7 @@ export function startUiServer(options: UiOptions): UiHandle {
        * `childrenQueued`; `/api/agent-context` stays pinned to get_task.
        */
       milestone: orNull(() => milestones.effectiveMilestone(context.issue.id)),
-      milestonePlan: context.issue.kind === MILESTONE_KIND ? orNull(() => milestones.get(context.issue.id)) : null,
+      milestonePlan: context.issue.kind === MILESTONE_KIND ? orNull(() => milestoneDetail(handle, context.issue.id)) : null,
       ...planDetail(handle, context.issue.id),
     };
     });
@@ -5090,6 +5107,16 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
+      // Standalone lists stay local. The picker may look up a specific
+      // registered ticket without exposing its full detail or workspace feed.
+      if (url.pathname === "/api/milestone-candidate") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        store.assertLabFlag("coordination");
+        const candidate = unifiedWorkflowOn() && referenceCandidate(store, url.searchParams.get("ref") ?? "");
+        json(res, 200, candidate ? { workspace: candidate.workspace, issue: candidate.issue } : null);
+        return;
+      }
+
       if (url.pathname === "/api/issues") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const assignee = url.searchParams.get("assignee") ?? undefined;
@@ -5574,8 +5601,18 @@ export function startUiServer(options: UiOptions): UiHandle {
         if (root && unifiedWorkflowOn()) {
           const handle = handleFor(url.searchParams.get("ws") ?? undefined);
           const facts = scopeFactsOf(handle.store, handle.slug, root);
-          const full = options.hub ? (allHandles(), sharedHub().graph(openStoreMap())) : workspaceGraph(handle);
-          json(res, 200, scopeGraph(full, facts));
+          // The typed index already has the nodes and local blockers. Only
+          // legacy hub links live outside it. Keep the older graph as a
+          // fallback for workspaces without a readable portable identity.
+          const index = pageRelations(handle.store, coordinationReaders());
+          const legacy = options.hub && (index.incomplete || index.repos.size < openListed().length);
+          const full = legacy ? sharedHub().graph(openStoreMap()) : {
+            nodes: [],
+            edges: options.hub ? sharedHub().listCrossLinks().map(link => ({
+              from: link.blockerIdentifier, to: link.blockedIdentifier, cross: true,
+            })) : [],
+          };
+          json(res, 200, scopeGraph(full, facts, index));
           return;
         }
         if (options.hub) {
@@ -6357,7 +6394,7 @@ export function startUiServer(options: UiOptions): UiHandle {
             .statuses({ all: true })
             .filter(({ run }) => scopeId === null
               ? LIVE_RUN_STATES.includes(run.state) || ended++ < limit
-              : run.scope.kind !== "queue" && run.scope.issueId === scopeId)
+              : "issueId" in run.scope && run.scope.issueId === scopeId)
             .map((status) => runEntry(h, status)));
         });
         out.sort((a, b) => String((b.run as { startedAt: string }).startedAt).localeCompare(String((a.run as { startedAt: string }).startedAt)));
@@ -6412,7 +6449,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         const body = await readBody(req);
         const handle = handleFor((body.ws as string) || undefined);
         const target = typeof body.target === "string" ? body.target : "";
-        json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body)) });
+        json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug }) });
         return;
       }
 
@@ -6663,7 +6700,14 @@ export function startUiServer(options: UiOptions): UiHandle {
          * Off, it lists what it always did. Read once per request.
          */
         const unified = unifiedWorkflowOn();
-        const listed = (h: StoreHandle) => h.store.milestones().list({ all, ...(unified ? { horizons: false } : {}) });
+        let index: ReturnType<typeof pageRelations> | undefined;
+        const listed = (h: StoreHandle) => {
+          const rows = h.store.milestones().list({ all, ...(unified ? { horizons: false } : {}) });
+          if (!unified || !rows.length) return rows;
+          const facts = index ??= pageRelations(h.store, coordinationReaders(),
+            milestoneWork(options.hub && !wanted ? allHandles().map(handle => handle.store) : [h.store]));
+          return rows.map(row => milestonePage(h.store, row, facts));
+        };
         if (options.hub && !wanted) {
           // Every workspace, as /api/issues and /api/projects read them. One without the
           // milestone kind has no milestones: it contributes nothing rather than refusing the hub.
@@ -6682,7 +6726,7 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/milestone") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, handle.store.milestones().get(url.searchParams.get("ref") ?? ""));
+        json(res, 200, milestoneDetail(handle, url.searchParams.get("ref") ?? ""));
         return;
       }
 
@@ -6803,6 +6847,11 @@ export function startUiServer(options: UiOptions): UiHandle {
             ));
             break;
           case "/api/milestone/add":
+            if (body.picks !== undefined) {
+              payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>
+                milestones.addReferences(body.milestone as string, body.picks, baseRevision, actor));
+              break;
+            }
             payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.addMember(
               body.milestone as string,
               ref,
@@ -6963,8 +7012,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         // What `next` is worked under, as MCP next_task and `queue next --json` answer it, and
         // with planning on the plan steps of the horizons it concerns.
         const instructions = next ? handle.store.instructions(next.issueId) : [];
-        const planSteps = handle.store.plan().pickupPlanSteps({ scope: scope?.issueId ?? null, next: next?.issueId ?? null });
-        const steps = planSteps === undefined ? {} : { planSteps };
+        const steps = handle.store.queue().pickupSteps(scope, next?.issueId ?? null);
         json(res, 200, scope ? { revision, scope, next, skipped, instructions, ...steps } : { revision, next, skipped, instructions, ...steps });
         return;
       }
@@ -6993,6 +7041,7 @@ export function startUiServer(options: UiOptions): UiHandle {
             bodyActor(body),
           ),
           policy: queuePolicyOf(handle),
+          followUps: handle.store.getSetting("queue.followUps"),
         });
         return;
       }

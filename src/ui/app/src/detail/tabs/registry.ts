@@ -207,7 +207,7 @@ export const PAGE_TABS: readonly PageTabDefinition[] = [
   { id: "overview", label: "Overview", component: FeatureOverview, records: ["feature", "idea"] },
   { id: "plan", label: "Plan", from: "plan", records: ["feature", "idea"], available: (detail) => planRecordOf(detail) !== null },
   { id: "work", label: "Work", component: FeatureWork, records: ["feature", "idea"] },
-  { id: "work", label: "Work", component: MilestoneWorkTab, records: ["milestone"], count: (detail) => detail.milestonePlan?.members.length || null },
+  { id: "work", label: "Work", component: MilestoneWorkTab, records: ["milestone"], count: (detail) => (detail.milestonePlan?.members.length ?? 0) + (detail.milestonePlan?.references?.length ?? 0) || null },
   { id: "map", label: "Map", from: "map", records: ["feature", "idea", "milestone"] },
   { id: "readiness", label: "Readiness", component: MilestoneReadinessTab, records: ["milestone"], available: milestoneReadiness },
   { id: "timeline", label: "Timeline", component: FeatureTimeline, records: ["feature", "idea"] },

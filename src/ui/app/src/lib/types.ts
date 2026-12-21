@@ -599,6 +599,9 @@ export interface BlockingChild {
 }
 
 export interface InboxIssue extends Issue {
+  band?: EffectiveQueueRow["band"] | null;
+  followUp?: EffectiveQueueRow["followUp"];
+  ridesWith?: string | null;
   unresolvedBlockers: string[];
   claim: ClaimActivity | null;
   /**
@@ -1460,6 +1463,7 @@ export interface AgentContext {
 
 /** GET /api/graph */
 export interface GraphNode {
+  usedBy?: number;
   id: string;
   workspace: string;
   title: string;
@@ -1510,8 +1514,7 @@ export interface GraphNode {
 
 /**
  * What an edge holds, in the graph grammar: Blocks (solid), Contract (solid with a revision pill),
- * Verified with (dashed, ending on a checkpoint), May affect (dotted). Only `blocks` is stored
- * today; an edge without a kind is a Blocks edge.
+ * Verified with (dashed, ending on a checkpoint), May affect (dotted). An edge without a kind is Blocks.
  */
 export type GraphEdgeKind = "blocks" | "contract" | "verified" | "affects";
 
@@ -1534,6 +1537,8 @@ export interface Graph {
 
 /** GET /api/graph?root=<ref>: one record's graph, and what its scope is. */
 export interface ScopedGraph extends Graph {
+  checkpoints?: Array<{ position: number; text: string; status: "met" | "reverify" | "unmet" }>;
+  checkpointEdges?: Array<CheckpointEdge & { kind: "verified" }>;
   scope: { root: string; workspace: string; kind: "feature" | "milestone" | "ticket"; title: string };
 }
 
@@ -1754,6 +1759,8 @@ export interface CheckpointLink {
 }
 
 export interface MilestoneView {
+  references?: import("../../../../core/milestone-references.js").MilestoneReference[];
+  streams?: import("../../../../core/milestone-references.js").MilestoneStream[];
   checkpointLinks?: CheckpointLink[];
   milestone: MilestoneSummary;
   progress: MilestoneProgress;
@@ -1768,7 +1775,7 @@ export interface MilestoneView {
   remaining: MilestoneRemaining;
   /**
    * What the coordination layer knows about the milestone: its named streams, the sources its
-   * work tracks and the checkpoints work is verified with. No producer sends it yet; absent or
+   * work tracks and the checkpoints work is verified with. When absent or
    * empty, the milestone page shows none of the coordinated parts (DESIGN-SPEC §7.2).
    */
   coordination?: MilestoneCoordination;
@@ -1776,6 +1783,9 @@ export interface MilestoneView {
 
 /** The coordination layer's facts about a milestone (`MilestoneView.coordination`). Every part is optional. */
 export interface MilestoneCoordination {
+  workspaces?: string[];
+  shows?: Record<"workspacesLine" | "streams" | "sources" | "readiness" | "checkpointsColumn" | "behind", boolean>;
+  tickets?: Array<{ workspace: string; identifier: string; category: StatusCategory | null; waitsOn: string[]; needsAgreement: boolean }>;
   /** Lanes a person named: a workspace or an epic each, with the members that run in it. */
   streams?: MilestoneStream[];
   /** Sources the milestone's work tracks: what moved, and the revision each consumer was verified at. */
@@ -1800,14 +1810,19 @@ export interface TrackedSource {
   /** What the source is: "Equipment vocabulary". */
   name: string;
   /** The ticket that produces it, and where. */
-  producer: { ref: string; workspace: string; title: string };
+  producer: { issueId?: string; ref: string; workspace: string; title: string };
   /** The source's revision now ("r2"), and the day it moved there. */
-  revision: string;
-  revisedAt: string | null;
+  revision?: string;
+  revisedAt?: string | null;
+  agreement?: ProducerView["state"] | "unavailable";
+  usedBy?: number;
+  incomplete?: boolean;
   consumers: SourceConsumer[];
 }
 
 export interface SourceConsumer {
+  issueId?: string;
+  outside?: boolean;
   ref: string;
   workspace: string;
   title: string;
@@ -1983,6 +1998,19 @@ export interface QueueEntry {
 }
 
 export interface EffectiveQueueRow {
+  /**
+   * Which part of the order the row is in: the plan (`unqueued: false`), the follow-up band (only
+   * under `queue.followUps = band`), or the rest of the open work. Absent from an older server.
+   */
+  band?: "plan" | "follow_up" | "unqueued";
+  /** A detached finding: where it was found, its priority, proximity and age. Null otherwise. */
+  followUp?: import("../../../../core/queue-store.js").EffectiveQueueRow["followUp"];
+  /** A finding riding ahead of the work it blocks: that work's identifier. Null otherwise. */
+  ridesWith?: string | null;
+  /** The issue id the rider is placed before: its plan entry's, else the blocked row's. */
+  ridesBefore?: string | null;
+  /** The plan entry (issue id) the rider sits above, when the work it blocks is planned. */
+  ridesBeforeEntry?: string | null;
   issueId: string;
   identifier: string;
   title: string;
@@ -2024,9 +2052,12 @@ export interface QueueView {
   replayed?: boolean;
   /** The workspace's `queue.policy`: under `strict` a later row cannot be claimed. */
   policy?: QueuePolicy;
+  /** The workspace's `queue.followUps`: `band` gives detached findings their own band after the plan. */
+  followUps?: FollowUpPickup;
 }
 
 export type QueuePolicy = "advisory" | "strict";
+export type FollowUpPickup = import("../../../../core/follow-ups.js").FollowUpPickup;
 
 /** `GET /api/queues`: every workspace's plan, one section each, and the ones that could not be read. */
 export interface HubQueues {
@@ -2036,6 +2067,7 @@ export interface HubQueues {
 
 /** `GET /api/queue/next`: the one row an agent should take, and what it stepped over. */
 export interface QueueNext {
+  scope?: import("../../../../core/queue-store.js").QueueScope;
   revision: number;
   next: EffectiveQueueRow | null;
   skipped: EffectiveQueueRow[];
@@ -3686,6 +3718,7 @@ export type RunWaitReason = (typeof RUN_WAIT_REASONS)[number];
 
 export type RunScope =
   | { kind: "queue" }
+  | { kind: "follow_ups" }
   | { kind: "issue" | "milestone"; issueId: string; identifier: string | null };
 
 export interface RunTicket {
@@ -3725,6 +3758,7 @@ export interface RunGoal {
 export type RunGoalChildPurpose = "goal_check" | "follow_up";
 
 export interface Run {
+  followUps?: import("../../../../core/run-store.js").Run["followUps"];
   id: string;
   actor: string;
   scope: RunScope;
@@ -3761,6 +3795,8 @@ export type RunDecision =
   | { stop: true; reason: RunStopReason; state: "stopped" | "completed"; detail: Record<string, unknown>; message: string };
 
 export interface RunFacts {
+  followUps?: import("../../../../core/run-store.js").RunFacts["followUps"];
+  drainable?: import("../../../../core/run-store.js").RunFacts["drainable"];
   now: string;
   workable: Array<{ issueId: string; identifier: string; held: boolean }>;
   waiting: Array<{ issueId: string; identifier: string; eligibility: string; reason: string | null }>;

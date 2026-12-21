@@ -176,3 +176,21 @@ describe("a finding across devices", () => {
     converged(a, b, fresh);
   }, 60_000);
 });
+
+it("replicates all five person settings and detached order without machine-local run overrides", async () => {
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  await sync(a, b);
+  a.use();
+  const settings = { followUps: "band", followUpRuns: "drain_high", followUpRunCap: 0, followUpUrgentAttention: false, followUpStaleDays: 0 };
+  for (const [name, value] of Object.entries(settings)) a.store.setSetting(`queue.${name}`, value, "person", { via: "cli" });
+  const epic = a.store.createIssue({ title: "Epic", kind: "epic" });
+  const origin = a.store.createIssue({ title: "Origin", parent: epic.id });
+  const finding = a.store.createIssue({ title: "Follow-up", foundIn: origin.id });
+  a.store.runs().start({ actor: "worker", scope: epic.id, followUps: "drain_all", followUpCap: 5 });
+  await sync(a, b);
+  for (const [name, value] of Object.entries(settings)) expect(b.store.getSetting(`queue.${name}`)).toBe(value);
+  expect(b.store.queue().effectiveQueue().next).toMatchObject({ issueId: finding.id, band: "follow_up" });
+  expect(b.db.prepare("SELECT key FROM meta WHERE key LIKE 'run_follow_ups:%'").all()).toEqual([]);
+});

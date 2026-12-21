@@ -13,6 +13,7 @@ import {
   type EvidenceItem,
   type MemberPlan,
 } from "../src/core/milestone-goal.js";
+import { takeReason } from "../src/core/run-hook.js";
 import { buildBrief } from "../src/core/run-brief.js";
 import { RunStore, type ContinueAnswer } from "../src/core/run-store.js";
 import { WorkspaceStore } from "../src/core/store.js";
@@ -84,6 +85,8 @@ describe("evidence and verdicts", () => {
     expect(parseEvidence(" tst-12 ")).toEqual({ kind: "ticket", value: "tst-12", ref: "TST-12", document: null });
     expect(parseEvidence("TST-12:plan")).toEqual({ kind: "document", value: "TST-12:plan", ref: "TST-12", document: "plan" });
     expect(parseEvidence("the README says so")).toMatchObject({ kind: "text", ref: null });
+    expect(parseEvidence("iOS-17")).toMatchObject({ kind: "ticket", ref: "IOS-17" });
+    expect(parseEvidence("Tested on iOS-17")).toMatchObject({ kind: "text", ref: null });
   });
 
   const mark = (over: Partial<CriterionMark> = {}): CriterionMark => ({
@@ -258,13 +261,29 @@ describe("milestone criterion: judging one criterion", () => {
     expect(view.goal.criteria[0]!.evidence[0]).toMatchObject({ holds: false, lapsed: true });
   });
 
+  it("refuses foreign evidence without a repository identity before it can count as a note", () => {
+    const { m } = goalMilestone();
+    store.setSetting("labs.coordination", true, "vp", { via: "settings" });
+    const ms = store.milestones();
+    const before = ms.markCriterion(m, 1, { verdict: "unmet", note: "Still waiting" }, BOT);
+    for (const ref of ["SDK-3+1", "SDK-3"]) {
+      const error = refused(() => ms.markCriterion(m, 1, { verdict: "met", evidence: [ref] }, BOT), "validation");
+      expect(error.message).toContain("repository identity");
+      expect(ms.get(m).goal.criteria[0]).toEqual(before.goal.criteria[0]);
+    }
+  });
+
   it("cites a document by ticket:key and refuses what it cannot find", () => {
     const { m, a } = goalMilestone();
     store.putDocument(a, "plan", "the plan", { author: BOT });
     expect(store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [`${a}:plan`] }, BOT).goal.criteria[1]).toMatchObject({ verdict: "met" });
     expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [`${a}:nope`] }, BOT), "not_found").message).toContain('no document "nope"');
     expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["TST-999"] }, BOT), "not_found").message).toContain("TST-999");
-    expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["ZZZ-1"] }, BOT), "validation").message).toContain("ZZZ");
+    expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: ["ZZZ-1:plan"] }, BOT), "validation").message).toContain("ZZZ");
+    for (const ref of ["ZZZ-1", "ZZZ-1+2"]) {
+      expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [ref] }, BOT), "feature_off").detail)
+        .toMatchObject({ flag: "coordination", ws: "test" });
+    }
   });
 
   it("refuses a met verdict without evidence, a position out of range, a milestone without criteria, and a follow-up without a goal run", () => {
@@ -615,5 +634,42 @@ describe("where a stored mark reads", () => {
     expect(read(["B", "C", "D"], [mark(2, "C", "t2"), mark(3, "C", "t1")])).toEqual({ placed: { 2: "C@t2" }, superseded: ["C@t1"], cleared: [] });
     // Two criteria with the same words keep a mark each.
     expect(read(["X", "X"], [mark(1, "X", "t1"), mark(2, "X", "t2")])).toEqual({ placed: { 1: "X@t1", 2: "X@t2" }, superseded: [], cleared: [] });
+  });
+});
+
+describe("detached findings during a goal run", () => {
+  it.each(["goal_met", "goal_check", "goal_children"])("preserves %s before optional work", mode => {
+    const { m, a, b } = goalMilestone(mode === "goal_met" ? [] : ["Check evidence"]);
+    const finding = issue("Detached finding", { foundIn: a });
+    runs.start({ actor: BOT, scope: m, followUps: "drain_all", goalChildCap: mode === "goal_children" ? 0 : 1 });
+    for (const ref of [a, b]) store.updateIssue(ref, { status: "done" });
+    const answer = cont();
+    if (mode === "goal_check") expect(answer).toMatchObject({ action: "take", title: "Goal check: October" });
+    else expect(answer).toMatchObject({
+      reason: mode === "goal_met" ? "goal_met" : "budget",
+      detail: { followUps: { parked: [{ identifier: finding }] }, ...(mode === "goal_children" ? { budget: mode } : {}) },
+    });
+    expect(store.getIssue(finding).checkoutAgent).toBeNull();
+  });
+
+  it("fills a wait without using the goal cap or adding membership", () => {
+    const { m, a, b } = goalMilestone();
+    const f = issue("Optional while waiting", { foundIn: a });
+    store.checkoutIssue(a, "peer");
+    store.checkoutIssue(b, "peer");
+    runs.start({ actor: BOT, scope: m, followUps: "drain_all", goalChildCap: 0 });
+    const answer = cont();
+    expect(answer).toMatchObject({ action: "take", ref: f, followUp: { foundIn: a }, goal: { children: { created: 0 } } });
+    if (answer.action !== "take") throw new Error("expected a drain");
+    const brief = buildBrief({
+      ref: answer.ref, title: answer.title, workspace: "/w", db: "/w/db", runId: answer.run.id,
+      actor: BOT, finish: "in_review", instructions: null, goal: answer.goal, followUp: answer.followUp,
+    });
+    for (const text of [brief, takeReason({ answer, db: "/w/db" })]) {
+      expect(text.split(`Follow-up from ${a}`)).toHaveLength(2);
+      expect(text).not.toContain("staple milestone criterion");
+      expect(text).toContain(`--found-in ${f}`);
+    }
+    expect(store.queue().scopeMembership(m).contains(store.getIssue(f).id)).toBe(false);
   });
 });

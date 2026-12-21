@@ -43,6 +43,7 @@
  * (STA-168) adds. Registering is the whole of this module's part: it defines,
  * persists and exposes the value on every surface; it enforces nothing.
  */
+import { FOLLOW_UP_PICKUPS, FOLLOW_UP_RUN_CAP_MAX, FOLLOW_UP_RUN_POLICIES } from "./follow-ups.js";
 import { StapleError, VOCABULARY_ID_PATTERN, DEFAULT_ISSUE_KIND } from "./types.js";
 import { kindAppearanceMapProblem, type KindAppearanceMap } from "./kind-appearance.js";
 import { mappingProblem } from "./integrations/mapping-format.js";
@@ -407,6 +408,86 @@ const definitions: SettingDefinition[] = [
       description: "Keep the assigned team or person when someone else takes the ticket. The claim shows who is working on it.",
       control: "toggle",
       order: 35,
+    },
+  },
+  {
+    key: "queue.followUps",
+    category: "queue",
+    scope: "workspace",
+    schema: { type: "enum", values: FOLLOW_UP_PICKUPS },
+    default: "off",
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: {
+      label: "Follow-up pickup",
+      description: "Place detached findings after the plan, ordered by priority, proximity and age. Off keeps them in ordinary pickup order.",
+      control: "select",
+      order: 40,
+    },
+  },
+  {
+    key: "queue.followUpRuns",
+    category: "queue",
+    scope: "workspace",
+    schema: { type: "enum", values: FOLLOW_UP_RUN_POLICIES },
+    default: "park",
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: {
+      label: "Follow-ups in scoped runs",
+      description: "Park detached findings, take high and critical ones, or take all when a scoped run has no primary work available.",
+      control: "select",
+      order: 41,
+    },
+  },
+  {
+    key: "queue.followUpRunCap",
+    category: "queue",
+    scope: "workspace",
+    schema: { type: "integer", min: 0, max: FOLLOW_UP_RUN_CAP_MAX },
+    default: 3,
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: {
+      label: "Follow-ups per run",
+      description: "Maximum distinct optional follow-ups a scoped run may take. Zero prevents new takes.",
+      control: "number",
+      order: 42,
+    },
+  },
+  {
+    key: "queue.followUpUrgentAttention",
+    category: "queue",
+    scope: "workspace",
+    schema: { type: "boolean" },
+    default: true,
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: {
+      label: "Urgent follow-up attention",
+      description: "Show eligible critical and high priority follow-ups in Attention.",
+      control: "toggle",
+      order: 43,
+    },
+  },
+  {
+    key: "queue.followUpStaleDays",
+    category: "queue",
+    scope: "workspace",
+    schema: { type: "integer", min: 0, max: 365 },
+    default: 14,
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: {
+      label: "Stale follow-up age (days)",
+      description: "Show eligible follow-ups in Attention after this many days. Zero disables stale notices.",
+      control: "number",
+      order: 44,
     },
   },
   ...(Object.entries(COST_MODEL_KEYS) as Array<[CostModelPart, string]>).map(

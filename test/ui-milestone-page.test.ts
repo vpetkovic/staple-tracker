@@ -300,6 +300,7 @@ describe.skipIf(Boolean(reason))("a coordinated milestone's page", () => {
     expect(await page.locator("[data-graph-column]").innerText()).toMatch(/checkpoints/i);
     expect(await page.locator(`${PAGE}`).innerText()).toContain("Verified with");
     expect(errors).toEqual([]);
+    await page.unrouteAll({ behavior: "wait" });
     await context.close();
   });
 
@@ -310,6 +311,7 @@ describe.skipIf(Boolean(reason))("a coordinated milestone's page", () => {
     await withCoordination(page);
     await page.goto(`${at(hub)}/?ws=acme&view=milestones&issue=${refs.open}&page=full&tab=readiness&token=${hub.token}`);
     await page.locator('[data-pin-action="follow-up"]').click();
+    expect(await page.locator('[data-pin-form="follow-up"] input').getAttribute("data-slot")).toBe("input");
     await page.locator('[data-pin-form="follow-up"] button[type="submit"]').click();
     await page.getByText(`Follow-up filed, found in ${refs.member}`).waitFor();
     const issues = (await (await page.request.get(`${at(hub)}/api/issues?ws=acme&token=${hub.token}`)).json()) as Array<{ issue: { title: string; identifier: string } }>;
@@ -317,6 +319,7 @@ describe.skipIf(Boolean(reason))("a coordinated milestone's page", () => {
     expect(filed).toBeDefined();
     const detail = (await (await page.request.get(`${at(hub)}/api/issue?ws=acme&ref=${filed!.issue.identifier}&token=${hub.token}`)).json()) as { foundIn?: { identifier?: string } | null };
     expect(detail.foundIn?.identifier).toBe(refs.member);
+    await page.unrouteAll({ behavior: "wait" });
     await context.close();
   });
 });
@@ -349,6 +352,7 @@ describe.skipIf(Boolean(reason))("a coordinated milestone's page on a phone", ()
     const expand = await reach("[data-readiness-row] button[aria-expanded]");
     expect(expand.height).toBeLessThan(40);
     expect(expand.reach).toBeGreaterThanOrEqual(44);
+    await page.unrouteAll({ behavior: "wait" });
     await context.close();
   });
 });
@@ -404,6 +408,7 @@ describe.skipIf(Boolean(reason))("real cross-workspace checkpoints", () => {
       await page.reload();
       await page.locator('[data-milestone-checkpoint="1"][data-checkpoint-status="met"]').waitFor();
       await row.getByRole("button").click();
+      expect(await popup.locator('[aria-label="Met"]').textContent()).toBe("✓");
       const reopen = popup.getByRole("button", { name: "Reopen checkpoint" });
       await reopen.click();
       expect(await reopen.isDisabled()).toBe(true);
@@ -439,10 +444,15 @@ describe.skipIf(Boolean(reason))("real cross-workspace checkpoints", () => {
       const banners = checkpoints.getByText("Checkpoint changed, relink", { exact: true });
       expect(await banners.count()).toBe(2);
       const select = (ticket: string) => page.getByLabel(`New checkpoint for ${ticket}`, { exact: true });
-      await select(refs.codes!).selectOption({ label: "2. Test recovery codes" });
+      expect(await checkpoints.locator("select").count()).toBe(0);
+      expect(await select(refs.codes!).getAttribute("data-size")).toBe("sm");
+      expect(await select(refs.codes!).evaluate(el => getComputedStyle(el).height)).toBe("32px");
+      await select(refs.codes!).click();
+      await page.getByRole("option", { name: "2. Test recovery codes" }).click();
       await page.getByRole("button", { name: "Relink", exact: true }).and(page.locator(":enabled")).click();
       await select(refs.codes!).waitFor({ state: "hidden" });
-      await select(refs.limit!).selectOption("remove");
+      await select(refs.limit!).click();
+      await page.getByRole("option", { name: "Remove link" }).click();
       await page.getByRole("button", { name: "Remove", exact: true }).click();
       await banners.waitFor({ state: "hidden" });
       await page.reload();

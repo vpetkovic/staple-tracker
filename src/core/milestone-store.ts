@@ -25,9 +25,10 @@
  * ways and does not loop — `queueSeam()` is the one thing the resolver reads
  * here, and it builds no view.
  */
+import { z } from "zod";
 import { checkpointEdit, checkpointFacts, checkpointIds, checkpointTicket, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
 import { milestoneCheckpointLinks, milestoneReferences, milestoneStreams, reconcileStoredStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
-import { foreignTicket } from "./workspace-tickets.js";
+import { foreignTicket, referenceCandidate } from "./workspace-tickets.js";
 import { editedStreams, parseStreamEdit } from "./milestone-streams.js";
 import { milestoneGroups, withStreamMatches, type MilestoneReference, type MilestoneStream } from "./milestone-references.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
@@ -35,7 +36,7 @@ import { trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
 import type { Journal } from "./journal.js";
-import { parseIdentifier } from "./ids.js";
+import { parseIdentifier, ticketPrefix } from "./ids.js";
 import {
   MILESTONE_KIND,
   MILESTONE_MEMBERSHIP,
@@ -427,6 +428,10 @@ export function assertRekindAllowed(
   );
 }
 
+const referencePicks = z.array(z.object({
+  ref: z.string().trim().min(1), issueId: z.string().min(1), stream: z.string().trim().min(1).optional(),
+}).strict()).min(1).max(100);
+
 export class MilestoneStore {
   constructor(private readonly store: WorkspaceStore) {}
 
@@ -452,12 +457,12 @@ export class MilestoneStore {
 
   /** A foreign identifier is refused by name, before any lookup could say `not_found`. */
   private assertLocalRef(ref: string): void {
-    const parsed = parseIdentifier(ref);
-    if (parsed && parsed.prefix !== this.store.prefix) {
+    const prefix = ticketPrefix(ref);
+    if (prefix && prefix !== this.store.prefix) {
       throw new StapleError(
         "validation",
-        `${ref.trim().toUpperCase()} belongs to workspace prefix ${parsed.prefix}, not ${this.store.slug} (${this.store.prefix}); use a local reference for this operation.`,
-        { identifier: ref.trim().toUpperCase(), prefix: parsed.prefix, workspace: this.store.slug },
+        `${ref.trim().toUpperCase()} belongs to workspace prefix ${prefix}, not ${this.store.slug} (${this.store.prefix}); use a local reference for this operation.`,
+        { identifier: ref.trim().toUpperCase(), prefix, workspace: this.store.slug },
       );
     }
   }
@@ -847,20 +852,9 @@ export class MilestoneStore {
      * in the milestone's own order, members by rank. The unqueued band of the whole
      * queue is in presentation sort, which a `milestone mv` does not move.
      */
-    const nextOf = new Map<string, { identifier: string; position: number; rank: number }>();
-    for (const row of effective.rows) {
-      if (row.eligibility !== "eligible") continue;
-      for (const milestone of row.milestonePath) {
-        const rank = row.unqueued
-          ? (effective.memberOrder?.get(milestone)?.get(row.issueId) ?? Number.MAX_SAFE_INTEGER)
-          : -1;
-        const held = nextOf.get(milestone);
-        if (held === undefined || rank < held.rank) nextOf.set(milestone, { identifier: row.identifier, position: row.position, rank });
-      }
-    }
     return {
       planPositionOf: new Map(queue.entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition])),
-      nextOf: new Map([...nextOf].map(([milestone, { identifier, position }]) => [milestone, { identifier, position }])),
+      nextOf: effective.memberNext!,
     };
   }
 
@@ -1287,6 +1281,12 @@ export class MilestoneStore {
     const portable = this.store.labFlagState("coordination").effective && readStoredRepositoryId(this.db);
     const evidence = (input.evidence ?? []).map((value) => value.trim()).filter(Boolean);
     for (const value of evidence) {
+      // Check foreign numbers before the legacy parser can accept SDK-3+1 as a note.
+      // Saved notes and local provisional numbers keep their original interpretation.
+      if (!portable && this.isReference(value)) {
+        this.store.assertLabFlag("coordination");
+        throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
+      }
       const parsed = parseEvidence(value, !!portable);
       if (parsed.kind === "text") continue;
       if (parsed.kind === "ticket" && portable) {
@@ -1484,18 +1484,22 @@ export class MilestoneStore {
     const milestone = this.requireMilestone(milestoneRef);
     return this.journaled(() => {
       this.assertBase(milestone, request.baseRevision);
-      const members = this.streamMembers(milestone.id);
-      const streams = editedStreams(this.store, milestone.id, members, request);
-      if (streams) {
-        this.saveStreams(milestone.id, withStreamMatches(this.store, milestone.id, members, streams), actor);
-        const revision = this.bumpRevision(milestone.id, nowIso());
-        this.emit("milestone_streams_changed", milestone.id, actor, { action: request.action, revision });
-      }
+      this.applyStream(milestone.id, request, actor);
       return this.view(milestone.id);
     });
   }
 
-  private streamMembers(id: string) {
+  private applyStream(id: string, request: ReturnType<typeof parseStreamEdit>, actor: string | null,
+    picked?: ReturnType<typeof foreignTicket>) {
+    const members = this.streamMembers(id);
+    const streams = editedStreams(this.store, id, members, request, picked);
+    if (!streams) return;
+    this.saveStreams(id, withStreamMatches(this.store, id, members, streams), actor);
+    const revision = this.bumpRevision(id, nowIso());
+    this.emit("milestone_streams_changed", id, actor, { action: request.action, revision });
+  }
+
+  streamMembers(id: string) {
     return this.viewRows(id).map(row => ({ issueId: row.issue_id, identifier: row.identifier, rank: row.rank }));
   }
 
@@ -1518,8 +1522,36 @@ export class MilestoneStore {
   /** A foreign number always denotes a reference. Local membership remains the default. */
   private isReference(ref: string, explicit?: boolean): boolean {
     if (typeof ref !== "string" || !ref.trim()) throw new StapleError("validation", "Supply a ticket reference.");
-    const prefix = parseIdentifier(ref)?.prefix;
+    const prefix = ticketPrefix(ref);
     return explicit === true || (prefix !== undefined && prefix !== this.store.prefix);
+  }
+
+  /** The picker adds references only. Recheck each displayed number under the
+   * owner's write lock and roll back the entire selection on a stale pick. */
+  addReferences(ref: string, input: unknown, base: number | undefined, actor: string | null) {
+    this.assertKindConfigured();
+    this.store.assertLabFlag("coordination");
+    const picks = referencePicks.safeParse(input);
+    if (!picks.success || base === undefined) throw new StapleError("validation", "Choose 1 to 100 tickets and supply the milestone revision.");
+    const milestone = this.requireMilestone(ref);
+    return this.journaled(() => {
+      this.assertBase(milestone, base);
+      for (const pick of picks.data) {
+        const candidate = referenceCandidate(this.store, pick.ref);
+        if (!candidate || candidate.issue.id !== pick.issueId) {
+          throw new StapleError("conflict", `${pick.ref} has changed. Choose the ticket again.`);
+        }
+        // A foreign workspace can change during our transaction. Use the
+        // same verified identity for the reference and the optional stream.
+        const { id: issueId, identifier, kind } = candidate.issue;
+        const picked = { repositoryId: candidate.repositoryId, issueId, identifier, kind };
+        this.changeReference(milestone, pick.ref, "add", {}, actor, picked);
+        if (pick.stream) this.applyStream(milestone.id, {
+          action: "add", epic: pick.ref, name: pick.stream,
+        }, actor, picked);
+      }
+      return this.view(milestone.id);
+    });
   }
 
   private changeReference(
@@ -1528,6 +1560,7 @@ export class MilestoneStore {
     change: "add" | "remove",
     options: MemberPosition & { baseRevision?: number; note?: string | null },
     actor: string | null,
+    picked?: ReturnType<typeof foreignTicket>,
   ): boolean {
     this.store.assertLabFlag("coordination");
     if (actor !== null && (typeof actor !== "string" || !actor.trim())) throw new StapleError("validation", "Supply a valid actor name.");
@@ -1535,11 +1568,11 @@ export class MilestoneStore {
     if (hasPosition(options)) throw new StapleError("validation", "Member positions do not apply to milestone references.");
     const rows = milestoneReferences(this.db, milestone.id);
     ref = ref.trim();
-    const prefix = parseIdentifier(ref)?.prefix;
+    const prefix = ticketPrefix(ref);
     // A saved UUID also lets the owner remove a reference while offline.
     const saved = change === "remove" ? rows.filter((row) => row.issueId === ref) : [];
     if (saved.length > 1) throw new StapleError("conflict", "Several workspaces use this ticket ID. Specify its workspace-prefixed number.");
-    const target = saved[0] ?? (prefix && prefix !== this.store.prefix ? foreignTicket(prefix, ref, change) : this.localReference(ref));
+    const target = picked ?? saved[0] ?? (prefix && prefix !== this.store.prefix ? foreignTicket(prefix, ref, change) : this.localReference(ref));
     const { repositoryId, issueId, identifier } = target;
     const present = rows.some((row) => row.repositoryId === repositoryId && row.issueId === issueId);
     if (change === "add" && present) return true;

@@ -1,0 +1,176 @@
+/* Option A landing-page capabilities band, styled on Blend.tsx's drafting sheet. */
+
+.body {
+  min-width: 0;
+  padding: var(--st-space-6) var(--pad) var(--pad-y);
+}
+
+@media (min-width: 1024px) {
+  .body {
+    padding-top: var(--pad-y);
+  }
+}
+
+.legendLink {
+  margin-top: var(--st-space-6);
+}
+
+.pillarGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--st-space-4);
+}
+
+@media (min-width: 768px) {
+  .pillarGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.pillarCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--st-space-3);
+  padding: var(--st-space-5);
+  border: var(--st-hairline) solid var(--st-border);
+  border-radius: var(--st-radius-md);
+  background: var(--st-bg-subtle);
+}
+
+.pillarHead {
+  padding-bottom: var(--st-space-3);
+  border-bottom: var(--st-hairline) dashed var(--st-rule);
+}
+
+.pillarTitleRow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--st-space-2);
+}
+
+.pillarNum {
+  font-family: var(--st-font-mono);
+  font-size: var(--st-text-2xs);
+  font-weight: var(--st-weight-medium);
+  color: var(--st-accent-text);
+}
+
+.pillarName {
+  margin: 0;
+  font-size: var(--st-text-base);
+  font-weight: var(--st-weight-semibold);
+  color: var(--st-fg-strong);
+  letter-spacing: -0.015em;
+}
+
+.pillarSub {
+  margin: 0.25rem 0 0;
+  font-size: var(--st-text-xs);
+  color: var(--st-fg-subtle);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.row {
+  border-bottom: var(--st-hairline) dotted var(--st-border);
+}
+
+.row:last-child {
+  border-bottom: none;
+}
+
+.rowLink {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--st-space-3);
+  padding: 0.55rem 0.25rem;
+  margin-inline: -0.25rem;
+  border-radius: var(--st-radius-sm);
+  text-decoration: none;
+  color: var(--st-fg-strong);
+  transition: background var(--st-duration-fast) var(--st-ease);
+}
+
+.rowLink:hover {
+  background: var(--st-bg);
+  text-decoration: none;
+  color: var(--st-fg-strong);
+}
+
+.rowLeft {
+  display: flex;
+  align-items: baseline;
+  gap: var(--st-space-2);
+  min-width: 0;
+}
+
+.rankIdx {
+  flex: 0 0 auto;
+  width: 1.15rem;
+  font-family: var(--st-font-mono);
+  font-size: var(--st-text-2xs);
+  color: var(--st-fg-subtle);
+}
+
+.rowName {
+  font-size: var(--st-text-sm);
+  font-weight: var(--st-weight-medium);
+  line-height: var(--st-leading-snug);
+}
+
+.rowGuide {
+  flex: 0 0 auto;
+  font-family: var(--st-font-mono);
+  font-size: var(--st-text-2xs);
+  color: var(--st-accent-text);
+  white-space: nowrap;
+}
+
+.rowLink:hover .rowGuide {
+  text-decoration: underline;
+}
+
+.bandFoot {
+  margin-top: var(--st-space-5);
+  padding-top: var(--st-space-4);
+  border-top: var(--st-hairline) dashed var(--st-rule);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--st-space-3);
+}
+
+.footNote {
+  margin: 0;
+  font-size: var(--st-text-sm);
+  color: var(--st-fg-muted);
+}
+
+.ctaBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--st-space-2);
+  padding: 0.5rem 0.9rem;
+  border-radius: var(--st-radius-sm);
+  border: var(--st-hairline) solid color-mix(in srgb, var(--st-accent) 40%, transparent);
+  background: var(--st-accent-soft);
+  color: var(--st-accent-text);
+  font-size: var(--st-text-sm);
+  font-weight: var(--st-weight-medium);
+  text-decoration: none;
+  transition:
+    background var(--st-duration-fast) var(--st-ease),
+    color var(--st-duration-fast) var(--st-ease);
+}
+
+.ctaBtn:hover {
+  background: var(--st-accent-bg);
+  color: var(--st-on-accent);
+  text-decoration: none;
+}

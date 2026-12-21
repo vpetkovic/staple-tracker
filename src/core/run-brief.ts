@@ -9,7 +9,7 @@
  * at all (`run-driver.ts`; a test holds both halves).
  */
 
-import { type InstructionChange, type ResolvedInstruction, renderInstructions, summarizeInstructionChanges } from "./instructions.js";
+import { COORDINATION_GUIDANCE, type InstructionChange, type ResolvedInstruction, renderInstructions, summarizeInstructionChanges } from "./instructions.js";
 import type { PlanStep } from "./plan-steps.js";
 import type { RunGoalReport } from "./run-store.js";
 
@@ -42,6 +42,7 @@ export interface BriefInput {
   resumed?: boolean;
   /** A goal run's goal, from the take answer; null on any other run. */
   goal?: RunGoalReport | null;
+  followUp?: { foundIn: string; priority: string } | null;
   /** This ticket is the run's own goal check, not work toward the goal. */
   goalCheck?: boolean;
   /** The take's `planSteps`, with planning on: its horizon's planned work that is not tickets yet. */
@@ -70,6 +71,9 @@ ${steps.map((step) => `- ${step.need} · ${step.who} · ${step.title}`).join("\n
  * judges a criterion; the session does, through `staple milestone criterion`.
  */
 function goalSection(input: BriefInput): string {
+  if (input.followUp) return `
+Follow-up from ${input.followUp.foundIn} (${input.followUp.priority}). Work to this ticket’s acceptance criteria.
+`;
   const goal = input.goal;
   if (!goal) return "";
   const m = goal.milestone.identifier;
@@ -165,6 +169,7 @@ Run:       ${input.runId} (actor ${input.actor})
 - \`STAPLE_AGENT=${input.actor}\` and \`STAPLE_DB=${input.db}\` are already exported in your environment, so every \`staple\` command acts as ${input.actor} on this workspace and no other. Work only inside ${input.workspace}. Never pass --db or --ws, and never touch any other staple workspace or database.
 - The run has ALREADY CHECKED OUT ${input.ref} to you. Do not run \`staple checkout\`, do not release it, and do not take, start or edit any other ticket.
 - Read the ticket first: \`staple show ${input.ref} --json\` (description, acceptance criteria, comments, documents). Its acceptance criteria are the definition of done.
+- ${COORDINATION_GUIDANCE}
 - Before handing on, store a worklog written during THIS session with Done, Next, and Files touched sections, each with content (say "none" when appropriate). A missing, old or incomplete worklog fails the session as no_worklog, even for a goal check. Comments alone do not count.
 - Do not call \`staple run continue\`, \`run stop\` or any other \`staple run\` command: the driver that started you does that when you exit.
 
@@ -175,6 +180,7 @@ Run:       ${input.runId} (actor ${input.actor})
 3. Work. Keep a worklog (Done / Next / Files touched) and store it after each step and before handoff: \`staple checkpoint ${input.ref} --done "..." --next "..." --files "..."\` (or \`staple doc ${input.ref} worklog --put <file>\`). Comment milestones on the ticket as you go.
 4. Gates. Run this repository's own checks (build, typecheck, tests, whatever its README or CONTRIBUTING names). Read the counts, not only the exit code. Green gates are not evidence on their own.
 5. Adversarial review, before you finish. Review your change as a skeptic whose job is to find where it fails the acceptance criteria. Reproduce, do not read: run the thing and observe each criterion hold, including an edge case. If you can start a separate reviewer (a sub-agent), give it this instruction and act on its findings; otherwise do the review yourself. Fix what it finds and review again. Record the findings and what you did about each as a comment: \`staple comment ${input.ref} "review: ..."\`.
+   File a separate follow-up with \`staple new "<title>" --found-in ${input.ref}\`. Leave it detached (no --parent, queue add or milestone add). Use high or critical for urgent findings. Add --blocks only for a blocker.
 6. Commit your work on ${branch}. If the repository has a remote you may push ${branch} and open a draft pull request against the branch you started from.
    NEVER merge anything into master or main, never push to master or main, and never run \`git merge\`, \`gh pr merge\` or anything else that lands work on them. Merging is a person's decision; leave the branch (and its pull request) for them.
 7. Finish. Comment the evidence (what you ran and what it showed, the branch and commit), then move the ticket: ${finishStep}.

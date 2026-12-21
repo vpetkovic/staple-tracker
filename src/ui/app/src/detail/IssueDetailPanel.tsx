@@ -37,7 +37,7 @@ import { ProvenanceChips } from "./Provenance";
  */
 import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
 import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
@@ -55,6 +55,7 @@ import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/Stat
 import { issueNotFoundText } from "@/lib/issue-url";
 import type { DetailMode, DetailPresentation } from "./drawer";
 import type { NavState, NavTarget } from "./navigation";
+import { readableDrawerRef } from "./drawer-history";
 import {
   ActionRefusal,
   contextOf,
@@ -93,7 +94,19 @@ import { CompactTrack } from "./record/CompactTrack";
 import { isTyping } from "@/lib/keyboard";
 import { recordKindOf } from "./record/record-model";
 
+interface DrawerTabs {
+  tab: string;
+  onTab: (id: string, identifier: string, tab: string) => void;
+}
+
+interface DrawerBack {
+  label: string;
+  onClick: () => void;
+}
+
 export function IssueDetailPanel({
+  back,
+  drawerTabs,
   selection,
   mode,
   presentation = mode,
@@ -104,6 +117,8 @@ export function IssueDetailPanel({
   onAuthError,
   onRecord,
 }: {
+  back?: DrawerBack;
+  drawerTabs?: DrawerTabs;
   selection: Selection;
   mode: DetailMode;
   /**
@@ -164,10 +179,10 @@ export function IssueDetailPanel({
     if (onRecord && detail) onRecord(`${selection.workspace}:${selection.ref}`, recordKind !== null);
   }, [onRecord, detail, recordKind, selection.workspace, selection.ref]);
   const openPage = useMemo(() => {
-    if (!detail || recordKind === null || sheet) return null;
+    if (!detail || recordKind === null) return null;
     // Every page opens on Overview (the epic's ruling), whichever tab the drawer was on.
     return () => openPageFromDrawer();
-  }, [detail, recordKind, sheet]);
+  }, [detail, recordKind]);
   // Cmd or Ctrl+Enter, anywhere in the drawer but a field: the page. The drawer holds the focus
   // (Radix traps it), so a key on the window is a key in the drawer.
   useEffect(() => {
@@ -201,6 +216,7 @@ export function IssueDetailPanel({
     // `aria-label` and the `aside` role are what the evidence scripts select on.
     <aside aria-label="Issue detail" className="flex h-full min-h-0 flex-col">
       <DetailBar
+        back={back}
         selection={selection}
         detail={detail}
         presentation={presentation}
@@ -234,6 +250,7 @@ export function IssueDetailPanel({
 
         {detail ? (
           <DetailContent
+            drawerTabs={drawerTabs}
             detail={detail}
             presentation={presentation}
             expanded={expanded}
@@ -349,6 +366,7 @@ function IssueLoadFailure({ error, selection, onClose }: { error: Error; selecti
 }
 
 function DetailBar({
+  back,
   selection,
   detail,
   presentation,
@@ -370,38 +388,66 @@ function DetailBar({
   /** A feature or a milestone with the unified workflow on: Open page takes the expand toggle's place. */
   onOpenPage?: (() => void) | null;
   onClose: () => void;
+  back?: DrawerBack;
   overflow: ReactNode;
 }) {
   const sheet = presentation === "sheet";
   const position = nav.index >= 0 && nav.total > 0 ? `${nav.index + 1} of ${nav.total}` : null;
 
+  const historyBack = back && (
+    <Button
+      variant="ghost"
+      size="sm"
+      data-detail-history-back=""
+      aria-label={`Back to ${back.label}`}
+      aria-keyshortcuts="Alt+ArrowLeft"
+      title={`Back to ${back.label} (Alt+Left)`}
+      onClick={back.onClick}
+      className={cn("max-w-36 gap-1", sheet ? "h-11 min-w-11 shrink text-[15px]" : "text-text-secondary")}
+    >
+      <ArrowLeft aria-hidden className="size-4" />
+      <span className="truncate">{back.label}</span>
+    </Button>
+  );
+
   if (sheet) {
     return (
       <div className="staple-detail-sheet-bar flex h-14 shrink-0 items-center gap-1 border-b px-1" data-detail-bar="sheet">
-        {/* Where the thumb and the iOS habit both expect the way out. It is the same
-            `session.close()` the X calls; the X goes, so there is one exit, not two. */}
-        <Button
-          variant="ghost"
-          onClick={onClose}
-          aria-label="Back to the list"
-          data-detail-back=""
-          className="h-11 min-w-11 gap-0.5 px-2 text-[15px] font-normal text-foreground"
-        >
-          <ChevronLeft className="size-5" aria-hidden />
-          Back
-        </Button>
+        {historyBack ?? (
+          <Button
+            variant="ghost"
+            onClick={onClose}
+            aria-label="Back to the list"
+            data-detail-back=""
+            className="h-11 min-w-11 gap-0.5 px-2 text-[15px] font-normal text-foreground"
+          >
+            <ChevronLeft className="size-5" aria-hidden />
+            Back
+          </Button>
+        )}
         <span className="min-w-0 flex-1 truncate text-center text-label text-text-tertiary tabular-nums" data-detail-position="">
           {position}
         </span>
+        {onOpenPage ? (
+          <Button variant="ghost" size="icon" className="focus-ring size-11" aria-label="Open page" data-detail-open-page="" onClick={onOpenPage}>
+            <Maximize2 aria-hidden className="size-4" />
+          </Button>
+        ) : null}
         <NavButton direction="prev" target={nav.prev} nav={nav} onNavigate={onNavigate} icon={<ChevronUp className="size-5" />} large />
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-5" />} large />
         {overflow}
+        {back && (
+          <Button variant="ghost" size="icon" className="size-11" aria-label="Close detail" onClick={onClose}>
+            <X aria-hidden className="size-5" />
+          </Button>
+        )}
       </div>
     );
   }
 
   return (
     <div className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
+      {historyBack}
       <Breadcrumb selection={selection} detail={detail} className="flex-1" />
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
         {position ? (
@@ -506,7 +552,7 @@ function referenceOf(selection: Selection, detail: IssueDetail | undefined): str
     if (isIdeaDetail(detail)) return kept ?? "Idea";
     return kept !== null && kept !== detail.issue.identifier ? `${detail.issue.identifier} · ${kept}` : detail.issue.identifier;
   }
-  return selection.ref.startsWith("~") || /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(selection.ref) ? "" : selection.ref;
+  return readableDrawerRef(selection.ref) ?? "";
 }
 
 /**
@@ -564,6 +610,7 @@ function NavButton({
  * layout directly; the panel above only adds the fetch, the bar and the phone's action bar.
  */
 export function DetailContent({
+  drawerTabs,
   detail,
   presentation,
   expanded,
@@ -577,6 +624,7 @@ export function DetailContent({
   onReview,
   gateRef,
 }: {
+  drawerTabs?: DrawerTabs;
   detail: IssueDetail;
   presentation: DetailPresentation;
   expanded: boolean;
@@ -613,7 +661,7 @@ export function DetailContent({
         </IdeaStatusLine>
         <ProvenanceChips detail={detail} className="mt-3" />
         {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
-        <DetailTabs detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
+        <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
       </div>
     );
   }
@@ -683,7 +731,7 @@ export function DetailContent({
           </section>
         ) : null}
 
-        <DetailTabs detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
+        <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
       </div>
 
       {expanded ? (
@@ -957,67 +1005,36 @@ function SummaryChips({
  * the scroll; it shrinks away as the reader scrolls back up.
  */
 function DetailTabs({
+  drawerTabs,
   detail,
   sheet,
   refresh,
   onAuthError,
 }: {
+  drawerTabs?: DrawerTabs;
   detail: IssueDetail;
   sheet: boolean;
   refresh: () => void;
   onAuthError: (error: AuthError) => void;
 }) {
-  // "overview", unless a link elsewhere asked for another tab on this issue (a goal's evidence).
-  const [tab, setTab] = useState(() => takeArrivalTab(detail.issue.identifier) ?? "overview");
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  const panelsRef = useRef<HTMLDivElement>(null);
-  /** The panels' min-height while a stuck switch needs one, else null (tab-scroll.ts). */
-  const [reserve, setReserve] = useState<number | null>(null);
-  /** Where the reserve is holding the scroll: the stuck point, or a position (tab-scroll.ts). */
-  const anchorRef = useRef<ReserveAnchor>({ kind: "at", scrollTop: 0 });
-  useReserveRelease(reserve, setReserve, sentinelRef, panelsRef, anchorRef);
-  // A new task starts without one. (The panel is also remounted per task; this does not rely on it.)
-  useEffect(() => setReserve(null), [detail.issue.id]);
-  /** Where the scroll goes once the new tab has rendered, decided when it was chosen. */
-  const pendingScroll = useRef<number | null>(null);
-  const selectTab = useCallback((next: string) => {
-    const sentinel = sentinelRef.current;
-    const panels = panelsRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    const target = sentinel && scroller ? scrollAfterTabSwitch(scroller.scrollTop, stickOffset(sentinel, scroller)) : null;
-    pendingScroll.current = target;
-    const keep = target ?? scroller?.scrollTop ?? 0;
-    anchorRef.current = target !== null ? { kind: "stuck" } : { kind: "at", scrollTop: keep };
-    if (keep > 0 && scroller && panels) setReserve(reserveFor(keep, panelGeometry(scroller, panels)));
-    setTab(next);
-  }, []);
-  /** The same reserve, for a tab that is about to get shorter without the tab changing: the scroll stays put. */
-  const holdScroll = useCallback(() => {
-    const sentinel = sentinelRef.current;
-    const panels = panelsRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    if (!scroller || !panels || scroller.scrollTop <= 0) return;
-    anchorRef.current = { kind: "at", scrollTop: scroller.scrollTop };
-    setReserve(reserveFor(scroller.scrollTop, panelGeometry(scroller, panels)));
-  }, []);
+  // A return visit carries its own tab even when the selection ref is a UUID.
+  const [tab, setTab] = useState(() => takeArrivalTab(detail.issue.identifier) ?? drawerTabs?.tab ?? "overview");
+  const unified = useUnifiedWorkflow();
+  const tabs = visibleTabs(detail, { unified });
+  const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
+  const onTab = drawerTabs?.onTab;
+  const label = isIdeaDetail(detail) ? planRecordOf(detail)?.idea.number ?? detail.issue.ideaNumber ?? "Idea" : detail.issue.identifier;
+  useLayoutEffect(() => {
+    onTab?.(detail.issue.id, label, active);
+  }, [onTab, detail.issue.id, label, active]);
+  const { sentinelRef, panelsRef, reserve, selectTab, holdScroll } = useTabScroll(detail, active, setTab);
   /**
    * A tab asking to hand the reader to another tab (Details' worklog "Show all" lands on
    * Documents). This file subscribes to a verb and sets its own state; see
    * `onOpenDetailTab` in tabs/registry.ts for why it is an event and not a prop.
    */
   useEffect(() => onOpenDetailTab(selectTab), [selectTab]);
-  const unified = useUnifiedWorkflow();
-  const tabs = visibleTabs(detail, { unified });
-  const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
   const stuck = useStuck(sentinelRef);
-
-  // Before paint: a stuck strip stays stuck, and the new tab starts right under it.
-  useLayoutEffect(() => {
-    const target = pendingScroll.current;
-    pendingScroll.current = null;
-    const scroller = sentinelRef.current ? scrollerOf(sentinelRef.current) : null;
-    if (target !== null && scroller) scroller.scrollTop = target;
-  }, [active]);
 
   return (
     <Tabs value={active} onValueChange={selectTab} className={cn("gap-0", sheet ? "mt-5" : "mt-8")}>
@@ -1045,6 +1062,56 @@ function DetailTabs({
   );
 }
 
+/** The drawer and the record page share one scroll reserve. Only the page remembers
+ * how far into each tab the reader had scrolled beyond the sticky strip. */
+export function useTabScroll(detail: IssueDetail, active: string, setTab: (next: string) => void, remember = false) {
+  const saved = useRef<Record<string, number>>({});
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const panelsRef = useRef<HTMLDivElement>(null);
+  /** The panels' min-height while a stuck switch needs one, else null (tab-scroll.ts). */
+  const [reserve, setReserve] = useState<number | null>(null);
+  /** Where the reserve is holding the scroll: the stuck point, or a position (tab-scroll.ts). */
+  const anchorRef = useRef<ReserveAnchor>({ kind: "at", scrollTop: 0 });
+  useReserveRelease(reserve, setReserve, sentinelRef, panelsRef, anchorRef);
+  // A new task starts without one. (The panel is also remounted per task; this does not rely on it.)
+  useEffect(() => setReserve(null), [detail.issue.id]);
+  useEffect(() => {
+    saved.current = {};
+  }, [detail.issue.id]);
+  /** Where the scroll goes once the new tab has rendered, decided when it was chosen. */
+  const pendingScroll = useRef<number | null>(null);
+  const selectTab = useCallback((next: string) => {
+    const sentinel = sentinelRef.current;
+    const panels = panelsRef.current;
+    const scroller = sentinel ? scrollerOf(sentinel) : null;
+    const target = sentinel && scroller ? scrollAfterTabSwitch(scroller.scrollTop, stickOffset(sentinel, scroller)) : null;
+    if (remember && scroller) saved.current[active] = scroller.scrollTop;
+    pendingScroll.current = target !== null && remember ? Math.max(target, saved.current[next] ?? 0) : target;
+    const keep = target ?? scroller?.scrollTop ?? 0;
+    anchorRef.current = target !== null ? { kind: "stuck" } : { kind: "at", scrollTop: keep };
+    if (keep > 0 && scroller && panels) setReserve(reserveFor(keep, panelGeometry(scroller, panels)));
+    setTab(next);
+  }, [active, remember, setTab]);
+  /** The same reserve, for a tab that is about to get shorter without the tab changing: the scroll stays put. */
+  const holdScroll = useCallback(() => {
+    const sentinel = sentinelRef.current;
+    const panels = panelsRef.current;
+    const scroller = sentinel ? scrollerOf(sentinel) : null;
+    if (!scroller || !panels || scroller.scrollTop <= 0) return;
+    anchorRef.current = { kind: "at", scrollTop: scroller.scrollTop };
+    setReserve(reserveFor(scroller.scrollTop, panelGeometry(scroller, panels)));
+  }, []);
+  // Before paint: a stuck strip stays stuck, and the new tab starts right under it.
+  useLayoutEffect(() => {
+    const target = pendingScroll.current;
+    pendingScroll.current = null;
+    const scroller = sentinelRef.current ? scrollerOf(sentinelRef.current) : null;
+    if (target !== null && scroller) scroller.scrollTop = target;
+  }, [active]);
+
+  return { sentinelRef, panelsRef, reserve, selectTab, holdScroll };
+}
+
 /** The panel's one scroll container (see IssueDetailPanel). */
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   return element.closest<HTMLElement>(".staple-detail-scroll");
@@ -1064,6 +1131,8 @@ function stickOffset(sentinel: HTMLElement, scroller: HTMLElement): number {
 function panelGeometry(scroller: HTMLElement, panels: HTMLElement): PanelGeometry {
   const box = panels.getBoundingClientRect();
   const panelsTop = scroller.scrollTop + box.top - scroller.getBoundingClientRect().top;
+  // Record panels end at the bottom of their column. The Details rail is beside it.
+  if (panels.hasAttribute("data-record-tabpanels")) return { clientHeight: scroller.clientHeight, panelsTop, tail: 0 };
   const content = panels.closest<HTMLElement>("[data-detail-layout]");
   const tail = content ? content.getBoundingClientRect().bottom - box.bottom : scroller.scrollHeight - (panelsTop + box.height);
   return { clientHeight: scroller.clientHeight, panelsTop, tail };

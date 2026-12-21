@@ -27,6 +27,8 @@ import { isCloudCategory } from "./cloud-settings";
 import { isTelemetryCategory } from "./telemetry-settings";
 import { TelemetrySection } from "./TelemetrySection";
 import { FieldsForm } from "./FieldsForm";
+import { FOLLOW_UPS_GROUP_ID } from "./field-copy";
+import { FollowUpPreview, useSamplePrefix } from "./follow-ups/FollowUpPreview";
 import { AttentionNotificationsField } from "./AttentionNotificationsField";
 import { StartupWorkspaceField } from "./StartupWorkspaceField";
 import { ATTENTION_NOTIFICATIONS_SETTING } from "@/lib/attention-notify";
@@ -82,6 +84,8 @@ export interface CategoryContentProps {
 }
 
 export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws, joinWs, chooseWorkspace }: CategoryContentProps) {
+  // The follow-up preview's sample references wear this workspace's prefix when the page knows it.
+  const prefix = useSamplePrefix(ws ?? joinWs);
   /**
    * CLOUD IS MATCHED BY ID, BEFORE THE EDITOR SWITCH — S13 (STA-258).
    *
@@ -182,6 +186,7 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
             }
             return undefined;
           }}
+          renderGroupFooter={(group) => (group.id === FOLLOW_UPS_GROUP_ID ? <FollowUpPreview group={group} prefix={prefix} /> : null)}
         />
       );
   }

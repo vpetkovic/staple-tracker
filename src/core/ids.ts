@@ -26,6 +26,11 @@ export function parseIdentifier(identifier: string): { prefix: string; number: n
   return { prefix: match[1]!, number: Number(match[2]!) };
 }
 
+/** A provisional number still routes to its workspace. Look up the full number there. */
+export function ticketPrefix(ref: string): string | undefined {
+  return parseIdentifier(ref.trim().replace(/\+\d+$/, ""))?.prefix;
+}
+
 /**
  * Level-triggered dependency-wake key: one wake per (dependent, exact blocker
  * set, blocked cycle). A new blocked cycle produces a new key, so re-blocking

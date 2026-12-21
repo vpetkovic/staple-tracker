@@ -288,3 +288,29 @@ it("refuses local ideas and milestones in other workspaces as references", () =>
   expect(() => ms.addMember(goal, other.getIssue(home).identifier, {}, "sam")).toThrow(/task or epic/);
   expect(ms.get(goal).references).toBeUndefined();
 });
+
+it("routes provisional foreign tickets to their workspace for both reference operations", () => {
+  const { a, goal, item, ms } = setup();
+  const ref = item.identifier + "+1";
+  other.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(ref, item.id);
+  const off = expect.objectContaining({ code: "feature_off" });
+  expect(() => ms.addMember(goal, ref, {}, "sam")).toThrow(off);
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  expect(ms.addMember(goal, ref, {}, "sam").references).toMatchObject([{ issueId: item.id, identifier: ref }]);
+  a.store.resetSetting("labs.coordination", "sam", person);
+  expect(() => ms.removeMember(goal, ref, {}, "sam")).toThrow(off);
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  expect(ms.removeMember(goal, ref, {}, "sam").references).toBeUndefined();
+});
+
+it("inherits instructions only from the home milestone even when another milestone references the ticket", () => {
+  const { a, goal, ms } = setup();
+  const home = release(a.store, "Home");
+  const ticket = a.store.createIssue({ title: "Publish artifacts" });
+  ms.addMember(home, ticket.id, {}, "sam");
+  a.store.putDocument(home, "rules", "Home policy", { instructions: true });
+  a.store.putDocument(goal, "other", "Other policy", { instructions: true });
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  ms.addMember(goal, ticket.id, { reference: true }, "sam");
+  expect(a.store.instructions(ticket.id).map(rule => rule.body)).toEqual(["Home policy"]);
+});

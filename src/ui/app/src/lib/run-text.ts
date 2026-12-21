@@ -108,17 +108,53 @@ export function stopReasonText(stop: Pick<RunStop, "reason" | "detail"> & Partia
       return refs.length > 0 ? `${list(refs)} ${refs.length === 1 ? "is" : "are"} waiting for approval` : STOP_REASON_WORDS.gate_pending;
     }
     case "goal_met":
-      return typeof detail.milestone === "string" && detail.milestone
-        ? `Goal met: ${detail.milestone} is waiting for approval`
-        : STOP_REASON_WORDS.goal_met;
+      return (
+        (typeof detail.milestone === "string" && detail.milestone
+          ? `Goal met: ${detail.milestone} is waiting for approval`
+          : STOP_REASON_WORDS.goal_met) + parkedFollowUpsNote(detail)
+      );
     case "planning_needed": {
       const steps = Array.isArray(detail.planSteps) ? detail.planSteps.length : 0;
       return steps > 0 ? `Stopped: ${steps} plan step${steps === 1 ? "" : "s"} before more tickets` : STOP_REASON_WORDS.planning_needed;
     }
     case "scope_empty":
-      return STOP_REASON_WORDS.scope_empty;
+      return STOP_REASON_WORDS.scope_empty + parkedFollowUpsNote(detail);
   }
   return String(stop.reason);
+}
+
+/**
+ * The follow-ups a finished run left for a person (`detail.followUps.parked`, which core writes
+ * when a run completes or meets its goal): " · 2 follow-ups left for you", or nothing.
+ */
+export function parkedFollowUpsNote(detail: Record<string, unknown>): string {
+  const n = parkedFollowUps(detail).length;
+  return n === 0 ? "" : ` · ${n === 1 ? "1 follow-up" : `${n} follow-ups`} left for you`;
+}
+
+/** The parked follow-ups a stop's detail names, shape-checked: `{ issueId, identifier, why, priority }` each. */
+export function parkedFollowUps(
+  detail: Record<string, unknown> | null | undefined,
+): Array<{ issueId: string | null; identifier: string; why: string; priority: string | null }> {
+  const followUps = detail?.followUps;
+  const parked = typeof followUps === "object" && followUps !== null ? (followUps as { parked?: unknown }).parked : undefined;
+  if (!Array.isArray(parked)) return [];
+  return parked.flatMap((row) => {
+    const { issueId, identifier, why, priority } = (row ?? {}) as {
+      issueId?: unknown;
+      identifier?: unknown;
+      why?: unknown;
+      priority?: unknown;
+    };
+    return typeof identifier === "string" && identifier
+      ? [{
+          issueId: typeof issueId === "string" && issueId ? issueId : null,
+          identifier,
+          why: typeof why === "string" ? why : "policy",
+          priority: typeof priority === "string" && priority ? priority : null,
+        }]
+      : [];
+  });
 }
 
 /** Why a live run takes nothing now. */
@@ -153,6 +189,7 @@ export function failureReasonText(reason: string): string {
 /** The scope as the banner names it: "Queue", or the epic or milestone's reference. */
 export function scopeText(run: Pick<Run, "scope">): string {
   if (run.scope.kind === "queue") return "Queue";
+  if (run.scope.kind === "follow_ups") return "Follow-ups";
   return run.scope.identifier ?? "a deleted issue";
 }
 

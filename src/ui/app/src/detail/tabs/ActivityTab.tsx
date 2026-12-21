@@ -231,7 +231,7 @@ export const CommentRow = memo(function CommentRow({ entry, today, now }: { entr
           <When iso={entry.at} today={today} now={now} />
         </header>
         {entry.body ? (
-          <Markdown text={entry.body} className="activity-comment-body px-3.5 pt-1 pb-3 text-reading [overflow-wrap:anywhere]" />
+          <Markdown text={entry.body} className="activity-comment-body max-w-readable px-3.5 pt-1 pb-3 text-reading [overflow-wrap:anywhere]" />
         ) : null}
       </article>
     </li>
@@ -413,7 +413,7 @@ export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProp
   const loading = (events.loading && !events.data) || (revisions.loading && !revisions.data);
 
   return (
-    <div className="activity-tab w-full max-w-readable space-y-4">
+    <div className="activity-tab w-full min-w-0 space-y-4">
       {/* A failed side-source degrades the thread, it does not replace it: the comments
           are already in hand, so keep rendering them and say what is missing. */}
       {events.error ? <ErrorState error={events.error} /> : null}

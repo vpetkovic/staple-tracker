@@ -229,8 +229,11 @@ classifies each one and acts on it before handing on. First match wins:
    merged, block its parent or milestone instead with \`--blocks <scope>\`. A
    workaround is a stopgap while the blocker is open, never the resolution.
 3. **Follow-up**: real and in the same area, but the ticket is complete and
-   correct without it: \`staple new "<title>" --found-in ${ref}\`. Security and
-   data-integrity follow-ups are high priority and queued next.
+   correct without it: \`staple new "<title>" --found-in ${ref}\`. Leave the follow-up detached.
+   Do not use \`--parent\`, \`queue add\` or \`milestone add\`. Give security and
+   data-integrity findings \`high\` or \`critical\` priority according to impact.
+   Use \`queue next --scope follow-ups\` for dedicated pickup. The workspace
+   policy controls automatic ordering and optional pickup during scoped runs.
 4. **Independent**: an unrelated area. File it without \`--found-in\` and say in
    its description where it was noticed.
 5. **Note only**: a latent risk or tidy-up goes in the worklog, not a ticket.
@@ -770,8 +773,10 @@ continuing from a stale worklog.
 
 ## Autopilot runs — the tracker says what is next
 
-A person can set you to work a scope ticket after ticket: the whole queue, an
-epic, or a milestone (a goal run over its acceptance criteria). That is a
+A person can set you to work through the whole queue, detached findings
+(--scope follow-ups), an epic, or a milestone (a goal run over its acceptance
+criteria). Work an optional follow-up against its own acceptance criteria.
+Leave the workspace pickup and attention settings to the person. This is a
 **run**, and **the tracker decides whether it goes on, never you.** After every
 ticket you ask one question and do what the answer says:
 

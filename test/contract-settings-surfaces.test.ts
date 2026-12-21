@@ -181,6 +181,11 @@ describe("the queue policy is the same object on every surface", () => {
       "queue.silentClaimMinutes = 30  (default)",
       "queue.requireEstimate = false  (default)",
       "queue.preserveAssignee = false  (default)",
+      "queue.followUps = off  (default)",
+      "queue.followUpRuns = park  (default)",
+      "queue.followUpRunCap = 3  (default)",
+      "queue.followUpUrgentAttention = true  (default)",
+      "queue.followUpStaleDays = 14  (default)",
       // The Analytics cost model (STA-575) is structured, so each part prints as JSON.
       ...(["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => `analytics.${part} = ${JSON.stringify(DEFAULT_COST_MODEL[part])}  (default)`),
       'plan.discoveryPaths = ["*.md","plans/**"]  (default)',
@@ -233,4 +238,24 @@ describe("a value outside the contract is refused the same way everywhere", () =
     expect(refused.body).toMatchObject({ code: "validation", message: MESSAGE, retryable: false });
     expectAllEqual(await readEverywhere(), STRICT);
   });
+});
+
+it("reserves follow-up overrides for a person and exposes their decision to agents", async () => {
+  const key = "queue.followUpRuns";
+  const value = "drain_high";
+  const denied = { code: "validation", message: expect.stringContaining("Only a person") };
+  const fromCli = await cli("settings", "set", key, value, "--ws", WS, "--json");
+  expect(fromCli.status).toBe(CLI_EXIT_CODES.validation);
+  expect(cliEnvelope(fromCli)).toMatchObject(denied);
+  expect(mcpEnvelope(await mcp.call("set_setting", { key, value, ws: WS }))).toMatchObject(denied);
+  expect((await httpEnvelope()).body.values[key]?.value).toBe("park");
+  const written = await httpEnvelope({
+    method: "POST",
+    body: JSON.stringify({ target: "settings", ops: [{ op: "set", key, value }] }),
+  });
+  expect(written.status).toBe(200);
+  const view = { ...DEFAULT, key, value, source: "workspace" };
+  expect(settingValueIn(written.body, key)).toEqual(view);
+  expect(toolPayload(await mcp.call("get_setting", { key, ws: WS }))).toEqual(view);
+  expect(JSON.parse((await cli("settings", "get", key, "--ws", WS, "--json")).stdout)).toEqual(view);
 });

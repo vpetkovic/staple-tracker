@@ -44,7 +44,7 @@ export function stopAttention(run: Pick<Run, "scope" | "stop">): StopAttention |
   const stop = run.stop;
   if (stop === null) return null;
   const detail = stop.detail ?? {};
-  const scope = run.scope.kind === "queue" ? null : run.scope.identifier;
+  const scope = "identifier" in run.scope ? run.scope.identifier : null;
   const milestone = typeof detail.milestone === "string" && detail.milestone ? detail.milestone : scope;
   const at = (ref: string | null, action: StopAction): StopAttention | null => (ref ? { ref, action } : null);
   switch (stop.reason) {
@@ -98,7 +98,7 @@ export function stopKey(entry: { workspace: string; run: Pick<Run, "id"> }): str
 export function stopNotice(entry: Pick<RunEntry, "workspace" | "run">): StopNotice | null {
   const { run } = entry;
   if (isLiveRun(run) || run.stop === null) return null;
-  const scope = run.scope.kind === "queue" ? "the queue" : (run.scope.identifier ?? "a deleted issue");
+  const scope = run.scope.kind === "queue" ? "the queue" : run.scope.kind === "follow_ups" ? "follow-ups" : (run.scope.identifier ?? "a deleted issue");
   const state = endedStateText(run);
   return {
     key: stopKey(entry),

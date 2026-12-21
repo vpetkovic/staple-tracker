@@ -1,3 +1,4 @@
+import { MapUsage } from "./MilestoneMap";
 /**
  * An EXPANDED epic, as a box its work is drawn inside — O4c (STA-135), redrawn for STA-789.
  *
@@ -136,6 +137,7 @@ export const EpicContainerNode = memo(function EpicContainerNode({ id, data }: N
         <EpicKindMark kind={epic.kind} />
         <span className="staple-epic-id">{number}</span>
         <span className="staple-epic-title">{epic.title}</span>
+        <MapUsage node={epic} />
         <EpicProgress resolved={epic.resolved} total={epic.total} />
       </div>
 

@@ -1,3 +1,4 @@
+import { MapUsage } from "./MilestoneMap";
 /**
  * One ticket on the canvas, in the ONE card grammar both workflows share (STA-789).
  *
@@ -121,6 +122,7 @@ export const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskFlowNode>
           ) : null}
           <span className="staple-node-ready">Ready</span>
           {tile ? <NodeWorkspaceTile node={node} /> : null}
+          <MapUsage node={node} />
         </span>
       </div>
       {/* Two lines, hard-clamped. See the fixed-size note at the top of the file. */}

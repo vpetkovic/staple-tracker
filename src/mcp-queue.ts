@@ -36,6 +36,9 @@ import type { QueuePolicy } from "./core/settings-registry.js";
 import { nowIso } from "./core/types.js";
 
 export interface QueueLaneRow {
+  band: EffectiveQueueRow["band"];
+  followUp: EffectiveQueueRow["followUp"];
+  ridesWith: string | null;
   identifier: string;
   title: string;
   /** 1-based position in EFFECTIVE order, the number `queue next` and `out_of_order` speak. */
@@ -132,6 +135,9 @@ function laneRow(row: EffectiveQueueRow): QueueLaneRow {
     title: row.title,
     position: row.position,
     planPosition: row.planPosition,
+    band: row.band,
+    followUp: row.followUp,
+    ridesWith: row.ridesWith,
     path: [...row.milestonePath, ...row.epicPath],
   };
 }
@@ -302,7 +308,8 @@ export function queueText(lanes: QueueLanes): string {
   if (lanes.ready.length > 0) {
     lines.push("Ready, in pickup order:");
     lanes.ready.forEach((row, index) => {
-      lines.push(`  ${index + 1}. ${row.identifier} ${row.title}${row.takeable ? "" : ` (after ${lanes.expected?.identifier ?? "the expected row"})`}`);
+      const tag = row.ridesWith ? ` · blocks ${row.ridesWith}` : row.followUp ? ` · from ${row.followUp.foundIn}` : "";
+      lines.push(`  ${index + 1}. ${row.identifier} ${row.title}${tag}${row.takeable ? "" : ` (after ${lanes.expected?.identifier ?? "the expected row"})`}`);
     });
     const tail = more(lanes.ready.length, totals.ready);
     if (tail) lines.push(tail);

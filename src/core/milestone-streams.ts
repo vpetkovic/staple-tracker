@@ -2,7 +2,7 @@ import { z } from "zod";
 import { milestoneStreams } from "./cloud/coordination.js";
 import { milestoneGroups, type StreamMember, type StreamRule } from "./milestone-references.js";
 import { renumberedRanks } from "./milestones.js";
-import { parseIdentifier } from "./ids.js";
+import { ticketPrefix } from "./ids.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
@@ -31,7 +31,7 @@ export function parseStreamEdit(input: unknown) {
 }
 
 function epicTarget(store: WorkspaceStore, ref: string) {
-  const prefix = parseIdentifier(ref.replace(/\+\d+$/, ""))?.prefix;
+  const prefix = ticketPrefix(ref);
   if (prefix && prefix !== store.prefix) return foreignTicket(prefix, ref, "add");
   const repositoryId = readStoredRepositoryId(store.db);
   if (!repositoryId) throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
@@ -42,7 +42,7 @@ function epicTarget(store: WorkspaceStore, ref: string) {
 /** Edit portable definitions and their order. Display membership, current
  * ticket numbers and workspace slugs are resolved on the reading device. */
 export function editedStreams(store: WorkspaceStore, owner: string, members: StreamMember[],
-  request: ReturnType<typeof parseStreamEdit>) {
+  request: ReturnType<typeof parseStreamEdit>, picked?: ReturnType<typeof foreignTicket>) {
   const saved = milestoneStreams(store.db, owner);
   const { streams, ordered: display } = milestoneGroups(store, owner, members, saved);
   const byKey = new Map(saved.map(row => [row.key, row]));
@@ -61,7 +61,7 @@ export function editedStreams(store: WorkspaceStore, owner: string, members: Str
   if (request.action === "add") {
     let rule: StreamRule;
     if (request.epic) {
-      const epic = epicTarget(store, request.epic);
+      const epic = picked ?? epicTarget(store, request.epic);
       if (epic.kind !== "epic") throw new StapleError("validation", `${epic.identifier} is not an epic.`);
       const prior = saved.find(s => s.repositoryId === epic.repositoryId && s.epicIssueId === epic.issueId);
       rule = { key: prior?.key ?? `epic:${epic.repositoryId}:${epic.issueId}`, kind: "epic", name: request.name,

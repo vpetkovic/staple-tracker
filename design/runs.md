@@ -17,14 +17,15 @@ always did. Code: `src/core/run-store.ts`; CLI: `staple run`; MCP: `start_run`,
 ## Commands
 
 ```
-staple run start --scope <queue|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
+staple run start --scope <queue|follow-ups|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
+                 [--followups park|drain_high|drain_all] [--followup-cap N]
                  [--gate-owner W] [--goal-cap N] [--instructions <file>]...
 staple run status [<run-id>] [--all]
 staple run stop [<run-id>] [-m why]
 staple run pause [<run-id>]
 staple run resume [<run-id>]
 staple run continue [--run <run-id>] [--outcome done|failed] [--reason R]
-staple run drive [--run <run-id> | --scope <queue|ref> [start options]] --agent <claude|codex|custom> [...]
+staple run drive [--run <run-id> | --scope <queue|follow-ups|ref> [start options]] --agent <claude|codex|custom> [...]
 staple run hook install|bind|unbind|<provider>-stop [...]
 ```
 
@@ -199,6 +200,32 @@ lasts until somebody moves that work, or a budget or a person stops the run.
 under the epic or parent, or, for a milestone, a member or anything under a
 member or under the milestone. The scope issue itself is never a ticket.
 
+## Detached follow-ups
+
+An issue or milestone run always takes finding blockers as primary work. They
+consume neither the follow-up cap nor the goal-child cap. Other detached findings
+qualify when their origin chain reaches the scope, its members or its pulled
+blockers, even through a closed finding. They never add to structural progress.
+
+On start or drive, `--followups` and `--followup-cap` independently override
+the live workspace defaults. The machine-local `run_follow_ups:<run id>` metadata
+stores version 1, the overrides and distinct drained UUIDs. A retry or resume
+spends no second slot. A held drain stays with its run when its origin moves.
+Every new take spends the ordinary ticket budget. Drive previews use the same
+selection as continue.
+
+With no primary work available, a parent run may take an eligible follow-up
+before waiting, stopping for a child gate or completing. A milestone goal run
+only does so in place of waiting on others. Goal checks, their cap and goal
+completion keep precedence. Strict order parks a refused optional take and
+reconsiders the ordinary decision. A mandatory blocker still waits. Completion
+and goal-child budget stops summarize drained and parked findings in
+`detail.followUps`. Attention tracks those still open and detached after completion.
+
+Use `--scope follow-ups` to work the dedicated queue as primary work. This
+virtual scope takes no drain overrides, has no planning steps, and only considers
+the selected findings for gates, blocks and instruction changes.
+
 ## A driver loop
 
 The whole provider contract is: call `continue`, act on `action`, repeat.
@@ -244,7 +271,8 @@ headless CLI can drive. Code: `src/core/run-driver.ts` (loop, provider table),
 file); CLI: `src/commands/run-drive.ts`.
 
 ```
-staple run drive [--run <id> | --scope <queue|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
+staple run drive [--run <id> | --scope <queue|follow-ups|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
+                 [--followups park|drain_high|drain_all] [--followup-cap N]
                  [--gate-owner W] [--goal-cap N]]
                  --agent <claude|codex|custom> [--command "<template>"] [--model M] [--full-access]
                  [--finish in_review|done] [--ticket-timeout D] [--retry-after S]

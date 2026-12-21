@@ -77,6 +77,7 @@ interface IssueRow {
 
 /** The run's name (see the file header), from its scope and tickets and those issues' rows. */
 function runTitle(run: Pick<Run, "scope" | "tickets">, byId: ReadonlyMap<string, Pick<IssueRow, "title" | "parent_id">>): string {
+  if (run.scope.kind === "follow_ups") return "Follow-ups";
   if (run.scope.kind !== "queue") return byId.get(run.scope.issueId)?.title ?? `${run.scope.identifier ?? "A deleted issue"}`;
   const names: string[] = [];
   for (const ticket of run.tickets) {
@@ -111,6 +112,7 @@ function withParents(store: WorkspaceStore, rows: Map<string, IssueRow>, run: Pi
  * list): the scope and the tickets' parents, two small reads.
  */
 export function runName(store: WorkspaceStore, run: Pick<Run, "scope" | "tickets">): string {
+  if (run.scope.kind === "follow_ups") return "Follow-ups";
   if (run.scope.kind !== "queue") return runTitle(run, rowsWhere(store, "id", [run.scope.issueId]));
   return runTitle(run, withParents(store, rowsWhere(store, "id", [...new Set(run.tickets.map((ticket) => ticket.issueId))]), run));
 }
@@ -119,7 +121,7 @@ export function runReferences(store: WorkspaceStore, status: RunStatus): RunRefe
   const ids = new Set<string>();
   const identifiers = new Set<string>();
   collect({ run: status.run, decision: status.decision, facts: status.facts, goal: status.goal }, ids, identifiers);
-  if (status.run.scope.kind !== "queue") ids.add(status.run.scope.issueId);
+  if ("issueId" in status.run.scope) ids.add(status.run.scope.issueId);
 
   // An identifier the run recorded for a ticket it took means THAT ticket, which its issueId
   // already names: after a renumber another issue may hold the number, and is not the ticket.

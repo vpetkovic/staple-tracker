@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   autopilotState,
   findRun,
+  followUpsLine,
   headerPill,
   instructionsLine,
   isRetry,
@@ -223,5 +224,48 @@ describe("runPaneState: the run pane beside a listed page", () => {
     expect(runPaneState(base)).toBe("missing");
     expect(runPaneState({ ...base, selectedError: Object.assign(new Error("No autopilot run"), { status: 404 }) })).toBe("missing");
     expect(runPaneState({ ...base, selectedError: Object.assign(new Error("database is locked"), { status: 409 }) })).toBe("error");
+  });
+});
+
+describe("the follow-up fact line", () => {
+  const scope = { kind: "issue", issueId: "epic", identifier: "APP-50" } as const;
+  const parkedRow = (identifier: string, why: string, priority?: string) => ({ issueId: `id-${identifier}`, identifier, why, ...(priority ? { priority } : {}) });
+  const ended = (followUps: NonNullable<ReturnType<typeof run>["followUps"]>, parked: Array<{ issueId?: string; identifier: string; why: string; priority?: string }>) =>
+    entry({ run: run({ scope, state: "completed", followUps, stop: { reason: "scope_empty", detail: { followUps: { ...followUps, parked } }, by: null, note: null, at: NOW.toISOString() }, endedAt: NOW.toISOString() }) });
+
+  it("is null for a run without follow-up settings", () => {
+    expect(followUpsLine(entry())).toBeNull();
+    expect(followUpsLine(entry({ run: run({ scope: { kind: "follow_ups" } }) }))).toBeNull();
+  });
+
+  it("names each reason a follow-up was left, five words at most, and counts what it does not name", () => {
+    const line = followUpsLine(
+      ended({ policy: "drain_all", cap: 1, drained: ["a"] }, [parkedRow("APP-1", "cap"), parkedRow("APP-2", "not_eligible"), parkedRow("APP-3", "out_of_order"), parkedRow("APP-4", "cap")]),
+    );
+    expect(line?.text).toBe("Takes all follow-ups · 1 of 1 taken · left: APP-1 (limit reached), APP-2 (not ready), APP-3 (out of order) and 1 more");
+    expect(line?.warning).toBeNull();
+    expect(line?.parked.map((p) => p.issueId)).toEqual(["id-APP-1", "id-APP-2", "id-APP-3"]);
+    expect(line?.more).toBe(1);
+  });
+
+  it("never mislabels an urgent finding parked by goal precedence as not urgent", () => {
+    const line = followUpsLine(
+      ended({ policy: "drain_high", cap: 3, drained: [] }, [parkedRow("APP-9", "policy", "high"), parkedRow("APP-8", "policy", "medium")]),
+    );
+    expect(line?.text).toBe("Takes urgent follow-ups · 0 of 3 taken · left: APP-9 (parked), APP-8 (not urgent)");
+  });
+
+  it("leaves the count out under park while nothing was taken, and says 0 of 0 under a zero limit", () => {
+    expect(followUpsLine(ended({ policy: "park", cap: 3, drained: [] }, []))!.text).toBe("Leaves follow-ups for you");
+    expect(followUpsLine(ended({ policy: "drain_high", cap: 0, drained: [] }, [parkedRow("APP-9", "cap")]))!.text).toBe(
+      "Takes urgent follow-ups · 0 of 0 taken · left: APP-9 (limit reached)",
+    );
+  });
+
+  it("suppresses the policy claim and warns when the run's own settings could not be read", () => {
+    const line = followUpsLine(ended({ policy: "drain_all", cap: 3, drained: [], invalid: true }, []))!;
+    expect(line.summary).toBeNull();
+    expect(line.text).toBe("");
+    expect(line.warning).toBe("Follow-up settings could not be read, so this run refuses to continue until they are repaired.");
   });
 });

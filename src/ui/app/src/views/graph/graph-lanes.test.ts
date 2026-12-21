@@ -75,6 +75,7 @@ describe("lanes", () => {
     expect(checkpointFlowEdges(spec, new Set(["APP-1"]))).toEqual([
       expect.objectContaining({ source: "APP-1", target: "checkpoint:2", style: { strokeDasharray: "5 4" }, data: { kind: "verified" } }),
     ]);
+    expect(checkpointFlowEdges(spec, new Set(["epic:APP-1"]))).toMatchObject([{ source: "epic:APP-1", target: "checkpoint:2" }]);
     expect(checkpointFlowEdges(spec, new Set())).toEqual([]);
   });
 });

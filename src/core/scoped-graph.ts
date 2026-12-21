@@ -13,12 +13,13 @@
  *
  * A planned row is a breakdown row of an in-scope plan record whose scaffolded task does not
  * exist yet. It is drawn inside its record's box, joined to the rows (or tickets) it depends on.
- * Every edge is a Blocks edge: typed edges come with the coordination layer, and none is invented.
+ * Typed edges use the same graph vocabulary as Connections. Checkpoints are separate from tickets.
  *
  * `scopeGraph` is pure over the full graph and the facts `scopeFactsOf` reads from the root's
  * workspace, so it is the same on one workspace and on All workspaces, where the full graph is
  * the hub's (parents included, so boxes are drawn there too).
  */
+import type { PageRelations } from "./coordination/page-relations.js";
 import { planRowsByRecord } from "./plan-rows.js";
 import { scaffoldTaskId } from "./plan-provenance.js";
 import { IDEA_KIND, PROMOTED_KIND } from "./plan.js";
@@ -35,6 +36,7 @@ export interface GraphPayloadNode {
   parent: string | null;
   /** One edge away from the scope, not in it: drawn dimmed, with a dashed border. */
   outside?: true;
+  usedBy?: number;
   /** A breakdown row that is not a ticket yet: drawn with a dashed border and a hollow ring. */
   planned?: true;
   /** A planned row's estimate as written ("2d"), or null. */
@@ -45,8 +47,7 @@ export interface GraphPayloadEdge {
   from: string;
   to: string;
   cross: boolean;
-  /** What the edge holds. Only `blocks` exists today. */
-  kind?: "blocks";
+  kind?: "blocks" | "contract" | "affects";
   /** The edge comes from a breakdown row's depends-on, not from a relation. */
   planned?: true;
 }
@@ -61,7 +62,12 @@ export interface GraphScopeInfo {
   title: string;
 }
 
-export interface ScopedGraph {
+interface CheckpointColumn {
+  checkpoints?: Array<{ position: number; text: string; status: "met" | "reverify" | "unmet" }>;
+  checkpointEdges?: Array<{ from: string; checkpoint: number; kind: "verified" }>;
+}
+
+export interface ScopedGraph extends CheckpointColumn {
   nodes: GraphPayloadNode[];
   edges: GraphPayloadEdge[];
   scope: GraphScopeInfo;
@@ -74,7 +80,7 @@ export interface PlannedRecord {
 }
 
 /** What `scopeGraph` reads from the root's workspace beyond the full graph. */
-export interface ScopeFacts {
+export interface ScopeFacts extends CheckpointColumn {
   scope: GraphScopeInfo;
   /** Where the scope starts: the root, or a milestone's members. */
   seeds: string[];
@@ -104,7 +110,16 @@ export function scopeFactsOf(store: WorkspaceStore, workspace: string, ref: stri
   return store.readScope(() => {
     const root = store.getIssue(ref);
     const kind = scopeKindOf(root.kind);
-    const seeds = kind === "milestone" ? store.milestones().get(root.identifier).members.map((member) => member.identifier) : [root.identifier];
+    const milestone = kind === "milestone" ? store.milestones().get(root.id) : null;
+    const seeds = milestone ? [...milestone.members.map(m => m.identifier),
+      ...milestone.references?.flatMap(r => r.unavailable ? [] : [r.identifier]) ?? []] : [root.identifier];
+    const checkpointEdges = milestone?.checkpointLinks?.flatMap(link => link.checkpoint === null || link.unavailable ? [] :
+      [{ from: link.identifier, checkpoint: link.checkpoint, kind: "verified" as const }]);
+    const column: CheckpointColumn = checkpointEdges?.length ? {
+      checkpointEdges,
+      checkpoints: milestone!.goal.criteria.map(c => ({ position: c.position, text: c.text,
+        status: c.verdict === "met" ? "met" : c.marked === "met" && !c.waitingOn?.length ? "reverify" : "unmet" })),
+    } : {};
     const rows = store.db
       .prepare("SELECT id, identifier, title, status, kind, parent_id, plan_maturity FROM issues WHERE kind = ? OR plan_maturity IS NOT NULL")
       .all(IDEA_KIND) as Array<{ id: string; identifier: string; title: string; status: string; kind: string; parent_id: string | null; plan_maturity: string | null }>;
@@ -158,21 +173,41 @@ export function scopeFactsOf(store: WorkspaceStore, workspace: string, ref: stri
         })),
       });
     }
-    return { scope: { root: root.identifier, workspace, kind, title: root.title }, seeds, ideas, records };
+    return { ...column, scope: { root: root.identifier, workspace, kind, title: root.title }, seeds, ideas, records };
   });
 }
 
 /** The scoped graph: the scope's nodes and edges, its planned rows, and the outside one edge away. */
-export function scopeGraph(full: { nodes: readonly GraphPayloadNode[]; edges: readonly GraphPayloadEdge[] }, facts: ScopeFacts): ScopedGraph {
+export function scopeGraph(full: { nodes: readonly GraphPayloadNode[]; edges: readonly GraphPayloadEdge[] }, facts: ScopeFacts, index?: PageRelations): ScopedGraph {
   const { scope } = facts;
   const byId = new Map<string, GraphPayloadNode>();
   for (const node of full.nodes) byId.set(node.id, node);
   for (const idea of facts.ideas) if (!byId.has(idea.id)) byId.set(idea.id, idea);
 
-  // Parents never span workspaces, so the tree is the root workspace's.
+  // The typed index can supply the entire graph. Merge it with legacy
+  // nodes and edges before the scope and one-hop cut.
+  const relations = [...full.edges];
+  if (index) {
+    for (const repo of index.repos.values()) for (const ticket of repo.values()) {
+      const { identifier: id, workspace, title, status, kind, parent } = ticket;
+      const node = byId.get(id) ?? { id, workspace, title, status, kind, parent };
+      if (node.workspace !== workspace) continue;
+      const usedBy = index.consumers.get(ticket)?.length;
+      byId.set(id, usedBy ? { ...node, usedBy } : node);
+    }
+    const hard = new Set(full.edges.map(e => e.from + "/" + e.to));
+    for (const { producer, consumer, type } of index.links) {
+      const from = producer.identifier;
+      const to = consumer.identifier;
+      if (byId.get(from)?.workspace !== producer.workspace || byId.get(to)?.workspace !== consumer.workspace) continue;
+      if (type === "blocks" && hard.has(from + "/" + to)) continue;
+      relations.push({ from, to, cross: producer.workspace !== consumer.workspace, kind: type === "may-affect" ? "affects" : type });
+    }
+  }
+  // A referenced epic brings its own children, but never another workspace's.
   const children = new Map<string, string[]>();
   for (const node of byId.values()) {
-    if (node.workspace !== scope.workspace || node.parent === null) continue;
+    if (node.parent === null || byId.get(node.parent)?.workspace !== node.workspace) continue;
     const list = children.get(node.parent) ?? [];
     list.push(node.id);
     children.set(node.parent, list);
@@ -195,7 +230,7 @@ export function scopeGraph(full: { nodes: readonly GraphPayloadNode[]; edges: re
 
   const edges: GraphPayloadEdge[] = [];
   const outside = new Map<string, GraphPayloadNode>();
-  for (const edge of full.edges) {
+  for (const edge of relations) {
     const from = inScope.has(edge.from);
     const to = inScope.has(edge.to);
     if (!from && !to) continue;
@@ -205,7 +240,7 @@ export function scopeGraph(full: { nodes: readonly GraphPayloadNode[]; edges: re
       if (!node) continue;
       if (!outside.has(far)) outside.set(far, { ...node, parent: null, outside: true });
     }
-    edges.push({ from: edge.from, to: edge.to, cross: edge.cross, kind: "blocks" });
+    edges.push({ from: edge.from, to: edge.to, cross: edge.cross, kind: edge.kind ?? "blocks" });
   }
 
   const drawnEnd = (id: string): boolean => {
@@ -246,6 +281,7 @@ export function scopeGraph(full: { nodes: readonly GraphPayloadNode[]; edges: re
     }
   }
 
+  const checkpointEdges = facts.checkpointEdges?.filter(edge => drawnEnd(edge.from));
   nodes.push(...outside.values());
-  return { nodes, edges, scope };
+  return { nodes, edges, scope, ...(checkpointEdges?.length && { checkpoints: facts.checkpoints, checkpointEdges }) };
 }

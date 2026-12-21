@@ -1,3 +1,4 @@
+import { MapUsage } from "./MilestoneMap";
 /**
  * A collapsed epic, as one card — G3 (STA-56), in the one card grammar since STA-789.
  *
@@ -58,10 +59,12 @@ export const ClusterNode = memo(function ClusterNode({ data }: NodeProps<Cluster
         <StatusIcon status={epic.status} className="size-[13px] shrink-0" />
         <span className="staple-node-id">{epic.id}</span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
+          <MapUsage node={epic} />
           <EpicProgress resolved={epic.resolved} total={epic.total} inlineBar={false} />
           {tile ? <NodeWorkspaceTile node={epic} /> : null}
           <button
             type="button"
+            tabIndex={-1}
             // nodrag: a press here must not become a node drag. See the file header.
             // Touch: the house 44px button rule would push the title out of this fixed-size
             // node, so the button keeps its drawn size and a ::before carries the target.
