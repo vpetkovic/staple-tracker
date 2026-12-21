@@ -8145,10 +8145,10 @@ export class WorkspaceStore {
   }
 
   /** The agent sees the same coordination messages on the CLI and in get_task. */
-  agentContextCoordination(issue: Issue) {
-    const result = agentCoordination(this, issue);
-    const observed = detectObservedOverlaps(this, issue);
-    const releaseRequested = releaseRequestedFor(this, issue.id, { observed });
+  agentContextCoordination(issue: Issue, options?: { openByPath?: ReadonlyMap<string, DatabaseSync> }) {
+    const result = agentCoordination(this, issue, options);
+    const observed = detectObservedOverlaps(this, issue, options);
+    const releaseRequested = releaseRequestedFor(this, issue.id, { ...options, observed });
     const overlaps = observed.overlaps;
     if (!releaseRequested && !overlaps.length) return result;
     const guidanceLines = coordinationGuidanceLines({

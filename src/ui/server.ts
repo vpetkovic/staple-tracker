@@ -9,7 +9,7 @@ import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, t
 import { bumpSource, editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
-import { agentCoordination, ticketCoordination } from "../core/coordination/resolver.js";
+import { ticketCoordination } from "../core/coordination/resolver.js";
 import { listGroupedMilestoneRuns, pauseMilestoneRunGroup, repositoryOf, stopMilestoneRunGroup, type MilestoneRunGroup } from "../core/coordination/milestone-runs.js";
 import { detectObservedOverlaps, listWorkspaceOverlaps, recordOverlapDecision, type OverlapPair, type OverlapScan } from "../core/coordination/overlap.js";
 import type { OverlapNotice } from "../core/coordination/standing.js";
@@ -5592,7 +5592,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           // by exactly nothing.
           return {
             ...context,
-            ...agentCoordination(handle.store, context.issue, { openByPath }),
+            ...handle.store.agentContextCoordination(context.issue, { openByPath }),
             claim: handle.store.claimActivity(context.issue.id),
             // Added here and in the get_task handler in src/mcp.ts in the same
             // change, deliberately: ui-agent-context.test.ts asserts deep equality
