@@ -780,6 +780,9 @@
   flex: 1 0 22rem;
   height: auto;
 }
+.staple-record-scroll .staple-map-canvas[data-graph-as-list] {
+  flex: 0 0 auto;
+}
 /*
  * React Flow's own zoom buttons, while a canvas still draws them, sit at the Map's top on a
  * phone, where they are on screen when the tab opens; the canvas's own zoom control

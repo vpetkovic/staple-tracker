@@ -275,7 +275,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   const tabLabels = Object.fromEntries(tabs.map((entry) => [entry.id, entry.label]));
 
   return (
-    <div className="staple-detail-scroll staple-record-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto" data-record-scroll="" data-has-map={active === "map" ? "" : undefined} data-touch-reach="">
+    <div className="staple-detail-scroll staple-record-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto" data-record-scroll="" data-touch-reach="" data-has-map={active === "map" ? "" : undefined}>
       {stale ? <StaleLine message={stale} /> : null}
       <header className="flex flex-col gap-3 px-4 pt-4 md:px-6" data-record-header="">
         <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2 pointer-coarse:gap-y-3" data-record-row="identity">

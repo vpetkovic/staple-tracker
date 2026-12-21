@@ -459,6 +459,7 @@ export function GraphCanvas({
   classNameFor,
   lanes = null,
   actions: extraActions,
+  onAsListChange,
 }: {
   graph: Graph;
   fullscreenTitle?: string;
@@ -467,6 +468,8 @@ export function GraphCanvas({
   systemState?: ReactNode;
   /** Record Map actions also belong to its bar and empty state. */
   actions?: ReactNode;
+  /** Notifies a host (e.g. MapTab) when the canvas toggles between canvas and List view. */
+  onAsListChange?: (asList: boolean) => void;
   /**
    * Ticket ids the global filter (V4/STA-89) excluded, EXCLUDING resolved work — that is
    * handled by `doneMode` below, which also bridges the edges it hides.
@@ -1043,15 +1046,17 @@ export function GraphCanvas({
     setKeyboard(null);
     canvasBox.current?.focus({ preventScroll: true });
   }, [nodeMap]);
+  const localWorkspace = session.mode === "workspace" ? session.workspaces[0]?.slug : undefined;
   const open = useCallback((id: string) => {
     const node = nodeMap.get(id);
     if (!node) return;
     clear();
     const record = node.kind === "task" ? node.task : node.epic;
+    if (localWorkspace && record.workspace !== localWorkspace) return;
     const ref = node.kind === "task" && node.task.planned ? node.task.parent ?? id : record.id;
     if (fullscreen && !tasks) setDetail({ workspace: record.workspace, ref });
     else session.open(record.workspace, ref);
-  }, [nodeMap, fullscreen, tasks, session.open, clear]);
+  }, [nodeMap, localWorkspace, fullscreen, tasks, session.open, clear]);
   // Stable header callbacks keep polls and full-screen toggles from replacing
   // every epic's data. Resolve the current action only when it is invoked.
   const actions = useRef({ select, open });
@@ -1148,7 +1153,6 @@ export function GraphCanvas({
     });
   }, [storageKey]);
 
-  const localWorkspace = session.mode === "workspace" ? session.workspaces[0]?.slug : undefined;
   const verified = useMemo(() => lanes ? visibleCheckpointEdges(lanes, new Set(nodeMap.keys())) : [], [lanes, nodeMap]);
   const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>((_, node) => {
     if (!isLaneLayer(node) && node.type !== "container") actions.current.select(node.id);
@@ -1447,6 +1451,7 @@ export function GraphCanvas({
       <div ref={frame} className={fullscreen ? "staple-graph-frame staple-graph-fullscreen" : "staple-graph-frame"}
         role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen || undefined} aria-label={fullscreen ? title : undefined}
         data-graph-surface={tasks ? "graph" : ticket ? "relations" : "map"}
+        data-graph-as-list={asList ? "" : undefined}
         data-graph-active={emphasis.active ? "on" : undefined}
         data-graph-dense={flowNodes.length + flowEdges.length > 350 ? "on" : undefined}
         data-graph-done={doneMode} data-graph-hover={pointer ? "on" : undefined} data-graph-fullscreen={fullscreen ? "on" : undefined} data-graph-lod={lod}>
@@ -1459,7 +1464,7 @@ export function GraphCanvas({
             setMode(next);
           }}
           hasTarget={hasTarget || !!path} doneMode={doneMode} onDoneMode={setDoneMode}
-          asList={asList} onAsList={(value) => { clear(); setAsList(value); }} showListToggle
+          asList={asList} onAsList={(value) => { clear(); setAsList(value); onAsListChange?.(value); }} showListToggle
           keyOpen={keyOpen} keyHasExtra={extra} onToggleKey={toggleKey}
           minimapOpen={miniOpen} onToggleMinimap={() => setMiniOverride(!miniOpen)} showMinimapToggle={!compact}
           onAutoArrange={ticket || lanes ? undefined : autoArrange} onCopyLink={tasks ? copyLink : undefined}
@@ -1467,19 +1472,17 @@ export function GraphCanvas({
           relateSlot={relateSlot ?? extraActions} lanesSlot={lanesSlot} disabled={!!systemState} />
         <span aria-live="polite" className="sr-only">{announced ? `${selection?.id === announced.id ? "Selected" : "Focused"} ${announced.id}, ${announced.title}` : ""}</span>
         {message ? <div className="staple-graph-stage flex items-center justify-center">{message}</div> : (asList ? (
-          <div className="min-h-0 flex-1 overflow-auto">
-            <GraphEdgeList
-              nodes={nodes}
-              links={links}
-              resolved={(status) => isResolved(status as IssueStatus)}
-              onOpen={open}
-              localWorkspace={localWorkspace}
-              className={tasks ? undefined : "flex-none overflow-visible"}
-              footer={lanes && verified.length > 0 ? (
-                <VerifiedWithList lanes={lanes} edges={verified} nodes={nodes} resolved={(status) => isResolved(status as IssueStatus)} onOpen={open} localWorkspace={localWorkspace} />
-              ) : null}
-            />
-          </div>
+          <GraphEdgeList
+            nodes={nodes}
+            links={links}
+            resolved={(status) => isResolved(status as IssueStatus)}
+            onOpen={open}
+            localWorkspace={localWorkspace}
+            className={tasks ? undefined : "flex-none overflow-visible"}
+            footer={lanes && verified.length > 0 ? (
+              <VerifiedWithList lanes={lanes} edges={verified} nodes={nodes} resolved={(status) => isResolved(status as IssueStatus)} onOpen={open} localWorkspace={localWorkspace} />
+            ) : null}
+          />
         ) : (
           <div className="staple-graph-body">
             <div ref={canvasBox} className="staple-graph-stage focus-ring-inset" data-testid="graph-canvas"

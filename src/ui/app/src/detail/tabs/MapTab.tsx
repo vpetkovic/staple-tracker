@@ -100,6 +100,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   }, [spec, resource.data]);
   // Lanes: Streams or None, for a milestone that has streams.
   const [byStream, setByStream] = useState(true);
+  const [asList, setAsList] = useState(false);
   const lanes = laned && !byStream ? (laned.checkpointEdges.length > 0 ? { ...laned, lanes: [] } : null) : laned;
 
   const scope: GraphScope = { kind: detail.issue.kind === "milestone" ? "milestone" : "feature", root };
@@ -129,7 +130,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
     </div>
   ) : undefined;
   return (
-    <div className="staple-map-canvas tab-fade-in flex w-full flex-col" data-graph-scope={resource.data?.scope.kind ?? scope.kind}>
+    <div className="staple-map-canvas tab-fade-in flex w-full flex-col" data-graph-scope={resource.data?.scope.kind ?? scope.kind} data-graph-as-list={asList ? "" : undefined}>
       {resource.data && resource.error && <StaleLine message={resource.error.message} />}
       <ReactFlowProvider key={`${workspace}:${root}`}>
         <MilestoneMap.Provider value={view ? {
@@ -146,7 +147,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
         } : null}>
           {resource.data ? (
             <GraphCanvas graph={resource.data} hiddenByFilter={NO_HIDDEN} scope={{ ...scope, root: resource.data.scope.root }}
-              grammar="unified" lanes={lanes} fullscreenTitle={title} relateSlot={relateSlot} lanesSlot={lanesSlot} />
+              grammar="unified" lanes={lanes} fullscreenTitle={title} relateSlot={relateSlot} lanesSlot={lanesSlot} onAsListChange={setAsList} />
           ) : (
             <GraphPending scope={scope} fullscreenTitle={title} relateSlot={relateSlot} error={resource.error} retry={resource.reload} />
           )}

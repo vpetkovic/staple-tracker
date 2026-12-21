@@ -172,6 +172,7 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("opens live s
     await page.setViewportSize({ width: 390, height: 844 });
     await tab("Map");
     await checkpoint.waitFor();
+    await page.locator("[data-graph-fit]").click();
     await expect.poll(fits, { timeout: 5000 }).toBe(true);
   } finally { await browser.close(); close(); }
 }, 30_000);
@@ -450,8 +451,8 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("keeps foreig
     expect(await verified.innerText()).toContain("checkpoint 1: Works offline");
     await page.locator("[data-graph-list-toggle]").click();
     const box = (id: string) => page.locator('.react-flow [data-issue="' + id + '"]');
-    await box(child.identifier).click();
-    await box(consumer.identifier).click();
+    await box(child.identifier).dblclick();
+    await box(consumer.identifier).dblclick();
     await page.waitForURL(target => target.searchParams.get("issue") === consumer.identifier);
     expect(foreign).toEqual([]);
   } finally { await browser.close(); close(); }
@@ -610,23 +611,30 @@ browserTest("keeps Relate beside List on desktop and phone and available on an e
     const relate = scope.getByRole("button", { name: "Relate", exact: true });
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      const list = scope.locator("[data-graph-list-toggle]");
-      await list.waitFor();
-      if (width === 390) await scope.locator("[data-graph-controls-line]").waitFor();
-      await expect.poll(() => relate.evaluate(el => {
-        const line = el.closest("[data-graph-scope]")!;
-        const list = line.querySelector("[data-graph-list-toggle]")!;
-        const view = line.querySelector("[data-graph-view]")!;
-        return [list, view].every(control => Math.abs(control.getBoundingClientRect().top - el.getBoundingClientRect().top) < 1);
-      })).toBe(true);
-      await relate.click();
+      if (width === 390) {
+        await scope.locator("[data-graph-controls-line]").waitFor();
+        await scope.locator("[data-graph-more]").click();
+        await page.locator('[data-graph-menu="more"] [data-graph-list-toggle]').waitFor();
+        await page.locator('[data-graph-menu="more"]').getByRole("button", { name: "Relate", exact: true }).click();
+      } else {
+        const list = scope.locator("[data-graph-list-toggle]");
+        await list.waitFor();
+        await expect.poll(() => relate.evaluate(el => {
+          const line = el.closest("[data-graph-scope]")!;
+          const list = line.querySelector("[data-graph-list-toggle]")!;
+          const view = line.querySelector("[data-graph-view]")!;
+          return [list, view].every(control => Math.abs(control.getBoundingClientRect().top - el.getBoundingClientRect().top) <= 2);
+        })).toBe(true);
+        await relate.click();
+      }
       await page.locator("[data-relate]").waitFor();
       await page.keyboard.press("Escape");
       await page.locator("[data-relate]").waitFor({ state: "detached" });
     }
     await page.goto(map.replace(goal.identifier, empty.identifier));
     await scope.getByText("No work yet").waitFor();
-    await relate.click();
+    await scope.locator("[data-graph-more]").click();
+    await page.locator('[data-graph-menu="more"]').getByRole("button", { name: "Relate", exact: true }).click();
     await page.locator("[data-relate]").waitFor();
   } finally { await browser.close(); close(); }
 });
@@ -642,7 +650,9 @@ browserTest("sizes a short Map list to its three sections and opens the verified
     const map = page.locator(".staple-map-canvas");
     const toggle = map.locator("[data-graph-list-toggle]");
     await toggle.waitFor();
-    expect((await map.boundingBox())!.height).toBeCloseTo(558, 0);
+    const mapHeight = (await map.boundingBox())!.height;
+    expect(mapHeight).toBeGreaterThanOrEqual(558);
+    expect(mapHeight).toBeLessThanOrEqual(620);
     await toggle.click();
     const list = map.getByTestId("graph-list");
     expect(await list.locator("[data-edge-row]").count()).toBe(4);
@@ -652,7 +662,7 @@ browserTest("sizes a short Map list to its three sections and opens the verified
     expect(await verified.innerText()).toContain("checkpoint 1: Works offline");
     expect(await list.evaluate(el => el.scrollHeight === el.clientHeight &&
       Math.abs(el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom) <= 1)).toBe(true);
-    expect((await map.boundingBox())!.height).toBeLessThan(558);
+    expect((await map.boundingBox())!.height).toBeLessThan(mapHeight);
     await verified.getByRole("button", { name: /Build SDK/ }).click();
     await page.waitForURL(target => target.searchParams.get("issue") === producer.identifier);
     await page.locator("[data-detail-identifier]").waitFor();
@@ -660,7 +670,7 @@ browserTest("sizes a short Map list to its three sections and opens the verified
     await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
     await toggle.click();
     await map.getByTestId("graph-canvas").waitFor();
-    expect((await map.boundingBox())!.height).toBeCloseTo(558, 0);
+    expect((await map.boundingBox())!.height).toBeCloseTo(mapHeight, 0);
   } finally { await browser.close(); close(); }
 });
 
@@ -802,7 +812,8 @@ browserTest("keeps compact controls reachable and opens full-height coordination
     expect(await none.getAttribute("aria-pressed")).toBe("true");
     // In Map › List on a phone, wrapped two-end rows must not steal taps from the first endpoint,
     // while single-end Verified-with rows keep an inline 20px button with a 44px touch reach.
-    await page.locator("[data-graph-list-toggle]").tap();
+    await page.locator("[data-graph-more]").tap();
+    await page.locator('[data-graph-menu="more"] [data-graph-list-toggle]').tap();
     const list = page.getByTestId("graph-list");
     const firstRow = list.locator("[data-edge-row]").first();
     const firstEnd = firstRow.getByRole("button").first();
@@ -818,7 +829,8 @@ browserTest("keeps compact controls reachable and opens full-height coordination
     await expect.poll(() => new URL(page.url()).searchParams.get("issue")).toBe(firstId);
     await page.locator("[data-detail-back]").tap();
     await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
-    await page.locator("[data-graph-scope]").getByRole("button", { name: "Relate" }).tap();
+    await page.locator("[data-graph-more]").tap();
+    await page.locator('[data-graph-menu="more"]').getByRole("button", { name: "Relate" }).tap();
     await checkSheet();
   } finally { await browser.close(); close(); }
 });

@@ -547,7 +547,7 @@ export function GraphBar(props: GraphBarProps) {
           <button type="button" aria-pressed={!asList} aria-label="Canvas" title="Canvas" data-graph-canvas-toggle onClick={() => onAsList(false)} disabled={disabled}>
             <Workflow aria-hidden />
           </button>
-          <button type="button" aria-pressed={asList} aria-label="List" title="List" data-graph-list-toggle onClick={() => onAsList(true)} disabled={disabled}>
+          <button type="button" aria-pressed={asList} aria-label="List" title="List" data-graph-list-toggle onClick={() => onAsList(!asList)} disabled={disabled}>
             <ListIcon aria-hidden />
           </button>
         </div>

@@ -434,6 +434,8 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
 
     const graph = await page("/?ws=beta&view=graph");
     await settle(graph.page, 500);
+    await tap(graph.page, "[data-graph-more]");
+    await settle(graph.page);
     await tap(graph.page, "[data-epic-picker]");
     await settle(graph.page);
     expect(await count(graph.page, 'input[aria-label="Search epics"]')).toBe(1);
@@ -599,7 +601,7 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
 
     const graph = await page("/?ws=beta&view=graph");
     await settle(graph.page, 600);
-    for (const control of ["Zoom In", "Zoom Out", "Fit View"]) await atLeast44(graph.page, `.react-flow__controls-button[aria-label="${control}"]`);
+    for (const selector of ['[data-graph-zoom] button[aria-label="Zoom in"]', '[data-graph-zoom] button[aria-label="Zoom out"]', '[data-graph-fit]']) await atLeast44(graph.page, selector);
     // The epic's box is wider than a phone and its chevron sits at the right end.
     await dragIntoView(graph, '[aria-label="collapse BET-7"]');
     expect((await atLeast44(graph.page, '[aria-label="collapse BET-7"]')).drawnH).toBeLessThan(20);

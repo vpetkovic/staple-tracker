@@ -335,7 +335,7 @@ function flowEdge(link: CanvasLink, index: number, state: GraphEmphasisState, gr
   const unified = grammar === "unified";
   const marker = unified ? 14 : 16;
   const lit = state === "lit" || state === "origin";
-  const classes = unified ? ["grammar", `kind-${kind}`, behind && "behind", link.planned && "planned"] : [cross && "cross"];
+  const classes = unified ? ["grammar", `kind-${kind}`, kind === "verified" && "verified", behind && "behind", link.planned && "planned"] : [cross && "cross"];
   const domAttributes = { "data-graph-state": state, "data-graph-index": index, "aria-hidden": false };
   return {
     id: `${from}->${to}#${index}`, source: from, target: to,

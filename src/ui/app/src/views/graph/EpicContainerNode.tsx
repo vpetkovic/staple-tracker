@@ -123,7 +123,7 @@ export const EpicContainerNode = memo(function EpicContainerNode({ id, data }: N
           // One tab stop per canvas (spec §4): the canvas's keyboard walk reaches a box, not its
           // chevron, so opening every epic adds no tab stops.
           tabIndex={-1}
-          className="staple-epic-chevron nodrag pointer-coarse:min-h-0! before:absolute before:-inset-3 before:content-['']"
+          className="staple-epic-chevron nodrag pointer-coarse:min-h-0! before:absolute before:-inset-3.5 before:content-['']"
           aria-label={`collapse ${epic.id}`}
           title="Collapse"
           onClick={(event) => {
