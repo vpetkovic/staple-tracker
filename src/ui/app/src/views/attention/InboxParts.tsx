@@ -15,6 +15,7 @@ import {
   Link2, ExternalLink,
   ArrowLeftRight,
   FileX,
+  Files,
   GitCompareArrows,
   ScanSearch,
   ArrowUpRight,
@@ -49,12 +50,15 @@ const SECTION_GLYPH: Record<AttentionVerb, LucideIcon> = {
   inspect: Bot,
   resolve: ArrowLeftRight,
   assess: ScanSearch,
+  view_run: Files,
 };
 
 /** A kind whose glyph says more than its verb's (I-STA-9 §4.13). Any other kind wears its verb's. */
 const KIND_GLYPH: Record<string, LucideIcon> = {
   behind_source: GitCompareArrows,
   agreement_revoked: FileX,
+  // Two live tickets changing the same files: never the sync-conflict glyph.
+  overlap: Files,
 };
 
 /** A section: its sticky header folds it, and a folded section draws no rows. */
@@ -289,8 +293,9 @@ export function InboxRow({
           tabIndex={tabIndex}
           aria-disabled={busy || undefined}
           data-attention-dismiss={row.key}
-          aria-label={`Dismiss ${named}`}
-          title="Dismiss"
+          // Dismissing an Overlap row records Proceed anyway (DESIGN-SPEC §4.13): both keep working.
+          aria-label={`${row.kind === "overlap" ? "Proceed anyway" : "Dismiss"} ${named}`}
+          title={row.kind === "overlap" ? "Proceed anyway: both keep working" : "Dismiss"}
           onClick={() => {
             if (!busy) handlers.dismiss(row);
           }}

@@ -1,16 +1,51 @@
 /**
  * THE RUN LIST: the live runs under "Running now", the ended ones under "Earlier", newest
  * first in each. Parallel workers share a scope heading and keep individual run buttons.
+ *
+ * A milestone worked by several runs across workspaces (`/api/runs` `groups`) is ONE item in
+ * Running now (`Milestone EXE-520 · api and fds · 3 runs`); its runs are not listed again on
+ * their own. It opens the group (`run=group:<key>`, lib/run-link.ts).
  */
 import { RunStatePill } from "@/components/autopilot/RunParts";
 import type { AuthError } from "@/lib/api";
 import { InitiativeControls, InitiativeHistory, InitiativeProgress } from "./Initiative";
-import { groupRuns } from "@/lib/runs";
+import { groupedRunIds, groupRuns, liveRunItems, type LiveRunItem } from "@/lib/runs";
+import { groupRunTarget } from "@/lib/run-link";
 import { isLiveRun } from "@/lib/run-text";
-import type { RunEntry } from "@/lib/types";
+import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { isWorking, listTime, runPill, runTitle, scopeLine, tally, type TallyTone } from "./autopilot-text";
 import { RunDot, WorkspacePill } from "./autopilot-parts";
+import { groupListLine, groupPill, groupTitle } from "./run-group-text";
+
+/** A milestone group as one item: its title, where it runs, its state. */
+function GroupItem({ group, current, onSelect, now }: { group: MilestoneRunGroup; current: boolean; onSelect: (target: string) => void; now: Date }) {
+  const target = groupRunTarget(group.groupKey);
+  const pill = groupPill(group);
+  const title = groupTitle(group);
+  return (
+    <li>
+      <button
+        type="button"
+        data-run-item={target}
+        data-run-group-item={group.groupKey}
+        aria-current={current ? "true" : undefined}
+        onClick={() => onSelect(target)}
+        className="group/run focus-ring-inset grid w-full grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 border-b px-4 py-2.5 text-left hover:bg-surface-hover aria-[current=true]:bg-surface-selected"
+      >
+        <RunDot tone={pill.tone} pulse={group.state === "active"} className="justify-self-center" />
+        <span className="truncate text-body font-medium text-foreground" title={title}>
+          {title}
+        </span>
+        <span className="text-label whitespace-nowrap text-text-tertiary tabular-nums group-aria-[current=true]/run:text-text-secondary">{listTime({ state: "active", startedAt: group.startedAt, endedAt: null, updatedAt: group.startedAt }, now)}</span>
+        <span className="col-[2/-1] min-w-0 truncate text-label text-text-tertiary group-aria-[current=true]/run:text-text-secondary">{groupListLine(group)}</span>
+        <span className="col-[2/-1] mt-[3px] flex min-w-0 items-center gap-2">
+          <RunStatePill text={pill.text} tone={pill.tone} className="shrink" />
+        </span>
+      </button>
+    </li>
+  );
+}
 
 const TALLY_CLASS: Record<TallyTone, string> = {
   // Done is the expected outcome and stays quiet; only a failure takes a colour.
@@ -82,8 +117,8 @@ interface Shared {
   now: Date;
 }
 
-function Group({ label, groups, ...rest }: { label: string; groups: ReturnType<typeof groupRuns>["groups"] } & Shared) {
-  if (groups.length === 0) return null;
+function Group({ label, items, ...rest }: { label: string; items: readonly LiveRunItem[] } & Shared) {
+  if (items.length === 0) return null;
   const id = `autopilot-${label.toLowerCase().replace(/\W+/g, "-")}`;
   return (
     <section aria-labelledby={id}>
@@ -91,10 +126,14 @@ function Group({ label, groups, ...rest }: { label: string; groups: ReturnType<t
         <h2 id={id} className="m-0 text-label font-semibold text-text-secondary">
           {label}
         </h2>
-        <span className="text-label text-text-tertiary tabular-nums">{groups.length}</span>
+        <span className="text-label text-text-tertiary tabular-nums">{items.length}</span>
       </div>
       <ul className="m-0 list-none p-0">
-        {groups.map(({ key, workers }) => {
+        {items.map((item) => {
+          if (item.kind === "group") {
+            return <GroupItem key={item.key} group={item.group} current={rest.currentRunId === groupRunTarget(item.group.groupKey)} onSelect={rest.onSelectRun} now={rest.now} />;
+          }
+          const { key, workers } = item;
           const first = workers[0];
           const grouped = workers.length > 1;
           const live = workers.filter((entry) => isLiveRun(entry.run));
@@ -148,19 +187,27 @@ export function RunList({
   showWorkspace,
   onSelectRun,
   now,
+  groups = [],
   className,
 }: {
   entries: readonly RunEntry[];
+  /** The live milestone groups (`/api/runs` `groups`): each is one item, its runs not listed again. */
+  groups?: readonly MilestoneRunGroup[];
   className?: string;
 } & Shared) {
   const live = entries.filter((entry) => isLiveRun(entry.run));
   const ended = entries.filter((entry) => !isLiveRun(entry.run));
-  const { groups } = groupRuns([...live, ...ended]);
   const shared = { currentRunId, showWorkspace, onSelectRun, now, onAuthError };
+  // A group's runs are its item; every other run is listed as before, an ended worker beside its live scope.
+  const grouped = groupedRunIds(groups);
+  const items = groupRuns([...live.filter((entry) => !grouped.has(entry.run.id)), ...ended]).groups
+    .map(({ key, workers }): LiveRunItem => ({ kind: "runs", key, workers }));
+  const running = [...liveRunItems([], groups), ...items.filter((item) => item.kind === "runs" && isLiveRun(item.workers[0].run))];
+  const earlier = items.filter((item) => item.kind === "runs" && !isLiveRun(item.workers[0].run));
   return (
     <div data-run-list="" aria-label="Runs" role="region" className={cn("min-w-0", className)}>
-      <Group label="Running now" groups={groups.filter(({ workers }) => isLiveRun(workers[0].run))} {...shared} />
-      <Group label="Earlier" groups={groups.filter(({ workers }) => !isLiveRun(workers[0].run))} {...shared} />
+      <Group label="Running now" items={running} {...shared} />
+      <Group label="Earlier" items={earlier} {...shared} />
     </div>
   );
 }

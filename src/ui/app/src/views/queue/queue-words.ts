@@ -6,7 +6,7 @@
  */
 import type { SelectOption } from "@/components/ui/searchable-select";
 import { formatAgo, isStaleClaim } from "@/lib/claim";
-import type { EffectiveQueueRow, IssueKind, IssueRow, IssueStatus, QueueEntry, QueueView } from "@/lib/types";
+import type { EffectiveQueueRow, IssueKind, IssueRow, IssueStatus, QueueEntry, QueueRowCoordination, QueueView } from "@/lib/types";
 import { blockersOf } from "./queue-model";
 import { BUCKET_OF, type QueueBucket } from "./queue-summary";
 
@@ -14,9 +14,17 @@ export type Counts = Record<QueueBucket, number>;
 
 const EMPTY_COUNTS: Readonly<Counts> = { done: 0, active: 0, ready: 0, waiting: 0 };
 
+/**
+ * This workspace's own rows: a milestone member another workspace holds is shown for context
+ * (read-only, taken from that workspace's queue) and never counted here.
+ */
+export function ownRows(rows: readonly EffectiveQueueRow[]): EffectiveQueueRow[] {
+  return rows.some((row) => row.foreign) ? rows.filter((row) => !row.foreign) : [...rows];
+}
+
 export function countsOf(rows: readonly EffectiveQueueRow[]): Counts {
   const counts: Counts = { ...EMPTY_COUNTS };
-  for (const row of rows) counts[BUCKET_OF[row.eligibility]] += 1;
+  for (const row of rows) if (!row.foreign) counts[BUCKET_OF[row.eligibility]] += 1;
   return counts;
 }
 
@@ -52,8 +60,9 @@ export function plural(count: number, one: string, many = `${one}s`): string {
  * said only when nothing is ready or active, where it is the whole story.
  */
 export function rollUp(rows: readonly EffectiveQueueRow[], narrow = false): string {
-  const counts = countsOf(rows);
-  const parts = [plural(rows.length, "task")];
+  const own = ownRows(rows);
+  const counts = countsOf(own);
+  const parts = [plural(own.length, "task")];
   if (counts.ready > 0) parts.push(`${counts.ready} ready`);
   if (counts.active > 0) parts.push(`${counts.active} ${narrow ? "working" : "being worked on"}`);
   if (counts.ready === 0 && counts.active === 0 && counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
@@ -64,6 +73,16 @@ export function rollUp(rows: readonly EffectiveQueueRow[], narrow = false): stri
 
 /** The mark beside the words: a filled dot, a hollow dot, or an amber diamond (a person's move). */
 export type StateTone = "ready" | "active" | "waiting" | "person" | "done";
+
+/**
+ * A coordination cue before the words (DESIGN-SPEC §4.11): `speculative` is neutral (the
+ * fast-forward glyph), `overlap` is amber (the warning triangle), `behind` the hollow amber ring
+ * of May be behind. Absent on a row with no coordination facts, which reads as it always did.
+ */
+export type StateCue = "speculative" | "overlap" | "behind";
+
+/** One piece of a coordination phrase: plain text, a reference the reader can follow, or words in the warn tone. */
+export type WordPart = string | { ref: string } | { warn: string };
 
 export interface RowState {
   tone: StateTone;
@@ -76,6 +95,12 @@ export interface RowState {
   quiet?: string;
   /** Named blockers, each a link in the column. */
   blockers?: string[];
+  /** A coordination cue drawn before the words. */
+  cue?: StateCue;
+  /** A coordination phrase that replaces the base words (`Held · overlaps EXE-532`). */
+  parts?: WordPart[];
+  /** A coordination phrase after the base words (` · speculative, against EXE-524 r1`). */
+  tail?: WordPart[];
 }
 
 /** "dux-shell" → "DS", "fable" → "F". */
@@ -111,6 +136,12 @@ export function reasonWithoutRef(row: Pick<EffectiveQueueRow, "identifier" | "re
 
 /** What the state column says for one task row. One vocabulary for every row on the page. */
 export function rowState(row: EffectiveQueueRow): RowState {
+  const base = baseState(row);
+  const coordination = row.detail?.coordination;
+  return coordination ? withCoordination(row, base, coordination) : base;
+}
+
+function baseState(row: EffectiveQueueRow): RowState {
   switch (row.eligibility) {
     case "eligible":
       return { tone: "ready", words: "Ready" };
@@ -143,6 +174,98 @@ export function rowState(row: EffectiveQueueRow): RowState {
       // The store's sentence names the member: "STA-10 is assigned to marko, another member."
       return { tone: "waiting", words: row.reason?.trim() || "Another member's" };
   }
+}
+
+// ---------- coordination (Phase 3, DESIGN-SPEC §4.11 and C8) ----------
+
+/** "1 file", "3 files". */
+export function fileCount(count: number): string {
+  return plural(count, "file");
+}
+
+/** The text of a phrase's parts, as the title and a screen reader say it. */
+export function partsText(parts: readonly WordPart[]): string {
+  return parts.map((part) => (typeof part === "string" ? part : "ref" in part ? part.ref : part.warn)).join("");
+}
+
+/** "speculative, against EXE-524 r1": the contracts a row is built against while their producers are not done. */
+function speculativeParts(speculative: NonNullable<QueueRowCoordination["speculative"]>): WordPart[] {
+  const parts: WordPart[] = ["speculative, against "];
+  speculative.forEach((contract, i) => {
+    if (i > 0) parts.push(" and ");
+    parts.push({ ref: contract.producerIdentifier });
+    if (contract.revisionLabel) parts.push(` ${contract.revisionLabel}`);
+  });
+  return parts;
+}
+
+/** "EXE-524, FDS-9" as links. */
+function refList(refs: readonly string[]): WordPart[] {
+  return refs.flatMap((ref, i) => (i > 0 ? [", ", { ref }] : [{ ref }]));
+}
+
+function phrase(base: RowState, parts: WordPart[], over: Partial<RowState> = {}): RowState {
+  const { holder: _holder, initials: _initials, quiet: _quiet, blockers: _blockers, ...rest } = base;
+  return { ...rest, ...over, parts, words: partsText(parts) };
+}
+
+function append(base: RowState, tail: WordPart[], cue?: StateCue): RowState {
+  const with_ = [" · ", ...tail];
+  return { ...base, ...(cue ? { cue } : {}), tail: with_, words: `${base.words}${partsText(with_)}` };
+}
+
+/**
+ * A row's base words with what coordination knows about it, in the spec's precedence: a hold
+ * names what holds it (a Defer, an overlap under `hold`, an agreement), a claim says its
+ * agreement was revoked, else that it overlaps another live claim, else that it is speculative;
+ * a ready row says it overlaps before it says speculative. May be behind is said last and only
+ * when nothing else was. A row with none of these keeps its base words exactly.
+ */
+function withCoordination(row: EffectiveQueueRow, base: RowState, c: QueueRowCoordination): RowState {
+  const overlap = c.overlap;
+  if (c.deferred && row.eligibility !== "claimed") {
+    return phrase(base, ["Held · deferred for ", { ref: c.deferred.otherIdentifier }], { tone: "waiting" });
+  }
+  if (overlap?.held && row.eligibility !== "claimed") {
+    return phrase(base, ["Held · overlaps ", { ref: overlap.otherIdentifier }], { tone: "waiting", cue: "overlap" });
+  }
+  if (c.waitsOnAgreement?.length && row.eligibility !== "claimed" && !base.blockers) {
+    return phrase(base, ["Waits on agreement · ", ...refList(c.waitsOnAgreement.map((hold) => hold.producerIdentifier))], { tone: "waiting" });
+  }
+  if (row.eligibility === "claimed") {
+    if (c.agreementRevoked?.length) return append(base, [{ warn: "agreement revoked" }]);
+    if (overlap) return append(base, ["overlaps ", { ref: overlap.otherIdentifier }], "overlap");
+    if (c.speculative?.length) return append(base, speculativeParts(c.speculative), "speculative");
+  }
+  if (row.eligibility === "eligible") {
+    if (overlap) return append(base, ["overlaps ", { ref: overlap.otherIdentifier }, ` on ${fileCount(overlap.files.length)}`], "overlap");
+    if (c.speculative?.length) return append(base, speculativeParts(c.speculative), "speculative");
+  }
+  if (c.mayBeBehind) return append(base, [`may be behind, built at ${c.mayBeBehind.fromLabel}`], "behind");
+  return base;
+}
+
+/**
+ * What a row's Defer would defer it for: the other ticket of the overlap it is in. Null on a row
+ * with no overlap, one already deferred, and another workspace's member (read-only here).
+ */
+export function deferFor(row: EffectiveQueueRow | undefined): string | null {
+  const coordination = row?.detail?.coordination;
+  if (!row || row.foreign || !coordination?.overlap || coordination.deferred) return null;
+  return coordination.overlap.otherIdentifier;
+}
+
+/** The workspace's `queue.overlapPolicy`, as the strip's tag says it and its popover explains it (C8). */
+export { OVERLAP_POLICY_TEXT } from "@/lib/overlap-policy";
+
+/**
+ * The caption above a milestone stream's rows. A stream of another workspace says where its
+ * work is taken: "Backend · workspace fds · taken from the fds queue".
+ */
+export function streamCaption(name: string, workspace: string | null, foreign: boolean): string {
+  if (!foreign) return name;
+  const ws = workspace ?? "not on this computer";
+  return workspace ? `${name} · workspace ${ws} · taken from the ${ws} queue` : `${name} · workspace ${ws}`;
 }
 
 // ---------- the pinned next row ----------
@@ -214,6 +337,7 @@ export function coveredWords(covered: { position: number; via: string }): string
 
 export type ExpansionLine =
   | { kind: "caption"; identifier: string; title: string; issueKind: IssueKind }
+  | { kind: "stream"; key: string; name: string; workspace: string | null; foreign: boolean }
   | { kind: "task"; row: EffectiveQueueRow };
 
 /**
@@ -229,7 +353,14 @@ export function expansionLines(
 ): ExpansionLine[] {
   const lines: ExpansionLine[] = [];
   let previous: string[] = [];
-  for (const row of rows) {
+  let stream: string | null = null;
+  for (const row of streamed(rows)) {
+    const key = streamId(row);
+    if (key !== null && key !== stream) {
+      lines.push({ kind: "stream", key, name: row.streamName ?? row.streamKey!, workspace: row.workspace ?? null, foreign: row.foreign === true });
+      previous = [];
+    }
+    stream = key;
     const chain = chainBelow(row, root);
     let same = 0;
     while (same < chain.length && same < previous.length && chain[same] === previous[same]) same += 1;
@@ -241,6 +372,35 @@ export function expansionLines(
     lines.push({ kind: "task", row });
   }
   return lines;
+}
+
+/** A stream as the page tells them apart: its key, and whose workspace's rows it holds. */
+function streamId(row: EffectiveQueueRow): string | null {
+  return row.streamKey ? `${row.foreign ? "f" : "l"}|${row.streamKey}|${row.workspace ?? ""}` : null;
+}
+
+/**
+ * A milestone's rows grouped by the stream each runs in (DESIGN-SPEC §4.11), streams in the
+ * order they first appear and effective order kept inside each. Rows with no stream stay where
+ * they are; rows of a list that names no stream are returned as they came.
+ */
+function streamed(rows: readonly EffectiveQueueRow[]): readonly EffectiveQueueRow[] {
+  if (!rows.some((row) => row.streamKey)) return rows;
+  const groups = new Map<string, EffectiveQueueRow[]>();
+  const order: Array<EffectiveQueueRow | string> = [];
+  for (const row of rows) {
+    const key = streamId(row);
+    if (key === null) {
+      order.push(row);
+      continue;
+    }
+    if (!groups.has(key)) {
+      groups.set(key, []);
+      order.push(key);
+    }
+    groups.get(key)!.push(row);
+  }
+  return order.flatMap((item) => (typeof item === "string" ? groups.get(item)! : [item]));
 }
 
 /**

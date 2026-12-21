@@ -561,9 +561,30 @@ export function checkpointLines(view: MilestoneView, disclosure: Disclosure, mem
 
 // ---------------------------------------------------------------- streams (§6.6)
 
+/** The server's cue kinds (core `CueKind`): `speculative` wears the fast-forward glyph. */
+export type StreamCueKind = NonNullable<MemberCue["kind"]>;
+/** The producer a speculative cue was built against, for its tooltip. */
+export type StreamCueProducer = NonNullable<MemberCue["producer"]>;
+/** The tooltip on a speculative cue: what it is built against, and what happens if that changes. */
+export function speculativeTitle(producer: StreamCueProducer | null): string {
+  return producer
+    ? `Speculative: built against ${producer.source}, which ${producer.ref} has agreed and not finished. If it changes, this ticket is asked to check again.`
+    : "Speculative: built against a contract that is agreed and not finished.";
+}
+
+/** Each speculative member's tooltip, by `<workspace>/<identifier>`: what the Map's fast-forward glyph says. */
+export function speculativeTitles(tickets: NonNullable<MilestoneView["coordination"]>["tickets"]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const ticket of tickets ?? []) {
+    const cue = ticket.cue;
+    if (cue?.kind === "speculative") out.set(`${ticket.workspace}/${ticket.identifier}`, speculativeTitle(cue.producer ?? null));
+  }
+  return out;
+}
+
 export interface StreamCard {
   stream: MilestoneStream;
-  members: Array<MemberFacts & { cue: string | null; tone: MemberCue["tone"] }>;
+  members: Array<MemberFacts & { cue: string | null; tone: MemberCue["tone"]; cueKind: StreamCueKind | null; producer: StreamCueProducer | null }>;
   done: number;
   total: number;
   next: string | null;
@@ -576,7 +597,7 @@ export function streamCards(disclosure: Disclosure, members: readonly MemberFact
       .filter((member): member is MemberFacts => member !== undefined)
       .map((member) => {
         const cue = memberCueOf(member, disclosure);
-        return { ...member, cue: cue?.text ?? null, tone: cue?.tone ?? "neutral" };
+        return { ...member, cue: cue?.text ?? null, tone: cue?.tone ?? "neutral", cueKind: cue?.kind ?? null, producer: cue?.producer ?? null };
       });
     const countable = rows.filter((row) => row.category !== "cancelled");
     const nextHere = next && rows.some((row) => row.identifier === next) ? next : (rows.find((row) => !row.reference && !row.needsAgreement && OPEN(row.category) && row.waitsOn.length === 0)?.identifier ?? null);

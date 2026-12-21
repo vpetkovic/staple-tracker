@@ -34,7 +34,7 @@
  * count of things that have happened. If a future ticket wants a *second* changing
  * thing here, it does not get to cite this comment — it has to make its own argument.
  */
-import { ArrowUpRight, CircleAlert, CircleCheck, FileText, Hourglass } from "lucide-react";
+import { ArrowUpRight, CircleAlert, CircleCheck, FileText, Hourglass, TriangleAlert } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import { StatusIcon, TaskList } from "@/components/task-list";
 import { AgentSessionStatus } from "@/components/AgentSessionStatus";
@@ -48,6 +48,7 @@ import { useSession } from "@/lib/session";
 import { statusCategory, statusLabel } from "@/lib/settings";
 import type { CrossBlocker, IssueDocumentMeta, IssueRef } from "@/lib/types";
 import { findingNote } from "../relation-stats";
+import { alsoChangedBy, filesTouched } from "../overlap-files";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "../parts/cn";
 import { displayExcerptLine, excerptWorklog, WORKLOG_KEY } from "@/lib/worklog";
@@ -149,11 +150,14 @@ function WorklogPanel({
   meta,
   workspace,
   issueRef,
+  overlaps,
   onAuthError,
 }: {
   meta: IssueDocumentMeta;
   workspace: string;
   issueRef: string;
+  /** Files another live ticket is also changing, with those tickets; empty when none. */
+  overlaps: ReadonlyMap<string, string[]>;
   onAuthError: (error: AuthError) => void;
 }) {
   // `currentRevision` in the dep list, not just the ref: a new checkpoint is exactly the
@@ -165,6 +169,8 @@ function WorklogPanel({
   );
 
   const excerpt = useMemo(() => (body.data ? excerptWorklog(body.data.body) : null), [body.data]);
+  // Only when another ticket is changing one of them: a ticket with no overlap reads as before.
+  const touched = useMemo(() => (body.data && overlaps.size ? filesTouched(body.data.body) : []), [body.data, overlaps]);
   const showAll = () => openDetailTab("documents", WORKLOG_KEY, issueRef);
 
   return (
@@ -220,6 +226,26 @@ function WorklogPanel({
 
         {body.data && !excerpt ? <p className="m-0 text-body text-text-tertiary">This worklog is empty.</p> : null}
 
+        {touched.length ? (
+          <div className="flex flex-col gap-0.5" data-files-touched="">
+            <p className="m-0 text-label font-medium text-text-secondary">Files touched</p>
+            {touched.map((path) => {
+              const others = overlaps.get(path);
+              return (
+                <div key={path} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-label" data-file-touched={path}>
+                  <span className="min-w-0 font-mono wrap-anywhere text-foreground">{path}</span>
+                  {others ? (
+                    <span className="inline-flex items-center gap-1 text-caption text-[var(--plain-tight-fg)]" data-also-changed-by={others.join(" ")}>
+                      <TriangleAlert aria-hidden className="size-3" />
+                      {`also changed by ${others.length ? others.join(" and ") : "another ticket"}`}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
         {/* How much of the document this is, BEFORE offering the rest. */}
         {body.data && excerpt?.truncated ? (
           <p className="m-0 text-label text-text-tertiary">
@@ -236,6 +262,7 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
   const { issue } = detail;
   // Each child's pull requests, a sub-parent's whole subtree included, for its row under "Tasks inside".
   const byChild = useMemo(() => entriesByChild(subtreeEntries(detail)), [detail]);
+  const overlaps = useMemo(() => alsoChangedBy(detail.overlapFiles, detail.coordination?.notices), [detail.overlapFiles, detail.coordination?.notices]);
   const openRef = (identifier: string) => session.open(workspace, identifier);
   const finished = statusCategory(issue.status) === "done";
 
@@ -330,7 +357,7 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
       ) : null}
 
       {/* After what the work IS, where it GOT TO, and only then what it is waiting on. */}
-      {worklog ? <WorklogPanel meta={worklog} workspace={workspace} issueRef={issue.identifier} onAuthError={onAuthError} /> : null}
+      {worklog ? <WorklogPanel meta={worklog} workspace={workspace} issueRef={issue.identifier} overlaps={overlaps} onAuthError={onAuthError} /> : null}
 
       {waitingOn > 0 ? (
         <section aria-label="Blocked by" className="mt-8">

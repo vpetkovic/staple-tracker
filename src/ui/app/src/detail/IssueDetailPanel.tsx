@@ -901,6 +901,18 @@ export function Properties({
             </span>
           </PropertyRow>
         ) : null}
+        {issue.paths?.length ? (
+          // The files the ticket declares it will change: what overlap detection predicts with before a branch exists.
+          <PropertyRow label="Paths" span>
+            <span className="flex min-w-0 flex-wrap gap-1" data-paths="">
+              {issue.paths.map((path) => (
+                <span key={path} className="min-w-0 rounded-sm bg-surface-sunken px-1.5 font-mono text-label wrap-anywhere" data-path={path}>
+                  {path}
+                </span>
+              ))}
+            </span>
+          </PropertyRow>
+        ) : null}
         {plan ? (
           <>
             <PropertyRow label="Due">

@@ -17,6 +17,7 @@ const ACTION_WORDS: Record<AttentionVerb, string> = {
   inspect: "View run",
   resolve: "Resolve",
   assess: "Review",
+  view_run: "View run",
 };
 
 /** The word on a row's action. The row's own action label is not a button label: on a block it is the to-do. */

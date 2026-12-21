@@ -4,7 +4,7 @@
  * conflict banner, the empty plan, the skeleton and the key hint. They take props and read no
  * context, so `queue-render.test.tsx` renders them to static markup.
  */
-import { ChevronDown, ChevronRight, Lock, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Lock, Plus, TriangleAlert } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { viewIcon } from "@/components/nav/nav-model";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
@@ -14,11 +14,11 @@ import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { filterOptions, type SelectOption } from "@/components/ui/searchable-select";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { EffectiveQueueRow, QueuePolicy } from "@/lib/types";
+import type { EffectiveQueueRow, OverlapPolicy, QueuePolicy } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Meter } from "./QueueRow";
 import type { QueueSummary } from "./queue-summary";
-import { bandWords, countParts, type Why } from "./queue-words";
+import { bandWords, countParts, OVERLAP_POLICY_TEXT, type Why } from "./queue-words";
 
 // ---------- the policy tag ----------
 
@@ -64,6 +64,60 @@ export function PolicyTag({ policy, workspace, onOpenSettings }: { policy: Queue
         </Button>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/**
+ * "Overlaps: warn" or "Overlaps: hold", beside the order's tag: what happens when two claims
+ * would change one file (C8). Opens the one sentence that says so and the way to Settings.
+ */
+export function OverlapPolicyTag({ policy, workspace, onOpenSettings }: { policy: OverlapPolicy; workspace: string; onOpenSettings: () => void }) {
+  const text = OVERLAP_POLICY_TEXT[policy];
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" className={cn("q-tag", policy === "hold" && "q-tag-strict")} title={text.hint} data-queue-overlap-policy={policy}>
+          {policy === "hold" ? <TriangleAlert aria-hidden className="size-3" /> : null}
+          {text.name}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[min(340px,calc(100vw-16px))] p-3 text-label text-text-secondary">
+        <OverlapPolicyCard
+          policy={policy}
+          workspace={workspace}
+          onOpenSettings={() => {
+            setOpen(false);
+            onOpenSettings();
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** What the overlap tag opens: the policy, the one sentence that says what it does, and Settings. */
+export function OverlapPolicyCard({ policy, workspace, onOpenSettings }: { policy: OverlapPolicy; workspace: string; onOpenSettings: () => void }) {
+  const text = OVERLAP_POLICY_TEXT[policy];
+  return (
+    <div data-queue-overlap-popover={policy}>
+      <p className="m-0 mb-2">
+        <span className="font-semibold text-foreground">{text.name}</span> in {workspace}.
+      </p>
+      <p className="m-0 mb-3">{text.body}</p>
+      <Button variant="outline" size="sm" onClick={onOpenSettings} data-queue-overlap-settings="">
+        Change in Settings
+      </Button>
+    </div>
+  );
+}
+
+/** The order's tag and, when the server names one, the overlap policy's, side by side. */
+export function PolicyTags({ children }: { children: ReactNode }) {
+  return (
+    <span className="q-tags" data-queue-policy-tags="">
+      {children}
+    </span>
   );
 }
 

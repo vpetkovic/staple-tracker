@@ -59,7 +59,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { bannerLine, liveStateText } from "@/lib/run-text";
-import { groupRuns, useRuns } from "@/lib/runs";
+import { liveRunItems, useRuns } from "@/lib/runs";
+import { groupRunTarget } from "@/lib/run-link";
 import { useConnection, type Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
@@ -70,7 +71,7 @@ import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useTheme } from "@/lib/theme";
 import { runHref } from "@/lib/session-url";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
-import type { RunEntry } from "@/lib/types";
+import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import type { ConnectionView } from "@/integrations/connection-status";
 import { needsAttention } from "@/settings/integrations/integrations-model";
@@ -96,6 +97,7 @@ import type { RailMode } from "./rail-mode";
 import {
   autopilotLiveText,
   currentTopRow,
+  groupAtWork,
   inboxMarkWords,
   inboxRowMark,
   liveDotTone,
@@ -224,16 +226,20 @@ interface RailReads {
   connection: Connection;
   badge: InboxBadge;
   live: readonly RunEntry[];
+  /** The live milestone groups: each one rail item, its runs not listed again. */
+  groups: readonly MilestoneRunGroup[];
   pending: number;
   connections: ReadonlyArray<Pick<ConnectionView, "health">>;
   projects: ScopeProjects;
 }
 
 function useRailReads(): RailReads {
+  const runs = useRuns();
   return {
     connection: useConnection(),
     badge: useInboxBadge(),
-    live: useRuns().live,
+    live: runs.live,
+    groups: runs.groups,
     pending: usePendingJoinRequests(),
     connections: useConnections(),
     projects: useScopeProjects(),
@@ -343,7 +349,7 @@ function FullRail({ reads }: { reads: RailReads }) {
       </div>
 
       <div className="staple-momentum flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-2 pb-3">
-        <TopRows badge={reads.badge} live={reads.live} />
+        <TopRows badge={reads.badge} live={reads.live} groups={reads.groups} />
         <ul role="list" data-nav-group="views" aria-label="Records" className="mt-3 flex flex-col gap-px">
           {zoneItems("views", scope).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} features={features} />
@@ -592,13 +598,15 @@ function WorkspacesRowMark() {
  *
  * The Inbox row says how much waits on a person in every workspace, with a dot when some of it
  * is new to this browser. The Autopilot row counts live groups. The first four show each worker
- * as a link to its own run, with parallel workers under one initiative title.
+ * as a link to its own run, with parallel workers under one initiative title. A milestone worked
+ * by several runs across workspaces is one line (`<milestone> · 3 at work`), linking the group.
  */
 export function RailTopRows({
   view,
   run,
   badge,
   live,
+  groups = [],
   showWorkspace,
   hrefFor,
   onSelect,
@@ -608,17 +616,18 @@ export function RailTopRows({
   run: string | null;
   badge: InboxBadge;
   live: readonly RunEntry[];
+  groups?: readonly MilestoneRunGroup[];
   showWorkspace: boolean;
   hrefFor: (runId: string) => string;
   onSelect: (view: ViewName) => void;
   onOpenRun: (runId: string | null) => void;
 }) {
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
-  const { groups } = groupRuns(live);
-  const { shown, more } = runSubRows(groups);
-  const current = currentTopRow(view, run, shown.flatMap(({ workers }) => workers.map((entry) => entry.run.id)));
+  const items = liveRunItems(live, groups);
+  const { shown, more } = runSubRows(items);
+  const current = currentTopRow(view, run, shown.flatMap((item) => (item.kind === "group" ? [groupRunTarget(item.group.groupKey)] : item.workers.map((entry) => entry.run.id))));
   const mark = inboxRowMark(badge);
-  const liveText = autopilotLiveText(groups.length);
+  const liveText = autopilotLiveText(items.length);
   const liveTone = liveDotTone(live);
   const runIsCurrent = current?.startsWith("run:") ?? false;
   const InboxIcon = inbox.icon;
@@ -669,7 +678,34 @@ export function RailTopRows({
         </button>
         {shown.length > 0 ? (
           <ul role="list" aria-label="Live runs" className={SPINE_CLASS}>
-            {shown.map(({ key, workers }) => {
+            {shown.map((item) => {
+              if (item.kind === "group") {
+                const target = groupRunTarget(item.group.groupKey);
+                const working = item.group.state === "active";
+                const aside = working ? groupAtWork(item.group) : "Paused";
+                const title = item.group.milestone.title ?? item.group.milestone.identifier ?? "Milestone";
+                return (
+                  <li key={item.key}>
+                    <a
+                      href={hrefFor(target)}
+                      data-nav-run={target}
+                      data-nav-run-group={item.group.groupKey}
+                      aria-current={current === `run:${target}` ? "true" : undefined}
+                      aria-label={`${title}, ${aside}`}
+                      title={`${title} · ${item.group.scopeSummary}`}
+                      onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(target))}
+                      className={cn(SUBROW_CLASS, "text-label")}
+                    >
+                      <LeadSlot mark>
+                        <RunDot tone={working ? "ok" : "tight"} />
+                      </LeadSlot>
+                      <span className="min-w-0 flex-1 truncate">{title}</span>
+                      <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{aside}</span>
+                    </a>
+                  </li>
+                );
+              }
+              const { key, workers } = item;
               const first = workers[0];
               const grouped = workers.length > 1;
               const links = workers.map((entry) => {
@@ -735,7 +771,7 @@ export function RailTopRows({
 }
 
 /** The top rows from the page's reads: the Inbox badge, the live runs, and where the page is. */
-function TopRows({ badge, live }: { badge: InboxBadge; live: readonly RunEntry[] }) {
+function TopRows({ badge, live, groups }: { badge: InboxBadge; live: readonly RunEntry[]; groups: readonly MilestoneRunGroup[] }) {
   const session = useSessionNav();
   const railView = useRailView();
   return (
@@ -744,6 +780,7 @@ function TopRows({ badge, live }: { badge: InboxBadge; live: readonly RunEntry[]
       run={session.run}
       badge={badge}
       live={live}
+      groups={groups}
       showWorkspace={isAllWorkspaces(session)}
       hrefFor={(runId) => runHref(window.location.href, runId)}
       onSelect={(view) => navigateTo(session, view)}
@@ -868,7 +905,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const features = useStartedFeatures();
   const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
   const badgeText = tabBadgeText(reads.badge.waiting);
-  const liveText = autopilotLiveText(groupRuns(reads.live).groups.length);
+  const liveText = autopilotLiveText(liveRunItems(reads.live, reads.groups).length);
   const liveTone = liveDotTone(reads.live);
   const pending = pendingWords(reads.pending);
   const pendingText = tabBadgeText(reads.pending);

@@ -589,9 +589,10 @@ export function App() {
   const runsNow = runs.data?.now ?? null;
   const runsLoading = runs.loading;
   const runsError = runs.error;
+  const runGroups = runs.data?.groups;
   const runsState = useMemo(
-    () => buildRunsState(runEntries ?? [], bump, runsNow, { loading: runsLoading, error: runsError }),
-    [runEntries, bump, runsNow, runsLoading, runsError],
+    () => buildRunsState(runEntries ?? [], bump, runsNow, { loading: runsLoading, error: runsError }, runGroups ?? []),
+    [runEntries, bump, runsNow, runsLoading, runsError, runGroups],
   );
 
   /**

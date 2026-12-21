@@ -108,7 +108,7 @@ export function openBlockerCount(detail: Pick<IssueDetail, "blockedBy" | "crossB
  */
 export function behindSources(detail: Pick<IssueDetail, "coordination" | "uses">): string[] {
   const names = [
-    ...(detail.coordination?.notices ?? []).filter((notice) => notice.kind === "behind" || notice.kind === "behind_in_progress").map((notice) => notice.source.name),
+    ...(detail.coordination?.notices ?? []).flatMap((notice) => (notice.kind === "behind" || notice.kind === "behind_in_progress") && notice.source ? [notice.source.name] : []),
     ...(detail.uses ?? []).filter((use) => use.state === "behind").map((use) => use.source),
   ];
   return [...new Set(names)];

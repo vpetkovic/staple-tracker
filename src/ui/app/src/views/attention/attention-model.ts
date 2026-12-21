@@ -47,6 +47,9 @@ export type AttentionGo =
 
 export function attentionGo(row: AttentionRow): AttentionGo | null {
   if (row.action.verb === "inspect" && row.runId) return { to: "run", workspace: row.workspace, runId: row.runId };
+  // An Overlap row's View run: the run working its ticket; without one it opens the ticket.
+  const overlapRun = row.action.verb === "view_run" ? (row.runId ?? row.meta?.runId ?? null) : null;
+  if (overlapRun) return { to: "run", workspace: row.workspace, runId: overlapRun };
   if (row.action.verb === "resolve" && row.conflictId) return { to: "resolve", workspace: row.workspace, conflictId: row.conflictId };
   // A grouped row's subject is its source, often in another workspace: it opens the first ticket on it,
   // whose drawer carries the answers.

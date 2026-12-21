@@ -82,9 +82,15 @@ export function AgentViewTab({ detail, workspace, onAuthError }: TabProps) {
     });
   };
 
+  // The coordination lines the agent is told (speculative, overlap, a revoked contract, a deferral),
+  // word for word: the payload's own once it is read, else the drawer's from the same source
+  // (core/coordination/brief-lines.ts), so they show while the payload loads.
+  const guidance = shown?.coordination?.guidanceLines ?? detail.coordination?.guidanceLines ?? [];
+  const guidanceBlock = guidance.length ? <CoordinationGuidance lines={guidance} /> : null;
+
   const error = withDocuments ? full.error : lean.error;
-  if (error) return <ErrorState error={error} />;
-  if (!stats) return <LoadingState rows={3} />;
+  if (error) return <div className="w-full min-w-0 space-y-4">{guidanceBlock}<ErrorState error={error} /></div>;
+  if (!stats) return <div className="w-full min-w-0 space-y-4">{guidanceBlock}<LoadingState rows={3} /></div>;
 
   const relations = stats.payload.blockedBy.length + stats.payload.blocks.length;
 
@@ -107,6 +113,8 @@ export function AgentViewTab({ detail, workspace, onAuthError }: TabProps) {
         {" · "}
         {relations === 0 ? "no connections" : plural(relations, "connection", "connections")}
       </p>
+
+      {guidanceBlock}
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <button
@@ -185,5 +193,21 @@ export function AgentViewTab({ detail, workspace, onAuthError }: TabProps) {
         </div>
       </details>
     </div>
+  );
+}
+
+/**
+ * What the agent is told about coordination (board 9-07): speculative work, an overlap, a contract
+ * no longer agreed, a deferral. The same lines its run brief and `get_task` carry, word for word.
+ */
+export function CoordinationGuidance({ lines }: { lines: readonly string[] }) {
+  return (
+    <section aria-label="What the agent is told about coordination" className="rounded-xl border border-border bg-surface-sunken px-3.5 py-3" data-agent-guidance="">
+      <p className="m-0 text-label font-medium text-text-secondary">What the agent is told about coordination</p>
+      <p className="m-0 mt-0.5 text-caption text-text-tertiary">These lines reach the agent in its brief and in the task it opens, exactly as written here.</p>
+      <div className="mt-2 flex flex-col gap-1 text-body text-foreground wrap-anywhere whitespace-pre-wrap">
+        {lines.map((line, index) => <p key={index} className="m-0" data-guidance-line="">{line}</p>)}
+      </div>
+    </section>
   );
 }

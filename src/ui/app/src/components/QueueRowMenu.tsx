@@ -37,7 +37,7 @@
  * It is a REFUSAL TO OFFER, not a permission check: the store's dequeue does not look at
  * the holder, and refuses only a write built on a stale plan revision.
  */
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpRight, ArrowUpToLine, CircleDot, ListPlus, ListX, SquareArrowUp, SquareCheck, SquareMinus } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpRight, ArrowUpToLine, CircleDot, Hourglass, ListPlus, ListX, SquareArrowUp, SquareCheck, SquareMinus } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   DropdownMenu,
@@ -114,6 +114,8 @@ export function QueueRowMenu({
   selected,
   onToggleSelect,
   plan = false,
+  deferFor,
+  onDefer,
 }: {
   /** The ready-made `⋯` button `TaskRowLine` hands us. */
   trigger: ReactNode;
@@ -172,6 +174,13 @@ export function QueueRowMenu({
    * leaves it off and keeps its own words.
    */
   plan?: boolean;
+  /**
+   * DEFER, offered only on a row that overlaps another live claim (Phase 3): the other ticket's
+   * reference, and the decision. Deferring holds this row until the other is done, and asks an
+   * agent holding it to release it at its next handoff. Absent, no item is drawn.
+   */
+  deferFor?: string;
+  onDefer?: () => void;
 }) {
   const held = state.heldBy;
   /**
@@ -216,6 +225,21 @@ export function QueueRowMenu({
           <DropdownMenuLabel data-menu-queue-workspace={queueWorkspace} className="normal-case tracking-normal">
             Queue in {queueWorkspace}
           </DropdownMenuLabel>
+        ) : null}
+        {deferFor && onDefer ? (
+          <>
+            <DropdownMenuItem
+              data-menu-item="defer"
+              disabled={disabled}
+              reason={disabled ? disabledReason : undefined}
+              title={`Deferring asks the agent to release the ticket at its next handoff, and holds it until ${deferFor} is done.`}
+              onSelect={onDefer}
+            >
+              <Hourglass aria-hidden />
+              Defer for {deferFor}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
         ) : null}
         {state.queued && plan ? (
           <>

@@ -8,7 +8,7 @@ import { liveStateText, type RunTone } from "@/lib/run-text";
 import { FOOT_VIEWS, TAB_VIEWS, UNLISTED_VIEWS, VIEWS, isMachineView, type ViewName } from "@/lib/session";
 import type { InboxBadge } from "@/lib/attention";
 import { WORK_VIEWS, featuresOffered, navOwnerOf } from "@/lib/unified-views";
-import type { RunEntry } from "@/lib/types";
+import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 
 // ---------------------------------------------------------------- the rail's top rows
 
@@ -28,6 +28,12 @@ export function inboxMarkWords(badge: InboxBadge): string | null {
 /** "2 live" beside Autopilot; nothing while no run is live. */
 export function autopilotLiveText(live: number): string | null {
   return live > 0 ? `${live} live` : null;
+}
+
+/** A milestone group's rail mark: `3 at work`, the runs holding a ticket when none is counted at work. */
+export function groupAtWork(group: Pick<MilestoneRunGroup, "tiles" | "runs">): string {
+  const n = group.tiles.atWork || group.runs.filter((run) => run.currentTicket !== null).length;
+  return `${n} at work`;
 }
 
 /** How many live groups the rail lists under Autopilot before the rest fold into "n more". */

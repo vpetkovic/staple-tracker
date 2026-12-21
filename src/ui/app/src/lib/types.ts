@@ -328,6 +328,8 @@ export interface Issue {
   checkoutAgent: string | null;
   checkoutAt: string | null;
   blockedTransitionAt: string | null;
+  /** The files or globs the ticket declares it will change (`staple update --paths`). Absent when none. */
+  paths?: string[];
   /**
    * Plan-time estimate in seconds. STORED, unlike everything in `IssueTiming`
    * below, so it belongs on the entity — it is a fact somebody asserted, not a
@@ -1278,8 +1280,37 @@ export type PillState = import("../../../../core/coordination/standing.js").Pill
 export type RevisionPill = import("../../../../core/coordination/standing.js").Pill;
 /** The five cells of one ticket, in their fixed order. */
 export type TicketReadiness = import("../../../../core/coordination/standing.js").Readiness;
-/** A drawer notice card. The server picks them and their order (at most three). */
+/** A drawer notice card about a source. The server picks them and their order (at most three). */
 export type CoordinationNotice = import("../../../../core/coordination/standing.js").Notice;
+/**
+ * An Overlap notice card (Phase 3): another live ticket changing the same files. The fields past
+ * the card's own are what `/api/issue` adds so the card can record Defer or Proceed and link the run.
+ */
+export type OverlapNotice = import("../../../../core/coordination/standing.js").OverlapNotice & {
+  pairKey: string;
+  policy: OverlapPolicy;
+  otherRepositoryId: string;
+  otherIssueId: string;
+  otherIdentifier: string;
+  otherWorkspace: string;
+  otherAgent: string | null;
+  files: string[];
+  provenance: Array<{ issue: OverlapFileProvenance; other: OverlapFileProvenance }>;
+  /** The live run working the other ticket, and its milestone group, when one is. */
+  runId: string | null;
+  groupKey: string | null;
+};
+/** Every notice card the drawer may get. */
+export type AnyNotice = CoordinationNotice | OverlapNotice;
+/** Where a ticket's claim on a file comes from: its branch diff, its worklog or its declared paths. */
+export interface OverlapFileProvenance {
+  path: string;
+  source: "branch" | "worklog" | "declared";
+  branchName: string | null;
+  at: string | null;
+}
+/** `queue.overlapPolicy`: warn lets both claims run, hold keeps the second from being handed out. */
+export type OverlapPolicy = import("../../../../core/settings-registry.js").OverlapPolicy;
 /** A recorded verification, not-affected or follow-up answer on a ticket. */
 export type VerificationRecord = ReturnType<StandingModule["verificationRecords"]>[number];
 export type SourceRevisionEntry = import("../../../../core/coordination/standing.js").ProducerStanding["history"][number];
@@ -1325,11 +1356,15 @@ export type ProducerStandingView = Omit<ProducerView, "usedBy"> & { usedBy: Prod
 
 /** The resolver's gates on a ticket, and the notice cards standing adds to them. */
 export type TicketCoordinationView = Partial<import("../../../../core/coordination/resolver.js").TicketCoordination> & {
-  notices?: CoordinationNotice[];
+  notices?: AnyNotice[];
 };
+export type SpeculativeContract = import("../../../../core/coordination/resolver.js").SpeculativeContract;
+export type AgreementRevoked = import("../../../../core/coordination/resolver.js").AgreementRevoked;
 
 export interface IssueDetail {
   producer?: ProducerStandingView;
+  /** The files another live ticket is also changing (Files touched cue). Absent when none. */
+  overlapFiles?: string[];
   /** The readiness strip's five cells; null on a ticket with nothing to coordinate. Absent from an older server. */
   readiness?: TicketReadiness | null;
   /** Its recorded answers against its sources, newest first. */
@@ -1833,6 +1868,8 @@ export interface CheckpointLink {
 }
 
 export interface MilestoneView {
+  /** Live overlaps among its members (Readiness, Worth knowing). Absent when none. */
+  overlaps?: MilestoneOverlap[];
   references?: import("../../../../core/milestone-references.js").MilestoneReference[];
   streams?: import("../../../../core/milestone-references.js").MilestoneStream[];
   checkpointLinks?: CheckpointLink[];
@@ -1880,6 +1917,10 @@ export interface MilestoneCoordination {
 export interface MemberCue {
   text: string;
   tone: StandingTone;
+  /** What the cue is about (core `CueKind`); absent on an older server and on a cue the page words itself. */
+  kind?: import("../../../../core/coordination/milestone-page.js").CueKind;
+  /** The producer a speculative cue is built against, for its tooltip and the Map. */
+  producer?: { ref: string; workspace: string | null; source: string };
 }
 
 export interface MilestoneReadinessView {
@@ -2126,6 +2167,20 @@ export const QUEUE_ELIGIBILITIES = [
 ] as const;
 export type QueueEligibility = (typeof QUEUE_ELIGIBILITIES)[number];
 
+/** A live overlap among a milestone's members, from `/api/milestone`. */
+export interface MilestoneOverlap {
+  pairKey: string;
+  policy: OverlapPolicy;
+  files: string[];
+  tickets: Array<{
+    repositoryId: string; workspace: string; issueId: string; identifier: string; title: string;
+    agent: string | null; member: boolean; runId: string | null; groupKey: string | null;
+  }>;
+}
+
+/** What the queue knows about a row's coordination (`detail.coordination`): every part is optional. */
+export type QueueRowCoordination = import("../../../../core/queue-store.js").QueueRowCoordination;
+
 export interface QueueEntry {
   issueId: string;
   identifier: string;
@@ -2162,7 +2217,15 @@ export interface EffectiveQueueRow {
   claim: ClaimActivity | null;
   /** A sentence for a human; null when the row is eligible. */
   reason: string | null;
-  detail: Record<string, unknown> | null;
+  /** Machine-readable reasons and any coordination facts, including on eligible rows. */
+  detail: (Record<string, unknown> & { coordination?: QueueRowCoordination }) | null;
+  /** A milestone member in another workspace, shown read-only: it is taken from that workspace's queue. */
+  foreign?: boolean;
+  /** The row's workspace, on a milestone row placed in a stream. */
+  workspace?: string | null;
+  /** The milestone stream the row runs in, when the milestone names streams. */
+  streamKey?: string | null;
+  streamName?: string | null;
   /** The milestone target date this row inherits. Explains urgency; never reorders. */
   dueAt: string | null;
   /**
@@ -2179,6 +2242,8 @@ export interface EffectiveQueueRow {
 export interface QueueView {
   /** The CAS base every mutation is checked against. */
   revision: number;
+  /** The workspace's `queue.overlapPolicy`. Absent from an older server. */
+  overlapPolicy?: OverlapPolicy;
   entries: QueueEntry[];
   effective: EffectiveQueueRow[];
   /** Only on an enqueue: the issue was already in the plan and nothing was written. */
@@ -4024,6 +4089,33 @@ export interface RunIssue {
   kind: string;
 }
 
+/** Grouped milestone runs (`/api/runs` `groups`): the live runs working one milestone across workspaces. */
+type MilestoneRunsModule = typeof import("../../../../core/coordination/milestone-runs.js");
+export type MilestoneRunGroup = import("../../../../core/coordination/milestone-runs.js").MilestoneRunGroup;
+export type GroupedRun = import("../../../../core/coordination/milestone-runs.js").GroupedRun;
+export type GroupedOverlap = import("../../../../core/coordination/milestone-runs.js").GroupedOverlap;
+export type HeldBeforeTake = import("../../../../core/coordination/milestone-runs.js").HeldBeforeTake;
+export type GroupedTiles = import("../../../../core/coordination/milestone-runs.js").GroupedTiles;
+export type GroupedTicketTaken = import("../../../../core/coordination/milestone-runs.js").GroupedTicketTaken;
+export type GroupedUpNext = import("../../../../core/coordination/milestone-runs.js").GroupedUpNext;
+export type GroupedHeld = import("../../../../core/coordination/milestone-runs.js").GroupedHeld;
+/** What Pause all and Stop all answer: the runs acted on, and the groups as they now stand. */
+export type RunGroupAction = ReturnType<MilestoneRunsModule["pauseMilestoneRunGroup"]> & { groups: MilestoneRunGroup[] };
+
+/** A person's Defer or Proceed on an overlap (`POST /api/overlaps/decide`). */
+export type OverlapDecision = import("../../../../core/coordination/overlap.js").OverlapDecision;
+export interface OverlapDecisionInput {
+  /** The workspace of `issueId`: the ticket being deferred or let proceed. */
+  ws?: string;
+  issueId: string;
+  otherRepositoryId: string;
+  otherIssueId: string;
+  otherIdentifier: string;
+  files: string[];
+  decision: "defer" | "proceed";
+  actor?: string;
+}
+
 export interface RunEntry {
   agentSession?: AgentSession;
   /** The run's workspace's `queue.overlapPolicy`. */
@@ -4211,6 +4303,8 @@ export interface CloudLinkJoinStarted extends CloudJoinStarted {
  */
 export interface AttentionRow {
   incoming?: import("../../../../core/integrations/issue-inbox.js").IncomingReport;
+  /** An Overlap row's pair: what its dismissal (Proceed anyway) records, and the run it links. */
+  meta?: AttentionOverlapMeta;
   key: string;
   workspace: string;
   kind: string;
@@ -4224,7 +4318,7 @@ export interface AttentionRow {
   detail: string;
   since: string;
   ageSeconds: number;
-  action: { verb: "review" | "open" | "unblock" | "inspect" | "resolve" | "assess"; label: string; command: string };
+  action: { verb: AttentionVerb; label: string; command: string };
   dismissible: boolean;
   /** Rows that share a group are one fact seen from several workspaces (`behind:<source>@<revision>`). */
   group?: string;
@@ -4235,6 +4329,8 @@ export interface AttentionRow {
 }
 
 export type AttentionChild = import("../../../../core/attention.js").AttentionChild;
+export type AttentionVerb = import("../../../../core/attention.js").AttentionVerb;
+export type AttentionOverlapMeta = NonNullable<import("../../../../core/attention.js").AttentionRow["meta"]>;
 
 export interface AttentionList {
   rows: AttentionRow[];

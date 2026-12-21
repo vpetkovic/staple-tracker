@@ -16,7 +16,12 @@
 import { replaceUrl } from "./back-to-close";
 import type {
   AttentionList,
+  AttentionOverlapMeta,
   AttentionRow,
+  MilestoneRunGroup,
+  OverlapDecision,
+  OverlapDecisionInput,
+  RunGroupAction,
   DiscoverJobView,
   DiscoverRegisterResult,
   FolderListing,
@@ -1369,8 +1374,8 @@ export const getAttention = (params: { ws?: string } = {}, signal?: AbortSignal)
   request<AttentionList>(`/api/attention${qs(params)}`, signal ? { signal } : undefined);
 
 /** Take a dismissible attention row off the list: a ticket made ready by closed cross-workspace blockers, or a stopped run. */
-export const dismissAttention = (body: { ws: string; target: string; actor?: string }) =>
-  request<{ dismissed: AttentionRow }>("/api/attention/dismiss", {
+export const dismissAttention = (body: { ws: string; target: string; actor?: string; kind?: "overlap"; overlap?: AttentionOverlapMeta }) =>
+  request<{ dismissed: AttentionRow | null; decision?: OverlapDecision }>("/api/attention/dismiss", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -1392,7 +1397,7 @@ export const resolveCloudConflict = (body: { ws: string; id: string; take: "loca
  * prints plus its workspace. With no `ws` in hub mode, every workspace's.
  */
 export const getRuns = (params: { ws?: string; limit?: number; scopeId?: string } = {}, signal?: AbortSignal) =>
-  request<{ runs: RunEntry[]; now: string }>(`/api/runs${qs(params)}`, signal ? { signal } : undefined);
+  request<{ runs: RunEntry[]; groups?: MilestoneRunGroup[]; now: string }>(`/api/runs${qs(params)}`, signal ? { signal } : undefined);
 
 /**
  * One run by id, ended runs past `/api/runs`'s limit included: what a link to a run opens.
@@ -1420,6 +1425,32 @@ export const controlRunGroup = (body: { ws: string; scopeId: string; ids: string
   });
 
 export const stopRun = (target: { ws?: string; id: string; actor?: string; note?: string }) => runWrite("stop", target);
+
+/**
+ * A milestone group's Pause all and Stop all (DESIGN-SPEC §4.12): every live run working the
+ * milestone, in every workspace on this computer, through each run's own pause or stop.
+ */
+const runGroupWrite = (route: "pause" | "stop", milestoneRepositoryId: string, milestoneIssueId: string, extra: { actor?: string; note?: string } = {}) =>
+  request<RunGroupAction>(`/api/runs/group/${route}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ milestoneRepositoryId, milestoneIssueId, ...extra }),
+  });
+export const pauseRunGroup = (milestoneRepositoryId: string, milestoneIssueId: string, extra?: { actor?: string }) =>
+  runGroupWrite("pause", milestoneRepositoryId, milestoneIssueId, extra);
+export const stopRunGroup = (milestoneRepositoryId: string, milestoneIssueId: string, extra?: { actor?: string; note?: string }) =>
+  runGroupWrite("stop", milestoneRepositoryId, milestoneIssueId, extra);
+
+/**
+ * A person's Defer or Proceed on an overlap (`POST /api/overlaps/decide`). `ws` is the workspace
+ * of `issueId`, the ticket deferred or let proceed; `other*` is the ticket it overlaps.
+ */
+export const decideOverlap = (payload: OverlapDecisionInput) =>
+  request<{ decision: OverlapDecision }>("/api/overlaps/decide", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 export const pauseRun = (target: { ws?: string; id: string; actor?: string }) => runWrite("pause", target);
 export const resumeRun = (target: { ws?: string; id: string; actor?: string }) => runWrite("resume", target);
 

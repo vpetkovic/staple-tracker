@@ -36,7 +36,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { SelectOption } from "@/components/ui/searchable-select";
 import { taskOption, withoutValues } from "@/components/createIssueForm";
+import { personActor } from "@/detail/parts/person";
 import {
+  decideOverlap,
   dequeueTask,
   enqueueTask,
   getQueue,
@@ -121,6 +123,12 @@ export interface QueueSection {
   move: (from: number, to: number) => void;
   moveToEdge: (identifier: string, edge: "first" | "last") => void;
   prune: () => void;
+  /**
+   * Defer a row that overlaps another live claim (`POST /api/overlaps/decide`): it is held until
+   * the other is done, and an agent holding it is asked to release it at its next handoff.
+   * A no-op on a row with no overlap.
+   */
+  defer: (row: EffectiveQueueRow) => void;
   reload: () => void;
   /** Re-apply the conflicted order against the plan the reload brought back. */
   retry: () => void;
@@ -308,6 +316,37 @@ export function useQueueSection(workspace: string, read: QueueRead): QueueSectio
     reread();
   }, [reread]);
 
+  const defer = useCallback(
+    (row: EffectiveQueueRow) => {
+      const overlap = row.detail?.coordination?.overlap;
+      if (!overlap) return;
+      setBusy(true);
+      setPending(row.identifier);
+      void decideOverlap({
+        ws,
+        issueId: row.issueId,
+        otherRepositoryId: overlap.otherRepositoryId,
+        otherIssueId: overlap.otherIssueId,
+        otherIdentifier: overlap.otherIdentifier,
+        files: overlap.files,
+        decision: "defer",
+        actor: personActor(),
+      })
+        .then(() => {
+          setFailure(null);
+          setWritten(null);
+          reread();
+          refresh();
+        })
+        .catch((error: unknown) => setFailure({ kind: "refusal", refusal: describeRefusal(error), intended: null }))
+        .finally(() => {
+          setBusy(false);
+          setPending(null);
+        });
+    },
+    [refresh, reread, ws],
+  );
+
   /**
    * The deliberate retry: re-apply the intent against the order the reload brought back.
    * `retryOrder` is what keeps it from undoing the other writer — see queue-model.ts.
@@ -350,6 +389,7 @@ export function useQueueSection(workspace: string, read: QueueRead): QueueSectio
     move,
     moveToEdge,
     prune,
+    defer,
     reload,
     retry,
     dismissFailure,

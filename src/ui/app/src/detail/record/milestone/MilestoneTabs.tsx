@@ -20,20 +20,22 @@ import { behindOf, UsedBy } from "./UsedBy";
 import { labEnabled } from "@/lib/labs";
 import { ChangedCheckpoint, CheckpointPopover } from "./CheckpointPopover";
 import { AlertTriangle, ChevronDown, ChevronRight, FastForward, Plus } from "lucide-react";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { AnswerButtons, SourceAnswerForm, type AnswerTarget } from "@/components/coordination/SourceAnswerForm";
 import { Rev, SourceKindIcon, toneOfWords, VerdictDot, VerdictWord } from "@/components/coordination/standing";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useFieldText } from "@/lib/unified-workflow";
-import { action } from "@/lib/api";
+import { action, getMilestone } from "@/lib/api";
+import { viewRunTarget } from "@/lib/run-link";
+import { useResource } from "@/lib/useStaple";
 import { formatEffort } from "@/lib/forecast-text";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { openRelate } from "@/lib/shell-events";
 import { statusCategory, statusLabel } from "@/lib/settings";
-import type { MilestoneView, StandingTone } from "@/lib/types";
+import type { MilestoneOverlap, MilestoneView, StandingTone } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { dayLabel } from "@/views/plan/plan-model";
 import { AddWorkForm } from "@/views/milestones/milestone-parts";
@@ -50,7 +52,9 @@ import {
   memberFacts,
   milestoneDisclosure,
   milestoneReadiness,
-  streamCards, sourceLabel,
+  streamCards, sourceLabel, speculativeTitle,
+  type StreamCueKind,
+  type StreamCueProducer,
   type BehindPin,
   type CheckpointLine,
   type Disclosure,
@@ -194,7 +198,7 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
                       <span className="flex min-w-0 items-center gap-1.5">
                         {!member.unavailable && <StatusIcon status={member.status} category={member.category} className="shrink-0" />}
                         <span className="shrink-0 font-mono text-caption text-text-tertiary">{member.identifier}</span>
-                        {member.cue ? <StreamCue text={member.cue} tone={member.tone} /> : null}
+                        {member.cue ? <StreamCue text={member.cue} tone={member.tone} kind={member.cueKind} producer={member.producer} /> : null}
                       </span>
                       <span className={cn("line-clamp-2 text-label wrap-anywhere", tracked && "pe-24")}>{member.title}</span>
                     </button>
@@ -215,14 +219,19 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
  * A row's one cue (§4.1.2): `behind · r1` amber, `source · r2 · 1 behind` with the count amber,
  * `may be behind · v1.20` after a hollow amber ring, everything else in tertiary.
  */
-function StreamCue({ text, tone }: { text: string; tone: StandingTone }) {
+function StreamCue({ text, tone, kind = null, producer = null }: { text: string; tone: StandingTone; kind?: StreamCueKind | null; producer?: StreamCueProducer | null }) {
   const counted = tone === "warn" ? /^(source · .+?) · (\d+ behind)$/.exec(text) : null;
+  const title = kind === "speculative" ? speculativeTitle(producer)
+    : kind === "waits_on_agreement" ? "Waits until the contract it uses is agreed: it is not handed out before." : undefined;
   return (
     <span
       className={cn("ms-auto flex min-w-0 items-center gap-1 truncate text-caption", tone === "warn" && !counted ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")}
       data-stream-cue={tone}
+      data-stream-cue-kind={kind ?? undefined}
+      title={title}
     >
       {tone === "hollow" ? <VerdictDot tone="hollow" /> : null}
+      {kind === "speculative" ? <FastForward aria-hidden className="size-3 shrink-0" /> : null}
       {counted ? (
         <>
           <span className="truncate">{counted[1]} ·</span>
@@ -442,13 +451,15 @@ function VerdictCell({ verdict, small = false }: { verdict: Verdict; small?: boo
   );
 }
 
-export function MilestoneReadinessTab({ detail, refresh }: TabProps) {
+export function MilestoneReadinessTab({ detail, refresh, onAuthError }: TabProps) {
   const facts = useMilestoneFacts(detail);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const overlaps = useMilestoneOverlaps(detail, onAuthError);
   if (!facts) return null;
   const { view, disclosure, members } = facts;
   const readiness = milestoneReadiness(view, detail.workspace, disclosure, members);
   const worth = worthKnowing(disclosure);
+  const overlapItems = overlapWorth(overlaps);
   const toggle = (id: string) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -458,7 +469,7 @@ export function MilestoneReadinessTab({ detail, refresh }: TabProps) {
   return (
     <div className="flex flex-col gap-6" data-milestone-readiness="">
       {disclosure.shows.behind && disclosure.behind.length > 0 ? <BehindSourceCards pins={disclosure.behind} workspace={detail.workspace} refresh={refresh} /> : null}
-      {worth.length > 0 ? <WorthKnowing items={worth} /> : null}
+      {worth.length + overlapItems.length > 0 ? <WorthKnowing items={worth} overlaps={overlapItems} /> : null}
       <section>
         <SectionTitle>Readiness by stream</SectionTitle>
         <div className="overflow-x-auto rounded-lg border">
@@ -558,11 +569,63 @@ export function worthKnowing(disclosure: Disclosure): WorthItem[] {
   );
 }
 
-function WorthKnowing({ items }: { items: WorthItem[] }) {
+/** One live overlap among the milestone's members, worded for Worth knowing, with where `View run` goes. */
+export interface OverlapWorthItem {
+  key: string;
+  refs: [string, string];
+  files: string[];
+  /** The `run` value `View run` opens: a run working either side, its group when it has one. */
+  run: string | null;
+}
+
+/** `EXE-531 and EXE-532 both change src/a.ts.`: each live overlap among the members (`/api/milestone` `overlaps`). */
+export function overlapWorth(overlaps: readonly MilestoneOverlap[]): OverlapWorthItem[] {
+  return overlaps.flatMap((overlap) => {
+    const [a, b] = overlap.tickets;
+    if (!a || !b) return [];
+    const live = overlap.tickets.find((side) => side.groupKey) ?? overlap.tickets.find((side) => side.runId);
+    return [{ key: overlap.pairKey, refs: [a.identifier, b.identifier] as [string, string], files: overlap.files,
+      run: live ? viewRunTarget({ runId: live.runId, groupKey: live.groupKey }) : null }];
+  });
+}
+
+/**
+ * The milestone's live overlaps: `/api/milestone` carries them (the drawer's `milestonePlan` does
+ * not), so the Readiness tab reads it once per refresh. Empty until it answers, and on any failure.
+ */
+function useMilestoneOverlaps(detail: TabProps["detail"], onAuthError: TabProps["onAuthError"]): MilestoneOverlap[] {
+  const session = useSession();
+  const ref = detail.issue.kind === "milestone" ? detail.issue.identifier : null;
+  const load = useCallback(() => (ref ? getMilestone({ ws: detail.workspace, ref }) : Promise.resolve(null)), [detail.workspace, ref]);
+  const read = useResource(load, [detail.workspace, ref, session.version], onAuthError);
+  return detail.milestonePlan?.overlaps ?? read.data?.overlaps ?? [];
+}
+
+const filesWords = (files: readonly string[]) =>
+  files.length <= 1 ? files : files.flatMap((file, index) => (index === 0 ? [file] : [index === files.length - 1 ? " and " : ", ", file]));
+
+function WorthKnowing({ items, overlaps = [] }: { items: WorthItem[]; overlaps?: OverlapWorthItem[] }) {
+  const session = useSession();
   return (
     <section data-milestone-worth-knowing="">
-      <SectionTitle count={items.length}>Worth knowing</SectionTitle>
+      <SectionTitle count={items.length + overlaps.length}>Worth knowing</SectionTitle>
       <ul className="m-0 list-none overflow-hidden rounded-lg border p-0">
+        {overlaps.map((item) => (
+          <li key={item.key} className="flex min-h-9 items-center gap-2.5 border-b px-3 py-1.5 text-label last:border-b-0" data-worth-knowing-overlap={item.key}>
+            <AlertTriangle aria-hidden className="size-3.5 shrink-0 text-[var(--plain-tight-fg)]" />
+            <span className="min-w-0 flex-1 text-text-secondary wrap-anywhere">
+              {`${item.refs[0]} and ${item.refs[1]} both change `}
+              {filesWords(item.files).map((part, index) => (index % 2 === 0 ? <span key={index} className="font-mono text-foreground">{part}</span> : part))}
+              .
+            </span>
+            {item.run ? (
+              <button type="button" className="focus-ring shrink-0 rounded-sm text-label font-medium text-text-secondary hover:text-foreground hover:underline"
+                data-worth-view-run={item.run} onClick={() => session.openRun(item.run)}>
+                View run
+              </button>
+            ) : null}
+          </li>
+        ))}
         {items.map((item) => (
           <li key={item.key} className="flex min-h-9 items-center gap-2.5 border-b px-3 py-1.5 text-label last:border-b-0" data-worth-knowing={item.ref}>
             <VerdictDot tone="hollow" />

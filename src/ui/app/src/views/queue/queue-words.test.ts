@@ -11,9 +11,14 @@ import {
   nothingPickable,
   reasonWithoutRef,
   rollUp,
+  rollUp as rollUpWords,
+  countsOf,
+  OVERLAP_POLICY_TEXT,
   rowState,
+  streamCaption,
   whyNext,
 } from "./queue-words";
+import type { QueueRowCoordination } from "@/lib/types";
 
 describe("the state column", () => {
   it("says Ready for a row an agent can take", () => {
@@ -153,6 +158,13 @@ describe("an entry the order already reached", () => {
   });
 });
 
+/** A line of an expansion as text: `[epic caption]`, `{stream caption}` or the task's reference. */
+function lineText(line: ReturnType<typeof expansionLines>[number]): string {
+  if (line.kind === "caption") return `[${line.identifier} ${line.title}]`;
+  if (line.kind === "stream") return `{${streamCaption(line.name, line.workspace, line.foreign)}}`;
+  return line.row.identifier;
+}
+
 describe("what a container expands to", () => {
   const known = new Map<string, IssueRow>([
     ["STA-10", { workspace: "staple", issue: { identifier: "STA-10", title: "First epic", kind: "epic" }, claim: null } as unknown as IssueRow],
@@ -166,7 +178,7 @@ describe("what a container expands to", () => {
       effective({ identifier: "STA-13", via: "STA-1", epicPath: ["STA-1", "STA-10"] }),
       effective({ identifier: "STA-2", via: "STA-1", epicPath: ["STA-1"] }),
     ];
-    const lines = expansionLines(rows, "STA-1", known).map((line) => (line.kind === "caption" ? `[${line.identifier} ${line.title}]` : line.row.identifier));
+    const lines = expansionLines(rows, "STA-1", known).map(lineText);
     // A later row under an earlier epic repeats its caption rather than jumping the order.
     expect(lines).toEqual(["[STA-10 First epic]", "STA-11", "STA-12", "[STA-20 ]", "STA-21", "[STA-10 First epic]", "STA-13", "STA-2"]);
   });
@@ -193,4 +205,146 @@ it("offers no finished work to add to the plan", () => {
     { value: "FDS-40", label: "FDS-40" },
   ];
   expect(addableOptions(options, (status) => status === "done").map((option) => option.value)).toEqual(["FDS-16", "FDS-40"]);
+});
+
+// ---------- Phase 3 coordination (DESIGN-SPEC §4.11, C8) ----------
+
+const OVERLAP = {
+  otherIdentifier: "EXE-532", otherWorkspace: "exercises-api", otherAgent: "opus-b", files: ["src/api/routes.ts", "src/api/auth.ts"],
+  predicted: true, held: false, pairKey: "pair-1", otherRepositoryId: "repo-exe", otherIssueId: "id-EXE-532",
+};
+const SPECULATIVE = [{ producerIdentifier: "EXE-524", producerWorkspace: "exercises-api", sourceName: "Exercise API contract", revisionLabel: "r1", commitSha: null }];
+
+function coordinated(over: Parameters<typeof effective>[0], coordination: QueueRowCoordination) {
+  return rowState(effective({ ...over, detail: { ...(over.detail ?? {}), coordination } }));
+}
+
+describe("the state column with coordination facts", () => {
+  it("leaves a row with no coordination exactly as it was", () => {
+    expect(rowState(effective({ identifier: "STA-1", detail: {} }))).toEqual({ tone: "ready", words: "Ready" });
+    expect(coordinated({ identifier: "STA-1" }, {})).toEqual({ tone: "ready", words: "Ready" });
+    expect(coordinated({ identifier: "STA-1" }, { predictionSkipped: "no_declared_paths_or_branch" })).toEqual({ tone: "ready", words: "Ready" });
+  });
+
+  it("says a ready row is speculative, against its producer and revision, with the neutral cue", () => {
+    const state = coordinated({ identifier: "EXE-530" }, { speculative: SPECULATIVE });
+    expect(state).toMatchObject({ tone: "ready", cue: "speculative", words: "Ready · speculative, against EXE-524 r1" });
+    expect(state.tail).toEqual([" · ", "speculative, against ", { ref: "EXE-524" }, " r1"]);
+    const unpinned = coordinated({ identifier: "EXE-530" }, { speculative: [{ ...SPECULATIVE[0]!, revisionLabel: null }] });
+    expect(unpinned.words).toBe("Ready · speculative, against EXE-524");
+  });
+
+  it("says a claimed row works speculatively, naming its holder", () => {
+    const state = coordinated({ identifier: "EXE-530", eligibility: "claimed", detail: { heldBy: "opus-a", idleSeconds: 30 } }, { speculative: SPECULATIVE });
+    expect(state).toMatchObject({ tone: "active", holder: "opus-a", cue: "speculative", words: "Working · opus-a · speculative, against EXE-524 r1" });
+  });
+
+  it("says a row held by an agreement waits on it, its producer a link", () => {
+    const state = coordinated(
+      { identifier: "EXE-531", eligibility: "blocked", detail: { blockers: [], crossBlockers: [] } },
+      { waitsOnAgreement: [{ producerIdentifier: "EXE-524", workspace: "exercises-api", state: "draft", reason: "EXE-524's contract is a draft" }] },
+    );
+    expect(state.words).toBe("Waits on agreement · EXE-524");
+    expect(state.parts).toEqual(["Waits on agreement · ", { ref: "EXE-524" }]);
+    expect(state.tone).toBe("waiting");
+  });
+
+  it("keeps named blockers ahead of an agreement hold", () => {
+    const state = coordinated(
+      { identifier: "EXE-531", eligibility: "blocked", detail: { blockers: ["EXE-520"] } },
+      { waitsOnAgreement: [{ producerIdentifier: "EXE-524", workspace: null, state: "draft", reason: "draft" }] },
+    );
+    expect(state.words).toBe("Waiting on EXE-520");
+  });
+
+  it("says a claimed row's agreement was revoked, the last two words in the warn tone", () => {
+    const state = coordinated(
+      { identifier: "EXE-533", eligibility: "claimed", detail: { heldBy: "opus-a", idleSeconds: 10 } },
+      { agreementRevoked: [{ producerIdentifier: "EXE-524", sourceName: "Exercise API contract", state: "revoked", by: "VP", at: null, reason: null }] },
+    );
+    expect(state.words).toBe("Working · opus-a · agreement revoked");
+    expect(state.tail).toEqual([" · ", { warn: "agreement revoked" }]);
+    expect(state.cue).toBeUndefined();
+  });
+
+  it("says a ready row overlaps a live claim on how many files, with the amber cue", () => {
+    const state = coordinated({ identifier: "EXE-534" }, { overlap: OVERLAP });
+    expect(state).toMatchObject({ cue: "overlap", words: "Ready · overlaps EXE-532 on 2 files" });
+    expect(coordinated({ identifier: "EXE-534" }, { overlap: { ...OVERLAP, files: ["a.ts"] } }).words).toBe("Ready · overlaps EXE-532 on 1 file");
+    // Overlap is worth saying before speculative.
+    expect(coordinated({ identifier: "EXE-534" }, { overlap: OVERLAP, speculative: SPECULATIVE }).words).toBe("Ready · overlaps EXE-532 on 2 files");
+  });
+
+  it("says a row the hold policy keeps back is held by the overlap", () => {
+    const state = coordinated({ identifier: "EXE-534", eligibility: "blocked", reason: "Held · overlaps EXE-532" }, { overlap: { ...OVERLAP, held: true } });
+    expect(state).toMatchObject({ tone: "waiting", cue: "overlap", words: "Held · overlaps EXE-532" });
+    expect(state.parts).toEqual(["Held · overlaps ", { ref: "EXE-532" }]);
+  });
+
+  it("says a deferred row is held for the other ticket", () => {
+    const state = coordinated(
+      { identifier: "EXE-535", eligibility: "blocked", reason: "Held · deferred for EXE-522" },
+      { deferred: { otherIdentifier: "EXE-522", otherWorkspace: "exercises-api", files: ["a.ts"], by: "VP", at: "2026-12-20T00:00:00Z", pairKey: "p" } },
+    );
+    expect(state).toMatchObject({ tone: "waiting", words: "Held · deferred for EXE-522" });
+    expect(state.blockers).toBeUndefined();
+  });
+
+  it("says a claimed row overlaps another, naming its holder", () => {
+    const state = coordinated({ identifier: "EXE-536", eligibility: "claimed", detail: { heldBy: "opus-a", idleSeconds: 10 } }, { overlap: { ...OVERLAP, predicted: false } });
+    expect(state).toMatchObject({ cue: "overlap", holder: "opus-a", words: "Working · opus-a · overlaps EXE-532" });
+  });
+
+  it("says a row in review may be behind, with the revision it was built at and the hollow ring", () => {
+    const state = coordinated(
+      { identifier: "EXE-537", eligibility: "unavailable", status: "in_review" },
+      { mayBeBehind: { sourceName: "Exercise API contract", fromLabel: "v1.20", draftLabel: "v1.21 draft" } },
+    );
+    expect(state).toMatchObject({ tone: "person", cue: "behind", words: "In review · may be behind, built at v1.20" });
+  });
+
+  it("never says conflict or checkpoint for any of it", () => {
+    const words = [
+      coordinated({ identifier: "A-1" }, { overlap: OVERLAP }).words,
+      coordinated({ identifier: "A-1", eligibility: "blocked" }, { overlap: { ...OVERLAP, held: true } }).words,
+      OVERLAP_POLICY_TEXT.warn.body,
+      OVERLAP_POLICY_TEXT.hold.body,
+    ].join(" ");
+    expect(words).not.toMatch(/conflict|checkpoint/i);
+  });
+});
+
+describe("the overlap policy's words", () => {
+  it("names each policy and says what it does, in C8's words", () => {
+    expect(OVERLAP_POLICY_TEXT.warn.name).toBe("Overlaps: warn");
+    expect(OVERLAP_POLICY_TEXT.warn.body).toBe("Two claims on one file are allowed. Both agents are told and the Inbox gets a row.");
+    expect(OVERLAP_POLICY_TEXT.hold.name).toBe("Overlaps: hold");
+    expect(OVERLAP_POLICY_TEXT.hold.body).toBe(
+      "A ticket that would change a file another live claim is changing is not handed out until that claim ends.",
+    );
+  });
+});
+
+describe("a milestone's streams and another workspace's members", () => {
+  const rows = [
+    effective({ identifier: "EXE-1", via: "EXE-100", milestonePath: ["EXE-100"], streamKey: "api", streamName: "API", workspace: "exercises-api" }),
+    effective({ identifier: "EXE-2", via: "EXE-100", milestonePath: ["EXE-100"], streamKey: "web", streamName: "Web", workspace: "exercises-api" }),
+    effective({ identifier: "EXE-3", via: "EXE-100", milestonePath: ["EXE-100"], streamKey: "api", streamName: "API", workspace: "exercises-api" }),
+    effective({ identifier: "FDS-44", via: "EXE-100", milestonePath: ["EXE-100"], streamKey: "spec", streamName: "Spec", workspace: "fds", foreign: true, eligibility: "eligible" }),
+  ];
+
+  it("captions each stream once and groups its rows under it, another workspace's saying where its work is taken", () => {
+    expect(expansionLines(rows, "EXE-100", new Map()).map(lineText)).toEqual([
+      "{API}", "EXE-1", "EXE-3", "{Web}", "EXE-2", "{Spec · workspace fds · taken from the fds queue}", "FDS-44",
+    ]);
+  });
+
+  it("names a workspace that is not on this computer", () => {
+    expect(streamCaption("Spec", null, true)).toBe("Spec · workspace not on this computer");
+  });
+
+  it("never counts another workspace's member here", () => {
+    expect(countsOf(rows)).toEqual({ done: 0, active: 0, ready: 3, waiting: 0 });
+    expect(rollUpWords(rows)).toBe("3 tasks · 3 ready");
+  });
 });
