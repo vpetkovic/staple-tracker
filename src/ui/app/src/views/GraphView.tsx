@@ -11,9 +11,9 @@ import { applyFilterDimensions } from "@/lib/filter-dimensions";
 import { useSession } from "@/lib/session";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useResource } from "@/lib/useStaple";
-import { GraphCanvas } from "./graph/GraphCanvas";
+import { GraphCanvas, GraphPending } from "./graph/GraphCanvas";
 import { scopeGraph } from "./graph/graph-scope";
-import { ViewState } from "./ViewChrome";
+import { StaleLine } from "@/components/plain/States";
 
 export function GraphView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
   const session = useSession();
@@ -67,21 +67,13 @@ export function GraphView({ onAuthError }: { onAuthError: (error: AuthError) => 
   }, [session.issues.data, session.filters, resource.data]);
 
   return (
-    // A column that fills the shell's content box: toolbar at its natural height, canvas
-    // taking the rest. Unlike the tree, this view is INSET rather than full-bleed — a
-    // canvas is a single object you look at, not a list that runs to the edge of the
-    // window, and the border is what says where the coordinate space stops.
-    <div className="empty-host flex h-full flex-col gap-2 px-4 py-3">
-      <ViewState resource={resource} staleClassName="-mx-4 -mt-3">
-        {(graph) => (
-          // Keyed by scope: switching hub/workspace or the ws filter is a different
-          // picture with a different saved arrangement, and remounting is the honest way
-          // to reset the viewport and the position state together.
-          <ReactFlowProvider key={`${session.mode}:${session.ws}`}>
-            <GraphCanvas graph={graph} hiddenByFilter={hiddenByFilter} grammar={unified ? "unified" : "legacy"} />
-          </ReactFlowProvider>
-        )}
-      </ViewState>
+    <div className="flex h-full min-h-0 flex-col">
+      {resource.data && resource.error && <StaleLine message={resource.error.message} />}
+      <ReactFlowProvider key={`${session.mode}:${session.ws}`}>
+        {resource.data
+          ? <GraphCanvas graph={resource.data} hiddenByFilter={hiddenByFilter} grammar={unified ? "unified" : "legacy"} />
+          : <GraphPending error={resource.error} retry={resource.reload} />}
+      </ReactFlowProvider>
     </div>
   );
 }

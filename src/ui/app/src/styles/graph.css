@@ -1,41 +1,103 @@
 /*
- * THE GRAPH'S STYLESHEET, loaded with the views that draw a React Flow canvas (the Graph view
- * and the Relations tab) rather than with the page: neither is on screen when the page opens.
+ * THE GRAPH'S STYLESHEET, loaded with the views that draw a React Flow canvas (the Graph view,
+ * a record's Map and a ticket's Connections) rather than with the page: none is on screen when
+ * the page opens.
  *
- * React Flow's own sheet comes first and staple's re-points after it, in this one file, so
- * the order the overrides depend on cannot change with the order chunks happen to load in.
- * Vite inlines the import, which is why @xyflow/react stays a devDependency.
+ * React Flow's own sheet comes first and staple's re-points after it, in this one file, so the
+ * order the overrides depend on cannot change with the order chunks happen to load in. Vite
+ * inlines the import, which is why @xyflow/react stays a devDependency.
+ *
+ * STA-789: ONE HIERARCHY. Everything on the canvas is at one of five strengths (rest, lit,
+ * origin, selected, stepped back), and this file is the only place a strength is written.
+ * Opacity never says a fact about a ticket (done, outside, planned are colour, weight and line
+ * style), and a card that steps back keeps an OPAQUE fill, the surface it sits on, so no arrow
+ * ever shows through a card and no two states multiply.
+ *
+ * Sections: 1 tokens · 2 React Flow re-points · 3 cards · 4 card states · 5 epic boxes and lanes
+ * · 6 arrows · 7 semantic zoom · 8 the canvas frame and its chrome (bar, Key, zoom, peek,
+ * inspector, sheet, system states) · 9 touch, reduced motion, forced colours.
  */
 @import "@xyflow/react/dist/style.css";
 
-/* ── Dependency graph (React Flow canvas) ───────────────────── */
+/* ── 1. Tokens ─────────────────────────────────────────────────────────────────────────── */
 
 /*
- * React Flow ships a stylesheet of hard-coded light-mode values (imported above).
- * Everything below is a RE-POINT onto theme tokens, not a rewrite:
- * the library keeps owning geometry, transforms, and hit areas — the parts that are load
- * bearing and easy to break — and staple only says what colour things are, once, in terms
- * the rest of the app already uses. That is also what makes dark mode work for free.
+ * On `.react-flow` (the canvas) and on the frame and chrome around it, so the bar, the Key, the
+ * peek and the inspector read the same values whether or not they sit inside the canvas.
+ */
+:where(.react-flow, .staple-graph-frame, .staple-graph-chrome) {
+  --graph-dim: 0.3; /* strength left in a stepped-back card's content */
+  --graph-edge-rest: 1;
+  --graph-edge-dim: 0.26; /* strength left in a stepped-back arrow: always quieter than a card */
+  --graph-in: 140ms; /* something becomes the answer, the rest steps back */
+  --graph-out: 200ms; /* the canvas returns to rest */
+  --graph-ease: var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+
+  --graph-stage: var(--surface-sunken);
+  --graph-box-a: color-mix(in oklab, var(--card) 70%, var(--graph-stage));
+  --graph-box-b: color-mix(in oklab, var(--foreground) 2.5%, var(--graph-stage));
+  --graph-node: var(--card);
+  --graph-node-settled: color-mix(in oklab, var(--card) 45%, var(--graph-stage));
+  --graph-edge: var(--ds-gray-700);
+  --graph-edge-lit: var(--foreground);
+  --graph-line: var(--border);
+  --graph-line-strong: var(--border-strong);
+  --graph-lit-line: color-mix(in oklab, var(--foreground) 36%, transparent);
+  --graph-select: var(--ring);
+  --graph-select-wash: color-mix(in oklab, var(--ring) 7%, var(--card));
+}
+:where(.dark) :where(.react-flow, .staple-graph-frame, .staple-graph-chrome) {
+  --graph-dim: 0.34;
+  --graph-edge-dim: 0.32;
+  --graph-node: color-mix(in oklab, #fff 4.5%, var(--card));
+  --graph-node-settled: color-mix(in oklab, #fff 1.5%, var(--card));
+  --graph-box-a: color-mix(in oklab, #fff 2%, var(--graph-stage));
+  --graph-box-b: color-mix(in oklab, #000 14%, var(--graph-stage));
+  --graph-edge: var(--ds-gray-600);
+  --graph-select-wash: color-mix(in oklab, var(--ring) 14%, var(--card));
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(.react-flow, .staple-graph-frame, .staple-graph-chrome) {
+    --graph-in: 0ms;
+    --graph-out: 0ms;
+  }
+}
+/*
+ * A dense graph, or any graph at far zoom, changes state with NO transition. One emphasis change
+ * there touches thousands of cards and arrows, and a transition on each is thousands of
+ * transition events per hover (measured: ~490ms of event dispatch on a 1,000-node canvas).
+ * The canvas root carries `data-graph-dense="on"` or `data-graph-lod="far"`; the tokens are
+ * redefined on `.react-flow` below the root as well, so they are zeroed there too, and the
+ * transitions themselves are switched off in §9.
+ */
+:is([data-graph-dense="on"], [data-graph-lod="far"]),
+:is([data-graph-dense="on"], [data-graph-lod="far"]) :where(.react-flow, .staple-graph-chrome) {
+  --graph-in: 0ms;
+  --graph-out: 0ms;
+}
+
+/* ── 2. React Flow, re-pointed onto the theme ──────────────────────────────────────────── */
+
+/*
+ * React Flow ships hard-coded light values. Everything here is a RE-POINT, not a rewrite: the
+ * library keeps owning geometry, transforms and hit areas, and staple only says what colour
+ * things are, in the app's own tokens. That is also what makes dark mode work for free.
  */
 .react-flow {
-  --xy-background-color: var(--card);
-  --xy-node-border-radius: var(--radius-md, 0.375rem);
-  --xy-edge-stroke: var(--muted-foreground);
-  --xy-edge-stroke-selected: var(--ring);
+  --xy-background-color: var(--graph-stage);
+  --xy-node-border-radius: 8px;
+  --xy-edge-stroke: var(--graph-edge);
+  --xy-edge-stroke-selected: var(--graph-select);
   --xy-controls-button-background-color: var(--card);
-  --xy-controls-button-background-color-hover: var(--muted);
+  --xy-controls-button-background-color-hover: var(--surface-hover);
   --xy-controls-button-color: var(--card-foreground);
   --xy-controls-button-border-color: var(--border);
-  --xy-minimap-background-color: var(--card);
-  --xy-minimap-mask-background-color: color-mix(in oklab, var(--muted) 70%, transparent);
+  --xy-minimap-background-color: var(--graph-stage);
+  --xy-minimap-mask-background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
   --xy-attribution-background-color: transparent;
 }
 
-/*
- * The node wrapper must not paint. TaskNode.tsx renders the whole card — border, radius,
- * accent stripe — and a default background underneath it shows as a light rectangle
- * peeking out from behind rounded corners in dark mode.
- */
+/* The node wrapper never paints: the node component draws the whole card. */
 .react-flow__node {
   background: none;
   border: none;
@@ -46,71 +108,1691 @@
   text-align: left;
   width: auto;
 }
-.react-flow__node-task {
-  cursor: grab;
+/*
+ * Containment on the WRAPPER, not the card: the wrapper is already the containing block of
+ * the connection handles, so containing it moves no edge by a pixel, and a card's restyle on
+ * a state change cannot reach layout outside it. That is what keeps a hover on a 1,000-node
+ * graph a repaint of the cards that changed.
+ */
+.react-flow__node-task,
+.react-flow__node-cluster,
+.react-flow__node-checkpoint {
+  contain: layout style;
+  cursor: pointer;
 }
 .react-flow__node-task.dragging,
-.react-flow__node-task:active {
+.react-flow__node-cluster.dragging {
   cursor: grabbing;
 }
-.staple-rf-node {
-  transition: opacity 120ms ease-out;
-}
-.staple-rf-node:hover {
-  border-color: var(--ring);
-}
-
-/*
- * Epic containers.
- *
- * A BOX IS A PLACE, NOT A CARD, and every rule below follows from that one sentence.
- *
- * The fill is a wash of --muted rather than --card: the members drawn on top ARE --card,
- * and a box painted the same colour would make a card sitting in it invisible at the
- * edges. The border is quieter than a card's for the same reason — the loudest border on
- * the canvas should be a ticket you can act on, not the folder it is filed in.
- *
- * No shadow and no hover border. ClusterNode wears a doubled shadow to say "this is
- * several boxes"; a container does not need to say that, because you can see them.
- *
- * The body takes no pointer events so that panning, marquee and clicking the canvas still
- * work over an epic that covers half the screen. The header opts back in — it is the drag
- * handle and the click target. See EpicContainerNode.tsx.
- */
-.staple-epic-container {
-  pointer-events: none;
-  background: color-mix(in oklab, var(--muted) 45%, transparent);
-  border-color: color-mix(in oklab, var(--border) 80%, transparent);
-  transition: opacity 120ms ease-out;
-}
-.staple-epic-container-bar {
-  pointer-events: auto;
-  cursor: grab;
-  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
-  background: color-mix(in oklab, var(--card) 55%, transparent);
-  border-top-left-radius: inherit;
-  border-top-right-radius: inherit;
-}
-.react-flow__node-container.dragging .staple-epic-container-bar,
-.staple-epic-container-bar:active {
-  cursor: grabbing;
-}
-/* Same fade as a card, applied to the box. `dimContainers` decides when it is honest. */
-.staple-epic-container[data-dim] {
-  opacity: 0.16;
+/* The roving keyboard stop is the canvas; a node's own outline would double the ring. */
+.react-flow__node:focus,
+.react-flow__node:focus-visible {
+  outline: none;
 }
 
+.react-flow__background {
+  transition: opacity var(--graph-out) var(--graph-ease);
+}
 .react-flow__attribution {
   font-size: 9px;
   opacity: 0.45;
 }
+/*
+ * The minimap floats over the stage's bottom right, above the zoom control (§8), drawn like the
+ * rest of the canvas chrome.
+ */
+.react-flow__minimap {
+  margin: 0 12px 56px 0;
+  width: 176px;
+  overflow: hidden;
+  border: 1px solid var(--graph-line);
+  border-radius: var(--radius-lg, 0.5rem);
+  box-shadow: var(--shadow-md);
+}
+.react-flow__minimap svg {
+  display: block;
+}
+.react-flow__minimap-mask {
+  stroke: var(--foreground);
+  stroke-opacity: 0.55;
+}
+
+/* ── 3. Cards ──────────────────────────────────────────────────────────────────────────── */
 
 /*
- * The zoom and fit buttons on touch: the house floor makes them 44px tall but leaves React
- * Flow's 26px width, so each is squared up to 44px, with its icon kept at the drawn size. The
- * attribution link is the one other control on the canvas; on touch it gets a 44px-tall line.
+ * One card grammar for both workflows: the status icon (as in the task list), the number, two
+ * lines of title. Legacy and unified differ only in what a line style means.
+ *
+ * `--graph-under` is the surface the card sits on (the stage, or the box it is drawn inside),
+ * which is the fill a stepped-back card takes so it stays opaque.
+ */
+.staple-rf-node {
+  --graph-under: var(--graph-stage);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: hidden;
+  padding: 7px 10px;
+  border: 1px solid var(--graph-line);
+  border-radius: 8px;
+  background: var(--graph-node);
+  box-shadow: var(--shadow-sm);
+  color: var(--foreground);
+  text-align: left;
+  transition:
+    border-color var(--graph-out) var(--graph-ease),
+    box-shadow var(--graph-out) var(--graph-ease),
+    background-color var(--graph-out) var(--graph-ease);
+}
+.staple-rf-node > :not(.react-flow__handle) {
+  transition: opacity var(--graph-out) var(--graph-ease);
+}
+.staple-node-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-tertiary);
+}
+.staple-node-meta > .staple-node-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.staple-node-tag {
+  margin-left: auto;
+  flex: none;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+.staple-node-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 15.5px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+/* Mid zoom's label (§7): status and number, drawn at a constant size on screen. */
+.staple-node-big {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--foreground);
+  white-space: nowrap;
+  transform-origin: 0 50%;
+}
+/* The Ready mark (Frontier): blue, and it survives hover and selection. */
+.staple-node-ready {
+  display: none;
+  margin-left: auto;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--status-task-in_progress);
+}
+.staple-node-ready::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/*
+ * Where a card sits, for its opaque step back: the stage at depth 0, the box it is drawn in
+ * at depth 1 and 2 (boxes alternate their two tints by depth, §5).
+ */
+.staple-rf-node[data-graph-depth="1"],
+.react-flow__node[data-graph-depth="1"] > .staple-rf-node {
+  --graph-under: var(--graph-box-a);
+}
+.staple-rf-node[data-graph-depth="2"],
+.react-flow__node[data-graph-depth="2"] > .staple-rf-node {
+  --graph-under: var(--graph-box-b);
+}
+
+/*
+ * Facts about a ticket, said with colour, weight and line style, NEVER with transparency.
+ * Every card carries its facts itself (`presentationAttributes` in TaskNode.tsx), so each is
+ * read in ONE spelling, on the card: a selector per fact, not a permutation of card and wrapper.
+ */
+.staple-rf-node[data-done] {
+  background: var(--graph-node-settled);
+  box-shadow: none;
+}
+.staple-rf-node[data-done] .staple-node-title {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.staple-rf-node[data-done] .staple-node-big {
+  color: var(--text-tertiary);
+}
+/* Done work, settled further ("View › Done › Settled"): its border steps back too. */
+[data-graph-done="fade"] .staple-rf-node[data-done] {
+  border-color: color-mix(in oklab, var(--graph-line) 60%, var(--graph-node-settled));
+}
+[data-graph-done="fade"] .staple-rf-node[data-done] .staple-node-meta {
+  color: var(--text-tertiary);
+}
+/* Outside the page's feature or milestone: dashed and tagged. The fill is the surface under it. */
+.staple-rf-node[data-outside] {
+  background: var(--graph-under);
+  border-style: dashed;
+  border-color: var(--graph-line-strong);
+  box-shadow: none;
+}
+.staple-rf-node[data-outside] .staple-node-title,
+.staple-rf-node[data-planned] .staple-node-title {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.staple-rf-node[data-planned] {
+  background: var(--graph-under);
+  border-style: dashed;
+  box-shadow: none;
+}
+.staple-rf-node[data-ready] .staple-node-ready {
+  display: inline-flex;
+}
+/* A collapsed epic: the same card, with a stacked edge that says it is several. */
+.staple-rf-node[data-cluster] {
+  box-shadow:
+    3px 3px 0 -1px var(--graph-node),
+    3px 3px 0 0 var(--graph-line),
+    var(--shadow-sm);
+}
+
+/* ── 4. Card states (spec §3, in the order the cascade resolves them) ──────────────────── */
+
+/*
+ * HOW A STATE ARRIVES. Two ways, and both are read:
+ *
+ *   explicit   the card (and React Flow's wrapper) says `data-graph-state="lit|origin|dim"`;
+ *   root       while the canvas traces, its root says `data-graph-active="on"` and only what
+ *              is ANSWERED is marked (lit, origin, selected; a box with something lit inside
+ *              says `data-graph-has-lit`). Everything else stays at `rest` in the markup and
+ *              steps back HERE, so a hover on a 1,000-card graph re-renders the dozen cards on
+ *              the chain, not the thousand that step back.
+ *
+ * The root rule checks the wrapper and the card alike, so a state set on either is honoured.
+ * One spelling per state, no `:is()` permutations: the selector a recalc matches per card is
+ * the shortest that says it.
+ */
+
+/* Lit: on the chain. */
+.staple-rf-node[data-graph-state="lit"] {
+  border-color: var(--graph-lit-line);
+  transition-duration: var(--graph-in);
+}
+.staple-rf-node[data-graph-state="lit"][data-done] .staple-node-title {
+  color: var(--text-secondary);
+}
+/*
+ * Origin: what is pointed at, or the keyboard's card. Drawn 2px by a 1px border plus a 1px
+ * ring, because a thicker border would resize the box the layout packed.
+ */
+.staple-rf-node[data-graph-state="origin"] {
+  border-color: var(--foreground);
+  box-shadow:
+    0 0 0 1px var(--foreground),
+    var(--shadow-md);
+  transition-duration: var(--graph-in);
+}
+/*
+ * Stepped back: the fill becomes the surface behind the card, OPAQUE, and only the content
+ * drops to --graph-dim. Nothing behind it can show through and nothing multiplies.
+ */
+.staple-rf-node[data-graph-state="dim"],
+[data-graph-active="on"] .react-flow__node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]) > .staple-rf-node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]) {
+  background: var(--graph-under);
+  border-color: color-mix(in oklab, var(--graph-line) 60%, var(--graph-under));
+  box-shadow: none;
+  transition-duration: var(--graph-in);
+}
+.staple-rf-node[data-graph-state="dim"] > :not(.react-flow__handle),
+[data-graph-active="on"] .react-flow__node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]) > .staple-rf-node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]) > :not(.react-flow__handle) {
+  opacity: var(--graph-dim);
+  transition-duration: var(--graph-in);
+}
+/* Selected: a ring and a wash, and never stepped back while selected. */
+.staple-rf-node[data-graph-selected] {
+  background: var(--graph-select-wash);
+  border-color: var(--graph-select);
+  border-style: solid;
+  box-shadow:
+    0 0 0 1px var(--graph-select),
+    var(--shadow-md);
+}
+.staple-rf-node[data-graph-selected] > :not(.react-flow__handle) {
+  opacity: 1;
+}
+/* Keyboard focus: the house ring, offset 3px, drawn over every other state. */
+.staple-rf-node[data-graph-keyboard],
+.react-flow__node[data-graph-keyboard] > .staple-rf-node,
+.react-flow__node[data-graph-keyboard] > .staple-epic-container {
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--ring));
+  outline-offset: 3px;
+}
+
+/* ── 5. Epic boxes and lanes ───────────────────────────────────────────────────────────── */
+
+/*
+ * A BOX IS A PLACE, NOT A CARD. Opaque fill in one of two tints by depth, so nothing shows
+ * through it; a hairline border; no shadow. The body takes no pointer: the gap inside a box
+ * pans, it never hovers. Only the header opts back in (drag handle, click target).
+ */
+.staple-epic-container {
+  --graph-box: var(--graph-box-a);
+  box-sizing: border-box;
+  position: relative;
+  pointer-events: none;
+  border: 1px solid var(--graph-line);
+  border-radius: 10px;
+  background: var(--graph-box);
+  transition:
+    border-color var(--graph-out) var(--graph-ease),
+    box-shadow var(--graph-out) var(--graph-ease);
+}
+.staple-epic-container[data-graph-depth="1"] {
+  --graph-box: var(--graph-box-b);
+}
+.staple-epic-container[data-graph-depth="2"] {
+  --graph-box: var(--graph-box-a);
+}
+.staple-epic-header {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px 0 4px;
+  border-bottom: 1px solid color-mix(in oklab, var(--graph-line) 70%, var(--graph-box));
+  border-radius: 9px 9px 0 0;
+  background: var(--graph-box);
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: grab;
+  transition: background-color var(--graph-out) var(--graph-ease);
+}
+.react-flow__node-container.dragging .staple-epic-header,
+.staple-epic-header:active {
+  cursor: grabbing;
+}
+.staple-epic-header > * {
+  transition: opacity var(--graph-out) var(--graph-ease);
+}
+.staple-epic-header .staple-epic-id {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.staple-epic-header .staple-epic-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.staple-epic-chevron {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--text-tertiary);
+}
+.staple-epic-chevron:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+/*
+ * Header pointed at: the border strengthens and the header tints. No tracing and no dimming,
+ * a box is a place, not a question. Engineering's `origin` on a box means the same thing.
+ */
+.staple-epic-container:has(> .staple-epic-header:hover),
+.staple-epic-container[data-graph-state="origin"] {
+  border-color: var(--graph-line-strong);
+}
+.staple-epic-header:hover,
+.staple-epic-container[data-graph-state="origin"] > .staple-epic-header {
+  background: color-mix(in oklab, var(--foreground) 5%, var(--graph-box));
+}
+/*
+ * Stepped back: only when everything inside has. Header content to --graph-dim, border 55%.
+ * Under a tracing root (§4) a box steps back unless it is lit, origin, selected, or holds
+ * something that is (`data-graph-has-lit`, on the box or on React Flow's wrapper).
+ */
+.staple-epic-container[data-graph-state="dim"],
+[data-graph-active="on"] .react-flow__node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]):not([data-graph-has-lit]) > .staple-epic-container:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]):not([data-graph-has-lit]) {
+  border-color: color-mix(in oklab, var(--graph-line) 55%, var(--graph-box));
+  transition-duration: var(--graph-in);
+}
+.staple-epic-container[data-graph-state="dim"] > .staple-epic-header,
+[data-graph-active="on"] .react-flow__node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]):not([data-graph-has-lit]) > .staple-epic-container:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]):not([data-graph-has-lit]) > .staple-epic-header {
+  border-bottom-color: transparent;
+}
+.staple-epic-container[data-graph-state="dim"] > .staple-epic-header > *,
+.staple-epic-container[data-graph-state="dim"] > .staple-epic-label,
+[data-graph-active="on"] .react-flow__node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]):not([data-graph-has-lit]) > .staple-epic-container:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]):not([data-graph-has-lit]) > .staple-epic-header > *,
+[data-graph-active="on"] .react-flow__node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]):not([data-graph-has-lit]) > .staple-epic-container:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]):not([data-graph-has-lit]) > .staple-epic-label {
+  opacity: var(--graph-dim);
+  transition-duration: var(--graph-in);
+}
+.staple-epic-container[data-graph-selected] {
+  border-color: var(--graph-select);
+  box-shadow: 0 0 0 1px var(--graph-select);
+}
+.staple-epic-container[data-graph-selected] > .staple-epic-header > * {
+  opacity: 1;
+}
+/*
+ * Mid and far zoom (§7): the header becomes a frame label drawn at a constant 11px on screen.
+ *
+ * It lives in the HEADER STRIP, the band the layout keeps clear above a box's first row
+ * (`--graph-header-h`, CONTAINER_HEADER_H, set by the node). Inside the box, because the
+ * node it belongs to sits under every card (a card would slice a label drawn lower), and not
+ * above the border, because a box's neighbour in its column is only 24 graph units away and a
+ * label up there runs into that box's last row.
+ *
+ * A transform by 1 / --graph-zoom keeps it 11px on screen across mid zoom. Under 30% the strip
+ * (less the box's 1px-on-screen border, which the label sits inside) is shorter than the
+ * label's 12.6px line, so the scale stops at what the strip holds and the type shrinks with
+ * it; the node stops drawing the label once the strip is under 10px on screen
+ * (`data-graph-label-fits`, EpicContainerNode.tsx). Centred in the strip, clamped to the box's
+ * width on screen less 8px each side. `--graph-header` is the strip in graph units, unitless,
+ * so it can be divided.
+ */
+.staple-epic-label {
+  --graph-label-scale: min(calc(1 / var(--graph-zoom, 1)), calc((var(--graph-header, 46) - 1 / var(--graph-zoom, 1)) / 12.6));
+  display: none;
+  position: absolute;
+  left: calc(8px / var(--graph-zoom, 1));
+  top: calc((var(--graph-header, 46) * 1px - 1px / var(--graph-zoom, 1) - 12.6px * var(--graph-label-scale)) / 2);
+  max-width: calc((100% - 16px / var(--graph-zoom, 1)) / var(--graph-label-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 12.6px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transform: scale(var(--graph-label-scale));
+  transform-origin: 0 0;
+  transition: opacity var(--graph-out) var(--graph-ease);
+}
+.staple-epic-label .staple-epic-id {
+  margin-right: 5px;
+  font-family: var(--font-mono);
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+.staple-epic-label .staple-epic-count {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Lanes (a coordinated milestone's Map): bands in the boxes' two tints, the label pinned left. */
+.staple-lane {
+  box-sizing: border-box;
+  position: relative;
+  pointer-events: none;
+  border-top: 1px solid var(--graph-line);
+  background: var(--graph-box-a);
+}
+.staple-lane[data-lane-band="1"] {
+  background: var(--graph-box-b);
+}
+.staple-lane-label {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 100%;
+  padding: 8px;
+  border-right: 1px solid var(--graph-line);
+  background: inherit;
+  will-change: transform;
+}
+.staple-checkpoint-pill.staple-rf-node {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+}
+.staple-checkpoint-pill[data-checkpoint-status="reverify"] {
+  border-color: var(--plain-tight-border);
+}
+
+/* ── 6. Arrows ─────────────────────────────────────────────────────────────────────────── */
+
+/*
+ * Rest is gray 700 (600 in dark) at 1.5px, under the cards and over the boxes. Lit is the
+ * foreground at 2px, origin (pointed at) 2.5px with a label pill at its midpoint, and a
+ * stepped-back arrow keeps its colour at --graph-edge-dim, always quieter than the cards it
+ * joins. `stroke-opacity`, not group opacity: no offscreen buffer per arrow on a big graph.
+ *
+ * Both workflows: legacy and unified differ only in what a line style means.
+ */
+.react-flow__edge.staple-rf-edge .react-flow__edge-path {
+  stroke: var(--graph-edge);
+  stroke-width: 1.5;
+  stroke-opacity: var(--graph-edge-rest);
+  transition:
+    stroke var(--graph-out) var(--graph-ease),
+    stroke-opacity var(--graph-out) var(--graph-ease);
+}
+.react-flow__edge.staple-rf-edge .react-flow__edge-text,
+.react-flow__edge.staple-rf-edge .react-flow__edge-textbg {
+  transition: opacity var(--graph-out) var(--graph-ease);
+}
+/* A head drawn by a custom edge component, and React Flow's shared marker. */
+.react-flow__edge.staple-rf-edge .staple-edge-head {
+  fill: var(--graph-edge);
+  stroke: none;
+  transition:
+    fill var(--graph-out) var(--graph-ease),
+    fill-opacity var(--graph-out) var(--graph-ease);
+}
+.react-flow__arrowhead polyline,
+.react-flow__arrowhead path {
+  stroke: var(--graph-edge);
+  fill: var(--graph-edge);
+}
+
+/* Line styles: what the arrow holds. */
+.react-flow__edge.staple-rf-edge.cross .react-flow__edge-path,
+.react-flow__edge.staple-rf-edge.kind-verified .react-flow__edge-path {
+  stroke-dasharray: 5 4;
+}
+.react-flow__edge.staple-rf-edge.kind-affects .react-flow__edge-path {
+  stroke-dasharray: 1.5 4;
+  stroke-linecap: round;
+}
+/* Behind its source: the only hue an arrow wears. */
+.react-flow__edge.staple-rf-edge.behind .react-flow__edge-path {
+  stroke: var(--plain-tight-fg);
+}
+.react-flow__edge.staple-rf-edge.behind .staple-edge-head {
+  fill: var(--plain-tight-fg);
+}
+
+/*
+ * Lit (the legacy class `lineage`, which an origin arrow also wears, reads the same). Every
+ * state below is spelled at ONE specificity (the edge, its class, its state, the part), so
+ * the order of the rules is the order the states win in: lit, then origin over it, at 2.5px.
+ */
+.react-flow__edge.staple-rf-edge[data-graph-state="lit"] .react-flow__edge-path,
+.react-flow__edge.staple-rf-edge.lineage .react-flow__edge-path {
+  stroke: var(--graph-edge-lit);
+  stroke-width: 2;
+  transition-duration: var(--graph-in);
+}
+.react-flow__edge.staple-rf-edge[data-graph-state="lit"] .staple-edge-head,
+.react-flow__edge.staple-rf-edge.lineage .staple-edge-head {
+  fill: var(--graph-edge-lit);
+  transition-duration: var(--graph-in);
+}
+/* Origin: the arrow pointed at, and both its ends light (engineering's state). */
+.react-flow__edge.staple-rf-edge[data-graph-state="origin"] .react-flow__edge-path {
+  stroke: var(--graph-edge-lit);
+  stroke-width: 2.5;
+  transition-duration: var(--graph-in);
+}
+.react-flow__edge.staple-rf-edge[data-graph-state="origin"] .staple-edge-head {
+  fill: var(--graph-edge-lit);
+}
+/*
+ * Stepped back, explicitly (the legacy class `dim` reads the same), or by the tracing root
+ * (§4): every arrow that is not lit or origin keeps its colour at --graph-edge-dim.
+ */
+.react-flow__edge.staple-rf-edge[data-graph-state="dim"] .react-flow__edge-path,
+.react-flow__edge.staple-rf-edge.dim .react-flow__edge-path,
+[data-graph-active="on"] .react-flow__edge.staple-rf-edge:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not(.lineage) .react-flow__edge-path {
+  stroke-opacity: var(--graph-edge-dim);
+  transition-duration: var(--graph-in);
+}
+.react-flow__edge.staple-rf-edge[data-graph-state="dim"] .staple-edge-head,
+.react-flow__edge.staple-rf-edge.dim .staple-edge-head,
+[data-graph-active="on"] .react-flow__edge.staple-rf-edge:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not(.lineage) .staple-edge-head {
+  fill-opacity: var(--graph-edge-dim);
+  transition-duration: var(--graph-in);
+}
+.react-flow__edge.staple-rf-edge[data-graph-state="dim"] :is(.react-flow__edge-text, .react-flow__edge-textbg),
+.react-flow__edge.staple-rf-edge.dim :is(.react-flow__edge-text, .react-flow__edge-textbg),
+[data-graph-active="on"] .react-flow__edge.staple-rf-edge:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not(.lineage) :is(.react-flow__edge-text, .react-flow__edge-textbg) {
+  opacity: var(--graph-edge-dim);
+  transition-duration: var(--graph-in);
+}
+.react-flow__edge.staple-rf-edge .react-flow__edge-interaction {
+  cursor: pointer;
+}
+
+/*
+ * The pills on an arrow (`×3`, `hidden`, drawn by React Flow's label) and the hover pill
+ * (`STA-231 blocks STA-232`, EdgeLegend.tsx), which sits at the pointed-at arrow's midpoint.
+ */
+.react-flow__edge.staple-rf-edge .react-flow__edge-text {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.staple-graph-edge-pill {
+  position: absolute;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--graph-line-strong);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+  font-size: 11.5px;
+  color: var(--foreground);
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+.staple-graph-edge-pill .staple-pill-id {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.staple-graph-edge-pill em {
+  font-style: normal;
+  color: var(--text-secondary);
+}
+.staple-graph-edge-pill .staple-pill-note {
+  color: var(--text-tertiary);
+}
+
+/* The Key's swatches draw the same strokes. */
+.staple-graph-swatch,
+.staple-graph-edge {
+  fill: none;
+  stroke: var(--graph-edge, var(--ds-gray-700));
+  stroke-width: 1.5;
+}
+.staple-graph-swatch-head {
+  fill: var(--graph-edge, var(--ds-gray-700));
+}
+.staple-graph-swatch.kind-verified,
+.staple-graph-edge.cross {
+  stroke-dasharray: 5 4;
+}
+.staple-graph-swatch.kind-affects {
+  stroke-dasharray: 1.5 4;
+  stroke-linecap: round;
+}
+.staple-graph-swatch.behind {
+  stroke: var(--plain-tight-fg);
+}
+.staple-graph-swatch-head.behind {
+  fill: var(--plain-tight-fg);
+}
+
+/* ── 7. Semantic zoom (canvas root: data-graph-lod, --graph-zoom) ──────────────────────── */
+
+/*
+ * Near (68% and up): status, number, two-line title, epic header (the default above).
+ * Mid (30% to 68%): status and number at 11px on screen; an epic's name becomes a frame label.
+ * Far (under 30%): cards are blocks in their status colour; the graph reads as a status map.
+ *
+ * Constant on-screen sizes are a TRANSFORM by 1 / --graph-zoom, never a font-size, so a zoom
+ * gesture restyles and repaints but never lays a thousand cards out again.
+ */
+[data-graph-lod="mid"] .staple-rf-node :is(.staple-node-meta, .staple-node-title, .staple-node-extra),
+[data-graph-lod="far"] .staple-rf-node > :not(.react-flow__handle) {
+  display: none;
+}
+[data-graph-lod="mid"] .staple-rf-node .staple-node-big {
+  display: flex;
+  transform: scale(min(calc(1 / var(--graph-zoom, 0.5)), 2.45));
+}
+[data-graph-lod="mid"] .staple-rf-node {
+  justify-content: center;
+  border-radius: 12px;
+}
+[data-graph-lod="mid"] .staple-rf-node[data-graph-selected] {
+  box-shadow: 0 0 0 calc(1.5px / var(--graph-zoom, 0.5)) var(--graph-select);
+}
+[data-graph-lod="far"] .staple-rf-node {
+  border-color: transparent;
+  border-radius: 12px;
+  box-shadow: none;
+  background: color-mix(in oklab, var(--sc, var(--graph-line-strong)) 62%, var(--graph-under));
+}
+[data-graph-lod="far"] .staple-rf-node[data-done] {
+  background: color-mix(in oklab, var(--status-task-done) 30%, var(--graph-under));
+}
+[data-graph-lod="far"] .staple-rf-node[data-outside],
+[data-graph-lod="far"] .staple-rf-node[data-planned] {
+  background: var(--graph-under);
+  border: calc(1px / var(--graph-zoom, 0.2)) dashed var(--graph-line-strong);
+}
+[data-graph-lod="far"] .staple-rf-node[data-graph-state="dim"],
+[data-graph-lod="far"][data-graph-active="on"] .react-flow__node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]) > .staple-rf-node:not([data-graph-state="lit"]):not([data-graph-state="origin"]):not([data-graph-selected]) {
+  background: color-mix(in oklab, var(--sc, var(--graph-line-strong)) calc(62% * var(--graph-dim)), var(--graph-under));
+}
+[data-graph-lod="far"] .staple-rf-node[data-graph-state="lit"],
+[data-graph-lod="far"] .staple-rf-node[data-graph-state="origin"] {
+  box-shadow: 0 0 0 calc(1.5px / var(--graph-zoom, 0.2)) var(--foreground);
+}
+[data-graph-lod="far"] .staple-rf-node[data-graph-selected] {
+  background: color-mix(in oklab, var(--sc, var(--graph-line-strong)) 62%, var(--graph-under));
+  box-shadow: 0 0 0 calc(2px / var(--graph-zoom, 0.2)) var(--graph-select);
+}
+[data-graph-lod="far"] .staple-rf-node[data-cluster] {
+  box-shadow: none;
+}
+[data-graph-lod="far"] .react-flow__background {
+  opacity: 0;
+}
+
+/* Epic boxes away from near: no header, a frame label; hairlines stay hairlines on screen. */
+:is([data-graph-lod="mid"], [data-graph-lod="far"]) .staple-epic-header {
+  display: none;
+}
+:is([data-graph-lod="mid"], [data-graph-lod="far"]) .staple-epic-label {
+  display: block;
+}
+/* Far: the label only where the box is at least 96px wide on screen (the node decides). */
+[data-graph-lod="far"] .staple-epic-container:not([data-graph-label-fits]) .staple-epic-label {
+  display: none;
+}
+:is([data-graph-lod="mid"], [data-graph-lod="far"]) .staple-epic-container {
+  border-width: calc(1px / var(--graph-zoom, 0.5));
+  border-radius: calc(8px / var(--graph-zoom, 0.5));
+}
+:is([data-graph-lod="mid"], [data-graph-lod="far"]) .staple-lane-label > * {
+  display: none;
+}
+
+/*
+ * Arrows away from near: widths drawn on SCREEN, not in the graph's units.
+ *
+ * Not `vector-effect: non-scaling-stroke`: React Flow zooms with a CSS transform on an HTML
+ * ancestor of the SVG, and the effect only undoes transforms inside the SVG (in Chromium a
+ * 1.1px non-scaling stroke at 10% zoom draws at 0.11px). So the on-screen width is worked out
+ * ONCE, on the edge layer, and every path INHERITS it (`stroke-width` is inherited, through
+ * HTML too): no path holds a `--graph-zoom` calc. Only the few lit arrows set their own, on the
+ * arrow's group, which its path inherits in turn.
+ */
+[data-graph-lod="mid"] .react-flow__edges {
+  stroke-width: calc(1.1px / var(--graph-zoom, 0.5));
+}
+[data-graph-lod="far"] .react-flow__edges {
+  stroke-width: calc(0.9px / var(--graph-zoom, 0.2));
+}
+[data-graph-lod="mid"] .react-flow__edge.staple-rf-edge:is([data-graph-state="lit"], [data-graph-state="origin"], .lineage) {
+  stroke-width: calc(1.9px / var(--graph-zoom, 0.5));
+}
+[data-graph-lod="far"] .react-flow__edge.staple-rf-edge:is([data-graph-state="lit"], [data-graph-state="origin"], .lineage) {
+  stroke-width: calc(1.6px / var(--graph-zoom, 0.2));
+}
+:is([data-graph-lod="mid"], [data-graph-lod="far"]) .react-flow__edge.staple-rf-edge .react-flow__edge-path {
+  stroke-width: inherit;
+}
+[data-graph-lod="far"] .react-flow__edge.staple-rf-edge .react-flow__edge-path {
+  marker-end: none;
+}
+[data-graph-lod="far"] .react-flow__edge.staple-rf-edge :is(.staple-edge-head, .react-flow__edge-text, .react-flow__edge-textbg) {
+  display: none;
+}
+
+/*
+ * The overview layer: past ~500 cards at far zoom the canvas draws every arrow as three batched
+ * paths in one SVG (`.staple-overview-edges`, in React Flow's viewport portal) instead of one
+ * SVG per arrow. It sits in the viewport's stacking context at z-index 1: over the epic boxes
+ * (z-index 0 and under) and under the cards (z-index 10), as the per-arrow layer does. Widths
+ * are worked out once on the SVG and inherited, for the reason given above.
+ */
+.staple-overview-edges {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+  stroke-width: calc(0.9px / var(--graph-zoom, 0.2));
+}
+.staple-overview-path {
+  fill: none;
+  stroke-width: inherit;
+}
+.staple-overview-rest {
+  stroke: var(--graph-edge);
+}
+.staple-overview-behind {
+  stroke: var(--plain-tight-fg);
+}
+.staple-overview-lit {
+  stroke: var(--graph-edge-lit);
+  stroke-width: calc(1.6px / var(--graph-zoom, 0.2));
+}
+[data-graph-active="on"] :is(.staple-overview-rest, .staple-overview-behind) {
+  stroke-opacity: var(--graph-edge-dim);
+}
+
+/* ── 8. The canvas frame and its chrome ────────────────────────────────────────────────── */
+
+/*
+ * The frame: the bar on top, the stage below (and, in full screen on a desk, the inspector
+ * docked to its right). Graph, Map and Connections are this one object at three sizes; full
+ * screen is the same object at the window's.
+ */
+.staple-graph-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--graph-line);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: var(--card);
+  color: var(--foreground);
+  isolation: isolate;
+}
+/* Tasks › Graph: full bleed under the filter row, no inset frame. */
+.staple-graph-frame[data-graph-surface="graph"] {
+  height: 100%;
+  border: 0;
+  border-top: 1px solid var(--graph-line);
+  border-radius: 0;
+}
+.staple-graph-frame[data-graph-surface="map"],
+.staple-graph-frame[data-graph-surface="relations"] {
+  flex: 1;
+}
+/*
+ * Full screen: the SAME frame, never a second mount, laid over the whole window (shell
+ * included) as a fixed overlay. Nothing inside re-renders to get there, so the view, the
+ * selection and the zoom carry across. z-index 50 is the app's overlay layer: a ticket opened
+ * from full screen (the drawer, a Radix dialog portalled after it) and the bar's own popovers
+ * are portalled later at the same layer, so they stack above it, and closing them returns
+ * here. The safe-area padding keeps the bar clear of a phone's notch and home indicator.
+ */
+.staple-graph-frame[data-graph-fullscreen="on"] {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  border: 0;
+  border-radius: 0;
+  background: var(--graph-stage);
+}
+.staple-graph-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.staple-graph-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  contain: layout style;
+  background: var(--graph-stage);
+}
+
+/* The bar: 40px, 48px in full screen. One row, the same on every surface. */
+.staple-graph-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--graph-line);
+  background: var(--card);
+  white-space: nowrap;
+}
+.staple-graph-bar[data-fullscreen] {
+  height: 48px;
+  padding: 0 10px 0 16px;
+}
+.staple-graph-bar[data-compact] {
+  gap: 2px;
+  padding-left: 10px;
+}
+.staple-graph-bar-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-right: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.staple-graph-bar-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.staple-graph-bar[data-compact][data-fullscreen] .staple-graph-bar-title {
+  flex: 1;
+  margin-right: 0;
+}
+.staple-graph-sum {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.staple-graph-sum b {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.staple-graph-sum .staple-sep {
+  opacity: 0.5;
+}
+.staple-graph-bar[data-fullscreen] :is(.staple-graph-sum, .staple-graph-trace) {
+  margin-left: 4px;
+}
+.staple-graph-bar[data-fullscreen] .staple-graph-bar-title + :is(.staple-graph-sum, .staple-graph-trace)::before {
+  content: "";
+  width: 1px;
+  height: 18px;
+  margin-right: 8px;
+  background: var(--graph-line);
+  flex: none;
+}
+.staple-graph-trace {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  border: 1px solid color-mix(in oklab, var(--graph-select) 35%, transparent);
+  border-radius: 13px;
+  background: var(--graph-select-wash);
+  font-size: 12px;
+  color: var(--foreground);
+}
+.staple-graph-trace .staple-trace-id {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.staple-graph-trace .staple-trace-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.staple-graph-trace-clear {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  border-radius: 10px;
+  color: var(--text-secondary);
+}
+.staple-graph-trace-clear:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+.staple-graph-spacer {
+  flex: 1;
+  min-width: 4px;
+}
+.staple-graph-btn {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  min-height: 0;
+  padding: 0 9px;
+  border-radius: var(--radius-md, 0.375rem);
+  font-size: 13px;
+  color: var(--text-secondary);
+  transition: background-color 120ms, color 120ms;
+}
+.staple-graph-btn:hover,
+.staple-graph-btn[aria-expanded="true"],
+.staple-graph-btn[data-state="open"] {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+.staple-graph-btn[data-active] {
+  color: var(--foreground);
+}
+.staple-graph-btn:disabled {
+  pointer-events: none;
+  opacity: 0.4;
+}
+.staple-graph-btn[data-icon] {
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+}
+.staple-graph-btn[data-line] {
+  border: 1px solid var(--graph-line);
+  color: var(--foreground);
+}
+.staple-graph-btn svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.staple-graph-btn kbd,
+.staple-graph-chrome kbd {
+  padding: 0 4px;
+  border: 1px solid var(--graph-line);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--text-tertiary);
+}
+.staple-graph-btn-label {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.staple-graph-divider {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--graph-line);
+}
+.staple-graph-seg {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--graph-line);
+  border-radius: var(--radius-md, 0.375rem);
+  background: var(--surface-sunken);
+}
+.staple-graph-seg button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 22px;
+  min-height: 0;
+  border-radius: 5px;
+  color: var(--text-tertiary);
+}
+.staple-graph-seg button svg {
+  width: 15px;
+  height: 15px;
+}
+.staple-graph-seg button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
+.staple-graph-btn:focus-visible,
+.staple-graph-seg button:focus-visible,
+.staple-graph-trace-clear:focus-visible,
+.staple-graph-zoom button:focus-visible,
+.staple-graph-float button:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--ring));
+  outline-offset: 2px;
+}
+/* A slot rendered by the surface (Relate, Lanes, Epics) sits in the bar at the bar's size. */
+.staple-graph-slot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.staple-graph-slot :is(button, [role="button"]) {
+  height: 28px;
+  min-height: 0;
+}
+.staple-graph-bar[data-disabled] .staple-graph-needs-graph {
+  pointer-events: none;
+  opacity: 0.4;
+}
+
+/* The `⋯` menu and the View popover: the bar's menus. */
+.staple-graph-menu {
+  width: 17rem;
+  padding: 4px;
+}
+/*
+ * On a phone, `⋯` also holds the surface's own controls (Relate, Epics). Each is one row, named
+ * once, by its own button: the button takes the row's width and the menu's row language.
+ */
+.staple-graph-menu-slot {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.staple-graph-menu-slot > * {
+  flex: 1;
+  min-width: 0;
+}
+.staple-graph-menu-slot > :is(button, [role="button"]),
+.staple-graph-menu-slot [data-epic-picker] {
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--foreground);
+}
+.staple-graph-menu-slot > :is(button, [role="button"]):hover,
+.staple-graph-menu-slot [data-epic-picker]:hover {
+  background: var(--surface-hover);
+}
+.staple-graph-menu-slot :is(button, [role="button"]) svg {
+  width: 15px;
+  height: 15px;
+  color: var(--text-secondary);
+}
+.staple-graph-menu-item small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.staple-graph-menu-item kbd {
+  margin-left: auto;
+}
+
+/* Floating chrome on the stage: the Key, the zoom control, the peek. */
+.staple-graph-float {
+  position: absolute;
+  z-index: 20;
+  border: 1px solid var(--graph-line);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+  color: var(--foreground);
+  cursor: default;
+}
+
+/* The zoom control: −, the zoom as a number, +, and Fit in a word. */
+.staple-graph-zoom {
+  right: 12px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 32px;
+  padding: 0 3px;
+}
+.staple-graph-zoom button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.staple-graph-zoom button:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+.staple-graph-zoom button:disabled {
+  pointer-events: none;
+  opacity: 0.4;
+}
+.staple-graph-zoom button svg {
+  width: 15px;
+  height: 15px;
+}
+.staple-graph-zoom .staple-zoom-pct {
+  min-width: 44px;
+  padding: 0 4px;
+}
+.staple-graph-zoom .staple-zoom-fit {
+  padding: 0 8px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.staple-graph-zoom .staple-graph-divider {
+  margin: 0 2px;
+}
+/* React Flow's attribution stays, small, under the zoom control. */
+.react-flow__panel.react-flow__attribution {
+  margin: 0 14px 1px 0;
+  padding: 0 2px;
+  line-height: 12px;
+}
+
+/* The Key: what the canvas draws, and nothing it does not. */
+.staple-graph-key {
+  left: 12px;
+  bottom: 16px;
+  max-width: min(400px, calc(100% - 250px));
+  padding: 8px 28px 8px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.staple-graph-key ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.staple-graph-key li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.staple-graph-key .staple-key-hint {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--graph-line);
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.staple-graph-key .staple-key-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  border-radius: 5px;
+  color: var(--text-tertiary);
+}
+.staple-graph-key .staple-key-close:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+.staple-key-chip {
+  display: inline-block;
+  width: 16px;
+  height: 10px;
+  border: 1px solid var(--graph-line-strong);
+  border-radius: 3px;
+}
+.staple-key-chip[data-chip="done"] {
+  border-color: var(--graph-line);
+  background: var(--graph-node-settled);
+}
+.staple-key-chip[data-chip="outside"],
+.staple-key-chip[data-chip="planned"] {
+  border-style: dashed;
+}
+.staple-key-chip[data-chip="planned"] {
+  border-color: var(--graph-line);
+}
+.staple-graph-key-toggle {
+  left: 12px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  min-height: 0;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.staple-graph-key-toggle:hover {
+  color: var(--foreground);
+}
+
+/* The peek: the selected ticket on the canvas, so selecting never covers the graph. */
+.staple-graph-peek {
+  font-size: 13px;
+}
+.staple-graph-peek[data-variant="peek"] {
+  top: 12px;
+  right: 12px;
+  width: min(304px, calc(100% - 24px));
+  padding: 12px;
+  box-shadow: var(--shadow-lg);
+}
+.staple-peek-r1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.staple-peek-r1 .staple-peek-status {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.staple-peek-close {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  margin-left: auto;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+}
+.staple-peek-close:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+.staple-peek-title {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.staple-peek-in {
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.staple-peek-facts {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+/* The value reads first; the label (its <dt>) comes first in the markup, as a <dl> requires. */
+.staple-peek-fact {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-md, 0.375rem);
+  background: var(--surface-sunken);
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.staple-peek-fact dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.staple-peek-fact dd[data-warn] {
+  color: var(--status-task-blocked);
+}
+.staple-peek-fact dd small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+.staple-peek-fact dt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.staple-peek-acts {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+.staple-peek-open {
+  position: relative;
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 0;
+  padding: 0 10px;
+  border-radius: var(--radius-md, 0.375rem);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+.staple-peek-open:hover {
+  background: color-mix(in oklab, var(--primary) 90%, var(--background));
+}
+.staple-peek-open kbd {
+  border-color: color-mix(in oklab, var(--primary-foreground) 35%, transparent);
+  color: inherit;
+  opacity: 0.75;
+}
+.staple-peek-lists h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.staple-peek-lists h3 span {
+  font-variant-numeric: tabular-nums;
+}
+.staple-peek-lists ul {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--graph-line);
+  border-radius: var(--radius-md, 0.375rem);
+  list-style: none;
+}
+.staple-peek-lists li + li {
+  border-top: 1px solid var(--graph-line);
+}
+.staple-peek-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+  padding: 7px 9px;
+  font-size: 12.5px;
+  text-align: left;
+}
+button.staple-peek-item:hover {
+  background: var(--surface-hover);
+}
+button.staple-peek-item:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--ring));
+  outline-offset: -2px;
+}
+.staple-peek-item .staple-peek-item-id {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+.staple-peek-item .staple-peek-item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.staple-peek-item .staple-node-tag {
+  padding-left: 4px;
+}
+.staple-peek-item[data-off-canvas] .staple-peek-item-title {
+  color: var(--text-secondary);
+}
+.staple-peek-none {
+  padding: 7px 9px;
+  border: 1px dashed var(--graph-line);
+  border-radius: var(--radius-md, 0.375rem);
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+/* Full screen on a desk: the peek is an inspector docked beside the stage. */
+.staple-graph-peek[data-variant="inspector"] {
+  position: relative;
+  flex: none;
+  width: 344px;
+  padding: 16px;
+  overflow: auto;
+  border: 0;
+  border-left: 1px solid var(--graph-line);
+  border-radius: 0;
+  box-shadow: none;
+  overscroll-behavior: contain;
+}
+.staple-graph-peek[data-variant="inspector"] .staple-peek-title {
+  font-size: 16px;
+}
+.staple-graph-peek[data-variant="inspector"] .staple-peek-lists {
+  margin-top: 14px;
+}
+/* On a phone: a sheet over the bottom of the canvas. */
+.staple-graph-peek[data-variant="sheet"] {
+  left: 8px;
+  right: 8px;
+  bottom: max(8px, env(safe-area-inset-bottom));
+  max-height: min(70%, 28rem);
+  padding: 6px 12px 12px;
+  overflow: auto;
+  box-shadow: var(--shadow-lg);
+  overscroll-behavior: contain;
+}
+.staple-peek-handle {
+  width: 36px;
+  height: 4px;
+  margin: 0 auto 8px;
+  border-radius: 2px;
+  background: var(--graph-line-strong);
+}
+.staple-graph-peek[data-variant="sheet"] .staple-peek-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.staple-peek-more {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  min-height: 0;
+  padding: 0 10px;
+  border: 1px solid var(--graph-line);
+  border-radius: var(--radius-md, 0.375rem);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.staple-peek-more svg {
+  width: 14px;
+  height: 14px;
+  transition: transform 120ms;
+}
+.staple-peek-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+/* With a sheet open on a phone, the stage's other floating chrome gets out of its way. */
+.staple-graph-stage[data-graph-sheet="on"] :is(.staple-graph-zoom, .staple-graph-key, .staple-graph-key-toggle, .react-flow__attribution) {
+  display: none;
+}
+
+/* System states, inside the frame with the bar in place: loading, empty, error, filtered. */
+.staple-graph-state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  text-align: center;
+  background: var(--graph-stage);
+}
+.staple-graph-state-card {
+  max-width: 340px;
+}
+.staple-graph-state-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 10px;
+  border: 1px solid var(--graph-line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text-secondary);
+}
+.staple-graph-state-icon[data-tone="error"] {
+  color: var(--status-task-blocked);
+}
+.staple-graph-state-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.staple-graph-state h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.staple-graph-state p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.staple-graph-state-action {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 0;
+  margin-top: 12px;
+  padding: 0 12px;
+  border: 1px solid var(--graph-line);
+  border-radius: var(--radius-md, 0.375rem);
+  background: var(--card);
+  font-size: 13px;
+  font-weight: 500;
+}
+.staple-graph-state-action:hover {
+  background: var(--surface-hover);
+}
+.staple-graph-skeleton {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.staple-graph-skel {
+  position: absolute;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--foreground) 6%, var(--graph-stage));
+  animation: staple-graph-pulse 1.4s ease-in-out infinite;
+}
+.staple-graph-skel[data-box] {
+  border: 1px solid var(--graph-line);
+  border-radius: 10px;
+  background: transparent;
+  animation: none;
+}
+@keyframes staple-graph-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* ── 9. Touch, reduced motion, forced colours ──────────────────────────────────────────── */
+
+/*
+ * Coarse pointers: every control is drawn at 28 to 32px and reached through an invisible area
+ * at least 44 by 44, centred on it. The house floor (44px on every button) is unlayered, hence
+ * `min-height: 0` on each control above. The bar's controls are spaced 16px apart under a
+ * finger, so two 28px controls' areas meet rather than overlap and a tap lands on the one it
+ * was aimed at.
  */
 @media (pointer: coarse) {
+  :is(.staple-graph-btn, .staple-graph-seg button, .staple-graph-zoom button, .staple-graph-trace-clear, .staple-peek-close, .staple-peek-open, .staple-peek-more, .staple-graph-key-toggle, .staple-key-close, .staple-graph-state-action, .staple-graph-slot :is(button, [role="button"]))::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+  .staple-graph-slot :is(button, [role="button"]) {
+    position: relative;
+  }
+  /*
+   * Canvas|List touch each other, so each one's area grows AWAY from the other: a tap on
+   * the visible Canvas half can never land on List's area, or the reverse.
+   */
+  .staple-graph-seg button:first-child::before {
+    left: auto;
+    right: 0;
+    transform: translateY(-50%);
+  }
+  .staple-graph-seg button:last-child::before {
+    left: 0;
+    transform: translateY(-50%);
+  }
+  .staple-graph-bar,
+  .staple-graph-bar[data-compact] {
+    position: relative;
+    z-index: 2;
+    min-height: 44px;
+    padding-right: 8px;
+    gap: 16px;
+  }
+  .staple-graph-bar .staple-graph-divider {
+    margin: 0;
+  }
+  /* The zoom control: −, the number, + and Fit, each centre 44px or more from the next. */
+  .staple-graph-zoom {
+    gap: 0;
+  }
+  .staple-graph-zoom button {
+    min-width: 28px;
+  }
+  .staple-graph-zoom .staple-graph-divider {
+    margin: 0 8px;
+  }
   .react-flow__controls-button {
     width: 44px;
     height: 44px;
@@ -123,144 +1805,41 @@
 }
 
 /*
- * Edge semantics. Exactly the two the legend names — solid for same-workspace, dashed and
- * in_progress-hued for cross-workspace — carried over verbatim from the SVG view so the
- * migration did not quietly change what an arrow means.
+ * The transition kill switch (§1): on a dense graph or at far zoom a state change is drawn at
+ * once. `!important` because this is a guarantee, not a style: no rule a state adds, and no
+ * utility a node's markup carries, may start a transition per card there.
  */
-.react-flow__edge.staple-rf-edge .react-flow__edge-path {
-  stroke: var(--muted-foreground);
-  stroke-width: 1.4;
-  opacity: 0.75;
-}
-.react-flow__edge.staple-rf-edge.cross .react-flow__edge-path {
-  stroke: var(--status-task-in_progress);
-  stroke-dasharray: 5 4;
-  opacity: 1;
-}
-/* The arrowhead is a <marker> and does not inherit the path's stroke. */
-.react-flow__edge.staple-rf-edge .react-flow__arrowhead polyline,
-.react-flow__edge.staple-rf-edge .react-flow__arrowhead path {
-  stroke: var(--muted-foreground);
-  fill: var(--muted-foreground);
-}
-.react-flow__edge.staple-rf-edge.cross .react-flow__arrowhead polyline,
-.react-flow__edge.staple-rf-edge.cross .react-flow__arrowhead path {
-  stroke: var(--status-task-in_progress);
-  fill: var(--status-task-in_progress);
+:is([data-graph-dense="on"], [data-graph-lod="far"]) :is(
+    .staple-rf-node,
+    .staple-rf-node > *,
+    .staple-epic-container,
+    .staple-epic-header,
+    .staple-epic-header > *,
+    .staple-epic-label,
+    .react-flow__edge-path,
+    .react-flow__edge-text,
+    .react-flow__edge-textbg,
+    .staple-edge-head,
+    .react-flow__background
+  ) {
+  transition: none !important;
 }
 
-/*
- * Chain highlight, carried onto the canvas.
- *
- * OPACITY ONLY, NO NEW COLOUR. The graph already spends its whole palette on status (the
- * accent stripe) and on same- vs cross-workspace (solid vs dashed). Highlighting with a
- * colour would have to compete with both, and the thing being said here is not a new
- * category — it is "these are the ones you asked about". Fading is the honest verb.
- *
- * The dim is deep enough to read as background rather than as a fourth status tint, and
- * lit edges gain WEIGHT rather than hue so a traced chain reads as a line you could
- * follow across a room — this view is meant to survive being projected in a meeting.
- * Nothing transitions on transform, so dimming never moves a node.
- */
-.staple-rf-node[data-dim] {
-  opacity: 0.16;
-}
-.react-flow__edge.staple-rf-edge.dim {
-  opacity: 0.1;
-}
-.react-flow__edge.staple-rf-edge.lineage .react-flow__edge-path {
-  stroke-width: 2.4;
-  opacity: 1;
+@media (prefers-reduced-motion: reduce) {
+  .staple-graph-skel {
+    animation: none;
+  }
+  .staple-peek-more svg {
+    transition: none;
+  }
 }
 
-/*
- * The legend swatches, which are plain inline SVG rather than React Flow's. Kept on the
- * original class names so the legend and the canvas cannot drift into describing
- * different things.
- */
-.staple-graph-edge {
-  fill: none;
-  stroke: var(--muted-foreground);
-  stroke-width: 1.4;
-  opacity: 0.75;
-}
-.staple-graph-edge.cross {
-  stroke: var(--status-task-in_progress);
-  stroke-dasharray: 5 4;
-  opacity: 1;
-}
-
-/*
- * THE UNIFIED WORKFLOW'S GRAMMAR (design/web-ui.md, Graph), on edges classed `grammar` only, so
- * the canvas above is unchanged while the experiment is off.
- *
- * The line style says what an edge holds: solid Blocks and Contract, dashed Verified with, dotted
- * May affect. Colour stays neutral (gray 700 on a light card, 600 on a dark one, both past 3:1);
- * the lit chain is the foreground at 2px, the rest dims; amber is only an edge behind its source.
- */
-.react-flow__edge.staple-rf-edge.grammar .react-flow__edge-path {
-  stroke: var(--ds-gray-700);
-  stroke-width: 1.5;
-  opacity: 1;
-}
-.dark .react-flow__edge.staple-rf-edge.grammar .react-flow__edge-path {
-  stroke: var(--ds-gray-600);
-}
-.react-flow__edge.staple-rf-edge.grammar.kind-verified .react-flow__edge-path {
-  stroke-dasharray: 5 4;
-}
-.react-flow__edge.staple-rf-edge.grammar.kind-affects .react-flow__edge-path {
-  stroke-dasharray: 1.5 4;
-  stroke-linecap: round;
-}
-.react-flow__edge.staple-rf-edge.grammar.behind .react-flow__edge-path {
-  stroke: var(--plain-tight-fg);
-}
-.react-flow__edge.staple-rf-edge.grammar.lineage .react-flow__edge-path {
-  stroke: var(--foreground);
-  stroke-width: 2;
-}
-.react-flow__edge.staple-rf-edge.grammar.dim {
-  opacity: 0.6;
-}
-
-/* The legend's swatches draw the same strokes. */
-.staple-graph-swatch {
-  fill: none;
-  stroke: var(--ds-gray-700);
-  stroke-width: 1.5;
-}
-.dark .staple-graph-swatch {
-  stroke: var(--ds-gray-600);
-}
-.staple-graph-swatch.kind-verified {
-  stroke-dasharray: 5 4;
-}
-.staple-graph-swatch.kind-affects {
-  stroke-dasharray: 1.5 4;
-  stroke-linecap: round;
-}
-.staple-graph-swatch.behind {
-  stroke: var(--plain-tight-fg);
-}
-
-/*
- * Nodes in the grammar: a planned row is a dashed card with a hollow ring; a node outside the
- * page's scope is a dashed card at 45%. Neither is told apart by colour.
- */
-.staple-rf-node[data-planned] {
-  border-style: dashed;
-  background: transparent;
-}
-.staple-rf-node[data-outside] {
-  border-style: dashed;
-  opacity: 0.45;
-}
-.staple-rf-node[data-outside][data-dim] {
-  opacity: 0.16;
-}
 @media (forced-colors: active) {
-  .staple-rf-node[data-grammar].border-ring {
+  .staple-rf-node[data-graph-selected],
+  .staple-rf-node[data-graph-state="origin"] {
     outline: 2px solid Highlight;
+  }
+  .react-flow__edge.staple-rf-edge:is([data-graph-state="lit"], [data-graph-state="origin"], .lineage) .react-flow__edge-path {
+    stroke: Highlight;
   }
 }

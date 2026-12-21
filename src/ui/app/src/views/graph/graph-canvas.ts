@@ -24,14 +24,15 @@
  * No React. `MarkerType` and the `Edge`/`Node` types are the only things imported from
  * @xyflow/react, and `GraphFlowNode` comes in as a type, so nothing here renders.
  */
-import { MarkerType, type Edge } from "@xyflow/react";
-import { edgeKey } from "@/lib/graph-lineage";
+import { MarkerType, Position, type Edge } from "@xyflow/react";
+import { buildLineageIndex, edgeKey, type LineageIndex } from "@/lib/graph-lineage";
 import type { GraphEdge, GraphEdgeKind, GraphNode } from "@/lib/types";
 import {
   boundaryEdges,
   collapseGraph,
   containerize,
   dimContainers,
+  isResolved,
   summarizeEpics,
   type CanvasEdge,
   type CanvasNode,
@@ -50,6 +51,8 @@ import {
   type XY,
 } from "./graph-layout";
 import { bridgeResolved, type BridgedEdge, type Emphasis } from "./graph-planning";
+import type { EpicHeaderHandlers, GraphEmphasisState, GraphLod, GraphRelationItem, GraphSelectionInfo } from "./graph-contract";
+import { membersOf, traceLookup, type TraceLookup, type GraphEmphasis, type Presentation } from "./graph-emphasis";
 import type { GraphFlowNode } from "./node-types";
 
 /** Nothing is collapsed and nothing is hidden. Frozen so a caller cannot make it lie. */
@@ -225,11 +228,10 @@ export interface CanvasFlowNodeOptions {
   positions: Record<string, XY>;
   /** Container boxes. A node with no entry is a card at NODE_W x NODE_H. */
   sizes: Record<string, Size>;
-  dimmed: ReadonlySet<string>;
-  /** Resolved work kept on the canvas at low opacity, or `null` when that mode is off. */
-  faded: ReadonlySet<string> | null;
-  /** The node the emphasis is being traced FROM — the focus ring. */
-  focus: string | null;
+  dimmed?: ReadonlySet<string>;
+  faded?: ReadonlySet<string> | null;
+  focus?: string | null;
+  headerHandlers?: EpicHeaderHandlers;
   /** Hub mode prefixes every identifier with its workspace, as every other view does. */
   showWorkspace: boolean;
   onExpand: (epic: string) => void;
@@ -250,161 +252,75 @@ export interface CanvasFlowNodeOptions {
   unified?: { home: string | null };
 }
 
-/**
- * The boxes, as React Flow wants them.
- *
- * SIZE IS DECLARED RATHER THAN MEASURED, AND IT HAS TO BE. React Flow normally learns a
- * node's size by measuring the DOM and writing the result back through an `onNodesChange`
- * "dimensions" event. Both callers derive their nodes fresh from `positions` on every
- * render and apply only position changes, so a measured size would be discarded on the
- * next render — and anything downstream of size silently gets nothing (the minimap draws
- * an empty box). Stating it is honest rather than a workaround: both cards ARE fixed at
- * NODE_W x NODE_H and dagre already laid the graph out on that assumption, and a
- * container's box was MEASURED by `compoundLayout` — `extent: "parent"` needs something
- * to clamp against before React Flow has had a chance to read one off the DOM.
- *
- * `parentId` makes a node a sub-flow CHILD, which means its `position` is read relative
- * to that parent — which is exactly what `positions` holds for it. `extent: "parent"` is
- * what keeps a dragged member inside its box; without it the box would be a decoration a
- * member could be dragged out of, leaving a card that claims to be in an epic it is
- * visibly outside.
- */
-export function canvasFlowNodes(options: CanvasFlowNodeOptions): GraphFlowNode[] {
-  const {
-    nodes,
-    containment,
-    positions,
-    sizes,
-    dimmed,
-    faded,
-    focus,
-    showWorkspace,
-    onExpand,
-    onCollapse,
-    draggable,
-    classNameFor,
-    unified,
-  } = options;
+/** Fixed geometry keeps even offscreen endpoints available to the edge renderer. */
+export function graphHandles(width: number, height: number) {
+  return [
+    { type: "target" as const, position: Position.Left, x: 0, y: height / 2, width: 0, height: 0 },
+    { type: "source" as const, position: Position.Right, x: width, y: height / 2, width: 0, height: 0 },
+  ];
+}
 
-  return nodes.map((node): GraphFlowNode => {
-    const parentId = containment.parentOf.get(node.id);
-    const measured =
-      node.kind === "container"
-        ? (sizes[node.id] ?? { width: MIN_CONTAINER_W, height: MIN_CONTAINER_H })
-        : { width: NODE_W, height: NODE_H };
-    const dim = dimmed.has(node.id);
-    const focused = focus === node.id;
-    const box = {
-      id: node.id,
-      position: positions[node.id] ?? { x: 0, y: 0 },
-      width: measured.width,
-      height: measured.height,
-      parentId,
-      extent: parentId ? ("parent" as const) : undefined,
-      // The card is the drag handle; React Flow adds its own. Nothing is connectable.
-      connectable: false,
-      draggable,
-      className: classNameFor?.(node),
-    };
-    /*
-     * Fade is an inline style rather than a class because it must NOT compete with the
-     * dim/lit vocabulary in app.css — a faded node that is also dimmed should read as
-     * dimmed, and the two are applied to different elements (this wrapper vs. the card
-     * inside), so they multiply instead of fighting.
-     */
-    // The grammar fades a done node to 55%; the old canvas to 32%.
-    const style = faded?.has(node.id) && !dim ? { opacity: unified ? 0.55 : 0.32 } : undefined;
-    const grammar = unified ? { unified: true as const, home: unified.home } : {};
-
-    if (node.kind === "cluster") {
-      return {
-        ...box,
-        style,
-        type: "cluster" as const,
-        data: { epic: node.epic, showWorkspace, dim, focused, onExpand, ...grammar },
-      };
-    }
-    if (node.kind === "container") {
-      return {
-        ...box,
-        style,
-        type: "container" as const,
-        data: {
-          epic: node.epic,
-          showWorkspace,
-          dim,
-          focused,
-          width: measured.width,
-          height: measured.height,
-          onCollapse,
-          ...grammar,
-        },
-      };
-    }
+function flowNode(options: CanvasFlowNodeOptions, node: CanvasNode, facts: Presentation, keyboard: boolean, hasLit = false): GraphFlowNode {
+  const { containment, sizes, positions, showWorkspace, unified, draggable, headerHandlers } = options;
+  const { emphasis, depth, selected, ready, done } = facts;
+  const parentId = containment.parentOf.get(node.id);
+  const record = node.kind === "task" ? node.task : node.epic;
+  const measured = node.kind === "container"
+    ? sizes[node.id] ?? { width: MIN_CONTAINER_W, height: MIN_CONTAINER_H }
+    : { width: NODE_W, height: NODE_H };
+  const domAttributes = {
+    "data-graph-state": emphasis, "data-graph-depth": depth,
+    "data-graph-selected": selected ? "" : undefined,
+    "data-graph-keyboard": keyboard ? "" : undefined,
+    "data-graph-has-lit": hasLit ? "" : undefined,
+    "data-done": done ? "" : undefined,
+    "data-ready": ready ? "" : undefined,
+    "aria-current": selected || undefined,
+  };
+  const box = {
+    id: node.id, position: positions[node.id] ?? { x: 0, y: 0 },
+    ...measured, measured, handles: graphHandles(measured.width, measured.height),
+    parentId, extent: parentId ? ("parent" as const) : undefined,
+    focusable: false, connectable: false, draggable,
+    ariaRole: "group" as const, ariaLabel: [record.id, record.title, record.status.replaceAll("_", " ")].join(", "),
+    zIndex: node.kind === "container" ? -1 : 10,
+    domAttributes,
+    className: [options.classNameFor?.(node), `staple-state-${emphasis}`, `staple-depth-${depth}`,
+      selected && "staple-selected", keyboard && "staple-keyboard"].filter(Boolean).join(" "),
+  };
+  const common = {
+    ...facts, showWorkspace, dim: emphasis === "dim", focused: emphasis === "origin",
+    ...(unified ? { unified: true as const, home: unified.home } : {}),
+  };
+  if (node.kind === "cluster") {
+    return { ...box, type: "cluster", data: { ...common, epic: node.epic, onExpand: options.onExpand } };
+  }
+  if (node.kind === "container") {
     return {
-      ...box,
-      style,
-      type: "task" as const,
-      data: { node: node.task, showWorkspace, dim, focused, ...grammar },
+      ...box, type: "container", style: { pointerEvents: "none" }, dragHandle: ".staple-epic-header",
+      data: { ...common, ...measured, ...headerHandlers, epic: node.epic, onCollapse: options.onCollapse },
     };
+  }
+  return { ...box, type: "task", data: { ...common, node: node.task } };
+}
+
+export function canvasFlowNodes(options: CanvasFlowNodeOptions): GraphFlowNode[] {
+  const depth = new Map<string, number>();
+  return options.nodes.map((node) => {
+    const parent = options.containment.parentOf.get(node.id);
+    const level = parent ? Math.min(2, (depth.get(parent) ?? 0) + 1) : 0;
+    depth.set(node.id, level);
+    return flowNode(options, node, {
+      emphasis: options.focus === node.id ? "origin" : options.dimmed?.has(node.id) ? "dim" : "rest",
+      depth: level as Presentation["depth"], selected: false, ready: false,
+      done: !!options.faded?.has(node.id) || isResolved(node.kind === "task" ? node.task.status : node.epic.status),
+      outside: node.kind === "task" && !!node.task.outside, planned: node.kind === "task" && !!node.task.planned,
+    }, false);
   });
 }
 
-/**
- * The arrows, as React Flow wants them.
- *
- * Semantics live in the CLASS; app.css turns them into pixels, and `cross` is the same
- * class name the graph legend's swatches use so the two cannot drift apart. A bridged
- * edge is never `cross`: the workspaces it passed through are precisely the information
- * that was hidden, so claiming either answer would be making it up.
- */
-export function canvasFlowEdges(
-  links: readonly CanvasLink[],
-  emphasis: Emphasis | null,
-  grammar: "legacy" | "unified" = "legacy",
-): Edge[] {
-  if (grammar === "unified") return unifiedFlowEdges(links, emphasis);
-  return links.map((link, index) => {
-    const { from, to, derived, cross, count } = link;
-    const lit = emphasis?.edges.has(edgeKey(from, to)) ?? false;
-    const dim = emphasis ? !lit : false;
-    return {
-      // Index is in the id because a duplicated dependency row would otherwise collide
-      // and React Flow would drop one of them silently.
-      id: `${from}->${to}#${index}`,
-      source: from,
-      target: to,
-      type: "smoothstep",
-      className: ["staple-rf-edge", cross ? "cross" : "", emphasis ? (lit ? "lineage" : "dim") : ""]
-        .filter(Boolean)
-        .join(" "),
-      /*
-       * A bridged edge is dotted, and inline rather than a class so that no new CSS has
-       * to know about it. It is a DIFFERENT dash pattern from the cross-workspace dash
-       * (5 4) on purpose — two dashed lines meaning different things would be the graph's
-       * third ambiguity, and this one reads as "inferred", not "crosses".
-       *
-       * Not applied when the edge is dimmed: the dim class owns opacity, and an inline
-       * style here would override it and make ignored edges the loudest.
-       */
-      style: derived && !dim ? { strokeDasharray: "1 4", opacity: 0.7 } : undefined,
-      /*
-       * How many real dependencies this one arrow stands for. Only shown when it stands
-       * for more than one — labelling every ordinary edge "x1" would add a hundred pieces
-       * of text to say nothing.
-       */
-      label: !derived && count > 1 ? `×${count}` : undefined,
-      labelShowBg: false,
-      labelStyle: { fill: "var(--muted-foreground)", fontSize: 10 },
-      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
-      /*
-       * An edge touching a sub-flow node has to be lifted above the box it crosses, or
-       * React Flow paints the container over the arrow that enters it. `zIndex` on the
-       * EDGE is the library's own answer and costs nothing for the flat case.
-       */
-      zIndex: 1,
-    };
-  });
+export function canvasFlowEdges(links: readonly CanvasLink[], emphasis: Emphasis | null, grammar: "legacy" | "unified" = "legacy"): Edge[] {
+  return links.map((link, i) => flowEdge(link, i, !emphasis ? "rest" : emphasis.edges.has(edgeKey(link.from, link.to)) ? "lit" : "dim", grammar));
 }
 
 /** The pill on an arrow, in the grammar: `r1 → r2` behind, `×3` several, `hidden` through hidden work. */
@@ -414,38 +330,155 @@ export function edgePill(link: Pick<CanvasLink, "derived" | "count" | "behind">)
   return link.count > 1 ? `×${link.count}` : undefined;
 }
 
-/**
- * The arrows in the unified workflow's grammar (design/web-ui.md, Graph). The LINE STYLE says
- * what an edge holds: solid Blocks and Contract, dashed Verified with, dotted May affect. A
- * cross-workspace edge is not a line style (the node at its far end wears its workspace's tile),
- * and an arrow through hidden work is solid with a `hidden` pill rather than dotted, because
- * dotted is May affect here. Colour stays neutral, the lit chain is the foreground at 2px, and
- * amber is kept for an edge behind its source.
- */
-function unifiedFlowEdges(links: readonly CanvasLink[], emphasis: Emphasis | null): Edge[] {
-  return links.map((link, index) => {
-    const { from, to } = link;
-    const lit = emphasis?.edges.has(edgeKey(from, to)) ?? false;
-    const kind = link.kind ?? "blocks";
-    return {
-      id: `${from}->${to}#${index}`,
-      source: from,
-      target: to,
-      type: "smoothstep",
-      className: ["staple-rf-edge", "grammar", `kind-${kind}`, link.behind ? "behind" : "", link.planned ? "planned" : "", emphasis ? (lit ? "lineage" : "dim") : ""]
-        .filter(Boolean)
-        .join(" "),
-      data: { kind },
-      label: edgePill(link),
-      labelShowBg: true,
-      labelBgPadding: [4, 1] as [number, number],
-      labelBgBorderRadius: 4,
-      labelBgStyle: { fill: "var(--surface-raised, var(--card))", stroke: "var(--border)" },
-      labelStyle: { fill: link.behind ? "var(--plain-tight-fg)" : "var(--text-secondary, var(--muted-foreground))", fontSize: 10 },
-      markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
-      zIndex: 1,
+function flowEdge(link: CanvasLink, index: number, state: GraphEmphasisState, grammar: "legacy" | "unified"): Edge {
+  const { from, to, behind, derived, cross, kind = "blocks" } = link;
+  const unified = grammar === "unified";
+  const marker = unified ? 14 : 16;
+  const lit = state === "lit" || state === "origin";
+  const classes = unified ? ["grammar", `kind-${kind}`, behind && "behind", link.planned && "planned"] : [cross && "cross"];
+  const domAttributes = { "data-graph-state": state, "data-graph-index": index, "aria-hidden": false };
+  return {
+    id: `${from}->${to}#${index}`, source: from, target: to,
+    type: "default", interactionWidth: 14, focusable: false, zIndex: state === "origin" ? 2 : lit ? 1 : 0,
+    className: ["staple-rf-edge", ...classes, lit ? "lineage" : state === "dim" && "dim"].filter(Boolean).join(" "),
+    domAttributes, data: { kind, emphasis: state },
+    style: !unified && derived ? { strokeDasharray: "1 4" } : undefined,
+    label: edgePill(link), labelShowBg: true, labelBgPadding: [4, 1], labelBgBorderRadius: 4,
+    labelBgStyle: { fill: "var(--surface-raised, var(--card))", stroke: "var(--border)" },
+    labelStyle: { fill: behind ? "var(--plain-tight-fg)" : "var(--text-secondary, var(--muted-foreground))", fontSize: 10 },
+    markerEnd: { type: MarkerType.ArrowClosed, width: marker, height: marker },
+  };
+}
+
+/** Polls replace even unchanged claim, members and revision objects. */
+function samePayload(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => key in right && samePayload(left[key], right[key]));
+}
+
+/** The semantic background changes from rest to dim on the frame alone. */
+export function renderedState(state: GraphEmphasisState) {
+  return state === "dim" ? "rest" : state;
+}
+
+/** Keep a projection per structural shape. During interaction only the previous
+ * and current chains can change. Polls, drags and Ready changes diff the payload. */
+export function canvasRenderer(initial: CanvasFlowNodeOptions, initialLinks: readonly CanvasLink[], grammar: "legacy" | "unified") {
+  let previousNodes: GraphFlowNode[] = [];
+  let previousEdges: Edge[] = [];
+  let previous: GraphEmphasis | undefined;
+  let lastOptions = initial;
+  let lastPositions = initial.positions;
+  let lastLinks = initialLinks;
+  let indices = new Map<string, number>();
+  let focused: string | null = null;
+  return (states: GraphEmphasis, _lod: GraphLod, keyboard: string | null, positions = initial.positions,
+    options = initial, links = initialLinks) => {
+    if (states === previous && options === lastOptions && positions === lastPositions &&
+      links === lastLinks && keyboard === focused) return { nodes: previousNodes, edges: previousEdges };
+    const frame = { ...options, positions };
+    let nodes = previousNodes;
+    let edges = previousEdges;
+    const updateNode = (node: CanvasNode, i: number) => {
+      const oldIndex = previousNodes[i]?.id === node.id ? i : indices.get(node.id);
+      const old = oldIndex === undefined ? undefined : previousNodes[oldIndex];
+      const facts = states.node(node.id);
+      const emphasis = renderedState(facts.emphasis);
+      const hasLit = node.kind === "container" && states.active && emphasis !== "rest";
+      const oldNode = oldIndex === undefined ? undefined : lastOptions.nodes[oldIndex];
+      const reusable = old && oldNode && old.type === node.kind &&
+        old.data.emphasis === emphasis && old.data.selected === facts.selected && old.data.ready === facts.ready &&
+        (keyboard === node.id) === (focused === node.id) &&
+        (node.kind !== "container" || emphasis === "rest" || states.active === previous?.active) &&
+        positions[node.id] === lastPositions[node.id] &&
+        (options === lastOptions || (
+          options.sizes[node.id] === lastOptions.sizes[node.id] &&
+          options.classNameFor?.(node) === lastOptions.classNameFor?.(oldNode) &&
+          (node.kind !== "container" || options.headerHandlers === lastOptions.headerHandlers) &&
+          samePayload(node.kind === "task" ? node.task : node.epic, oldNode.kind === "task" ? oldNode.task : oldNode.epic)
+        ));
+      if (reusable && oldIndex === i) return;
+      if (nodes === previousNodes) nodes = nodes.slice();
+      nodes[i] = reusable ? old : flowNode(frame, node, { ...facts, emphasis }, keyboard === node.id, hasLit);
     };
-  });
+    if (!previous || options !== lastOptions || positions !== lastPositions || states.ready !== previous.ready) {
+      options.nodes.forEach(updateNode);
+      if (!previous || options.nodes !== lastOptions.nodes) indices = new Map(options.nodes.map(({ id }, i) => [id, i]));
+      if (nodes.length > options.nodes.length) nodes = nodes.slice(0, options.nodes.length);
+    } else {
+      const changed = new Set([...previous.litNodes, ...states.litNodes]);
+      if (keyboard) changed.add(keyboard);
+      if (focused) changed.add(focused);
+      for (const id of changed) {
+        const i = indices.get(id);
+        if (i !== undefined) updateNode(options.nodes[i]!, i);
+      }
+    }
+    const updateEdge = (link: CanvasLink, i: number) => {
+      const state = renderedState(states.edge(i));
+      if (previousEdges[i]?.data?.emphasis === state && (links === lastLinks || samePayload(link, lastLinks[i]!))) return;
+      if (edges === previousEdges) edges = edges.slice();
+      edges[i] = flowEdge(link, i, state, grammar);
+    };
+    if (!previous || links !== lastLinks) {
+      links.forEach(updateEdge);
+      if (edges.length > links.length) edges = edges.slice(0, links.length);
+    } else {
+      for (const i of new Set([...previous.litEdges, ...states.litEdges])) updateEdge(links[i]!, i);
+    }
+    previousNodes = nodes;
+    previousEdges = edges;
+    previous = states;
+    lastOptions = options;
+    lastPositions = positions;
+    lastLinks = links;
+    focused = keyboard;
+    return { nodes, edges };
+  };
+}
+
+export function selectionInfo(shape: CanvasShape, id: string | null, showWorkspace: boolean,
+  lookup: TraceLookup = traceLookup({ ...shape, parentOf: shape.containment.parentOf }),
+  index: LineageIndex = buildLineageIndex(shape.links)): GraphSelectionInfo | null {
+  if (!id) return null;
+  const byId = lookup.nodeMap;
+  const selected = byId.get(id);
+  if (!selected) return null;
+  const record = selected.kind === "task" ? selected.task : selected.epic;
+  const members = membersOf(lookup, id);
+  const waitsOn = new Map<string, GraphRelationItem>();
+  const waitingOn = new Map<string, GraphRelationItem>();
+  const add = (from: string, to: string, source: boolean) => {
+    const otherId = source ? to : from;
+    if (members.has(otherId)) return;
+    const other = byId.get(otherId);
+    const i = lookup.edgeIndices.get(edgeKey(from, to))?.at(-1);
+    const link = i === undefined ? undefined : shape.links[i];
+    if (!other || !link) return;
+    const target = other.kind === "task" ? other.task : other.epic;
+    (source ? waitingOn : waitsOn).set(other.id, {
+      id: target.id, title: target.title, status: target.status, workspace: target.workspace, nodeId: other.id,
+      onCanvas: true, kind: link.kind ?? "blocks", behind: !!link.behind,
+      outside: other.kind === "task" && !!other.task.outside, planned: other.kind === "task" && !!other.task.planned,
+    });
+  };
+  for (const member of members) {
+    for (const from of index.blockers.get(member) ?? []) add(from, member, false);
+    for (const to of index.dependents.get(member) ?? []) add(member, to, true);
+  }
+  const parent = byId.get(shape.containment.parentOf.get(id) ?? "");
+  return {
+    id: record.id, nodeId: id, title: record.title, status: record.status, workspace: record.workspace,
+    isEpic: selected.kind !== "task" || record.kind === "epic", showWorkspace,
+    waitsOn: [...waitsOn.values()], waitingOn: [...waitingOn.values()],
+    epicId: record.parent, epicTitle: parent?.kind === "container" ? parent.epic.title : null,
+    ...(selected.kind === "task" ? { estimate: selected.task.estimate, planned: selected.task.planned, outside: selected.task.outside }
+      : { progress: { done: selected.epic.resolved, total: selected.epic.total } }),
+  };
 }
 
 /**
@@ -498,9 +531,63 @@ export function reuseUnchangedNodes(previous: readonly GraphFlowNode[], next: Gr
     const keys = Object.keys(right);
     const same =
       keys.length === Object.keys(left).length &&
-      keys.every((key) => (key === "position" || key === "style" || key === "data" ? shallowSame(left[key], right[key]) : left[key] === right[key]));
+      keys.every((key) => (key === "handles" ? old.width === node.width && old.height === node.height : shallowSame(left[key], right[key])));
     if (!same || previous[index] !== old) changed = true;
     return same ? old : node;
   });
   return changed ? out : (previous as GraphFlowNode[]);
+}
+
+/** Parent boxes enclose their children. Use the committed top-level geometry
+ * directly so a fold never fits the previous React Flow store snapshot. */
+export function committedBounds(signature: string, committed: string | null, nodes: readonly GraphFlowNode[]) {
+  if (signature !== committed) return null;
+  let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const node of nodes) {
+    if (node.parentId) continue;
+    x = Math.min(x, node.position.x);
+    y = Math.min(y, node.position.y);
+    right = Math.max(right, node.position.x + (node.width ?? NODE_W));
+    bottom = Math.max(bottom, node.position.y + (node.height ?? NODE_H));
+  }
+  return x === Infinity ? null : { x, y, width: right - x, height: bottom - y };
+}
+
+/** Keyboard traversal uses absolute positions so nested ranks share the same coordinate system. */
+export function walkGraph(
+  nodes: readonly { id: string; x: number; y: number; container?: boolean; parent?: string }[],
+  current: string | null,
+  key: string,
+  index: LineageIndex,
+  anchor?: string | null,
+): string | null {
+  const here = nodes.find((node) => node.id === current);
+  if (!here) return nodes.find((node) => node.id === anchor && !node.container)?.id
+    ?? nodes.find((node) => !node.container)?.id ?? nodes[0]?.id ?? null;
+  const links = key === "ArrowRight" ? index.dependents : key === "ArrowLeft" ? index.blockers : null;
+  if (links && here.container) {
+    const child = nodes.find((node) => node.parent === here.id && !node.container)
+      ?? nodes.find((node) => node.parent === here.id);
+    if (child) return child.id;
+  }
+  const ends = links ? new Set(links.get(here.id)) : null;
+  const isolated = !index.dependents.has(here.id) && !index.blockers.has(here.id);
+  const direction = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+  let best = Infinity;
+  let target = here.id;
+  for (const node of nodes) {
+    if (node === here) continue;
+    const dy = node.y - here.y;
+    const dx = node.x - here.x;
+    let distance = Math.abs(dy);
+    if (ends && (isolated || here.container && !ends.size)) {
+      if (node.container || direction * dx <= 0) continue;
+      distance = Math.hypot(dx, dy);
+    } else if (ends ? !ends.has(node.id) : node.container || direction * dy <= 0 || Math.abs(dx) > NODE_W / 2) continue;
+    if (distance < best) {
+      best = distance;
+      target = node.id;
+    }
+  }
+  return target;
 }

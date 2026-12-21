@@ -19,8 +19,8 @@ import { ReactFlowProvider } from "@xyflow/react";
 import { getScopedGraph } from "@/lib/api";
 import type { ScopedGraph } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
-import { GraphCanvas, type GraphScope } from "@/views/graph/GraphCanvas";
-import { ErrorState, LoadingState } from "@/views/ViewChrome";
+import { GraphCanvas, GraphPending, type GraphScope } from "@/views/graph/GraphCanvas";
+import { StaleLine } from "@/components/plain/States";
 import { useSession } from "@/lib/session";
 import { hasNoNumber } from "../plan-record";
 import { checkpointLines, memberFacts, milestoneDisclosure, lookupIn } from "../record/milestone-model";
@@ -56,14 +56,6 @@ export function milestoneLanes(detail: TabProps["detail"], rows: Parameters<type
   };
 }
 
-function MapCanvas({ graph, lanes }: { graph: ScopedGraph; lanes: CanvasLanes | null }) {
-  const scope = useMemo<GraphScope>(
-    () => ({ kind: graph.scope.kind === "milestone" ? "milestone" : "feature", root: graph.scope.root }),
-    [graph.scope.kind, graph.scope.root],
-  );
-  return <GraphCanvas graph={graph} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" lanes={lanes} />;
-}
-
 export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   const session = useSession();
   const root = mapRootOf(detail);
@@ -74,37 +66,38 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   const [byStream, setByStream] = useState(true);
   const lanes = laned && !byStream ? (laned.checkpointEdges.length > 0 ? { ...laned, lanes: [] } : null) : laned;
 
+  const scope: GraphScope = { kind: detail.issue.kind === "milestone" ? "milestone" : "feature", root };
+  const title = resource.data?.scope.title ?? detail.issue.title;
+  const relateSlot = labEnabled(session.labs, "coordination", workspace) ? (
+    <Button variant="outline" size="sm" onClick={() => openRelate({ workspace: detail.workspace, ref: detail.issue.id })}><Plus aria-hidden />Relate</Button>
+  ) : undefined;
+  const lanesSlot = laned && laned.lanes.length > 0 ? (
+    <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
+      Lanes
+      {(["streams", "none"] as const).map((choice) => (
+        <button
+          key={choice}
+          type="button"
+          aria-pressed={(choice === "streams") === byStream}
+          onClick={() => setByStream(choice === "streams")}
+          className={cn("focus-ring relative h-6 rounded-md border px-2 text-label pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[10px] pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']", (choice === "streams") === byStream ? "bg-segment-thumb text-foreground" : "border-transparent text-text-secondary")}
+        >
+          {choice === "streams" ? "Streams" : "None"}
+        </button>
+      ))}
+    </div>
+  ) : undefined;
   return (
-    <div className="staple-map-canvas tab-fade-in flex w-full flex-col gap-1" data-graph-scope={resource.data?.scope.kind ?? "loading"}>
-      {labEnabled(session.labs, "coordination", workspace) && (
-        <Button variant="outline" size="sm" className="self-end" onClick={() => openRelate()}><Plus aria-hidden />Relate</Button>
-      )}
-      {laned && laned.lanes.length > 0 ? (
-        <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
-          Lanes
-          {(["streams", "none"] as const).map((choice) => (
-            <button
-              key={choice}
-              type="button"
-              aria-pressed={(choice === "streams") === byStream}
-              onClick={() => setByStream(choice === "streams")}
-              className={cn("focus-ring relative h-6 rounded-md border px-2 text-label pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[10px] pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']", (choice === "streams") === byStream ? "bg-segment-thumb text-foreground" : "border-transparent text-text-secondary")}
-            >
-              {choice === "streams" ? "Streams" : "None"}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {resource.error ? (
-        <ErrorState error={resource.error} />
-      ) : resource.data === undefined ? (
-        <LoadingState rows={3} />
-      ) : (
-        // Keyed on the record: another record is another picture with its own arrangement.
-        <ReactFlowProvider key={`${workspace}:${root}`}>
-          <MapCanvas graph={resource.data} lanes={lanes} />
-        </ReactFlowProvider>
-      )}
+    <div className="staple-map-canvas tab-fade-in flex w-full flex-col" data-graph-scope={scope.kind}>
+      {resource.data && resource.error && <StaleLine message={resource.error.message} />}
+      <ReactFlowProvider key={`${workspace}:${root}`}>
+        {resource.data ? (
+          <GraphCanvas graph={resource.data} hiddenByFilter={NO_HIDDEN} scope={{ ...scope, root: resource.data.scope.root }}
+            grammar="unified" lanes={lanes} fullscreenTitle={title} relateSlot={relateSlot} lanesSlot={lanesSlot} />
+        ) : (
+          <GraphPending scope={scope} fullscreenTitle={title} relateSlot={relateSlot} error={resource.error} retry={resource.reload} />
+        )}
+      </ReactFlowProvider>
     </div>
   );
 }

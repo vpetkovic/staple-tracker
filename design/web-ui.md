@@ -748,46 +748,110 @@ join and the counts.
 The Graph view (`views/GraphView.tsx`, `views/graph/`) draws the dependency
 graph from `GET /api/graph` with React Flow, laid out left to right by dagre.
 Only issues that take part in a dependency are drawn. The toolbar's filters
-apply here too (the same predicates as Tasks, joined on identifier), and an
-empty canvas says which filter to remove, or that there are no dependencies
-yet.
+apply here too (the same predicates as Tasks, joined on identifier). One canvas
+(`GraphCanvas.tsx`) draws three surfaces: *Tasks › Graph*, a feature's or
+milestone's **Map**, and a ticket's **Connections**. They differ only in size
+and in what the bar offers. Full screen is the same canvas at the window's size.
 
-**Nodes and edges.** A node is an issue: identifier, status, a two-line title,
-and in hub mode its workspace. An arrow runs from an issue to the work that
-waits on it. An edge to another workspace is dashed, an edge bridged across
-hidden done work is dotted, and an arrow that stands for several dependencies
-is labelled `×N`. A legend names each mark. A click on any node opens it in the
-[detail](#task-detail). Hovering or selecting an issue lights the chain it
-waits on and dims the rest.
+**Surfaces.** *Tasks › Graph* runs full bleed under the filter row. A record
+page's Map runs from its tabs to the bottom of the window (at least 22rem), so
+the Key, zoom control and minimap are on screen when the tab opens. In the
+drawer, the Map is `clamp(22rem, 62vh, 44rem)` and Connections is
+`clamp(20rem, 52vh, 34rem)`. Connections marks its ticket without tracing from
+it, since everything drawn there is already its chain. Loading, empty, could
+not load and *the filter hides everything* are drawn inside the frame with the
+bar in place, so Relate still works on an empty Map.
 
-**Epics.** An expanded epic is a box around its members, with its progress
-(*3/4 done*) and a *collapse* chevron in its header; a collapsed epic is one
-node with its done count, and its chevron expands it. With more than 24 issues
-drawn, every epic starts collapsed. Opening or closing one epic re-lays out
-that level only and zooms to it. The **Epics** picker lists the epics as a
-tree: search, *Collapse all* / *Expand all*, and ticking epics narrows the
-canvas to them and their child epics. `/api/graph` on *All workspaces* carries no
-parents, so the hub graph is flat and the picker is hidden.
+**The bar.** A 40px bar inside the canvas frame (48px in full screen) replaces
+the old sentence, legend and toolbar rows. The left side says what is drawn
+(*34 tasks · 33 links · 6 epics*), or the selection (*STA-232 waits on 16 · 7
+wait on it ✕*) while there is one. The right side holds, in order: Relate and
+Lanes (Map, Connections), **View**, **Epics**, Canvas|List, `⋯` (Key, Minimap,
+Auto-arrange, Copy link, Export) and Full screen. On a phone, Epics, List and
+Relate move into `⋯`, one row each. Every control is drawn at 28 to 32px, and
+under a finger it is reached through an invisible area of at least 44 × 44px.
 
-**The toolbar**, left to right:
-
-- **View** (*View: Frontier · done faded*): a mode, *Off*, *Frontier* (only what
-  could be picked up right now) or *Path to target* (only the unfinished work
-  between now and the selected issue; disabled until one is selected); and done
-  work *Shown*, *Faded* or *Hidden* (its edges bridge across it). The done
+- **View** (*View: Frontier · done settled*): a mode, *Off*, *Frontier* (only
+  what could be picked up right now; a blue *Ready* mark that survives hover and
+  selection) or *Path to target* (only the unfinished work between now and the
+  selected issue; disabled until one is selected). Done work can be *Shown*,
+  *Settled* (quieter still) or *Hidden* (its edges bridge across it). The done
   setting starts from the page's Done toggle.
+- **Epics**: the picker lists the epics as a tree, with search and *Collapse all*
+  / *Expand all*. Ticking epics narrows the canvas to them and their child epics.
+  `/api/graph` on *All workspaces* carries no parents, so the hub graph is flat
+  and the picker is hidden.
 - **Copy link** puts the canvas state in the address as `?graph=` (mode, done,
   selected and collapsed epics, the target), so a shared link opens the same
   canvas and reopens the target.
-- **Export**: *PNG — for a slide* or *SVG — vector, editable*, saved as
+- **Export**: *PNG (for a slide)* or *SVG (vector, editable)*, saved as
   `staple-graph-YYYY-MM-DD` with a caption naming the scope and the date.
-- **Epics**, the picker above.
 - **Auto-arrange** drops dragged positions and applies the default layout.
+- **The Key** names only what the canvas draws. It opens by itself only when
+  there is more than Blocks to explain; otherwise `⋯` carries a dot.
+
+**Full screen.** An in-app overlay over the whole window, shell included, made
+from the same canvas, not a second copy, so the view, zoom and selection carry
+across. `F` or the bar's button toggles it, and Esc or a phone's Back leaves it.
+The bar carries the record's name and *Exit Esc*. On a desk the selected ticket
+docks as a 344px inspector whose *Waits on* and *Waiting on this* rows select
+their ticket on the canvas, and open it when it is not drawn. On a phone it is a
+sheet at the bottom of the canvas. Opening a ticket from full screen stacks the
+detail above it, and closing the detail returns to full screen.
+
+**Selecting.** A click selects. The selected ticket gets a ring, its chain stays
+lit, and a peek card at the stage's top right shows its status, number, title,
+three facts (open blockers, what waits on it, then progress, estimate or the size
+of its chain) and **Open task**. Enter, a double click or Open task opens the
+[detail](#task-detail). Esc steps back one level at a time: menu, selection,
+focus, full screen.
+
+**One hierarchy.** Everything on the canvas is drawn at one of five strengths:
+rest, lit (on the chain), origin (pointed at, or the keyboard's card), selected,
+or stepped back. A stepped-back card keeps an opaque fill and its content drops to
+30% (34% in dark), so an arrow never shows through a card. A stepped-back arrow
+keeps its colour at 26% (32% in dark), always quieter than the cards it joins.
+Opacity never states a fact: done work is settled (a muted fill and title),
+outside work is dashed and tagged *outside*, and planned work is dashed and tagged
+*planned*. `styles/graph.css` is the only place a strength is written. Hover
+waits 70ms before it traces (40ms from card to card), keeps the trace 120ms after
+the pointer leaves, and never removes the selection's ring. Pointing at an epic
+box's header lights only the box, and the empty space inside a box pans.
+
+**Arrows.** One curve per arrow, drawn under the cards and over the epic boxes,
+running from an issue to the work that waits on it. *Verified with* is dashed,
+*may affect* is dotted, an arrow behind its source wears the one warning hue, and
+an arrow that stands for several dependencies or crosses hidden work carries a
+pill (`×3`, `hidden`). Pointing at an arrow lights it and both its ends, and a pill
+at its midpoint says what it means (*STA-231 blocks STA-232*).
+
+**Epics.** An expanded epic is an opaque box around its members, with its progress
+(*3/4 done*) and a *collapse* chevron in its header. A collapsed epic is one card
+with a stacked edge and its done count, and its chevron expands it. With more
+than 24 issues drawn, every epic starts collapsed. Opening or closing one epic
+re-lays out that level only and zooms to it; *Expand all* refits. A record's Map
+does not draw the record as a box around itself.
+
+**Zoom and framing.** The canvas opens on everything when everything fits
+readably. Otherwise it opens on the epic with the most unfinished work that has
+something ready, with the minimap on. The zoom control (−, the zoom as a number,
++, and **Fit**) replaces React Flow's controls. Zoom is semantic:
+
+| Zoom | A card shows | An epic shows | Arrows |
+| --- | --- | --- | --- |
+| 68% and up | status, number, two-line title | its header | as above |
+| 30% to 68% | status and number, 11px on screen | a frame label in its header strip, 11px on screen | 1.1px on screen, lit 1.9px |
+| under 30% | a block in its status colour | the frame label, where the box is at least 96px wide | 0.9px on screen, no heads |
 
 Dragged positions are kept per mode and workspace in the browser
-(`staple:graph-positions:v2:…`) and saved when a drag ends. On a narrow screen
-the first view frames the leftmost nodes at a readable zoom rather than fitting
-everything, and the minimap is hidden.
+(`staple:graph-positions:v2:…`) and saved when a drag ends. On a phone the Key
+starts closed and there is no minimap.
+
+**Keyboard.** The canvas is one tab stop (it never adds a stop per card). Right
+and Left walk along the arrows, Up and Down move within a column, Space selects,
+Enter opens, Esc unwinds, `F` toggles full screen, `1` fits, `+` and `-` zoom,
+`?` toggles the Key and `M` the minimap. The focused card wears the house focus
+ring over every other state.
 
 **Scope.** With one workspace chosen in hub mode, the canvas shows that
 workspace's issues plus each issue in another workspace that blocks one of them

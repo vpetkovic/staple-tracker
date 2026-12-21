@@ -309,7 +309,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   const tabLabels = Object.fromEntries(tabs.map((entry) => [entry.id, entry.label]));
 
   return (
-    <div ref={scroller} className="staple-detail-scroll staple-record-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto" data-record-scroll="" data-touch-reach="">
+    <div ref={scroller} className="staple-detail-scroll staple-record-scroll scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto" data-record-scroll="" data-has-map={active === "map" ? "" : undefined} data-touch-reach="">
       {stale ? <StaleLine message={stale} /> : null}
       <header className="flex flex-col gap-3 px-4 pt-4 md:px-6" data-record-header="">
         <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2 pointer-coarse:gap-y-3" data-record-row="identity">
@@ -378,7 +378,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
         <GateSection detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={() => setRequestOpen(false)} />
       </div>
 
-      <div className="mt-4 flex flex-col md:flex-row md:items-start">
+      <div className="mt-4 flex flex-col md:flex-row md:items-start" data-record-main="">
         <Tabs value={active} onValueChange={selectTab} className="min-w-0 flex-1 gap-0">
           <div ref={sentinel} aria-hidden className="h-0" />
           <div ref={strip} className="sticky top-0 z-10 border-b bg-card px-2 md:px-4" data-record-tabs="">

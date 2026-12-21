@@ -1,51 +1,68 @@
-/**
- * How the graph first frames itself on a phone (and a tablet).
- *
- * Fitting the whole graph into a 360px canvas draws it at a quarter of its size, and every
- * node label shrinks to 2–3px: a picture of a graph, not one anybody can read. On a phone the
- * first frame is instead READABLE: never below `PHONE_MIN_ZOOM` (node text at about 11px),
- * framed on the left of the graph, where the work that everything else waits on starts.
- * Pinch and drag reach the rest, and the fit button in the corner still shows the whole thing.
- */
-/** Below this the whole-graph fit is replaced by a readable one (phones and tablets). */
-export const READABLE_FIT_BELOW = 1024;
-export const PHONE_FIT_BELOW = 720;
-/** Node labels are 10px; at this zoom a phone draws them at 11px. */
+import type { GraphLod } from "./graph-contract";
+import { isResolved, type CanvasNode } from "./graph-clusters";
+
 export const PHONE_MIN_ZOOM = 1.1;
-/** A tablet sits further from the eye than a phone's 11px needs; 10px is enough there. */
-export const TABLET_MIN_ZOOM = 1;
-export const DESKTOP_FIT = { padding: 0.15, maxZoom: 1 } as const;
 
-export interface FitNode {
-  id: string;
-  position: { x: number; y: number };
-  parentId?: string;
+export function zoomLevel(zoom: number, previous?: GraphLod): GraphLod {
+  const near = previous ? previous === "near" ? 0.65 : 0.71 : 0.68;
+  const far = previous ? previous === "far" ? 0.33 : 0.27 : 0.30;
+  return zoom >= near ? "near" : zoom < far ? "far" : "mid";
 }
 
-export interface FitOptions {
-  padding: number;
-  maxZoom: number;
-  minZoom?: number;
-  nodes?: { id: string }[];
+/** Group actual visible, unfinished work. A folded cluster counts its hidden
+ * tasks. A ready member anchors the view even when its box is too big to fit. */
+export function workAnchor(nodes: readonly CanvasNode[], parentOf: ReadonlyMap<string, string>, ready: ReadonlySet<string>) {
+  const groups = new Map<string, { weight: number; anchor: string; ready: boolean }>();
+  for (const node of nodes) {
+    if (node.kind === "container") continue;
+    if (node.kind === "task" && (node.task.outside || isResolved(node.task.status))) continue;
+    const weight = node.kind === "task" ? 1 : node.epic.total - node.epic.resolved;
+    if (!weight) continue;
+    const key = parentOf.get(node.id) ?? node.id;
+    const group = groups.get(key) ?? { weight: 0, anchor: node.id, ready: false };
+    group.weight += weight;
+    if (!group.ready && ready.has(node.id)) {
+      group.ready = true;
+      group.anchor = node.id;
+    }
+    groups.set(key, group);
+  }
+  let best: { weight: number; anchor: string; ready: boolean } | undefined;
+  for (const group of groups.values()) {
+    if (!best || (group.ready !== best.ready ? group.ready : group.weight > best.weight)) best = group;
+  }
+  return best?.anchor;
 }
 
-/**
- * The fit for a canvas `canvasWidth` px wide. Wide canvases fit everything (unchanged); a
- * phone fits the top-level nodes that start within one screen of the graph's left edge, at
- * a zoom the labels can be read at.
- */
-export function initialFit(nodes: readonly FitNode[], viewportWidth: number, canvasWidth: number): FitOptions {
-  if (viewportWidth >= READABLE_FIT_BELOW) return { ...DESKTOP_FIT };
-  const zoom = viewportWidth < PHONE_FIT_BELOW ? PHONE_MIN_ZOOM : TABLET_MIN_ZOOM;
-  const top = nodes.filter((node) => !node.parentId);
-  if (top.length === 0) return { ...DESKTOP_FIT, minZoom: zoom, maxZoom: zoom };
-  const left = Math.min(...top.map((node) => node.position.x));
-  const reach = canvasWidth / zoom;
-  const first = top.filter((node) => node.position.x - left < reach * 0.6);
+export interface FrameRect { x: number; y: number; width: number; height: number }
+
+/** With no work anchor (including explicit Fit), show the entire drawing.
+ * Otherwise prefer the most context we can show at the near zoom level. */
+export function frameViewport(
+  bounds: FrameRect, width: number, height: number, anchor?: FrameRect, epic?: FrameRect,
+  { compact = false, ticket = false }: { compact?: boolean; ticket?: boolean } = {},
+) {
+  const fit = (rect: FrameRect) => Math.min(1, width / (rect.width * 1.15), height / (rect.height * 1.15));
+  let zoom = Math.max(0.001, fit(bounds));
+  let center = bounds;
+  // Connections fits the complete neighbourhood down to mid zoom (~0.35), and
+  // below readable zoom frames around the focal ticket at readable near zoom.
+  if (anchor && (ticket ? zoom < 0.35 : zoom < 0.68)) {
+    if (epic && fit(epic) >= 0.68) {
+      center = epic;
+      zoom = fit(epic);
+    } else {
+      center = anchor;
+      zoom = compact ? PHONE_MIN_ZOOM : ticket ? 0.85 : 1;
+    }
+  }
+  const axis = (size: number, start: number, length: number, focus: number) => {
+    if (length * zoom + 32 <= size) return (size - length * zoom) / 2 - start * zoom;
+    return Math.min(16 - start * zoom, Math.max(size - 16 - (start + length) * zoom, size / 2 - focus * zoom));
+  };
   return {
-    padding: 0.05,
-    minZoom: zoom,
-    maxZoom: zoom,
-    nodes: first.map((node) => ({ id: node.id })),
+    x: axis(width, bounds.x, bounds.width, center.x + center.width / 2),
+    y: axis(height, bounds.y, bounds.height, center.y + center.height / 2),
+    zoom,
   };
 }

@@ -15,7 +15,7 @@ import { canvasFlowEdges, expandedCanvasShape, edgePill, type CanvasLink } from 
 import { collapseGraph, type CanvasNode } from "./graph-clusters";
 import { EdgeLegend, legendFacts } from "./EdgeLegend";
 import { GraphEdgeList, edgeRows } from "./GraphEdgeList";
-import { GraphCanvas, canvasSelection, homeWorkspace, type GraphScope } from "./GraphCanvas";
+import { GraphCanvas, OverviewEdges, canvasSelection, homeWorkspace, overviewGeometry, type GraphScope } from "./GraphCanvas";
 import { TaskNode, plannedKey } from "./TaskNode";
 import { visibleTabs } from "@/detail/tabs/registry";
 
@@ -66,10 +66,10 @@ describe("edges in the grammar", () => {
     expect(dim!.className).toContain("dim");
   });
 
-  it("leaves the legacy edges exactly as they were: cross dashed by class, bridged dotted inline", () => {
+  it("keeps legacy cross dashed and bridged dotted without inline opacity", () => {
     const [cross, bridged] = canvasFlowEdges([link("A", "B", { cross: true }), link("B", "C", { derived: true })], null);
     expect(cross!.className).toBe("staple-rf-edge cross");
-    expect(bridged!.style).toEqual({ strokeDasharray: "1 4", opacity: 0.7 });
+    expect(bridged!.style).toEqual({ strokeDasharray: "1 4" });
     expect(bridged!.className).not.toContain("grammar");
   });
 
@@ -193,13 +193,14 @@ describe("a node in the grammar", () => {
     expect(draw(node("APP-3"), null)).toContain('data-node-tile="acme"');
   });
 
-  it("draws the legacy card as it was without the grammar", () => {
+  it("uses one card grammar without the legacy accent stripe", () => {
     const html = renderToStaticMarkup(
       <ReactFlowProvider>
         <TaskNode {...({ id: "APP-3", data: { node: node("APP-3", { outside: true }), showWorkspace: false, dim: false, focused: false } } as unknown as Parameters<typeof TaskNode>[0])} />
       </ReactFlowProvider>,
     );
-    expect(html).toContain("staple-accent-edge");
+    expect(html).not.toContain("staple-accent-edge");
+    expect(html).toContain("staple-node-meta");
     expect(html).not.toContain("data-outside");
     expect(html).not.toContain("data-node-tile");
   });
@@ -244,19 +245,17 @@ describe("one component, four scopes", () => {
   });
   const whole: Graph = { nodes: [node("APP-1"), node("APP-2"), node("APP-3")], edges: [{ from: "APP-1", to: "APP-2", cross: false }] };
 
-  it("draws Tasks › Graph off the experiment as before: its legend, its toolbar, no List and no grammar legend", () => {
-    const html = canvas(whole);
+  it.each(["legacy", "unified"] as const)("gives the %s graph one bar, a closed Blocks-only Key and a focusable stage", (grammar) => {
+    const html = canvas(whole, undefined, grammar);
     expect(html).toContain('data-testid="graph-canvas"');
-    expect(html).toContain("data-graph-copy");
-    expect(html).not.toContain("data-graph-list-toggle");
+    expect(html).toContain('data-graph-bar="graph"');
+    expect(html).toContain('data-graph-key-toggle');
     expect(html).not.toContain('data-graph-legend="grammar"');
-  });
-
-  it("gives Tasks › Graph the grammar's legend and the List toggle, unpressed, while the experiment is on", () => {
-    const html = canvas(whole, undefined, "unified");
-    expect(html).toContain('data-graph-legend="grammar"');
-    expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*data-graph-list-toggle/);
-    expect(html).toContain("data-graph-copy");
+    expect(html).toContain('data-graph-fullscreen-toggle');
+    expect(html).toContain('data-graph-list-toggle');
+    expect(html).toContain('data-graph-zoom-level');
+    expect(html).toContain('tabindex="0" role="application"');
+    expect(html).not.toContain("How your tasks depend on each other");
   });
 
   it("draws a feature's Map with every node, its planned rows and its outside, and no Copy link", () => {
@@ -267,6 +266,8 @@ describe("one component, four scopes", () => {
     };
     const html = canvas(graph, { kind: "feature", root: "APP-1" }, "unified");
     expect(html).toContain("Outside this feature");
+    expect(html).toContain("3 tasks · 1 link");
+    expect(html).not.toContain("1 epic");
     expect(html).toContain("Planned");
     expect(html).not.toContain("data-graph-copy");
     expect(html).toContain("data-graph-list-toggle");
@@ -279,7 +280,7 @@ describe("one component, four scopes", () => {
     expect(canvasSelection(map, "APP-2", nodes)).toBe("APP-2");
     expect(canvasSelection(map, "APP-1/U1", nodes)).toBeNull();
     expect(canvasSelection(map, "ELSE-9", nodes)).toBeNull();
-    // Tasks › Graph keeps the selection as it was; Connections traces its ticket.
+    // Tasks › Graph keeps the selection as it was; Connections uses this as a mark only.
     expect(canvasSelection({ kind: "tasks" }, "APP-1", nodes)).toBe("APP-1");
     expect(canvasSelection({ kind: "ticket", focus: "APP-2" }, "APP-1", nodes)).toBe("APP-2");
   });
@@ -340,4 +341,26 @@ describe("the Map tab", () => {
     // A task's strip is the same either way.
     expect(ids(of("task"), true)).toEqual(ids(of("task"), false));
   });
+});
+
+it("batches overview paths under cards and overlays only the highlighted links", () => {
+  const drawing = [
+    { id: "P", position: { x: 20, y: 60 }, data: {} },
+    { id: "A", parentId: "P", position: { x: 10, y: 20 }, width: 200, height: 60, data: {} },
+    { id: "B", position: { x: 300, y: 90 }, data: {} },
+    { id: "C", position: { x: 600, y: 90 }, data: {} },
+  ];
+  const links = [...Array.from({ length: 4499 }, () => link("A", "B")),
+    link("B", "C", { behind: { at: "r1", source: "r2" } })];
+  const geometry = overviewGeometry(links, drawing);
+  expect(geometry.paths[0]).toMatch(/^M230,110/);
+  expect(geometry.behind).toEqual(geometry.paths.at(-1));
+  const draw = (lit: number[]) => renderToStaticMarkup(<OverviewEdges geometry={geometry} lit={new Set(lit)} />);
+  const rest = draw([]);
+  const active = draw([0, 4499]);
+  expect(rest.match(/<path /g)).toHaveLength(2);
+  expect(active.match(/<path /g)).toHaveLength(3);
+  expect(active).toContain('pointer-events:none');
+  expect(active).toContain('staple-overview-lit" d="' + geometry.paths[0] + " " + geometry.paths[4499] + '"');
+  expect(active).toContain('staple-overview-rest" d="' + geometry.rest + '"');
 });

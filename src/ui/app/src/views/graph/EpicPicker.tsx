@@ -92,6 +92,12 @@ export interface EpicPickerProps {
   onSetCollapse: (epic: string, collapse: boolean) => void;
   onCollapseAll: () => void;
   onExpandAll: () => void;
+  /**
+   * `bar` (STA-789): the trigger sits in the canvas's 40px bar, so it is drawn at the bar's
+   * 28px, its label truncates rather than wrapping, and the selection chips stay in the popover
+   * (its Clear selection row) instead of growing the bar. `row` is the picker as it was.
+   */
+  variant?: "row" | "bar";
 }
 
 export function EpicPicker({
@@ -103,6 +109,7 @@ export function EpicPicker({
   onSetCollapse,
   onCollapseAll,
   onExpandAll,
+  variant = "row",
 }: EpicPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -122,9 +129,10 @@ export function EpicPicker({
 
   const collapsedCount = epics.filter((epic) => collapsed.has(epic.id)).length;
   const label = epicTriggerLabel(selected.size, collapsedCount);
+  const bar = variant === "bar";
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className={bar ? "flex min-w-0 items-center" : "flex flex-wrap items-center gap-1.5"}>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
@@ -136,11 +144,12 @@ export function EpicPicker({
             data-epic-collapsed={collapsedCount}
             className={cn(
               "text-muted-foreground hover:text-foreground",
+              bar && "h-7 max-w-[16rem] min-w-0 gap-1.5 px-2 font-normal relative hover:bg-surface-hover pointer-coarse:min-h-0! pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-[''] data-[state=open]:bg-surface-hover data-[state=open]:text-foreground",
               label !== "Epics" && "text-foreground",
             )}
           >
-            <Layers className="size-3.5" aria-hidden />
-            {label}
+            <Layers className={bar ? "size-[15px]" : "size-3.5"} aria-hidden />
+            {bar ? <span className="min-w-0 truncate">{label}</span> : label}
           </Button>
         </PopoverTrigger>
         {/* Wider than the View menu because these rows carry an identifier, a title and a
@@ -167,7 +176,7 @@ export function EpicPicker({
         down every time somebody picked an epic. Same markup as R7's chips so the two
         controls cannot drift apart visually.
       */}
-      {selected.size > 0 ? (
+      {selected.size > 0 && !bar ? (
         <div className="flex flex-wrap items-center gap-1" data-epic-chips>
           {epics
             .filter((epic) => selected.has(epic.id))

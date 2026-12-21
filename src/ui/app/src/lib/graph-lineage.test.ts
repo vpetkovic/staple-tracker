@@ -214,3 +214,10 @@ describe("the index is the hover seam", () => {
     expect(after).toBe(before);
   });
 });
+
+it("reuses a trace within one graph and invalidates it with the index", () => {
+  const first = buildLineageIndex([{ from: "A", to: "B" }]);
+  const trace = lineageFrom(first, "A");
+  expect(lineageFrom(first, "A")).toBe(trace);
+  expect(lineageFrom(buildLineageIndex([]), "A").nodes).toEqual(new Set(["A"]));
+});

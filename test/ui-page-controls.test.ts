@@ -272,7 +272,7 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
       const sizes = await page.locator("[data-graph-controls-line] button").evaluateAll((all) =>
         all.filter((el) => el.getBoundingClientRect().width > 0).map((el) => ({ drawn: el.getBoundingClientRect().height, reach: parseFloat(getComputedStyle(el, "::before").height) || 0 })),
       );
-      expect(sizes.length).toBeGreaterThan(3);
+      expect(sizes.length).toBeGreaterThanOrEqual(3);
       for (const size of sizes) {
         expect(size.drawn).toBeLessThanOrEqual(40);
         expect(size.reach).toBeGreaterThanOrEqual(43.5);

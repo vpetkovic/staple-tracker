@@ -538,13 +538,9 @@ describe("relayout, expanding one epic", () => {
   const before = compoundLayout(CLOSED, WIRING);
   const after = relayout(OPEN, WIRING, snapshotOf(CLOSED, before));
 
-  it("leaves every other node's coordinate BYTE-IDENTICAL", () => {
-    // THE LOAD-BEARING ASSERTION OF THE TICKET. `toBe` on purpose — a re-seed that
-    // happened to land on the same numbers would still be a re-seed, and the next change
-    // to the node set or to dagre's version would expose it as one.
-    for (const id of ["W", "Z"]) {
-      expect(after.positions[id]).toBe(before.positions[id]);
-    }
+  it("keeps the upstream neighbour and makes room for the expanded box downstream", () => {
+    expect(after.positions.W).toBe(before.positions.W);
+    expect(at(after, "Z").x).toBeGreaterThanOrEqual(at(after, "epic:E").x + after.sizes["epic:E"]!.width);
   });
 
   it("leaves the epic itself where it was, so the box opens in the cluster's slot", () => {
@@ -564,9 +560,6 @@ describe("relayout, expanding one epic", () => {
       expect(at(after, id).x + NODE_W).toBeLessThanOrEqual(size.width);
       expect(at(after, id).y + NODE_H).toBeLessThanOrEqual(size.height);
     }
-    // And it really is bigger than the card it replaced, which is why "nothing else
-    // moves" is a decision rather than a coincidence: the box CAN overlap its neighbours,
-    // and the viewport fit plus auto-arrange are the two answers to that.
     expect(size.width).toBeGreaterThan(NODE_W);
   });
 
@@ -625,12 +618,9 @@ describe("relayout, a nested epic opening", () => {
   const before = compoundLayout(OUTER_CLOSED, edges);
   const after = relayout(OUTER_OPEN, edges, snapshotOf(OUTER_CLOSED, before));
 
-  it("re-lays only the level that gained a child", () => {
-    // `epic:INNER` gained `N`, so INNER's level runs. OUTER's own children — INNER and M
-    // — are all settled, so OUTER's level does not, and neither does the top.
-    expect(after.positions["M"]).toBe(before.positions["M"]);
+  it("moves a neighbour out of a growing inner box before sizing the outer one", () => {
+    expect(at(after, "M").y).toBeGreaterThanOrEqual(at(after, "epic:INNER").y + after.sizes["epic:INNER"]!.height);
     expect(after.positions["epic:INNER"]).toBe(before.positions["epic:INNER"]);
-    expect(after.positions["Z"]).toBe(before.positions["Z"]);
     expect(after.positions["epic:OUTER"]).toBe(before.positions["epic:OUTER"]);
   });
 
@@ -694,4 +684,38 @@ describe("relayout, when a genuinely new ticket arrives", () => {
     expect(after.positions["B"]).toBe(before.positions["B"]);
     expect(after.positions["NEW"]).toBeDefined();
   });
+});
+
+it("ranks a large graph without losing isolated cards or duplicating the canonical layout", () => {
+  const nodes = Array.from({ length: 2000 }, (_, i) => leaf(String(i)));
+  const edges = nodes.slice(1, -1).map(({ id }, i) => ({ from: String(i), to: id }));
+  const layout = compoundLayout(nodes, edges);
+  expect(at(layout, "1998").x).toBeGreaterThan(at(layout, "1997").x + NODE_W);
+  expect(at(layout, "1999").y).not.toBe(at(layout, "0").y);
+  expect(compoundLayout([...nodes], [...edges])).toBe(layout);
+});
+
+it("spreads forty mutually dependent epics across ranks after projecting cross-epic links", () => {
+  const epics = Array.from({ length: 40 }, (_, i) => ({ id: "box" + i, container: true }));
+  const children = epics.flatMap(({ id }) => Array.from({ length: 12 }, (_, i) => ({ id: id + "/" + i, parent: id })));
+  // More than 450 distinct projected dependencies, including both directions.
+  const edges = epics.flatMap(({ id }, i) => Array.from({ length: 12 }, (_, j) => {
+    const other = epics[(i + 1 + j) % epics.length]!;
+    const from = id + "/" + j;
+    const to = other.id + "/" + j;
+    return [{ from, to }, { from: to, to: from }];
+  }).flat());
+  const { positions, sizes } = compoundLayout([...epics, ...children], edges);
+  const ranks = new Set(epics.map(({ id }) => positions[id]!.x));
+  const width = Math.max(...epics.map(({ id }) => positions[id]!.x + sizes[id]!.width));
+  const height = Math.max(...epics.map(({ id }) => positions[id]!.y + sizes[id]!.height));
+  expect(ranks.size).toBeGreaterThan(1);
+  expect(Math.max(width / height, height / width)).toBeLessThan(30);
+});
+
+it("chooses the same layout for repeated projections as for a single dependency", () => {
+  const nodes = [{ id: "A", container: true }, { id: "B", container: true }, node("C"),
+    { id: "a", parent: "A" }, { id: "b", parent: "B" }];
+  const edge = { from: "a", to: "b" };
+  expect(compoundLayout(nodes, Array(500).fill(edge))).toEqual(compoundLayout(nodes, [edge]));
 });

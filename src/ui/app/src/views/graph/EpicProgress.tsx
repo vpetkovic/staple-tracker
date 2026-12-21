@@ -28,7 +28,7 @@ export function EpicProgress({
       <span
         className={cn(
           "ml-auto shrink-0 rounded-sm px-1 font-sans text-[10px] tabular-nums",
-          complete ? "text-muted-foreground" : "text-card-foreground",
+          complete ? "text-text-tertiary" : "text-text-secondary",
         )}
         // The count is the reason to collapse; say what it counts out loud for anyone
         // who cannot see the badge.
@@ -42,13 +42,13 @@ export function EpicProgress({
   return (
     <span
       className={cn(
-        "ml-auto flex shrink-0 items-center gap-1.5 rounded-sm px-1 font-sans text-[10px] tabular-nums",
-        complete ? "text-muted-foreground" : "text-card-foreground",
+        "ml-auto flex shrink-0 items-center gap-1.5 rounded-sm pl-2 font-sans text-[11px] tabular-nums",
+        complete ? "text-text-tertiary" : "text-text-secondary",
       )}
       title={title}
       data-epic-progress={`${resolved}/${total}`}
     >
-      <span aria-hidden data-epic-progress-bar="" className="block h-1 w-7 overflow-hidden rounded-full bg-[var(--surface-hover)]">
+      <span aria-hidden data-epic-progress-bar="" className="block h-1 w-9 overflow-hidden rounded-full bg-[color-mix(in_oklab,var(--foreground)_9%,transparent)]">
         <span className="block h-full rounded-full bg-[var(--status-task-done)]" style={{ width: `${percent}%` }} />
       </span>
       <span>
@@ -74,7 +74,7 @@ export function EpicProgressEdge({ resolved, total, desk: deskOverride }: { reso
     <span
       aria-hidden
       data-epic-progress-bar=""
-      className="pointer-events-none absolute inset-x-1.5 bottom-px block h-[3px] overflow-hidden rounded-full bg-[var(--surface-hover)]"
+      className="pointer-events-none absolute inset-x-2 bottom-0.5 block h-[3px] overflow-hidden rounded-full bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]"
     >
       <span className="block h-full bg-[var(--status-task-done)]" style={{ width: `${percent}%` }} />
     </span>
