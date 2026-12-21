@@ -3845,9 +3845,26 @@ export type RunStopReason = (typeof RUN_STOP_REASONS)[number];
 export const RUN_WAIT_REASONS = ["paused", "waiting_on_others", "out_of_order"] as const;
 export type RunWaitReason = (typeof RUN_WAIT_REASONS)[number];
 
+/**
+ * `milestone-ref`: this workspace's part of a milestone another workspace owns. `issueId` is the
+ * milestone's id in its owner workspace, never a local issue.
+ */
 export type RunScope =
   | { kind: "queue" }
-  | { kind: "issue" | "milestone"; issueId: string; identifier: string | null };
+  | { kind: "issue" | "milestone"; issueId: string; identifier: string | null }
+  | { kind: "milestone-ref"; repositoryId: string; issueId: string; identifier: string | null; ownerWorkspace: string | null };
+
+/** A contract a ticket was built against while its producer was agreed and not done. */
+export interface RunSpeculativeContract {
+  producerIssueId: string;
+  producerRepositoryId: string | null;
+  producerWorkspace: string | null;
+  producerIdentifier: string;
+  sourceName: string;
+  revisionLabel: string | null;
+  commitSha: string | null;
+  producerStatus: string | null;
+}
 
 export interface RunTicket {
   seq: number;
@@ -3858,6 +3875,26 @@ export interface RunTicket {
   reason: string | null;
   attemptId: string | null;
   recordedAt: string | null;
+  /** The workspace the ticket was taken in; null on a ticket taken before it was recorded. */
+  workspace: string | null;
+  /** The speculative contracts when the run took it: the cue stays after the producer finishes. */
+  speculative: RunSpeculativeContract[] | null;
+}
+
+/** A workspace a milestone run needs that this computer cannot read. */
+export interface RunNotHere {
+  status: "not_here";
+  workspace: string;
+  repositoryId: string;
+}
+
+/** A milestone member in another workspace that is still open. */
+export interface RunForeignMember {
+  workspace: string;
+  repositoryId: string;
+  issueId: string;
+  identifier: string;
+  status: string | null;
 }
 
 export interface RunBudget {
@@ -3888,6 +3925,8 @@ export type RunGoalChildPurpose = "goal_check" | "follow_up";
 export interface Run {
   id: string;
   actor: string;
+  /** The person who started the run, else null. */
+  startedBy: string | null;
   scope: RunScope;
   state: RunState;
   budget: RunBudget;
@@ -3932,6 +3971,8 @@ export interface RunFacts {
   scopeGone?: string | null;
   goal?: RunGoalFacts | null;
   planSteps?: PlanStepData[];
+  foreignWaiting?: RunForeignMember[];
+  notHere?: RunNotHere[];
 }
 
 /** What the goal check reads: the criteria counts and the room left under the cap. */
@@ -3985,6 +4026,8 @@ export interface RunIssue {
 
 export interface RunEntry {
   agentSession?: AgentSession;
+  /** The run's workspace's `queue.overlapPolicy`. */
+  overlapPolicy?: "warn" | "hold";
   scopeProgress: { total: number; done: number; active: number; review: number } | null;
   workspace: string;
   /** The run's name: its epic or milestone's title, or for a queue run the work it took ("Queue: …"). */

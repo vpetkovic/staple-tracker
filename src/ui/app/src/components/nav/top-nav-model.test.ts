@@ -25,6 +25,8 @@ const ticket = (over: Partial<RunTicket>): RunTicket => ({
   reason: null,
   attemptId: null,
   recordedAt: null,
+  workspace: null,
+  speculative: null,
   ...over,
 });
 

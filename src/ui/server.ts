@@ -10,6 +10,9 @@ import { bumpSource, editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
 import { agentCoordination, ticketCoordination } from "../core/coordination/resolver.js";
+import { listGroupedMilestoneRuns, pauseMilestoneRunGroup, repositoryOf, stopMilestoneRunGroup, type MilestoneRunGroup } from "../core/coordination/milestone-runs.js";
+import { detectObservedOverlaps, listWorkspaceOverlaps, recordOverlapDecision, type OverlapPair, type OverlapScan } from "../core/coordination/overlap.js";
+import type { OverlapNotice } from "../core/coordination/standing.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
@@ -751,6 +754,38 @@ function bodyActor(body: Record<string, unknown>): string {
   const actor = (body.actor as string) || "ui";
   assertNotReservedActor(actor);
   return actor;
+}
+
+/**
+ * The person a page decision is recorded under: the body's `actor`, else this machine's
+ * `humanName`, else VP. Reserved names are refused as everywhere else.
+ */
+function personActor(body: Record<string, unknown>): string {
+  const named = typeof body.actor === "string" ? body.actor.trim() : "";
+  const actor = named || readConfig(stapleHome()).config.humanName?.trim() || "VP";
+  assertNotReservedActor(actor);
+  return actor;
+}
+
+/** A required string field of a POST body, refused as `validation` when it is missing. */
+function bodyText(body: Record<string, unknown>, field: string): string {
+  const value = body[field];
+  if (typeof value !== "string" || value.trim() === "") throw new StapleError("validation", `${field} is required.`, { field });
+  return value.trim();
+}
+
+/** The overlap a decision names, from a POST body: two tickets and their shared files. */
+function overlapInput(body: Record<string, unknown>) {
+  if (!Array.isArray(body.files) || !body.files.every((file) => typeof file === "string")) {
+    throw new StapleError("validation", "files is the list of shared file paths.", { field: "files" });
+  }
+  return {
+    issueId: bodyText(body, "issueId"),
+    otherRepositoryId: bodyText(body, "otherRepositoryId"),
+    otherIssueId: bodyText(body, "otherIssueId"),
+    otherIdentifier: bodyText(body, "otherIdentifier"),
+    files: body.files as string[],
+  };
 }
 
 /** An `actor` query parameter, refused like {@link bodyActor} when it is reserved. */
@@ -1707,10 +1742,117 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   function runEntry(h: StoreHandle, status: RunStatus): Record<string, unknown> {
     const { scope } = status.run;
-    const scopeProgress = scope.kind === "queue" ? null : h.store.queue().scopeProgress(scope.issueId);
+    const scopeProgress = scope.kind === "queue" || scope.kind === "milestone-ref" ? null : h.store.queue().scopeProgress(scope.issueId);
     const ticket = status.run.tickets.find(t => t.outcome === null);
     const agentSession = ticket ? taskSession(h.store, ticket.issueId, status.run.id) : undefined;
-    return { workspace: h.slug, ...status, ...runReferences(h.store, status), scopeProgress, agentSession };
+    const overlapPolicy = h.store.getSetting("queue.overlapPolicy") as "warn" | "hold";
+    return { workspace: h.slug, ...status, ...runReferences(h.store, status), scopeProgress, agentSession, overlapPolicy };
+  }
+
+  /**
+   * The workspaces a milestone group can span: every listed one in hub mode; a single-workspace
+   * server reads its peers as integrations do, so a group still shows the other workspaces' runs.
+   */
+  function groupStores(): Array<{ slug: string; store: WorkspaceStore }> {
+    return options.hub ? allHandles().map((h) => ({ slug: h.slug, store: h.store })) : integrationWorkspaces();
+  }
+
+  /** Every grouped milestone run on this computer (core/coordination/milestone-runs.ts). */
+  function milestoneRunGroups(): MilestoneRunGroup[] {
+    return listGroupedMilestoneRuns(null, groupStores(), { openByPath: coordinationReaders() });
+  }
+
+  /** The live run working each ticket now, by `<repository>:<issue>`, with its milestone group: a `View run` target. */
+  function liveTicketRuns(groups: readonly MilestoneRunGroup[]): Map<string, { runId: string; workspace: string; groupKey: string | null }> {
+    const groupOf = new Map(groups.flatMap((group) => group.runs.map((run) => [run.runId, group.groupKey] as const)));
+    const out = new Map<string, { runId: string; workspace: string; groupKey: string | null }>();
+    for (const { slug, store } of groupStores()) {
+      const repositoryId = repositoryOf(store);
+      for (const run of store.runs().list({ live: true })) {
+        const open = run.tickets.filter((ticket) => ticket.outcome === null).at(-1);
+        if (open) out.set(`${repositoryId}:${open.issueId}`, { runId: run.id, workspace: slug, groupKey: groupOf.get(run.id) ?? null });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * One ticket's observed overlaps as the drawer's notice cards (`OverlapNotice`), each naming the
+   * other ticket, its workspace and agent, the shared files and where each claim on them comes
+   * from, and the live run working the other ticket when one is.
+   */
+  function overlapNotices(scan: OverlapScan, live: ReadonlyMap<string, { runId: string; groupKey: string | null }>) {
+    return scan.overlaps.map((pair: OverlapPair) => {
+      const other = pair.other;
+      const at = live.get(`${other.repositoryId}:${other.issueId}`) ?? null;
+      const files = pair.files.length === 1 ? pair.files[0]! : `${pair.files.slice(0, -1).join(", ")} and ${pair.files.at(-1)}`;
+      const notice: OverlapNotice & Record<string, unknown> = {
+        kind: "overlap",
+        tone: "warn",
+        heading: "Overlap",
+        body: `${other.identifier}${other.checkoutAgent ? ` (${other.checkoutAgent})` : ""} in ${other.workspace} is changing ${files} too.`,
+        note: scan.policy === "hold" ? "This workspace holds new overlapping work until the other ticket is done." : null,
+        actions: [{ verb: "open", label: `Open ${other.identifier}` }],
+        link: null,
+        revision: null,
+        source: null,
+        overlap: { ref: other.identifier, workspace: other.workspace, agent: other.checkoutAgent, files: pair.files },
+        pairKey: pair.pairKey,
+        policy: scan.policy,
+        otherRepositoryId: other.repositoryId,
+        otherIssueId: other.issueId,
+        otherIdentifier: other.identifier,
+        otherWorkspace: other.workspace,
+        otherAgent: other.checkoutAgent,
+        files: pair.files,
+        provenance: pair.matches.map((match) => ({
+          issue: { path: match.issue.path, source: match.issue.source, branchName: match.issue.branchName ?? null, at: match.issue.at },
+          other: { path: match.other.path, source: match.other.source, branchName: match.other.branchName ?? null, at: match.other.at },
+        })),
+        runId: at?.runId ?? null,
+        groupKey: at?.groupKey ?? null,
+      };
+      return notice;
+    });
+  }
+
+  /**
+   * A milestone's live overlaps among its members (Readiness, Worth knowing): the owner's members
+   * and every open referenced workspace's part, scanned where each lives, each with its `View run`.
+   */
+  function milestoneOverlaps(handle: StoreHandle, milestoneId: string) {
+    const openByPath = coordinationReaders();
+    const own = repositoryOf(handle.store);
+    const members = new Set<string>();
+    const membership = handle.store.queue().scopeMembership(milestoneId);
+    for (const row of handle.store.stmt("SELECT id FROM issues").all() as Array<{ id: string }>) {
+      if (row.id !== milestoneId && membership.contains(row.id)) members.add(`${own}:${row.id}`);
+    }
+    const refs = handle.store.stmt("SELECT repository_id, issue_id FROM milestone_refs WHERE milestone_id = ?").all(milestoneId) as Array<{ repository_id: string; issue_id: string }>;
+    for (const ref of refs) members.add(`${ref.repository_id}:${ref.issue_id}`);
+    const peers = groupStores();
+    const scanned = [handle.store, ...peers.map((peer) => peer.store).filter((store) => refs.some((ref) => ref.repository_id === repositoryOf(store)))];
+    const groups = milestoneRunGroups();
+    const live = liveTicketRuns(groups);
+    const seen = new Set<string>();
+    const out: Array<Record<string, unknown>> = [];
+    for (const store of new Set(scanned)) {
+      const scan = listWorkspaceOverlaps(store, { openByPath });
+      for (const pair of scan.overlaps) {
+        const sides = [pair.issue, pair.other];
+        if (seen.has(pair.pairKey) || !sides.some((side) => members.has(`${side.repositoryId}:${side.issueId}`))) continue;
+        seen.add(pair.pairKey);
+        out.push({
+          pairKey: pair.pairKey, policy: scan.policy, files: pair.files,
+          tickets: sides.map((side) => {
+            const run = live.get(`${side.repositoryId}:${side.issueId}`) ?? null;
+            return { repositoryId: side.repositoryId, workspace: side.workspace, issueId: side.issueId, identifier: side.identifier, title: side.title,
+              agent: side.checkoutAgent, member: members.has(`${side.repositoryId}:${side.issueId}`), runId: run?.runId ?? null, groupKey: run?.groupKey ?? null };
+          }),
+        });
+      }
+    }
+    return out;
   }
 
   /**
@@ -1786,15 +1928,19 @@ export function startUiServer(options: UiOptions): UiHandle {
     const editing = ticket && handle.store.labFlagState("coordination").effective;
     const shownProducer = producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested) ? producer : null;
     const gates = ticketCoordination(handle.store, context.issue, { openByPath, includeRelationIds: true });
+    // Another live ticket changing the same files: notice cards in their rank, and the files for Files touched.
+    const observed = ticket ? orNull(() => detectObservedOverlaps(handle.store, context.issue, { openByPath })) : null;
+    const overlaps = observed?.overlaps.length ? overlapNotices(observed, liveTicketRuns(milestoneRunGroups())) : [];
     // Additive (STA-797): the readiness strip, notice cards, Uses rows, Verification list and Source standing.
     const standing = ticket ? orNull(() => issueStandingFields(handle.store, context.issue, gates, shownProducer,
-      milestones.effectiveMilestone(context.issue.id)?.id ?? null, { openByPath })) : null;
+      milestones.effectiveMilestone(context.issue.id)?.id ?? null, { openByPath, overlaps })) : null;
     return {
       workspace: handle.slug,
       ...context,
       ...(shownProducer ? { producer: shownProducer } : {}),
       ...gates,
       ...(standing ?? {}),
+      ...(overlaps.length ? { overlapFiles: [...new Set(overlaps.flatMap((notice) => notice.files as string[]))].sort() } : {}),
       claim: handle.store.claimActivity(context.issue.id),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
@@ -2644,6 +2790,13 @@ export function startUiServer(options: UiOptions): UiHandle {
            * does not share it, so the family admits no read.
            */
           url.pathname.startsWith("/api/run/") ||
+          /**
+           * A milestone group's Pause all and Stop all, and a person's Defer or Proceed on an
+           * overlap. Named: `/api/runs` and `/api/overlaps` are the reads beside them.
+           */
+          url.pathname === "/api/runs/group/pause" ||
+          url.pathname === "/api/runs/group/stop" ||
+          url.pathname === "/api/overlaps/decide" ||
           /** Dismissing an attention row. `/api/attention` is the read and is not this path. */
           url.pathname === "/api/attention/dismiss" ||
           /**
@@ -2862,6 +3015,9 @@ export function startUiServer(options: UiOptions): UiHandle {
           !WORKSPACE_SETUP_POST_ROUTES.includes(url.pathname) &&
           // A run is machine-local and never synchronized (core/run-store.ts): nothing to send.
           !url.pathname.startsWith("/api/run/") &&
+          !url.pathname.startsWith("/api/runs/group/") &&
+          // Overlap decisions belong to this computer and never travel (migration 037).
+          url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
@@ -6472,9 +6628,87 @@ export function startUiServer(options: UiOptions): UiHandle {
             .map((status) => runEntry(h, status)));
         });
         out.sort((a, b) => String((b.run as { startedAt: string }).startedAt).localeCompare(String((a.run as { startedAt: string }).startedAt)));
+        // Additive: the live runs working one milestone across workspaces, read as one group.
+        // A read of one workspace lists the groups it takes part in; hub mode without `ws`, every group.
+        const slugs = new Set(targets.map((h) => h.slug));
+        const scoped = wanted !== undefined || !options.hub;
+        const groups = milestoneRunGroups().filter((group) => !scoped || group.workspaces.some((ws) => slugs.has(ws.slug)));
         // `now`: the server's clock, so a page counts "stopped since I first looked" against
         // the same clock that wrote `endedAt`, not against a phone's skewed one.
-        json(res, 200, { runs: out, now: new Date().toISOString() });
+        json(res, 200, { runs: out, groups, now: new Date().toISOString() });
+        return;
+      }
+
+      /**
+       * A milestone group's Pause all and Stop all: every live run working the milestone, in every
+       * workspace on this computer, through each run's own pause or stop. Body: `groupKey`, or
+       * `milestoneRepositoryId` and `milestoneIssueId`; `actor`; `note` for a stop. Answers the
+       * runs it acted on and the groups as they now stand.
+       */
+      if (url.pathname === "/api/runs/group/pause" || url.pathname === "/api/runs/group/stop") {
+        const body = await readBody(req);
+        let repositoryId: string;
+        let issueId: string;
+        if (typeof body.groupKey === "string" && body.groupKey.lastIndexOf(":") > 0) {
+          const at = body.groupKey.lastIndexOf(":");
+          repositoryId = body.groupKey.slice(0, at);
+          issueId = body.groupKey.slice(at + 1);
+        } else {
+          repositoryId = bodyText(body, "milestoneRepositoryId");
+          issueId = bodyText(body, "milestoneIssueId");
+        }
+        const by = (typeof body.actor === "string" && body.actor.trim()) || "ui";
+        assertNotReservedActor(by);
+        const note = typeof body.note === "string" ? body.note : null;
+        const acted = url.pathname === "/api/runs/group/pause"
+          ? pauseMilestoneRunGroup(groupStores(), repositoryId, issueId, by, note)
+          : stopMilestoneRunGroup(groupStores(), repositoryId, issueId, by, note);
+        json(res, 200, { ...acted, groups: milestoneRunGroups() });
+        return;
+      }
+
+      /**
+       * Files two live tickets are both changing (core/coordination/overlap.ts): one workspace
+       * (`ws`), or in hub mode without it every workspace, each pair once. `workspaces` names each
+       * workspace read with its `queue.overlapPolicy`; `policy` is that one workspace's.
+       */
+      if (url.pathname === "/api/overlaps") {
+        const wanted = url.searchParams.get("ws") ?? undefined;
+        const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        const openByPath = coordinationReaders();
+        const seenPairs = new Set<string>();
+        const seenBranches = new Set<string>();
+        const seenDecisions = new Set<string>();
+        const overlaps: Array<OverlapPair & { policy: string }> = [];
+        const uncheckedBranches: OverlapScan["uncheckedBranches"] = [];
+        const decisions: OverlapScan["decisions"] = [];
+        const workspaces = targets.map((h) => {
+          const scan = listWorkspaceOverlaps(h.store, { openByPath });
+          for (const pair of scan.overlaps) if (!seenPairs.has(pair.pairKey) && seenPairs.add(pair.pairKey)) overlaps.push({ ...pair, policy: scan.policy });
+          for (const branch of scan.uncheckedBranches) {
+            const key = `${branch.workspace}\n${branch.identifier}\n${branch.branch}`;
+            if (!seenBranches.has(key) && seenBranches.add(key)) uncheckedBranches.push(branch);
+          }
+          for (const decision of scan.decisions) if (!seenDecisions.has(decision.pairKey) && seenDecisions.add(decision.pairKey)) decisions.push(decision);
+          return { slug: h.slug, policy: scan.policy };
+        });
+        json(res, 200, { ...(targets.length === 1 ? { policy: workspaces[0]!.policy } : {}), workspaces, overlaps, uncheckedBranches, decisions });
+        return;
+      }
+
+      /**
+       * A person's Defer or Proceed on an overlap (`recordOverlapDecision`), recorded under the
+       * page's person (`actor`, else humanName, else VP) and kept on this computer. Answers the
+       * decision and the workspace's overlaps as they now stand.
+       */
+      if (url.pathname === "/api/overlaps/decide") {
+        const body = await readBody(req);
+        const handle = handleFor((body.ws as string) || undefined);
+        if (body.decision !== "defer" && body.decision !== "proceed") {
+          throw new StapleError("validation", "decision is defer or proceed.", { field: "decision" });
+        }
+        const decision = recordOverlapDecision(handle.store, { ...overlapInput(body), decision: body.decision, actor: personActor(body), person: { via: "web" } });
+        json(res, 200, { decision, overlaps: listWorkspaceOverlaps(handle.store, { openByPath: coordinationReaders() }).overlaps });
         return;
       }
 
@@ -6525,7 +6759,26 @@ export function startUiServer(options: UiOptions): UiHandle {
         const body = await readBody(req);
         const handle = handleFor((body.ws as string) || undefined);
         const target = typeof body.target === "string" ? body.target : "";
-        json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body)) });
+        /**
+         * Dismissing an Overlap Inbox row is Proceed anyway (DESIGN-SPEC §4.13): the pair and its
+         * exact files are recorded as a person's decision, so the row does not come back.
+         */
+        const overlap = body.overlap && typeof body.overlap === "object" ? (body.overlap as Record<string, unknown>) : body.kind === "overlap" ? body : null;
+        if (overlap === null) {
+          json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body)) });
+          return;
+        }
+        const decision = recordOverlapDecision(handle.store, { ...overlapInput(overlap), decision: "proceed", actor: personActor(body), person: { via: "web" } });
+        let dismissed: ReturnType<typeof dismissAttention> | null = null;
+        if (target.trim()) {
+          try {
+            dismissed = dismissAttention(handle.store, target, bodyActor(body));
+          } catch (error) {
+            // The decision already took the row off: an overlap row is not one the list dismisses itself.
+            if (!(error instanceof StapleError) || (error.code !== "not_found" && error.code !== "validation")) throw error;
+          }
+        }
+        json(res, 200, { dismissed, decision });
         return;
       }
 
@@ -6817,7 +7070,11 @@ export function startUiServer(options: UiOptions): UiHandle {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         const ref = url.searchParams.get("ref") ?? "";
         await primeMilestoneStanding(handle, ref).catch(() => undefined);
-        json(res, 200, milestoneDetail(handle, ref));
+        const detail = milestoneDetail(handle, ref);
+        // Additive, and only when there are some: live overlaps among its members, for Worth
+        // knowing, each with its `View run`. Absent otherwise, so the read stays the CLI's.
+        const overlaps = milestoneOverlaps(handle, detail.milestone.id);
+        json(res, 200, overlaps.length ? { ...detail, overlaps } : detail);
         return;
       }
 

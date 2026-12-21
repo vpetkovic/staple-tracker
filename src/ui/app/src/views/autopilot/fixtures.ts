@@ -18,6 +18,8 @@ export function take(seq: number, over: Partial<RunTicket> & Pick<RunTicket, "is
     reason: null,
     attemptId: null,
     recordedAt: null,
+    workspace: null,
+    speculative: null,
     ...over,
   };
 }
@@ -26,6 +28,7 @@ export function run(over: Partial<Run> = {}): Run {
   return {
     id: "e6b5ebbb-0000-4000-8000-000000000001",
     actor: "autopilot-nightly",
+    startedBy: null,
     scope: { kind: "queue" },
     state: "active",
     budget: { maxTickets: null, until: null, ceilingPercent: null, ceilingAccount: null },

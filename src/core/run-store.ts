@@ -98,9 +98,16 @@
 import { earliestWait, type PlanStep } from "./plan-steps.js";
 import { type InstructionChange, type ResolvedInstruction, type RunInstruction, instructionChangesSince, instructionSourceIds, latestEventSeq, normalizeRunInstructions, parseRunInstructions, resolveInstructions } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
+import { readConfig } from "../config/file.js";
 import { stapleHome } from "../config/home.js";
+import type { CoordinationBriefContext, ReleaseRequestedBrief } from "./coordination/brief-lines.js";
+import { activeDeferralFor, detectObservedOverlaps, predictOverlap, releaseRequestedFor } from "./coordination/overlap.js";
+import { resolveGates, ticketCoordination, type SpeculativeContract } from "./coordination/resolver.js";
 import { insertEvent } from "./event-log.js";
-import { newId } from "./ids.js";
+import { withHub } from "./hub-read.js";
+import { newId, ticketPrefix } from "./ids.js";
+import { readStoredRepositoryId } from "./repo-identity.js";
+import { readRegistered } from "./workspace-tickets.js";
 import type { MilestoneGoal } from "./milestone-store.js";
 import { GOAL_CHILD_CAP_DEFAULT, type GoalCounts, RUN_ORIGIN_KIND } from "./milestone-goal.js";
 import { MILESTONE_KIND, goalRunGateRequester, isGoalRunGate } from "./milestones.js";
@@ -109,7 +116,7 @@ import { databaseFile, type DriverAttachment, readDriver } from "./run-attachmen
 import type { WorkspaceStore } from "./store.js";
 import { normalizeInstant, parseRelativeSeconds } from "./telemetry/formats.js";
 import { readBudget, type BudgetView } from "./telemetry/read-budget.js";
-import { type Issue, StapleError, nowIso } from "./types.js";
+import { type Issue, MAX_TREE_DEPTH, RESOLVED_CATEGORIES, RESOLVED_STATUSES, StapleError, nowIso } from "./types.js";
 
 export const RUN_STATES = ["active", "paused", "stopped", "completed"] as const;
 export type RunState = (typeof RUN_STATES)[number];
@@ -159,12 +166,37 @@ export const DEFAULT_GATE_OWNER = "VP";
 /** Consecutive failed outcomes that stop a run. */
 export const FAILURE_STREAK_LIMIT = 2;
 
-export type RunScopeKind = "queue" | "issue" | "milestone";
+export type RunScopeKind = "queue" | "issue" | "milestone" | "milestone-ref";
 
-/** What a run works. `issue` is an epic or any parent; `identifier` is resolved on every read. */
+/**
+ * What a run works. `issue` is an epic or any parent; `identifier` is resolved on every read.
+ *
+ * `milestone-ref` is this workspace's part of a milestone another workspace owns: the tickets
+ * of this workspace that milestone references (its `milestone_refs` rows), and their
+ * descendants. `issueId` is the milestone's id in its owner workspace (`repositoryId`), never
+ * a local issue; `identifier` and `ownerWorkspace` are what the run was started against. Only
+ * the owner workspace runs a goal check, so a `milestone-ref` run is never a goal run.
+ */
 export type RunScope =
   | { kind: "queue" }
-  | { kind: "issue" | "milestone"; issueId: string; identifier: string | null };
+  | { kind: "issue" | "milestone"; issueId: string; identifier: string | null }
+  | { kind: "milestone-ref"; repositoryId: string; issueId: string; identifier: string | null; ownerWorkspace: string | null };
+
+/** A workspace a milestone run needs that this computer cannot read: it waits on it, never ends. */
+export interface RunNotHere {
+  status: "not_here";
+  workspace: string;
+  repositoryId: string;
+}
+
+/** A milestone member in another workspace that is still open: the owner's run waits for it. */
+export interface RunForeignMember {
+  workspace: string;
+  repositoryId: string;
+  issueId: string;
+  identifier: string;
+  status: string | null;
+}
 
 export interface RunTicket {
   seq: number;
@@ -178,6 +210,13 @@ export interface RunTicket {
   /** The attempt the outcome was read from, when it was derived rather than stated. */
   attemptId: string | null;
   recordedAt: string | null;
+  /** The workspace the ticket was taken in; null on a ticket taken before it was recorded. */
+  workspace: string | null;
+  /**
+   * The contracts the ticket was built against speculatively when the run took it (agreed,
+   * producer not done). A snapshot: it keeps the Speculative cue after the producer finishes.
+   */
+  speculative: SpeculativeContract[] | null;
 }
 
 export interface RunBudget {
@@ -219,6 +258,8 @@ const GOAL_CHILD_LABELS: Record<RunGoalChildPurpose, string> = { goal_check: "go
 export interface Run {
   id: string;
   actor: string;
+  /** The person who started the run (`machine.humanName` when it was set), else null. */
+  startedBy: string | null;
   scope: RunScope;
   state: RunState;
   budget: RunBudget;
@@ -280,6 +321,13 @@ export interface RunFacts {
    * for a run over the queue), in plan order. Absent or [] otherwise.
    */
   planSteps?: PlanStep[];
+  /**
+   * A milestone run with nothing left here: the milestone's members in other workspaces that are
+   * still open. The run waits for them before its goal check or `scope_empty`. Absent otherwise.
+   */
+  foreignWaiting?: RunForeignMember[];
+  /** Workspaces the milestone needs that this computer cannot read. The run waits; it never ends on them. */
+  notHere?: RunNotHere[];
 }
 
 /** What the goal check reads: the criteria counts and the room left under the cap. */
@@ -396,7 +444,8 @@ export function evaluateStopRules(run: RunForRules, facts: RunFacts): StopDecisi
    * Finishing takes no ticket: a goal run whose scope is empty and whose goal is met ends
    * `goal_met` (below) whatever its ticket budget says. Every other rule still comes first.
    */
-  const finishing = facts.goal != null && facts.goal.met && facts.workable.length === 0 && facts.waiting.length === 0;
+  const elsewhere = (facts.foreignWaiting?.length ?? 0) + (facts.notHere?.length ?? 0);
+  const finishing = facts.goal != null && facts.goal.met && facts.workable.length === 0 && facts.waiting.length === 0 && elsewhere === 0;
   if (maxTickets !== null && taken >= maxTickets && !retry && !finishing) {
     return stop("budget", { budget: "tickets", maxTickets, taken }, `The run took ${taken} of its ${maxTickets} ticket(s).`);
   }
@@ -454,14 +503,27 @@ export function evaluateStopRules(run: RunForRules, facts: RunFacts): StopDecisi
       `Nothing in scope is workable: ${facts.personBlocks.map((block) => `${block.identifier} (${block.owner})`).join(", ")} blocked on a person.`,
     );
   }
-  if (facts.waiting.length > 0) {
+  /**
+   * Work waiting on others is not an empty scope: rows here held by the graph (a cross-workspace
+   * block, a contract not agreed, a deferral, an overlap hold), a milestone's members still open
+   * in other workspaces, or a workspace this computer cannot read. None of them ends the run, and
+   * all of them come before the goal check, which runs only once nothing is open anywhere.
+   */
+  if (facts.waiting.length > 0 || elsewhere > 0) {
     const rows = facts.waiting.map(({ identifier, eligibility, reason }) => ({ identifier, eligibility, reason }));
+    const foreign = facts.foreignWaiting ?? [];
+    const notHere = facts.notHere ?? [];
+    const parts = [
+      ...(rows.length ? [`${rows.map((row) => `${row.identifier} (${row.eligibility})`).join(", ")} still open`] : []),
+      ...(foreign.length ? [`${foreign.map((row) => `${row.identifier} in ${row.workspace}`).join(", ")} still open in other workspaces`] : []),
+      ...(notHere.length ? [`${notHere.map((row) => row.workspace).join(", ")} not on this computer`] : []),
+    ];
     return {
       stop: false,
       wait: {
         reason: "waiting_on_others",
-        detail: { rows },
-        message: `Nothing in scope is workable for this run now; ${rows.map((row) => `${row.identifier} (${row.eligibility})`).join(", ")} still open.`,
+        detail: { rows, ...(foreign.length ? { foreign } : {}), ...(notHere.length ? { notHere } : {}) },
+        message: `Nothing in scope is workable for this run now; ${parts.join("; ")}.`,
       },
     };
   }
@@ -515,6 +577,8 @@ interface RunRow {
   override_reason: string | null;
   instructions: string | null;
   instructions_seq: number | null;
+  started_by: string | null;
+  scope_milestone_ref: string | null;
   stop_reason: string | null;
   stop_detail: string;
   stopped_by: string | null;
@@ -536,13 +600,21 @@ interface TicketRow {
   reason: string | null;
   attempt_id: string | null;
   recorded_at: string | null;
+  workspace: string | null;
+  speculative: string | null;
 }
 
 export interface StartRunInput {
   actor: string;
+  /** The person starting the run; default this machine's `machine.humanName`, else nobody. */
+  startedBy?: string | null;
   /** A new worker team must never adopt a ticket already held under a worker name. */
   parallel?: boolean;
-  /** `queue`, or the reference of an epic, a parent or a milestone. */
+  /**
+   * `queue`, or the reference of an epic, a parent or a milestone. A milestone another workspace
+   * owns is named `<workspace>:<ID>` or by its own identifier (`EXE-512`): the run is then this
+   * workspace's part of it (`milestone-ref`).
+   */
   scope: string;
   maxTickets?: number;
   /** An ISO instant with a zone, or a duration from now (`90m`, `2h`, `1d`). */
@@ -608,6 +680,14 @@ export type ContinueAnswer =
       instructionsChanged: InstructionChange[];
       /** With planning on only: the plan steps beside the ticket, in plan order (design/plan.md, "Plan steps"). */
       planSteps?: PlanStep[];
+      /**
+       * What the session is told about coordination (`brief-lines.ts`): working speculatively, other
+       * tickets changing the same files, a contract revoked mid-claim, a release a person asked for.
+       * Absent when none applies.
+       */
+      coordination?: CoordinationBriefContext;
+      /** A person deferred this ticket for an overlap: release it at the next handoff. Absent otherwise. */
+      releaseRequested?: NonNullable<ReturnType<typeof releaseRequestedFor>>;
     }
   | {
       action: "wait";
@@ -663,14 +743,17 @@ export class RunStore {
     return this.toRun(this.requireRow(ref));
   }
 
-  /** The actor's live runs, or with `all` every run of every actor, newest first. */
-  list(options: { actor?: string | null; all?: boolean } = {}): Run[] {
+  /** The actor's live runs, with `live` every actor's live runs, or with `all` every run of every actor, newest first. */
+  list(options: { actor?: string | null; all?: boolean; live?: boolean } = {}): Run[] {
     // The scope's identifier joined in, and every run's tickets and goal children read once
     // for the page: these were three reads per run.
     const select = `SELECT r.*, s.identifier AS scope_identifier FROM runs r LEFT JOIN issues s ON s.id = r.scope_issue_id`;
     const rows =
       options.all === true
         ? (this.store.stmt(`${select} ORDER BY r.started_at DESC, r.id DESC`).all() as unknown as RunRow[])
+        : options.live === true
+        ? (this.store.stmt(`${select} WHERE r.state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")}) ORDER BY r.started_at DESC, r.id DESC`)
+            .all(...LIVE_RUN_STATES) as unknown as RunRow[])
         : (this.store
             .stmt(`${select} WHERE r.actor = ? AND r.state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")}) ORDER BY r.started_at DESC, r.id DESC`)
             .all(options.actor ?? "", ...LIVE_RUN_STATES) as unknown as RunRow[]);
@@ -739,6 +822,10 @@ export class RunStore {
   private pendingInstructionChanges(run: Run): InstructionChange[] {
     const row = this.requireRow(run.id);
     if (row.instructions_seq === null) return [];
+    if (run.scope.kind === "milestone-ref") {
+      const contains = this.scopeContains(run);
+      return instructionChangesSince(this.db, row.instructions_seq, run.instructions, (id) => contains === null || contains(id));
+    }
     if (run.scope.kind === "queue" || row.scope_issue_id === null) return instructionChangesSince(this.db, row.instructions_seq, run.instructions);
     const scopeId = row.scope_issue_id;
     const sources = instructionSourceIds(this.db, scopeId);
@@ -782,11 +869,24 @@ export class RunStore {
    * disagree about what a run may take.
    */
   facts(run: Run, now = nowIso()): RunFacts {
-    const rootId = run.scope.kind === "queue" ? null : run.scope.issueId;
+    // One read scope: the live claims overlap holds compare against are read once, not per candidate.
+    return this.store.readScope(() => this.readFacts(run, now));
+  }
+
+  private readFacts(run: Run, now: string): RunFacts {
+    // A `milestone-ref` scope is no local issue: the queue is read whole and limited to its members.
+    const rootId = run.scope.kind === "queue" || run.scope.kind === "milestone-ref" ? null : run.scope.issueId;
     const ceiling = run.budget.ceilingPercent === null ? null : this.ceilingFact(run.budget.ceilingAccount, now);
     const queue = this.store.queue();
-    let membership: ReturnType<typeof queue.scopeMembership> | null = null;
-    if (rootId !== null) {
+    let membership: { contains: (issueId: string) => boolean } | null = null;
+    if (run.scope.kind === "milestone-ref") {
+      const read = this.refMembership(run.scope);
+      const empty = { now, workable: [], waiting: [], pendingGates: [], personBlocks: [], ceiling };
+      // The owner is not on this computer: what is left here is unknown, so the run waits.
+      if (read.kind === "not_here") return { ...empty, scopeGone: null, notHere: [read.notHere] };
+      if (read.kind === "gone") return { ...empty, scopeGone: read.why };
+      membership = { contains: (issueId) => read.ids.has(issueId) };
+    } else if (rootId !== null) {
       /**
        * A scope that no longer resolves (its issue deleted, or a parent that lost every
        * child) holds nothing. That is a fact the rules stop on (`scope_gone`), never an
@@ -812,12 +912,17 @@ export class RunStore {
 
     const workable: RunFacts["workable"] = [];
     const waiting: RunFacts["waiting"] = [];
+    const startHold = this.startHolds();
     // In a shared workspace, another member's ticket is theirs: it waits here as
     // `assigned_to_other_member` rather than being taken (`QueueStore`'s member rung).
     for (const row of queue.effectiveQueue({ actor: run.actor, scope: rootId, pickup: this.store.members() }).rows) {
       if (row.issueId === rootId || row.eligibility === "resolved") continue;
+      if (rootId === null && membership !== null && !membership.contains(row.issueId)) continue;
       const held = row.eligibility === "claimed" && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId);
-      if (row.eligibility === "eligible" || held) workable.push({ issueId: row.issueId, identifier: row.identifier, held });
+      // A deferred ticket, or one an overlap holds, is never a fresh take: it waits on the other ticket.
+      const hold = row.eligibility === "eligible" ? startHold(row.issueId) : null;
+      if (hold !== null) waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: hold.eligibility, reason: hold.reason });
+      else if (row.eligibility === "eligible" || held) workable.push({ issueId: row.issueId, identifier: row.identifier, held });
       else waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: row.eligibility, reason: row.reason });
     }
 
@@ -843,6 +948,10 @@ export class RunStore {
       }
     }
 
+    // The owner's milestone run: nothing left here may still leave members open in other workspaces.
+    const elsewhereOpen = run.scope.kind === "milestone" && workable.length === 0 && waiting.length === 0
+      ? this.foreignMembers(run.scope.issueId) : { open: [], notHere: [] };
+
     return {
       now,
       workable,
@@ -853,7 +962,175 @@ export class RunStore {
       scopeGone: null,
       goal: this.goalFacts(run),
       ...this.planStepsOf(rootId, null),
+      ...(elsewhereOpen.open.length ? { foreignWaiting: elsewhereOpen.open } : {}),
+      ...(elsewhereOpen.notHere.length ? { notHere: elsewhereOpen.notHere } : {}),
     };
+  }
+
+  // ---------- coordination ----------
+
+  /**
+   * The start holds the run applies before a fresh take, read once per `facts`: a person's
+   * Defer on an overlap (`activeDeferralFor`), and under `queue.overlapPolicy = hold` a predicted
+   * overlap with a live claim (`predictOverlap`). Advisory reads: one that fails holds nothing.
+   */
+  private startHolds(): (issueId: string) => { eligibility: "deferred" | "overlap_hold"; reason: string } | null {
+    let hold = false;
+    try {
+      hold = this.store.getSetting("queue.overlapPolicy") === "hold";
+    } catch {
+      hold = false;
+    }
+    return (issueId) => {
+      try {
+        const deferral = activeDeferralFor(this.store, issueId);
+        if (deferral) {
+          return { eligibility: "deferred", reason: `Held · deferred for ${deferral.otherIdentifier} by ${deferral.actor} (it overlaps on ${deferral.files.join(", ")}).` };
+        }
+        if (!hold) return null;
+        const prediction = predictOverlap(this.store, this.store.getIssue(issueId), { policy: "hold" });
+        if (!prediction.held) return null;
+        const others = [...new Set(prediction.overlaps.map((pair) => pair.other.identifier))];
+        return { eligibility: "overlap_hold", reason: `Held · overlaps ${others.join(", ")} (queue.overlapPolicy is hold).` };
+      } catch {
+        return null;
+      }
+    };
+  }
+
+  /** Whether an issue is inside the run's scope; null for the queue, or a scope that cannot be read now. */
+  private scopeContains(run: Pick<Run, "scope">): ((issueId: string) => boolean) | null {
+    if (run.scope.kind === "queue") return null;
+    if (run.scope.kind === "milestone-ref") {
+      const read = this.refMembership(run.scope);
+      return read.kind === "ok" ? (issueId) => read.ids.has(issueId) : read.kind === "gone" ? () => false : null;
+    }
+    try {
+      return this.store.queue().scopeMembership(run.scope.issueId).contains;
+    } catch {
+      return () => false;
+    }
+  }
+
+  /** This workspace's repository identity, as overlap detection names it. */
+  private ownRepository(): string {
+    return readStoredRepositoryId(this.db) ?? `local:${this.store.slug}`;
+  }
+
+  /**
+   * The local issues a `milestone-ref` run works: every ticket of this workspace the owner's
+   * milestone references, and their descendants, read off the owner's database through the hub.
+   * `not_here` when the owner is not readable on this computer; `gone` when the milestone is.
+   */
+  private refMembership(scope: Extract<RunScope, { kind: "milestone-ref" }>):
+    | { kind: "ok"; ids: Set<string> }
+    | { kind: "not_here"; notHere: RunNotHere }
+    | { kind: "gone"; why: string } {
+    const own = this.ownRepository();
+    const read = withHub(stapleHome(), null, (hub) => {
+      const found = readRegistered(hub, "repository_id", scope.repositoryId, (db) => {
+        const milestone = db.prepare("SELECT identifier, status FROM issues WHERE id = ?").get(scope.issueId) as { identifier: string; status: string } | undefined;
+        if (!milestone) return { kind: "gone" as const, why: `${scope.identifier ?? scope.issueId} no longer exists in ${scope.ownerWorkspace ?? scope.repositoryId}.` };
+        if (resolvedIn(db, milestone.status)) return { kind: "ok" as const, refs: [] as string[] };
+        const refs = (db.prepare("SELECT issue_id FROM milestone_refs WHERE milestone_id = ? AND repository_id = ?").all(scope.issueId, own) as Array<{ issue_id: string }>)
+          .map((row) => row.issue_id);
+        return { kind: "ok" as const, refs };
+      });
+      return { found, slug: found ? null : registeredSlug(hub, scope.repositoryId) };
+    });
+    if (read === null || read.found === null) {
+      return { kind: "not_here", notHere: { status: "not_here", workspace: read?.slug ?? scope.ownerWorkspace ?? scope.repositoryId, repositoryId: scope.repositoryId } };
+    }
+    if (read.found.kind === "gone") return read.found;
+    return { kind: "ok", ids: this.withDescendants(read.found.refs) };
+  }
+
+  /** The issues and every local descendant of them. */
+  private withDescendants(roots: readonly string[]): Set<string> {
+    if (roots.length === 0) return new Set();
+    const rows = this.db.prepare(`WITH RECURSIVE tree(id, depth) AS (
+        SELECT id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?))
+        UNION SELECT i.id, t.depth + 1 FROM issues i JOIN tree t ON i.parent_id = t.id WHERE t.depth < ${MAX_TREE_DEPTH}
+      ) SELECT DISTINCT id FROM tree`).all(JSON.stringify(roots)) as Array<{ id: string }>;
+    return new Set(rows.map((row) => row.id));
+  }
+
+  /**
+   * The owner's view of a milestone's members in other workspaces (`milestone_refs`): those still
+   * open, and the workspaces this computer cannot read (each still counts as open).
+   */
+  private foreignMembers(milestoneId: string): { open: RunForeignMember[]; notHere: RunNotHere[] } {
+    const own = readStoredRepositoryId(this.db);
+    const refs = (this.db.prepare("SELECT repository_id, issue_id, identifier FROM milestone_refs WHERE milestone_id = ? ORDER BY rank, repository_id, issue_id")
+      .all(milestoneId) as Array<{ repository_id: string; issue_id: string; identifier: string }>)
+      .filter((ref) => ref.repository_id !== own);
+    if (refs.length === 0) return { open: [], notHere: [] };
+    const byRepository = new Map<string, typeof refs>();
+    for (const ref of refs) byRepository.set(ref.repository_id, [...byRepository.get(ref.repository_id) ?? [], ref]);
+    const open: RunForeignMember[] = [];
+    const notHere: RunNotHere[] = [];
+    withHub(stapleHome(), null, (hub) => {
+      for (const [repositoryId, group] of byRepository) {
+        const read = readRegistered(hub, "repository_id", repositoryId, (db, row) => {
+          const statuses = new Map((db.prepare("SELECT id, identifier, status FROM issues WHERE id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(group.map((ref) => ref.issue_id))) as Array<{ id: string; identifier: string; status: string }>).map((issue) => [issue.id, issue]));
+          for (const ref of group) {
+            const issue = statuses.get(ref.issue_id);
+            // A referenced ticket deleted in its workspace holds nothing.
+            if (!issue || resolvedIn(db, issue.status)) continue;
+            open.push({ workspace: row.slug, repositoryId, issueId: ref.issue_id, identifier: issue.identifier, status: issue.status });
+          }
+          return true;
+        });
+        if (read === null) notHere.push({ status: "not_here", workspace: registeredSlug(hub, repositoryId) ?? repositoryId, repositoryId });
+        byRepository.delete(repositoryId);
+      }
+      return null;
+    });
+    // No hub on this computer: none of those workspaces can be read here.
+    for (const repositoryId of byRepository.keys()) notHere.push({ status: "not_here", workspace: repositoryId, repositoryId });
+    return { open, notHere };
+  }
+
+  /**
+   * What a take tells the session about coordination, in the words `brief-lines.ts` shares:
+   * working speculatively, a contract revoked mid-claim, another ticket changing the same files,
+   * and a release a person asked for. Undefined when none applies; a failed read says nothing.
+   */
+  private takeCoordination(issueId: string): { coordination?: CoordinationBriefContext; releaseRequested?: NonNullable<ReturnType<typeof releaseRequestedFor>> } {
+    try {
+      const issue = this.store.getIssue(issueId);
+      const { coordination } = ticketCoordination(this.store, issue);
+      const observed = detectObservedOverlaps(this.store, issue);
+      const overlaps = observed.overlaps.map((pair) => ({ otherRef: pair.other.identifier, otherAgent: pair.other.checkoutAgent, files: pair.files }));
+      const release = releaseRequestedFor(this.store, issue.id, { observed });
+      const releaseRequested: ReleaseRequestedBrief | null = release ? { by: release.by, otherRef: release.otherIdentifier, files: release.files } : null;
+      const speculative = coordination?.speculative ?? [];
+      const agreementRevoked = coordination?.agreementRevoked ?? [];
+      if (!speculative.length && !agreementRevoked.length && !overlaps.length && !releaseRequested) return {};
+      return {
+        coordination: {
+          ref: issue.identifier,
+          ...(speculative.length ? { speculative } : {}),
+          ...(overlaps.length ? { overlaps } : {}),
+          ...(agreementRevoked.length ? { agreementRevoked } : {}),
+          ...(releaseRequested ? { releaseRequested } : {}),
+        },
+        ...(release ? { releaseRequested: release } : {}),
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  /** The contracts a ticket is built against speculatively now, for the take's snapshot; null when none. */
+  private speculativeNow(issueId: string): SpeculativeContract[] | null {
+    try {
+      const list = resolveGates(this.store, { ids: [issueId], contractsOnly: true }).speculative.get(issueId) ?? [];
+      return list.length ? list : null;
+    } catch {
+      return null;
+    }
   }
 
   /** The plan steps a run answer carries, with planning on only (`PlanStore.pickupPlanSteps`). */
@@ -1096,12 +1373,18 @@ export class RunStore {
     return this.store.journaled(() => {
       const { actor, budget, override, scope, key, goal } = this.checkStart(input, now);
       const instructions = normalizeRunInstructions(input.instructions ?? []);
+      const startedBy = input.startedBy === undefined ? this.humanName() : input.startedBy?.trim() || null;
       const id = newId();
+      // A `milestone-ref` scope names no local issue: its portable reference is stored on its own.
+      const localScope = scope.kind === "queue" || scope.kind === "milestone-ref" ? null : scope.issueId;
+      const milestoneRef = scope.kind === "milestone-ref"
+        ? JSON.stringify({ repositoryId: scope.repositoryId, issueId: scope.issueId, identifier: scope.identifier, ownerWorkspace: scope.ownerWorkspace })
+        : null;
       this.store.stmt(`INSERT INTO runs (id, actor, scope_kind, scope_key, scope_issue_id, state, max_tickets, until_at, ceiling_percent, ceiling_account, override_reason,
-                             goal_gate_owner, goal_child_cap, instructions, instructions_seq, started_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, actor, scope.kind, key, scope.kind === "queue" ? null : scope.issueId, budget.maxTickets, budget.until, budget.ceilingPercent, budget.ceilingAccount, override, goal?.gateOwner ?? null, goal?.childCap ?? null, instructions.length === 0 ? null : JSON.stringify(instructions), latestEventSeq(this.db), now, now);
-      this.emit("run_started", actor, { runId: id, actor, scope: scopeJson(scope), budget, override, goal, instructions: instructions.map((entry) => entry.key) });
+                             goal_gate_owner, goal_child_cap, instructions, instructions_seq, started_by, scope_milestone_ref, started_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, actor, scope.kind, key, localScope, budget.maxTickets, budget.until, budget.ceilingPercent, budget.ceilingAccount, override, goal?.gateOwner ?? null, goal?.childCap ?? null, instructions.length === 0 ? null : JSON.stringify(instructions), latestEventSeq(this.db), startedBy, milestoneRef, now, now);
+      this.emit("run_started", actor, { runId: id, actor, startedBy, scope: scopeJson(scope), budget, override, goal, instructions: instructions.map((entry) => entry.key) });
       if (goal !== null && scope.kind === "milestone") {
         this.ensureGoalGate(
           this.requireRow(id),
@@ -1137,6 +1420,15 @@ export class RunStore {
       this.end(row, { reason, state: "stopped", detail, by, note: cleanNote });
       return this.get(row.id);
     });
+  }
+
+  /** This machine's person (`machine.humanName`), or null while it is unset. */
+  private humanName(): string | null {
+    try {
+      return readConfig(stapleHome()).config.humanName?.trim() || null;
+    } catch {
+      return null;
+    }
   }
 
   /** Fail and release the run's current ticket when its actor still holds it; else leave it to `continue`. */
@@ -1305,8 +1597,9 @@ export class RunStore {
        * run that will never come back to it: it fails and is released, on the record.
        */
       if (resume !== null && run.scope.kind !== "queue") {
-        const rootId = run.scope.issueId;
-        const outside = facts.scopeGone ? true : !this.store.queue().scopeMembership(rootId).contains(resume.issueId);
+        // A `milestone-ref` owner this computer cannot read says nothing about the ticket: keep it.
+        const contains = facts.scopeGone || facts.notHere?.length ? null : this.scopeContains(run);
+        const outside = facts.scopeGone ? true : contains !== null && !contains(resume.issueId);
         if (outside) {
           const why = `${resume.identifier} is no longer inside ${scopeLabel(run.scope)}${facts.scopeGone ? `: ${facts.scopeGone}` : "."}`;
           ({ recorded } = this.settleCurrent(row, "failed", why));
@@ -1384,8 +1677,12 @@ export class RunStore {
       this.writeTaken(row, issue.id, issue.identifier);
       const handed = this.takeInstructions(row, issue.id, run);
       const taken = this.get(row.id);
-      const steps = this.planStepsOf(run.scope.kind === "queue" ? null : run.scope.issueId, issue.id);
-      return { action: "take", ref: issue.identifier, issueId: issue.id, title: issue.title, why, resumed: resume !== null, recorded, run: taken, goal: this.goalReport(taken), ...handed, ...steps };
+      const steps = this.planStepsOf(run.scope.kind === "queue" || run.scope.kind === "milestone-ref" ? null : run.scope.issueId, issue.id);
+      const coordination = this.takeCoordination(issue.id);
+      if (coordination.releaseRequested) {
+        why = `${why} ${coordination.releaseRequested.message} Checkpoint and release it at your next handoff; the run will not hand it back until ${coordination.releaseRequested.otherIdentifier} is done.`;
+      }
+      return { action: "take", ref: issue.identifier, issueId: issue.id, title: issue.title, why, resumed: resume !== null, recorded, run: taken, goal: this.goalReport(taken), ...handed, ...steps, ...coordination };
     });
   }
 
@@ -1482,7 +1779,8 @@ export class RunStore {
       }
       const issue = this.store.getIssue(issueRef);
       const scopeId = row.scope_issue_id;
-      if (scopeId !== null && (issue.id === scopeId || !this.store.queue().scopeMembership(scopeId).contains(issue.id))) {
+      const contains = row.scope_kind === "milestone-ref" ? this.scopeContains(this.toRun(row)) : null;
+      if ((scopeId !== null && (issue.id === scopeId || !this.store.queue().scopeMembership(scopeId).contains(issue.id))) || (contains !== null && !contains(issue.id))) {
         throw new StapleError("validation", `${issue.identifier} is not work inside ${scopeLabel(this.scopeOf(row))}.`, { identifier: issue.identifier, runId: row.id });
       }
       this.writeTaken(row, issue.id, issue.identifier);
@@ -1496,7 +1794,10 @@ export class RunStore {
     if (open) return false;
     const seq = ((this.store.stmt("SELECT MAX(seq) AS seq FROM run_tickets WHERE run_id = ?").get(row.id) as { seq: number | null }).seq ?? 0) + 1;
     const now = nowIso();
-    this.store.stmt("INSERT INTO run_tickets (run_id, seq, issue_id, identifier, taken_at) VALUES (?, ?, ?, ?, ?)").run(row.id, seq, issueId, identifier, now);
+    // The speculative contracts at take time stay with the take, after the producer finishes.
+    const speculative = this.speculativeNow(issueId);
+    this.store.stmt("INSERT INTO run_tickets (run_id, seq, issue_id, identifier, taken_at, workspace, speculative) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(row.id, seq, issueId, identifier, now, this.store.slug, speculative === null ? null : JSON.stringify(speculative));
     this.store.stmt("UPDATE runs SET updated_at = ? WHERE id = ?").run(now, row.id);
     this.emit("run_ticket_taken", row.actor, { runId: row.id, actor: row.actor, identifier, seq });
     return true;
@@ -1610,7 +1911,7 @@ export class RunStore {
         if (claim) throw new StapleError("conflict", `${actor} already holds ${claim.identifier}. Choose a different --actor for the worker team.`);
       }
     }
-    const key = scope.kind === "queue" ? "queue" : scope.issueId;
+    const key = runScopeKey(scope);
     const live = this.db
       .prepare(`SELECT * FROM runs WHERE actor = ? AND scope_key = ? AND state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")})`)
       .get(actor, key, ...LIVE_RUN_STATES) as unknown as RunRow | undefined;
@@ -1647,6 +1948,9 @@ export class RunStore {
 
   private parseGoal(input: Pick<StartRunInput, "gateOwner" | "goalChildCap">, scope: RunScope): { gateOwner: string; childCap: number } | null {
     const owner = input.gateOwner?.trim() ? input.gateOwner.trim() : null;
+    if (scope.kind === "milestone-ref" && (owner !== null || input.goalChildCap !== undefined)) {
+      throw new StapleError("validation", `Only ${scope.ownerWorkspace ?? "the milestone's own workspace"} checks ${scope.identifier ?? "the milestone"}'s goal; a run here works this workspace's part of it, without --gate-owner or --goal-cap.`);
+    }
     if (scope.kind !== "milestone") {
       if (owner !== null || input.goalChildCap !== undefined) {
         throw new StapleError("validation", "--gate-owner and --goal-cap set a goal run; they need a milestone --scope.");
@@ -1694,7 +1998,9 @@ export class RunStore {
     const text = raw.trim();
     if (text === "") throw new StapleError("validation", "--scope is queue or the reference of an epic, a parent or a milestone.");
     if (text.toLowerCase() === "queue") return { kind: "queue" };
-    const issue = this.store.getIssue(text);
+    const foreign = this.foreignMilestoneScope(text);
+    if (foreign !== null) return foreign;
+    const issue = this.store.getIssue(text.replace(new RegExp(`^${escapeRegExp(this.store.slug)}:`), ""));
     if (this.store.isResolvedStatus(issue.status)) {
       throw new StapleError("validation", `${issue.identifier} is ${issue.status}; a run over it would have nothing to do.`, { identifier: issue.identifier, status: issue.status });
     }
@@ -1708,6 +2014,47 @@ export class RunStore {
       );
     }
     return { kind: "issue", issueId: issue.id, identifier: issue.identifier };
+  }
+
+  /**
+   * A milestone another workspace owns, named `<workspace>:<ID>` or by an identifier with another
+   * workspace's prefix: a `milestone-ref` scope over this workspace's part of it. Null when the
+   * reference is this workspace's own. Refused `not_found` with `detail.code` `not_here` when the
+   * owner is registered but its database is not readable on this computer.
+   */
+  private foreignMilestoneScope(text: string): RunScope | null {
+    const colon = /^([^:\s]+):(\S+)$/.exec(text);
+    const slug = colon?.[1] ?? null;
+    const ref = (colon?.[2] ?? text).toUpperCase();
+    if (slug === this.store.slug) return null;
+    const prefix = ticketPrefix(ref);
+    if (slug === null && (!prefix || prefix === this.store.prefix)) return null;
+    const answer = withHub(stapleHome(), null, (hub) => {
+      const where = slug !== null ? { column: "slug", key: slug } : { column: "prefix", key: prefix! };
+      const registration = hub.prepare(`SELECT slug, prefix, repository_id AS repositoryId FROM workspaces WHERE ${where.column} = ? AND repository_id IS NOT NULL ORDER BY last_seen_at DESC LIMIT 1`)
+        .get(where.key) as { slug: string; prefix: string; repositoryId: string } | undefined;
+      if (!registration) return { kind: "unknown" as const };
+      const found = readRegistered(hub, "repository_id", registration.repositoryId, (db, row) => {
+        const issue = db.prepare("SELECT id, identifier, kind, status FROM issues WHERE identifier = ?").get(ref) as { id: string; identifier: string; kind: string; status: string } | undefined;
+        return { issue: issue ?? null, slug: row.slug, resolved: issue ? resolvedIn(db, issue.status) : false };
+      });
+      return found === null ? { kind: "not_here" as const, slug: registration.slug } : { kind: "found" as const, repositoryId: registration.repositoryId, ...found };
+    });
+    const named = slug !== null ? `${slug}:${ref}` : ref;
+    if (answer === null || answer.kind === "unknown") {
+      throw new StapleError("not_found", `${named} · no workspace ${slug ?? `with prefix ${prefix}`} is registered on this computer (staple hub ls).`, { ref: named });
+    }
+    if (answer.kind === "not_here") {
+      throw new StapleError("not_found", `${named} is in ${answer.slug}, which is not on this computer; run its part of the milestone where ${answer.slug} is.`, { code: "not_here", workspace: answer.slug, ref: named });
+    }
+    if (answer.issue === null) throw new StapleError("not_found", `No milestone ${ref} in ${answer.slug}.`, { ref: named, workspace: answer.slug });
+    if (answer.issue.kind !== MILESTONE_KIND) {
+      throw new StapleError("validation", `${answer.issue.identifier} in ${answer.slug} is a ${answer.issue.kind}; a run here takes only this workspace's part of a milestone another workspace owns.`, { ref: named });
+    }
+    if (answer.resolved) {
+      throw new StapleError("validation", `${answer.issue.identifier} in ${answer.slug} is ${answer.issue.status}; a run over it would have nothing to do.`, { ref: named, status: answer.issue.status });
+    }
+    return { kind: "milestone-ref", repositoryId: answer.repositoryId, issueId: answer.issue.id, identifier: answer.issue.identifier, ownerWorkspace: answer.slug };
   }
 
   private requireRow(ref: string): RunRow {
@@ -1724,6 +2071,10 @@ export class RunStore {
   }
 
   private scopeOf(row: RunRow): RunScope {
+    if (row.scope_kind === "milestone-ref" && row.scope_milestone_ref !== null) {
+      const ref = JSON.parse(row.scope_milestone_ref) as { repositoryId: string; issueId: string; identifier: string | null; ownerWorkspace: string | null };
+      return { kind: "milestone-ref", repositoryId: ref.repositoryId, issueId: ref.issueId, identifier: ref.identifier ?? null, ownerWorkspace: ref.ownerWorkspace ?? null };
+    }
     if (row.scope_kind === "queue" || row.scope_issue_id === null) return { kind: "queue" };
     const identifier =
       row.scope_identifier !== undefined
@@ -1743,11 +2094,14 @@ export class RunStore {
         reason: ticket.reason,
         attemptId: ticket.attempt_id,
         recordedAt: ticket.recorded_at,
+        workspace: ticket.workspace ?? null,
+        speculative: ticket.speculative ? (JSON.parse(ticket.speculative) as SpeculativeContract[]) : null,
       }),
     );
     return {
       id: row.id,
       actor: row.actor,
+      startedBy: row.started_by ?? null,
       scope: this.scopeOf(row),
       state: row.state as RunState,
       budget: { maxTickets: row.max_tickets, until: row.until_at, ceilingPercent: row.ceiling_percent, ceilingAccount: row.ceiling_account },
@@ -1786,17 +2140,51 @@ function goalChild(row: { identifier: string; title: string; status: string; lab
   };
 }
 
+/** Whether a status is resolved in another workspace's database: its category, else the built-in names. */
+function resolvedIn(db: DatabaseSync, status: string): boolean {
+  try {
+    const row = db.prepare("SELECT category FROM workspace_statuses WHERE id = ?").get(status) as { category: string } | undefined;
+    if (row) return (RESOLVED_CATEGORIES as readonly string[]).includes(row.category);
+  } catch {
+    // An older database without categories: the built-in names below.
+  }
+  return (RESOLVED_STATUSES as readonly string[]).includes(status);
+}
+
+/** The hub's name for a registered workspace, even when its database is gone. */
+function registeredSlug(hub: DatabaseSync, repositoryId: string): string | null {
+  try {
+    const row = hub.prepare("SELECT slug FROM workspaces WHERE repository_id = ? ORDER BY last_seen_at DESC, slug LIMIT 1").get(repositoryId) as { slug: string } | undefined;
+    return row?.slug ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function isLive(state: string): boolean {
   return (LIVE_RUN_STATES as readonly string[]).includes(state);
 }
 
 /** The scope as events carry it. */
 function scopeJson(scope: RunScope): Record<string, unknown> {
+  if (scope.kind === "milestone-ref") return { ...scope };
   return scope.kind === "queue" ? { kind: "queue" } : { kind: scope.kind, issueId: scope.issueId, identifier: scope.identifier };
 }
 
-/** `the queue`, `issue ABC-12`, `milestone ABC-40`: the scope in a sentence. */
+/** `runs.scope_key`: what one live run per actor and scope is unique on. */
+export function runScopeKey(scope: RunScope): string {
+  if (scope.kind === "queue") return "queue";
+  if (scope.kind === "milestone-ref") return `milestone-ref:${scope.repositoryId}:${scope.issueId}`;
+  return scope.issueId;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** `the queue`, `issue ABC-12`, `milestone ABC-40`, `milestone EXE-512 in exercises-api`: the scope in a sentence. */
 export function scopeLabel(scope: RunScope): string {
   if (scope.kind === "queue") return "the queue";
+  if (scope.kind === "milestone-ref") return `milestone ${scope.identifier ?? scope.issueId}${scope.ownerWorkspace ? ` in ${scope.ownerWorkspace}` : ""}`;
   return `${scope.kind === "milestone" ? "milestone" : "issue"} ${scope.identifier ?? scope.issueId}`;
 }

@@ -966,6 +966,8 @@ const ticket = (issueId: string, outcome: "done" | "failed" | null) => ({
   reason: null,
   attemptId: null,
   recordedAt: outcome === null ? null : NOW,
+  workspace: null,
+  speculative: null,
 });
 
 describe("evaluateStopRules", () => {

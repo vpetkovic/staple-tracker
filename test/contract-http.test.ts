@@ -887,6 +887,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/milestone/reorder",
       "/api/milestone/update",
       "/api/milestones",
+      // Phase 3: files two live tickets both change (a read) and a person's Defer or Proceed on them.
+      "/api/overlaps",
+      "/api/overlaps/decide",
       /**
        * The plan layer (design/plan.md): two reads that do not share the write family's prefix,
        * and the POST family `/api/plan/*`, the page writing as the person. Pinned in
@@ -950,6 +953,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/run/resume",
       "/api/run/stop",
       "/api/runs",
+      // A milestone group's Pause all and Stop all, across workspaces (test/phase3-milestone-runs-http.test.ts).
+      "/api/runs/group/pause",
+      "/api/runs/group/stop",
       // Full-text search: the ids whose written words match, for the toolbar.
       "/api/search",
       "/api/settings",

@@ -254,7 +254,7 @@ type _ForecastReportMatches = Expect<Equals<Omit<ForecastReport, "method">, Omit
  * those codes are a public contract that is never renamed; a mirror that drifted would put
  * a reason on screen the server can never send, or miss one it does.
  */
-type _RunEntryMatches = Expect<Equals<RunStatus, Omit<UiRunEntry, "workspace" | "title" | "issues" | "scopeProgress" | "agentSession">>>;
+type _RunEntryMatches = Expect<Equals<RunStatus, Omit<UiRunEntry, "workspace" | "title" | "issues" | "scopeProgress" | "agentSession" | "overlapPolicy">>>;
 type _HookSessionMatches = Expect<Equals<ReturnType<typeof import("../src/core/hook-pairing.js").taskSession>, UiRunEntry["agentSession"]>>;
 type _ScopeProgressMatches = Expect<Equals<ScopeProgress | null, UiRunEntry["scopeProgress"]>>;
 /** The run's name and the issues it names (core/run-references.ts), which the page draws as ticket chips. */

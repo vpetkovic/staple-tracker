@@ -26,9 +26,9 @@ export const AUTOPILOT_WIDE = 900;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-const SCOPE_WORDS: Record<Run["scope"]["kind"], string> = { queue: "Whole queue", issue: "Epic", milestone: "Milestone" };
+const SCOPE_WORDS: Record<Run["scope"]["kind"], string> = { queue: "Whole queue", issue: "Epic", milestone: "Milestone", "milestone-ref": "Milestone" };
 
-/** "Whole queue", "Epic", "Milestone". */
+/** "Whole queue", "Epic", "Milestone" (its own, or this workspace's part of another workspace's). */
 export function scopeWords(run: Pick<Run, "scope">): string {
   return SCOPE_WORDS[run.scope.kind];
 }

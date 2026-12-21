@@ -32,6 +32,7 @@ let dbPath: string;
 
 interface Entry {
   workspace: string;
+  overlapPolicy: string;
   run: {
     id: string;
     actor: string;
@@ -121,7 +122,8 @@ describe("GET /api/runs", () => {
     const { runId, epic, taken } = liveRun("reader");
     const entry = (await runs()).find((candidate) => candidate.run.id === runId)!;
     expect(entry).toBeDefined();
-    expect(Object.keys(entry).sort()).toEqual(["agentSession", "decision", "driver", "facts", "goal", "instructionsChanged", "issues", "run", "scopeProgress", "title", "workspace"]);
+    expect(Object.keys(entry).sort()).toEqual(["agentSession", "decision", "driver", "facts", "goal", "instructionsChanged", "issues", "overlapPolicy", "run", "scopeProgress", "title", "workspace"]);
+    expect(entry.overlapPolicy).toBe("warn");
     expect(entry).toMatchObject({ agentSession: { state: "unpaired", checkpoint: "missing", ref: taken, reminders: false } });
     // Named after its scope, and every issue it names with its status and title (core/run-references.ts).
     expect(entry.title).toBe("reader epic");
