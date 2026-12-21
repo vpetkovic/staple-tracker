@@ -448,22 +448,28 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
     } catch {
       rows = [];
     }
-    const eligible = rows.filter((row) => row.eligibility === "eligible");
+    const handled = new Set<string>();
+    const candidates = rows.filter((row) =>
+      row.eligibility === "eligible"
+      || (row.eligibility === "blocked" && (row.detail?.coordination?.overlap?.held || row.detail?.coordination?.deferred)),
+    );
     let speculative = new Map<string, SpeculativeContract[]>();
     try {
-      speculative = resolveGates(store, { ids: eligible.map((row) => row.issueId), contractsOnly: true, openByPath: options.openByPath }).speculative;
+      speculative = resolveGates(store, { ids: candidates.map((row) => row.issueId), contractsOnly: true, openByPath: options.openByPath }).speculative;
     } catch {
       // Advisory: a failed read shows no cue.
     }
-    for (const row of eligible) {
+    for (const row of candidates) {
       const issue = store.getIssue(row.issueId);
       const deferral = safe(() => activeDeferralFor(store, row.issueId, { openByPath: options.openByPath }));
       if (deferral) {
+        handled.add(row.issueId);
         heldByGraph.push({ workspace: ws.slug, issueId: row.issueId, identifier: row.identifier, title: row.title, kind: "deferred", reason: `Held · deferred for ${deferral.otherIdentifier}` });
         continue;
       }
       const prediction = safe(() => predictOverlap(store, issue, { policy, openByPath: options.openByPath, ...(hub ? { hub } : {}) }));
       if (prediction?.held) {
+        handled.add(row.issueId);
         const others = [...new Set(prediction.overlaps.map((pair) => pair.other.identifier))];
         heldByGraph.push({ workspace: ws.slug, issueId: row.issueId, identifier: row.identifier, title: row.title, kind: "overlap", reason: `Held · overlaps ${others.join(", ")}` });
         const branch = ticketBranches(store, [row.issueId]).get(row.issueId)?.name ?? null;
@@ -478,6 +484,8 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
         }
         continue;
       }
+      if (row.eligibility !== "eligible") continue;
+      handled.add(row.issueId);
       const shared = prediction && prediction.overlaps.length ? {
         files: [...new Set(prediction.overlaps.flatMap((pair) => pair.files))].sort(),
         others: [...new Set(prediction.overlaps.map((pair) => pair.other.identifier))],
@@ -486,6 +494,7 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
       upNext.push({ workspace: ws.slug, issueId: row.issueId, identifier: row.identifier, title: row.title, speculative: contracts.length ? contracts : null, overlap: shared });
     }
     for (const row of rows) {
+      if (handled.has(row.issueId)) continue;
       const held = heldRow(row);
       if (held) heldByGraph.push({ workspace: ws.slug, issueId: row.issueId, identifier: row.identifier, title: row.title, ...held });
     }

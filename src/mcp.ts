@@ -4685,15 +4685,30 @@ server.registerTool(
  */
 const runScopeShape = z
   .object({
-    kind: z.enum(["queue", "issue", "milestone"]),
+    kind: z.enum(["queue", "issue", "milestone", "milestone-ref"]),
     issueId: z.string().optional(),
     identifier: z.string().nullable().optional(),
+    repositoryId: z.string().optional().describe("milestone-ref only: the repository of the workspace that owns the milestone"),
+    ownerWorkspace: z.string().nullable().optional().describe("milestone-ref only: the owner workspace's name when the run started"),
   })
-  .describe("queue, or the epic/parent (`issue`) or milestone the run works; identifier is resolved on every read");
+  .describe("queue, or the epic/parent (`issue`) or milestone the run works, or this workspace's part of a milestone another workspace owns (`milestone-ref`, never a goal run); identifier is resolved on every read");
+
+/** A contract built against while agreed and not done (`resolver.ts` SpeculativeContract). */
+const speculativeContractShape = z.object({
+  producerIssueId: z.string(),
+  producerRepositoryId: z.string().nullable(),
+  producerWorkspace: z.string().nullable(),
+  producerIdentifier: z.string(),
+  sourceName: z.string(),
+  revisionLabel: z.string().nullable(),
+  commitSha: z.string().nullable(),
+  producerStatus: z.string().nullable(),
+});
 
 const runShape = {
   id: z.string(),
   actor: z.string(),
+  startedBy: z.string().nullable().describe("The person who started the run (machine.humanName), else null"),
   scope: runScopeShape,
   state: z.enum(RUN_STATES).describe("active and paused are live; stopped and completed are ended"),
   budget: z.object({
@@ -4716,6 +4731,8 @@ const runShape = {
       reason: z.string().nullable(),
       attemptId: z.string().nullable(),
       recordedAt: z.string().nullable(),
+      workspace: z.string().nullable().describe("The workspace the ticket was taken in"),
+      speculative: z.array(speculativeContractShape).nullable().describe("The contracts it was built against speculatively when taken; kept after the producer finishes"),
     }),
   ),
   counts: z.object({
@@ -4794,6 +4811,14 @@ const runFactsShape = z
       .array(z.object(planStepShape))
       .optional()
       .describe("With planning on only: the plan steps of the horizons in scope; pending steps with nothing to take stop the run planning_needed"),
+    foreignWaiting: z
+      .array(z.object({ workspace: z.string(), repositoryId: z.string(), issueId: z.string(), identifier: z.string(), status: z.string().nullable() }))
+      .optional()
+      .describe("A milestone run with nothing left here: the milestone's members still open in other workspaces; the run waits for them"),
+    notHere: z
+      .array(z.object({ status: z.literal("not_here"), workspace: z.string(), repositoryId: z.string() }))
+      .optional()
+      .describe("Workspaces the milestone needs that this computer cannot read; the run waits, never ends, on them"),
   })
   .nullable()
   .describe("The facts the decision was read from; null once the run has ended");
@@ -4852,7 +4877,9 @@ server.registerTool(
     description:
       "Start an autopilot run: you (actor) work a scope ticket after ticket until the tracker's stop rules say stop. scope is `queue` (the whole pickup queue) or the ref of an epic, a parent or a milestone; a leaf or a resolved issue is refused with validation. Optional budget: max_tickets, until (ISO instant with a zone, or a duration from now: 90m, 2h, 1d), ceiling_percent (stop once a current rate-limit window on this machine reaches that % used; ceiling_account narrows it to one account). One live run per actor per scope: a second start is refused with `conflict` whose detail.runId names the existing run. A run over a milestone is a GOAL run (design/runs.md \"Goal mode\"): it gates the milestone to gate_owner (default VP) so it never closes unreviewed, may create up to goal_cap tickets itself (default 5: goal checks and follow-ups), and ends goal_met once every acceptance criterion is met. Runs are machine-local and never synchronized; the gate a goal run opens is an ordinary gate and replicates. Same payload as `staple run start --json`.",
     inputSchema: {
-      scope: z.string().describe("`queue`, or an epic / parent / milestone reference"),
+      scope: z.string().optional().describe("`queue`, or an epic / parent / milestone reference (including `<ws>:<ID>` for a cross-workspace milestone)"),
+      milestone: z.string().optional().describe("Alias for `scope` when targeting a local or cross-workspace milestone (`<ws>:<ID>` or `<ID>`)"),
+      started_by: z.string().optional().describe("The person starting the run (defaults to machine.humanName when configured)"),
       max_tickets: z.number().optional(),
       until: z.string().optional(),
       ceiling_percent: z.number().optional(),
@@ -4875,13 +4902,21 @@ server.registerTool(
     outputSchema: runShape,
     annotations: { title: "Start run", ...runWriteAnnotations, idempotentHint: false },
   },
-  ({ scope, max_tickets, until, ceiling_percent, ceiling_account, override_reason, gate_owner, goal_cap, instructions, actor, ws }) =>
-    run(() =>
-      storeFor(ws)
+  ({ scope, milestone, started_by, max_tickets, until, ceiling_percent, ceiling_account, override_reason, gate_owner, goal_cap, instructions, actor, ws }) =>
+    run(() => {
+      if (scope !== undefined && milestone !== undefined) {
+        throw new StapleError("validation", "Give scope or milestone, not both.");
+      }
+      const targetScope = scope ?? milestone;
+      if (targetScope === undefined) {
+        throw new StapleError("validation", "start_run needs scope (or milestone).");
+      }
+      return storeFor(ws)
         .runs()
         .start({
           actor: requireActor(actor),
-          scope,
+          scope: targetScope,
+          ...(started_by !== undefined ? { startedBy: started_by } : {}),
           maxTickets: max_tickets,
           until,
           ceilingPercent: ceiling_percent,
@@ -4890,8 +4925,8 @@ server.registerTool(
           goalChildCap: goal_cap,
           override: override_reason,
           instructions,
-        }),
-    ),
+        });
+    }),
 );
 
 server.registerTool(
@@ -5008,6 +5043,22 @@ server.registerTool(
         .optional()
         .describe("take only: instruction edits and inheritance changes in the run's scope since its last take (what run_status listed as pending); `instructions` already holds the new text for this ticket"),
       planSteps: planStepsField,
+      coordination: z
+        .object({
+          ref: z.string(),
+          milestoneTitle: z.string().nullable().optional(),
+          streamName: z.string().nullable().optional(),
+          speculative: z.array(z.object({ producerIdentifier: z.string(), sourceName: z.string(), revisionLabel: z.string().nullable(), commitSha: z.string().nullable() }).passthrough()).nullable().optional(),
+          overlaps: z.array(z.object({ otherRef: z.string(), otherAgent: z.string().nullable(), files: z.array(z.string()) })).nullable().optional(),
+          agreementRevoked: z.array(z.object({ producerIdentifier: z.string(), sourceName: z.string().nullable(), state: z.enum(["revoked", "cancelled"]), by: z.string().nullable(), reason: z.string().nullable() }).passthrough()).nullable().optional(),
+          releaseRequested: z.object({ by: z.string(), otherRef: z.string(), files: z.array(z.string()) }).nullable().optional(),
+        })
+        .optional()
+        .describe("take only, when any applies: working speculatively, other live tickets changing the same files, a contract revoked mid-claim, a release a person asked for"),
+      releaseRequested: z
+        .object({ otherIdentifier: z.string(), otherWorkspace: z.string(), files: z.array(z.string()), by: z.string(), at: z.string(), message: z.string() })
+        .optional()
+        .describe("take only: a person deferred this ticket for an overlap; checkpoint and release it at your next handoff, the run will not hand it back"),
     },
     annotations: { title: "Continue run", ...runWriteAnnotations, idempotentHint: false },
   },

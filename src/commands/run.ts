@@ -17,6 +17,7 @@
  * formatted by the top-level catch in cli.ts like every other command's.
  */
 import { parseArgs } from "node:util";
+import { renderCoordinationBrief } from "../core/coordination/brief-lines.js";
 import { readInputFile } from "../core/input-file.js";
 import { type InstructionChange, type RunInstruction, renderInstructions, runInstructionKey } from "../core/instructions.js";
 import { type ContinueAnswer, type Run, type RunGoalReport, type RunStatus, RUN_TICKET_OUTCOMES, type RunTicketOutcome, scopeLabel } from "../core/run-store.js";
@@ -28,9 +29,10 @@ const USAGE = "Use: start, status, stop, pause, resume, continue, drive, hook (s
 const HELP = `staple run — autopilot runs: one agent working a scope ticket after ticket
 until a stop rule, run by the tracker, says otherwise.
 
-  run start --scope <queue|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
+  run start (--scope <queue|ref> | --milestone <ref>) [--started-by W] [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
               start a run over the whole queue, an epic or parent (<ref>), or a
-              milestone. N caps the distinct tickets it takes (a retry is not
+              milestone (--milestone <ref> accepts a local or cross-workspace ref
+              such as exercises-api:EXE-512; non-owner workspaces run as milestone-ref). N caps the distinct tickets it takes (a retry is not
               another); T is an ISO instant with a zone or a duration from now
               (90m, 2h, 1d); P stops it once a current rate-limit window on this
               machine reaches P% used (staple budget), over every account or only
@@ -169,7 +171,7 @@ function budgetText(run: Run): string {
 
 function printRun(run: Run): void {
   console.log(`run ${run.id}  ${run.state}  ${run.actor} over ${scopeLabel(run.scope)}`);
-  console.log(`  started ${run.startedAt} · ${budgetText(run)} · ${run.counts.done} done, ${run.counts.failed} failed, ${run.counts.open} open`);
+  console.log(`  started ${run.startedAt}${run.startedBy ? ` by ${run.startedBy}` : ""} · ${budgetText(run)} · ${run.counts.done} done, ${run.counts.failed} failed, ${run.counts.open} open`);
   if (run.override) console.log(`  steps over the plan: ${run.override}`);
   if (run.instructions.length > 0) console.log(`  instructions: ${run.instructions.map((entry) => entry.key).join(", ")} (this run's own)`);
   if (run.goal) {
@@ -227,6 +229,8 @@ export function runRunCommand(rest: string[]): void {
       help: { type: "boolean", short: "h" },
       actor: { type: "string" },
       scope: { type: "string" },
+      milestone: { type: "string" },
+      "started-by": { type: "string" },
       "max-tickets": { type: "string" },
       until: { type: "string" },
       ceiling: { type: "string" },
@@ -261,13 +265,21 @@ export function runRunCommand(rest: string[]): void {
   if (sub !== "start" && values.override !== undefined) {
     throw new StapleError("validation", `--override applies to "run start" only, not "run ${sub}".`);
   }
+  if (sub !== "start" && (values.milestone !== undefined || values["started-by"] !== undefined)) {
+    throw new StapleError("validation", `--milestone and --started-by apply to "run start" only, not "run ${sub}".`);
+  }
   const runs = resolveWorkspace({ db: values.db, ws: values.ws }).store.runs();
 
   if (sub === "start") {
-    if (values.scope === undefined) throw new StapleError("validation", "run start needs --scope: queue, or the reference of an epic, a parent or a milestone.");
+    if (values.scope !== undefined && values.milestone !== undefined) {
+      throw new StapleError("validation", "Give --scope or --milestone, not both.");
+    }
+    const scope = values.scope ?? values.milestone;
+    if (scope === undefined) throw new StapleError("validation", "run start needs --scope (or --milestone): queue, or the reference of an epic, a parent or a milestone.");
     const run = runs.start({
       actor,
-      scope: values.scope,
+      scope,
+      ...(values["started-by"] !== undefined ? { startedBy: values["started-by"] } : {}),
       maxTickets: positiveInteger(values["max-tickets"], "--max-tickets"),
       until: values.until,
       ceilingPercent: percentOption(values.ceiling, "--ceiling"),
@@ -330,6 +342,11 @@ function printAnswer(answer: ContinueAnswer): void {
   }
   if (answer.action === "take") {
     console.log(`take     ${answer.ref} ${answer.title}\n  ${answer.why}`);
+    if (answer.releaseRequested) console.log(`  release requested: ${answer.releaseRequested.message}`);
+    if (answer.coordination) {
+      const note = renderCoordinationBrief(answer.coordination);
+      if (note) console.log(note.split("\n").map((row) => (row === "" ? row : `  ${row}`)).join("\n"));
+    }
     for (const change of answer.instructionsChanged) console.log(`  ${instructionChangeLine(change)}`);
     if (answer.instructions.length > 0) {
       console.log("  instructions (follow these while you work it):");

@@ -923,7 +923,11 @@ export class RunStore {
       const hold = row.eligibility === "eligible" ? startHold(row.issueId) : null;
       if (hold !== null) waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: hold.eligibility, reason: hold.reason });
       else if (row.eligibility === "eligible" || held) workable.push({ issueId: row.issueId, identifier: row.identifier, held });
-      else waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: row.eligibility, reason: row.reason });
+      else {
+        const coord = row.detail?.coordination;
+        const eligibility = coord?.deferred ? "deferred" : coord?.overlap?.held ? "overlap_hold" : row.eligibility;
+        waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility, reason: row.reason });
+      }
     }
 
     const unresolved = (this.store.stmt("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, pickup_hold, unblock_owner, unblock_action FROM issues ORDER BY identifier")

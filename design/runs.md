@@ -244,7 +244,7 @@ headless CLI can drive. Code: `src/core/run-driver.ts` (loop, provider table),
 file); CLI: `src/commands/run-drive.ts`.
 
 ```
-staple run drive [--run <id> | --scope <queue|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
+staple run drive [--run <id> | (--scope <queue|ref> | --milestone <ref>) [--started-by W] [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
                  [--gate-owner W] [--goal-cap N]]
                  --agent <claude|codex|custom> [--command "<template>"] [--model M] [--full-access]
                  [--finish in_review|done] [--ticket-timeout D] [--retry-after S]

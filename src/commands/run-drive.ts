@@ -29,7 +29,7 @@ import { percentOption, positiveInteger } from "./run.js";
 
 export const DRIVE_HELP = `staple run drive — work a run headless: a FRESH agent session per ticket.
 
-  run drive [--run <id> | --scope <queue|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
+  run drive [--run <id> | (--scope <queue|ref> | --milestone <ref>) [--started-by W] [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
             [--gate-owner W] [--goal-cap N]] --agent <${[...Object.keys(DRIVE_PROVIDERS), "custom"].join("|")}> [--command "<template>"] [--model M]
             [--full-access] [--finish in_review|done] [--ticket-timeout D] [--retry-after S] [--poll S]
             [--instructions F] [--cwd DIR] [--forget-stale-session] [--dry-run] [--json]
@@ -125,6 +125,8 @@ export function runDriveCommand(rest: string[]): void {
       actor: { type: "string" },
       run: { type: "string" },
       scope: { type: "string" },
+      milestone: { type: "string" },
+      "started-by": { type: "string" },
       "max-tickets": { type: "string" },
       until: { type: "string" },
       ceiling: { type: "string" },
@@ -152,10 +154,14 @@ export function runDriveCommand(rest: string[]): void {
   if (values.agent === undefined) throw new StapleError("validation", `run drive needs --agent: ${[...Object.keys(DRIVE_PROVIDERS), "custom"].join(", ")}.`);
   const finish = (values.finish ?? "in_review") as DriveFinish;
   if (finish !== "in_review" && finish !== "done") throw new StapleError("validation", `--finish is in_review or done; got "${values.finish}".`);
-  if (values.run !== undefined && values.scope !== undefined) throw new StapleError("validation", "Give --run <id> to drive a run, or --scope to start one, not both.");
-  const startOptions = ["max-tickets", "until", "ceiling", "ceiling-account", "gate-owner", "goal-cap"] as const;
-  if (values.scope === undefined && startOptions.some((flag) => values[flag] !== undefined)) {
-    throw new StapleError("validation", "--max-tickets, --until, --ceiling, --gate-owner and --goal-cap start a run; they need --scope.");
+  if (values.scope !== undefined && values.milestone !== undefined) {
+    throw new StapleError("validation", "Give --scope or --milestone, not both.");
+  }
+  const scopeArg = values.scope ?? values.milestone;
+  if (values.run !== undefined && scopeArg !== undefined) throw new StapleError("validation", "Give --run <id> to drive a run, or --scope/--milestone to start one, not both.");
+  const startOptions = ["max-tickets", "until", "ceiling", "ceiling-account", "gate-owner", "goal-cap", "started-by"] as const;
+  if (scopeArg === undefined && startOptions.some((flag) => values[flag] !== undefined)) {
+    throw new StapleError("validation", "--max-tickets, --until, --ceiling, --gate-owner, --goal-cap and --started-by start a run; they need --scope or --milestone.");
   }
   const timeout = duration(values["ticket-timeout"], "--ticket-timeout");
   const retryAfter = seconds(values["retry-after"], "--retry-after");
@@ -165,8 +171,8 @@ export function runDriveCommand(rest: string[]): void {
   if (poll <= 0) throw new StapleError("validation", `--poll takes a number of seconds above 0; got "${values.poll}".`);
   const instructionFile = values.instructions === undefined ? null : readInputFile(values.instructions, "--instructions", "utf8");
   // A run this drive starts keeps the file as its own instructions; an attached drive only briefs with it.
-  const runInstructions = values.scope !== undefined && instructionFile !== null ? [{ key: runInstructionKey(values.instructions!), body: instructionFile }] : [];
-  const instructions = values.scope !== undefined ? null : instructionFile;
+  const runInstructions = scopeArg !== undefined && instructionFile !== null ? [{ key: runInstructionKey(values.instructions!), body: instructionFile }] : [];
+  const instructions = scopeArg !== undefined ? null : instructionFile;
   const command = values.command ?? null;
   // Refuse a bad provider or template before a run is started or a ticket claimed.
   const probe = Object.fromEntries(PLACEHOLDERS.map((name) => [name, `{${name}}`])) as Parameters<typeof sessionCommand>[2];
@@ -186,13 +192,14 @@ export function runDriveCommand(rest: string[]): void {
   }));
   const parallel = workers.length > 1;
 
-  // What --scope starts, read once: the dry run previews exactly this and refuses what start refuses.
+  // What --scope/--milestone starts, read once: the dry run previews exactly this and refuses what start refuses.
   const startInput =
-    values.scope === undefined
+    scopeArg === undefined
       ? null
       : {
           actor,
-          scope: values.scope,
+          scope: scopeArg,
+          ...(values["started-by"] !== undefined ? { startedBy: values["started-by"] } : {}),
           parallel,
           maxTickets: positiveInteger(values["max-tickets"], "--max-tickets"),
           until: values.until,
@@ -337,14 +344,14 @@ export function runDriveCommand(rest: string[]): void {
   function dryRun(): void {
     // First, as start would: a bad option, or a live run of the actor's over the scope, is refused.
     const preview = startInput === null ? null : runs.previewStart(startInput);
-    const existing = values.scope === undefined ? (values.run !== undefined ? runs.get(values.run) : runs.liveRunOf(actor)) : null;
+    const existing = scopeArg === undefined ? (values.run !== undefined ? runs.get(values.run) : runs.liveRunOf(actor)) : null;
     let next: { ref: string; title: string; issueId: string } | null = null;
     if (existing !== null) {
       const facts = runs.status(existing.id).facts;
       const pick = facts?.workable[0];
       if (pick) next = { ref: pick.identifier, title: store.getIssue(pick.issueId).title, issueId: pick.issueId };
     } else {
-      const row = store.queue().effectiveQueue({ actor, scope: values.scope === "queue" ? null : values.scope, pickup: store.members() }).next;
+      const row = store.queue().effectiveQueue({ actor, scope: scopeArg === "queue" ? null : scopeArg, pickup: store.members() }).next;
       if (row) next = { ref: row.identifier, title: row.title, issueId: row.issueId };
     }
     const runId = existing?.id ?? "<new run>";
@@ -402,6 +409,10 @@ function printEvent(event: DriveEvent): void {
       return console.log(`session  pid ${event.pid}: ${event.command.length > 160 ? `${event.command.slice(0, 157)}...` : event.command}\n         stdout ${event.stdout}\n         stderr ${event.stderr}`);
     case "attempt_heartbeat_failed":
       return console.error(`warning  ${event.ref}: the attempt heartbeat failed, the session goes on: ${event.message}`);
+    case "overlap_warning":
+      return console.error(`warning  ${event.ref}: overlaps ${event.overlaps.map((o) => `${o.otherRef} (${o.files.join(", ")})`).join("; ")}`);
+    case "release_requested":
+      return console.error(`warning  ${event.ref}: ${event.message}`);
     case "session_ended": {
       const how = event.ended === "exited" ? `exited ${event.exitCode ?? event.signal}` : event.ended;
       return console.log(`ended    ${event.ref} ${how} after ${event.seconds}s${event.outcome ? ` -> ${event.outcome}: ${event.reason}` : " -> the tracker reads the outcome"}`);
