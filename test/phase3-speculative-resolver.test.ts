@@ -226,7 +226,7 @@ describe("what the agent is told", () => {
       "Its contract is no longer agreed. lee revoked the agreement on SDK (LIB-3). Your claim stays intact; check with the team before finishing or release at your next handoff.");
     expect(renderCoordinationBrief({ ...ctx, releaseRequested: { by: "vp", otherRef: "APP-9", files: ["src/api.ts", "src/db.ts"] } })).toBe(
       "Deferred. vp deferred APP-7 because it overlaps APP-9 on src/api.ts and src/db.ts. "
-      + "Checkpoint your current work and release APP-7 at your next handoff; it will be held until APP-9 is done.");
+      + "Record a handoff and release APP-7 at your next handoff; it will be held until APP-9 is done.");
   });
 
   it("puts the most pressing block first and says nothing when nothing applies", () => {

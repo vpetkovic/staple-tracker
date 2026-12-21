@@ -87,7 +87,7 @@ export function coordinationGuidanceSections(ctx: CoordinationBriefContext): Coo
   if (release) {
     sections.push({ kind: "release_requested", lines: [
       `Deferred. ${release.by} deferred ${ctx.ref} because it overlaps ${release.otherRef} on ${listWords(release.files)}. `
-      + `Checkpoint your current work and release ${ctx.ref} at your next handoff; it will be held until ${release.otherRef} is done.`,
+      + `Record a handoff and release ${ctx.ref} at your next handoff; it will be held until ${release.otherRef} is done.`,
     ] });
   }
   const revoked = ctx.agreementRevoked ?? [];
