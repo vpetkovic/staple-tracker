@@ -1,6 +1,8 @@
-import { overlapFeedback, type OverlapFeedback } from "./coordination/overlap.js";
+import { coordinationGuidanceLines } from "./coordination/brief-lines.js";
+import { foreignTicket } from "./workspace-tickets.js";
+import { activeDeferralFor, detectObservedOverlaps, overlapFeedback, predictOverlap, recordOverlapDecision, releaseRequestedFor, type OverlapFeedback } from "./coordination/overlap.js";
 import { startGateSql } from "./coordination/gates.js";
-import { crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
+import { agentCoordination, crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { blockerFacts } from "./cloud/coordination.js";
@@ -38,6 +40,7 @@ import {
   childrenCompleteDedupKey,
   newId,
   parseIdentifier,
+  ticketPrefix,
 } from "./ids.js";
 import {
   CHECKOUT_EXPECTED_CATEGORY_ORDER,
@@ -131,7 +134,7 @@ import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
 import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
-import { QueueStore } from "./queue-store.js";
+import { QueueStore, pickupFeedback, type PickupFeedback } from "./queue-store.js";
 import { normalizePaths } from "./ticket-paths.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
@@ -8141,6 +8144,33 @@ export class WorkspaceStore {
     };
   }
 
+  /** The agent sees the same coordination messages on the CLI and in get_task. */
+  agentContextCoordination(issue: Issue) {
+    const result = agentCoordination(this, issue);
+    const observed = detectObservedOverlaps(this, issue);
+    const releaseRequested = releaseRequestedFor(this, issue.id, { observed });
+    const overlaps = observed.overlaps;
+    if (!releaseRequested && !overlaps.length) return result;
+    const guidanceLines = coordinationGuidanceLines({
+      ref: issue.identifier, speculative: result.coordination?.speculative, agreementRevoked: result.coordination?.agreementRevoked,
+      overlaps: overlaps.map(({ other, files }) => ({ otherRef: other.identifier, otherAgent: other.checkoutAgent, files })),
+      releaseRequested: releaseRequested && { ...releaseRequested, otherRef: releaseRequested.otherIdentifier },
+    });
+    return { ...result, coordination: { ...result.coordination, ...(overlaps.length ? { overlaps } : {}),
+      ...(releaseRequested ? { releaseRequested } : {}), guidanceLines } };
+  }
+
+  decideOverlap(ref: string, otherRef: string, files: string[], decision: "defer" | "proceed",
+    actor: string, person?: PersonDecision) {
+    const prefix = ticketPrefix(otherRef);
+    const other = prefix && prefix !== this.prefix ? foreignTicket(prefix, otherRef, "link") : null;
+    const issueId = this.requireTarget(ref).id;
+    const ticket = other ?? this.requireTarget(otherRef);
+    return recordOverlapDecision(this, { issueId, files, decision, actor, person,
+      otherRepositoryId: other?.repositoryId ?? readStoredRepositoryId(this.db) ?? "local:" + this.slug,
+      otherIssueId: "issueId" in ticket ? ticket.issueId : ticket.id, otherIdentifier: ticket.identifier });
+  }
+
   /**
    * Atomic claim: wins iff status is in expectedStatuses
    * AND no unresolved blockers — otherwise a conflict that callers must treat
@@ -8163,8 +8193,8 @@ export class WorkspaceStore {
      * explicit list are validated against the workspace's own vocabulary.
      */
     expectedStatuses?: readonly IssueStatus[],
-    opts: { stealIfIdleSeconds?: number; overrideReason?: string; attempt?: AttemptOptions } = {},
-  ): Issue {
+    opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions } = {},
+  ): Issue & PickupFeedback {
     if (!agent?.trim()) throw new StapleError("validation", "agent is required for checkout");
     assertAttemptOptions(opts.attempt);
     if (opts.attempt?.outcome !== undefined) {
@@ -8176,7 +8206,8 @@ export class WorkspaceStore {
      * the reason is mandatory exactly as it is for `request-changes`, so an
      * override can never be triggered by adding one boolean to a script.
      */
-    const overrideReason = opts.overrideReason === undefined ? undefined : opts.overrideReason.trim();
+    const overrideReason = opts.override === false ? undefined
+      : opts.overrideReason?.trim() ?? (opts.override ? "" : undefined);
     if (overrideReason !== undefined && overrideReason.length === 0) {
       throw new StapleError(
         "validation",
@@ -8200,7 +8231,10 @@ export class WorkspaceStore {
       if (this.isActiveStatus(row.status) && row.checkout_agent === agent) {
         // crash-recovery re-claim: the open attempt stays open, or a new one resumes an ended one
         this.attempts().reclaimed(row, agent, opts.attempt);
-        return this.toIssue(row);
+        const issue = this.toIssue(row);
+        const { coordination } = agentCoordination(this, issue);
+        const { overlapWarnings } = overlapFeedback(this, issue.id);
+        return { ...issue, ...pickupFeedback(issue.identifier, coordination?.speculative, overlapWarnings ?? []) };
       }
       /**
        * A milestone is a container, a plan's horizon included: the queue expands it to its open
@@ -8276,6 +8310,26 @@ export class WorkspaceStore {
           },
         );
       }
+      // Check inside the claiming transaction. A stale takeover is also a new start,
+      // while resuming one's own claim above remains possible after a late overlap.
+      const starting = freshClaim || (row.checkout_agent !== null && stealIfIdleSeconds !== undefined);
+      const deferral = starting ? activeDeferralFor(this, row.id) : null;
+      if (deferral && overrideReason === undefined) {
+        throw new StapleError("conflict", row.identifier + " is deferred for " + deferral.otherIdentifier + ".",
+          { reason: "overlap_deferred", deferral });
+      }
+      const prediction = starting ? predictOverlap(this, this.toIssue(row)) : null;
+      if (prediction?.held && overrideReason === undefined) {
+        throw new StapleError("conflict", row.identifier + " overlaps " + prediction.overlaps.map(pair => pair.other.identifier).join(", ")
+          + '. Ask a person before taking it with --override -m "<why>".',
+          { code: "overlap_hold", reason: "overlap_hold", overlaps: prediction.overlaps, policy: "hold" });
+      }
+      // An ordinary first claim in a workspace without coordination retains its
+      // historical payload. Once there is work to compare, say when we could not.
+      const skipped = prediction?.predictionSkipped && (dependencies.hasTypedGates || this.labFlagState("coordination").effective
+        || prediction.policy === "hold" || this.stmt("SELECT 1 FROM issues WHERE checkout_agent IS NOT NULL LIMIT 1").get())
+        ? prediction.predictionSkipped : null;
+      const feedback = pickupFeedback(row.identifier, dependencies.speculative.get(row.id), prediction?.overlaps ?? [], skipped);
       /**
        * THE ORDER GUARD (STA-168), and its position is the whole design, exactly
        * as the gate guard's above is:
@@ -8321,6 +8375,11 @@ export class WorkspaceStore {
        */
       const emitOverride = (): void => {
         if (overrideReason === undefined) return;
+        if (deferral || prediction?.held) {
+          this.emitEvent({ kind: "overlap_overridden", actor: agent, issueId: row.id,
+            payload: { identifier: row.identifier, reason: overrideReason, deferral, overlaps: prediction?.overlaps ?? [] } });
+          if (!contracts && !crossHeld.length && !order?.expected.length) return;
+        }
         if (contracts) {
           this.emitEvent({ kind: "contract_overridden", actor: agent, issueId: row.id,
             payload: { identifier: row.identifier, contracts, reason: overrideReason } });
@@ -8467,7 +8526,7 @@ export class WorkspaceStore {
                 // agent; if the epic went quiet in the meantime it must light up
                 // again, attributed to whoever took over.
                 this.recomputeAncestorStatuses(stolen, agent);
-                return this.toIssue(stolen);
+                return { ...this.toIssue(stolen), ...feedback };
               }
             }
             // Too fresh to steal, or we lost the race — refuse against whatever
@@ -8531,7 +8590,7 @@ export class WorkspaceStore {
       // status = 'in_progress' directly. Hooking only `updateIssue` would have
       // missed the common case entirely.
       this.recomputeAncestorStatuses(claimed, agent);
-      return this.toIssue(claimed);
+      return { ...this.toIssue(claimed), ...feedback };
     });
   }
 
@@ -9373,7 +9432,7 @@ export class WorkspaceStore {
       : { items: this.listIssues(filters), hasMore: false };
     const ids = items.map((i) => i.id);
     const blockersByIssue = this.unresolvedBlockersFor(ids);
-    const { contracts, crossBlockers } = resolveGates(this);
+    const { contracts, crossBlockers, speculative } = resolveGates(this);
     const queuedByIssue = this.queuedByFor(ids);
     const gatesByIssue = this.gateFor(ids);
     /**
@@ -9395,7 +9454,7 @@ export class WorkspaceStore {
      * instead of the parent sinking to the bottom.
      */
     // Read once and handed to the resolver, so the BLOCKED bucket and the effective order agree.
-    const effective = this.queue().effectiveQueue({ actor: assignee ?? null, crossBlockers, contracts });
+    const effective = this.queue().effectiveQueue({ actor: assignee ?? null, crossBlockers, contracts, speculative });
     const effectiveByIssue = new Map(effective.rows.map((row) => [row.issueId, row]));
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
@@ -9447,7 +9506,7 @@ export class WorkspaceStore {
        */
       const category = this.categoryOf(issue.status);
       if (entry.queuedBy || category === "gated") queued.push(entry);
-      else if (issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
+      else if (row?.eligibility === "blocked" || issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
       else ready.push(entry);
     }
     // Stable by construction: equal ranks fall back to the index `issuesQuery`

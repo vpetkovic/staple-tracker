@@ -343,7 +343,7 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 112 tools with these annotations and output schemas", async () => {
+  it("exposes exactly these 114 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -968,6 +968,16 @@ describe("tool inventory", () => {
         hasOutputSchema: true,
       },
       {
+        name: "overlaps",
+        annotations: { title: "List overlaps", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "overlap_decide",
+        annotations: { title: "Decide overlap", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
         name: "next_task",
         annotations: { title: "Next task", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
@@ -1288,7 +1298,7 @@ describe("tool inventory", () => {
     ]);
   });
 
-  it("marks exactly the forty-three read tools readOnlyHint: true", async () => {
+  it("marks exactly the read tools readOnlyHint: true", async () => {
     const tools = await harness.listTools();
     const readOnly = tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name);
     expect(readOnly).toEqual([
@@ -1328,6 +1338,7 @@ describe("tool inventory", () => {
       // R2c (STA-168): reading the plan, and asking what to take next, write
       // nothing — `next_task` resolves the order, it does not claim anything.
       "list_queue",
+      "overlaps",
       "next_task",
       // Autopilot runs: reading a run and its stop decision ends nothing.
       "run_status",
@@ -2269,6 +2280,8 @@ describe("tool response shapes (31/31)", () => {
       // STA-168: the seven queue tools are pinned in test/queue-surfaces.test.ts,
       // against the CLI and HTTP projections of the same shape.
       "list_queue",
+      "overlaps",
+      "overlap_decide",
       "next_task",
       "enqueue_task",
       "dequeue_task",

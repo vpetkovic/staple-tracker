@@ -472,7 +472,7 @@ describe("personRule", () => {
     const kinds = ATTENTION_KINDS.map((spec) => spec.kind);
     expect(new Set(kinds).size).toBe(kinds.length);
     // DESIGN-SPEC §9.7: approvals, then a source that moved and a revoked agreement, then blockers.
-    expect(kinds.slice(0, 6)).toEqual(["external_issue", "gate_pending", "gate_resubmitted", "behind_source", "agreement_revoked", "person_blocked"]);
+    expect(kinds.slice(0, 7)).toEqual(["external_issue", "gate_pending", "gate_resubmitted", "behind_source", "agreement_revoked", "overlap", "person_blocked"]);
 
   });
 });

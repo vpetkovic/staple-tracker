@@ -43,6 +43,9 @@
  * person dismisses it. A dismissal is an `attention_dismissed` event naming the row's key, a
  * local fact like the `cross_blockers_resolved` event it answers.
  */
+import { listWorkspaceOverlaps, type OverlapTicket } from "./coordination/overlap.js";
+import { withHub } from "./hub-read.js";
+import { readRegistered } from "./workspace-tickets.js";
 import { holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { listWords, revisionKey, sourceName, standingFromMemory, type EdgeStanding, type PillState, type Standing } from "./coordination/standing.js";
 import { pendingReports, type IncomingReport } from "./integrations/issue-inbox.js";
@@ -74,7 +77,7 @@ export const ATTENTION_DISMISSED_EVENT = "attention_dismissed";
 /** Who a stop was recorded by when `staple run drive` itself stopped the run (not a person). */
 const DRIVER_ACTOR = "staple run drive";
 
-export type AttentionVerb = "review" | "open" | "unblock" | "inspect" | "resolve" | "assess";
+export type AttentionVerb = "review" | "open" | "unblock" | "inspect" | "resolve" | "assess" | "view_run";
 
 /** The one thing a person does with a row: what it is called, and the command that does it. */
 export interface AttentionAction {
@@ -85,6 +88,10 @@ export interface AttentionAction {
 
 export interface AttentionRow {
   incoming?: IncomingReport;
+  meta?: {
+    pairKey: string; issueId: string; otherRepositoryId: string; otherIssueId: string;
+    otherIdentifier: string; files: string[]; runId?: string;
+  };
   /** Stable across reads: `<workspace>/<kind>/<id>`. What a dismissal and a notification key on. */
   key: string;
   workspace: string;
@@ -345,6 +352,12 @@ export const ATTENTION_KINDS = [
     label: "Agreement revoked",
     dismissible: false,
     collect: (context) => revokedRows(context),
+  },
+  {
+    kind: "overlap",
+    label: "Overlap",
+    dismissible: true,
+    collect: overlapRows,
   },
   {
     kind: "person_blocked",
@@ -688,7 +701,7 @@ export function revokedDetail(children: readonly AttentionChild[], cancelled: bo
     ...(cancelled ? ["Its ticket was cancelled"] : []),
     ...(claimed.length ? [`${listWords(claimed)} ${claimed.length === 1 ? "keeps its claim" : "keep their claims"}`] : []),
     ...(waiting.length ? [`${listWords(waiting)} ${waiting.length === 1 ? "waits" : "wait"} again`] : []),
-  ].join(". ");
+  ].join(". ") + ".";
 }
 
 /**
@@ -749,6 +762,48 @@ function revokedRows(context: AttentionContext): RowDraft[] {
   });
 }
 
+/** Orient a pair the same way from either workspace. The scan deliberately
+ * carries no claim timestamps, so look up only the participating foreign claims. */
+function overlapRows(context: AttentionContext): RowDraft[] {
+  const { store, home, dismissed } = context;
+  const pairs = listWorkspaceOverlaps(store, { home }).overlaps.filter(pair =>
+    (pair.issue.workspace === store.slug || pair.other.workspace === store.slug) && !dismissed.has("overlap/" + pair.pairKey));
+  if (!pairs.length) return [];
+  const times = new Map(context.issues.map(issue => [issue.id, issue.checkoutAt]));
+  const foreign = new Map<string, Set<string>>();
+  for (const pair of pairs) for (const ticket of [pair.issue, pair.other]) {
+    if (ticket.workspace === store.slug) continue;
+    const ids = foreign.get(ticket.repositoryId) ?? new Set<string>();
+    ids.add(ticket.issueId);
+    foreign.set(ticket.repositoryId, ids);
+  }
+  if (foreign.size) withHub(home, undefined, hub => {
+    for (const [repository, ids] of foreign) readRegistered(hub, "repository_id", repository, db => {
+      const rows = db.prepare("SELECT id, checkout_at FROM issues WHERE id IN (SELECT value FROM json_each(?))")
+        .all(JSON.stringify([...ids])) as Array<{ id: string; checkout_at: string | null }>;
+      for (const row of rows) times.set(row.id, row.checkout_at);
+    }, { home });
+  });
+  const live = new Map<string, string>();
+  for (const run of allRuns(context)) if (LIVE_RUN_STATES.includes(run.state)) {
+    for (const ticket of run.tickets) if (!ticket.outcome) live.set(ticket.issueId, run.id);
+  }
+  const order = (ticket: OverlapTicket) => [times.get(ticket.issueId) ?? "", ticket.identifier, ticket.issueId].join("/");
+  return pairs.map(({ issue, other, files, pairKey }) => {
+    const [first, second] = order(issue) < order(other) ? [issue, other] : [other, issue];
+    const runId = live.get(second.issueId) ?? live.get(first.issueId);
+    return {
+      id: pairKey, group: "overlap:" + pairKey, ref: second.identifier, runId,
+      title: first.identifier + " and " + second.identifier + (files.length === 1 ? " change the same file" : " change " + files.length + " files"),
+      detail: files.join(", "), since: times.get(second.issueId) ?? context.now,
+      action: runId ? { verb: "view_run", label: "View run", command: "staple run status " + runId + " " + ws(context) }
+        : { verb: "open", label: "Open", command: "staple show " + second.identifier + " --ws " + second.workspace },
+      meta: { pairKey, issueId: second.issueId, otherRepositoryId: first.repositoryId, otherIssueId: first.issueId,
+        otherIdentifier: first.identifier, files, ...(runId ? { runId } : {}) },
+    };
+  });
+}
+
 /**
  * Rows of different workspaces that share a group are one fact: merge them into the first, its
  * children the union, so All workspaces shows and notifies it once.
@@ -763,6 +818,11 @@ export function mergeAttentionGroups(rows: readonly AttentionRow[]): AttentionRo
       const copy = { ...row, children: [...row.children ?? []] };
       merged.set(row.group, copy);
       out.push(copy);
+      continue;
+    }
+    if (row.kind === "overlap") {
+      // Keep the copy with the actionable run when only one workspace has it.
+      if (row.runId && !first.runId) Object.assign(first, row);
       continue;
     }
     const held = new Set(first.children!.map(child => `${child.workspace}/${child.issueId}`));

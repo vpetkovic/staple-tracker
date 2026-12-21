@@ -10,7 +10,9 @@ import { configuredHumanName } from "./mcp-view-actions.js";
  * Ships as the `staple` bin of the `staple-cli` npm package (`npx staple-cli`);
  * contributors run it from source with `npm run staple -- <command> [...args]`.
  */
-import { agentCoordination, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./core/coordination/resolver.js";
+import { listWorkspaceOverlaps, overlapFeedback, type OverlapFeedback } from "./core/coordination/overlap.js";
+import type { PickupFeedback } from "./core/queue-store.js";
+import { describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./core/coordination/resolver.js";
 import { parseArgs } from "node:util";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readStdinToEnd } from "./onboarding/prompts.js";
@@ -27,7 +29,7 @@ import { attemptLine } from "./commands/attempts.js";
 import { planLines } from "./commands/compare.js";
 import type { AttemptOptions } from "./core/telemetry/attempts.js";
 import { checksPhrase, subtreePullRequests, subtreePullRequestsField } from "./core/subtree-pull-requests.js";
-import { ticketBranch } from "./core/ticket-branch.js";
+import { setTicketBranch, ticketBranch } from "./core/ticket-branch.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
 import { assertFeatureGate, featureGate } from "./core/labs-gates.js";
 import { CLI_COMMAND_TRIGGERS, runCommandTrigger } from "./core/cloud/auto-triggers.js";
@@ -645,16 +647,54 @@ async function completeWithHub(
   actor: string = agentName(),
   attempt?: AttemptOptions,
   behindReason?: string,
+  paths?: string[],
 ) {
   const completion = await checkCompletion(store, ref, status, behindReason);
   const updated = store.updateIssue(
     ref,
-    { status, comment, ...completion, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
+    { status, comment, paths, ...completion, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
     actor,
     attempt,
   );
   notifyHubResolvedSafe(store.slug, updated.identifier);
   return updated;
+}
+
+function pathList(values: string[] | undefined): string[] | undefined {
+  return values?.flatMap(value => value.split(",")).map(path => path.trim()).filter(Boolean);
+}
+
+function printPickup(feedback: PickupFeedback): void {
+  for (const line of feedback.coordination?.guidanceLines ?? []) console.log(line);
+  if (feedback.predictionSkipped) console.log("Overlap prediction skipped. No declared paths, branch or worklog files.");
+}
+
+function printOverlapFeedback(feedback: Partial<OverlapFeedback>): void {
+  for (const { other, files } of feedback.overlapWarnings ?? []) {
+    console.log("Overlap with " + other.identifier + " in " + other.workspace + " · " + files.join(", "));
+  }
+  if (feedback.releaseRequested) console.log(feedback.releaseRequested.message);
+}
+
+// Checkpoint and attempt already emit the store's complete JSON response. For
+// their text-only summaries add the advisory after the command has succeeded.
+function progressAdvisory(rest: string[], attempt = false): void {
+  if (jsonMode || asksForHelp(rest)) return;
+  try {
+    // Also accept flags before the reference, including --ws and --db.
+    const positionals: string[] = [];
+    for (let index = 0; index < rest.length; index++) {
+      const arg = rest[index]!;
+      if (arg === "--") { positionals.push(...rest.slice(index + 1)); break; }
+      if (!arg.startsWith("-")) positionals.push(arg);
+      else if (!arg.includes("=") && arg !== "--ack-renumber") index++;
+    }
+    if (attempt && positionals[0] !== "heartbeat") return;
+    const ref = positionals[attempt ? 1 : 0];
+    if (!ref) return;
+    const { store } = getStore(workspaceFlags(rest));
+    printOverlapFeedback(overlapFeedback(store, ref));
+  } catch { /* Reporting must never turn a completed write into a failure. */ }
 }
 
 /** A holder's worklog reminder, for a progress write that printed prose: on stderr, beside the answer. */
@@ -1153,7 +1193,7 @@ Cloud (optional, off until you turn it on — see staple cloud --help)
               the confirmation, and never touches your local database
 
 Tasks
-  new <title> [-d text] [-p prio] [--parent REF] [--assignee A]
+  create|new <title> [--paths p1,p2] [-d text] [-p prio] [--parent REF] [--assignee A]
               [--blocked-by R1,R2] [--status S] [--criteria "a;b"]
               [--found-in REF [--blocks [SCOPE]]]  file a review finding: record the
               ticket it was found in; --blocks makes it a blocker of that ticket, or of
@@ -1214,11 +1254,13 @@ Flow
               --override takes a row out of turn under queue.policy = strict, or
               steps over a cross-repository blocker (staple link), and records
               who did it and why (the reason is mandatory). It never bypasses a
-              local blocker, a gate or a live claim
+              local blocker, a gate or a live claim. A predicted overlap under
+              queue.overlapPolicy = hold also exits 10 (detail.code overlap_hold)
+              and needs a person to authorize --override -m <why>
   done <ref> [--agent A] [-m comment] [--behind-reason <why>]
               complete and notify dependents. When behind a source, explain why
               with --behind-reason or use the -m comment as the reason
-  update <ref> --status <status> [--behind-reason <why>]
+  update <ref> [--paths p1,p2] [--status <status>] [--behind-reason <why>]
   cancel <ref> [--agent A] [-m comment]
   status <ref> <status> [--agent A] [--estimate <dur>|--no-estimate]
               any status, guards enforced; --estimate/--no-estimate re-record
@@ -1469,6 +1511,9 @@ The pickup queue
               queued container's expansion indented under it and a "-> n" cue giving
               each leaf's EFFECTIVE position; --effective prints effective order with
               its eligibility column; --all keeps resolved entries visible
+  overlaps [--json]                     live shared files, decisions and unchecked branches
+  overlap defer|proceed <ref> --with <otherRef> --files p1,p2 --person
+  next [--scope <ref>]                  same as queue next
   queue next [--actor A] [--scope <ref>]
               the one row an agent should take, and every row it stepped over
               with why (resolved, gated, blocked, claimed); --scope limits both to
@@ -1781,6 +1826,7 @@ async function main() {
       break;
     }
 
+    case "create":
     case "new": {
       const { values, positionals } = parseArgs({
         args: findingBlocksArgs(rest),
@@ -1798,6 +1844,7 @@ async function main() {
           estimate: { type: "string" },
           "no-estimate": { type: "boolean" },
           "allow-duplicate": { type: "boolean" },
+          paths: { type: "string", multiple: true },
           "found-in": { type: "string" },
           blocks: { type: "string" },
         },
@@ -1805,6 +1852,7 @@ async function main() {
       const title = positionals.join(" ");
       const { store } = getStore(values);
       const issue = store.createIssue({
+        paths: pathList(values.paths),
         foundIn: values["found-in"],
         // A bare `--blocks` arrives as "" (findingBlocksArgs): the found-in ticket itself.
         blocks: values.blocks === undefined ? undefined : values.blocks === "" ? true : values.blocks,
@@ -1908,7 +1956,7 @@ async function main() {
         runId: instructionRunId(store, ref, values.run),
         commentsBefore: raw === undefined ? undefined : Number(raw),
       });
-      const dependencies = agentCoordination(store, ctx.issue);
+      const dependencies = store.agentContextCoordination(ctx.issue);
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -1960,6 +2008,7 @@ async function main() {
         // And a converted idea's kept ticket number beside its idea number.
         (i.ticketNumber !== undefined ? ` · was ${i.ticketNumber}` : "");
       console.log(`${kindGlyph(i.kind)} ${i.identifier}${kept} · ${i.title}`);
+      if (i.paths?.length) console.log("paths " + i.paths.join(", "));
       // `kind` is unconditional here — unlike `line()`, which suppresses the
       // default. This is the detail surface: "it is a task" is a fact somebody
       // asked for by name, and leaving it out would make its absence ambiguous
@@ -2094,6 +2143,7 @@ async function main() {
         console.log(`\nblocked by: ${ctx.blockedBy.map((b) => `${b.identifier}(${b.status})`).join(", ")}`);
       }
       const { crossBlockers, coordination } = dependencies;
+      for (const guidance of coordination?.guidanceLines ?? []) console.log(guidance);
       for (const reason of coordination?.contracts ?? []) console.log(reason);
       if (crossBlockers.length) {
         const holding = holdingCrossBlockers(crossBlockers);
@@ -2158,6 +2208,7 @@ async function main() {
     case "attempt": {
       const { runAttemptCommand } = await import("./commands/attempt.js");
       runAttemptCommand(rest);
+      progressAdvisory(rest, true);
       break;
     }
 
@@ -2228,6 +2279,7 @@ async function main() {
         break;
       }
       printWorklogNudge(nudge);
+      printPickup(issue);
       // Name whose work was taken: a silent "claimed" would hide the takeover.
       const stolen = before && before.heldBy !== issue.checkoutAgent;
       console.log(
@@ -2279,6 +2331,7 @@ async function main() {
           ...common,
           agent: { type: "string" },
           status: { type: "string" },
+          paths: { type: "string", multiple: true },
           "behind-reason": { type: "string" },
           message: { type: "string", short: "m" },
           estimate: { type: "string" },
@@ -2287,8 +2340,17 @@ async function main() {
           ...ATTEMPT_END_OPTIONS,
         },
       });
+      const paths = pathList(values.paths);
       if (command === "update") {
-        if (positionals.length !== 1 || !values.status) throw new StapleError("validation", "usage: staple update <ref> --status <status>");
+        if (positionals.length !== 1 || (!values.status && !paths)) throw new StapleError("validation", "usage: staple update <ref> --status <status> or --paths <p1,p2>");
+        if (!values.status) {
+          const { store } = getStore(values);
+          const issue = store.updateIssue(positionals[0]!, { paths, comment: values.message,
+            estimatedSeconds: estimateOption(values.estimate, values["no-estimate"]) }, agentName(values.agent));
+          if (values.json) outJson(withAttempt(store, issue));
+          else console.log(line(issue));
+          break;
+        }
         positionals.push(values.status);
       }
       if (positionals.length < 2 || !positionals[0]!.trim() || !positionals[1]!.trim()) {
@@ -2312,10 +2374,10 @@ async function main() {
         // By category, as MCP does: a workspace's own finished status wakes its dependents too.
         store.isResolvedStatus(target)
           ? await completeWithHub(store, positionals[0]!, target, values.message, estimatedSeconds, agentName(values.agent), attempt,
-              values["behind-reason"] ?? values.message)
+              values["behind-reason"] ?? values.message, paths)
           : store.updateIssue(
               positionals[0]!,
-              { status: target, comment: values.message, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
+              { status: target, paths, comment: values.message, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
               agentName(values.agent),
               attempt,
             );
@@ -3208,13 +3270,46 @@ async function main() {
     }
 
     case "branch": {
-      const { runBranchCommand } = await import("./commands/branch.js");
-      return runBranchCommand(rest);
+      const { runBranchCommand, branchText } = await import("./commands/branch.js");
+      if (asksForHelp(rest)) return runBranchCommand(rest);
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, base: { type: "string" }, clear: { type: "boolean" }, discover: { type: "boolean" },
+      } });
+      const [ref, name, ...extra] = positionals;
+      // Reads and usage errors stay with the branch command. Retain the complete
+      // write result here, including advisory fields that are absent on reads.
+      if (!ref || extra.length || (values.clear ? name !== undefined || values.base !== undefined : name === undefined)) {
+        return runBranchCommand(rest);
+      }
+      const { store } = getStore(values);
+      const result = setTicketBranch(store, ref, { branch: values.clear ? null : name!, base: values.base }, agentName());
+      let discovery = null;
+      if (values.discover) {
+        const { IntegrationOperations } = await import("./core/integrations/operations.js");
+        const { hubWorkspaces } = await import("./core/integrations/mapping.js");
+        const opened = new Map([[store.slug, store]]);
+        const workspaces = () => {
+          try {
+            return hubWorkspaces(slug => opened.get(slug) ?? opened.set(slug, resolveWorkspace({ ws: slug }).store).get(slug)!);
+          } catch { return [{ slug: store.slug, store }]; }
+        };
+        const { linked, refreshed, failures, note } = await new IntegrationOperations(store, { workspaces }).discover({ ref, actor: agentName() });
+        discovery = { linked, refreshed, failures, note };
+      }
+      const issue = store.getIssue(ref);
+      const answer = { ref: issue.identifier, ...result, pullRequests: store.externalLinks().pullRequests().get(issue.id) ?? [], discovery };
+      if (values.json) outJson(answer);
+      else {
+        console.log(branchText(answer, store.categoryOf(issue.status)));
+        printOverlapFeedback(result);
+      }
+      break;
     }
 
     case "checkpoint": {
       const { runCheckpointCommand } = await import("./commands/checkpoint.js");
-      return runCheckpointCommand(rest);
+      await runCheckpointCommand(rest);
+      return progressAdvisory(rest);
     }
 
     case "file": {
@@ -3615,14 +3710,64 @@ async function main() {
       break;
     }
 
+    case "overlaps": {
+      const { values } = parseArgs({ args: rest, options: common });
+      const { store } = getStore(values);
+      const scan = listWorkspaceOverlaps(store);
+      if (values.json) outJson(scan);
+      else {
+        console.log("Overlaps · " + scan.policy);
+        for (const { issue, other, files } of scan.overlaps) console.log(issue.identifier + " and " + other.identifier + " · " + files.join(", "));
+        for (const branch of scan.uncheckedBranches) console.log("Unchecked " + branch.identifier + " · " + branch.branch + " is not on this computer.");
+        const names = store.issuesById(scan.decisions.map(d => d.issueId));
+        for (const d of scan.decisions) {
+          const target = names.get(d.issueId)?.identifier ?? d.issueId;
+          console.log(d.decision + " " + target + " with " + d.otherIdentifier + " · " + d.files.join(", ") + " · " + d.actor);
+        }
+      }
+      break;
+    }
+    case "overlap": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, person: { type: "boolean" }, with: { type: "string" }, files: { type: "string", multiple: true },
+      } });
+      const [decision, ref] = positionals;
+      if ((decision !== "defer" && decision !== "proceed") || !ref || positionals.length !== 2 || !values.with || !values.files) {
+        throw new StapleError("validation", "usage: staple overlap defer|proceed <ref> --with <otherRef> --files p1,p2 --person");
+      }
+      const { store } = getStore(values);
+      const result = store.decideOverlap(ref, values.with, pathList(values.files)!, decision,
+        configuredHumanName() ?? agentName(), values.person ? { via: "cli" } : undefined);
+      if (values.json) outJson(result);
+      else console.log("Overlap · " + result.decision + " " + ref + " with " + result.otherIdentifier + " · " + result.files.join(", "));
+      break;
+    }
     /**
      * `staple queue` — R2c (STA-168). One dispatcher token over the plan and the
      * resolver; every mutation goes through the same `QueueStore.mutate` MCP and
      * HTTP call, so the three surfaces cannot drift.
      */
+    case "next":
     case "queue": {
       const { runQueueCommand } = await import("./commands/queue.js");
-      runQueueCommand(rest);
+      const args = command === "next" ? ["next", ...rest] : rest;
+      if (args[0] !== "next" || jsonMode || asksForHelp(args)) return runQueueCommand(args);
+      const { values } = parseArgs({ args: args.slice(1), options: {
+        ...common, actor: { type: "string" }, scope: { type: "string" }, "any-assignee": { type: "boolean" },
+      } });
+      const { store } = getStore(values);
+      const result = store.queue().effectiveQueue({ actor: agentName(values.actor), scope: values.scope,
+        pickup: values["any-assignee"] ? null : store.members() });
+      if (result.scope) console.log(`scope    ${result.scope.identifier} (${result.scope.kind}) ${result.scope.title}`);
+      for (const row of result.skipped) {
+        const reason = row.eligibility === "assigned_to_other_member" ? "(assigned to " + row.detail?.assignee + ")"
+          : row.eligibility.padEnd(9) + " " + (row.reason ?? "");
+        console.log("skipped  " + row.identifier.padEnd(9) + " " + reason);
+      }
+      const { next } = result;
+      if (!next) return console.log(`next     (nothing eligible${result.scope ? " in scope" : ""})`);
+      console.log(`next     ${next.identifier} (position ${next.position}) ${next.title}`);
+      printPickup(next);
       break;
     }
 
@@ -3797,7 +3942,8 @@ try {
   } else {
     console.error(error);
   }
-  process.exitCode = exitCodeFor(envelope.code);
+  process.exitCode = normalized instanceof StapleError && normalized.detail?.code === "overlap_hold"
+    ? EXIT_CODES.out_of_order : exitCodeFor(envelope.code);
 }
 
 /**

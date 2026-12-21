@@ -1,6 +1,6 @@
 import "./quiet-sqlite-warning.js";
 import { relationHelp } from "./core/coordination/relation-questions.js";
-import { agentCoordination } from "./core/coordination/resolver.js";
+import { listWorkspaceOverlaps } from "./core/coordination/overlap.js";
 import { hubWorkspaces } from "./core/integrations/mapping.js";
 import { IntegrationOperations, integrationCommandSchema, INTEGRATION_READ_ACTIONS, INTEGRATION_WRITE_ACTIONS, INTEGRATION_CONFIG_ACTIONS } from "./core/integrations/operations.js";
 /**
@@ -669,7 +669,38 @@ const draftSchema = z.boolean().optional().describe("True for an unpromoted idea
  * against this at call time and fails the call on mismatch, so the shape is pinned
  * to the Issue interface below — drift breaks typecheck, not a live tool call.
  */
+const pathsSchema = z.array(z.string()).optional().describe("Relative paths or patterns this ticket may change. An empty list clears them.");
+const overlapTicketSchema = z.object({
+  repositoryId: z.string(), workspace: z.string(), issueId: z.string(), identifier: z.string(),
+  title: z.string(), checkoutAgent: z.string().nullable(),
+});
+const overlapsSchema = z.array(z.object({
+  pairKey: z.string(), issue: overlapTicketSchema, other: overlapTicketSchema, files: z.array(z.string()),
+  matches: z.array(z.record(z.unknown())),
+}));
+const progressFeedbackShape = {
+  overlapWarnings: overlapsSchema.optional(),
+  releaseRequested: z.object({
+    otherIdentifier: z.string(), otherWorkspace: z.string(), files: z.array(z.string()),
+    by: z.string(), at: z.string(), message: z.string(),
+  }).nullable().optional(),
+};
+const guidanceShape = {
+  speculative: z.array(z.object({
+    producerIssueId: z.string().optional(), producerRepositoryId: z.string().nullable().optional(), producerStatus: z.string().nullable().optional(),
+    producerIdentifier: z.string(), producerWorkspace: z.string().nullable(), sourceName: z.string(),
+    revisionLabel: z.string().nullable(), commitSha: z.string().nullable(),
+  })).optional(),
+  guidanceLines: z.array(z.string()).optional(),
+};
+const pickupFeedbackShape = {
+  coordination: z.object({ ...guidanceShape, overlapWarnings: overlapsSchema.optional() }).optional(),
+  overlapWarnings: overlapsSchema.optional(),
+  predictionSkipped: z.literal("no_declared_paths_or_branch").optional(),
+};
+
 const issueShape = {
+  paths: pathsSchema,
   id: z.string(),
   identifier: issueIdentifierSchema,
   draft: draftSchema,
@@ -1729,10 +1760,14 @@ server.registerTool(
         .array(z.object(crossBlockerShape))
         .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),
       coordination: z.object({
-        execution: z.enum(["Not started", "Running", "Done", "Stopped"]),
-        dependencies: z.enum(["Clear", "Waiting", "Blocked"]),
-        waitingOn: z.array(z.string()),
-        contracts: z.array(z.string()),
+        ...guidanceShape,
+        overlaps: overlapsSchema.optional(),
+        agreementRevoked: z.array(z.record(z.unknown())).optional(),
+        releaseRequested: progressFeedbackShape.releaseRequested,
+        execution: z.enum(["Not started", "Running", "Done", "Stopped"]).optional(),
+        dependencies: z.enum(["Clear", "Waiting", "Blocked"]).optional(),
+        waitingOn: z.array(z.string()).optional(),
+        contracts: z.array(z.string()).optional(),
       }).optional().describe("Execution and dependency verdicts, with hard blockers separate from contract holds."),
       ...claimField,
       ...gateFields,
@@ -1776,7 +1811,7 @@ server.registerTool(
       });
       return {
         ...context,
-        ...agentCoordination(store, context.issue),
+        ...store.agentContextCoordination(context.issue),
         claim: store.claimActivity(context.issue.id),
         /*
          * NO `kindAppearance` HERE, unlike `staple show --json` (R5e, STA-185).
@@ -1929,6 +1964,7 @@ server.registerTool(
       priority: priorityEnum.optional(),
       parent: refSchema.optional(),
       assignee: z.string().optional(),
+      paths: pathsSchema,
       labels: z.array(z.string()).optional(),
       acceptance_criteria: z.array(z.string()).max(20).optional(),
       blocked_by: z.array(refSchema).optional(),
@@ -1970,6 +2006,7 @@ server.registerTool(
         priority: input.priority,
         parent: input.parent,
         assignee: input.assignee,
+        paths: input.paths,
         labels: input.labels,
         acceptanceCriteria: input.acceptance_criteria,
         blockedBy: input.blocked_by,
@@ -2027,6 +2064,7 @@ server.registerTool(
         .describe("Move the ticket, with everything under it, under this parent; null makes it top-level. Omit to leave it."),
       priority: priorityEnum.optional(),
       assignee: z.string().nullable().optional(),
+      paths: pathsSchema,
       labels: z.array(z.string()).optional(),
       acceptance_criteria: z
         .array(z.string())
@@ -2080,6 +2118,7 @@ server.registerTool(
           parent: input.parent,
           priority: input.priority,
           assignee: input.assignee,
+          paths: input.paths,
           labels: input.labels,
           acceptanceCriteria: input.acceptance_criteria,
           addCriteria: input.add_criteria,
@@ -2179,6 +2218,7 @@ server.registerTool(
       ws: wsSchema,
     },
     outputSchema: {
+      ...progressFeedbackShape,
       ref: z.string(),
       branch: z
         .object({
@@ -2199,7 +2239,7 @@ server.registerTool(
       const store = storeFor(ws);
       const result = setTicketBranch(store, ref, { branch, ...(base_commit !== undefined ? { base: base_commit } : {}) }, requireActor(actor));
       const issue = store.getIssue(ref);
-      return { ref: issue.identifier, branch: result.branch, changed: result.changed, pullRequests: store.externalLinks().pullRequests().get(issue.id) ?? [] };
+      return { ref: issue.identifier, ...result, pullRequests: store.externalLinks().pullRequests().get(issue.id) ?? [] };
     }),
 );
 
@@ -2218,6 +2258,7 @@ server.registerTool(
       ws: wsSchema,
     },
     outputSchema: {
+      ...progressFeedbackShape,
       ref: z.string(),
       key: z.literal("worklog"),
       revision: z.number().int().describe("The worklog revision this checkpoint wrote"),
@@ -2245,7 +2286,7 @@ server.registerTool(
   "checkout_task",
   {
     description:
-      "Atomically claim an issue (forces in_progress). Re-claiming an issue you already hold is idempotent (crash recovery). Refused while blockers are unresolved. THREE refusals, none of them retryable, each naming what to do instead: `conflict` — somebody got there first, pick a DIFFERENT task now, never retry the same one; `gated` — a human must approve a gate above it, take something else from inbox `ready`; `out_of_order` — under queue.policy = strict, the plan puts an eligible row earlier, so take `detail.expected[0]`. Waiting clears none of them and steal_if_idle_seconds routes around none of them. Call next_task first and you will not see the third. A queued epic or milestone is not claimable work: it expands to its open leaves, which are what you take. Use steal_if_idle_seconds ONLY when a human has told you to take over a task whose holder is dead. In a host with MCP Apps the result renders as the ticket card, so do not follow it with show_ticket.",
+      "Atomically claim an issue (forces in_progress). Re-claiming an issue you already hold is idempotent (crash recovery). Refused while blockers are unresolved. Under queue.overlapPolicy = hold a predicted overlap returns conflict with detail.code overlap_hold. Only a person may override it with a reason. Read coordination.guidanceLines and overlapWarnings on success. Three refusal codes, none of them retryable, each naming what to do instead: `conflict` — somebody got there first, pick a DIFFERENT task now, never retry the same one; `gated` — a human must approve a gate above it, take something else from inbox `ready`; `out_of_order` — under queue.policy = strict, the plan puts an eligible row earlier, so take `detail.expected[0]`. Waiting clears none of them and steal_if_idle_seconds routes around none of them. Call next_task first and you will not see the third. A queued epic or milestone is not claimable work: it expands to its open leaves, which are what you take. Use steal_if_idle_seconds ONLY when a human has told you to take over a task whose holder is dead. In a host with MCP Apps the result renders as the ticket card, so do not follow it with show_ticket.",
     inputSchema: {
       ref: refSchema,
       actor: actorSchema,
@@ -2258,6 +2299,7 @@ server.registerTool(
         .describe(
           "Explicit takeover: also claim an issue held by ANOTHER agent when that holder's last activity (get_task/inbox `claim.idleSeconds`) is at least this old. Nothing expires claims on its own — this is the only path, and it exists for resuming work after an agent died mid-task. Refused if the holder is fresher than this, naming them and their last activity.",
         ),
+      override: z.boolean().optional().describe("Only on a person's instruction, with override_reason. Also applies to overlap_hold."),
       override_reason: z
         .string()
         .optional()
@@ -2269,6 +2311,7 @@ server.registerTool(
       ws: wsSchema,
     },
     outputSchema: {
+      ...pickupFeedbackShape,
       ...issueShape,
       ...attemptOutputField,
       ...instructionsField,
@@ -2300,13 +2343,13 @@ server.registerTool(
     // the view never calls back through the host (hosts such as T3 Code confirm every call).
     _meta: viewToolMeta("ticket"),
   },
-  ({ ref, actor, agent, expected_statuses, steal_if_idle_seconds, override_reason, thread: threadInput, ws, ...attempt }) =>
+  ({ ref, actor, agent, expected_statuses, steal_if_idle_seconds, override, override_reason, thread: threadInput, ws, ...attempt }) =>
     runTracked(() => {
       assertThreadInput(threadInput);
       const store = storeFor(ws);
       const issue = store.checkoutIssue(ref, requireActor(actor, agent), expected_statuses as IssueStatus[] | undefined, {
         stealIfIdleSeconds: steal_if_idle_seconds,
-        overrideReason: override_reason,
+        override, overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt, server.server.getClientVersion()?.name),
       });
       // A re-claim follows too: another conversation may be resuming the work, and a retry in
@@ -4391,6 +4434,11 @@ const queueEntryShape = {
 };
 
 const effectiveRowShape = {
+  ...pickupFeedbackShape,
+  foreign: z.boolean().optional(),
+  workspace: z.string().nullable().optional(),
+  streamKey: z.string().nullable().optional(),
+  streamName: z.string().nullable().optional(),
   issueId: z.string(),
   identifier: z.string(),
   title: z.string(),
@@ -4415,6 +4463,7 @@ const effectiveRowShape = {
 };
 
 const queueViewShape = {
+  overlapPolicy: z.enum(["warn", "hold"]),
   revision: z.number().describe("The `base_revision` a mutation is checked against"),
   entries: z.array(z.object(queueEntryShape)).describe("PLAN order: what a human wrote, containers included"),
   effective: z.array(z.object(effectiveRowShape)).describe("EFFECTIVE order: what an agent receives"),
@@ -4443,11 +4492,49 @@ server.registerTool(
   ({ all, actor, ws }) => run(() => storeFor(ws).queue().view({ all, actor })),
 );
 
+const overlapDecisionShape = {
+  pairKey: z.string(), repositoryId: z.string(), issueId: z.string(), otherRepositoryId: z.string(),
+  otherIssueId: z.string(), otherIdentifier: z.string(), files: z.array(z.string()),
+  decision: z.enum(["defer", "proceed"]), actor: z.string(), at: z.string(),
+};
+
+server.registerTool(
+  "overlaps",
+  {
+    description: "List live file overlaps, the pickup policy, unchecked branches and current decisions.",
+    inputSchema: { ws: wsSchema },
+    outputSchema: {
+      policy: z.enum(["warn", "hold"]), overlaps: overlapsSchema,
+      uncheckedBranches: z.array(z.record(z.unknown())),
+      decisions: z.array(z.object({ ...overlapDecisionShape, otherWorkspace: z.string() })),
+    },
+    annotations: { title: "List overlaps", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws }) => run(() => listWorkspaceOverlaps(storeFor(ws))),
+);
+
+server.registerTool(
+  "overlap_decide",
+  {
+    description: "Record a person's decision to defer ref for the other ticket or proceed with these shared files. Never decide as an agent.",
+    inputSchema: {
+      ref: refSchema, with: refSchema, files: z.array(z.string()), decision: overlapDecisionShape.decision,
+      person: z.boolean().optional().describe("Only set after a person explicitly confirms this decision."),
+      actor: actorSchema, ws: wsSchema,
+    },
+    outputSchema: overlapDecisionShape,
+    annotations: { title: "Decide overlap", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, with: other, files, decision, person, actor, ws }) => run(() =>
+    storeFor(ws).decideOverlap(ref, other, files, decision,
+      (person && configuredHumanName()) || requireActor(actor), person ? { via: "mcp" } : undefined)),
+);
+
 server.registerTool(
   "next_task",
   {
     description:
-      "The ONE fresh leaf you should take next and everything it stepped over. `next` is the first eligible row in effective order; `skipped` lists what came before it with why (resolved, gated, blocked, claimed, unavailable, and in a shared workspace assigned_to_other_member: another member's ticket, which `anyAssignee: true` stops skipping). Each row carries full claim metadata or null. Under queue.policy = strict this is exactly what checkout_task will let you claim — call it before claiming and you will never see out_of_order. With `scope` the answer is limited to the work inside one container (an epic, a milestone, or any issue with children; a milestone means its members plus their descendants; inside means whatever queueing the scope would reach), queued or not: rows the plan reaches keep their effective order, then the scope's unqueued work in the order queueing the scope would give it, and the answer echoes `scope`. A null `next` with nothing unresolved in `skipped` means the scope has no open work left. An unknown scope is not_found; a leaf is validation. Under queue.policy = strict checkout_task still checks a scoped `next` against the WHOLE plan, so it is refused out_of_order whenever an eligible plan row outside the scope comes first — queued or not. With planning on the answer also carries planSteps: the plan steps of the scope's horizon, of the horizon of `next` and, unscoped, of every queued horizon, in plan order. `next` is still a ticket or null, never an idea; with next null and planSteps non-empty, take the first step whose who is agent and stop for the person on the rest.",
+      "The ONE fresh leaf you should take next and everything it stepped over. Read next.coordination.guidanceLines for speculative work and next.overlapWarnings for shared files. next.predictionSkipped means the candidate has no file evidence. `next` is the first eligible row in effective order; `skipped` lists what came before it with why (resolved, gated, blocked, claimed, unavailable, and in a shared workspace assigned_to_other_member: another member's ticket, which `anyAssignee: true` stops skipping). Each row carries full claim metadata or null. Under queue.policy = strict this is exactly what checkout_task will let you claim — call it before claiming and you will never see out_of_order. With `scope` the answer is limited to the work inside one container (an epic, a milestone, or any issue with children; a milestone means its members plus their descendants; inside means whatever queueing the scope would reach), queued or not: rows the plan reaches keep their effective order, then the scope's unqueued work in the order queueing the scope would give it, and the answer echoes `scope`. A null `next` with nothing unresolved in `skipped` means the scope has no open work left. An unknown scope is not_found; a leaf is validation. Under queue.policy = strict checkout_task still checks a scoped `next` against the WHOLE plan, so it is refused out_of_order whenever an eligible plan row outside the scope comes first — queued or not. With planning on the answer also carries planSteps: the plan steps of the scope's horizon, of the horizon of `next` and, unscoped, of every queued horizon, in plan order. `next` is still a ticket or null, never an idea; with next null and planSteps non-empty, take the first step whose who is agent and stop for the person on the rest.",
     inputSchema: {
       actor: z.string().optional().describe("Whose view (defaults to unattributed)"),
       scope: z
@@ -5367,6 +5454,7 @@ server.registerTool(
 );
 
 const attentionRowShape = {
+  meta: z.record(z.unknown()).optional(),
   key: z.string().describe("Stable row key: <workspace>/<kind>/<id>"),
   workspace: z.string(),
   kind: z.enum(ATTENTION_KINDS.map((spec) => spec.kind) as [string, ...string[]]),
@@ -5383,7 +5471,7 @@ const attentionRowShape = {
   since: z.string().describe("When it started waiting"),
   ageSeconds: z.number(),
   action: z.object({
-    verb: z.enum(["review", "open", "unblock", "inspect", "resolve", "assess"]),
+    verb: z.enum(["review", "open", "unblock", "inspect", "resolve", "assess", "view_run"]),
     label: z.string(),
     command: z.string().describe("The CLI command that acts on it"),
   }),

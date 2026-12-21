@@ -118,7 +118,7 @@ try {
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
   // Typed relations add link_tasks, and source verification adds verify_source.
-  assert(tools.tools.length === 112, `tools/list exposes ${tools.tools.length} tools`);
+  assert(tools.tools.length === 114, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -127,7 +127,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 43 &&
+    readOnly.length === 44 &&
       [
         "integration_read",
         "inbox",
@@ -157,6 +157,7 @@ try {
         // R2c (STA-168): reading the plan, and asking what to take next, write
         // nothing — next_task resolves the order, it never claims anything.
         "list_queue",
+        "overlaps",
         "next_task",
         // Autopilot runs: reading a run and its stop decision ends nothing.
         "run_status",
@@ -198,7 +199,7 @@ try {
         // The In this thread card: the same read, drawn as a view.
         "show_thread",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 43 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 44 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1012,7 +1013,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 112,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 114,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1058,7 +1059,8 @@ try {
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings and dismiss_attention, 97
   // (list_acp_usage reads this machine's hub.db and takes no ws). STA-780 added catch_up, 98.
   // Typed relations and source verification add link_tasks and verify_source, 100.
-  assert(wsTargetable.length === 100, `100 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // File overlaps adds overlaps and overlap_decide, 102.
+  assert(wsTargetable.length === 102, `102 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1304,6 +1306,7 @@ try {
         "mark_milestone_criterion",
         "move_milestone_member",
         "move_queue_entry",
+        "overlap_decide",
         // Pausing a run records who paused it, as resuming does.
         "pause_run",
         "prune_queue",

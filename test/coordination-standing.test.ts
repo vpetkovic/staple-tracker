@@ -340,7 +340,7 @@ describe("an agreement that is revoked", () => {
     const rows = workspaceAttention(api).filter(row => row.kind === "agreement_revoked");
     expect(rows).toEqual([expect.objectContaining({
       ref: producer.identifier, title: "SDK surface for v1.21 is no longer agreed",
-      detail: `${claimed.identifier} keeps its claim. ${waiting.identifier} waits again`, action: expect.objectContaining({ verb: "open" }),
+      detail: `${claimed.identifier} keeps its claim. ${waiting.identifier} waits again.`, action: expect.objectContaining({ verb: "open" }),
       group: expect.stringMatching(/^revoked:/),
     })]);
     const standing = await read(api, claimed);
