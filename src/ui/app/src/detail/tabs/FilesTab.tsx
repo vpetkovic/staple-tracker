@@ -7,24 +7,17 @@
  * A file that only downloads is not a row you can open. Every item has
  * Download and Open, and those fetch the bytes when pressed.
  */
-import { useEffect, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { createPortal } from "react-dom";
+import { useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Dialog } from "radix-ui";
 import { ArrowUpRight, Copy, Download, File, FileText, Image as ImageIcon, Paperclip, Video, X } from "lucide-react";
-import { DismissableLayerBranch } from "@radix-ui/react-dismissable-layer";
 import { Button } from "@/components/ui/button";
-import { ApiError, fetchFile } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import type { IssueAttachment } from "@/lib/types";
 import { EmptyState } from "@/components/plain/States";
 import { PersonChip, RelativeTime, cn } from "../parts";
-import {
-  FILE_PANEL_MIN,
-  clampFilePanelWidth,
-  filePanelDock,
-  loadFilePanelWidth,
-  saveFilePanelWidth,
-  type FilePanelDock,
-} from "./file-panel";
+import { FILE_PANEL_MIN, clampFilePanelWidth } from "./file-panel";
+import { fileError, retainFile, useFileBytes } from "./file-bytes";
+import { useFilePanelLayout, useFilesTab } from "./use-files-tab";
 import { FILE_GROUPS, evidenceLabel, fileGroupId, formatFileSize, isMarkdownFile, type FileGroupId } from "./files";
 import type { TabProps } from "./registry";
 import { recordNoun } from "../plan-record";
@@ -32,40 +25,7 @@ import "./tabs.css";
 
 const personKind = (name: string) => (/[-_]/.test(name) ? "agent" : "human");
 
-type Filter = "all" | FileGroupId;
-
-interface LoadedFile {
-  url: string;
-  text: string | null;
-}
-
-function useFileBytes(workspace: string, id: string): { loaded: LoadedFile | null; error: string | null } {
-  const [loaded, setLoaded] = useState<LoadedFile | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    const held = { url: null as string | null };
-    setLoaded(null);
-    setError(null);
-    fetchFile({ ws: workspace, id })
-      .then((file) => {
-        if (cancelled) return;
-        const type = file.contentType.split(";")[0]!.trim();
-        held.url = URL.createObjectURL(new Blob([file.bytes], { type }));
-        const text = type.startsWith("text/") ? new TextDecoder().decode(file.bytes) : null;
-        setLoaded({ url: held.url, text });
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(fileError(err));
-      });
-    return () => {
-      cancelled = true;
-      if (held.url) URL.revokeObjectURL(held.url);
-    };
-  }, [workspace, id]);
-  return { loaded, error };
-}
+type ViewerProps = ReturnType<typeof useFilesTab>;
 
 function saveFile(url: string, filename: string): void {
   const link = document.createElement("a");
@@ -74,10 +34,6 @@ function saveFile(url: string, filename: string): void {
   document.body.append(link);
   link.click();
   link.remove();
-}
-
-function fileError(err: unknown): string {
-  return err instanceof ApiError || err instanceof Error ? err.message : "This file could not be loaded.";
 }
 
 /**
@@ -113,15 +69,16 @@ function FileShortcuts({
     }
     setPending(true);
     setError(null);
-    void fetchFile({ ws: workspace, id: file.id })
-      .then((fetched) => {
-        const type = fetched.contentType.split(";")[0]!.trim();
-        const url = URL.createObjectURL(new Blob([fetched.bytes], { type }));
-        window.setTimeout(() => URL.revokeObjectURL(url), mode === "open" ? 60_000 : 1_000);
+    const held = retainFile(workspace, file.id);
+    void held.ready
+      .then(({ url }) => {
+        // Keep the URL alive until the browser has consumed the navigation.
+        window.setTimeout(held.release, mode === "open" ? 60_000 : 1_000);
         if (mode === "download") saveFile(url, file.filename);
         else if (popup) popup.location.href = url;
       })
       .catch((err: unknown) => {
+        held.release();
         popup?.close();
         setError(fileError(err));
       })
@@ -253,16 +210,17 @@ function ImageThumb({
 }: {
   file: IssueAttachment;
   workspace: string;
-  onOpen: (id: string) => void;
+  onOpen: ViewerProps["open"];
 }) {
-  const { loaded, error } = useFileBytes(workspace, file.id);
+  const ref = useRef<HTMLLIElement>(null);
+  const { loaded, error } = useFileBytes(workspace, file.id, { lazy: true, ref });
   return (
-    <li className="flex shrink-0 flex-col items-center gap-1" data-file={file.id} data-file-kind="image">
+    <li ref={ref} className="flex shrink-0 flex-col items-center gap-1" data-file={file.id} data-file-kind="image">
       <button
         type="button"
         aria-label={file.filename}
         title={file.caption || file.filename}
-        onClick={() => loaded && onOpen(file.id)}
+        onClick={event => onOpen(file.id, event.currentTarget)}
         disabled={!loaded}
         className="focus-ring relative block size-20 overflow-hidden rounded-lg border border-border bg-surface-sunken"
       >
@@ -302,12 +260,14 @@ function FileRow({
   file,
   workspace,
   selected,
+  panelOpen,
   onSelect,
 }: {
   file: IssueAttachment;
   workspace: string;
   selected: boolean;
-  onSelect: (id: string) => void;
+  panelOpen: boolean;
+  onSelect: ViewerProps["open"];
 }) {
   const kind = rowKind(fileGroupId(file.mediaType));
   const opens = kind !== "other";
@@ -319,9 +279,10 @@ function FileRow({
           type="button"
           data-file-row=""
           data-file-kind={kind}
+          style={panelOpen ? { pointerEvents: "auto" } : undefined}
           aria-pressed={selected}
           data-selected={selected ? "" : undefined}
-          onClick={() => onSelect(file.id)}
+          onClick={event => onSelect(file.id, event.currentTarget)}
           className={cn("focus-ring", rowClass, selected ? "bg-surface-sunken" : "hover:bg-surface-sunken/70")}
         >
           <FileIdentity file={file} kind={kind} />
@@ -358,38 +319,6 @@ function CopyButton({ text }: { text: string | null }) {
       {copied ? "Copied" : "Copy"}
     </Button>
   );
-}
-
-function readDock(): FilePanelDock {
-  if (typeof window === "undefined") return filePanelDock(0, 0);
-  const task = document.querySelector("[data-detail-overlay]");
-  const left = task ? task.getBoundingClientRect().left : window.innerWidth;
-  return filePanelDock(left, window.innerWidth);
-}
-
-function useTaskDock(): FilePanelDock {
-  const [dock, setDock] = useState(readDock);
-  useEffect(() => {
-    const read = () => setDock(readDock());
-    read();
-    window.addEventListener("resize", read);
-    const task = document.querySelector("[data-detail-overlay]");
-    const observer = task ? new ResizeObserver(read) : null;
-    if (task && observer) observer.observe(task);
-    return () => {
-      window.removeEventListener("resize", read);
-      observer?.disconnect();
-    };
-  }, []);
-  return dock;
-}
-
-function storage(): Storage | undefined {
-  try {
-    return typeof localStorage === "undefined" ? undefined : localStorage;
-  } catch {
-    return undefined;
-  }
 }
 
 function ResizeHandle({
@@ -456,40 +385,21 @@ function FilePanel({
   file,
   workspace,
   onClose,
+  contentProps,
 }: {
   file: IssueAttachment;
   workspace: string;
   onClose: () => void;
+  contentProps: ViewerProps["contentProps"];
 }) {
-  const dock = useTaskDock();
-  const [width, setWidth] = useState(() => loadFilePanelWidth(storage()));
-  const shown = dock.sheet ? dock.available : clampFilePanelWidth(width, dock.available);
+  const { dock, shown, setWidthTo } = useFilePanelLayout();
   const { loaded, error } = useFileBytes(workspace, file.id);
   const kind = rowKind(fileGroupId(file.mediaType));
   const markdown = isMarkdownFile(file.filename);
   const text = loaded?.text ?? null;
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // An open picture takes Escape first. Otherwise this panel closes and the ticket stays.
-      if (document.querySelector("[data-file-lightbox]")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
-  const setWidthTo = (next: number, done: boolean) => {
-    setWidth(next);
-    if (done) saveFilePanelWidth(storage(), next);
-  };
-  return createPortal(
-    // Portaled to body, like the picture lightbox: the open ticket sets
-    // pointer-events: none on body and closes on a press outside its panel.
-    <DismissableLayerBranch
-      role="dialog"
-      aria-label={file.filename}
+  return (
+    <Dialog.Content
+      {...contentProps}
       data-file-panel=""
       data-file-panel-width={shown}
       className={cn(
@@ -501,9 +411,9 @@ function FilePanel({
       {dock.sheet ? null : <ResizeHandle width={shown} available={dock.available} onWidth={setWidthTo} />}
       <div className="flex min-w-0 items-start gap-2 border-b border-border px-4 py-3">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-body font-medium text-foreground" title={file.filename}>
+          <Dialog.Title className="truncate text-body font-medium text-foreground" title={file.filename}>
             {file.filename}
-          </p>
+          </Dialog.Title>
           {file.caption ? <p className="truncate text-caption text-text-secondary">{file.caption}</p> : null}
           <FileMeta file={file} />
         </div>
@@ -536,9 +446,7 @@ function FilePanel({
           <p className="text-reading text-text-secondary">This file downloads. It is not shown in the page.</p>
         )}
       </div>
-    </DismissableLayerBranch>,
-    // Inside the ticket dialog when it is open, so focus can stay on this panel.
-    document.querySelector("[data-detail-overlay]") ?? document.body,
+    </Dialog.Content>
   );
 }
 
@@ -548,48 +456,30 @@ function Lightbox({
   workspace,
   onIndex,
   onClose,
+  contentProps,
 }: {
   images: IssueAttachment[];
   index: number;
   workspace: string;
   onIndex: (index: number) => void;
   onClose: () => void;
+  contentProps: ViewerProps["contentProps"];
 }) {
   const file = images[index]!;
   const { loaded, error } = useFileBytes(workspace, file.id);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        // Capture runs before the detail dialog, which would otherwise close the ticket.
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      if (event.key === "ArrowLeft" && index > 0) onIndex(index - 1);
-      if (event.key === "ArrowRight" && index < images.length - 1) onIndex(index + 1);
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [images.length, index, onClose, onIndex]);
   const label = evidenceLabel(file);
-  return createPortal(
-    // The open ticket sets pointer-events: none on body and closes on a press outside
-    // its panel. This layer is portaled to body, so it takes events back and stays inside
-    // that dismiss scope.
-    <DismissableLayerBranch
-      role="dialog"
-      aria-modal="true"
-      aria-label={file.filename}
+  return (
+    <Dialog.Content
+      {...contentProps}
       data-file-lightbox=""
       className="fixed inset-0 z-[70] flex flex-col bg-background/95"
       style={{ pointerEvents: "auto" }}
     >
       <div className="flex items-center gap-2 px-3 py-2 md:px-5">
-        <p className="min-w-0 flex-1 truncate text-body font-medium text-foreground">
+        <Dialog.Title className="min-w-0 flex-1 truncate text-body font-medium text-foreground">
           {label ? <span className="mr-2 text-text-secondary">{label === "before" ? "Before" : "After"}</span> : null}
           {file.filename}
-        </p>
+        </Dialog.Title>
         <span className="shrink-0 text-caption text-text-secondary tabular-nums">
           {index + 1} / {images.length}
         </span>
@@ -628,24 +518,14 @@ function Lightbox({
           Next
         </Button>
       </div>
-    </DismissableLayerBranch>,
-    document.body,
+    </Dialog.Content>
   );
 }
 
-export function FilesTab({ detail, workspace }: TabProps) {
-  const files = detail.attachments ?? [];
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<Filter>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const imagesAll = files.filter((file) => fileGroupId(file.mediaType) === "images");
-  const openIndex = imagesAll.findIndex((file) => file.id === openId);
-  const selected =
-    files.find((file) => {
-      if (file.id !== selectedId) return false;
-      const group = fileGroupId(file.mediaType);
-      return group !== "images" && group !== "other";
-    }) ?? null;
+export function FilesTab(props: TabProps) {
+  const { detail, workspace } = props;
+  const { files, counts, filter, setFilter, images, rest, openIndex, selected, open, onIndex, close, dialogProps, contentProps } =
+    useFilesTab(props);
   if (files.length === 0) {
     return (
       <div data-files="">
@@ -653,14 +533,6 @@ export function FilesTab({ detail, workspace }: TabProps) {
       </div>
     );
   }
-  const counts = new Map<FileGroupId, number>();
-  for (const file of files) {
-    const id = fileGroupId(file.mediaType);
-    counts.set(id, (counts.get(id) ?? 0) + 1);
-  }
-  const visible = filter === "all" ? files : files.filter((file) => fileGroupId(file.mediaType) === filter);
-  const images = visible.filter((file) => fileGroupId(file.mediaType) === "images");
-  const rest = visible.filter((file) => fileGroupId(file.mediaType) !== "images");
   return (
     <div data-files="" className="flex min-w-0 flex-col gap-4">
       <div role="group" aria-label="File kinds" className="flex flex-wrap gap-1.5">
@@ -683,7 +555,7 @@ export function FilesTab({ detail, workspace }: TabProps) {
       {images.length > 0 ? (
         <ul data-file-images="" className="flex min-w-0 gap-2 overflow-x-auto pb-1">
           {images.map((file) => (
-            <ImageThumb key={file.id} file={file} workspace={workspace} onOpen={setOpenId} />
+            <ImageThumb key={file.id} file={file} workspace={workspace} onOpen={open} />
           ))}
         </ul>
       ) : null}
@@ -695,21 +567,22 @@ export function FilesTab({ detail, workspace }: TabProps) {
               file={file}
               workspace={workspace}
               selected={file.id === selected?.id}
-              onSelect={(id) => setSelectedId((current) => (current === id ? null : id))}
+              panelOpen={!!selected}
+              onSelect={open}
             />
           ))}
         </ul>
       ) : null}
-      {selected ? <FilePanel key={selected.id} file={selected} workspace={workspace} onClose={() => setSelectedId(null)} /> : null}
-      {openIndex >= 0 ? (
-        <Lightbox
-          images={imagesAll}
-          index={openIndex}
-          workspace={workspace}
-          onIndex={(index) => setOpenId(imagesAll[index]?.id ?? null)}
-          onClose={() => setOpenId(null)}
-        />
-      ) : null}
+      <Dialog.Root {...dialogProps}>
+        <Dialog.Portal>
+          {selected ? (
+            <FilePanel file={selected} workspace={workspace} onClose={close} contentProps={contentProps} />
+          ) : openIndex >= 0 ? (
+            <Lightbox images={images} index={openIndex} workspace={workspace} onIndex={onIndex}
+              onClose={close} contentProps={contentProps} />
+          ) : null}
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }

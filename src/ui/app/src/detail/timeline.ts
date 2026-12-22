@@ -92,6 +92,10 @@ export interface TimelineEntry {
   from?: string;
   /** Set on revision and checkpoint entries: which document, at which revision. */
   document?: { key: string; revision: number };
+  /** Distinguish e.g. checkout from release, both lifecycle events. */
+  eventKind?: string;
+  /** Join file events to the current attachment metadata without relying on a filename. */
+  attachmentId?: string;
   /** Extra chips: blocker identifiers, document key + revision. */
   chips?: string[];
   /** The member behind an event entry, when the workspace has a member list here. */
@@ -234,9 +238,7 @@ export function describeEvent(
 /**
  * Merge the three sources into one chronological thread, oldest first.
  *
- * Oldest-first because the comment composer sits at the bottom of the tab, which
- * already implies the thread reads downward — flipping it just because the event log
- * is a log would put the reply box furthest from the thing being replied to.
+ * The view chooses its reading order when grouping by day.
  *
  * The tiebreak matters: comments and events written inside one transaction share a
  * timestamp to the second, so ties fall back to a fixed kind order (creation before
@@ -298,6 +300,8 @@ export function buildTimeline(input: {
       at: event.createdAt,
       actor: event.actor,
       ...described,
+      eventKind: event.kind,
+      ...(event.kind === "file_attached" && typeof event.payload?.id === "string" ? { attachmentId: event.payload.id } : {}),
       ...(event.member ? { member: event.member } : {}),
       order: event.kind === "issue_created" ? 0 : 1,
       seq: event.seq,
@@ -347,8 +351,8 @@ export function buildTimeline(input: {
  * The timeline, cut into calendar days — "Today", "Yesterday", a weekday within the last
  * week, then a short date ("Sep 12", with the year only when it is not this year).
  *
- * Pure: the clock and the zone are parameters, so a test owns both, and the order of the
- * entries is kept exactly as `buildTimeline` produced it (oldest first). A day is a
+ * Pass the chronological merge from buildTimeline. The Activity preference controls
+ * both day order and within-day order, leaving the original merge intact. A day is a
  * calendar day in `timeZone` (the viewer's by default), not a rolling 24 hours, so
  * something at 23:50 yesterday reads "Yesterday" at 00:10 today.
  */
@@ -382,14 +386,20 @@ export function dayLabel(iso: string, options: { now?: Date; timeZone?: string }
   return year(at) === year(now) ? monthDay : `${monthDay}, ${year(at)}`;
 }
 
+interface TimelineOptions {
+  now?: Date;
+  timeZone?: string;
+  order?: "newest" | "oldest";
+}
+
 export function groupByDay(
   entries: readonly TimelineEntry[],
-  options: { now?: Date; timeZone?: string } = {},
+  options: TimelineOptions = {},
 ): TimelineDay[] {
   const now = options.now ?? new Date();
   const todayKey = calendarKey(now, options.timeZone);
   const days: TimelineDay[] = [];
-  for (const entry of entries) {
+  for (const entry of options.order === "newest" ? [...entries].reverse() : entries) {
     const at = new Date(entry.at);
     const key = Number.isNaN(at.getTime()) ? "unknown" : calendarKey(at, options.timeZone);
     const last = days.at(-1);
@@ -400,4 +410,52 @@ export function groupByDay(
     days.push({ key, label: dayLabel(entry.at, { now, timeZone: options.timeZone }), today: key === todayKey, entries: [entry] });
   }
   return days;
+}
+
+export interface TimelineRun {
+  summary: string;
+  /** Display order, including every attachment id and original change summary. */
+  entries: TimelineEntry[];
+}
+
+function runSummary(entries: TimelineEntry[]): string {
+  const first = entries[0]!;
+  if (entries.length === 1) return first.summary;
+  if (first.kind === "checkpoint") return `saved ${entries.length} checkpoints`;
+  if (first.kind === "revision") {
+    const keys = [...new Set(entries.flatMap(entry => entry.document ? [entry.document.key] : []))];
+    const names = new Intl.ListFormat("en", { type: "conjunction" }).format(keys);
+    return `updated ${names} · ${entries.length} revisions`;
+  }
+  if (first.eventKind === "file_attached") return `attached ${entries.length} files`;
+  if (first.eventKind === "file_removed") return `removed ${entries.length} files`;
+  if (first.kind === "status") return `changed status ${entries.length} times`;
+  return `${first.summary} × ${entries.length}`;
+}
+
+/** Fold one day at a time. A comment always breaks a run, even from the same person. */
+export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun[] {
+  const groups: TimelineEntry[][] = [];
+  for (const entry of entries) {
+    const group = groups.at(-1);
+    const previous = group?.[0];
+    if (
+      group && previous && entry.kind !== "comment" &&
+      previous.kind === entry.kind && previous.eventKind === entry.eventKind &&
+      previous.actor === entry.actor && previous.member?.memberId === entry.member?.memberId
+    ) {
+      group.push(entry);
+    } else {
+      groups.push([entry]);
+    }
+  }
+  return groups.map(entries => ({ entries, summary: runSummary(entries) }));
+}
+
+/** Activity reads newest first. Fold within each day so midnight always breaks a run. */
+export function groupActivityDays(entries: readonly TimelineEntry[], options: TimelineOptions = {}) {
+  return groupByDay(entries, { ...options, order: options.order ?? "newest" }).map(day => ({
+    ...day,
+    runs: foldTimelineRuns(day.entries),
+  }));
 }

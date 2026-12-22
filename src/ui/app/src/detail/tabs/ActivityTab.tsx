@@ -7,9 +7,7 @@
  * rewritten" and "and then it went back to todo" only mean something next to each
  * other, in order.
  *
- * The merge and the day grouping are in ../timeline.ts and are pure. This file fetches,
- * renders, and keeps the composer at the bottom, where a thread that reads downward
- * puts it.
+ * The merge and day grouping live in ../timeline.ts. The tab hook owns the data and controls.
  *
  * ── How it reads ─────────────────────────────────────────────────────────────────────
  *
@@ -23,7 +21,7 @@
  * Times are relative inside today ("12 min ago") and a clock time on older days, where
  * the day heading already says the date. The exact instant is always in the tooltip.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo } from "react";
 import {
   CirclePlus,
   CircleStop,
@@ -44,20 +42,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
-import { action, ApiError, getEvents, getRevisions } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import { statusLabel } from "@/lib/settings";
-import { WORKLOG_KEY, type DocumentRevision } from "@/lib/types";
-import { useResource } from "@/lib/useStaple";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { EmptyState } from "@/components/plain/States";
-import { MemberChip, PersonChip, PersonDisc, RelativeTime, actorLabel, cn, formatExact, isWebAppActor, personActor, useNow } from "../parts";
+import { MemberChip, PersonChip, PersonDisc, RelativeTime, actorLabel, cn, formatExact, isWebAppActor } from "../parts";
 import { Dot } from "./Dot";
-import { commentWrite } from "./writes";
-import { isClear, shouldBringBack } from "./keep-in-view";
-import { buildTimeline, groupByDay, type TimelineEntry } from "../timeline";
-import { isIdeaDetail } from "../plan-record";
-import type { TabProps } from "./registry";
+import type { TimelineEntry } from "../timeline";
+import { ACTIVITY_FILTERS, useActivityTab, useCommentComposer, type ActivityProps, type ComposerProps } from "./use-activity-tab";
 import "./tabs.css";
 
 /** `authorType` on a comment, or a guess from the handle for an event actor. */
@@ -238,88 +230,8 @@ export const CommentRow = memo(function CommentRow({ entry, today, now }: { entr
   );
 });
 
-/**
- * THE COMMENT BOX, on its own. Its draft is the only state a keystroke changes, so holding it
- * here keeps typing from re-rendering the timeline above it (a hundred comments, each with
- * its markdown).
- */
-function CommentComposer({ workspace, issueId, onSent }: { workspace: string; issueId: string; onSent: () => void }) {
-  const [draft, setDraft] = useState("");
-  const [error, setError] = useState<string>("");
-  const [sending, setSending] = useState(false);
-  const composer = useRef<HTMLDivElement>(null);
-
-  /**
-   * Keep the comment box in sight while a phone keyboard opens under it. The keyboard
-   * shrinks the viewport AFTER the browser has scrolled the focused box into view, so the
-   * detail's scroller gets shorter and the box can end up behind the action bar. The rule
-   * for when to move it is in ./keep-in-view.ts: only when the box is actually hidden, and
-   * only when the reader was looking at it (not after they scrolled up to read).
-   */
-  useEffect(() => {
-    let wasClear = false;
-    const measure = (): boolean | null => {
-      const box = composer.current;
-      if (!box || !box.contains(document.activeElement)) return null;
-      const viewport = window.visualViewport;
-      const view = viewport
-        ? { top: viewport.offsetTop, bottom: viewport.offsetTop + viewport.height }
-        : { top: 0, bottom: window.innerHeight };
-      const covers = [...document.querySelectorAll("[data-detail-actionbar], [data-detail-tabs]")].map((el) =>
-        el.getBoundingClientRect(),
-      );
-      return isClear(box.getBoundingClientRect(), view, covers);
-    };
-    // Scrolling (by the reader or by us) and focusing say where the box is NOW; a resize
-    // compares against that.
-    const remember = () => {
-      const clear = measure();
-      if (clear !== null) wasClear = clear;
-    };
-    const onResize = () => {
-      const clear = measure();
-      if (clear === null) return;
-      if (shouldBringBack(wasClear, clear)) {
-        composer.current!.scrollIntoView({ block: "nearest" });
-        wasClear = measure() ?? wasClear;
-      } else {
-        wasClear = clear;
-      }
-    };
-    const viewport = window.visualViewport;
-    document.addEventListener("scroll", remember, { capture: true, passive: true });
-    document.addEventListener("focusin", remember);
-    viewport?.addEventListener("resize", onResize);
-    // One path only: visualViewport where the browser has it, the window otherwise.
-    if (!viewport) window.addEventListener("resize", onResize);
-    return () => {
-      document.removeEventListener("scroll", remember, { capture: true });
-      document.removeEventListener("focusin", remember);
-      viewport?.removeEventListener("resize", onResize);
-      if (!viewport) window.removeEventListener("resize", onResize);
-    };
-  }, []);
-
-  const send = async () => {
-    const body = draft.trim();
-    if (!body || sending) return;
-    setSending(true);
-    setError("");
-    try {
-      // By id: the pane's issue, whatever number it holds now (`lib/write-ref.ts`).
-      const write = commentWrite(workspace, issueId, body, personActor());
-      await action(write.target, write.payload);
-      setDraft("");
-      onSent();
-    } catch (caught) {
-      // AuthError never lands here — the api client hands those to the shell, which
-      // swaps the whole page. Everything else is this tab's problem to show.
-      setError(caught instanceof ApiError ? caught.message : String(caught));
-    } finally {
-      setSending(false);
-    }
-  };
-
+function CommentComposer(props: ComposerProps) {
+  const { composer, inputProps, buttonProps, error } = useCommentComposer(props);
   return (
     <>
       <div
@@ -328,16 +240,12 @@ function CommentComposer({ workspace, issueId, onSent }: { workspace: string; is
         className="flex scroll-mb-3 items-center gap-2 rounded-xl border border-border bg-surface-raised p-1.5 pl-3 focus-within:border-ring/60"
       >
         <Input
-          value={draft}
+          {...inputProps}
           placeholder="Write a comment…"
           aria-label="Add a comment"
           className="h-9 border-0 bg-transparent px-0 text-[14px] shadow-none focus-visible:ring-0 max-sm:h-10 dark:bg-transparent"
-          onChange={(e) => setDraft(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void send();
-          }}
         />
-        <Button className="shrink-0 max-sm:h-10" onClick={() => void send()} disabled={sending || draft.trim() === ""}>
+        <Button className="shrink-0 max-sm:h-10" {...buttonProps}>
           Comment
         </Button>
       </div>
@@ -346,78 +254,28 @@ function CommentComposer({ workspace, issueId, onSent }: { workspace: string; is
   );
 }
 
-export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProps) {
-  const ref = detail.issue.identifier;
-  const now = useNow();
-
-  // Both refetch when the issue changes under us: the panel reloads `detail` on every
-  // fingerprint change, and comment count / updatedAt move whenever anything here does.
-  const revisionFingerprint = detail.documents.map((doc) => `${doc.key}@${doc.currentRevision}`).join(",");
-
-  const events = useResource(
-    useCallback(() => getEvents({ ws: workspace, issue: ref }), [workspace, ref]),
-    [workspace, ref, detail.issue.updatedAt, detail.comments.length, revisionFingerprint],
-    onAuthError,
-  );
-
-  /**
-   * One request per document key. Fine at this scale — an issue has one or two
-   * documents — and it is the only source that knows a revision's change summary; the
-   * doc_updated event carries it, but not the author, and the revision row carries
-   * both when the write came through the CLI.
-   */
-  const revisions = useResource<Array<DocumentRevision & { key: string }>>(
-    useCallback(
-      async () =>
-        (
-          await Promise.all(
-            detail.documents.map(async (doc) =>
-              (await getRevisions({ ws: workspace, ref, key: doc.key })).map((rev) => ({ ...rev, key: doc.key })),
-            ),
-          )
-        ).flat(),
-      [workspace, ref, revisionFingerprint],
-    ),
-    [workspace, ref, revisionFingerprint],
-    onAuthError,
-  );
-
-  /**
-   * `worklogKey` is passed rather than left to `timeline.ts`'s default: that module
-   * compiles under the Node tsconfig for `test/`, where `@/*` does not resolve, so it
-   * keeps a local literal it cannot check. This file can see the mirror in lib/types,
-   * so the value the UI actually renders comes from one place.
-   */
-  const timeline = useMemo(
-    () =>
-      buildTimeline({
-        comments: detail.comments,
-        events: events.data ?? [],
-        revisions: revisions.data ?? [],
-        worklogKey: WORKLOG_KEY,
-        noun: isIdeaDetail(detail) ? "idea" : "task",
-      }),
-    [detail, events.data, revisions.data],
-  );
-  // Regrouped when the minute ticks, so a tab left open past midnight moves today's rows
-  // under "Yesterday" rather than keeping a stale heading.
-  const minute = Math.floor(now.getTime() / 60_000);
-  const days = useMemo(() => groupByDay(timeline, { now }), [timeline, minute]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const reloadEvents = events.reload;
-  const onSent = useCallback(() => {
-    refresh();
-    reloadEvents();
-  }, [refresh, reloadEvents]);
-
-  const loading = (events.loading && !events.data) || (revisions.loading && !revisions.data);
+export function ActivityTab(props: ActivityProps) {
+  const { detail } = props;
+  const { now, days, filter, setFilter, order, setOrder, counts, loading, empty, eventsError, revisionsError, composerProps } =
+    useActivityTab(props);
 
   return (
     <div className="activity-tab w-full min-w-0 space-y-4">
+      <div role="group" aria-label="Activity filters" className="flex flex-wrap items-center gap-1">
+        {ACTIVITY_FILTERS.map(({ id, label }) => (
+          <Button key={id} size="sm" variant={filter === id ? "secondary" : "ghost"}
+            aria-pressed={filter === id} onClick={() => setFilter(id)}>
+            {label} {counts[id]}
+          </Button>
+        ))}
+        <Button className="ml-auto" size="sm" variant="ghost" onClick={() => setOrder(order === "newest" ? "oldest" : "newest")}>
+          {order === "newest" ? "Newest first" : "Oldest first"}
+        </Button>
+      </div>
       {/* A failed side-source degrades the thread, it does not replace it: the comments
           are already in hand, so keep rendering them and say what is missing. */}
-      {events.error ? <ErrorState error={events.error} /> : null}
-      {revisions.error ? <ErrorState error={revisions.error} /> : null}
+      {eventsError ? <ErrorState error={eventsError} /> : null}
+      {revisionsError ? <ErrorState error={revisionsError} /> : null}
 
       {detail.commentPage ? (
         <p className="text-body text-text-secondary">
@@ -426,8 +284,8 @@ export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProp
       ) : null}
       {loading ? <LoadingState rows={3} /> : null}
 
-      {!loading && timeline.length === 0 ? (
-        <EmptyState size="pane" icon={MessageSquare} title="Nothing has happened here yet">
+      {empty ? (
+        <EmptyState size="pane" icon={MessageSquare} title={filter === "all" ? "Nothing has happened here yet" : "No matching activity"}>
           Comments and changes show up as they come in.
         </EmptyState>
       ) : null}
@@ -450,7 +308,7 @@ export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProp
         </section>
       ))}
 
-      <CommentComposer workspace={workspace} issueId={detail.issue.id} onSent={onSent} />
+      <CommentComposer key={detail.issue.id} {...composerProps} />
     </div>
   );
 }
