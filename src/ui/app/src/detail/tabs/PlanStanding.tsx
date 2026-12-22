@@ -1,10 +1,11 @@
 /**
- * "Where it stands": the first thing in an idea's Plan tab, and what changes with its state. The
- * lifecycle track; then, while it is being shaped, what shaping still needs (the server's
- * `missingForShaped`, verbatim); once shaped, the scaffold it is ready for; once started, how far
- * its work has come. Then its open questions, answered or deferred in place, and the person's
- * delivered mark. Every count, percent and state is the payload's; every button is an offered
- * action's.
+ * "Where it stands": the first thing in an idea's Plan tab, and what changes with its state. A
+ * sunken fill with no border (STA-810 §5): the lifecycle track; then, while it is being shaped,
+ * what shaping still needs (the server's `missingForShaped`, verbatim); once shaped, the scaffold
+ * it is ready for, with Preview what it creates; once started, how far its work has come; and
+ * the person's delivered mark. Open questions are their own section at the end of the tab
+ * (`Questions`, below). Every count, percent and state is the payload's; every button is an
+ * offered action's.
  */
 import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -17,7 +18,7 @@ import { Flag, SegmentedBar, StateGlyph } from "@/views/plan/plan-parts";
 import { offers } from "../plain-actions";
 import { STATE_WORDS, type PlanWrite } from "../plan-record";
 import { DeliveredMark, ShippedCheck, ShippedMark } from "../ShippedMark";
-import { AddLine, ScaffoldSection } from "./PlanSections";
+import { AddLine, ScaffoldSection, Section } from "./PlanSections";
 import { capitalised, estimateHours, planSectionsOf, type PlanSectionId } from "./plan-tab-model";
 
 /** The lifecycle as phases: thinking until work exists, then started, then shipped. */
@@ -37,7 +38,7 @@ export interface ScaffoldControl {
 export function WhereItStands({ record, write, scaffold, onJump }: { record: IdeaDetailData; write: PlanWrite; scaffold: ScaffoldControl; onJump: (id: PlanSectionId) => void }) {
   const { idea } = record;
   return (
-    <section aria-label="Where it stands" className="rounded-xl border bg-surface-sunken px-4 py-3.5" data-plan-standing={idea.state}>
+    <section aria-label="Where it stands" className="min-w-0 rounded-xl bg-surface-sunken px-4 py-3.5" data-plan-standing={idea.state}>
       <Track idea={idea} />
       {idea.state === "raw" || idea.state === "exploring" ? <ShapeChecklist record={record} onJump={onJump} /> : null}
       <Proposal idea={idea} write={write} />
@@ -52,7 +53,6 @@ export function WhereItStands({ record, write, scaffold, onJump }: { record: Ide
       {idea.heldBy && (idea.state === "shaped" || idea.state === "started") ? <Held idea={idea} /> : null}
       {record.scaffold ? <ScaffoldSection preview={record.scaffold} {...scaffold} waiting={idea.heldBy !== null} /> : null}
       <Delivered record={record} write={write} />
-      <Questions record={record} write={write} />
     </section>
   );
 }
@@ -161,7 +161,7 @@ function Proposal({ idea, write }: { idea: IdeaData; write: PlanWrite }) {
   if (!proposal) return null;
   const shape = idea.actions.find((action) => action.id === "shape");
   return (
-    <div className="mt-3 rounded-lg border bg-surface px-3 py-2.5" data-plan-proposal="">
+    <div className="mt-3 rounded-lg border border-border bg-card px-3 py-2.5" data-plan-proposal="">
       <p className="m-0 text-body text-text-secondary">
         <Flag tone="you" className="mr-2 align-[1px]">
           proposed shaped
@@ -223,7 +223,7 @@ function Underway({ record, onJump }: { record: IdeaDetailData; onJump: (id: Pla
       {shape && idea.maturity !== "shaped" ? (
         // Wherever Mark shaped is offered, say what it still needs; with nothing missing and nothing holding it, say it can be.
         record.missingForShaped.length > 0 ? (
-          <div className="mt-3 border-t pt-0.5">
+          <div className="mt-3 border-t border-border pt-0.5">
             <ShapeChecklist record={record} onJump={onJump} />
           </div>
         ) : !shape.disabledReason ? (
@@ -260,11 +260,12 @@ function Delivered({ record, write }: { record: IdeaDetailData; write: PlanWrite
 }
 
 /**
- * The questions, open ones first and in full: Answered and Defer (or Undefer) each write what
- * the old checkbox and Defer wrote, at the question's own position. Answered ones fold behind
- * their count. Nothing is offered where the state does not offer asking.
+ * Open questions, a section at the end of the tab: open ones first and in full, Answered and
+ * Defer (or Undefer) each writing what the old checkbox and Defer wrote, at the question's own
+ * position. Answered ones fold behind their count. Nothing is offered where the state does not
+ * offer asking.
  */
-function Questions({ record, write }: { record: IdeaDetailData; write: PlanWrite }) {
+export function Questions({ record, write }: { record: IdeaDetailData; write: PlanWrite }) {
   const [showAnswered, setShowAnswered] = useState(false);
   const { idea } = record;
   const ref = idea.id;
@@ -274,15 +275,11 @@ function Questions({ record, write }: { record: IdeaDetailData; write: PlanWrite
   const open = entries.filter((question) => !question.resolved);
   const answered = entries.filter((question) => question.resolved);
   return (
-    <div className="mt-4 border-t pt-3" data-plan-section="questions">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="m-0 text-body font-semibold text-foreground">Open questions</h3>
-        {idea.openQuestions > 0 ? <Flag tone="notStarted">{idea.openQuestions} to answer</Flag> : <span className="text-label text-text-tertiary">none open</span>}
-      </div>
+    <Section label="Open questions" testId="questions" hint={idea.openQuestions > 0 ? `${idea.openQuestions} to answer` : "none open"}>
       {open.length > 0 ? (
-        <ul className="m-0 mt-1 list-none p-0">
+        <ul className="m-0 list-none p-0">
           {open.map((question) => (
-            <li key={question.position} className="staple-plan-question grid items-start gap-x-2.5 gap-y-1.5 border-t py-2 first:border-t-0" data-plan-question={question.position}>
+            <li key={question.position} className="staple-plan-question grid items-start gap-x-2.5 gap-y-1.5 border-t border-border py-2 first:border-t-0 first:pt-0" data-plan-question={question.position}>
               <span aria-hidden className="mt-[7px] ml-[3px] size-2 rounded-full bg-[color:var(--status-task-icon-todo)]" />
               <p className="staple-plan-question-text m-0 min-w-0 text-foreground">
                 {question.text}
@@ -290,10 +287,10 @@ function Questions({ record, write }: { record: IdeaDetailData; write: PlanWrite
               </p>
               {asks ? (
                 <span className="staple-plan-question-actions flex gap-1">
-                  <Button variant="outline" size="sm" className="bg-card pointer-coarse:h-9" onClick={() => void write("resolve", { ref, position: question.position, resolved: true })} data-plan-answer={question.position}>
+                  <Button variant="outline" size="sm" className="h-7 pointer-coarse:h-9" onClick={() => void write("resolve", { ref, position: question.position, resolved: true })} data-plan-answer={question.position}>
                     Answered
                   </Button>
-                  <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={() => void write("resolve", { ref, position: question.position, deferred: !question.deferred })} data-plan-defer={question.position}>
+                  <Button variant="ghost" size="sm" className="h-7 pointer-coarse:h-9" onClick={() => void write("resolve", { ref, position: question.position, deferred: !question.deferred })} data-plan-defer={question.position}>
                     {question.deferred ? "Undefer" : "Defer"}
                   </Button>
                 </span>
@@ -303,12 +300,12 @@ function Questions({ record, write }: { record: IdeaDetailData; write: PlanWrite
         </ul>
       ) : null}
       {asks || answered.length > 0 ? (
-        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+        <div className={cn("flex flex-wrap items-center gap-2", open.length > 0 && "mt-2")}>
           {asks ? <AddLine placeholder="Add a question…" onAdd={(text) => write("question", { ref, text })} testId="question" className="min-w-[200px] flex-1" /> : null}
           {answered.length > 0 ? (
-            <Button variant="ghost" size="sm" className="text-text-secondary" aria-expanded={showAnswered} onClick={() => setShowAnswered((value) => !value)} data-plan-answered-toggle>
+            <Button variant="ghost" size="sm" className="ml-auto text-text-secondary" aria-expanded={showAnswered} onClick={() => setShowAnswered((value) => !value)} data-plan-answered-toggle>
               {answered.length} answered
-              <ChevronDown aria-hidden className={cn("size-3.5", !showAnswered && "-rotate-90")} />
+              <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", !showAnswered && "-rotate-90")} />
             </Button>
           ) : null}
         </div>
@@ -328,6 +325,6 @@ function Questions({ record, write }: { record: IdeaDetailData; write: PlanWrite
           ))}
         </ul>
       ) : null}
-    </div>
+    </Section>
   );
 }

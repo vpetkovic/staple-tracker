@@ -126,6 +126,15 @@ function block(html: string, marker: string): string {
   return html.slice(start);
 }
 const standing = (html: string) => block(html, "data-plan-standing=");
+const questions = (html: string) => block(html, 'data-plan-section="questions"');
+
+describe("Where it stands, as a sunken card", () => {
+  it("is a sunken fill with no border", () => {
+    const open = /^<section[^>]*>/.exec(standing(tab(record(idea()))))![0];
+    expect(open).toContain("bg-surface-sunken");
+    expect(open).not.toMatch(/\bborder\b/);
+  });
+});
 
 describe("Where it stands, for an idea being shaped", () => {
   it("lists what shaping still needs verbatim, and ticks the required sections that are written, each linking to its section", () => {
@@ -293,7 +302,7 @@ describe("Where it stands, started and shipped", () => {
   });
 });
 
-describe("open questions, in the panel", () => {
+describe("open questions, a section at the end of the tab", () => {
   const asked = (patch: Partial<IdeaData> = {}) =>
     record(idea({ openQuestions: 2, ...patch }), {
       questions: [
@@ -304,7 +313,7 @@ describe("open questions, in the panel", () => {
     });
 
   it("lists each open question with Answered and Defer at its own position, and folds the answered ones", () => {
-    const html = standing(tab(asked()));
+    const html = questions(tab(asked()));
     expect(text(html)).toContain("Open questions 2 to answer");
     expect(html).toContain('data-plan-answer="2"');
     expect(html).toContain('data-plan-defer="2"');
@@ -319,12 +328,24 @@ describe("open questions, in the panel", () => {
   });
 
   it("offers no answer, defer or add where the state does not offer asking, and says none open when there are none", () => {
-    const html = standing(tab(asked({ actions: [act("edit")] })));
+    const html = questions(tab(asked({ actions: [act("edit")] })));
     expect(html).toContain("Does it expire?");
     expect(html).not.toContain('data-plan-answer="');
     expect(html).not.toContain("data-plan-defer");
     expect(html).not.toContain('data-plan-add="question"');
-    expect(text(standing(tab(record(idea()))))).toContain("Open questions none open");
+    expect(text(questions(tab(record(idea()))))).toContain("Open questions none open");
+  });
+
+  it("is out of the standing card, after the plan, research and decisions, and before the rare actions", () => {
+    const html = tab(record(idea({ openQuestions: 1, actions: [...EDITS, act("link_research"), act("mark_delivered")] }), { questions: [{ text: "Does it expire?", resolved: false }] }));
+    expect(standing(html)).not.toContain("Does it expire?");
+    expect(standing(html)).not.toContain('data-plan-section="questions"');
+    const at = html.indexOf('data-plan-section="questions"');
+    for (const before of ['data-plan-section="decisions"', 'data-plan-section="research"', 'data-plan-section="breakdown"']) expect(html.indexOf(before)).toBeLessThan(at);
+    expect(at).toBeLessThan(html.indexOf("data-plan-delivered-open"));
+    // Its heading is the shared one, so it is a jump target like every other section.
+    expect(questions(html)).toContain("data-section-heading");
+    expect(questions(html)).toContain('data-plan-anchor="questions"');
   });
 });
 
@@ -463,6 +484,24 @@ describe("the sections as a document", () => {
     expect(html).toContain("data-plan-add-row");
   });
 
+  it("folds a long breakdown past six rows behind n more rows, and keeps a short one whole", () => {
+    const rows = Array.from({ length: 9 }, (_, n) => ({ key: `1.${n + 1}`, title: `Task ${n + 1}`, estimate: "1h", dependsOn: [], acceptance: "done", owner: null, notes: null }));
+    const base = record(idea());
+    const long = tab({ ...base, plan: { ...base.plan, breakdown: rows } });
+    expect(long).toContain('data-plan-row="1.6"');
+    expect(long).not.toContain('data-plan-row="1.7"');
+    expect(text(block(long, 'data-plan-fold="breakdown"'))).toBe("3 more rows");
+    const seven = tab({ ...base, plan: { ...base.plan, breakdown: rows.slice(0, 7) } });
+    expect(seven).toContain('data-plan-row="1.7"');
+    expect(seven).not.toContain('data-plan-fold="breakdown"');
+  });
+
+  it("reads the acceptance criteria as open rings, one per criterion", () => {
+    const html = block(tab(record(idea())), 'data-plan-section="acceptance"');
+    expect(html).toContain("data-plan-criteria");
+    expect(text(html)).toContain("A client opens the link");
+  });
+
   it("collapses the unwritten sections into one line of chips where edits are offered, and draws none of them where they are not", () => {
     const html = tab(record(idea()));
     const line = block(html, "data-plan-unwritten");
@@ -496,6 +535,24 @@ describe("the rare actions", () => {
     expect(html.indexOf("data-plan-delivered-open")).toBeGreaterThan(html.indexOf('data-plan-section="decisions"'));
     expect(text(block(html, "data-plan-delivered-open"))).toBe("Delivered outside the tracker…");
     expect(tab(record(idea()))).not.toContain("data-plan-delivered-open");
+  });
+});
+
+describe("the schedule line", () => {
+  it("is one line of Horizon, Part of and Planned, not a property grid, with their editors where the lifecycle offers them", () => {
+    const editing = tab(record(idea({ actions: [...EDITS, act("schedule"), act("reparent"), act("plan_dates")] })));
+    const line = block(editing, "data-plan-fields");
+    expect(line).toMatch(/^<dl aria-label="Schedule"/);
+    expect(line).not.toContain("staple-property-row");
+    expect(text(line)).toContain("Horizon");
+    expect(text(line)).toContain("Part of");
+    expect(text(line)).toContain("Planned");
+    // The selects need the workspace's plan, which a static render has not fetched; the dates do not.
+    expect(line).toContain("data-plan-detail-start");
+    expect(line).toContain("data-plan-detail-target");
+    const reading = block(tab(record(idea({ actions: EDITS }))), "data-plan-fields");
+    expect(reading).not.toContain("data-plan-detail-start");
+    expect(text(reading)).toContain("Not planned");
   });
 });
 
