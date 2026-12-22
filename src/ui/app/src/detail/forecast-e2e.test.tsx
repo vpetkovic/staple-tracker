@@ -308,6 +308,10 @@ describe("the other forecast states", () => {
     expect(leaf.subject.scope).toBe("unit");
     const html = render(leaf, "compact");
     expect(html).toContain('data-forecast-mode="compact"');
+    expect(html.match(/data-stat-group=""/g)).toHaveLength(1);
+    expect(html.match(/data-stat=""/g)).toHaveLength(3);
+    expect(html).toContain(">Likely total<");
+    expect(html).toContain(">How sure<");
     const row = text(section(html, 'data-testid="forecast-labor"'));
     expect(row).toContain(`Remaining work${formatDuration(leaf.completion.labor.expectedSeconds!)}`);
     expect(row).not.toContain("at least");
@@ -567,8 +571,11 @@ describe("the plain-language layer, over the same payloads", () => {
     ]) {
       expect(insideClosedDetails(html, attribute), attribute).toBe(true);
     }
-    // And the plain layer is outside every disclosure.
-    for (const attribute of ['data-testid="forecast-headline"', 'data-testid="forecast-range"', 'data-testid="budget-headline"', 'data-testid="budget-gauge"']) {
+    // The completion figures stay visible. Local account details have their own disclosure.
+    for (const attribute of ['data-testid="budget-headline"', 'data-testid="budget-gauge"']) {
+      expect(insideClosedDetails(html, attribute), attribute).toBe(true);
+    }
+    for (const attribute of ['data-testid="forecast-headline"', 'data-testid="forecast-range"']) {
       expect(insideClosedDetails(html, attribute), attribute).toBe(false);
     }
     expect(text(section(html, 'data-testid="budget-details"'))).toMatch(/^Show reserve details/);

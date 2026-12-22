@@ -196,6 +196,38 @@
   border-radius: 0;
 }
 
+/* While loading, the sheet itself clears the home indicator. Once the dock is
+   present, let its card background extend through the inset and pay it only once. */
+.staple-detail-panel[data-mode="sheet"]:has([data-detail-actionbar]) {
+  padding-bottom: 0;
+}
+
+.staple-detail-actionbar {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+}
+
+/* 36px controls with 8px between them. Centre the reach inside the padding
+   box so outlined buttons have the same 44px target as the filled button. */
+@media (pointer: coarse) {
+  [data-dock-controls] > button {
+    position: relative;
+  }
+
+  [data-dock-controls] > button::before {
+    content: "";
+    position: absolute;
+    inset: calc(50% - 22px) min(0px, calc(50% - 22px));
+  }
+}
+
+[data-detail-layout="sheet"] > div > [data-slot="tabs"] {
+  margin-top: 12px;
+}
+
+[data-detail-layout="sheet"] [data-detail-tabpanels] > [role="tabpanel"] {
+  padding-top: 16px;
+}
+
 .staple-detail-scrim[data-mode="sheet"] {
   background-color: transparent;
 }
@@ -254,6 +286,75 @@
 }
 
 /*
+ * ── THE HEADER, THE CONDENSED BAR AND PROPERTIES (STA-810 P1) ───────────────────────────
+ *
+ * The header is three lines (title, status row, facts line) and is drawn in utilities in
+ * IssueDetailPanel.tsx. What lives here is what utilities cannot say well: the bar's swap to
+ * its condensed form, and Properties' row geometry in each of its three forms. Tokens only.
+ */
+
+/* Once the title scrolls out, the bar's breadcrumb gives way to the status, number, title and
+   primary action. A short rise and fade says it is the same bar, now carrying the title. */
+@keyframes staple-detail-bar-swap {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.staple-detail-bar > [data-detail-condensed] {
+  animation: staple-detail-bar-swap 160ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .staple-detail-bar > [data-detail-condensed] {
+    animation: none;
+  }
+}
+
+/* Properties: one row per property. The drawer's panel has two columns of 30px rows and a 96px
+   label column (the row's own utilities); the page's rail is one column of 32px rows with an
+   88px label; the phone's sheet is one 40px row per property, ruled, values at 15px. */
+.staple-property-row {
+  min-height: 30px;
+}
+
+[data-property-list="rail"] > .staple-property-row {
+  grid-template-columns: 88px minmax(0, 1fr);
+  min-height: 32px;
+}
+
+[data-property-list="sheet"] > .staple-property-row {
+  grid-template-columns: 104px minmax(0, 1fr);
+  min-height: 40px;
+  border-bottom: 1px solid var(--border);
+}
+
+[data-property-list="sheet"] > .staple-property-row:last-child {
+  border-bottom: 0;
+}
+
+[data-property-list="sheet"] > .staple-property-row > dt {
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+
+[data-property-list="sheet"] > .staple-property-row > dd,
+[data-property-list="sheet"] > .staple-property-row > dd [data-slot="select-trigger"],
+[data-property-list="sheet"] > .staple-property-row > dd .text-body {
+  font-size: 15px;
+}
+
+/* A field in the sheet is 16px, so focusing it never zooms the page on iOS. */
+[data-property-list="sheet"] input {
+  font-size: 16px;
+}
+
+/*
  * The tab strip sits on a hairline that runs the full width of the panel while the
  * strip itself is only as wide as its tabs. `variant="line"` draws the active
  * underline 5px below the trigger box (`--sz-neg-5px` in the vendored component),
@@ -267,9 +368,8 @@
 }
 
 /*
- * Six tabs do not fit a phone. The strip scrolls sideways inside itself, the way a
- * segmented control does on iOS, and the sheet around it never gains a horizontal scroll.
- * The bar is hidden because the clipped last tab already says "there is more".
+ * The main strip folds tabs into More. The compact lens strip scrolls
+ * internally so a narrow sheet never scrolls sideways.
  */
 .staple-detail-panel[data-mode="sheet"] .staple-detail-tabstrip {
   max-width: 100%;
@@ -392,18 +492,46 @@
  * shared component and brings its own tuned `--status-task-icon-*`.
  */
 
-/* One card, one hairline. `min-width: 0` so it can be narrower than its longest child —
-   it lives inside a `w-fit max-w-full` strip, and without this the strip would size to
-   the longest title's max-content and take the drawer with it. */
+/* One card in the review tone (STA-810 §4, `d-epic-gate`): a head, the rows to tick, and a
+   footer, each divided by the tone's own hairline. The only notice with a body. `min-width: 0`
+   so it can be narrower than its longest child and never takes the drawer with it. */
 .staple-gate {
+  --gate-rule: color-mix(in oklab, var(--status-task-in_review) 18%, transparent);
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in oklab, var(--status-task-in_review) 32%, transparent);
   border-radius: var(--radius-xl);
-  background: var(--surface-raised);
+  background: color-mix(in oklab, var(--status-task-in_review) 5%, var(--card));
+}
+
+.staple-gate-body,
+.staple-gate-foot {
+  border-top: 1px solid var(--gate-rule);
+}
+
+.staple-gate-body {
+  padding: 8px 14px 10px;
+}
+
+.staple-gate-foot {
+  padding: 10px 14px;
+}
+
+.staple-gate-releases {
+  display: flex;
+  max-height: 16rem;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.staple-gate-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--status-task-icon-in_review);
 }
 
 /*
@@ -418,14 +546,15 @@
 .staple-gate-head {
   display: flex;
   min-width: 0;
-  flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
 }
 
 .staple-gate-eyebrow {
   flex: none;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 20px;
 }
@@ -435,8 +564,8 @@
 .staple-gate-state {
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 
@@ -453,9 +582,10 @@
    card's text edge — a misalignment small enough to look like a rendering bug. */
 .staple-gate-legend {
   padding: 0;
-  margin-bottom: 8px;
-  color: var(--text-secondary);
+  margin-bottom: 4px;
+  color: var(--text-tertiary);
   font-size: 12px;
+  line-height: 18px;
 }
 
 /*
@@ -466,9 +596,7 @@
  */
 .staple-gate-rows {
   min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  margin-inline: -8px;
 }
 
 /*
@@ -504,11 +632,12 @@
   align-items: center;
   grid-template-columns:
     [check] 16px
-    [identifier] max-content
     [status] 16px
-    [title] minmax(0, 1fr);
-  column-gap: 8px;
-  padding: 0 10px;
+    [title] minmax(0, 1fr)
+    [identifier] max-content;
+  column-gap: 10px;
+  padding: 0 8px;
+  border-radius: 8px;
   /*
    * THE INDENT — Q5 (STA-154). `--gate-depth` is set per row by the component, already
    * clamped (see `indentSteps`); the fallback keeps a row flush if it is ever missing.
@@ -523,7 +652,7 @@
    * 14px per step, which is one checkbox width: an indented row's checkbox starts where
    * its parent's identifier does, so the eye follows a column rather than a diagonal.
    */
-  padding-inline-start: calc(10px + var(--gate-depth, 0) * 14px);
+  padding-inline-start: calc(8px + var(--gate-depth, 0) * 14px);
   cursor: pointer;
   /* Background ONLY. Never a transform, never a layout property: at 28px with a hairline
      separator even a 1px shift on hover reads as the whole list twitching. */
@@ -536,10 +665,6 @@
   .staple-gate-row {
     height: 44px;
   }
-}
-
-.staple-gate-row + .staple-gate-row {
-  border-top: 1px solid var(--border);
 }
 
 /* `:focus-within` and not only `:hover`, so arrowing through the list with a keyboard
@@ -565,8 +690,8 @@
  * 16px track so the column reads as a column rather than as a ragged left edge.
  */
 .staple-gate-check {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex: none;
   justify-self: center;
   accent-color: var(--ring);
@@ -592,6 +717,7 @@
   overflow: hidden;
   color: var(--text-tertiary);
   font-size: 12px;
+  text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -663,8 +789,16 @@
 
 .staple-gate-empty {
   margin: 0;
+  padding-block: 10px;
   color: var(--text-secondary);
   font-size: 13px;
+  line-height: 20px;
+}
+
+/* Send back is the other decision: at the far end of the footer, in the blocked hue. */
+.staple-gate-send-back {
+  margin-left: auto;
+  color: var(--status-task-blocked);
 }
 
 /* Wraps, and the buttons keep their own `white-space: nowrap` from the Button variant —
@@ -947,9 +1081,22 @@
   display: none;
 }
 
-[data-detail-layout="sheet"] .staple-plan-nav {
-  margin-inline: -16px;
-  padding-inline: 16px;
+/* Both the drawer and a record page can host Plan. Their phone panels
+   have the same 16px gutter, including when the page has no drawer. */
+@media (max-width: 767.98px) {
+  .staple-plan-nav {
+    margin-inline: -16px;
+    padding-inline: 16px;
+  }
+
+  .staple-plan-tab > :not(:last-child) {
+    margin-block-end: 24px;
+  }
+
+  .staple-detail-prose {
+    font-size: 15px;
+    line-height: 23px;
+  }
 }
 
 /* A section's Edit shows on hover and focus at a desk; always where the tab is narrow or the pointer coarse. */

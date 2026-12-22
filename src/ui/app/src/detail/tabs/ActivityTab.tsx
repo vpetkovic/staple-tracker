@@ -1,64 +1,110 @@
 /**
- * Activity — the whole history of one issue in one column.
+ * Activity — the whole history of one issue in one column (STA-810 §5).
  *
  * Comments were always here. The other half — status transitions, claims and releases,
- * blocker wakes, subtree completions, document revisions — lived in the event log and
+ * blocker wakes, subtree completions, document revisions, files — lived in the event log and
  * the revision table, where nobody looked. Merging them is the point: "the plan was
- * rewritten" and "and then it went back to todo" only mean something next to each
- * other, in order.
+ * rewritten" and "and then it went back to todo" only mean something next to each other.
  *
- * The merge and the day grouping are in ../timeline.ts and are pure. This file fetches,
- * renders, and keeps the composer at the bottom, where a thread that reads downward
- * puts it.
+ * The merge, the day grouping and the folding of runs live in ../timeline.ts; the data,
+ * filter, order and comment draft in ./use-activity-tab.ts. This file is markup.
  *
  * ── How it reads ─────────────────────────────────────────────────────────────────────
  *
- * A timeline, cut into days (Today / Yesterday / a date). Two kinds of row, and they are
- * meant to look different at a glance:
- *
- *   comment   a card: the person, when, and the words at reading size.
- *   event     one quiet line on the rail: an icon, the person, what happened in plain
- *             words ("moved to In progress"), and when.
+ *   filters      All, Comments, Status, Documents and files, with counts; the order at the
+ *                right. Desk-sized chips, reached at 44px under a finger.
+ *   comment box  directly under the filters (decision 4: newest first, box on top). A
+ *                multi-line field; Enter sends, Shift+Enter breaks the line.
+ *   timeline     cut into days. A comment is a filled bubble with the person and the time.
+ *                Everything else is one quiet grey line on the rail. A run of the same kind
+ *                by the same person folds into one line ("saved 3 checkpoints · 4:11, 4:16
+ *                and 4:25 PM"); attached files show as a row of thumbnails.
  *
  * Times are relative inside today ("12 min ago") and a clock time on older days, where
  * the day heading already says the date. The exact instant is always in the tooltip.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useRef, type ChangeEventHandler, type KeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref } from "react";
 import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   CirclePlus,
   CircleStop,
   Clock,
-  ListOrdered,
-  ShieldCheck,
-  Timer,
   Diamond,
+  File as FileIcon,
   FileText,
   Link2,
   ListChecks,
+  ListOrdered,
   MessageSquare,
   MonitorSmartphone,
+  Paperclip,
   Play,
+  ShieldCheck,
   Sparkles,
+  Timer,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
-import { action, ApiError, getEvents, getRevisions } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import { statusLabel } from "@/lib/settings";
-import { WORKLOG_KEY, type DocumentRevision } from "@/lib/types";
-import { useResource } from "@/lib/useStaple";
-import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { EmptyState } from "@/components/plain/States";
-import { MemberChip, PersonChip, PersonDisc, RelativeTime, actorLabel, cn, formatExact, isWebAppActor, personActor, useNow } from "../parts";
-import { Dot } from "./Dot";
-import { commentWrite } from "./writes";
-import { isClear, shouldBringBack } from "./keep-in-view";
-import { buildTimeline, groupByDay, type TimelineEntry } from "../timeline";
-import { isIdeaDetail } from "../plan-record";
-import type { TabProps } from "./registry";
+import type { IssueAttachment } from "@/lib/types";
+import { LoadingState } from "@/views/ViewChrome";
+import { DetailEmptyState, DetailNotice, MemberChip, PersonDisc, RelativeTime, actorLabel, cn, formatExact, isWebAppActor } from "../parts";
+import type { TimelineEntry, TimelineRun } from "../timeline";
+import { useFileBytes } from "./file-bytes";
+import { fileGroupId } from "./files";
+import { openDetailTab } from "./open-tab";
+import { ACTIVITY_FILTERS, useActivityTab, useCommentComposer, type ActivityProps, type ComposerProps } from "./use-activity-tab";
 import "./tabs.css";
+
+/**
+ * Under a finger a small control is reached at 44px by an invisible area; it is drawn at desk
+ * size (the touch ruling, §6). Shared with the Files tab's chips and shortcuts.
+ */
+export const REACH =
+  "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']";
+
+/**
+ * A filter chip: 28px, a hairline, its count in the quietest grey. The pressed one fills.
+ * `data-*` passes through so each tab keeps its own hook (`data-file-filter`, …).
+ */
+export function FilterChip({
+  label,
+  count,
+  pressed,
+  onClick,
+  countProps,
+  ...data
+}: {
+  label: string;
+  count: number;
+  pressed: boolean;
+  onClick: () => void;
+  countProps?: { [key: `data-${string}`]: string };
+} & { [key: `data-${string}`]: string | undefined }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={cn(
+        "focus-ring inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-label whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150",
+        REACH,
+        pressed
+          ? "border-border-strong bg-surface-sunken font-medium text-foreground"
+          : "border-border text-text-secondary hover:bg-surface-hover hover:text-foreground",
+      )}
+      {...data}
+    >
+      {label}
+      <span className="font-normal text-text-tertiary tabular-nums" {...countProps}>
+        {count}
+      </span>
+    </button>
+  );
+}
 
 /** `authorType` on a comment, or a guess from the handle for an event actor. */
 function personKind(entry: TimelineEntry): "agent" | "human" {
@@ -69,14 +115,46 @@ function personKind(entry: TimelineEntry): "agent" | "human" {
 /** 3:04 PM, in the viewer's zone. */
 const CLOCK = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
 const clock = (iso: string) => CLOCK.format(new Date(iso));
+// "4:11, 4:16 and 4:25 PM": the list as the rest of the app writes it, no serial comma.
+const LIST = new Intl.ListFormat("en-GB", { type: "conjunction" });
+const MERIDIEM = /\s?[AP]M$/;
+
+/**
+ * The times of a folded run, earliest first: "4:11, 4:16 and 4:25 PM". The AM/PM is said once
+ * when every time shares it. More than three reads as a span, "9:02 AM – 4:25 PM".
+ */
+export function clockList(isos: readonly string[]): string {
+  const times = [...new Set([...isos].sort().map(clock))];
+  if (times.length > 3) return `${times[0]} – ${times.at(-1)}`;
+  const suffix = (time: string) => time.match(MERIDIEM)?.[0].trim() ?? "";
+  const shared = times.every((time) => suffix(time) === suffix(times[0]!));
+  return LIST.format(shared ? times.map((time, i) => (i < times.length - 1 ? time.replace(MERIDIEM, "") : time)) : times);
+}
 
 function When({ iso, today, now }: { iso: string; today: boolean; now: Date }) {
-  // Mid-line, after "moved to Backlog ·": "just now", not "Just now".
-  if (today) return <RelativeTime iso={iso} now={now} inSentence className="text-text-tertiary" />;
+  // Mid-line, after "moved this to Backlog": "just now", not "Just now".
+  if (today) return <RelativeTime iso={iso} now={now} inSentence className="text-label whitespace-nowrap text-text-tertiary" />;
   return (
-    <time dateTime={iso} title={formatExact(iso) ?? undefined} className="whitespace-nowrap text-text-tertiary">
+    <time dateTime={iso} title={formatExact(iso) ?? undefined} className="text-label whitespace-nowrap text-text-tertiary">
       {clock(iso)}
     </time>
+  );
+}
+
+/** When a run happened: one time when every entry shares it, else the list. */
+function RunWhen({ entries, today, now }: { entries: readonly TimelineEntry[]; today: boolean; now: Date }) {
+  const isos = entries.map((entry) => entry.at);
+  const times = new Set(isos.map(clock));
+  if (times.size === 1) return <When iso={entries[0]!.at} today={today} now={now} />;
+  const sorted = [...isos].sort();
+  return (
+    <span
+      title={`${formatExact(sorted[0]!) ?? ""} – ${formatExact(sorted.at(-1)!) ?? ""}`}
+      className="text-label text-text-tertiary"
+    >
+      <span aria-hidden>· </span>
+      {clockList(isos)}
+    </span>
   );
 }
 
@@ -97,112 +175,258 @@ function RailIcon({ entry }: { entry: TimelineEntry }) {
       ? Diamond
       : entry.kind === "revision"
         ? FileText
-        : entry.kind === "blocker"
-          ? entry.summary.startsWith("all sub-tasks")
-            ? ListChecks
-            : Link2
-          : (EVENT_ICON[entry.summary] ??
-            (entry.summary.includes("estimate")
-              ? Clock
-              : entry.summary.includes("work session")
-                ? Timer
-                : entry.summary.includes("review")
-                  ? ShieldCheck
-                  : entry.summary.includes("queue")
-                    ? ListOrdered
-                    : Sparkles));
+        : entry.eventKind === "file_attached" || entry.eventKind === "file_removed"
+          ? Paperclip
+          : entry.kind === "blocker"
+            ? entry.summary.startsWith("all sub-tasks")
+              ? ListChecks
+              : Link2
+            : (EVENT_ICON[entry.summary] ??
+              (entry.summary.includes("estimate")
+                ? Clock
+                : entry.summary.includes("work session")
+                  ? Timer
+                  : entry.summary.includes("review")
+                    ? ShieldCheck
+                    : entry.summary.includes("queue")
+                      ? ListOrdered
+                      : Sparkles));
   return <Icon aria-hidden className={cn("size-3.5", entry.kind === "checkpoint" ? "text-foreground" : "text-text-tertiary")} />;
 }
 
-/** What happened, in words. A status row names the workspace's own label for the status. */
+/** A document key or an identifier, set in a quiet filled tag inside the sentence. */
+function Ref({ children }: { children: ReactNode }) {
+  return (
+    <span className="inline-flex h-[18px] items-center rounded-[5px] bg-surface-sunken px-1.5 align-[1px] text-label text-foreground">
+      {children}
+    </span>
+  );
+}
+
+/** Words joined as a sentence would join them, each part a node: "plan and worklog". */
+function joined(parts: ReactNode[]): ReactNode[] {
+  return parts.flatMap((part, i) => {
+    if (i === 0) return [part];
+    return [i === parts.length - 1 ? " and " : ", ", part];
+  });
+}
+
+/** What one event did, in words. A status row names the workspace's own label. */
 function Sentence({ entry }: { entry: TimelineEntry }) {
   if (entry.kind === "status" && entry.status) {
     return (
       <span title={entry.from ? `from ${statusLabel(entry.from)}` : undefined}>
-        moved to <span className="font-medium text-foreground">{statusLabel(entry.status)}</span>
+        moved this to <span className="font-medium text-foreground">{statusLabel(entry.status)}</span>
       </span>
     );
   }
-  if (entry.kind === "checkpoint") {
-    return <span className="text-foreground">saved a checkpoint</span>;
-  }
+  if (entry.kind === "checkpoint") return <span>saved a checkpoint</span>;
   if (entry.kind === "revision" && entry.document) {
     return (
       <span>
-        updated <span className="text-foreground">{entry.document.key}</span>
+        updated <Ref>{entry.document.key}</Ref>
+      </span>
+    );
+  }
+  if (entry.kind === "blocker" && entry.chips?.length) {
+    return (
+      <span>
+        {entry.summary} {joined(entry.chips.map((chip) => <Ref key={chip}>{chip}</Ref>))}
       </span>
     );
   }
   return <span>{entry.summary}</span>;
 }
 
+/** What a folded run did: "saved 3 checkpoints", "updated plan and worklog · 2 revisions". */
+function RunSentence({ run }: { run: TimelineRun }) {
+  const first = run.entries[0]!;
+  if (first.kind === "revision") {
+    const keys = [...new Set(run.entries.flatMap((entry) => (entry.document ? [entry.document.key] : [])))];
+    return (
+      <span>
+        updated {joined(keys.map((key) => <Ref key={key}>{key}</Ref>))}{" "}
+        <span className="text-text-tertiary">· {run.entries.length} revisions</span>
+      </span>
+    );
+  }
+  return <span>{run.summary}</span>;
+}
+
+/** The person behind an event, by name in the text colour. No disc: the rail holds the icon. */
+function Actor({ entry }: { entry: TimelineEntry }) {
+  return (
+    <>
+      {/* The member behind the change, from the device the server stamped on it, beside the
+          agent string that is only ever free text. Absent outside a shared workspace. */}
+      {entry.member ? (
+        <>
+          <MemberChip member={entry.member} />{" "}
+        </>
+      ) : null}
+      {entry.actor ? (
+        <span
+          data-person={entry.actor}
+          data-person-kind={isWebAppActor(entry.actor) ? "web-app" : personKind(entry)}
+          className="font-medium text-foreground"
+        >
+          {actorLabel(entry.actor)}
+        </span>
+      ) : (
+        <span className="font-medium text-foreground">Staple</span>
+      )}
+    </>
+  );
+}
+
+/** One line on the rail: the icon, then a sentence that wraps like a sentence. */
+function RailLine({ entry, kind, children, below }: { entry: TimelineEntry; kind: string; children: ReactNode; below?: ReactNode }) {
+  return (
+    <li data-timeline-kind={kind} className="relative flex items-start gap-2.5 py-1">
+      <span className="relative z-[1] inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-card">
+        <RailIcon entry={entry} />
+      </span>
+      <div className="min-w-0 flex-1 pt-0.5">
+        {/* Inline text with real spaces, so the line is one sentence when copied or read
+            aloud ("vp moved this to Backlog just now"), not "vpmoved this to Backlog". */}
+        <p className="m-0 text-body text-text-secondary [overflow-wrap:anywhere]">{children}</p>
+        {below}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * The files a run attached, as a row of thumbnails: four at most, then a `+N` tile. Each opens
+ * the Files tab. A file removed since has nothing to show and is only counted.
+ */
+function AttachedFiles({ ids, workspace, attachments }: { ids: readonly string[]; workspace: string; attachments: readonly IssueAttachment[] }) {
+  const byId = new Map(attachments.map((file) => [file.id, file]));
+  const present = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+  if (present.length === 0) return null;
+  const shown = present.slice(0, 4);
+  const more = ids.length - shown.length;
+  return (
+    <div data-activity-files="" className="mt-1.5 flex flex-wrap gap-1.5">
+      {shown.map((file) => (
+        <FileThumb key={file.id} file={file} workspace={workspace} />
+      ))}
+      {more > 0 ? (
+        <button
+          type="button"
+          onClick={() => openDetailTab("files")}
+          aria-label={`${more} more ${more === 1 ? "file" : "files"}. Open Files`}
+          className="focus-ring inline-flex h-[46px] w-[72px] items-center justify-center rounded-md border border-border bg-surface-sunken text-label text-text-secondary hover:text-foreground"
+        >
+          +{more}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+const THUMB =
+  "focus-ring relative inline-flex h-[46px] w-[72px] shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-surface-sunken text-text-tertiary";
+
+/** Only a picture is fetched, lazily; any other file is a glyph and costs nothing. */
+function FileThumb({ file, workspace }: { file: IssueAttachment; workspace: string }) {
+  if (fileGroupId(file.mediaType) === "images") return <ImageThumb file={file} workspace={workspace} />;
+  return (
+    <button type="button" onClick={() => openDetailTab("files")} aria-label={`${file.filename}. Open Files`} title={file.caption || file.filename} className={THUMB}>
+      <FileIcon aria-hidden className="size-4" />
+    </button>
+  );
+}
+
+function ImageThumb({ file, workspace }: { file: IssueAttachment; workspace: string }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const { loaded, error } = useFileBytes(workspace, file.id, { lazy: true, ref });
+  return (
+    <button ref={ref} type="button" onClick={() => openDetailTab("files")} aria-label={`${file.filename}. Open Files`} title={file.caption || file.filename} className={THUMB}>
+      {loaded ? (
+        <img src={loaded.url} alt="" className="absolute inset-0 size-full object-cover object-top" />
+      ) : error ? (
+        <FileIcon aria-hidden className="size-4" />
+      ) : (
+        <span aria-hidden className="absolute inset-0 bg-surface-sunken motion-safe:animate-pulse" />
+      )}
+    </button>
+  );
+}
+
 /** A system event: one quiet line on the rail. */
-export const EventRow = memo(function EventRow({ entry, today, now }: { entry: TimelineEntry; today: boolean; now: Date }) {
-  // Revision and checkpoint rows carry the author's own words about the change; the
-  // sentence above already says "updated plan", so the words go underneath, quoted.
+export const EventRow = memo(function EventRow({
+  entry,
+  today,
+  now,
+  workspace,
+  attachments,
+}: {
+  entry: TimelineEntry;
+  today: boolean;
+  now: Date;
+  workspace?: string;
+  attachments?: readonly IssueAttachment[];
+}) {
+  // A checkpoint or revision carries the author's own words about the change. The line says
+  // "updated plan"; the words go underneath, quiet and clamped, the whole of them on hover.
   const note =
     (entry.kind === "revision" || entry.kind === "checkpoint") && entry.document
       ? entry.summary.replace(/^checkpoint · /, "")
       : null;
   const noteIsFallback = note !== null && entry.document && note === `wrote ${entry.document.key}`;
   return (
-    <li data-timeline-kind={entry.kind} className="activity-item relative flex gap-3 py-1.5">
-      <span className="activity-node" data-status={entry.status}>
-        <RailIcon entry={entry} />
-      </span>
-      <div className="min-w-0 flex-1 pt-0.5">
-        {/* Inline text, not a flex row: a long sentence wraps like a sentence, under the
-            name, instead of dropping to a line of its own. */}
-        <p className="text-body text-text-secondary [overflow-wrap:anywhere]">
-          {/* The member behind the change, from the device the server stamped on it, beside
-              the agent string that is only ever free text. Absent outside a shared workspace. */}
-          {entry.member ? (
-            <>
-              <MemberChip member={entry.member} />{" "}
-            </>
-          ) : null}
-          {entry.actor ? (
-            <PersonChip name={entry.actor} kind={personKind(entry)} className="max-w-full" />
-          ) : (
-            <span className="font-medium text-foreground">Staple</span>
-          )}{" "}
-          {/* Real spaces between the parts, so the line is one sentence when copied or read
-              aloud ("vp moved to Backlog · just now"), not "vpmoved to Backlog". */}
-          <Sentence entry={entry} />
-          {entry.chips?.length && entry.kind === "blocker"
-            ? entry.chips.flatMap((chip) => [
-                " ",
-                <span key={chip} className="inline-block rounded-md bg-surface-sunken px-1.5 text-label text-text-secondary">
-                  {chip}
-                </span>,
-              ])
-            : null}
-          <Dot />
-          <When iso={entry.at} today={today} now={now} />
-        </p>
-        {note && !noteIsFallback ? (
-          <p
-            className={cn(
-              "mt-1 text-body text-pretty [overflow-wrap:anywhere]",
-              entry.kind === "checkpoint"
-                ? "rounded-lg border-l-2 border-foreground/40 bg-surface-sunken px-3 py-1.5 text-foreground"
-                : "text-text-secondary",
-            )}
-          >
+    <RailLine
+      entry={entry}
+      kind={entry.kind}
+      below={
+        note && !noteIsFallback ? (
+          <p title={note} className="m-0 mt-0.5 line-clamp-2 text-label text-text-secondary [overflow-wrap:anywhere]">
             {note}
           </p>
-        ) : null}
-      </div>
-    </li>
+        ) : entry.attachmentId && workspace && attachments ? (
+          <AttachedFiles ids={[entry.attachmentId]} workspace={workspace} attachments={attachments} />
+        ) : null
+      }
+    >
+      <Actor entry={entry} /> <Sentence entry={entry} /> <When iso={entry.at} today={today} now={now} />
+    </RailLine>
   );
 });
 
-/** A comment: a readable card with the person and the time on top. */
+/** A run folded into one line: "codex saved 3 checkpoints · 4:11, 4:16 and 4:25 PM". */
+export function RunRow({
+  run,
+  today,
+  now,
+  workspace,
+  attachments,
+}: {
+  run: TimelineRun;
+  today: boolean;
+  now: Date;
+  workspace: string;
+  attachments: readonly IssueAttachment[];
+}) {
+  const first = run.entries[0]!;
+  const files = first.eventKind === "file_attached" ? run.entries.flatMap((entry) => (entry.attachmentId ? [entry.attachmentId] : [])) : [];
+  return (
+    <RailLine
+      entry={first}
+      kind={first.kind}
+      below={files.length ? <AttachedFiles ids={files} workspace={workspace} attachments={attachments} /> : null}
+    >
+      <Actor entry={first} /> <RunSentence run={run} /> <RunWhen entries={run.entries} today={today} now={now} />
+    </RailLine>
+  );
+}
+
+/** A comment: a filled bubble with the person and the time on top, the words at reading size. */
 export const CommentRow = memo(function CommentRow({ entry, today, now }: { entry: TimelineEntry; today: boolean; now: Date }) {
   const kind = personKind(entry);
   return (
-    <li data-timeline-kind="comment" className="activity-item relative flex gap-3 py-2">
-      <span className="activity-node activity-node--person">
+    <li data-timeline-kind="comment" className="relative flex items-start gap-2.5 py-2">
+      <span className="relative z-[1] flex size-6 shrink-0 rounded-full bg-card shadow-[0_0_0_3px_var(--card)]">
         {isWebAppActor(entry.actor) ? (
           // The web app's own actor is not a person with initials: the same device mark
           // the person chip uses, not a "UI" disc beside "Someone in the web app".
@@ -217,21 +441,22 @@ export const CommentRow = memo(function CommentRow({ entry, today, now }: { entr
           <PersonDisc name={entry.actor ?? "?"} kind={kind} size="md" />
         )}
       </span>
-      <article className="min-w-0 flex-1 rounded-xl border border-border bg-surface-raised">
-        <header className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3.5 pt-2.5 text-body">
+      <article className="min-w-0 flex-1 rounded-[10px] bg-surface-sunken px-3.5 py-2.5">
+        <header className="mb-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-text-secondary">
           {entry.member ? <MemberChip member={entry.member} /> : null}
-          <span className="min-w-0 truncate font-medium text-foreground">{actorLabel(entry.actor)}</span>{" "}
+          <span className="min-w-0 truncate text-body font-semibold text-foreground">{actorLabel(entry.actor)}</span>{" "}
           {kind === "agent" ? (
             <>
-              <span className="rounded-md bg-surface-sunken px-1.5 text-caption text-text-secondary">agent</span>{" "}
+              <span className="inline-flex h-4 items-center rounded-[4px] border border-border bg-card px-1.5 text-caption text-text-secondary">
+                agent
+              </span>{" "}
             </>
           ) : null}
-          <span className="text-text-tertiary">commented</span>
-          <Dot />
+          <span className="sr-only">commented </span>
           <When iso={entry.at} today={today} now={now} />
         </header>
         {entry.body ? (
-          <Markdown text={entry.body} className="activity-comment-body max-w-readable px-3.5 pt-1 pb-3 text-reading [overflow-wrap:anywhere]" />
+          <Markdown text={entry.body} className="activity-comment-body max-w-readable text-reading text-pretty text-foreground [overflow-wrap:anywhere]" />
         ) : null}
       </article>
     </li>
@@ -239,218 +464,149 @@ export const CommentRow = memo(function CommentRow({ entry, today, now }: { entr
 });
 
 /**
- * THE COMMENT BOX, on its own. Its draft is the only state a keystroke changes, so holding it
- * here keeps typing from re-rendering the timeline above it (a hundred comments, each with
- * its markdown).
+ * The hook types its field as an input; the box is a textarea, which shares every member the
+ * hook touches (value, focus, closest). Shift+Enter (and Alt+Enter) stays a line break; plain
+ * Enter goes to the hook, which sends.
  */
-function CommentComposer({ workspace, issueId, onSent }: { workspace: string; issueId: string; onSent: () => void }) {
-  const [draft, setDraft] = useState("");
-  const [error, setError] = useState<string>("");
-  const [sending, setSending] = useState(false);
-  const composer = useRef<HTMLDivElement>(null);
-
-  /**
-   * Keep the comment box in sight while a phone keyboard opens under it. The keyboard
-   * shrinks the viewport AFTER the browser has scrolled the focused box into view, so the
-   * detail's scroller gets shorter and the box can end up behind the action bar. The rule
-   * for when to move it is in ./keep-in-view.ts: only when the box is actually hidden, and
-   * only when the reader was looking at it (not after they scrolled up to read).
-   */
-  useEffect(() => {
-    let wasClear = false;
-    const measure = (): boolean | null => {
-      const box = composer.current;
-      if (!box || !box.contains(document.activeElement)) return null;
-      const viewport = window.visualViewport;
-      const view = viewport
-        ? { top: viewport.offsetTop, bottom: viewport.offsetTop + viewport.height }
-        : { top: 0, bottom: window.innerHeight };
-      const covers = [...document.querySelectorAll("[data-detail-actionbar], [data-detail-tabs]")].map((el) =>
-        el.getBoundingClientRect(),
-      );
-      return isClear(box.getBoundingClientRect(), view, covers);
-    };
-    // Scrolling (by the reader or by us) and focusing say where the box is NOW; a resize
-    // compares against that.
-    const remember = () => {
-      const clear = measure();
-      if (clear !== null) wasClear = clear;
-    };
-    const onResize = () => {
-      const clear = measure();
-      if (clear === null) return;
-      if (shouldBringBack(wasClear, clear)) {
-        composer.current!.scrollIntoView({ block: "nearest" });
-        wasClear = measure() ?? wasClear;
-      } else {
-        wasClear = clear;
-      }
-    };
-    const viewport = window.visualViewport;
-    document.addEventListener("scroll", remember, { capture: true, passive: true });
-    document.addEventListener("focusin", remember);
-    viewport?.addEventListener("resize", onResize);
-    // One path only: visualViewport where the browser has it, the window otherwise.
-    if (!viewport) window.addEventListener("resize", onResize);
-    return () => {
-      document.removeEventListener("scroll", remember, { capture: true });
-      document.removeEventListener("focusin", remember);
-      viewport?.removeEventListener("resize", onResize);
-      if (!viewport) window.removeEventListener("resize", onResize);
-    };
-  }, []);
-
-  const send = async () => {
-    const body = draft.trim();
-    if (!body || sending) return;
-    setSending(true);
-    setError("");
-    try {
-      // By id: the pane's issue, whatever number it holds now (`lib/write-ref.ts`).
-      const write = commentWrite(workspace, issueId, body, personActor());
-      await action(write.target, write.payload);
-      setDraft("");
-      onSent();
-    } catch (caught) {
-      // AuthError never lands here — the api client hands those to the shell, which
-      // swaps the whole page. Everything else is this tab's problem to show.
-      setError(caught instanceof ApiError ? caught.message : String(caught));
-    } finally {
-      setSending(false);
-    }
+function textareaProps(inputProps: ReturnType<typeof useCommentComposer>["inputProps"]) {
+  const send = inputProps.onKeyDown as unknown as KeyboardEventHandler<HTMLTextAreaElement>;
+  return {
+    ref: inputProps.ref as unknown as Ref<HTMLTextAreaElement>,
+    value: inputProps.value,
+    onChange: inputProps.onChange as unknown as ChangeEventHandler<HTMLTextAreaElement>,
+    onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (event.key === "Enter" && (event.shiftKey || event.altKey)) return;
+      send(event);
+    },
   };
+}
 
+function CommentComposer(props: ComposerProps) {
+  const { composer, inputProps, buttonProps, error } = useCommentComposer(props);
   return (
-    <>
+    <div className="@container">
       <div
         ref={composer}
         data-activity-composer=""
-        className="flex scroll-mb-3 items-center gap-2 rounded-xl border border-border bg-surface-raised p-1.5 pl-3 focus-within:border-ring/60"
+        className="flex scroll-mb-3 flex-col gap-2 rounded-[10px] border border-border bg-card px-3 py-2.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/25 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150"
       >
-        <Input
-          value={draft}
+        <textarea
+          {...textareaProps(inputProps)}
+          rows={1}
           placeholder="Write a comment…"
           aria-label="Add a comment"
-          className="h-9 border-0 bg-transparent px-0 text-[14px] shadow-none focus-visible:ring-0 max-sm:h-10 dark:bg-transparent"
-          onChange={(e) => setDraft(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void send();
-          }}
+          aria-describedby={error ? "activity-composer-error" : undefined}
+          className="field-sizing-content max-h-72 min-h-[22px] w-full resize-none border-0 bg-transparent p-0 text-[16px] leading-[22px] text-foreground outline-none placeholder:text-text-tertiary md:text-[14px]"
         />
-        <Button className="shrink-0 max-sm:h-10" onClick={() => void send()} disabled={sending || draft.trim() === ""}>
-          Comment
-        </Button>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="text-label text-text-tertiary">Markdown</span>
+          <span className="ml-auto hidden text-label text-text-tertiary @md:inline">Enter sends · Shift+Enter for a new line</span>
+          <Button size="sm" className={cn("ml-auto h-7 px-2.5 @md:ml-1.5", REACH)} {...buttonProps}>
+            Comment
+          </Button>
+        </div>
       </div>
-      {error ? <p className="text-body text-[var(--status-task-blocked)]">{error}</p> : null}
-    </>
+      {error ? (
+        <p id="activity-composer-error" role="alert" className="m-0 mt-1.5 text-body text-[var(--status-task-blocked)]">
+          {error}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
-export function ActivityTab({ detail, workspace, onAuthError, refresh }: TabProps) {
-  const ref = detail.issue.identifier;
-  const now = useNow();
+const FILTER_WORDS: Record<string, string> = { comments: "comments", status: "status changes", docs: "document or file changes" };
 
-  // Both refetch when the issue changes under us: the panel reloads `detail` on every
-  // fingerprint change, and comment count / updatedAt move whenever anything here does.
-  const revisionFingerprint = detail.documents.map((doc) => `${doc.key}@${doc.currentRevision}`).join(",");
-
-  const events = useResource(
-    useCallback(() => getEvents({ ws: workspace, issue: ref }), [workspace, ref]),
-    [workspace, ref, detail.issue.updatedAt, detail.comments.length, revisionFingerprint],
-    onAuthError,
-  );
-
-  /**
-   * One request per document key. Fine at this scale — an issue has one or two
-   * documents — and it is the only source that knows a revision's change summary; the
-   * doc_updated event carries it, but not the author, and the revision row carries
-   * both when the write came through the CLI.
-   */
-  const revisions = useResource<Array<DocumentRevision & { key: string }>>(
-    useCallback(
-      async () =>
-        (
-          await Promise.all(
-            detail.documents.map(async (doc) =>
-              (await getRevisions({ ws: workspace, ref, key: doc.key })).map((rev) => ({ ...rev, key: doc.key })),
-            ),
-          )
-        ).flat(),
-      [workspace, ref, revisionFingerprint],
-    ),
-    [workspace, ref, revisionFingerprint],
-    onAuthError,
-  );
-
-  /**
-   * `worklogKey` is passed rather than left to `timeline.ts`'s default: that module
-   * compiles under the Node tsconfig for `test/`, where `@/*` does not resolve, so it
-   * keeps a local literal it cannot check. This file can see the mirror in lib/types,
-   * so the value the UI actually renders comes from one place.
-   */
-  const timeline = useMemo(
-    () =>
-      buildTimeline({
-        comments: detail.comments,
-        events: events.data ?? [],
-        revisions: revisions.data ?? [],
-        worklogKey: WORKLOG_KEY,
-        noun: isIdeaDetail(detail) ? "idea" : "task",
-      }),
-    [detail, events.data, revisions.data],
-  );
-  // Regrouped when the minute ticks, so a tab left open past midnight moves today's rows
-  // under "Yesterday" rather than keeping a stale heading.
-  const minute = Math.floor(now.getTime() / 60_000);
-  const days = useMemo(() => groupByDay(timeline, { now }), [timeline, minute]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const reloadEvents = events.reload;
-  const onSent = useCallback(() => {
-    refresh();
-    reloadEvents();
-  }, [refresh, reloadEvents]);
-
-  const loading = (events.loading && !events.data) || (revisions.loading && !revisions.data);
+export function ActivityTab(props: ActivityProps) {
+  const { detail, workspace } = props;
+  const { now, days, filter, setFilter, order, setOrder, counts, loading, empty, eventsError, revisionsError, composerProps } =
+    useActivityTab(props);
+  const attachments = detail.attachments ?? [];
+  const OrderIcon = order === "newest" ? ArrowDownWideNarrow : ArrowUpNarrowWide;
 
   return (
-    <div className="activity-tab w-full min-w-0 space-y-4">
-      {/* A failed side-source degrades the thread, it does not replace it: the comments
-          are already in hand, so keep rendering them and say what is missing. */}
-      {events.error ? <ErrorState error={events.error} /> : null}
-      {revisions.error ? <ErrorState error={revisions.error} /> : null}
+    <div className="activity-tab w-full min-w-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <div role="group" aria-label="Activity filters" className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {ACTIVITY_FILTERS.map(({ id, label }) => (
+            <FilterChip key={id} data-activity-filter={id} label={label} count={counts[id]} pressed={filter === id} onClick={() => setFilter(id)} />
+          ))}
+        </div>
+        <button
+          type="button"
+          data-activity-order={order}
+          title={order === "newest" ? "Show the oldest first" : "Show the newest first"}
+          onClick={() => setOrder(order === "newest" ? "oldest" : "newest")}
+          className={cn(
+            "focus-ring ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-body text-text-secondary hover:bg-surface-hover hover:text-foreground",
+            REACH,
+          )}
+        >
+          <OrderIcon aria-hidden className="size-3.5" />
+          {order === "newest" ? "Newest first" : "Oldest first"}
+        </button>
+      </div>
 
-      {detail.commentPage ? (
-        <p className="text-body text-text-secondary">
-          Showing the latest {detail.comments.length} of {detail.commentPage.total} comments.
-        </p>
+      <div className="mt-3.5">
+        <CommentComposer key={detail.issue.id} {...composerProps} />
+      </div>
+
+      {/* A failed side-source degrades the thread, it does not replace it: the comments are
+          already in hand, so keep rendering them and say what is missing. */}
+      {eventsError || revisionsError ? (
+        <div className="mt-4 flex flex-col gap-2">
+          {eventsError ? (
+            <DetailNotice role="alert" tone="blocked" title="The status and file history did not load." detail={eventsError.message} />
+          ) : null}
+          {revisionsError ? (
+            <DetailNotice role="alert" tone="blocked" title="The document history did not load." detail={revisionsError.message} />
+          ) : null}
+        </div>
       ) : null}
-      {loading ? <LoadingState rows={3} /> : null}
 
-      {!loading && timeline.length === 0 ? (
-        <EmptyState size="pane" icon={MessageSquare} title="Nothing has happened here yet">
-          Comments and changes show up as they come in.
-        </EmptyState>
+      {loading ? (
+        <div className="mt-4">
+          <LoadingState rows={3} />
+        </div>
+      ) : null}
+
+      {empty ? (
+        filter === "all" ? (
+          <DetailEmptyState form="block" icon={<MessageSquare />} title="Nothing has happened yet" data-empty-size="pane">
+            Comments, status changes, documents and files land here as one timeline, newest first.
+          </DetailEmptyState>
+        ) : (
+          <DetailEmptyState className="mt-4">No {FILTER_WORDS[filter] ?? "activity"} yet.</DetailEmptyState>
+        )
       ) : null}
 
       {days.map((day) => (
-        <section key={day.key} aria-label={day.label} className="space-y-1">
-          <h3 className="flex items-center gap-3 text-label font-medium text-text-secondary">
+        <section key={day.key} aria-label={day.label}>
+          <h3 className="mt-[22px] mb-2 flex items-center gap-2.5 text-label font-medium text-text-secondary">
             <span>{day.label}</span>
             <span aria-hidden className="h-px flex-1 bg-border" />
           </h3>
           <ol className="activity-rail">
-            {day.entries.map((entry) =>
-              entry.kind === "comment" ? (
-                <CommentRow key={entry.id} entry={entry} today={day.today} now={now} />
-              ) : (
-                <EventRow key={entry.id} entry={entry} today={day.today} now={now} />
-              ),
-            )}
+            {day.runs.map((run) => {
+              const first = run.entries[0]!;
+              if (first.kind === "comment") return <CommentRow key={first.id} entry={first} today={day.today} now={now} />;
+              if (run.entries.length === 1) {
+                return <EventRow key={first.id} entry={first} today={day.today} now={now} workspace={workspace} attachments={attachments} />;
+              }
+              return <RunRow key={first.id} run={run} today={day.today} now={now} workspace={workspace} attachments={attachments} />;
+            })}
           </ol>
         </section>
       ))}
 
-      <CommentComposer workspace={workspace} issueId={detail.issue.id} onSent={onSent} />
+      {/* The drawer loads the latest page of comments. Say so where the reader runs out. */}
+      {detail.commentPage && !empty ? (
+        <p data-activity-older="" className="m-0 mt-4 flex items-center gap-2.5 text-label text-text-tertiary">
+          <span aria-hidden className="h-px flex-1 bg-border" />
+          Showing the latest {detail.comments.length} of {detail.commentPage.total} comments
+          <span aria-hidden className="h-px flex-1 bg-border" />
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -17,9 +17,10 @@
  * the app's `@` alias (src/ui/app/vite.config.ts) does not exist at test time.
  */
 import { describe, expect, it } from "vitest";
-import { detailFacts, formatWhen } from "./properties";
-import type { IssueDetail } from "../lib/types";
-import { claim, detail, issue } from "./detail-fixture";
+import { detailFacts, factsShapeOf, formatWhen, planTimeOf, planTimeWords } from "./properties";
+import type { IssueDetail, IssueTiming } from "../lib/types";
+import type { IdeaDetailData } from "../lib/plan-types";
+import { claim, detail, issue, timing } from "./detail-fixture";
 
 const ids = (d: IssueDetail, mode: "workspace" | "hub" = "workspace") =>
   detailFacts(d, mode).map((fact) => fact.id);
@@ -196,5 +197,66 @@ describe("detailFacts — what it refuses to do", () => {
     expect(byId(detail(), "kind")).toBeUndefined();
     // And not smuggled in under another name, either.
     expect(detailFacts(detail(), "workspace").map((fact) => fact.label)).not.toContain("Kind");
+  });
+});
+
+describe("detailFacts — an idea", () => {
+  const ideaRecord = (promoted: boolean) => ({ idea: { promoted } }) as unknown as IdeaDetailData;
+
+  it("never prints an unpromoted idea's record id as its reference or internal id", () => {
+    const d = detail({ issue: issue({ id: "idea-uuid", identifier: "idea-uuid" }), planRecord: ideaRecord(false) });
+    const facts = detailFacts(d, "workspace");
+    expect(facts.map((fact) => fact.id)).not.toContain("identifier");
+    expect(facts.map((fact) => fact.id)).not.toContain("internalId");
+    expect(facts.map((fact) => fact.value)).not.toContain("idea-uuid");
+  });
+
+  it("keeps both once the idea is promoted to tracker work", () => {
+    const ids = detailFacts(detail({ planRecord: ideaRecord(true) }), "workspace").map((fact) => fact.id);
+    expect(ids).toContain("identifier");
+    expect(ids).toContain("internalId");
+  });
+});
+
+describe("factsShapeOf — which facts line a record gets", () => {
+  it("is a task's line for a leaf", () => {
+    expect(factsShapeOf(detail())).toBe("task");
+  });
+
+  it("is an epic's line for the epic kind or anything with children", () => {
+    expect(factsShapeOf(detail({ issue: issue({ kind: "epic" }) }))).toBe("epic");
+    expect(factsShapeOf(detail({ children: [issue({ id: "child" })] as unknown as IssueDetail["children"] }))).toBe("epic");
+  });
+
+  it("is an idea's line for an unpromoted plan record, and work's once promoted", () => {
+    expect(factsShapeOf(detail({ planRecord: { idea: { promoted: false } } as unknown as IdeaDetailData }))).toBe("idea");
+    expect(factsShapeOf(detail({ issue: issue({ kind: "epic" }), planRecord: { idea: { promoted: true } } as unknown as IdeaDetailData }))).toBe("epic");
+  });
+
+  it("is a milestone's line on a milestone's own detail", () => {
+    expect(factsShapeOf(detail({ milestonePlan: {} as IssueDetail["milestonePlan"] }))).toBe("milestone");
+  });
+});
+
+describe("planTimeOf and planTimeWords — time against the plan", () => {
+  const withTiming = (patch: Partial<IssueTiming>, plan: number | null = null) =>
+    detail({ timing: { ...timing(), ...patch, subtreePlan: { ...timing().subtreePlan, estimatedSeconds: plan } } });
+
+  it("is absent when there is neither a plan nor time spent, so the fact is not drawn", () => {
+    expect(planTimeOf(detail())).toBeNull();
+  });
+
+  it("reads time spent of the plan, in the CLI's figures, and in words aloud", () => {
+    const time = planTimeOf(withTiming({ activeSeconds: 9 * 3600 + 40 * 60, estimatedSeconds: 12 * 3600 }, 12 * 3600))!;
+    expect(planTimeWords(time)).toEqual({ figure: "9h40m", rest: "of 12h", spoken: "9 hours 40 minutes of 12 hours" });
+  });
+
+  it("takes a parent's plan from its subtree when it has no estimate of its own", () => {
+    expect(planTimeOf(withTiming({ activeSeconds: 3600 }, 4 * 3600))).toEqual({ spentSeconds: 3600, plannedSeconds: 4 * 3600 });
+  });
+
+  it("says which side is missing rather than inventing a zero", () => {
+    expect(planTimeWords({ spentSeconds: null, plannedSeconds: 7200 })).toEqual({ figure: "2h", rest: "planned", spoken: "2 hours planned" });
+    expect(planTimeWords({ spentSeconds: 1800, plannedSeconds: null })).toEqual({ figure: "30m", rest: "spent", spoken: "30 minutes spent, no plan" });
   });
 });

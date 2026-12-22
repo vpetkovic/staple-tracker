@@ -2,9 +2,9 @@
 /**
  * A parent shows the pull requests of the tickets inside it, in the built page: its own stay
  * chips, its descendants' are one roll-up whose card lists them by what needs a person, a
- * ticket in the card opens that ticket, "Show in External links" lands on the tab's section,
- * the parent's row draws a tally with the same card, a child's row under "Tasks inside" draws
- * its badge, a parent with none shows None, and on a phone the pill counts the whole set.
+ * ticket in the card opens that ticket, "Show in External links" opens Connections,
+ * the parent's row draws a tally with the same card, each descendant pull request shows
+ * its owners, a parent with none shows None, and on a phone the pill counts the whole set.
  *
  *   Checkout epic        team/repo#10 open, checks pending (Cart child has it too)
  *   ├─ Cart child        team/repo#20 merged, team/repo#30 draft
@@ -87,11 +87,16 @@ async function openDetail(page: Page, ref: string) {
   await page.goto(`${origin}/?token=${ui.token}&issue=${ref}`, { waitUntil: "networkidle" });
   await page.locator("[data-detail-identifier]").filter({ hasText: ref }).first().waitFor();
 }
+
+async function openProperties(page: Page, ref: string) {
+  await openDetail(page, ref);
+  await page.locator("[data-properties-toggle]").click();
+  await page.locator("[data-properties-panel]").waitFor();
+}
 const desk = () => browser.newContext({ viewport: { width: 1280, height: 900 } });
 const card = (page: Page) => page.locator('[data-link-card="pull-requests"]');
 const cardRows = (page: Page) => card(page).locator("[data-pr-row]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-pr-row")));
 const ROLLUP_NAME = "4 in tasks inside, pull requests: 1 with failing checks, 2 open, 1 draft, 1 merged";
-const SECTION_NAME = "In tasks inside: 4 pull requests: 1 with failing checks, 2 open, 1 draft, 1 merged";
 /** The descendants' pull requests, the ones that need a person first. */
 const INSIDE = ["acme/admin#88", "team/repo#31", "team/repo#30", "team/repo#20"];
 
@@ -100,7 +105,7 @@ describe("a parent's pull requests in the detail", () => {
     const context = await desk();
     try {
       const page = await context.newPage();
-      await openDetail(page, refs.epic);
+      await openProperties(page, refs.epic);
       const slot = page.locator('[data-link-chips="pull_request"]').first();
       await slot.waitFor();
       // Its own pull request is its own chip: no repository prefix, though one inside is in another.
@@ -135,7 +140,7 @@ describe("a parent's pull requests in the detail", () => {
     const context = await desk();
     try {
       const page = await context.newPage();
-      await openDetail(page, refs.epic);
+      await openProperties(page, refs.epic);
       await page.locator('[data-link-chips="pull_request"] [data-link-chip]').first().click();
       const single = page.locator('[data-link-card="single"]');
       await single.waitFor();
@@ -146,26 +151,26 @@ describe("a parent's pull requests in the detail", () => {
     }
   });
 
-  it("takes Show in External links to the tab's section, and counts it in the strip", async () => {
+  it("opens the filtered pull requests in Connections and counts them with the children", async () => {
     const context = await desk();
     try {
       const page = await context.newPage();
-      await openDetail(page, refs.epic);
-      const tab = page.getByRole("tab", { name: /^External links/ });
-      // One of its own plus four only the tickets inside carry.
-      await expect.poll(() => tab.innerText()).toMatch(/External links\s*5/);
+      await openProperties(page, refs.epic);
+      const tab = page.getByRole("tab", { name: /^Connections/ });
+      // Two children, one pull request of its own and four only the tickets inside carry.
+      await expect.poll(() => tab.getAttribute("aria-label")).toBe("Connections, 7");
       await page.locator("[data-subtree-rollup]").first().click();
       await card(page).getByRole("button", { name: "Show in External links" }).click();
       await expect.poll(() => tab.getAttribute("aria-selected")).toBe("true");
-      const section = page.locator("[data-subtree-links]");
+      const section = page.locator("#external-links");
       await section.waitFor();
       expect(await section.isVisible()).toBe(true);
       expect(await section.locator("[data-subtree-link]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-subtree-link")))).toEqual(INSIDE);
-      expect(await section.getAttribute("aria-label")).toBe(SECTION_NAME);
+      expect(await section.locator("[data-section-count]").innerText()).toBe("5");
       expect(await page.getByRole("button", { name: /^All, 5$/ }).count()).toBe(1);
       expect(await page.getByRole("button", { name: /^Pull requests, 5$/ }).count()).toBe(1);
       await page.getByRole("button", { name: /^Issues, 0$/ }).click();
-      await expect.poll(() => section.count()).toBe(0);
+      await expect.poll(() => section.locator("[data-subtree-link]").count()).toBe(0);
     } finally {
       await context.close();
     }
@@ -175,7 +180,7 @@ describe("a parent's pull requests in the detail", () => {
     const context = await desk();
     try {
       const page = await context.newPage();
-      await openDetail(page, refs.epic);
+      await openProperties(page, refs.epic);
       const slot = page.locator('[data-link-chips="pull_request"]').first();
       await slot.locator("[data-subtree-rollup]").waitFor();
       // The control before the roll-up is the row's add button.
@@ -193,19 +198,20 @@ describe("a parent's pull requests in the detail", () => {
     }
   });
 
-  it("draws each child's badge under Tasks inside: a leaf's own, a sub-parent's tally", async () => {
+  it("shows the checks and owning tickets of descendant pull requests in Connections", async () => {
     const context = await desk();
     try {
       const page = await context.newPage();
       await openDetail(page, refs.epic);
-      const inside = page.locator('section[aria-label="Children"]');
-      const badge = (ref: string) => inside.locator(`[data-identifier="${ref}"]`).first().locator('[data-testid="pr-badge"]');
-      await expect.poll(() => badge(refs.a).getAttribute("data-pr-set")).toBe("own");
-      // The pending mark it draws is said too.
-      expect(await badge(refs.a).getAttribute("aria-label")).toBe("3 pull requests: 1 open, 1 draft, 1 merged, checks pending");
-      expect(await badge(refs.b).getAttribute("data-pr-set")).toBe("subtree");
-      expect(await badge(refs.b).getAttribute("aria-label")).toBe("3 pull requests: 1 with failing checks, 2 open, 1 draft");
-      expect(await badge(refs.b).locator("[data-pr-tally]").count()).toBe(1);
+      await page.locator("[data-overview-code]").getByRole("button", { name: "Connections" }).click();
+      const links = page.locator("#external-links");
+      const row = (key: string) => links.locator(`[data-subtree-link="${key}"]`);
+      await row("acme/admin#88").waitFor();
+      expect(await row("acme/admin#88").locator('[data-checks="failing"]').count()).toBe(1);
+      expect(await row("team/repo#30").locator("[data-pr-ticket]").evaluateAll(nodes =>
+        nodes.map(node => node.getAttribute("data-pr-ticket")))).toEqual([refs.a, refs.b1]);
+      await row("team/repo#31").locator(`[data-pr-ticket="${refs.b}"]`).click();
+      await page.locator("[data-detail-identifier]").filter({ hasText: refs.b }).waitFor();
     } finally {
       await context.close();
     }
@@ -215,11 +221,12 @@ describe("a parent's pull requests in the detail", () => {
     const context = await desk();
     try {
       const page = await context.newPage();
-      await openDetail(page, refs.quiet);
+      await openProperties(page, refs.quiet);
       const slot = page.locator('[data-link-chips="pull_request"]').first();
       await expect.poll(() => slot.innerText()).toContain("None");
       expect(await slot.locator("[data-subtree-rollup]").count()).toBe(0);
-      await expect.poll(() => page.getByRole("tab", { name: /^External links/ }).innerText()).toBe("External links");
+      // The only connection is its child.
+      expect(await page.getByRole("tab", { name: /^Connections/ }).getAttribute("aria-label")).toBe("Connections, 1");
     } finally {
       await context.close();
     }
@@ -263,7 +270,7 @@ describe("a parent's row", () => {
 });
 
 describe("on a phone", () => {
-  it("counts the whole set on the pill, which shows the section, with no Pull requests row under More details", async () => {
+  it("counts all pull requests on the phone, separates technical details and opens Connections", async () => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     try {
       const page = await context.newPage();
@@ -271,16 +278,20 @@ describe("on a phone", () => {
       const pill = page.locator('[data-link-pill="pull_request"]').first();
       await pill.waitFor();
       expect(await pill.innerText()).toBe("5 pull requests");
-      expect(await pill.getAttribute("aria-label")).toBe("5 pull requests: 1 with failing checks, 3 open, 1 draft, 1 merged; show External links");
+      expect(await pill.getAttribute("aria-label")).toBe("Pull requests: 5 pull requests: 1 with failing checks, 3 open, 1 draft, 1 merged. Show pull requests");
       expect(await pill.locator('[data-checks="failing"]').count()).toBe(1);
-      const more = page.locator("[data-more-details]").first();
-      await more.locator("> summary").click();
+      await page.locator("[data-properties-toggle]").tap();
+      const sheet = page.getByRole("dialog", { name: "Properties" });
+      const more = sheet.locator("[data-technical-details]");
+      await more.waitFor();
       expect(await more.locator('[data-link-chips="pull_request"]').count()).toBe(0);
       expect(await more.innerText()).not.toContain("Pull requests");
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "hidden" });
       await pill.tap();
-      const section = page.locator("[data-subtree-links]");
+      const section = page.locator("#external-links");
       await section.waitFor();
-      await expect.poll(() => section.isVisible()).toBe(true);
+      await expect.poll(() => section.locator("[data-subtree-link]").count()).toBe(4);
     } finally {
       await context.close();
     }

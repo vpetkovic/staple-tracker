@@ -1,4 +1,4 @@
-import { Circle, CircleCheck, FileCode2, GitPullRequest, NotebookPen, Tags } from "lucide-react";
+import { Circle, CircleCheck, FileCode2, GitPullRequest, Handshake, NotebookPen, Tags } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -13,6 +13,7 @@ import { useSession } from "@/lib/session";
 import type { IssueDetail, ProducerView, SourceDefinition } from "@/lib/types";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
+import { DetailCard, DetailNotice, DetailRow, DetailRows, SectionHeading } from "./parts/layout";
 import { RelativeTime } from "./parts/RelativeTime";
 import { personActor } from "./parts/person";
 
@@ -53,14 +54,19 @@ export function SourceCard({ detail, className }: { detail: IssueDetail; classNa
   const show = producer && hasCard(producer);
   if (!show && !contractHolds.length) return null;
   return (
-    <div className={cn("mt-4 min-w-0 space-y-2 text-label break-words", className)}>
+    <div className={cn("mt-4 flex min-w-0 flex-col gap-2 break-words", className)}>
+      {/* A contract this ticket waits on: a notice in the slot, blocked once it cannot come. */}
       {contractHolds.map(hold => (
-        <section key={hold.workspace + "/" + hold.producer} className="rounded-lg border bg-surface-hover p-3">
-          <strong>{hold.state === "cancelled" ? "Its source’s ticket was cancelled" :
-            hold.state === "revoked" ? "Its contract is no longer agreed" : "Contract pending"}</strong>
-          <div className="text-text-secondary">{hold.reason}{detail.issue.checkoutAgent && " · " + detail.issue.checkoutAgent + " keeps the claim"}</div>
-          {hold.workspace && <OpenTicket workspace={hold.workspace} identifier={hold.identifier} />}
-        </section>
+        <DetailNotice
+          key={hold.workspace + "/" + hold.producer}
+          tone={hold.state === "pending" ? "neutral" : "blocked"}
+          icon={<Handshake />}
+          data-contract-hold={hold.state}
+          title={hold.state === "cancelled" ? "Its source’s ticket was cancelled." :
+            hold.state === "revoked" ? "Its contract is no longer agreed." : "Contract pending."}
+          detail={<>{hold.reason}{detail.issue.checkoutAgent && " · " + detail.issue.checkoutAgent + " keeps the claim"}</>}
+          actions={hold.workspace ? <OpenTicket workspace={hold.workspace} identifier={hold.identifier} /> : null}
+        />
       ))}
       {show ? <Producer key={detail.issue.id} detail={detail} view={producer} /> : null}
     </div>
@@ -69,7 +75,7 @@ export function SourceCard({ detail, className }: { detail: IssueDetail; classNa
 
 function OpenTicket({ workspace, identifier }: { workspace: string; identifier: string }) {
   const session = useSession();
-  return <Button size="xs" variant="link" className="px-0" onClick={() => session.open(workspace, identifier)}>Open {identifier}</Button>;
+  return <Button size="sm" variant="ghost" onClick={() => session.open(workspace, identifier)}>Open {identifier}</Button>;
 }
 
 function Producer({ detail, view }: Props) {
@@ -82,12 +88,12 @@ function Producer({ detail, view }: Props) {
     view.unsupported || view.contested || state === "cancelled" || state === "unknown_status";
   const waits = usedBy.filter(pending).length;
   return (
-    <section data-source-card="" aria-label="Source" className="min-w-0 rounded-lg border bg-card">
-      <div className="space-y-3 p-3">
-        <div className="flex flex-wrap items-center gap-2">
+    <DetailCard padded={false} data-source-card="" aria-label="Source" role="region" className="text-body">
+      <div className="flex flex-col gap-2 px-3.5 py-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Icon className="size-4 shrink-0 text-text-secondary" aria-hidden />
-          <strong className="min-w-0 font-medium">{def?.name ?? "Source"}</strong>
-          <span className="rounded-full bg-surface-hover px-2 py-0.5 text-caption">
+          <strong className="min-w-0 font-semibold text-foreground">{def?.name ?? "Source"}</strong>
+          <span className="rounded-full bg-surface-sunken px-2 py-0.5 text-caption text-text-secondary">
             {{ agreed: "Agreed", pending: "Not agreed yet", cancelled: "Cancelled", revoked: "Revoked", conflict: "Sync conflict", unknown: "Unknown source", unknown_status: "Unknown ticket status" }[state]}
           </span>
           {!locked && <div className="ml-auto flex flex-wrap gap-1">
@@ -97,31 +103,33 @@ function Producer({ detail, view }: Props) {
               : <Button size="sm" onClick={() => setDialog({ mode: "agree", view })}>Agree contract</Button>}
           </div>}
         </div>
-        {view.contested && <p>Resolve the source sync conflict before editing this agreement.</p>}
-        {def && <div className="grid gap-2 text-caption text-text-secondary">
+        {view.contested && <p className="m-0 text-label text-text-secondary">Resolve the source sync conflict before editing this agreement.</p>}
+        {def && <div className="grid gap-0.5 text-label text-text-secondary">
           {source?.agreement && <div>Agreed by {source.agreement.by} · <RelativeTime iso={source.agreement.at} inSentence /></div>}
           {source?.revocation && <div>Revoked by {source.revocation.by} · <RelativeTime iso={source.revocation.at} inSentence /> · {source.revocation.reason}</div>}
           <div>Tracks {kinds[def.kind].label}
             {"repository" in def && <span className="font-mono"> · {def.repository} · {def.kind === "paths" ? def.paths.join(", ") : [def.pattern, def.nextRelease].filter(Boolean).join(" · ")}</span>}
           </div>
         </div>}
-        {state !== "agreed" && waits > 0 && <div>{waits === 1 ? "1 ticket waits" : waits + " tickets wait"} on this agreement.</div>}
+        {state !== "agreed" && waits > 0 && <p className="m-0 text-label text-foreground">{waits === 1 ? "1 ticket waits" : waits + " tickets wait"} on this agreement.</p>}
       </div>
-      <div className="border-t p-3">
-        <strong className="font-medium">Used by {usedBy.length}</strong>
-        {usedBy.map(item => (
-          <button key={item.workspace + item.issueId} className="focus-ring flex min-h-9 w-full items-center gap-2 text-left hover:underline"
-            onClick={() => session.open(item.workspace, item.identifier)}>
-            {item.category === "done" ? <CircleCheck className="size-4 shrink-0" /> : <Circle className="size-4 shrink-0" />}
-            <span className="font-mono text-caption">{item.identifier}</span>
-            <span className="min-w-0 flex-1 truncate">{item.title}</span>
-            <span className="max-w-24 truncate text-caption text-text-secondary">{item.workspace}</span>
-            <span className="max-w-24 truncate text-caption">{item.claimedBy ?? item.status}</span>
-          </button>
-        ))}
+      <div className="border-t px-3.5 pt-2.5 pb-2">
+        <SectionHeading as="h4" count={usedBy.length} className="mb-1">Used by</SectionHeading>
+        <DetailRows>
+          {usedBy.map(item => (
+            <DetailRow
+              key={item.workspace + item.issueId}
+              lead={item.category === "done" ? <CircleCheck className="size-4 text-[var(--status-task-icon-done)]" /> : <Circle className="size-4" />}
+              title={item.title}
+              meta={<span className="inline-block max-w-32 truncate align-bottom">{item.claimedBy ?? item.status} · {item.workspace}</span>}
+              reference={item.identifier}
+              onClick={() => session.open(item.workspace, item.identifier)}
+            />
+          ))}
+        </DetailRows>
       </div>
       {!locked && dialog && <SourceDialog {...dialog} detail={detail} close={() => setDialog(null)} />}
-    </section>
+    </DetailCard>
   );
 }
 

@@ -480,8 +480,8 @@ export interface StapleSession {
 
   /** Ticks on every fingerprint change; every view refetches on it. */
   version: number;
-  /** Force a refresh now, without waiting for the next poll. Call after a write. */
-  refresh: () => void;
+  /** App waits for the post-write reads. Standalone hosts may still refresh synchronously. */
+  refresh: () => Promise<void> | void;
 }
 
 /**

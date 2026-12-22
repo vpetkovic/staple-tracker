@@ -10,6 +10,7 @@ import { Hub } from "../src/core/hub.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+import { selectDetailTab } from "./fixtures/detail-tabs.js";
 
 it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on desktop and phone", async () => {
   const home = mkdtempSync(join(tmpdir(), "relate-page-"));
@@ -31,9 +32,11 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
     page.setDefaultTimeout(6000);
     const open = async (ref: string) => {
       await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + ref + "&token=" + ui.token);
-      await page.getByText("Connections", { exact: true }).click();
+      await selectDetailTab(page, "relations");
     };
     await open(task.identifier);
+    const lens = (name: "Map" | "List") =>
+      page.getByRole("group", { name: "Connections view" }).getByRole("button", { name, exact: true });
     const dialog = page.getByRole("dialog", { name: "Relate", exact: true });
     const launch = () => page.getByRole("button", { name: "Relate", exact: true }).click();
     const save = async () => {
@@ -71,14 +74,14 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
     await page.getByRole("region", { name: "Uses", exact: true }).getByText("Publish SDK", { exact: true }).waitFor();
     expect(await page.getByRole("region", { name: "Waiting on" }).count()).toBe(0);
     await page.getByText("Waiting for a contract agreement", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Show map", exact: true }).click();
+    await lens("Map").click();
     const map = page.locator('[data-graph-scope="ticket"]');
     await map.locator(".react-flow__node").filter({ hasText: "Publish SDK" }).waitFor();
     await map.locator("[data-graph-list-toggle]").click();
     const card = map.getByTestId("graph-list");
     expect((await card.boundingBox())!.height).toBeLessThan(150);
     expect(await card.evaluate(el => getComputedStyle(el).overflowY)).toBe("visible");
-    await page.getByRole("button", { name: "Hide map", exact: true }).click();
+    await lens("List").click();
     await page.setViewportSize({ width: 390, height: 844 });
     await launch();
     await dialog.getByRole("radio", { name: /Verified with/ }).check();
@@ -88,13 +91,13 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
     await save();
     await page.getByRole("region", { name: "Verified with" }).getByText("Works offline", { exact: true }).waitFor();
     expect(sdk.milestones().get(goal.id).checkpointLinks).toMatchObject([{ issueId: task.id }]);
-    await page.getByRole("button", { name: "Show map", exact: true }).click();
+    await lens("Map").click();
     const pill = map.locator(".react-flow__node-checkpoint");
     await pill.waitFor();
     await expect.poll(() => pill.evaluate(node =>
       node.getBoundingClientRect().right <= node.closest(".react-flow")!.getBoundingClientRect().right),
       { timeout: 3000 }).toBe(true);
-    await page.getByRole("button", { name: "Hide map", exact: true }).click();
+    await lens("List").click();
     await launch();
     await dialog.getByRole("radio", { name: /May affect/ }).check();
     await dialog.getByRole("button", { name: /Review fonts/ }).click();
@@ -182,11 +185,11 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
     page.setDefaultTimeout(5000);
     const ref = scenario === "milestone selection" ? goal.identifier : task.identifier;
     await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + ref + "&token=" + ui.token);
-    await page.getByText("Connections", { exact: true }).click();
+    await selectDetailTab(page, "relations");
     const launch = page.getByRole("button", { name: "Relate", exact: true });
     const dialog = page.locator("[data-relate]");
     if (scenario === "milestone selection") {
-      await page.getByRole("button", { name: "Show map", exact: true }).or(page.getByText("This task stands on its own")).first().waitFor();
+      await page.getByRole("group", { name: "Connections view" }).waitFor();
       expect.soft(await launch.count()).toBe(0);
       await page.keyboard.press("r");
       await dialog.getByRole("button", { name: /Ship app/ }).click();
@@ -273,13 +276,13 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
     page.setDefaultTimeout(5000);
     await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + task.identifier + "&token=" + ui.token);
     const drawer = page.locator("[data-detail-overlay]");
-    const connections = drawer.getByRole("tab", { name: /Connections/ });
+    const connections = drawer.locator('[data-tab-trigger="relations"]');
     const back = drawer.locator("[data-detail-history-back]");
     const returned = async (identifier: string) => {
       await drawer.locator("[data-detail-identifier]").filter({ hasText: identifier }).waitFor();
       expect(await connections.getAttribute("aria-selected")).toBe("true");
     };
-    await connections.click();
+    await selectDetailTab(page, "relations");
     const openProducer = drawer.getByRole("button", { name: "Open " + producer.identifier, exact: true });
     await openProducer.click();
     const usedBy = drawer.locator("[data-source-card]").getByText(other.title);
@@ -289,7 +292,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
     if (phone) {
       const bar = drawer.locator("[data-detail-bar]");
       expect(await bar.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-      for (const button of [back, bar.getByRole("button", { name: "Close detail" })]) {
+      for (const button of await bar.getByRole("button").all()) {
         const bounds = await button.boundingBox();
         expect(bounds!.width).toBeGreaterThanOrEqual(44);
         expect(bounds!.height).toBeGreaterThanOrEqual(44);
@@ -302,7 +305,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
       const title = drawer.locator("[data-edit-title-input]");
       await title.dispatchEvent("keydown", shortcut);
       await title.press("Escape");
-      await connections.click();
+      await selectDetailTab(page, "relations");
       await drawer.getByRole("button", { name: "Actions for " + other.identifier }).click();
       await page.getByRole("menu").waitFor();
       await drawer.dispatchEvent("keydown", shortcut);
@@ -317,7 +320,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
     // The Uses row opens by UUID. The next step must display its human ticket number.
     await drawer.getByRole("region", { name: "Uses", exact: true }).getByText(producer.title).click();
     await usedBy.waitFor();
-    await connections.click();
+    await selectDetailTab(page, "relations");
     await usedBy.click();
     await drawer.locator("[data-edit-title]").getByText(other.title).waitFor();
     await drawer.getByRole("button", { name: "Back to " + producer.identifier }).waitFor();
@@ -328,7 +331,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
     await returned(task.identifier);
     expect(new URL(page.url()).searchParams.get("issue-ws")).toBeNull();
 
-    await drawer.getByRole("button", { name: "Show map" }).click();
+    await drawer.getByRole("group", { name: "Connections view" }).getByRole("button", { name: "Map", exact: true }).click();
     await drawer.locator(`.react-flow [data-issue="${producer.identifier}"]`).click();
     await drawer.locator("[data-graph-peek]").getByRole("button", { name: /Open/ }).click();
     await usedBy.waitFor();
@@ -336,11 +339,14 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
     await returned(task.identifier);
     await openProducer.click();
     await usedBy.waitFor();
-    if (phone) await drawer.getByRole("button", { name: "Close detail" }).tap();
-    else await page.keyboard.press("Escape");
+    if (phone) {
+      await back.tap();
+      await returned(task.identifier);
+      await drawer.getByRole("button", { name: "Back to the list" }).tap();
+    } else await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "detached" });
     await page.locator(`[data-testid="task-row"][data-identifier="${task.identifier}"]`).first().click();
-    await connections.waitFor();
+    await connections.waitFor({ state: "attached" });
     expect(await back.count()).toBe(0);
     expect(await connections.getAttribute("aria-selected")).toBe("false");
   } finally {

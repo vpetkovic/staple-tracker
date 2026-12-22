@@ -114,7 +114,7 @@ const overview = (detail: IssueDetail, runs: RunEntry[]) => render(<OverviewTab 
 
 /** One criterion's `<li>`, by position. */
 function criterionHtml(html: string, position: number): string {
-  const match = new RegExp(`<li data-goal-criterion="${position}"[\\s\\S]*?</li>(?=<li data-goal-criterion=|</ul><div data-detail-card)`).exec(html);
+  const match = new RegExp(`<li data-goal-criterion="${position}"[\\s\\S]*?</li>(?=<li data-goal-criterion=|</ul><div data-goal-status)`).exec(html);
   expect(match, `criterion ${position}`).not.toBeNull();
   return match![0];
 }
@@ -223,7 +223,7 @@ describe("the milestone goal view, from the goal check", () => {
       [5, "unknown"],
     ]);
     expect(html).toContain("1 of 5 criteria met, 1 not met, 3 unknown.");
-    expect(html).toContain(">1/5 met<");
+    expect(html).toContain(">1 of 5 met<");
   });
 
   it("links the evidence: a ticket opens the ticket, a document opens it on that ticket", () => {

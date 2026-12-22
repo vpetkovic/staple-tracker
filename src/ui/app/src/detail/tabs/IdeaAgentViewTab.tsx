@@ -1,44 +1,42 @@
-/**
- * "What the agent sees" for an idea: the MCP `get_idea` payload, verbatim.
- *
- * `/api/plan-idea` answers the same `PlanStore.detail` the get_idea handler returns, so the pane
- * shows exactly what an agent asking for this idea receives: its state and the actions that state
- * offers, the brief, questions, decisions, sub-ideas and linked work. Nothing is assembled here.
- */
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { getPlanIdea } from "@/lib/api";
 import { useResource } from "@/lib/useStaple";
-import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { estimateTokens, thousands, wireJson } from "../agentPayload";
+import { breakdown, estimateTokens, wireJson } from "../agentPayload";
+import { DetailNotice, Stat } from "../parts";
 import { planRecordOf } from "../plan-record";
+import { AgentPayload, amount } from "./AgentViewTab";
 import type { TabProps } from "./registry";
 
-export function IdeaAgentViewTab({ detail, workspace, onAuthError }: TabProps) {
+export function IdeaAgentViewTab({ detail, workspace, onAuthError, holdScroll }: TabProps) {
   const record = planRecordOf(detail);
   const ref = record?.idea.id ?? detail.issue.id;
   const version = `${detail.issue.updatedAt}:${record?.idea.updatedAt ?? ""}`;
-  const payload = useResource(useCallback(() => getPlanIdea({ ws: workspace, ref }), [workspace, ref]), [workspace, ref, version], onAuthError);
+  const [copied, setCopied] = useState(false);
+  const { data, error } = useResource(useCallback(() => getPlanIdea({ ws: workspace, ref }), [workspace, ref]),
+    [workspace, ref, version], onAuthError, workspace + "/" + ref, false, { stable: true });
   const stats = useMemo(() => {
-    if (!payload.data) return null;
-    const wire = wireJson(payload.data);
-    return { pretty: JSON.stringify(payload.data, null, 2), tokens: estimateTokens(wire), chars: wire.length };
-  }, [payload.data]);
-  if (payload.error) return <ErrorState error={payload.error} />;
-  if (!stats) return <LoadingState rows={3} />;
+    if (!data) return undefined;
+    const wire = wireJson(data);
+    return { wire, pretty: JSON.stringify(data, null, 2), tokens: estimateTokens(wire), chars: wire.length, slices: breakdown({ ...data }) };
+  }, [data]);
+  function copy() {
+    if (!stats) return;
+    void navigator.clipboard?.writeText(stats.wire).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  }
+  const incomplete = (data ?? record)?.idea.planIncomplete ?? [];
   return (
-    <div className="space-y-3" data-idea-agent-view={ref}>
-      <p className="m-0 text-body text-text-secondary">
-        What an agent receives from <span className="font-mono">get_idea</span>: about {thousands(stats.tokens)} tokens ({thousands(stats.chars)} characters). Its{" "}
-        <span className="font-mono">actions</span> are what this idea's state lets it do.
-      </p>
-      {record && record.idea.planIncomplete.length > 0 ? (
-        <p className="m-0 text-body text-[color:var(--status-task-todo)]" data-idea-agent-incomplete>
-          Shaped · plan incomplete: {record.idea.planIncomplete.join("; ")}. Scaffold is held back until the plan passes again.
-        </p>
-      ) : null}
-      <pre className="m-0 max-h-[60vh] overflow-auto rounded-md border bg-surface-raised p-3 text-caption leading-relaxed" data-idea-agent-payload>
-        {stats.pretty}
-      </pre>
+    <div className="space-y-4" data-idea-agent-view={ref}>
+      {incomplete.length > 0 && <DetailNotice data-idea-agent-incomplete="" title={"Shaped · plan incomplete. " + incomplete.join(". ")}
+        detail="Scaffold is held back until the plan passes again." />}
+      <AgentPayload key={ref} tool="get_idea" stats={stats} error={error} copied={copied} copy={copy} holdScroll={holdScroll}
+        carries={data && <Stat label="Carries" value={amount(data.questions.length, "question")} note={amount(data.decisions.length, "decision")} />}
+        connections={data && <Stat label="Connections" value={amount(data.children.length, "sub-idea")}
+          note={amount(data.linked.length, "linked task") + " · " + (data.exploration?.length ?? 0) + " research links"} />}
+        note="The actions field lists what the agent can do in this idea’s current state."
+      />
     </div>
   );
 }

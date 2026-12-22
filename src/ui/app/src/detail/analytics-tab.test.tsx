@@ -284,10 +284,10 @@ describe("the This issue and Children rows state the source of each number", () 
 describe("placeholders are muted words in the interface face, never figures", () => {
   const empty = detail({ identifier: "STA-1" }, timing());
 
-  it("renders 'No estimate' and 'No work recorded' as regular secondary words, never as figures", () => {
+  it("shows one actionable empty state when neither figure exists", () => {
     const html = render(empty);
-    expect(html).toContain(placeholder("No estimate"));
-    expect(html).toContain(placeholder("No work recorded"));
+    expect(html).toContain("Nothing to compare yet");
+    expect(html).toContain('data-detail-empty="block"');
     // No difference line at all without both sides; the caveat says why.
     expect(html).not.toContain('data-figure="difference"');
     expect(html).not.toContain(figure("No estimate"));
@@ -442,7 +442,7 @@ describe("a child shows the plan its parent counts it as", () => {
     const html = render(STA_156);
     const list = perChild(html);
     const sta157 = list.slice(list.indexOf("STA-157"), list.indexOf("STA-158"));
-    expect(sta157).toContain('data-testid="child-plan">Planned 11 hours<');
+    expect(sta157).toContain('data-testid="child-plan">11 hours<');
     expect(sta157).not.toContain(">No plan<");
     // The other five have nothing anywhere beneath them and say so.
     expect(childPlans(html)).toEqual(["11 hours", "—", "—", "—", "—", "—"]);
@@ -453,9 +453,8 @@ describe("a child shows the plan its parent counts it as", () => {
     expect(list).toContain('title="planned from the estimates of the tasks under it (all 3 have one)" data-testid="child-plan"');
     // Not as text: nothing between the tags says where the plan came from.
     expect(list).not.toMatch(/>[^<]*planned from the estimates/);
-    // Two lines per child, six children — twelve `ChildLine` divs, and not one more. (The
-    // identifier and status badge share a span with the same classes INSIDE line one.)
-    expect((list.match(/<div class="flex items-center gap-2[^"]*">/g) ?? []).length).toBe(12);
+    expect(list.match(/data-child="/g)).toHaveLength(6);
+    for (const heading of ["Planned", "Spent", "Difference"]) expect(list).toContain(">" + heading + "<");
   });
 
   it("names an own estimate as own, so a typed 4h and a flowed-up 11h are told apart", () => {
@@ -512,14 +511,14 @@ describe("the headline is spoken as one sentence in a fixed order", () => {
 
   it("hides the figure row from the accessibility tree, so the facts are heard once", () => {
     const html = render(STA_157);
-    expect(html).toMatch(/<div class="flex flex-wrap items-end[^"]*" aria-hidden="true">/);
+    expect(html).toMatch(/<div class="[^"]*space-y-2[^"]*" aria-hidden="true">/);
     expect((html.match(/data-testid="summary-sentence"/g) ?? []).length).toBe(1);
   });
 
   it("speaks the same absences the figures draw", () => {
     const html = render(detail({ identifier: "STA-1" }, timing()));
     expect(html).toContain(
-      "No estimate yet. No time spent yet.",
+      "This task has no estimate and no recorded work.",
     );
   });
 });
@@ -534,7 +533,7 @@ describe("regression stand-ins for the five screenshot states", () => {
 
   it("no estimate: a bare issue names the absence small and muted, with no child slot at all", () => {
     const html = render(detail({ identifier: "STA-1" }, timing()));
-    expect(html).toContain(placeholder("No estimate"));
+    expect(html).toContain("Nothing to compare yet");
     expect(html).not.toContain('data-testid="child-plan"');
     expect(html).not.toContain(">No plan<");
   });
@@ -542,7 +541,7 @@ describe("regression stand-ins for the five screenshot states", () => {
   it("not started: three planned tasks each read `not started`, and the actual is a named absence", () => {
     const html = render(STA_157);
     expect(html).toContain(placeholder("No work recorded"));
-    expect((perChild(html).match(/ · not started/g) ?? []).length).toBe(3);
+    expect((perChild(html).match(/>not started</g) ?? []).length).toBe(3);
     expect(html).not.toContain(figure("0 seconds"));
   });
 
@@ -577,16 +576,14 @@ describe("regression stand-ins for the five screenshot states", () => {
   });
 
   it("narrow width: child lines truncate the title and pin the figures; the headline wraps", () => {
-    // The 440px drawer is a CSS fact. What the DOM can promise is the shape that survives
-    // it — a `truncate` title in a `flex-1` cell with a `shrink-0` figure beside it, a
-    // `flex-wrap` headline, and no fixed-width table anywhere for the figures to fall off.
     const html = render(STA_156);
     const list = perChild(html);
-    expect(list).toContain('class="min-w-0 flex-1 truncate');
-    expect(list).toContain('class="shrink-0 tabular-nums');
+    expect(list).toContain('<table');
+    expect(list).toContain('scope="col"');
+    expect(list).toContain('scope="row"');
+    expect(list).toContain('tabular-nums');
     expect(html).not.toContain("font-mono");
-    expect(html).toContain("flex flex-wrap items-end");
-    expect(html).not.toContain("<table");
+    expect(html).not.toContain("data-detail-card");
   });
 });
 
@@ -619,7 +616,7 @@ describe("each record says how far it can be trusted", () => {
     const html = render(
       detail({ identifier: "STA-21" }, timing({ quality: { work: notStarted, wall: { state: "missing", inputs: [], reasons: ["never_started"] } } } as never)),
     );
-    expect(html).toContain(placeholder("No work recorded"));
+    expect(html).toContain("no recorded work");
     expect(html).not.toContain("not started");
     expect(html).not.toContain('aria-label="Measurement quality"');
   });

@@ -1,0 +1,81 @@
+/*
+ * Documents and Plan (STA-810 P4a and P6). Only what utilities cannot say: the reading rhythm of
+ * a document's Markdown, and the Plan tab's section line. Tokens only; unlayered, like tabs.css,
+ * so these win over the vendored prose defaults they refine.
+ */
+
+/* ── Documents: the body, in the drawer's own reading column ─────────────────────────── */
+
+.staple-document-prose > :first-child {
+  margin-top: 0;
+}
+
+/* `# Title` and `## Section` (the renderer draws them as bold paragraphs). */
+.staple-document-prose > p.font-semibold {
+  margin: 22px 0 8px;
+  font-size: var(--text-title);
+  line-height: 22px;
+  letter-spacing: var(--tracking-heading);
+}
+
+.staple-document-prose > p.font-semibold.text-base {
+  margin-bottom: 10px;
+  font-size: var(--text-heading);
+  line-height: 26px;
+}
+
+.staple-document-prose > p.font-semibold:first-child {
+  margin-top: 0;
+}
+
+/* On a phone the body reads at 15/23, as Overview's description does. */
+[data-detail-layout="sheet"] .staple-document-prose {
+  font-size: 15px;
+  line-height: 23px;
+}
+
+/* ── Plan: the section line under the tab strip ────────────────────────────────────── */
+
+/*
+ * `staple-plan-nav` (detail.css) gives it its stick and its edge-to-edge run. Sections stay on one
+ * line at every width, with trailing sections folding into More (matching DetailTabStrip).
+ */
+.staple-plan-subnav {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.staple-plan-subnav-row {
+  position: relative;
+}
+
+.staple-plan-subnav-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@container plantab (width < 512px) {
+  .staple-plan-fields {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .staple-plan-field {
+    min-height: 32px;
+    gap: 10px;
+  }
+
+  .staple-plan-field-label {
+    width: 4.5rem;
+  }
+}
+
+/* A criterion's words sit on its ring's line, with no paragraph margin under the last. */
+.staple-plan-criteria .staple-detail-prose p {
+  margin: 0;
+}

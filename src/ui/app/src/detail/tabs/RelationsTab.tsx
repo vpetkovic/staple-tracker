@@ -1,44 +1,23 @@
-/**
- * Connections — where this task sits in the plan, as a list you can read, with the map one
- * tap away.
- *
- * ── Why a list first ────────────────────────────────────────────────────────────────
- *
- * The tab used to open on a canvas and a strip of counters. On a phone the canvas was a
- * mostly-empty grid, and the counters (`blocked by 0 direct (0 unresolved) · 0 upstream
- * total`) were exact and unreadable. The questions a reader brings here are plain ones —
- * what is this part of, what are its sub-tasks, what is it waiting on, what is waiting on
- * it — and each is answered by a short list of tasks with their status. So the tab opens
- * on those lists, every row a tappable task, and the summary above them is in sentences
- * (../relation-stats.ts, pinned by a test). The canvas is still here, unchanged, behind
- * "Show map".
- *
- * The original lists come straight off `IssueDetail` (ancestors, children, blockedBy, blocks,
- * crossBlockers), so they render with the detail and never wait on a second request. The
- * graph is fetched for the map and for the one figure only the graph knows — how much
- * more is waiting further up the chain.
- *
- * Both workflows hand the same read-only neighbourhood to GraphCanvas.
- */
 import { ConnectionGroups, LinkMenu, RelationActions } from "@/components/relate/ConnectionGroups";
 import { connectionMap } from "@/components/relate/connection-map";
 import { LineSample } from "@/components/relate/LineSample";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
-import { ChevronRight, CircleCheck, EyeOff, Map as MapIcon, Network, OctagonAlert } from "lucide-react";
+import { Diamond, EyeOff, Sparkles } from "lucide-react";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
-import { getGraph, getConnections, type Connections } from "@/lib/api";
+import type { Connections } from "@/lib/api";
 import { relationContext } from "@/lib/relation-context";
-import { useSession } from "@/lib/session";
 import { isResolvedStatus, statusLabel } from "@/lib/settings";
 import type { CrossBlocker, Graph, IssueDetail } from "@/lib/types";
-import { useResource } from "@/lib/useStaple";
+import { useRelationsTab } from "./use-relations-tab";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { GraphCanvas, GraphPending } from "@/views/graph/GraphCanvas";
 import type { CanvasNode } from "@/views/graph/graph-clusters";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { EmptyState } from "@/components/plain/States";
-import { SectionHeading, cn } from "../parts";
+import { ExternalLinksSection } from "./ExternalLinksTab";
+import { ConnectionsView, MapTab } from "./MapTab";
+import { ideaPlanHref } from "../PlannedIdeaLinks";
+import { SectionHeading, DetailRow, DetailRows } from "../parts";
 import { directCounts, findingNote, relationStats, unreachableWords } from "../relation-stats";
 import type { TabProps } from "./registry";
 
@@ -62,48 +41,33 @@ function TaskRow({
   /** Quiet words after the status, e.g. the workspace a cross-workspace task lives in. */
   note?: string;
 }) {
-  const inner = (
-    <>
-      <StatusIcon status={status} className="size-4 shrink-0" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-body text-foreground">{title}</span>
-        <span className="block truncate text-caption text-text-tertiary">
-          {statusLabel(status)}
-          {note ? ` · ${note}` : ""}
-        </span>
-      </span>
-      {onOpen ? <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" /> : null}
-    </>
-  );
-  const row = "flex min-h-11 min-w-0 w-full items-center gap-3 px-3 py-2 text-left";
-  return (
-    <li className="flex items-center border-b border-border last:border-b-0">
-      {onOpen ? (
-        <button
-          type="button"
-          onClick={onOpen}
-          title={`${identifier} · ${title}`}
-          className={cn(row, "focus-ring-inset transition-colors duration-150 hover:bg-surface-hover")}
-        >
-          {inner}
-        </button>
-      ) : (
-        <div className={row} title={`${identifier} · ${title}`}>
-          {inner}
-        </div>
-      )}
-      {menu}
-    </li>
-  );
+  const words = statusLabel(status) + (note ? " · " + note : "");
+  const label = identifier + " · " + title + " · " + words;
+  // The action menu must be a sibling of the navigation button.
+  const row = {
+      lead: <StatusIcon status={status} className="size-4" />,
+      title: menu && onOpen ? (
+        <button type="button" className="focus-ring-inset block w-full truncate text-left pointer-coarse:min-h-0 after:absolute after:inset-0"
+          aria-label={label} onClick={onOpen}>{title}</button>
+      ) : title,
+      label: menu ? undefined : label,
+      reference: identifier,
+      meta: note ? undefined : <span className="hidden @md:inline">{words}</span>,
+      sub: note ? words : undefined,
+      trailing: menu && <span className="relative">{menu}</span>,
+      done: isResolvedStatus(status),
+      className: "relative hover:bg-surface-hover pointer-coarse:min-h-11",
+  };
+  return !menu && onOpen ? <DetailRow {...row} onClick={onOpen} /> : <DetailRow {...row} />;
 }
 
-function Group({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+function Group({ title, action, count, children }: { title: string; count?: number; action?: React.ReactNode; children: React.ReactNode }) {
   const unified = useUnifiedWorkflow();
   return (
     <section aria-label={title}>
-      <SectionHeading action={action}>{unified && (title === "Waiting on" || title === "Holding up")
+      <SectionHeading count={count} action={action}>{unified && (title === "Waiting on" || title === "Holding up")
         ? <span className="flex items-center gap-2"><LineSample type="blocks" />{title}</span> : title}</SectionHeading>
-      <ul className="overflow-hidden rounded-xl border border-border bg-surface-raised">{children}</ul>
+      <DetailRows>{children}</DetailRows>
     </section>
   );
 }
@@ -148,16 +112,9 @@ function UnreachableRow({ blocker, knownWorkspaces, menu }: {
 }) {
   const words = unreachableWords(blocker, knownWorkspaces)!;
   return (
-    <li className="border-b border-border last:border-b-0" data-unreachable={words.kind}>
-      <div className="flex min-h-11 w-full items-start gap-3 px-3 py-2.5 text-left">
-        <EyeOff aria-hidden className="mt-0.5 size-4 shrink-0 text-text-tertiary" />
-        <span className="min-w-0 flex-1">
-          <span className="block text-body text-foreground [overflow-wrap:anywhere]">{words.headline}</span>
-          <span className="block text-caption text-text-secondary">{words.advice}</span>
-        </span>
-        {menu}
-      </div>
-    </li>
+    <DetailRow data-unreachable={words.kind} lead={<EyeOff aria-hidden className="size-4" />}
+      title={words.headline} sub={words.advice} trailing={menu}
+      className="[&_.truncate]:whitespace-normal [&_.truncate]:wrap-anywhere" />
   );
 }
 
@@ -181,34 +138,23 @@ function Summary({ detail, graph, links }: { detail: IssueDetail; links?: Connec
       + (links?.checkpoints.filter(cp => cp.linked && cp.workspace !== detail.workspace).length ?? 0);
     // Only the graph knows the transitive pile; it adds to the direct figure, never replaces it.
     const further = context?.found ? Math.max(0, context.counts.blockedByTotal - context.counts.blockedByDirect) : 0;
-    return relationStats({ ...direct, blockedByTotal: direct.blockedByDirect + further });
+    return { rows: relationStats({ ...direct, blockedByTotal: direct.blockedByDirect + further }), holding: direct.blocksDirect };
   }, [detail, context, links]);
 
-  // Sub-task progress is said once, beside the Sub-tasks list, not twice.
-  const usedBy = links?.outgoing.some(link => link.type === "contract");
-  const [primary, ...rest] = stats.filter(stat => stat.key !== "children" &&
-    !(stat.key === "blocks" && usedBy && !detail.blocks.length && !links?.outgoing.some(link => link.type === "blocks")));
-  if (!primary) return null;
+  const primary = stats.rows[0]!;
   const waiting = detail.coordination?.dependencies === "Waiting" && detail.coordination.contracts.length && !detail.issue.checkoutAgent;
-  const lead = waiting ? { blocked: true, text: primary.blocked
-    ? primary.text + " and a contract agreement" : "Waiting for a contract agreement" } : primary;
-  const LeadIcon = lead.blocked ? OctagonAlert : CircleCheck;
-  return (
-    <div className="space-y-1" data-testid="relations-summary">
-      <p
-        className={cn(
-          "text-reading flex items-center gap-2 font-medium",
-          lead.blocked ? "text-[var(--status-task-blocked)]" : "text-foreground",
-        )}
-      >
-        <LeadIcon aria-hidden className={cn("size-4 shrink-0", !lead.blocked && "text-[var(--status-task-done)]")} />
-        {lead.text}
-      </p>
-      {rest.length > 0 ? (
-        <p className="pl-6 text-body text-text-secondary">{rest.map((stat) => stat.text).join(" · ")}</p>
-      ) : null}
-    </div>
-  );
+  const lead = waiting ? (primary.blocked ? primary.text + " and a contract agreement" : "Waiting for a contract agreement") : primary.text;
+  const prs = (detail.externalLinks?.filter(link => link.resource.ref.kind === "pull_request").length ?? 0)
+    + (detail.subtreePullRequests?.filter(pr => !pr.own).length ?? 0);
+  const rest = [
+    ...stats.rows.filter(stat => stat.key === "upstream" || stat.key === "cross").map(stat => stat.text),
+    stats.holding ? "holding up " + stats.holding : null,
+    prs ? prs + (prs === 1 ? " pull request" : " pull requests") : null,
+  ];
+  return <>
+    <span className={primary.blocked || waiting ? "font-semibold text-[var(--status-task-blocked)]" : undefined}>{lead}</span>
+    {rest.filter(Boolean).map(text => <span key={text}> · {text}</span>)}
+  </>;
 }
 
 const NO_HIDDEN: ReadonlySet<string> = new Set();
@@ -244,16 +190,12 @@ function RelationMap({ graph, detail, links }: { graph: Graph; detail: IssueDeta
  * Node ids in BOTH producers are identifiers (`hub.graph()` sets `id: issue.identifier`),
  * which is why hub mode needs no branch anywhere in this file.
  */
-export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
-  const session = useSession();
-  const [showMap, setShowMap] = useState(false);
-  const unified = useUnifiedWorkflow();
-  const id = detail.issue.id;
-  const connections = useResource(signal => getConnections(workspace, id, signal),
-    [workspace, id, session.version, unified], onAuthError, workspace + "/" + id, !unified);
-  const links = unified ? connections.data : undefined;
-  const foreignDependents = links?.outgoing.filter(row => row.type === "blocks" && row.workspace !== workspace) ?? [];
-  const hasLinks = links && (links.outgoing.length || links.incoming.length || links.checkpoints.some(cp => cp.linked));
+export function RelationsTab(props: TabProps) {
+  const { detail, workspace } = props;
+  const {
+    session, unified, id, connections, links, foreignDependents, open, parent, doneChildren, waitingOn,
+    milestone, foundIn, findings, nothing, resource, showMap, setLens, scopedMap,
+  } = useRelationsTab(props);
 
   function portableMenu(blocker: TitledCrossBlocker) {
     if (!blocker.relationId) return null;
@@ -265,121 +207,52 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
       item.type === "blocks" && item.identifier === identifier && item.workspace === workspace);
     return link && <LinkMenu detail={detail} link={link} reverse={reverse} />;
   }
-  const open = (identifier: string, ws: string = workspace) => session.open(ws, identifier);
-  const parent = detail.ancestors.at(-1);
-  const doneChildren = detail.children.filter((child) => isResolvedStatus(child.status)).length;
-  const waitingOn = [...detail.blockedBy].sort(
-    (a, b) => Number(isResolvedStatus(a.status)) - Number(isResolvedStatus(b.status)),
-  );
-  const milestone = detail.milestone ?? null;
-  const foundIn = detail.foundIn ?? null;
-  const findings = detail.findings ?? [];
-  const nothing =
-    !hasLinks &&
-    !parent &&
-    !milestone &&
-    !foundIn &&
-    findings.length === 0 &&
-    detail.children.length === 0 &&
-    detail.blockedBy.length === 0 &&
-    detail.blocks.length === 0 &&
-    detail.crossBlockers.length === 0;
-
-  // Fetch the full hub graph only when the map is open or unresolved blockers need transitive counts.
-  const fetchGraph =
-    !nothing &&
-    (showMap || detail.blockedBy.some((b) => !isResolvedStatus(b.status)) || detail.crossBlockers.length > 0);
-  const load = useCallback(
-    (signal?: AbortSignal) => (fetchGraph ? getGraph(signal) : Promise.resolve(undefined)),
-    [fetchGraph],
-  );
-  const resource = useResource<Graph | undefined>(load, [fetchGraph, session.version], onAuthError);
-
-  if (nothing) {
-    return (
-      <div className="w-full max-w-readable">
-        <RelationActions detail={detail} />
-        {unified && connections.error ? <ErrorState error={connections.error} /> : unified && connections.loading ? <LoadingState rows={2} /> :
-        <EmptyState size="pane" icon={Network} title="This task stands on its own">
-          It has no parent, no sub-tasks, and nothing it waits on or holds up.
-        </EmptyState>}
-      </div>
-    );
-  }
-
+  const { scaffoldedFrom: source, sparkedBy, sparked = [] } = detail;
+  const members = detail.milestonePlan?.members.filter(member =>
+    !detail.children.some(child => child.id === member.issueId && (member.workspace ?? workspace) === workspace)) ?? [];
+  const total = detail.children.length + members.length;
+  const done = doneChildren + members.filter(member => isResolvedStatus(member.status)).length;
+  const standalone = nothing && !members.length && !source && !sparkedBy && !sparked.length &&
+    !detail.externalLinks?.length && !detail.subtreePullRequests?.length;
+  const progress = (id: string, milestone = false) => {
+    const rows = session.issues?.data?.filter(row => row.workspace === workspace &&
+      (milestone ? row.milestoneId : row.issue.parentId) === id);
+    if (!rows?.length) return null;
+    return rows.filter(row => isResolvedStatus(row.issue.status)).length + " of " + rows.length + " done";
+  };
   return (
-    <div className="w-full max-w-readable space-y-5">
-      {!showMap && <RelationActions detail={detail} />}
-      <Summary detail={detail} graph={resource.data} links={links} />
-
-      {parent || milestone ? (
+    <ConnectionsView {...props} showMap={showMap} setLens={setLens}
+      summary={standalone ? "Nothing is connected to this task." :
+        <Summary detail={detail} graph={showMap && !scopedMap ? resource.data : undefined} links={links} />}>
+      {showMap ? (
+        scopedMap ? <MapTab {...props} /> : resource.data ? (
+          <RelationMap graph={resource.data} detail={detail} links={links} />
+        ) : (
+          <div className="staple-relations-canvas flex w-full flex-col">
+            <ReactFlowProvider>
+              <GraphPending scope={{ kind: "ticket", focus: detail.issue.identifier }} fullscreenTitle={detail.issue.title}
+                relateSlot={<RelationActions detail={detail} />} error={resource.error} retry={resource.reload} />
+            </ReactFlowProvider>
+          </div>
+        )
+      ) : <>
+      <RelationActions detail={detail} />
+      {parent || milestone || foundIn || source || sparkedBy ? (
         <Group title="Part of">
-          {/* The plan first, as the breadcrumb reads: membership is not a parent, but it is
-              the larger thing this work belongs to. */}
-          {milestone ? (
-            <TaskRow
-              identifier={milestone.identifier}
-              title={milestone.title}
-              status={milestone.status}
-              note={milestone.via ? `Milestone, via ${milestone.via.title}` : "Milestone"}
-              onOpen={() => open(milestone.identifier, detail.workspace)}
-            />
-          ) : null}
-          {parent ? (
-            <TaskRow
-              identifier={parent.identifier}
-              title={parent.title}
-              status={parent.status}
-              onOpen={() => open(parent.identifier, detail.workspace)}
-            />
-          ) : null}
-        </Group>
-      ) : null}
-
-      {/* A finding names the ticket it was found in; the origin lists what was found in it. */}
-      {foundIn ? (
-        <Group title="Found in">
-          <TaskRow
-            identifier={foundIn.identifier}
-            title={foundIn.title}
-            status={foundIn.status}
-            note={findingNote(foundIn.disposition)}
-            onOpen={() => open(foundIn.identifier, detail.workspace)}
-          />
-        </Group>
-      ) : null}
-
-      {findings.length > 0 ? (
-        <Group title="Findings">
-          {findings.map((finding) => (
-            <TaskRow
-              key={finding.identifier}
-              identifier={finding.identifier}
-              title={finding.title}
-              status={finding.status}
-              note={findingNote(finding.disposition)}
-              onOpen={() => open(finding.identifier, detail.workspace)}
-            />
-          ))}
-        </Group>
-      ) : null}
-
-      {detail.children.length > 0 ? (
-        <Group title="Sub-tasks" action={<Progress done={doneChildren} total={detail.children.length} />}>
-          {detail.children.map((child) => (
-            <TaskRow
-              key={child.id}
-              identifier={child.identifier}
-              title={child.title}
-              status={child.status}
-              onOpen={() => open(child.identifier, detail.workspace)}
-            />
-          ))}
+          {milestone && <TaskRow {...milestone}
+            note={[milestone.via ? "Milestone, via " + milestone.via.title : "Milestone", progress(milestone.id, true)].filter(Boolean).join(" · ")}
+            onOpen={() => open(milestone.identifier)} />}
+          {parent && <TaskRow {...parent} note={progress(parent.id) ?? undefined} onOpen={() => open(parent.identifier)} />}
+          {source && <DetailRow lead={<Diamond aria-hidden className="size-4" />} title={source.title}
+            meta={source.rowKey ? "row " + source.rowKey : "Source idea"} reference={source.ideaNumber}
+            href={ideaPlanHref(workspace, source.ideaId)} data-scaffolded-from={source.ideaNumber ?? source.ideaId} />}
+          {sparkedBy && <TaskRow {...sparkedBy} note="Sparked by" onOpen={() => open(sparkedBy.identifier)} />}
+          {foundIn && <TaskRow {...foundIn} note={findingNote(foundIn.disposition) + " · Found in"} onOpen={() => open(foundIn.identifier)} />}
         </Group>
       ) : null}
 
       {waitingOn.length > 0 || detail.crossBlockers.length > 0 ? (
-        <Group title="Waiting on">
+        <Group title="Waiting on" count={waitingOn.length + detail.crossBlockers.length}>
           {waitingOn.map((ref) => (
             <TaskRow
               key={ref.identifier}
@@ -413,10 +286,8 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
         </Group>
       ) : null}
 
-      {unified && connections.error && <ErrorState error={connections.error} />}
-      {links && <ConnectionGroups key={id} detail={detail} links={links} />}
       {detail.blocks.length > 0 || foreignDependents.length > 0 ? (
-        <Group title="Holding up">
+        <Group title="Holding up" count={detail.blocks.length + foreignDependents.length}>
           {foreignDependents.map(link => (
             <TaskRow key={link.workspace + "/" + link.issueId} identifier={link.identifier} title={link.title ?? link.identifier}
               status={link.status ?? "todo"} note={link.workspace ?? undefined}
@@ -436,29 +307,34 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
         </Group>
       ) : null}
 
-      <section aria-label="Map" className="space-y-3">
-        <button
-          type="button"
-          aria-expanded={showMap}
-          onClick={() => setShowMap((on) => !on)}
-          className="focus-ring inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-surface-raised px-3 text-body text-foreground transition-colors duration-150 hover:bg-surface-hover"
-        >
-          <MapIcon aria-hidden className="size-4 text-text-secondary" />
-          {showMap ? "Hide map" : "Show map"}
-        </button>
-        {showMap ? (
-          resource.data ? (
-            <RelationMap graph={resource.data} detail={detail} links={links} />
-          ) : (
-            <div className="staple-relations-canvas flex w-full flex-col">
-              <ReactFlowProvider>
-                <GraphPending scope={{ kind: "ticket", focus: detail.issue.identifier }} fullscreenTitle={detail.issue.title}
-                  relateSlot={<RelationActions detail={detail} />} error={resource.error} retry={resource.reload} />
-              </ReactFlowProvider>
-            </div>
-          )
-        ) : null}
-      </section>
-    </div>
+      {total > 0 && (
+        <Group title="Sub-tasks" action={<Progress done={done} total={total} />}>
+          {detail.children.map(child => (
+            <TaskRow key={child.id} {...child} onOpen={() => open(child.identifier)} />
+          ))}
+          {members.map(member => (
+            <TaskRow key={(member.workspace ?? workspace) + member.issueId} {...member} note={member.note ?? member.workspace}
+              onOpen={() => open(member.identifier, member.workspace)} />
+          ))}
+        </Group>
+      )}
+      {unified && connections.error && <ErrorState error={connections.error} />}
+      {unified && nothing && connections.loading && <LoadingState rows={2} />}
+      {links && <ConnectionGroups key={id} detail={detail} links={links} />}
+      <ExternalLinksSection {...props} standalone={standalone && !(unified && (connections.error || connections.loading))} />
+      {findings.length + sparked.length > 0 && (
+        <Group title="Found while working on this" count={findings.length + sparked.length}>
+          {findings.map(finding => (
+            <TaskRow key={finding.identifier} {...finding} note={findingNote(finding.disposition)} onOpen={() => open(finding.identifier)} />
+          ))}
+          {sparked.map(idea => (
+            <DetailRow key={idea.id} lead={<Sparkles aria-hidden className="size-4" />} title={idea.title}
+              reference={idea.ideaNumber ?? idea.identifier} meta={idea.maturity} href={ideaPlanHref(workspace, idea.id)}
+              data-sparked-idea={idea.ideaNumber ?? idea.id} />
+          ))}
+        </Group>
+      )}
+      </>}
+    </ConnectionsView>
   );
 }

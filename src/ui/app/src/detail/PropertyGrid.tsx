@@ -1,38 +1,46 @@
 /**
- * The properties, read as a quiet list of label → value, and the raw facts behind
- * "More details".
+ * Properties: the complete list behind the facts line (STA-810 §4), in three forms.
  *
- * Three layouts, one set of rows:
+ *   panel — the drawer: a sunken panel under the facts line, two columns, 30px rows, a 96px
+ *           label column. Closed by default and remembered per person (properties-pref.ts).
+ *   rail  — the expanded page: the same list in the 280px sticky rail, always open, with kind,
+ *           priority and assignee at its head because the page shows no facts line.
+ *   sheet — the phone: a bottom sheet, one 40px row per property, values at 15px.
  *
- *   grid  — the desktop drawer: two compact columns under the status line.
- *   rail  — the full page: one column in the sticky right rail.
- *   (the phone uses SummaryChips in IssueDetailPanel instead of a list)
+ * Values are plain: editable ones look like values and show their control on hover; people as
+ * a disc and a name; dates relative with the exact time in the tooltip. Nothing absent is
+ * drawn at full weight. The raw values (ids, status name, exact stamps) are one quiet 11px
+ * footer line, from properties.ts.
  *
- * Values are plain: people as a small initial disc plus their name, dates relative with the
- * exact time in the tooltip, priority as its icon plus a word. Nothing here is set in mono.
- * Ids, the workspace, who created it and the raw timestamps sit in `MoreDetails`, closed by
- * default, rendered from properties.ts so nothing the old table showed is lost.
- *
- * `<dl>` with a `<div>` per row (valid HTML), so a screen reader reads each row as a pair.
- * The grid is a CONTAINER query: the drawer's width is set by the panel, not the window.
+ * `<dl>` with a `<div>` per row (valid HTML), so a screen reader reads each row as a pair. The
+ * two columns are a CONTAINER query: the drawer's width is set by the panel, not the window.
  */
-import { ChevronDown } from "lucide-react";
-import type { ReactNode } from "react";
+import { Check, Copy } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { BottomSheet } from "@/components/nav/BottomSheet";
+import { useBackToClose } from "@/lib/back-to-close";
+import { useMembersCache } from "@/lib/members";
+import { useSession } from "@/lib/session";
+import type { IssueDetail, UiMode } from "@/lib/types";
+import { ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
+import { spokenDuration } from "./analytics";
+import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePriority, InlineProject } from "./InlineProperties";
+import { MilestoneDue, MilestoneValue, planOf } from "./MilestoneParts";
+import { PersonChip, RelativeTime } from "./parts";
 import { cn } from "./parts/cn";
-import type { DetailFact } from "./properties";
+import { isIdeaDetail, planRecordOf } from "./plan-record";
+import { dayLabel } from "@/views/plan/plan-model";
+import { detailFacts, type DetailFact } from "./properties";
+import { ProvenanceChips, hasProvenance } from "./Provenance";
 
-export type PropertyLayout = "grid" | "rail";
+export type PropertyLayout = "grid" | "rail" | "sheet";
 
 export function PropertyList({ layout, children, className }: { layout: PropertyLayout; children: ReactNode; className?: string }) {
   return (
-    <div className="@container">
+    <div className="@container min-w-0">
       <dl
         data-property-list={layout}
-        className={cn(
-          "m-0 grid grid-cols-1 gap-y-0.5",
-          layout === "grid" && "@lg:grid-cols-2 @lg:gap-x-8",
-          className,
-        )}
+        className={cn("staple-property-list m-0 grid grid-cols-1", layout === "grid" && "@lg:grid-flow-row-dense @lg:grid-cols-2 @lg:gap-x-8", className)}
       >
         {children}
       </dl>
@@ -41,57 +49,311 @@ export function PropertyList({ layout, children, className }: { layout: Property
 }
 
 /**
- * One label → value row. `span` takes the full width of the drawer grid: the rows whose values
- * run long (links, labels) come after the paired facts, so neither column is left with a hole.
+ * One label → value row. `span` takes the full width of the two-column panel (Branch, and a
+ * value that runs long). The row's height and label width follow its list's layout
+ * (detail.css, "Properties").
  */
 export function PropertyRow({ label, span, children, id }: { label: string; span?: boolean; children: ReactNode; id?: string }) {
   return (
-    <div
-      data-property={id ?? label.toLowerCase()}
-      className={cn("grid min-h-8 grid-cols-[6.5rem_minmax(0,1fr)] items-start gap-x-3 py-0.5 pointer-coarse:min-h-11", span && "@lg:col-span-2")}
-    >
-      <dt className="truncate text-label leading-8 text-text-secondary pointer-coarse:leading-10">{label}</dt>
-      <dd className="m-0 flex min-h-8 min-w-0 flex-wrap items-center text-body text-foreground pointer-coarse:min-h-10">{children}</dd>
+    <div data-property={id ?? label.toLowerCase()} className={cn("staple-property-row grid min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-x-3", span && "@lg:col-span-2")}>
+      <dt className="truncate text-label text-text-secondary">{label}</dt>
+      <dd className="m-0 flex min-w-0 flex-wrap items-center gap-x-1.5 text-body text-foreground">{children}</dd>
     </div>
   );
 }
 
 /** "Nothing here", said quietly and in words rather than as a dash. */
 export function EmptyValue({ children }: { children: ReactNode }) {
-  return <span className="text-body text-text-tertiary">{children}</span>;
+  // The row's size, inherited: 13px in the panel and the rail, 15px in the phone's sheet.
+  return <span className="text-text-tertiary">{children}</span>;
 }
 
 /**
- * The raw facts, one tap away. A native `<details>`, so it is keyboard-operable with no
- * script and closed by default.
+ * The raw facts as one quiet 11px line at the foot of Properties: ids, the status name, who
+ * created it and every stamp exactly as the server sent it. Selectable, never a control.
  */
-export function MoreDetails({ facts, className, children }: { facts: DetailFact[]; className?: string; children?: ReactNode }) {
+export function TechnicalDetails({ facts, className }: { facts: DetailFact[]; className?: string }) {
   return (
-    <details className={cn("group", className)} data-more-details="" data-technical-details="">
-      <summary className="focus-ring inline-flex min-h-8 cursor-pointer list-none items-center gap-1 rounded-md text-label text-text-secondary select-none hover:text-foreground pointer-coarse:min-h-10 [&::-webkit-details-marker]:hidden">
-        <ChevronDown aria-hidden className="size-3.5 -rotate-90 group-open:rotate-0 motion-safe:transition-transform motion-safe:duration-150" />
-        <span className="group-open:hidden">More details</span>
-        <span className="hidden group-open:inline">Fewer details</span>
-      </summary>
-      {children ? <div className="mt-2">{children}</div> : null}
-      <dl className="m-0 mt-2 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-lg bg-surface-sunken px-3 py-2.5">
-        {facts.map((fact) => (
-          <div key={fact.id} className="contents">
-            <dt className="text-label text-text-secondary">{fact.label}</dt>
-            <dd
-              data-fact={fact.id}
-              title={fact.title}
-              className={cn(
-                "m-0 min-w-0 text-label break-all",
-                fact.mono && "font-mono text-[11px]",
-                fact.value === null ? "text-text-tertiary" : "text-foreground",
-              )}
-            >
-              {fact.value ?? "None"}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </details>
+    <dl
+      aria-label="Technical details"
+      data-more-details=""
+      data-technical-details=""
+      className={cn("m-0 flex min-w-0 flex-wrap gap-x-4 gap-y-1 border-t border-border pt-2 text-caption text-text-tertiary", className)}
+    >
+      {facts.map((fact) => (
+        <div key={fact.id} className="flex min-w-0 max-w-full gap-1">
+          <dt className="shrink-0">{fact.label}</dt>
+          <dd data-fact={fact.id} title={fact.title} className={cn("m-0 min-w-0 break-all", fact.mono && "font-mono text-caption", fact.value !== null && "text-text-secondary")}>
+            {fact.value ?? "None"}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** lib/api broadcasts an auth failure on its own channel; the page handles it there. */
+const ignoreMembersAuthError = () => {};
+
+export type PropertiesForm = "panel" | "rail" | "sheet";
+
+const LAYOUT_OF: Record<PropertiesForm, PropertyLayout> = { panel: "grid", rail: "rail", sheet: "sheet" };
+
+/**
+ * The complete list. Kind, priority and assignee lead only where there is no facts line to
+ * carry them (the rail and the phone's sheet). Then where it is filed, the plan, the labels,
+ * when things happened, where it came from, its code, and the raw values at the foot.
+ *
+ * `layout` is the older name of the form, kept for the record page (`rail`).
+ */
+export function Properties({
+  detail,
+  layout,
+  form = layout === "rail" ? "rail" : layout === "sheet" ? "sheet" : "panel",
+  mode,
+  refresh,
+}: {
+  detail: IssueDetail;
+  layout?: PropertyLayout;
+  form?: PropertiesForm;
+  mode: UiMode;
+  refresh: () => void;
+}) {
+  const idea = isIdeaDetail(detail) ? planRecordOf(detail) : null;
+  return (
+    <div className="flex min-w-0 flex-col gap-2" data-properties={form}>
+      <PropertyList layout={LAYOUT_OF[form]}>{idea ? <IdeaRows detail={detail} /> : <WorkRows detail={detail} form={form} refresh={refresh} />}</PropertyList>
+      <TechnicalDetails facts={detailFacts(detail, mode)} />
+    </div>
+  );
+}
+
+function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: PropertiesForm; refresh: () => void }) {
+  const { issue, workspace } = detail;
+  const editor = { issue, workspace, refresh };
+  const plan = planOf(detail);
+  // A shared workspace's members make the assignee a picker; without them it stays a fact.
+  const session = useSession();
+  const members = useMembersCache(workspace, session.version, ignoreMembersAuthError);
+  const estimate = issue.estimatedSeconds ?? detail.timing?.estimatedSeconds ?? null;
+
+  return (
+    <>
+      {form !== "panel" ? (
+        <>
+          <PropertyRow label="Kind">
+            <InlineKind {...editor} />
+          </PropertyRow>
+          <PropertyRow label="Priority">
+            <InlinePriority {...editor} />
+          </PropertyRow>
+          <PropertyRow label="Assignee">
+            {members ? (
+              <InlineAssignee {...editor} members={members} />
+            ) : issue.assignee ? (
+              <PersonChip name={issue.assignee} kind={issue.assignee === issue.checkoutAgent ? "agent" : "human"} />
+            ) : (
+              <EmptyValue>Unassigned</EmptyValue>
+            )}
+          </PropertyRow>
+        </>
+      ) : null}
+      <PropertyRow label="Project">
+        <InlineProject {...editor} />
+      </PropertyRow>
+      {detail.epicHorizon ? (
+        <PropertyRow label="Horizon">
+          <InlineHorizon {...editor} epic={detail.epicHorizon} />
+        </PropertyRow>
+      ) : null}
+      {/* A plain epic's Horizon row already names the horizon it sits on; the Milestone row would only repeat it. */}
+      {detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? (
+        <PropertyRow label="Milestone">
+          <MilestoneValue milestone={detail.milestone} workspace={workspace} />
+        </PropertyRow>
+      ) : null}
+      {plan ? (
+        <>
+          <PropertyRow label="Due">
+            <MilestoneDue plan={plan} workspace={detail.workspace} />
+          </PropertyRow>
+          {plan.milestone.startDate ? (
+            <PropertyRow label="Starts">
+              <span>{plan.milestone.startDate}</span>
+            </PropertyRow>
+          ) : null}
+        </>
+      ) : (
+        <PropertyRow label="Estimate">{estimate !== null ? <span>{spokenDuration(estimate)}</span> : <EmptyValue>No estimate</EmptyValue>}</PropertyRow>
+      )}
+      <PropertyRow label="Labels">
+        <InlineLabels {...editor} />
+      </PropertyRow>
+      {issue.startedAt ? (
+        <PropertyRow label="Started">
+          <RelativeTime iso={issue.startedAt} inSentence />
+        </PropertyRow>
+      ) : null}
+      {issue.completedAt ? (
+        <PropertyRow label="Finished">
+          <RelativeTime iso={issue.completedAt} inSentence />
+        </PropertyRow>
+      ) : null}
+      {issue.cancelledAt ? (
+        <PropertyRow label="Cancelled">
+          <RelativeTime iso={issue.cancelledAt} inSentence />
+        </PropertyRow>
+      ) : null}
+      <PropertyRow label="Updated">
+        <RelativeTime iso={issue.updatedAt} inSentence />
+      </PropertyRow>
+      <PropertyRow label="Created">
+        <RelativeTime iso={issue.createdAt} inSentence />
+        {issue.createdBy ? <span className="text-text-tertiary">· by {issue.createdBy}</span> : null}
+      </PropertyRow>
+      {hasProvenance(detail) ? (
+        <PropertyRow label="Came from" id="came-from" span>
+          <ProvenanceChips detail={detail} variant="value" />
+        </PropertyRow>
+      ) : null}
+      {detail.branch ? (
+        <PropertyRow label="Branch" span>
+          <BranchValue branch={detail.branch} />
+        </PropertyRow>
+      ) : null}
+      <PropertyRow label="Pull requests">
+        <ExternalPropertySummary detail={detail} kind="pull_request" refresh={refresh} />
+      </PropertyRow>
+      <PropertyRow label="Linked issues">
+        <ExternalPropertySummary detail={detail} kind="issue" refresh={refresh} />
+      </PropertyRow>
+    </>
+  );
+}
+
+/**
+ * An idea's properties: its plan, read here and edited on the Plan tab where the lifecycle
+ * offers it, then when it was made and where it came from.
+ */
+function IdeaRows({ detail }: { detail: IssueDetail }) {
+  const record = planRecordOf(detail)!;
+  const { idea } = record;
+  return (
+    <>
+      <PropertyRow label="Horizon">{record.horizon ? <span>◇ {record.horizon.name}</span> : <EmptyValue>Not scheduled</EmptyValue>}</PropertyRow>
+      <PropertyRow label="Part of">{record.parent ? <span className="min-w-0 truncate">{record.parent.title}</span> : <EmptyValue>Top level</EmptyValue>}</PropertyRow>
+      <PropertyRow label="Planned">
+        {idea.planned.start || idea.planned.target ? (
+          <span>{planWindowWords(idea.planned)}</span>
+        ) : (
+          <EmptyValue>Not planned</EmptyValue>
+        )}
+      </PropertyRow>
+      <PropertyRow label="Updated">
+        <RelativeTime iso={detail.issue.updatedAt} inSentence />
+      </PropertyRow>
+      <PropertyRow label="Created">
+        <RelativeTime iso={detail.issue.createdAt} inSentence />
+      </PropertyRow>
+      {hasProvenance(detail) ? (
+        <PropertyRow label="Came from" id="came-from" span>
+          <ProvenanceChips detail={detail} variant="value" />
+        </PropertyRow>
+      ) : null}
+    </>
+  );
+}
+
+/** "Mar 1 – Apr 2, 2027", "from Mar 1, 2027", "by Apr 2, 2027": a planned window in words. */
+export function planWindowWords(window: { start: string | null; target: string | null }): string {
+  if (window.start && window.target) return `${dayLabel(window.start, false)} – ${dayLabel(window.target)}`;
+  if (window.start) return `from ${dayLabel(window.start)}`;
+  return window.target ? `by ${dayLabel(window.target)}` : "";
+}
+
+/**
+ * The branch, set in mono, its base and where it was read from, and Copy. The note about a
+ * missing GitHub connection is not here: Connections owns it, where it has an action.
+ */
+function BranchValue({ branch }: { branch: NonNullable<IssueDetail["branch"]> }) {
+  return (
+    <span className="flex min-w-0 flex-1 items-center gap-1.5" data-branch={branch.source}>
+      <span className="min-w-0 font-mono text-label wrap-anywhere text-foreground">{branch.name}</span>
+      {branch.base ? <span className="shrink-0 text-label text-text-tertiary">{`· base ${branch.base}`}</span> : null}
+      {branch.source === "comment" ? <span className="shrink-0 text-label text-text-tertiary">· from a comment</span> : null}
+      <CopyValue value={branch.name} label="Copy the branch name" />
+    </span>
+  );
+}
+
+function CopyValue({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={copied ? "Copied" : label}
+      title={copied ? "Copied" : "Copy"}
+      data-copy-value=""
+      onClick={() => {
+        const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+        clipboard?.writeText(value).then(
+          () => setCopied(true),
+          () => setCopied(false),
+        );
+      }}
+      className="focus-ring relative inline-flex size-6 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5 pointer-coarse:before:content-['']"
+    >
+      {copied ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
+    </button>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── the three forms
+
+/** The drawer's form: a sunken panel under the facts line, open on demand. */
+export function PropertiesPanel({ detail, mode, refresh, id }: { detail: IssueDetail; mode: UiMode; refresh: () => void; id?: string }) {
+  return (
+    <section id={id} aria-label="Properties" data-properties-panel="" className="staple-properties-panel mt-2.5 rounded-[10px] bg-surface-sunken px-4 py-3">
+      <Properties detail={detail} form="panel" mode={mode} refresh={refresh} />
+    </section>
+  );
+}
+
+/** The expanded page's form: the sticky 280px rail, always open. */
+export function PropertiesRail({ detail, mode, refresh, className }: { detail: IssueDetail; mode: UiMode; refresh: () => void; className?: string }) {
+  return (
+    <aside aria-label="Properties" data-detail-rail="" className={cn("staple-properties-rail", className)}>
+      <h3 aria-hidden className="m-0 mb-2 text-label font-medium text-text-secondary">
+        Properties
+      </h3>
+      <Properties detail={detail} form="rail" mode={mode} refresh={refresh} />
+    </aside>
+  );
+}
+
+/**
+ * The phone's form: a bottom sheet over the drawer. Radix Dialog traps the focus, Escape and a
+ * tap on the scrim close it, and phone Back closes it before it closes the drawer.
+ */
+export function PropertiesSheet({
+  detail,
+  mode,
+  refresh,
+  open,
+  onOpenChange,
+}: {
+  detail: IssueDetail;
+  mode: UiMode;
+  refresh: () => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  useBackToClose(open, () => onOpenChange(false));
+  return (
+    <BottomSheet open={open} onOpenChange={onOpenChange} title="Properties" name="properties" className="staple-properties-sheet">
+      <div className="px-2 pb-2">
+        <Properties detail={detail} form="sheet" mode={mode} refresh={refresh} />
+      </div>
+    </BottomSheet>
   );
 }

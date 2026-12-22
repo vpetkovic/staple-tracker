@@ -28,6 +28,7 @@
  */
 import { formatAgo } from "../lib/claim";
 import { formatStamp } from "./parts";
+import { formatDuration, spokenDuration } from "./analytics";
 import type { IssueDetail, IssuePriority, UiMode } from "../lib/types";
 
 export interface DetailFact {
@@ -80,8 +81,12 @@ export function detailFacts(detail: IssueDetail, mode: UiMode): DetailFact[] {
       ]
     : [];
 
+  // An unpromoted idea has no ticket number: its `identifier` is its record id, which a person
+  // never reads (the drawer says its idea number instead).
+  const idea = Boolean(detail.planRecord && !detail.planRecord.idea.promoted);
+
   return [
-    { id: "identifier", label: "Reference", value: issue.identifier, mono: true },
+    ...(idea ? [] : [{ id: "identifier", label: "Reference", value: issue.identifier, mono: true }]),
     { id: "status", label: "Status name", value: issue.status, mono: true },
     { id: "assignee", label: "Assignee", value: issue.assignee ? `@${issue.assignee}` : null },
     ...holder,
@@ -104,7 +109,7 @@ export function detailFacts(detail: IssueDetail, mode: UiMode): DetailFact[] {
     ...(detail.comments.length > 0
       ? [{ id: "comments", label: "Comments", value: String(detail.commentPage?.total ?? detail.comments.length) }]
       : []),
-    { id: "internalId", label: "Internal id", value: issue.id, mono: true },
+    ...(idea ? [] : [{ id: "internalId", label: "Internal id", value: issue.id, mono: true }]),
   ];
 }
 
@@ -118,3 +123,53 @@ export const PRIORITY_WORDS: Record<IssuePriority, string> = {
   medium: "Medium",
   low: "Low",
 };
+
+// ─────────────────────────────────────────────────────────────── the facts line
+
+/**
+ * Which facts line a record gets (STA-810 §4). A task reads kind, priority, assignee, time and
+ * its pull request; an epic swaps the assignee for where it is scheduled and counts its pull
+ * requests; an idea reads its plan; a milestone reads its due date and pace.
+ */
+export type FactsShape = "task" | "epic" | "idea" | "milestone";
+
+export function factsShapeOf(detail: Pick<IssueDetail, "issue" | "children" | "planRecord" | "milestonePlan">): FactsShape {
+  if (detail.planRecord && !detail.planRecord.idea.promoted) return "idea";
+  if (detail.milestonePlan) return "milestone";
+  if (detail.issue.kind === "epic" || detail.children.length > 0) return "epic";
+  return "task";
+}
+
+/**
+ * Time against the plan, for the facts line: the time spent and the plan, either of which may
+ * be missing. A parent's plan is its subtree's (its own estimate, else what its descendants
+ * add up to), the figure the Time tab leads with. Null when neither side exists, so the fact
+ * is not drawn.
+ */
+export interface PlanTime {
+  spentSeconds: number | null;
+  plannedSeconds: number | null;
+}
+
+export function planTimeOf(detail: Pick<IssueDetail, "timing">): PlanTime | null {
+  const timing = detail.timing;
+  if (!timing) return null;
+  const plannedSeconds = timing.subtreePlan?.estimatedSeconds ?? timing.estimatedSeconds ?? null;
+  const spentSeconds = timing.activeSeconds ?? null;
+  if (plannedSeconds === null && spentSeconds === null) return null;
+  return { spentSeconds, plannedSeconds };
+}
+
+/**
+ * The fact as it is drawn (`9h40m` with `of 12h` quieter beside it) and as it is read aloud
+ * ("9 hours 40 minutes of 12 hours"). The short form is the CLI's, so the drawer and
+ * `staple show` print the same figure.
+ */
+export function planTimeWords(time: PlanTime): { figure: string; rest: string | null; spoken: string } {
+  const { spentSeconds: spent, plannedSeconds: planned } = time;
+  if (spent !== null && planned !== null) {
+    return { figure: formatDuration(spent), rest: `of ${formatDuration(planned)}`, spoken: `${spokenDuration(spent)} of ${spokenDuration(planned)}` };
+  }
+  if (planned !== null) return { figure: formatDuration(planned), rest: "planned", spoken: `${spokenDuration(planned)} planned` };
+  return { figure: formatDuration(spent ?? 0), rest: "spent", spoken: `${spokenDuration(spent ?? 0)} spent, no plan` };
+}

@@ -15,11 +15,14 @@
  * act. If a tab needs more data it fetches it itself with useResource, which enrols it
  * in the fingerprint refresh automatically.
  */
+import type { TabIntent } from "./open-tab";
 import type { ComponentType } from "react";
 import type { AuthError } from "@/lib/api";
 import type { IssueDetail } from "@/lib/types";
 
 export interface TabProps {
+  tabIntent?: TabIntent | null;
+  clearTabIntent?: () => void;
   detail: IssueDetail;
   /** The workspace slug the detail was loaded from — required on every API call. */
   workspace: string;
@@ -45,6 +48,8 @@ export interface TabDefinition {
   /** What a person reads on the strip: plain words, not engineer words. */
   label: string;
   component: ComponentType<TabProps>;
+  /** When folded, the id of the tab that handles this former target. */
+  aliasOf?: string;
   /** Hide the tab entirely when it has nothing to show, or does not apply to this kind. Documents and Files leave this unset: an empty tab is the answer. */
   available?: (detail: IssueDetail, context: TabContext) => boolean;
   /** A number drawn after the label, when the tab holds a countable set; null draws none. */
@@ -63,13 +68,13 @@ import { PlanTab } from "./PlanTab";
 import { IdeaConnectionsTab } from "./IdeaConnectionsTab";
 import { IdeaAgentViewTab } from "./IdeaAgentViewTab";
 import { PlanTimeTab } from "./PlanTimeTab";
-import { MapTab } from "./MapTab";
+import { MapTab, hasScopedMap } from "./MapTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
 import { lazyNamed } from "@/lib/lazy";
 import { milestoneDisclosure } from "../record/milestone-model";
 
 /**
- * AN IDEA HAS ITS OWN STRIP. An unpromoted idea is a plan, not work: Plan replaces Details, and
+ * AN IDEA HAS ITS OWN STRIP. An unpromoted idea is a plan, not work: Plan replaces Overview, and
  * Connections, For agents and Time read the plan rather than the tracker. The kind and the state
  * choose the tabs here and nowhere else, through `available`; documents, files and activity are
  * the issue's own and are shared. Once promoted the record is an epic: it gets the task strip,
@@ -82,60 +87,42 @@ const task = (detail: Parameters<NonNullable<TabDefinition["available"]>>[0]) =>
  * unified workflow is on. Off, no detail has one and the strip is what it always was.
  */
 const hasMap = (detail: IssueDetail, context: TabContext) =>
-  context.unified &&
-  (isIdeaDetail(detail) || detail.issue.kind === "epic" || planRecordOf(detail) !== null || (detail.issue.kind === "milestone" && !detail.horizonPlan));
+  context.unified && hasScopedMap(detail);
 
 /** What the External links tab lists: the ticket's own links and, on a parent, the pull requests only its descendants carry. */
 const externalLinkCount = (detail: IssueDetail) =>
   (detail.externalLinks?.length ?? 0) + (detail.subtreePullRequests ?? []).filter((pr) => !pr.own).length || null;
 
+/** Count the rows shown by Connections, including descendant-only pull requests. */
+function relationCount(detail: IssueDetail): number | null {
+  return detail.blockedBy.length + detail.crossBlockers.length + detail.blocks.length + detail.children.length
+    + Number(detail.ancestors.length > 0) + Number(!!detail.milestone) + Number(!!detail.foundIn)
+    + (externalLinkCount(detail) ?? 0) + Number(!!detail.scaffoldedFrom) + Number(!!detail.sparkedBy)
+    + (detail.milestonePlan?.members.filter(member => !detail.children.some(child => child.id === member.issueId && (member.workspace ?? detail.workspace) === detail.workspace)).length ?? 0)
+    + (detail.findings?.length ?? 0) + (detail.sparked?.length ?? 0) || null;
+}
+
+/** Direct connections on an unpromoted idea: parent, horizon, sub-ideas, linked work and research. */
+function ideaConnectionCount(detail: IssueDetail): number | null {
+  const record = planRecordOf(detail);
+  if (!record) return null;
+  return Number(!!record.parent) + Number(!!record.horizon) + record.children.length + record.linked.length + (record.exploration?.length ?? 0) || null;
+}
+
 export const TABS: readonly TabDefinition[] = [
-  { id: "overview", label: "Details", component: OverviewTab, available: task },
+  { id: "overview", label: "Overview", component: OverviewTab, available: task },
   { id: "plan", label: "Plan", component: PlanTab, available: (detail) => planRecordOf(detail) !== null },
-  /**
-   * O2b (STA-132) — the ticket's place in the plan, on a mini canvas.
-   *
-   * SECOND, straight after Details, because it answers the question a reader has while
-   * still looking at Details: "what is this attached to?". Details lists the relations
-   * as rows; this draws them, and the two belong next to each other rather than either
-   * side of the activity feed.
-   *
-   * Never hidden for a ticket, deliberately, and for the same reason Analytics is not (an idea
-   * has its own Connections below): a ticket with nothing attached to it is a fact worth being able to check, and a tab
-   * that vanishes teaches nobody that the feature exists. The tab renders "no relations"
-   * rather than an empty canvas, which is the honest version of the same answer.
-   */
-  { id: "external-links", label: "External links", component: ExternalLinksTab, available: task, count: externalLinkCount },
-  { id: "relations", label: "Connections", component: RelationsTab, available: task },
-  { id: "idea-connections", label: "Connections", component: IdeaConnectionsTab, available: isIdeaDetail },
-  /**
-   * Always on the strip, including when nothing has been written. An empty
-   * Documents tab is how a reader learns that a plan lives here and that
-   * screenshots live under Files. A tab that vanishes looks like the feature
-   * is gone.
-   */
-  { id: "documents", label: "Documents", component: DocumentsTab },
-  /**
-   * Always on the strip, including when the ticket has no files. An empty list
-   * is the answer, and a tab that appears only after the first upload makes the
-   * strip jump and hides the place a file would go.
-   */
-  { id: "files", label: "Files", component: FilesTab },
-  { id: "activity", label: "Activity", component: ActivityTab },
-  { id: "agent", label: "For agents", component: AgentViewTab, available: task },
-  { id: "idea-agent", label: "For agents", component: IdeaAgentViewTab, available: isIdeaDetail },
-  /**
-   * STA-82 — estimate vs actual. LAST, after "For agents", per the epic.
-   *
-   * Never hidden for a ticket (an idea has its own Time, below). It is tempting to hide the tab
-   * when nothing is estimated, but that is exactly backwards: an issue with no
-   * estimate is the one where the tab has something to tell you ("no estimate
-   * recorded — set one with --estimate at plan time"), and a tab that vanishes
-   * teaches nobody that the feature exists. Hiding it would also make the tab
-   * strip's width jump around as work moves through statuses.
-   */
+  // Events load separately. The comment total is known even when the detail carries only the latest page.
+  { id: "activity", label: "Activity", component: ActivityTab, count: d => (d.commentPage?.total ?? d.comments.length) || null },
+  { id: "documents", label: "Documents", component: DocumentsTab, count: d => d.documents.length || null },
+  { id: "files", label: "Files", component: FilesTab, count: d => d.attachments.length || null },
+  { id: "external-links", label: "External links", component: ExternalLinksTab, aliasOf: "relations", available: task, count: externalLinkCount },
+  { id: "relations", label: "Connections", component: RelationsTab, available: task, count: relationCount },
+  { id: "idea-connections", label: "Connections", component: IdeaConnectionsTab, available: isIdeaDetail, count: ideaConnectionCount },
   { id: "analytics", label: "Time", component: AnalyticsTab, available: task },
   { id: "plan-time", label: "Time", component: PlanTimeTab, available: isIdeaDetail },
+  { id: "agent", label: "For agents", component: AgentViewTab, available: task },
+  { id: "idea-agent", label: "For agents", component: IdeaAgentViewTab, available: isIdeaDetail },
 ];
 
 /**
@@ -144,7 +131,7 @@ export const TABS: readonly TabDefinition[] = [
  */
 export const UNIFIED_TABS: ReadonlyArray<TabDefinition & { after: string }> = [
   /** A feature's or a milestone's Map (MapTab.tsx): after Connections, the rows it draws. */
-  { id: "map", label: "Map", component: MapTab, available: hasMap, after: "idea-connections" },
+  { id: "map", label: "Map", component: MapTab, aliasOf: "relations", available: hasMap, after: "idea-connections" },
 ];
 
 /** A milestone's page has Readiness once it has streams, a tracked source or a verified-with edge (DESIGN-SPEC §7.2). */
@@ -158,7 +145,7 @@ export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): Tab
   if (context.unified) {
     for (const tab of UNIFIED_TABS) all.splice(all.findIndex((other) => other.id === tab.after) + 1, 0, tab);
   }
-  return all.filter((tab) => tab.available?.(detail, context) ?? true);
+  return all.filter((tab) => !tab.aliasOf && (tab.available?.(detail, context) ?? true));
 }
 
 /**
@@ -242,4 +229,8 @@ export const PAGE_TAB_OF_DRAWER: Readonly<Record<string, string>> = {
  * chip that offers "open the Documents tab" must not pull every tab, the relations canvas
  * and the document diff into the page with it. Re-exported here for callers inside the panel.
  */
-export { onOpenDetailTab, openDetailTab, openTabOnArrival, takeArrivalTab, takePendingDocumentKey } from "./open-tab";
+export {
+  onOpenDetailTab, openActivityComment, openDetailTab, openTabOnArrival, resolveTabAlias,
+  resolveTabIntent, takeArrivalIntent, takeArrivalTab, takePendingDocumentKey,
+  type TabAlias, type TabIntent, type TabOptions,
+} from "./open-tab";

@@ -18,6 +18,7 @@ import { visibleTabs } from "./tabs/registry";
 import { DocumentsTab } from "./tabs/DocumentsTab";
 import { FilesTab } from "./tabs/FilesTab";
 import { PlanTab } from "./tabs/PlanTab";
+import { IdeaConnectionsTab } from "./tabs/IdeaConnectionsTab";
 import { PlanTimeTab } from "./tabs/PlanTimeTab";
 import { describeEvent } from "./timeline";
 import { addressDrafts } from "@/lib/api";
@@ -154,15 +155,15 @@ function render(d: IssueDetail, presentation: DetailPresentation = "drawer"): st
 }
 
 describe("an idea in the shared drawer", () => {
-  it("has the idea's tab strip: Plan, Connections, Documents, Files, Activity, For agents, Time", () => {
+  it("has the idea's tab strip: Plan, Activity, Documents, Files, Connections, Time, For agents", () => {
     const tabs = visibleTabs(ideaDetail(idea("raw")));
-    expect(tabs.map((tab) => tab.id)).toEqual(["plan", "idea-connections", "documents", "files", "activity", "idea-agent", "plan-time"]);
-    expect(tabs.map((tab) => tab.label)).toEqual(["Plan", "Connections", "Documents", "Files", "Activity", "For agents", "Time"]);
+    expect(tabs.map((tab) => tab.id)).toEqual(["plan", "activity", "documents", "files", "idea-connections", "plan-time", "idea-agent"]);
+    expect(tabs.map((tab) => tab.label)).toEqual(["Plan", "Activity", "Documents", "Files", "Connections", "Time", "For agents"]);
   });
 
   it("is the epic's strip once promoted, with the Plan tab kept for its plan actions", () => {
     const promoted = idea("started", { promoted: true, identifier: "LAR-90", kind: "epic" });
-    expect(visibleTabs(ideaDetail(promoted)).map((tab) => tab.id)).toEqual(["overview", "plan", "external-links", "relations", "documents", "files", "activity", "agent", "analytics"]);
+    expect(visibleTabs(ideaDetail(promoted)).map((tab) => tab.id)).toEqual(["overview", "plan", "activity", "documents", "files", "relations", "analytics", "agent"]);
   });
 
   it("never shows a ticket number or the record's id, in any presentation", () => {
@@ -279,7 +280,9 @@ describe("the idea's tabs speak of an idea", () => {
     expect(docs).toContain(">No documents yet<");
     expect(docs).not.toContain("ticket");
     const files = renderToStaticMarkup(<SessionContext.Provider value={fakeSession()}><FilesTab {...tabProps(d)} /></SessionContext.Provider>);
-    expect(files).toContain(">No files on this idea<");
+    expect(files).toContain(">No files yet<");
+    expect(files).toContain("attached to this idea appear here");
+    expect(files).not.toContain("ticket");
   });
 });
 
@@ -506,4 +509,19 @@ describe("the Plan tab", () => {
     expect(read).not.toContain("data-plan-section-edit");
     expect(read).not.toContain("data-plan-section-empty");
   });
+});
+
+it("uses the same sub-ideas in Connections and the three-lane timeline", () => {
+  const d = ideaDetail(idea("started", { planned: { start: "2026-11-02", target: "2026-11-11" } }));
+  d.planRecord!.children = [idea("started", { id: "child", title: "Second phase", number: "I-STA-2",
+    actual: { start: "2026-11-03", end: null, forecastEnd: "2026-11-10" } })];
+  const props = { detail: d, workspace: "ws", onAuthError: noop, refresh: noop };
+  const links = renderToStaticMarkup(<SessionContext.Provider value={fakeSession()}><IdeaConnectionsTab {...props} /></SessionContext.Provider>);
+  expect(links).toContain('data-detail-rows=""');
+  expect(links).toContain("I-STA-2");
+  expect(links).toContain("Second phase");
+  const time = renderToStaticMarkup(<PlanTimeTab {...props} />);
+  expect(time.match(/data-plan-time-bar=/g)).toHaveLength(3);
+  expect(time).toContain(">Second phase<");
+  expect(time).toContain(">about Nov 10<");
 });

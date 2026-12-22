@@ -9,7 +9,7 @@
  * WAVE 2: use `useResource` for anything you fetch. It participates in the refresh for
  * free, and it hands AuthError up to the shell instead of swallowing it.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AuthError, getPoll } from "./api";
 
 const POLL_INTERVAL_MS = 1500;
@@ -240,13 +240,59 @@ export async function takeBaseline(
 }
 
 /**
+ * Child resource effects start their reads before the shell's effect commits the version.
+ * An intervening poll supersedes those reads, so only the latest batch can unlock a write.
+ * The tracker lives with one shell, and an ordinary poll has no waiters.
+ */
+export function createRefreshTracker() {
+  let version = 0;
+  let settled = 0;
+  let reads: Promise<unknown>[] | undefined;
+  const waiters = new Set<() => void>();
+  return {
+    advance() {
+      reads = [];
+      return ++version;
+    },
+    track(read: Promise<unknown>) {
+      reads?.push(read);
+    },
+    commit(current: number) {
+      if (current !== version || !reads) return;
+      const batch = reads;
+      reads = undefined;
+      void Promise.allSettled(batch).then(() => {
+        if (current !== version) return;
+        settled = current;
+        for (const finish of waiters) finish();
+      });
+    },
+    wait(): Promise<void> {
+      if (settled === version) return Promise.resolve();
+      return new Promise(resolve => {
+        const finish = () => {
+          clearTimeout(timer);
+          waiters.delete(finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, POLL_TIMEOUT_MS);
+        waiters.add(finish);
+      });
+    },
+  };
+}
+
+export const RefreshContext = createContext<((read: Promise<unknown>) => void) | null>(null);
+
+/**
  * Ticks whenever the workspace data changed under us. Also exposes a manual bump, so a
  * write can refresh immediately instead of waiting up to a poll interval for its own
  * change to come back around.
  */
 export function useDataVersion(onAuthError: (error: AuthError) => void): {
   version: number;
-  bump: () => void;
+  bump: () => Promise<void>;
+  track: (read: Promise<unknown>) => void;
   /** Read the poll's baseline if there is none yet (`takeBaseline`): the page's first bootstrap waits on it. */
   baseline: (signal?: AbortSignal) => Promise<void>;
 } {
@@ -255,13 +301,18 @@ export function useDataVersion(onAuthError: (error: AuthError) => void): {
   const authRef = useRef(onAuthError);
   authRef.current = onAuthError;
 
-  const advance = useCallback(() => setVersion((v) => v + 1), []);
+  const [tracker] = useState(createRefreshTracker);
+  const advance = useCallback(() => setVersion(tracker.advance()), [tracker]);
+  useEffect(() => tracker.commit(version), [tracker, version]);
 
   /**
    * A write on this page refreshes it, once (refreshAfterWrite): the write also moved the
    * fingerprint, and the poll must not refetch for it a second time.
    */
-  const bump = useCallback(() => void refreshAfterWrite(fingerprint, getPoll, advance), [advance]);
+  const bump = useCallback(async () => {
+    await refreshAfterWrite(fingerprint, () => getPoll(AbortSignal.timeout(POLL_TIMEOUT_MS)), advance);
+    await tracker.wait();
+  }, [advance, tracker]);
 
   useEffect(
     () => startPolling({ poll: getPoll, fingerprint, onChange: advance, onAuthError: (error) => authRef.current(error) }),
@@ -270,7 +321,7 @@ export function useDataVersion(onAuthError: (error: AuthError) => void): {
 
   const baseline = useCallback((signal?: AbortSignal) => takeBaseline(fingerprint, getPoll, signal), []);
 
-  return { version, bump, baseline };
+  return { version, bump, baseline, track: tracker.track };
 }
 
 export interface Resource<T> {
@@ -301,6 +352,24 @@ export function readFor<T>(held: HeldRead<T>, scope: string | undefined): Pick<R
   return { data: held.data, error: held.error, loading: held.loading };
 }
 
+/** For JSON responses only. Object insertion order is immaterial, array order is not. */
+export function deepEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left)) return Array.isArray(right) && left.length === right.length && left.every((v, i) => deepEqual(v, right[i]));
+  if (Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key =>
+    Object.hasOwn(right, key) && deepEqual((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]),
+  );
+}
+
+export function resourceAnswer<T>(prev: HeldRead<T>, next: T, scope: string | undefined, stable: boolean): HeldRead<T> {
+  const same = prev.answered === scope && (prev.data === next || (stable && deepEqual(prev.data, next)));
+  if (same && !prev.loading && !prev.error) return prev;
+  return { data: same ? prev.data : next, error: undefined, loading: false, answered: scope };
+}
+
 /**
  * Fetch-on-mount, refetch-on-deps, refetch-on-data-version.
  *
@@ -318,7 +387,9 @@ export function useResource<T>(
   onAuthError: (error: AuthError) => void,
   scope?: string,
   wait = false,
+  { stable = false }: { stable?: boolean } = {},
 ): Resource<T> {
+  const track = useContext(RefreshContext);
   // One state, so an answer and the scope it was asked for are always written together.
   const [held, setHeld] = useState<HeldRead<T>>({ data: undefined, error: undefined, loading: true, answered: scope });
   const [nonce, setNonce] = useState(0);
@@ -331,16 +402,10 @@ export function useResource<T>(
     if (wait) return;
     let alive = true;
     const controller = new AbortController();
-    loadRef.current(controller.signal).then(
+    const read = loadRef.current(controller.signal).then(
       (next) => {
         if (!alive) return;
-        // The same answer again (a constant for a read with nothing to ask) keeps what is held,
-        // so the page does not re-render for it.
-        setHeld((prev) =>
-          prev.data === next && prev.answered === scope && !prev.loading && prev.error === undefined
-            ? prev
-            : { data: next, error: undefined, loading: false, answered: scope },
-        );
+        setHeld(prev => resourceAnswer(prev, next, scope, stable));
       },
       (caught: unknown) => {
         if (!alive || controller.signal.aborted) return;
@@ -355,6 +420,7 @@ export function useResource<T>(
         setHeld((prev) => ({ data: prev.answered === scope ? prev.data : undefined, error, loading: false, answered: scope }));
       },
     );
+    track?.(read);
     return () => {
       alive = false;
       controller.abort();

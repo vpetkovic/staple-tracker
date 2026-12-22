@@ -28,60 +28,50 @@ import { CheckpointTrack, StateTrack } from "@/components/plain/FeatureTrack";
 import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
 import { enqueueTask, getIssue, getQueue, type AuthError } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
-import { isTyping } from "@/lib/keyboard";
 import { readState } from "@/lib/page-state";
 import {
   askRecordPage,
-  backToDrawer,
   leaveRecordPage,
-  recordBehindDrawer,
   setRecordPageCrumb,
-  setRecordPageTab,
   type RecordPageState,
 } from "@/lib/record-page";
 import { selectionTarget, useSession, type Selection } from "@/lib/session";
-import { withIssue } from "@/lib/issue-url";
 import { statusCategory } from "@/lib/settings";
 import type { IssueDetail } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { ErrorState } from "@/views/ViewChrome";
-import { ActionRefusal, GateSection, OverflowMenu, PrimaryAction, useIssueActions, type IssueActionsController } from "../IssueActions";
-import { Properties, useQueueAhead, useTabScroll } from "../IssueDetailPanel";
+import { ActionRefusal, GateSection, OverflowMenu, PrimaryAction } from "../IssueActions";
+import { Properties } from "../IssueDetailPanel";
+import { useIssueActions, type IssueActionsController } from "../use-issue-actions";
+import { useQueueAhead } from "../use-queue-ahead";
 import { opensPlan } from "../MilestoneParts";
 import { PlanOverflow, PlanPrimary } from "../PlanActions";
 import { EmptyValue, PropertyList, PropertyRow } from "../PropertyGrid";
 import { RelativeTime } from "../parts";
 import { isIdeaDetail, planRecordOf, STATE_WORDS } from "../plan-record";
-import { openTabOnArrival } from "../tabs/open-tab";
 import { DetailTabStrip } from "../tabs/DetailTabStrip";
-import { PAGE_TAB_OF_DRAWER, visibleTabs } from "../tabs/registry";
-import { onOpenDetailTab } from "../tabs/open-tab";
 import {
   checkpointTrack,
-  drawerTabFor,
   featureBand,
   featureFacts,
   featureTrack,
   milestoneBand,
   NOT_STARTED_WORDS,
-  pageTabFor,
   recordIdentifiers,
   recordKindOf,
   recordNoun,
   recordTabs,
-  withWorkCount,
   type BandCell,
   type RecordKind,
 } from "./record-model";
-import { detailsOpenByDefault, loadDetailsOpen, saveDetailsOpen } from "./details-pref";
-import { liveWorkOf } from "./feature-work-model";
 import { localDay } from "./feature-timeline-model";
 import { openQuestions } from "./feature-overview-model";
 import { dayLabel } from "@/views/plan/plan-model";
 import { CheckpointPopover } from "./milestone/CheckpointPopover";
 import { checkpointLines, behindNotice, lookupIn, memberFacts, milestoneBandExtras, milestoneDisclosure, reverifyCheckpoints, waitingMembers, type Disclosure } from "./milestone-model";
 import { BUTTON_TAP, ICON_TAP, IDENTIFIERS_LINE, LINE_TAP } from "./record-taps";
+import { useRecordPageFrame } from "./use-record-page";
 import "./record.css";
 
 const ignoreAuthError = (_error: AuthError) => {};
@@ -190,71 +180,10 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   const queueAhead = useQueueAhead(detail.workspace, detail.issue.id, ignoreAuthError, session.version);
   const controller = useIssueActions(session.refresh, { queueAhead, workspaces: session.workspaces.map((w) => w.slug) });
   const [requestOpen, setRequestOpen] = useState(false);
-  const [details, setDetails] = useState(() => loadDetailsOpen(safeStorage(), detailsOpenByDefault(viewportWidth())));
-  const toggleDetails = useCallback(() => {
-    setDetails((open) => {
-      saveDetailsOpen(safeStorage(), !open);
-      return !open;
-    });
-  }, []);
-
+  // Its tabs, Details, the scroll under the strip, the way back and the keys (use-record-page.ts).
+  const { details, toggleDetails, live, tabs, active, sentinelRef, panelsRef, reserve, selectTab, holdScroll, onBackToDrawer } = useRecordPageFrame(detail, kind, page);
   const rows = session.issues.data;
-  const live = useMemo(() => (kind === "feature" ? liveWorkOf(detail, rows) : null), [kind, detail, rows]);
-  const tabs = useMemo(() => (live ? withWorkCount(recordTabs(detail, kind), live, statusCategory) : recordTabs(detail, kind)), [detail, kind, live]);
-  const active = pageTabFor(tabs, page.tab);
-  // An address naming a tab this record does not have is corrected to the one shown.
-  useEffect(() => {
-    if (active !== page.tab) setRecordPageTab(active);
-  }, [active, page.tab]);
-
-  const { sentinelRef, panelsRef, reserve, selectTab, holdScroll } = useTabScroll(detail, active, setRecordPageTab, true);
-
   const idea = isIdeaDetail(detail);
-  const hub = session.mode === "hub";
-  const shown = page.record ?? session.selection;
-  const onBackToDrawer = useCallback(() => {
-    const drawerTab = drawerTabFor(visibleTabs(detail, { unified: true }), active, idea);
-    if (drawerTab) openTabOnArrival(detail.issue.identifier, drawerTab);
-    // The address names the record the drawer opens on, whichever the page started from.
-    backToDrawer((href) => (shown ? withIssue(href, shown, hub) : href));
-  }, [detail, active, idea, shown, hub]);
-
-  // A block on the page asking for a tab (Scaffold's preview on Plan, "Open map", "more in Work") gets the page's tab.
-  useEffect(
-    () =>
-      onOpenDetailTab((asked) => {
-        if (recordBehindDrawer(session.selection)) return;
-        const tab = PAGE_TAB_OF_DRAWER[asked];
-        if (tab && tabs.some((entry) => entry.id === tab)) selectTab(tab);
-      }),
-    [tabs, selectTab, session.selection],
-  );
-
-  // The page's keys: D shows or hides Details, 1 to 9 choose a tab, Escape returns to the drawer it came from.
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isTyping(event.target) || surfaceOpen()) return;
-      if (event.target instanceof HTMLElement && event.target.closest("[data-slot='select-trigger'], [data-slot='select-content']")) return;
-      if (event.key === "d" || event.key === "D") {
-        if (event.shiftKey) return;
-        event.preventDefault();
-        toggleDetails();
-      } else if (event.key === "Escape" && page.fromDrawer) {
-        event.preventDefault();
-        onBackToDrawer();
-      } else if (/^[1-9]$/.test(event.key)) {
-        const chosen = tabs[Number(event.key) - 1];
-        if (!chosen) return;
-        event.preventDefault();
-        selectTab(chosen.id);
-      }
-    };
-    // Capture: ahead of the layers Radix listens with on the document, which an open surface
-    // (checked above, by open state) owns, and a closed one can still hold for a moment.
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [toggleDetails, onBackToDrawer, page.fromDrawer, tabs, selectTab]);
 
   // A milestone's coordinated parts (milestone-model.ts): none on a simple one.
   const coordination = useMemo(() => {
@@ -644,29 +573,4 @@ function DetailsPanel({ detail, kind }: { detail: IssueDetail; kind: RecordKind 
       <Properties detail={detail} layout="rail" mode={session.mode} refresh={session.refresh} />
     </div>
   );
-}
-
-/**
- * A dialog, menu, select or popover open over the page owns the keys. Asked by open state, not by
- * presence: the drawer this page widened from is still in the DOM for its closing animation. A
- * tooltip owns nothing: it opens on focus and on hover, and the keys are the page's then too.
- */
-function surfaceOpen(): boolean {
-  return (
-    document.querySelector(
-      "[role='dialog'][data-state='open'], [role='alertdialog'][data-state='open'], [role='menu'], [data-slot='dropdown-menu-content'], [data-slot='select-content'], [data-slot='popover-content']",
-    ) !== null
-  );
-}
-
-function safeStorage(): Storage | undefined {
-  try {
-    return window.localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
-function viewportWidth(): number {
-  return typeof window === "undefined" ? 0 : window.innerWidth;
 }

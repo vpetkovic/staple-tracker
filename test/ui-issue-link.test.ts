@@ -24,6 +24,7 @@ import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+import { selectDetailTab } from "./fixtures/detail-tabs.js";
 
 const reason = browserSkipReason("ui-issue-link");
 
@@ -175,6 +176,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
         ],
       } });
     });
+    await page.locator("[data-properties-toggle]").click();
     await page.getByRole("button", { name: isIssue ? "Link issue" : "Link pull request", exact: true }).click();
     const dialog = page.locator("[data-link-external]");
     await dialog.getByRole("button", { name: "Filter by status" }).click({ timeout: 3000 });
@@ -196,6 +198,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
     const { page, context, errors } = await open(single, "/?issue=ALP-3");
     const dialog = page.locator("[data-link-external]");
     const pressed = (name: string) => dialog.getByRole("button", { name, exact: true }).getAttribute("aria-pressed");
+    await page.locator("[data-properties-toggle]").click();
     await page.getByRole("button", { name: "Link pull request", exact: true }).click();
     await expect.poll(() => dialog.getByText("Nothing is set up to search yet.").count()).toBe(1);
     expect(await page.evaluate(() => document.activeElement?.getAttribute("placeholder"))).toBe("Search issues and pull requests, or paste a link");
@@ -214,8 +217,8 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
     expect(await page.evaluate(() => localStorage.getItem("staple:link-kind:v1"))).toBe("issue");
     await page.keyboard.press("Escape");
     await expect.poll(() => dialog.count()).toBe(0);
-    await page.getByRole("tab", { name: /^External links/ }).click();
-    await page.getByRole("tabpanel").getByRole("button", { name: "Link", exact: true }).first().click();
+    await selectDetailTab(page, "relations");
+    await page.locator("#external-links").getByRole("button", { name: "Link a pull request or issue" }).click();
     await expect.poll(() => pressed("Issues")).toBe("true");
     expect(errors).toEqual([]);
     await context.close();
@@ -225,6 +228,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
     // Each keystroke used to leave a synchronous "searching" update behind; past 50 in a row React
     // stopped with error #185 (maximum update depth), so a long link typed fast crashed the dialog.
     const { page, context, errors } = await open(single, "/?issue=ALP-3");
+    await page.locator("[data-properties-toggle]").click();
     await page.getByRole("button", { name: "Link pull request", exact: true }).click();
     const field = page.getByRole("combobox", { name: "Search issues and pull requests, or paste a link" });
     await field.waitFor();
@@ -285,7 +289,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       await page.keyboard.press("Escape");
       await expect.poll(()=>page.getByRole("button",{name:"Remove Engineering (ENG) from alpha",exact:true}).count()).toBe(1);
       await page.goto(`${at(single)}/?issue=ALP-3&token=${single.token}`,{waitUntil:"networkidle"});
-      // The phone summary has one way to link, for both kinds.
+      // The phone header offers one link action for both kinds.
       await page.getByRole("button",{name:"Link an issue or pull request",exact:true}).click();
       const dialog=page.locator("[data-link-external]");
       await expect.poll(()=>dialog.getByRole("button",{name:/^Search scope: alpha · 1 source/}).count()).toBe(1);
@@ -299,11 +303,11 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       await expect.poll(()=>dialog.getByRole("option",{name:/Linear fixture source/}).innerText()).toContain("Linked here");
       expect(await page.evaluate(()=>document.activeElement?.getAttribute("role"))).toBe("combobox");
       await page.keyboard.press("Escape");
-      await page.getByRole("tab",{name:/^External links/}).click();
-      const card=page.locator("[data-external-resource]");
+      await selectDetailTab(page, "relations");
+      const card=page.locator("#external-links [data-external-resource]");
       await expect.poll(()=>card.innerText()).toContain("In review");
       // The row opens in place for the saved description.
-      await card.locator("[aria-expanded]").first().click();
+      await card.getByRole("button").click();
       await expect.poll(()=>card.innerText()).toContain("Linear private source context");
       title="Linear renamed source";identifier="ENG-99";
       // On a phone a row's actions are its menu.
@@ -392,10 +396,10 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       await page.keyboard.press("Enter");
       await expect.poll(() => dialog.getByRole("option", { name: /Azure fixture work item/ }).innerText()).toContain("Linked here");
       await page.keyboard.press("Escape");
-      await page.getByRole("tab", { name: /^External links/ }).click();
-      const card = page.locator("[data-external-resource]");
+      await selectDetailTab(page, "relations");
+      const card = page.locator("#external-links [data-external-resource]");
       await expect.poll(() => card.innerText()).toContain("Active");
-      await card.locator("[aria-expanded]").first().click();
+      await card.getByRole("button").click();
       await expect.poll(() => card.innerText()).toContain("Azure private source context");
       const refresh = async () => {
         await page.getByRole("button", { name: /^More actions for .*12$/ }).click();
@@ -616,4 +620,103 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       }
     }
   }, 30_000);
+});
+
+describe.skipIf(Boolean(reason))("drawer navigation", () => {
+  it("keeps the desktop header compact with Properties closed until requested", async () => {
+    const { page, context } = await open(single, "/?issue=ALP-3");
+    try {
+      const toggle = detail(page).locator("[data-properties-toggle]");
+      const panel = detail(page).locator("[data-properties-panel]");
+      await toggle.waitFor();
+      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(await panel.count()).toBe(0);
+      const content = detail(page).getByRole("tabpanel");
+      const top = await content.evaluate(el => el.getBoundingClientRect().top + parseFloat(getComputedStyle(el).paddingTop));
+      // One line of title leaves the start of the Overview within a line of the 291px target.
+      expect(top).toBeGreaterThanOrEqual(255);
+      expect(top).toBeLessThanOrEqual(320);
+      await toggle.click();
+      await panel.waitFor();
+      expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+      await toggle.click();
+      await panel.waitFor({ state: "hidden" });
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps Activity selected across J/K and restores each ticket's unsent comment", async () => {
+    const { page, context } = await open(single, "/?view=tasks");
+    try {
+      const rows = page.locator('[data-testid="task-row"]:not([data-ghost])');
+      const first = await rows.nth(0).getAttribute("data-identifier");
+      const second = await rows.nth(1).getAttribute("data-identifier");
+      await rows.first().click();
+      const composer = detail(page).getByRole("textbox", { name: "Add a comment" });
+      await selectDetailTab(page, "activity");
+      await composer.fill("Keep this draft");
+      await selectDetailTab(page, "overview");
+      await selectDetailTab(page, "activity");
+      expect(await composer.inputValue()).toBe("Keep this draft");
+      const activity = detail(page).getByRole("tab", { name: /^Activity/, selected: true });
+      for (const [key, ref, draft] of [
+        ["j", second, ""],
+        ["k", first, "Keep this draft"],
+        ["j", second, "Another ticket"],
+      ] as const) {
+        await activity.press(key);
+        await expect.poll(() => detail(page).locator("[data-detail-identifier]").textContent()).toBe(ref);
+        await activity.waitFor({ timeout: 3000 });
+        expect(await composer.inputValue()).toBe(draft);
+        if (!draft) await composer.fill("Another ticket");
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps navigation keys inside the full-screen graph until it closes", async () => {
+    const { page, context } = await open(single, "/?view=tasks");
+    try {
+      const rows = page.locator('[data-testid="task-row"]:not([data-ghost])');
+      const first = await rows.nth(0).getAttribute("data-identifier");
+      const second = await rows.nth(1).getAttribute("data-identifier");
+      await rows.first().click();
+      await selectDetailTab(page, "relations");
+      await page.getByRole("group", { name: "Connections view" }).getByRole("button", { name: "Map" }).click();
+      await page.locator('[data-graph-scope="ticket"] [data-graph-fullscreen-toggle]').click();
+      const graph = page.locator("[data-graph-fullscreen=on]");
+      await graph.waitFor();
+      expect(await graph.evaluate(el => el.contains(document.activeElement))).toBe(true);
+      for (const key of ["j", "Alt+ArrowDown", "k"]) {
+        await page.keyboard.press(key);
+        expect(param(page, "issue")).toBe(first);
+        expect(await graph.isVisible()).toBe(true);
+      }
+      await page.keyboard.press("Escape");
+      await graph.waitFor({ state: "hidden" });
+      await detail(page).getByRole("tab", { name: /^Connections/, selected: true }).press("j");
+      await expect.poll(() => param(page, "issue")).toBe(second);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("opens a hidden tab through More and focuses the composer from the phone dock", async () => {
+    const { page, context } = await open(single, "/?issue=ALP-3", PHONE);
+    try {
+      await detail(page).locator("[data-tab-more]").tap();
+      await page.locator('[data-tab-more-item="relations"]').tap();
+      await detail(page).getByRole("tab", { name: /^Connections/, selected: true }).waitFor();
+      const comment = detail(page).locator("[data-dock-comment]");
+      expect((await comment.boundingBox())!.y).toBeGreaterThan(PHONE.viewport.height - 90);
+      await comment.tap();
+      await detail(page).getByRole("tab", { name: /^Activity/, selected: true }).waitFor();
+      const composer = detail(page).getByRole("textbox", { name: "Add a comment" });
+      await expect.poll(() => composer.evaluate(el => el === document.activeElement)).toBe(true);
+    } finally {
+      await context.close();
+    }
+  });
 });
