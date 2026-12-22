@@ -62,6 +62,25 @@ describe("file cache", () => {
     fifth.release();
   });
 
+  it("peeks at bytes already in hand without retaining or fetching them", async () => {
+    const revoke = vi.fn();
+    const load = vi.fn(async (_ws: string, id: string) => file(id));
+    const retain = createFileCache(load, { capacity: 1, revoke });
+    expect(retain.peek("ws", "1")).toBeNull();
+    const first = retain("ws", "1");
+    expect(retain.peek("ws", "1")).toBeNull();
+    await first.ready;
+    expect(retain.peek("ws", "1")).toEqual(file("1"));
+    expect(retain.peek("other", "1")).toBeNull();
+    first.release();
+    const second = retain("ws", "2");
+    await second.ready;
+    expect(revoke.mock.calls).toEqual([["1"]]);
+    expect(retain.peek("ws", "1")).toBeNull();
+    expect(load).toHaveBeenCalledTimes(2);
+    second.release();
+  });
+
   it("frees the slot after a failed load and retries on demand", async () => {
     const load = vi.fn(async () => file("url")).mockRejectedValueOnce(new Error("missing"));
     const retain = createFileCache(load, { concurrency: 1 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTicketViewState } from "../view-state";
 import {
   clampFilePanelWidth,
@@ -31,7 +31,7 @@ export function useFilesTab({ detail, workspace, holdScroll }: TabProps) {
   const images = visible.filter(file => fileGroupId(file.mediaType) === "images");
   const rest = visible.filter(file => fileGroupId(file.mediaType) !== "images");
 
-  // Only one viewer can be open. Keep the original trigger through arrow-key navigation.
+  // Only one viewer can be open. Keep the original trigger while the lightbox steps.
   const [openId, setOpenId] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const open = (id: string, button: HTMLButtonElement) => {
@@ -66,16 +66,11 @@ export function useFilesTab({ detail, workspace, holdScroll }: TabProps) {
         event.preventDefault();
       }
     },
-    onEscapeKeyDown(event: globalThis.KeyboardEvent) {
+    onEscapeKeyDown(event: KeyboardEvent) {
       // Radix delivers Escape to the top layer. Keep it out of the record-page shortcuts.
       event.stopPropagation();
     },
-    onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-      if (openIndex < 0 || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onIndex(openIndex + (event.key === "ArrowLeft" ? -1 : 1));
-    },
+    // The lightbox owns its keys (Prev/Next, zoom): it knows when a step should hold the zoom.
   } as const;
   return {
     files, visible, counts, filter, setFilter, images, rest, selected,

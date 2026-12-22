@@ -133,9 +133,12 @@ run `staple cloud join`) and approve it from a device you already have with
 Assign tickets to members by name. The assignee picker in the web UI lists the
 members first, and `--assignee marko` works on the command line.
 
-- **Mine / All.** The task list has a Mine/All toggle. Mine hides tickets
-  assigned to the other members, so it shows yours and the unassigned ones.
-  `staple ls --mine` and `staple inbox --mine` do the same.
+- **Mine / All.** Once another member holds a ticket, a *Mine | All* switch
+  leads the task list's filter line. Mine hides tickets assigned to the other
+  members, so it shows yours, the unassigned ones and your agents'. *All +2*
+  and a line under the list (*2 tasks assigned to marko are hidden · Show all*)
+  say what it hides. Beside it, the *My tasks* quick filter reads *Assigned to
+  me*. `staple ls --mine` and `staple inbox --mine` do the same.
 - **Pickup.** `staple queue next`, and every agent that asks for the next ticket,
   skip tickets assigned to another member:
 

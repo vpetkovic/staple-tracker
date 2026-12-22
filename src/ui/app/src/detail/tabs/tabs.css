@@ -1,10 +1,13 @@
 /*
- * staple · the detail's secondary tabs (Activity, Connections, Documents, For agents, Time).
+ * staple · the detail's secondary tabs (Activity, Connections, Documents, Files, For agents,
+ * Time) and the strip that switches between them.
  *
  * Only what Tailwind utilities cannot say on their own lives here: the timeline rail that
- * runs behind the activity icons, the edge fade on a horizontally scrolling code panel, and
- * the reduced-motion switch. Every value is a token; nothing here introduces a hue.
- * Namespaced (`.activity-*`, `.tab-*`) so it cannot collide with the frame's detail.css.
+ * runs behind the activity icons, the edge fade on a horizontally scrolling code panel, the
+ * tab strip's underline, the file panel's container query and phone sheet, the lightbox's
+ * dark stage, and the reduced-motion switch. Every value is a token; nothing here introduces
+ * a hue. Namespaced (`.activity-*`, `.tab-*`, `.detail-tab*`, `.file-panel*`, `.lightbox-*`)
+ * so it cannot collide with the frame's detail.css.
  */
 
 /* ── Activity: the rail ───────────────────────────────────────────────────────────── */
@@ -214,5 +217,115 @@
     content: "";
     position: absolute;
     inset: -2px 0;
+  }
+}
+
+/* ── File panel: container-queried header + phone full-screen sheet ───────────────── */
+
+.file-panel {
+  container-type: inline-size;
+  container-name: file-panel;
+}
+
+@container file-panel (max-width: 519.98px) {
+  .file-panel-action-label {
+    display: none;
+  }
+}
+
+.file-panel[data-sheet="true"] {
+  height: 100vh;
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  animation: file-sheet-in var(--motion-duration-base, 240ms) var(--motion-ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+@keyframes file-sheet-in {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* ── Lightbox: dark stage, chrome fade/slide, zoomable canvas ─────────────────────── */
+
+.lightbox-root {
+  height: 100vh;
+  height: 100dvh;
+  background: var(--surface-stage);
+  color: var(--stage-fg);
+}
+
+.lightbox-chrome {
+  background: var(--stage-chrome);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-color: var(--stage-hairline);
+  transition:
+    opacity var(--motion-duration-fast, 160ms) var(--motion-ease-out-expo, ease-out),
+    transform var(--motion-duration-fast, 160ms) var(--motion-ease-out-expo, ease-out);
+}
+
+.lightbox-chrome-top {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: max(12px, env(safe-area-inset-left, 0px));
+  padding-right: max(12px, env(safe-area-inset-right, 0px));
+}
+
+.lightbox-chrome-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.lightbox-root[data-chrome="hidden"] .lightbox-chrome-top {
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+}
+
+.lightbox-root[data-chrome="hidden"] .lightbox-chrome-bottom {
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+}
+
+.lightbox-stage {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.lightbox-hud {
+  background: var(--stage-chrome);
+  border: 1px solid var(--stage-hairline);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.lightbox-strip {
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+.lightbox-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.lightbox-pixelated {
+  image-rendering: pixelated;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-panel[data-sheet="true"] {
+    animation: none;
+  }
+  .lightbox-chrome {
+    transition-duration: 80ms;
+    transform: none !important;
   }
 }

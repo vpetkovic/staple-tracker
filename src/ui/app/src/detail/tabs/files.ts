@@ -68,6 +68,18 @@ export function isMarkdownFile(filename: string): boolean {
   return /\.(md|markdown)$/i.test(filename);
 }
 
+/**
+ * Split a filename into stem and extension so narrow labels can ellipsize the
+ * stem while keeping the extension visible. Dotfiles and trailing dots stay intact.
+ */
+export function splitFilename(filename: string): { stem: string; ext: string } {
+  const dot = filename.lastIndexOf(".");
+  if (dot <= 0 || dot === filename.length - 1) return { stem: filename, ext: "" };
+  const ext = filename.slice(dot);
+  if (ext.length > 10 || /\s/.test(ext)) return { stem: filename, ext: "" };
+  return { stem: filename.slice(0, dot), ext };
+}
+
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 bytes";
   if (bytes < 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;

@@ -16,7 +16,7 @@ async function loadFile(workspace: string, id: string): Promise<LoadedFile> {
 interface Entry {
   ready: Promise<LoadedFile>;
   refs: number;
-  url?: string;
+  loaded?: LoadedFile;
 }
 
 /** One slot per distinct fetch, one retain per consumer. Map iteration is oldest use first. */
@@ -33,9 +33,9 @@ export function createFileCache(
   function trim() {
     if (loaded <= capacity) return;
     for (const [key, entry] of entries) {
-      if (entry.refs || !entry.url) continue;
+      if (entry.refs || !entry.loaded) continue;
       entries.delete(key);
-      revoke(entry.url);
+      revoke(entry.loaded.url);
       if (--loaded <= capacity) break;
     }
   }
@@ -56,7 +56,7 @@ export function createFileCache(
           }
           active++;
           load(workspace, id).then(file => {
-            entry.url = file.url;
+            entry.loaded = file;
             loaded++;
             trim();
             resolve(file);
@@ -73,7 +73,7 @@ export function createFileCache(
     return entry;
   }
 
-  return function retain(workspace: string, id: string) {
+  function retain(workspace: string, id: string) {
     const key = `${workspace}:${id}`;
     const entry = entries.get(key) ?? enqueue(key, workspace, id);
     entries.delete(key);
@@ -90,7 +90,14 @@ export function createFileCache(
         trim();
       },
     };
-  };
+  }
+
+  /** Bytes already in hand, so a view can paint them on its first frame. Neither retains nor fetches. */
+  function peek(workspace: string, id: string): LoadedFile | null {
+    return entries.get(`${workspace}:${id}`)?.loaded ?? null;
+  }
+
+  return Object.assign(retain, { peek });
 }
 
 export const retainFile = createFileCache(loadFile);
@@ -129,8 +136,7 @@ export function useFileBytes(
   useEffect(() => {
     let cancelled = false;
     let held: ReturnType<typeof retainFile> | undefined;
-    setState(null);
-    const stop = whenVisible(lazy ? ref?.current ?? null : null, () => {
+    const start = () => {
       if (cancelled || held) return;
       held = retainFile(workspace, id);
       held.ready.then(loaded => {
@@ -138,12 +144,18 @@ export function useFileBytes(
       }, error => {
         if (!cancelled) setState({ key, loaded: null, error: fileError(error) });
       });
-    });
+    };
+    // Bytes already in hand need no observer: hold them now so they stay while shown.
+    const cached = retainFile.peek(workspace, id);
+    setState(cached ? { key, loaded: cached, error: null } : null);
+    const stop = cached ? undefined : whenVisible(lazy ? ref?.current ?? null : null, start);
+    if (cached) start();
     return () => {
       cancelled = true;
       stop?.();
       held?.release();
     };
   }, [workspace, id, key, lazy, ref]);
-  return state?.key === key ? state : { loaded: null, error: null };
+  // Until the effect runs for a new file, paint what the cache already has: no skeleton flash.
+  return state?.key === key ? state : { loaded: retainFile.peek(workspace, id), error: null };
 }

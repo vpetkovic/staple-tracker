@@ -11,7 +11,9 @@
  * Every control keeps its desk size and reaches 44px, a field is 16px, and nothing scrolls the page
  * sideways. On a desk Features' and Milestones' lenses share the toolbar line with the page's
  * actions. With the experiment off each control is where it always was (the byte-for-byte pin is
- * `src/ui/app/src/components/page-controls-flag-off.test.tsx`).
+ * `src/ui/app/src/components/page-controls-flag-off.test.tsx`), except Mine | All: under either
+ * flag state it leads the filter line (first in the desk's toolbar, first in the phone's strip),
+ * and only where Mine would hide something.
  *
  * SKIPPED, SAYING WHY, when there is no built bundle or no Chromium (browser-support.ts; in CI it
  * must run). The server is in-process on port 0; invented workspaces only.
@@ -80,6 +82,28 @@ beforeAll(async () => {
   store.db.close();
   // A workspace with no milestones: its Milestones page has no toolbar line.
   initWorkspace({ global: true, slug: "globex" }).store.db.close();
+  // Mine | All with no reason: a one-member workspace, and a shared one where the teammate's only task is done.
+  const sharedWith = (slug: string, members: Array<{ memberId: string; name: string }>, seed: (store: typeof ws.store) => void) => {
+    const other = initWorkspace({ global: true, slug }).store;
+    seed(other);
+    writeMembersCache(home, {
+      version: MEMBERS_CACHE_VERSION,
+      repositoryId: (other.db.prepare("SELECT repository_id FROM sync_state WHERE id = 1").get() as { repository_id: string }).repository_id,
+      fetchedAt: "2026-12-01T12:00:00.000Z",
+      self: { memberId: "m-maya", deviceId: "d-maya" },
+      members: members.map((member) => ({ ...member, isOwner: member.memberId === "m-maya", removed: false, devices: [] })),
+    });
+    other.db.close();
+  };
+  sharedWith("solo", [{ memberId: "m-maya", name: "maya" }], (other) => {
+    other.updateIssue(other.createIssue({ title: "Card form" }).id, { assignee: "maya" });
+    // An agent's handle is nobody's member name: Mine keeps it.
+    other.updateIssue(other.createIssue({ title: "Receipt email" }).id, { assignee: "claude-ab12" });
+  });
+  sharedWith("quiet", [{ memberId: "m-maya", name: "maya" }, { memberId: "m-jon", name: "jon" }], (other) => {
+    other.updateIssue(other.createIssue({ title: "Card form" }).id, { assignee: "maya" });
+    other.updateIssue(other.createIssue({ title: "Receipt email" }).id, { assignee: "jon", status: "done" });
+  });
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   browser = await chromium.launch();
@@ -202,6 +226,33 @@ function oneLine(m: Measure, page: string): Line {
   return under[0]!;
 }
 
+/** The list's last line under Mine: what it hid, in words, and a Show all that a finger reaches. */
+async function expectHiddenLine(page: Page, words: string): Promise<void> {
+  const line = page.locator("[data-mine-hidden-line]");
+  await line.waitFor();
+  expect(await line.textContent()).toContain(words);
+  const reach = await page.locator("[data-mine-show-all]").evaluate((el) => {
+    const before = getComputedStyle(el, "::before");
+    return Math.max(el.getBoundingClientRect().height, parseFloat(before.height) || 0);
+  });
+  expect(reach, "Show all reaches 44px").toBeGreaterThanOrEqual(43.5);
+}
+
+/** Where Mine | All sits on a desk: first in the toolbar, its divider, then Filter. */
+async function deskLead(page: Page): Promise<{ switchRight: number; dividerLeft: number; dividerRight: number; filterLeft: number; reach: number }> {
+  return page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const option = document.querySelector('[data-toolbar] [data-mine-option="mine"]')!;
+    return {
+      switchRight: box("[data-toolbar] [data-filter-lead-slot] [data-mine-switch]").right,
+      dividerLeft: box("[data-toolbar] [data-filter-lead-divider]").left,
+      dividerRight: box("[data-toolbar] [data-filter-lead-divider]").right,
+      filterLeft: box("[data-toolbar] [data-filter-add]").left,
+      reach: parseFloat(getComputedStyle(option, "::before").height) || 0,
+    };
+  });
+}
+
 describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
   it("puts Tasks' List | Graph and Mine | All on the quick-filter line, and says what Mine hides in the list", async () => {
     setUnified(true);
@@ -210,17 +261,26 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
       await page.locator("[data-filter-chips] [data-mine-switch]").waitFor();
       const line = oneLine(await measure(page), "Tasks");
       expect(line.controls.slice(0, 2)).toEqual(["Tasks views", "Whose work"]);
-      expect(line.controls).toContain("My tasks");
-      // Nothing is left in the header's second row or in the list: All says what Mine hides.
+      // Beside Mine, "My tasks" says what it filters, and "me" is this computer's member.
+      expect(line.controls).toContain("Assigned to me");
+      expect(line.controls).not.toContain("My tasks");
+      // Nothing is left in the header's second row: All says what Mine hides, and the list's last line says it in words.
       expect(await page.locator("[data-phone-header-slot] [data-lens-control]").count()).toBe(0);
       expect(await page.locator("[data-mine-toggle]").count()).toBe(1);
       const all = page.locator('[data-mine-switch] [data-mine-option="all"]');
       await expect.poll(() => all.getAttribute("data-mine-hidden")).toBe("1");
       expect(await all.getAttribute("aria-label")).toBe("All, 1 assigned to jon hidden");
-      // Mine | All still switches the list.
-      await all.tap();
+      expect((await all.textContent())?.trim()).toBe("All+1");
+      await expectHiddenLine(page, "1 task assigned to jon is hidden");
+      // Show all switches the list, and the line goes with what it said.
+      await page.locator("[data-mine-show-all]").tap();
       await expect.poll(() => page.locator("[data-mine-toggle]").getAttribute("data-mine-toggle")).toBe("all");
       expect(await all.getAttribute("data-mine-hidden")).toBeNull();
+      expect(await page.locator("[data-mine-hidden-line]").count()).toBe(0);
+      // And Mine brings both back.
+      await page.locator('[data-mine-switch] [data-mine-option="mine"]').tap();
+      await expect.poll(() => all.getAttribute("data-mine-hidden")).toBe("1");
+      await page.locator("[data-mine-hidden-line]").waitFor();
     } finally {
       await close();
     }
@@ -529,13 +589,22 @@ describe.skipIf(reason)("with the unified workflow on, on a desk", () => {
 });
 
 describe.skipIf(reason)("with the unified workflow off", () => {
-  it("leaves every control where it was on a phone", async () => {
+  it("leaves every control where it was on a phone, with Mine | All leading the quick filters", async () => {
     setUnified(false);
     const tasks = await open("?ws=acme&view=tree", PHONE);
     try {
-      await tasks.page.locator("[data-mine-toggle]").waitFor();
-      expect(await tasks.page.locator("[data-filter-chips] [data-mine-toggle], [data-filter-chips] [data-lens-control], [data-phone-chips-slot], [data-mine-switch]").count()).toBe(0);
-      expect(await tasks.page.locator("[data-mine-toggle] [data-mine-hidden]").count()).toBe(1);
+      await tasks.page.locator("[data-filter-chips] [data-mine-switch]").waitFor();
+      expect(await tasks.page.locator("[data-mine-toggle]").count()).toBe(1);
+      expect(await tasks.page.locator("[data-lens-control]").count()).toBe(0);
+      const m = await measure(tasks.page);
+      const strip = m.lines.find((line) => line.controls.includes("Whose work"))!;
+      expect(strip.controls[0]).toBe("Whose work");
+      expect(strip.controls).toContain("Assigned to me");
+      for (const size of m.sizes.filter((entry) => entry.name === "Mine" || entry.name.startsWith("All"))) {
+        expect(size.drawn, `${size.name} drawn at desk size`).toBeLessThanOrEqual(28);
+        expect(size.reach, `${size.name} reaches 44px`).toBeGreaterThanOrEqual(43.5);
+      }
+      await expectHiddenLine(tasks.page, "1 task assigned to jon is hidden");
     } finally {
       await tasks.close();
     }
@@ -565,4 +634,61 @@ describe.skipIf(reason)("with the unified workflow off", () => {
       await milestones.close();
     }
   }, 30_000);
+});
+
+describe.skipIf(reason)("Mine | All, under either flag state", () => {
+  for (const unified of [true, false]) {
+    it(`leads the desk's toolbar before Filter, says what Mine hides, and clears on Show all (unified ${unified ? "on" : "off"})`, async () => {
+      setUnified(unified);
+      const { page, close } = await open("?ws=acme&view=tree", { viewport: { width: 1440, height: 900 } });
+      try {
+        await page.locator("[data-toolbar] [data-filter-lead-slot] [data-mine-switch]").waitFor();
+        expect(await page.locator("[data-mine-switch]").count()).toBe(1);
+        const lead = await deskLead(page);
+        expect(lead.dividerLeft).toBeGreaterThanOrEqual(lead.switchRight);
+        expect(lead.filterLeft).toBeGreaterThanOrEqual(lead.dividerRight - 1);
+        expect(lead.reach).toBeGreaterThanOrEqual(43.5);
+        expect(await page.locator('[data-filter-preset="mine"]').textContent()).toBe("Assigned to me");
+        await expectHiddenLine(page, "1 task assigned to jon is hidden");
+        await page.locator("[data-mine-show-all]").click();
+        await expect.poll(() => page.locator("[data-mine-toggle]").getAttribute("data-mine-toggle")).toBe("all");
+        expect(await page.locator("[data-mine-hidden-line]").count()).toBe(0);
+        await page.locator('[data-mine-option="mine"]').click();
+        await page.locator("[data-mine-hidden-line]").waitFor();
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    for (const [ws, why] of [["solo", "a one-member workspace"], ["quiet", "a shared workspace where no teammate holds an open task"]] as const) {
+      it(`is not drawn in ${why}, on a desk and a phone (unified ${unified ? "on" : "off"})`, async () => {
+        setUnified(unified);
+        for (const options of [{ viewport: { width: 1440, height: 900 } }, PHONE]) {
+          const { page, close } = await open(`?ws=${ws}&view=tree`, options);
+          try {
+            await page.locator('[data-filter-preset="mine"]').waitFor();
+            await page.getByText("Card form").first().waitFor();
+            // The members list arrives with the page's first poll: give it time to have said something.
+            await page.waitForTimeout(1600);
+            expect(await page.locator("[data-mine-switch], [data-mine-hidden-line]").count()).toBe(0);
+            // The list is whole: the agent's task in solo; in quiet, jon's done task waits behind Done, not behind Mine.
+            expect(await page.getByText("Receipt email").count()).toBe(ws === "solo" ? 1 : 0);
+            expect(await page.locator('[data-filter-preset="mine"]').textContent()).toBe("My tasks");
+            if (options === PHONE) continue;
+            expect(await page.locator("[data-toolbar] [data-filter-lead-divider]").isVisible()).toBe(false);
+            if (ws === "quiet") {
+              // Showing Done brings jon's finished task back into view: now Mine would hide it, so the switch is drawn.
+              await page.locator("[data-filter-done]").click();
+              await page.locator("[data-toolbar] [data-mine-switch]").waitFor();
+              expect(await page.locator('[data-filter-preset="mine"]').textContent()).toBe("Assigned to me");
+              await page.locator("[data-filter-done]").click();
+              await expect.poll(() => page.locator("[data-mine-switch]").count()).toBe(0);
+            }
+          } finally {
+            await close();
+          }
+        }
+      }, 45_000);
+    }
+  }
 });

@@ -222,12 +222,31 @@ reads `/api/cloud/status` once per workspace shown (on *All workspaces*,
 **The toolbar** (44px) is only on views that use it (`viewControls` in
 `lib/session.ts`): Tasks has all of it, Graph has the filters only, Milestones
 has only *Done*, which moves into the top bar, and Queue, Usage and Analytics
-have no toolbar. On the left: **Filter** with its count as a badge, then the
+have no toolbar. On the left: **Mine | All** where it has a reason (below),
+then **Filter** with its count as a badge, then the
 **quick filters**, one click each: *My tasks*, *In progress*, *Blocked*, *High
 priority*, *Bugs* (only where `bug` is a configured kind) and *Unassigned*
 (`components/filters/presets.ts`). Each is an ordinary filter, so a quick
 filter and the same filter built in the menu are one thing. *My tasks* asks
 once which assignee is you and remembers it in this browser (`staple:me:v1`).
+
+**Mine | All** (`components/members/MineToggle.tsx`) is drawn only when Mine
+would leave something out: the workspace has a member list on this computer
+and, at the current Done setting with every other filter ignored, a task is
+assigned to another member (a removed one included). One member, or a team
+where nobody else holds a task: no switch, and the list is whole whatever the
+browser remembers; the remembered choice waits for the switch to return
+(`mineHasReason` in `lib/members.ts`, asked by the list and the quick filters
+alike). It is the 28px segmented switch the List | Graph lens is, reaching 44px
+under a finger, and it leads the filter line at every width under either state
+of the unified workflow: first in this toolbar with a rule after it, first in
+the phone's quick-filter strip (after Tasks' lens when the lens is there). The
+list portals it into the line's lead slot (`lib/filter-lead-slot.ts`); it has
+no row of its own. Under Mine, *All +2* says what is hidden (named in full for
+a screen reader, "All, 2 assigned to jon hidden"), and the list's last line
+says it in words: *2 tasks assigned to jon are hidden · Show all*. With the
+switch drawn, "me" is this computer's member: *My tasks* reads *Assigned to
+me*, never asks, and offers no *Not maya?*.
 On the right: **Group**, **Sort**, **Done** and the **search** field. Controls
 are 32px. Below 1280px their words drop and they become icon buttons with
 tooltips, and the search folds into an icon that opens in place. Escape in the

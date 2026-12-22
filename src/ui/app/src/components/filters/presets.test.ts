@@ -52,6 +52,13 @@ describe("the quick filters", () => {
     expect(preset("in-progress", { ...SEED, statuses: [] }).dims).toEqual({ status: ["in_progress"] });
   });
 
+  it("call My tasks Assigned to me where me is this machine's member (beside Mine | All), and only then", () => {
+    expect(preset("mine", { ...SEED, me: "maya", meIsMember: true })).toMatchObject({ label: "Assigned to me", dims: { assignee: ["maya"] } });
+    expect(preset("mine", { ...SEED, me: "maya" }).label).toBe("My tasks");
+    // No name to filter by: still the chip that asks.
+    expect(preset("mine", { ...SEED, me: null, meIsMember: true }).label).toBe("My tasks");
+  });
+
   it("offer Bugs only where bug is a configured kind", () => {
     expect(filterPresets({ ...SEED, kinds: ["task", "epic"] }).map((p) => p.id)).not.toContain("bugs");
   });
