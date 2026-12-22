@@ -13,7 +13,7 @@ import { useSession } from "@/lib/session";
 import { Markdown } from "@/lib/markdown";
 import type { InstructionSource, ResolvedInstruction } from "@/lib/types";
 import { cn } from "./parts/cn";
-import { DetailCard, RelativeTime, SectionHeading } from "./parts";
+import { DetailQuote, RelativeTime, SectionHeading } from "./parts";
 import { openDetailTab } from "./tabs/open-tab";
 
 /** Where an instruction comes from, in words: "This ticket", "Parent", "Milestone", "Run". */
@@ -30,15 +30,11 @@ export function sourceLabel(source: InstructionSource, kind: string): string {
   }
 }
 
-/**
- * Where it comes from, as text. Inside `<summary>`, which is itself the toggle: a control
- * nested in it would be an interactive element inside an interactive element. The link that
- * opens the source sits in the body instead (`SourceLink`).
- */
+/** Where it comes from, as text in the quote's by-line. The link that opens the source sits under the rules (`SourceLink`). */
 function SourceText({ source, kind }: { source: InstructionSource; kind: string }) {
   const label = sourceLabel(source, kind);
   return (
-    <span className="inline-flex min-w-0 items-center gap-1 text-label text-text-secondary" title={source.title && source.ref ? `${source.ref} · ${source.title}` : undefined}>
+    <span className="inline-flex min-w-0 items-center gap-1" title={source.title && source.ref ? `${source.ref} · ${source.title}` : undefined}>
       <span>{label}</span>
       {source.kind !== "self" && source.ref ? <span className="font-medium">{source.ref}</span> : null}
       {source.kind !== "self" && source.title ? <span className="min-w-0 truncate max-sm:hidden">{source.title}</span> : null}
@@ -49,27 +45,32 @@ function SourceText({ source, kind }: { source: InstructionSource; kind: string 
 function SourceLink({ source, workspace, onOpen }: { source: InstructionSource; workspace: string; onOpen: (workspace: string, ref: string) => void }) {
   if (source.kind === "self" || source.kind === "run" || source.ref === null) return null;
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(workspace, source.ref!)}
-      className="focus-ring mt-2 rounded text-label text-text-secondary underline-offset-2 hover:text-foreground hover:underline pointer-coarse:min-h-10"
-      data-instruction-source={source.ref}
-    >
+    <button type="button" onClick={() => onOpen(workspace, source.ref!)} className={LINK} data-instruction-source={source.ref}>
       Open {source.ref}
     </button>
   );
 }
 
+const LINK = "focus-ring rounded text-label text-text-secondary underline-offset-2 hover:text-foreground hover:underline pointer-coarse:min-h-10";
+
+/**
+ * The section: a heading with its count, one line saying who receives these, then each
+ * instruction as a quote (STA-810 §5): who it comes from, when and which version above the
+ * rule, the rules themselves under it. One that a nearer instruction overrides says so and
+ * keeps its text one press away.
+ */
 export function InstructionsSection({
   instructions,
   issueKind,
   issueRef,
   workspace,
+  className,
 }: {
   instructions: readonly ResolvedInstruction[];
   issueKind: string;
   issueRef: string;
   workspace: string;
+  className?: string;
 }) {
   const session = useSession();
   if (instructions.length === 0) return null;
@@ -80,47 +81,57 @@ export function InstructionsSection({
       ? `Handed to every agent that works this ${issueKind === "milestone" || issueKind === "epic" ? `${issueKind} or anything inside it` : "ticket"}.`
       : "Every agent that works this ticket is given these, nearest first. Where two set the same key, the nearer one is in effect.";
   return (
-    <section aria-label="Instructions" className="mt-8" data-instructions="">
-      <SectionHeading action={<span className="text-text-tertiary">{instructions.length}</span>}>Instructions</SectionHeading>
-      <p className="m-0 mb-2 text-label text-text-secondary">{caption}</p>
-      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+    <section aria-label="Instructions" className={cn("mt-7", className)} data-instructions="">
+      <SectionHeading count={instructions.length}>Instructions</SectionHeading>
+      <p className="m-0 -mt-1 mb-2 text-label text-text-tertiary">{caption}</p>
+      <ul className="m-0 flex list-none flex-col gap-4 p-0">
         {instructions.map((entry) => (
           <li key={`${entry.source.kind}:${entry.source.issueId ?? entry.source.runId}:${entry.key}`} data-instruction={entry.key} data-effective={entry.effective ? "true" : "false"}>
-            <DetailCard className={cn("flex flex-col gap-2", !entry.effective && "opacity-70")}>
-              <details open={entry.effective && instructions.length <= 3} className="group">
-                <summary className="focus-ring flex min-w-0 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded pointer-coarse:min-h-10 [&::-webkit-details-marker]:hidden">
-                  <ScrollText aria-hidden className="size-3.5 shrink-0 text-text-secondary" />
-                  <span className="text-body font-medium text-foreground">{entry.title ?? entry.key}</span>
-                  <span aria-hidden className="text-text-tertiary">
-                    ·
-                  </span>
+            <DetailQuote
+              className={cn(!entry.effective && "opacity-70")}
+              by={
+                <>
+                  <ScrollText aria-hidden className="size-3.5 shrink-0" />
+                  <span className="font-medium text-foreground">{entry.title ?? entry.key}</span>
+                  <span aria-hidden className="text-text-tertiary">·</span>
                   <SourceText source={entry.source} kind={issueKind} />
-                  <span className="ml-auto flex items-center gap-2 text-label text-text-tertiary">
-                    {entry.updatedAt ? <RelativeTime iso={entry.updatedAt} inSentence /> : null}
-                    {entry.revision !== null ? <span title={`Revision ${entry.revision}`}>Version {entry.revision}</span> : null}
-                  </span>
-                </summary>
-                {!entry.effective && entry.shadowedBy ? (
-                  <p className="m-0 mt-2 text-label text-text-secondary" data-instruction-shadowed="">
-                    Not in effect: {sourceLabel(entry.shadowedBy, issueKind).toLowerCase()}
-                    {entry.shadowedBy.ref ? ` ${entry.shadowedBy.ref}` : ""} sets "{entry.key}" too, and the nearer one wins.
-                  </p>
-                ) : null}
-                <div className="mt-2 min-w-0 wrap-anywhere">
-                  <Markdown text={entry.body} className="staple-detail-prose" />
-                </div>
+                  {entry.updatedAt ? (
+                    <>
+                      <span aria-hidden className="text-text-tertiary">·</span>
+                      <RelativeTime iso={entry.updatedAt} inSentence />
+                    </>
+                  ) : null}
+                  {entry.revision !== null ? (
+                    <span className="ml-auto text-text-tertiary" title={`Revision ${entry.revision}`}>
+                      Version {entry.revision}
+                    </span>
+                  ) : null}
+                </>
+              }
+            >
+              {!entry.effective && entry.shadowedBy ? (
+                <p className="m-0 text-label text-text-secondary" data-instruction-shadowed="">
+                  Not in effect: {sourceLabel(entry.shadowedBy, issueKind).toLowerCase()}
+                  {entry.shadowedBy.ref ? ` ${entry.shadowedBy.ref}` : ""} sets "{entry.key}" too, and the nearer one wins.
+                </p>
+              ) : null}
+              {entry.effective ? (
+                <Markdown text={entry.body} className="staple-detail-prose" />
+              ) : (
+                <details className="group mt-1">
+                  <summary className={cn(LINK, "inline-flex cursor-pointer list-none [&::-webkit-details-marker]:hidden")}>Show its text</summary>
+                  <Markdown text={entry.body} className="staple-detail-prose mt-1" />
+                </details>
+              )}
+              <div className="mt-1.5 flex flex-wrap gap-x-3 empty:hidden">
                 <SourceLink source={entry.source} workspace={workspace} onOpen={session.open} />
                 {entry.source.kind === "self" ? (
-                  <button
-                    type="button"
-                    onClick={() => openDetailTab("documents", entry.key, issueRef)}
-                    className="focus-ring mt-2 rounded text-label text-text-secondary underline-offset-2 hover:text-foreground hover:underline pointer-coarse:min-h-10"
-                  >
+                  <button type="button" onClick={() => openDetailTab("documents", entry.key, issueRef)} className={LINK}>
                     Open in Documents
                   </button>
                 ) : null}
-              </details>
-            </DetailCard>
+              </div>
+            </DetailQuote>
           </li>
         ))}
       </ul>

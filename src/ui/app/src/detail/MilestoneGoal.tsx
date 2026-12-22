@@ -34,7 +34,7 @@ import { useRuns } from "@/lib/runs";
 import { useOptionalSession, useSession } from "@/lib/session";
 import { statusLabel } from "@/lib/settings";
 import type { ClearedCriterionMark, CriterionVerdict, EvidenceItem, GoalCriterion, IssueGate, MilestoneView, RunEntry } from "@/lib/types";
-import { DetailCard, SectionHeading, cn, useNow } from "./parts";
+import { SectionHeading, cn, useNow } from "./parts";
 import { openDetailTab, openTabOnArrival } from "./tabs/open-tab";
 
 const VERDICT_ICON: Record<CriterionVerdict, typeof CircleCheck> = { met: CircleCheck, unmet: CircleX, unknown: CircleHelp };
@@ -63,7 +63,7 @@ function Evidence({ item, workspace, openRef }: { item: EvidenceItem; workspace:
   const session = useSession();
   if (item.kind === "text" || item.ref === null) {
     return (
-      <li data-evidence="text" className="min-w-0 text-body text-text-secondary wrap-anywhere">
+      <li data-evidence="text" className="min-w-0 text-label text-text-secondary wrap-anywhere">
         “{item.value}”
       </li>
     );
@@ -79,7 +79,7 @@ function Evidence({ item, workspace, openRef }: { item: EvidenceItem; workspace:
         onClick={open}
         aria-label={state ? `${label}, ${state}` : label}
         title={item.kind === "document" ? `Open the "${item.document}" document on ${ref}` : `Open ${ref}`}
-        className="focus-ring inline-flex min-h-7 max-w-full items-center gap-1 rounded-md border border-border bg-surface-sunken px-1.5 text-label text-foreground hover:bg-surface-hover pointer-coarse:min-h-10"
+        className="focus-ring inline-flex min-h-6 max-w-full items-center gap-1 rounded-md bg-surface-sunken px-1.5 text-label text-foreground hover:bg-surface-hover pointer-coarse:min-h-10"
       >
         {item.kind === "document" ? <FileText aria-hidden className="size-3.5 shrink-0 text-text-tertiary" /> : null}
         <span className="truncate font-medium">{label}</span>
@@ -96,15 +96,12 @@ export function CriterionRow({ criterion, workspace, openRef, now }: { criterion
   const why = unknownText(criterion, statusWord);
   const marked = markedByText(criterion, now);
   return (
-    <li data-goal-criterion={criterion.position} data-verdict={criterion.verdict} className="flex min-w-0 items-start gap-3 py-2.5">
+    <li data-goal-criterion={criterion.position} data-verdict={criterion.verdict} className="flex min-w-0 items-start gap-2.5 py-1.5">
       <Icon aria-hidden className="mt-[3px] size-4 shrink-0" style={{ color: `var(--plain-${tone}-fg)` }} />
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span className="min-w-0 flex-1 basis-48 text-reading text-foreground text-pretty wrap-anywhere">{criterion.text}</span>
-          <RunStatePill text={CRITERION_WORDS[criterion.verdict]} tone={tone} />
-        </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="min-w-0 text-reading text-foreground text-pretty wrap-anywhere">{criterion.text}</span>
         {why ? (
-          <p className="m-0 text-body text-text-secondary wrap-anywhere" data-goal-why="">
+          <p className="m-0 text-label leading-[18px] text-text-secondary wrap-anywhere" data-goal-why="">
             {why}
           </p>
         ) : null}
@@ -115,13 +112,17 @@ export function CriterionRow({ criterion, workspace, openRef, now }: { criterion
             ))}
           </ul>
         ) : null}
-        {criterion.note ? <p className="m-0 text-body text-text-secondary wrap-anywhere">{criterion.note}</p> : null}
+        {criterion.note ? <p className="m-0 text-label leading-[18px] text-text-secondary wrap-anywhere">{criterion.note}</p> : null}
         {marked ? (
           <p className="m-0 text-label text-text-tertiary" data-goal-marked="">
             {marked}
           </p>
         ) : null}
       </div>
+      {/* The verdict ends the row, as a pill, so a column of them reads down the goal. */}
+      <span className="mt-px shrink-0">
+        <RunStatePill text={CRITERION_WORDS[criterion.verdict]} tone={tone} />
+      </span>
     </li>
   );
 }
@@ -179,7 +180,7 @@ function GoalRunLine({ entry }: { entry: RunEntry }) {
 }
 
 /** "Goal": the criteria as the check reads them, then pace, gate and goal run. */
-export function MilestoneGoalSection({ plan, gate, workspace }: { plan: MilestoneView; gate: IssueGate | null; workspace: string }) {
+export function MilestoneGoalSection({ plan, gate, workspace, className }: { plan: MilestoneView; gate: IssueGate | null; workspace: string; className?: string }) {
   const now = useNow();
   const { entries } = useRuns();
   const { goal } = plan;
@@ -189,15 +190,13 @@ export function MilestoneGoalSection({ plan, gate, workspace }: { plan: Mileston
   const unplanned = unplannedText(goal.pace);
   const gateWords = gate ? gateText(gate, now) : null;
   return (
-    <section aria-label="Goal" className="mt-8" data-milestone-goal="" data-goal-met={String(goal.met)}>
-      <SectionHeading action={goal.counts.total > 0 ? <span className="text-text-tertiary">{`${goal.counts.met}/${goal.counts.total} met`}</span> : null}>
-        Goal
-      </SectionHeading>
-      <p className="m-0 mb-2 text-reading text-foreground" data-goal-summary="">
+    <section aria-label="Goal" className={cn("mt-7", className)} data-milestone-goal="" data-goal-met={String(goal.met)}>
+      <SectionHeading count={goal.counts.total > 0 ? `${goal.counts.met} of ${goal.counts.total} met` : null}>Goal</SectionHeading>
+      <p className="m-0 mb-1 text-body text-text-secondary" data-goal-summary="">
         {goalSummary(goal.counts)}
       </p>
       {goal.criteria.length > 0 ? (
-        <ul aria-label="Criteria" className="m-0 flex min-w-0 list-none flex-col divide-y divide-border p-0">
+        <ul aria-label="Criteria" className="m-0 flex min-w-0 list-none flex-col p-0">
           {goal.criteria.map((criterion) => (
             <CriterionRow key={criterion.position} criterion={criterion} workspace={workspace} openRef={plan.milestone.identifier} now={now} />
           ))}
@@ -205,8 +204,9 @@ export function MilestoneGoalSection({ plan, gate, workspace }: { plan: Mileston
       ) : null}
       <ClearedMarks cleared={goal.cleared} className="pt-1" />
 
-      <DetailCard className="mt-3 flex flex-col gap-3">
-        <div className="flex min-w-0 flex-col gap-1" data-goal-pace={pace.verdict}>
+      {/* Pace, the gate and the goal run: quiet lines under the criteria, not another box. */}
+      <div data-goal-status="" className="mt-3 flex flex-col gap-2.5 border-t border-border pt-3">
+        <div className="flex min-w-0 flex-col gap-0.5" data-goal-pace={pace.verdict}>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="text-label font-medium text-text-secondary">Pace</span>
             <RunStatePill text={PACE_WORDS[pace.verdict]} tone={PACE_TONE[pace.verdict]} />
@@ -215,20 +215,16 @@ export function MilestoneGoalSection({ plan, gate, workspace }: { plan: Mileston
           {unplanned ? <p className="m-0 text-label text-text-tertiary">{unplanned}</p> : null}
         </div>
         {gateWords ? (
-          <div className={cn("flex min-w-0 items-start gap-2 border-t pt-3")} data-goal-gate={gate!.state} data-goal-gate-by={gate!.requestedBy?.startsWith("goal-run:") ? "goal-run" : "person"}>
-            <ShieldCheck aria-hidden className="mt-[3px] size-4 shrink-0 text-text-secondary" />
+          <div className="flex min-w-0 items-start gap-2" data-goal-gate={gate!.state} data-goal-gate-by={gate!.requestedBy?.startsWith("goal-run:") ? "goal-run" : "person"}>
+            <ShieldCheck aria-hidden className="mt-[3px] size-4 shrink-0 text-[var(--status-task-icon-in_review)]" />
             <div className="flex min-w-0 flex-col gap-0.5">
               <p className="m-0 text-body text-foreground">{gateWords.text}</p>
               {gateWords.detail ? <p className="m-0 text-label text-text-tertiary">{gateWords.detail}</p> : null}
             </div>
           </div>
         ) : null}
-        {run ? (
-          <div className="border-t pt-3">
-            <GoalRunLine entry={run} />
-          </div>
-        ) : null}
-      </DetailCard>
+        {run ? <GoalRunLine entry={run} /> : null}
+      </div>
     </section>
   );
 }

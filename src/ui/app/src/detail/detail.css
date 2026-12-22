@@ -458,18 +458,46 @@
  * shared component and brings its own tuned `--status-task-icon-*`.
  */
 
-/* One card, one hairline. `min-width: 0` so it can be narrower than its longest child —
-   it lives inside a `w-fit max-w-full` strip, and without this the strip would size to
-   the longest title's max-content and take the drawer with it. */
+/* One card in the review tone (STA-810 §4, `d-epic-gate`): a head, the rows to tick, and a
+   footer, each divided by the tone's own hairline. The only notice with a body. `min-width: 0`
+   so it can be narrower than its longest child and never takes the drawer with it. */
 .staple-gate {
+  --gate-rule: color-mix(in oklab, var(--status-task-in_review) 18%, transparent);
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in oklab, var(--status-task-in_review) 32%, transparent);
   border-radius: var(--radius-xl);
-  background: var(--surface-raised);
+  background: color-mix(in oklab, var(--status-task-in_review) 5%, var(--card));
+}
+
+.staple-gate-body,
+.staple-gate-foot {
+  border-top: 1px solid var(--gate-rule);
+}
+
+.staple-gate-body {
+  padding: 8px 14px 10px;
+}
+
+.staple-gate-foot {
+  padding: 10px 14px;
+}
+
+.staple-gate-releases {
+  display: flex;
+  max-height: 16rem;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.staple-gate-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--status-task-icon-in_review);
 }
 
 /*
@@ -484,14 +512,15 @@
 .staple-gate-head {
   display: flex;
   min-width: 0;
-  flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
 }
 
 .staple-gate-eyebrow {
   flex: none;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 20px;
 }
@@ -501,8 +530,8 @@
 .staple-gate-state {
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 
@@ -519,9 +548,10 @@
    card's text edge — a misalignment small enough to look like a rendering bug. */
 .staple-gate-legend {
   padding: 0;
-  margin-bottom: 8px;
-  color: var(--text-secondary);
+  margin-bottom: 4px;
+  color: var(--text-tertiary);
   font-size: 12px;
+  line-height: 18px;
 }
 
 /*
@@ -532,9 +562,7 @@
  */
 .staple-gate-rows {
   min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  margin-inline: -8px;
 }
 
 /*
@@ -570,11 +598,12 @@
   align-items: center;
   grid-template-columns:
     [check] 16px
-    [identifier] max-content
     [status] 16px
-    [title] minmax(0, 1fr);
-  column-gap: 8px;
-  padding: 0 10px;
+    [title] minmax(0, 1fr)
+    [identifier] max-content;
+  column-gap: 10px;
+  padding: 0 8px;
+  border-radius: 8px;
   /*
    * THE INDENT — Q5 (STA-154). `--gate-depth` is set per row by the component, already
    * clamped (see `indentSteps`); the fallback keeps a row flush if it is ever missing.
@@ -589,7 +618,7 @@
    * 14px per step, which is one checkbox width: an indented row's checkbox starts where
    * its parent's identifier does, so the eye follows a column rather than a diagonal.
    */
-  padding-inline-start: calc(10px + var(--gate-depth, 0) * 14px);
+  padding-inline-start: calc(8px + var(--gate-depth, 0) * 14px);
   cursor: pointer;
   /* Background ONLY. Never a transform, never a layout property: at 28px with a hairline
      separator even a 1px shift on hover reads as the whole list twitching. */
@@ -602,10 +631,6 @@
   .staple-gate-row {
     height: 44px;
   }
-}
-
-.staple-gate-row + .staple-gate-row {
-  border-top: 1px solid var(--border);
 }
 
 /* `:focus-within` and not only `:hover`, so arrowing through the list with a keyboard
@@ -631,8 +656,8 @@
  * 16px track so the column reads as a column rather than as a ragged left edge.
  */
 .staple-gate-check {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex: none;
   justify-self: center;
   accent-color: var(--ring);
@@ -658,6 +683,7 @@
   overflow: hidden;
   color: var(--text-tertiary);
   font-size: 12px;
+  text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -729,8 +755,16 @@
 
 .staple-gate-empty {
   margin: 0;
+  padding-block: 10px;
   color: var(--text-secondary);
   font-size: 13px;
+  line-height: 20px;
+}
+
+/* Send back is the other decision: at the far end of the footer, in the blocked hue. */
+.staple-gate-send-back {
+  margin-left: auto;
+  color: var(--status-task-blocked);
 }
 
 /* Wraps, and the buttons keep their own `white-space: nowrap` from the Button variant —

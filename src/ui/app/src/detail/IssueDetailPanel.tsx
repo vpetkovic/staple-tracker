@@ -32,7 +32,6 @@
  */
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Maximize2, Milestone as MilestoneIcon, Minimize2, Plus, RotateCw, TriangleAlert, X } from "lucide-react";
 import { useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
-import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
@@ -40,7 +39,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { requestExternalSection } from "@/integrations/external-section";
 import { detailPullRequests } from "@/integrations/ExternalPropertySummary";
 import { leadingTone } from "@/integrations/link-state";
-import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
 import { LinkGlyph } from "@/integrations/parts";
 import { ChecksMark } from "@/integrations/PullRequestParts";
 import { entryTone, entryWords, tallyOf, tallyWords, type PullRequestEntry } from "@/integrations/pull-requests";
@@ -59,7 +57,7 @@ import { DetailTabs } from "./DetailTabs";
 import type { DetailMode, DetailPresentation } from "./drawer";
 import { readableDrawerRef } from "./drawer-history";
 import { InlineAssignee, InlineHorizon, InlineKind, InlinePriority, InlineTitle } from "./InlineProperties";
-import { ActionRefusal, GateSection, OverflowMenu, PrimaryAction, StatusMenu } from "./IssueActions";
+import { ActionRefusal, NoticeSlot, OverflowMenu, PrimaryAction, StatusMenu } from "./IssueActions";
 import { MilestoneCrumb, MilestoneDue, MilestoneSentence, OpenPlanAction, opensPlan, planOf } from "./MilestoneParts";
 import type { NavState, NavTarget } from "./navigation";
 import { FACT_CLASS, FactItem, FactSeparator, FactText, FactsLine, PersonChip, RelativeTime } from "./parts";
@@ -72,7 +70,6 @@ import { factsShapeOf, planTimeOf, planTimeWords } from "./properties";
 import { usePropertiesOpen } from "./properties-pref";
 import { Properties, PropertiesPanel, PropertiesRail, PropertiesSheet, planWindowWords } from "./PropertyGrid";
 import { CompactTrack } from "./record/CompactTrack";
-import { SourceCard } from "./SourceCard";
 import { openDetailTab } from "./tabs/open-tab";
 import { useHeaderOutOfView } from "./use-header-out-of-view";
 import { contextOf, openBlockerCount, type IssueActionsController } from "./use-issue-actions";
@@ -648,7 +645,6 @@ export function DetailContent({
 }) {
   const sheet = presentation === "sheet";
   const { issue } = detail;
-  const gate = <GateSection detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={onCloseRequest} />;
   const idea = isIdeaDetail(detail) ? planRecordOf(detail) : null;
   const horizon = horizonPlanOf(detail);
   const layout = sheet ? "sheet" : expanded ? "page" : "drawer";
@@ -733,21 +729,9 @@ export function DetailContent({
           </StatusLine>,
         )}
 
-        {/* The notice slot (restyled in P2): source, live run, merged pull request, refusal, gate. */}
-        <SourceCard detail={detail} />
-
-        {/* A live autopilot run is working on this task: which one, and the way to it. */}
-        <AutopilotNotice workspace={detail.workspace} issueId={issue.id} className="mt-3" />
-
-        {/* A merged pull request offers Mark done; the status never moves on its own. */}
-        <MergedPullRequestNotice detail={detail} controller={controller} className="mt-3" />
-
-        {/* On a desk the refusal sits right under the controls that caused it. */}
-        {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
-
-        <div ref={gateRef} tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden [&:not(:empty)]:mt-5" data-detail-gate="">
-          {gate}
-        </div>
+        {/* The one notice slot (STA-810 §4), in noticesFor's order: gate, refusal, hold, merged
+            pull request, live run, source. A phone shows the refusal in its action bar. */}
+        <NoticeSlot detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={onCloseRequest} gateRef={gateRef} refusal={!sheet} />
 
         {planRecordOf(detail)?.idea.promoted ? (
           <a data-original-idea href={ideaPlanHref(detail.workspace, issue.id)} className="focus-ring mt-3 inline-flex min-h-11 items-center text-label text-text-secondary hover:underline">

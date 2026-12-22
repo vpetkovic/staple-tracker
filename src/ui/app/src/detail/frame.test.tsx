@@ -316,14 +316,27 @@ describe("the tab strip", () => {
       ["agent", "For agents"],
       ["idea-agent", "For agents"],
     ]);
-    // A task's strip: the plan's tabs are for plan records only.
-    expect(visibleTabs(LOADED).map((tab) => tab.id)).toEqual(["overview", "activity", "documents", "files", "external-links", "relations", "analytics", "agent"]);
+    // A task's strip: the plan's tabs are for plan records only, and External links is a section of Connections.
+    expect(visibleTabs(LOADED).map((tab) => tab.id)).toEqual(["overview", "activity", "documents", "files", "relations", "analytics", "agent"]);
   });
 
-  it("is a scrollable segmented control on the phone and an underlined strip on a desk", () => {
-    expect(render("sheet")).toContain('data-variant="default"');
-    expect(render("sheet")).toContain("staple-detail-segments");
-    expect(render("drawer")).toContain('data-variant="line"');
+  it("is the same underlined strip on the phone and on a desk, never the segmented control", () => {
+    for (const presentation of ["sheet", "drawer"] as const) {
+      const strip = /<div[^>]*data-detail-tabs=""[\s\S]*?<\/div><div[^>]*data-detail-tabpanels/.exec(render(presentation))?.[0] ?? "";
+      expect(strip).toContain('data-variant="line"');
+      expect(strip).toContain("detail-tabstrip");
+      expect(strip).not.toContain("staple-detail-segments");
+      expect(strip).not.toContain('data-variant="default"');
+      // Every tab stays a real trigger, so each panel keeps its label; counts are named.
+      expect(strip.match(/role="tab"/g)).toHaveLength(visibleTabs(LOADED).length);
+    }
+  });
+
+  it("measures the line with an inert twin, and draws More only once something folds", () => {
+    const html = render("sheet");
+    expect(html).toMatch(/<div aria-hidden="true" inert="" class="detail-tabstrip-measure">/);
+    // Before the first measure there is nothing to fold, so there is no More yet.
+    expect(html).not.toContain("data-tab-more");
   });
 });
 

@@ -5,7 +5,7 @@
  * (the core table, through the payload) into writes. The writes run through the drawer's own
  * controller, so a refusal lands in the same place every other action's does.
  */
-import { Ellipsis } from "lucide-react";
+import { Ellipsis, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -121,16 +121,21 @@ export function PlanPrimary({
   const proposed = proposedPrimary(idea, planActionItems(workspace, idea), pageWords ? "Mark shaped" : undefined);
   const primary = proposed && pageWords && proposed.id === "scaffold" ? { ...proposed, label: "Scaffold" } : proposed;
   if (!primary) return null;
+  // One round trip after a write (F7): the button holds still, spins, and cannot be pressed twice.
+  const pending = controller.pending;
   return (
     <Button
       size={size}
-      className={className}
-      disabled={controller.busy || Boolean(primary.disabledReason)}
+      className={cn("gap-1.5", className)}
+      disabled={controller.busy || pending || Boolean(primary.disabledReason)}
       title={primary.disabledReason}
       onClick={() => choose(primary)}
       data-plan-action={primary.id}
       data-plan-primary=""
+      data-pending={pending ? "" : undefined}
+      aria-busy={pending || undefined}
     >
+      {pending ? <Loader2 aria-hidden className="size-4 motion-safe:animate-spin" /> : null}
       {primary.label}
     </Button>
   );

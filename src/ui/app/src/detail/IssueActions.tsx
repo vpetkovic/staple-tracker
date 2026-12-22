@@ -14,8 +14,9 @@
  */
 import { labEnabled } from "@/lib/labs";
 import { openRelate } from "@/lib/shell-events";
-import { Check, ChevronDown, Copy, Ellipsis, GitFork, Hand, LogOut, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { Bot, Check, ChevronDown, CircleAlert, Copy, Ellipsis, GitFork, GitMerge, Hand, Hourglass, Info, Loader2, LogOut, Radio, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { autopilotSentence } from "@/components/autopilot/AutopilotBadge";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -23,11 +24,17 @@ import { Input } from "@/components/ui/input";
 import { useOptionalSession, type StapleSession } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { isActiveGate } from "@/lib/derived-queued";
+import { blockingDescriptor } from "@/lib/derived-blocked";
+import { useAutopilotMark, type AutopilotMark } from "@/lib/runs";
 import { isResolvedStatus, kindLabel, statusCategory, statusLabel } from "@/lib/settings";
 import type { IssueDetail } from "@/lib/types";
 import { idsOf } from "@/lib/write-ref";
 import { GateReview, type GateOutcome } from "./GateReview";
+import { noticesFor, type DetailNotice as SlotNotice } from "./notices";
+import { DetailNotice, actorLabel } from "./parts";
 import { cn } from "./parts/cn";
+import { SourceCard } from "./SourceCard";
+import { openDetailTab } from "./tabs/open-tab";
 import { gateHandlers, overflowEntries, primaryEntry, statusEntries } from "./action-controller";
 import {
   ACTION_WORDS,
@@ -173,18 +180,22 @@ export function PrimaryAction({
   const chosen = primaryItem(contextOf(detail, controller));
   const item = primaryEntry(reopenLabel && chosen.id === "reopen" ? { ...chosen, label: reopenLabel } : chosen, controller.run, onReview);
   const Icon = ICON[item.id];
+  // One round trip after a write (F7): the button holds still, spins, and cannot be pressed twice.
+  const pending = controller.pending;
   return (
     <Button
       size={size === "lg" ? "lg" : "sm"}
       data-action="primary"
       data-primary={item.id}
-      disabled={controller.busy || Boolean(item.disabledReason)}
+      data-pending={pending ? "" : undefined}
+      aria-busy={pending || undefined}
+      disabled={controller.busy || pending || Boolean(item.disabledReason)}
       title={item.disabledReason}
       aria-description={item.disabledReason}
       onClick={item.click}
       className={cn("gap-1.5", className)}
     >
-      <Icon aria-hidden className="size-4" />
+      {pending ? <Loader2 aria-hidden className="size-4 motion-safe:animate-spin" /> : <Icon aria-hidden className="size-4" />}
       {item.label}
     </Button>
   );
@@ -338,34 +349,30 @@ export function RefusalNotice({ feedback, onDismiss, className }: { feedback: Fe
   const plain = refusal ? (refusal.crossOrigin ? refusal.message : plainRefusal(refusal.message, refusal.code)) : (feedback as { message: string }).message;
   const said = refusal ? (refusal.crossOrigin ? refusal.serverMessage : refusal.message) : undefined;
   return (
-    <div
+    <DetailNotice
+      tone={refused ? "blocked" : "neutral"}
       role={refused ? "alert" : "status"}
+      icon={refused ? <CircleAlert /> : <Info />}
       data-action-refusal=""
       data-feedback={feedback.kind}
-      className={cn(
-        "flex items-start gap-3 rounded-xl border py-2.5 pr-1.5 pl-3.5",
-        refused ? "border-[var(--status-task-blocked)]/40 bg-[var(--status-task-blocked)]/[0.06]" : "bg-surface-sunken",
-        className,
-      )}
+      className={className}
+      title={<span data-refusal-plain="">{plain}</span>}
+      actions={
+        <Button variant="ghost" size="icon" aria-label="Dismiss" onClick={onDismiss} className="focus-ring -my-1 -mr-1.5 size-7 text-text-secondary pointer-coarse:size-10">
+          <X className="size-4" />
+        </Button>
+      }
     >
-      <div className="min-w-0 flex-1">
-        <p className="m-0 text-body font-medium text-foreground wrap-anywhere" data-refusal-plain="">
-          {plain}
-        </p>
-        {said && said !== plain ? (
-          <details className="group mt-1">
-            <summary className="focus-ring inline-flex cursor-pointer list-none items-center gap-1 rounded text-label text-text-secondary select-none pointer-coarse:min-h-10 [&::-webkit-details-marker]:hidden">
-              What the tracker said
-              <ChevronDown aria-hidden className="size-3.5 group-open:rotate-180 motion-safe:transition-transform" />
-            </summary>
-            <p className="m-0 mt-1 text-label text-text-secondary wrap-anywhere">{said}</p>
-          </details>
-        ) : null}
-      </div>
-      <Button variant="ghost" size="icon" aria-label="Dismiss" onClick={onDismiss} className="focus-ring size-8 shrink-0 text-text-secondary pointer-coarse:size-10">
-        <X className="size-4" />
-      </Button>
-    </div>
+      {said && said !== plain ? (
+        <details className="group mt-1">
+          <summary className="focus-ring inline-flex cursor-pointer list-none items-center gap-1 rounded text-label text-text-secondary select-none pointer-coarse:min-h-10 [&::-webkit-details-marker]:hidden">
+            What the tracker said
+            <ChevronDown aria-hidden className="size-3.5 group-open:rotate-180 motion-safe:transition-transform" />
+          </summary>
+          <p className="m-0 mt-1 text-label text-text-secondary wrap-anywhere">{said}</p>
+        </details>
+      ) : null}
+    </DetailNotice>
   );
 }
 
@@ -492,12 +499,15 @@ function RequestGatePanel({
   };
 
   return (
-    <section id={panelId} aria-label="Ask for approval" data-request-gate="" className="flex flex-col gap-3 rounded-xl border bg-surface-raised p-4">
-      <div className="flex flex-col gap-1">
-        <h3 className="m-0 text-body font-medium">Ask for approval</h3>
-        <p className="m-0 text-label text-text-secondary">{children} until the approver says yes. Nobody can start them in the meantime.</p>
+    <section id={panelId} aria-label="Ask for approval" data-request-gate="" className="staple-gate">
+      <div className="staple-gate-head">
+        <ShieldCheck aria-hidden className="staple-gate-icon" />
+        <div className="min-w-0 flex-1">
+          <h3 className="staple-gate-eyebrow m-0">Ask for approval</h3>
+          <p className="staple-gate-state m-0">{children} until the approver says yes. Nobody can start them in the meantime.</p>
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="staple-gate-foot flex flex-wrap items-center gap-2">
         <label htmlFor={`${panelId}-owner`} className="text-label text-text-secondary">
           Approver
         </label>
@@ -505,7 +515,7 @@ function RequestGatePanel({
           ref={inputRef}
           id={`${panelId}-owner`}
           data-approver-input=""
-          className="h-8 w-[10rem] text-[13px] md:text-[13px] pointer-coarse:h-10"
+          className="h-8 w-[10rem] text-base md:text-[13px] pointer-coarse:h-10"
           value={owner}
           onChange={(event) => setOwner(event.target.value)}
           onKeyDown={(event) => {
@@ -525,5 +535,220 @@ function RequestGatePanel({
         </Button>
       </div>
     </section>
+  );
+}
+
+// ──────────────────────────────────────────────────────────────── notices
+
+/**
+ * THE NOTICE SLOT (STA-810 §4): between the facts (or the open Properties panel) and the tabs,
+ * every notice the ticket has, in the one order `noticesFor` decides: the review gate, a
+ * refused action, a pickup hold or unblock note, a merged pull request, a live session or run,
+ * a source behind. One shape (`DetailNotice`) in five tones; the gate is the only one with a
+ * body. The producer's source card follows, as the last of the source notices.
+ *
+ * `gateRef` is where Review scrolls to, so it is always here and hidden while empty. A phone
+ * shows a refusal next to the thumb that caused it (the action bar), so `refusal={false}` there.
+ */
+export function NoticeSlot({
+  detail,
+  controller,
+  requestOpen,
+  onCloseRequest,
+  gateRef,
+  refusal = true,
+  className,
+}: {
+  detail: IssueDetail;
+  controller: IssueActionsController;
+  requestOpen: boolean;
+  onCloseRequest: () => void;
+  gateRef?: RefObject<HTMLDivElement | null>;
+  refusal?: boolean;
+  className?: string;
+}) {
+  const autopilot = useAutopilotMark(detail.workspace, detail.issue.id);
+  const notices = noticesFor(detail, { ...controller, requestOpen, autopilot });
+  const gated = notices.some((notice) => notice.kind === "gate");
+  return (
+    <div data-detail-notices="" className={cn("flex min-w-0 flex-col gap-2 has-[>*:not(:empty)]:mt-3.5", className)}>
+      <div ref={gateRef} tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden" data-detail-gate="">
+        {gated ? <GateSection detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={onCloseRequest} /> : null}
+      </div>
+      {notices.map((notice) =>
+        notice.kind === "gate" || (notice.kind === "refusal" && !refusal) ? null : (
+          <SlotItem key={notice.kind} notice={notice} detail={detail} controller={controller} />
+        ),
+      )}
+      <SourceCard detail={detail} className="mt-0" />
+    </div>
+  );
+}
+
+/** One notice of the slot, by kind. */
+function SlotItem({ notice, detail, controller }: { notice: SlotNotice; detail: IssueDetail; controller: IssueActionsController }) {
+  const session = useOptionalSession();
+  switch (notice.kind) {
+    case "gate":
+      return null;
+    case "refusal":
+      return <RefusalNotice feedback={notice.feedback} onDismiss={controller.dismiss} />;
+    case "hold":
+      return (
+        <DetailNotice tone="blocked" icon={<Hourglass />} data-pickup-hold="" title={<>Pickup on hold for <strong className="font-medium">{notice.hold.owner}</strong> · {notice.hold.action}</>} />
+      );
+    case "unblock":
+      if (!notice.owner && !notice.action) return null;
+      return (
+        <DetailNotice
+          tone="blocked"
+          icon={<Hourglass />}
+          data-unblock=""
+          title={<>Waiting for <strong className="font-medium">{actorLabel(notice.owner)}</strong> to {notice.action ?? "unblock it"}.</>}
+        />
+      );
+    case "derived-blocked":
+      return (
+        <DetailNotice tone="blocked" icon={<Hourglass />} data-derived-blocked="true" title="Blocked by the work under it.">
+          <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0">
+            {notice.children.map((child) => (
+              <li key={child.id} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-label text-text-secondary">
+                <span className="wrap-anywhere">{blockingDescriptor(child)}</span>
+                <button
+                  type="button"
+                  onClick={() => session?.open(detail.workspace, child.identifier)}
+                  className="focus-ring rounded text-label text-text-tertiary tabular-nums underline-offset-2 hover:text-foreground hover:underline pointer-coarse:min-h-10"
+                >
+                  {child.identifier}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </DetailNotice>
+      );
+    case "merged-pr":
+      return <MergedNotice offer={notice.offer} detail={detail} controller={controller} />;
+    case "live":
+      return (
+        <>
+          {notice.autopilot ? <AutopilotLine mark={notice.autopilot} /> : null}
+          {notice.agentSession ? <SessionLine session={notice.agentSession} /> : null}
+        </>
+      );
+    case "source-behind":
+      return <SourceBehind notice={notice} />;
+  }
+}
+
+/** A merged pull request offers Mark done; the status never moves on its own. */
+function MergedNotice({ offer, detail, controller }: { offer: Extract<SlotNotice, { kind: "merged-pr" }>["offer"]; detail: IssueDetail; controller: IssueActionsController }) {
+  const keys = offer.merged.map((link) => link.resource.key.slice(link.resource.key.lastIndexOf("#")));
+  // When the primary already is Mark done, the line points at it instead of drawing a second one.
+  const primaryIsDone = primaryItem(contextOf(detail, controller)).id === "done";
+  return (
+    <DetailNotice
+      tone="ok"
+      icon={<GitMerge />}
+      data-merged-offer=""
+      title={keys.length === 1 ? `Pull request ${keys[0]} merged.` : `Pull requests ${keys.join(", ")} merged.`}
+      detail={primaryIsDone ? "If the work is finished, Mark done finishes the ticket." : "If the work is finished, mark it done."}
+      actions={
+        primaryIsDone ? null : (
+          <Button variant="outline" size="sm" data-merged-done="" disabled={controller.busy || controller.pending} onClick={() => void controller.run(offer.done.call!)}>
+            {offer.done.label}
+          </Button>
+        )
+      }
+    />
+  );
+}
+
+/** A live autopilot run holds or works through this ticket: which one, and the way to it. */
+function AutopilotLine({ mark }: { mark: AutopilotMark }) {
+  const session = useOptionalSession();
+  const { run } = mark.entry;
+  const workers = mark.kind === "scope" && mark.workers.length > 1 ? mark.workers : null;
+  return (
+    <DetailNotice
+      tone="live"
+      icon={<Radio />}
+      data-autopilot-notice={run.id}
+      title={autopilotSentence(mark).replace(/^Autopilot: /, "Autopilot · ")}
+      actions={
+        workers ? null : (
+          <Button variant="outline" size="sm" onClick={() => session?.openRun(run.id)}>
+            See the run
+          </Button>
+        )
+      }
+    >
+      {workers ? (
+        <div className="mt-1 flex flex-wrap gap-1.5">
+          {workers.map((worker) => (
+            <Button key={worker.run.id} variant="outline" size="xs" onClick={() => session?.openRun(worker.run.id)}>
+              {worker.run.actor}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </DetailNotice>
+  );
+}
+
+const SESSION_STATE: Record<NonNullable<IssueDetail["agentSession"]>["state"], string> = {
+  unpaired: "no hook pairing",
+  paired: "paired",
+  paused: "paused",
+  ended: "last session",
+};
+
+/** The agent session on this ticket: who, its pairing, and what its checkpoint still needs. */
+function SessionLine({ session }: { session: NonNullable<IssueDetail["agentSession"]> }) {
+  const { provider, model, code, checkpoint, usage, state } = session;
+  const needsCheckpoint = checkpoint && checkpoint !== "current";
+  const lines = [
+    needsCheckpoint ? `Checkpoint ${checkpoint}: capture Done, Next and Files touched for ${session.ref} (staple checkpoint --help).` : null,
+    state === "unpaired" ? "Continue manually or check staple run hook status." : null,
+    usage ? `Session total ${usage.tokens === null ? "unknown" : `${usage.tokens.toLocaleString()} tokens`}${usage.cost ? ` · ${usage.cost.amount} ${usage.cost.currency}` : ""}, which may include other tasks.` : null,
+  ].filter(Boolean);
+  return (
+    <DetailNotice
+      tone={state === "paired" ? "live" : "neutral"}
+      icon={<Bot />}
+      data-agent-session=""
+      title={
+        <>
+          <strong className="font-medium">{provider ?? "Agent session"}</strong>
+          {model ? ` · ${model}` : ""}
+          {code ? <span className="text-text-secondary"> · …{code}</span> : null}
+          <span className="text-text-secondary"> · {SESSION_STATE[state]}</span>
+        </>
+      }
+      detail={lines.length ? lines.join(" ") : undefined}
+    />
+  );
+}
+
+/** Work in this milestone built against an older revision of a source it uses. */
+function SourceBehind({ notice }: { notice: Extract<SlotNotice, { kind: "source-behind" }> }) {
+  const names = [...new Set(notice.pins.map((pin) => pin.source.name))];
+  const refs = [...new Set(notice.pins.map((pin) => pin.consumer.ref))];
+  const tickets = refs.length === 1 ? "1 ticket" : `${refs.length} tickets`;
+  const title = notice.tone === "review"
+    ? `${tickets} built against an older revision of ${names.join(", ")}.`
+    : `${tickets} may be behind ${names.join(", ")}: never verified against its revision.`;
+  return (
+    <DetailNotice
+      tone={notice.tone}
+      icon={<Info />}
+      data-source-behind=""
+      title={title}
+      detail={refs.slice(0, 6).join(", ") + (refs.length > 6 ? ` and ${refs.length - 6} more` : "")}
+      actions={
+        <Button variant="ghost" size="sm" onClick={() => openDetailTab("relations")}>
+          Connections
+        </Button>
+      }
+    />
   );
 }
