@@ -4,6 +4,12 @@
  * rendered at a phone's width and a desk's with the experiment off, and the markup is pinned in
  * the snapshot file beside this test. The snapshot was written from the code before the
  * one-line page controls existed, so a change here is a flag-off regression, not a refresh.
+ *
+ * ONE DELIBERATE CHANGE, under both flag states: Mine | All left its own row under the toolbar.
+ * It is now the compact switch that leads the filter line (the desk Toolbar's lead slot, the
+ * phone strip's lead), drawn only when Mine would hide something, so the shell's chrome carries
+ * an empty lead slot and the old `MineToggle` row's snapshot is gone. The switch itself is
+ * pinned below as the same markup with the experiment on and off.
  * Invented workspaces only.
  */
 import type { ReactElement } from "react";
@@ -11,7 +17,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppShell } from "@/components/AppShell";
 import { FilterChipStrip } from "@/components/filters/FilterChips";
-import { MineToggle } from "@/components/members/MineToggle";
+import { MineHiddenLine, MineSwitch } from "@/components/members/MineToggle";
 import { Tabs } from "@/components/ui/tabs";
 import { AttentionContext } from "@/lib/attention";
 import type { HorizonData, IdeaData, PlanData } from "@/lib/plan-types";
@@ -137,7 +143,12 @@ describe("with the unified workflow off", () => {
       for (const lens of ["ideas", "horizons", "timeline"] as const) expect(offBothWays((over) => at(width, bar(lens), { ...over, view: "plan" }))).toMatchSnapshot(`plan bar ${lens} ${width}`);
       expect(offBothWays((over) => at(width, <HorizonsBoard plan={PLAN} write={async () => true} onOpen={noop} selected={null} />, { ...over, view: "plan" }))).toMatchSnapshot(`horizons board ${width}`);
       expect(offBothWays((over) => at(width, <FilterChipStrip rows={[]} state={fakeSession().filters} onChange={noop} />, over))).toMatchSnapshot(`quick filters ${width}`);
-      expect(offBothWays((over) => at(width, <MineToggle mine onChange={noop} hidden={[{ memberId: "m-jo", name: "jo", count: 2 }]} />, over))).toMatchSnapshot(`mine toggle ${width}`);
+      // Mine | All is one control under either flag state: the experiment changes nothing about it.
+      const hidden = [{ memberId: "m-jo", name: "jo", count: 2 }];
+      const mineSwitch = (over: Partial<StapleSession>) => at(width, <MineSwitch mine onChange={noop} hidden={hidden} />, over);
+      expect(offBothWays(mineSwitch)).toBe(mineSwitch({ labs: { computer: { unifiedWorkflow: true }, workspaces: {} } }));
+      const hiddenLine = (over: Partial<StapleSession>) => at(width, <MineHiddenLine hidden={hidden} onShowAll={noop} />, over);
+      expect(offBothWays(hiddenLine)).toBe(hiddenLine({ labs: { computer: { unifiedWorkflow: true }, workspaces: {} } }));
     });
 
     it(`draws the Milestones index's toolbar as before, ${width}px`, () => {

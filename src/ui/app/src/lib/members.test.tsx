@@ -7,13 +7,12 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { MineToggle } from "@/components/members/MineToggle";
 import { MemberChip } from "@/detail/parts/MemberChip";
 import { CommentRow, EventRow } from "@/detail/tabs/ActivityTab";
 import { buildTimeline } from "@/detail/timeline";
 import { queueAheadOf } from "@/detail/plain-actions";
 import { effectivePreview, nextEligible } from "@/views/queue/queue-model";
-import { assignableMembers, memberHue, memberInitials, otherMemberOf, otherMembersRule, partitionMine } from "./members";
+import { applyMine, assignableMembers, memberHue, memberInitials, mineHasReason, otherMemberOf, otherMembersRule, partitionMine } from "./members";
 import type { EffectiveQueueRow } from "./types";
 import type { UiMembersCache } from "./types";
 
@@ -115,17 +114,45 @@ describe("Mine / All", () => {
     expect(hidden).toEqual([{ memberId: "m-marko", name: "marko", count: 2 }]);
     expect(otherMemberOf(CACHE, "VP")).toBeNull();
   });
+});
 
-  it("says what Mine hid, with a way to show it, and says nothing under All", () => {
-    const hidden = [{ memberId: "m-marko", name: "marko", count: 4 }];
-    const mine = renderToStaticMarkup(<MineToggle mine onChange={() => {}} hidden={hidden} />);
-    expect(mine).toContain('data-mine-toggle="mine"');
-    expect(mine).toMatch(/data-mine-option="mine"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-mine-option="mine"/);
-    expect(mine).toContain("4 assigned to marko hidden");
-    expect(mine).toContain(">show<");
-    const all = renderToStaticMarkup(<MineToggle mine={false} onChange={() => {}} hidden={hidden} />);
-    expect(all).toContain('data-mine-toggle="all"');
-    expect(all).not.toContain("hidden ·");
+describe("whether Mine | All has a reason to be drawn", () => {
+  const row = (assignee: string | null, status: "todo" | "done" | "cancelled" = "todo") => ({ issue: { identifier: "AII-1", assignee, status } });
+  const SOLO: UiMembersCache = { ...CACHE, members: CACHE.members.filter((m) => m.memberId === "m-vp") };
+
+  it("has none without a member list (All workspaces, or a workspace nobody shares)", () => {
+    expect(mineHasReason(null, [row("marko")], false)).toBe(false);
+  });
+
+  it("has none in a one-member workspace, whatever the rows are assigned to", () => {
+    expect(mineHasReason(SOLO, [row("VP"), row(null), row("marko"), row("claude-ab12")], true)).toBe(false);
+  });
+
+  it("has none in a shared workspace while no teammate holds a task", () => {
+    expect(mineHasReason(CACHE, [], false)).toBe(false);
+    expect(mineHasReason(CACHE, [row("vp"), row(null), row("claude-ab12")], false)).toBe(false);
+  });
+
+  it("has one as soon as a teammate holds a task, matching the name as the CLI does", () => {
+    expect(mineHasReason(CACHE, [row("vp"), row("Marko")], false)).toBe(true);
+  });
+
+  it("has one while only a removed member's tasks remain, because Mine still hides them", () => {
+    expect(mineHasReason(CACHE, [row("vp"), row("zed")], false)).toBe(true);
+  });
+
+  it("follows the Done setting: a teammate's finished task is a reason only while Done shows", () => {
+    const rows = [row("vp"), row("marko", "done"), row("Ana", "cancelled")];
+    expect(mineHasReason(CACHE, rows, false)).toBe(false);
+    expect(mineHasReason(CACHE, rows, true)).toBe(true);
+  });
+
+  it("does not apply a remembered Mine without a reason, and applies it with one", () => {
+    const rows = [row("vp"), row("marko")];
+    expect(applyMine(CACHE, false, true, rows)).toBeNull();
+    expect(applyMine(null, true, true, rows)).toBeNull();
+    expect(applyMine(CACHE, true, false, rows)).toBeNull();
+    expect(applyMine(CACHE, true, true, rows)).toEqual({ mine: [rows[0]], hidden: [{ memberId: "m-marko", name: "marko", count: 1 }] });
   });
 });
 

@@ -4,12 +4,13 @@
  *
  * Everything here reads this machine's copy of the member list (`GET /api/members-cache`),
  * which the CLI and Settings → Members refresh. Nothing here asks the sync service. With no
- * list the page is exactly the single-person page it always was: no toggle, no chips, and
- * the assignee is the read-only value it has always been.
+ * list the page is exactly the single-person page it always was: no Mine | All, no chips,
+ * and the assignee is the read-only value it has always been.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getMembersCache } from "./api";
-import type { UiMembersCache } from "./types";
+import { clearFilters, passesDone, withShowDone } from "./filters";
+import type { IssueRow, UiMembersCache } from "./types";
 import { useResource } from "./useStaple";
 
 export type CachedMember = UiMembersCache["members"][number];
@@ -55,6 +56,49 @@ export function partitionMine<T extends { issue: { assignee: string | null } }>(
     hidden.set(other.memberId, entry);
   }
   return { mine, hidden: [...hidden.values()] };
+}
+
+/**
+ * WHETHER MINE | ALL HAS A REASON TO BE DRAWN: Mine would leave something out. That needs a
+ * member list and at least one row, at the current Done setting, assigned to ANOTHER member
+ * (a removed member included: Mine still hides their rows). Every other filter is ignored on
+ * purpose, so the switch does not come and go as quick filters are toggled.
+ *
+ * One member, or a team where nobody else holds a task yet: no switch, and the list is whole
+ * whatever this browser remembers ({@link useMineToggle} keeps the remembered choice for when
+ * the reason returns). The list (TreeView) and the quick filters (FilterChips) both ask
+ * {@link useMineReason}, so the switch and the "Assigned to me" chip never disagree.
+ */
+export function mineHasReason(
+  cache: UiMembersCache | null,
+  rows: ReadonlyArray<{ issue: { assignee: string | null; status: IssueRow["issue"]["status"] } }>,
+  showDone: boolean,
+): boolean {
+  if (cache === null) return false;
+  const gate = withShowDone(clearFilters(), showDone);
+  return rows.some((row) => passesDone(row, gate) && otherMemberOf(cache, row.issue.assignee) !== null);
+}
+
+/**
+ * What Mine does to the list: the split, when Mine is chosen AND has a reason; otherwise null and
+ * the list is whole. A remembered Mine without a reason is kept, not applied.
+ */
+export function applyMine<T extends { issue: { assignee: string | null } }>(
+  cache: UiMembersCache | null,
+  reason: boolean,
+  mine: boolean,
+  rows: readonly T[],
+): ReturnType<typeof partitionMine<T>> | null {
+  return cache !== null && reason && mine ? partitionMine(cache, rows) : null;
+}
+
+/** {@link mineHasReason}, memoised for a render. */
+export function useMineReason(
+  cache: UiMembersCache | null,
+  rows: ReadonlyArray<{ issue: { assignee: string | null; status: IssueRow["issue"]["status"] } }> | undefined,
+  showDone: boolean,
+): boolean {
+  return useMemo(() => mineHasReason(cache, rows ?? [], showDone), [cache, rows, showDone]);
 }
 
 /**
@@ -143,7 +187,9 @@ function writeMine(ws: string, mine: boolean): void {
 
 /**
  * The Mine/All choice, per workspace and remembered on this browser. Mine by default:
- * in a shared workspace the reader's own and unclaimed work is what they came for.
+ * in a shared workspace the reader's own and unclaimed work is what they came for. The
+ * choice is only APPLIED while {@link mineHasReason} holds; without a reason the switch is
+ * not drawn and the list is whole, but the remembered choice stays for when it returns.
  */
 export function useMineToggle(ws: string): [boolean, (mine: boolean) => void] {
   const [mine, setMineState] = useState<boolean>(() => readMine(ws) ?? true);

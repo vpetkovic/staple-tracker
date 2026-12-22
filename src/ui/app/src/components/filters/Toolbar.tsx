@@ -5,7 +5,8 @@
  *
  * ── LEFT: WHICH TASKS. RIGHT: HOW THEY LOOK. ──────────────────────────────────────────
  *
- * The Filter button leads, then the quick filters sit directly beside it — the filters that
+ * Mine | All leads in a shared workspace where Mine would hide something (the list portals it
+ * in, lib/filter-lead-slot.ts), then the Filter button, then the quick filters directly beside it — the filters that
  * are ON first, then the ones you can turn on — so a quick filter reads as a shortcut into
  * the same filter, not as a separate strip with no relation to it. The view options sit at
  * the right edge with search, which is where the eye looks for "how is this sorted".
@@ -98,6 +99,13 @@ export function Toolbar() {
     >
       {controls.filter ? (
         <>
+          {/*
+            Mine | All leads the line when the list has a reason for it (it portals the switch in,
+            lib/filter-lead-slot.ts). Empty, the slot and its divider take no room.
+          */}
+          <div data-filter-lead-slot="" className="peer flex shrink-0 items-center empty:hidden" />
+          {/* `mr-0.5`: Filter's `-ml-2.5` aligns its icon to the page edge, and must not reach over the rule. */}
+          <span aria-hidden data-filter-lead-divider="" className="mr-0.5 h-5 w-px shrink-0 bg-border peer-empty:hidden" />
           <FilterMenu rows={rows} state={filters} context={session.filterContext} onChange={setFilters}>
             <HeaderButton
               icon={<ListFilter aria-hidden />}
