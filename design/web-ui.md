@@ -65,9 +65,9 @@ app: a top bar, the view, and a tab bar.
 
 **The frame.** The page is the sidebar tint and the content is a card on it:
 one hairline, rounded corners, and an 8px gutter round it.
-Below 768px the gutter and the radius go and the frame is `100dvh`. Dark mode
-is charcoal, not near-black. Every shell size is a token in
-`styles/system-tokens.css`.
+Below 768px the gutter and the radius go and the frame is `100dvh`. In dark
+mode the rail and frame are true black, with the content card one shade
+lighter. Every shell size is a token in `styles/system-tokens.css`.
 
 **The rail** is the desk's left column. Its head is the scope, everything under
 it is in that scope, its foot is the computer, and exactly one row is
@@ -2621,7 +2621,7 @@ The styles are four layers, imported in this order by `styles/app.css`:
   recipe, and the plain-language card tones (`--plain-*`) and chart ramp
   (`--viz-*`).
 - `geist-tokens.css` re-layers colour, type, surfaces and focus onto the Geist
-  palette, including the charcoal dark mode.
+  palette, including the true-black dark mode.
 - `system-tokens.css` is the desktop visual system: a seven-step type scale
   (`text-caption` … `text-display`, each with its own line height, registered
   with `cn()` in `lib/utils.ts` so a size and a colour class merge correctly), the
@@ -2631,6 +2631,17 @@ The styles are four layers, imported in this order by `styles/app.css`:
   in it is new.
 - `app.css` is staple's own layer on top: the status-to-hue mapping and the SVG
   chrome for the dependency graph, which has no Tailwind equivalent.
+
+**Dark surfaces.** The canvas, rail, wells, fields, graph and media stages
+share true black (`#000000`). Cards, list rows and the detail drawer use
+`#0a0a0a`. Menus, dialogs and sheets use `#141414`, with brighter borders and
+control fills to keep them distinct. A modal dims the page with 62% black,
+a drawer with 50%. Full-screen detail leaves the scrim transparent.
+
+Primary text stays `#ededed`. Tertiary text (`#8f8f8f`) clears 4.5:1 even on
+a selected row, where 12% white overlays the card. The page sets its theme
+and browser chrome before first paint and keeps both in sync with the
+system or the stored choice.
 
 The load-bearing family is `--status-task-*`: one hue per built-in status, so a
 status badge is one variable and light/dark both fall out of the same color-mix.

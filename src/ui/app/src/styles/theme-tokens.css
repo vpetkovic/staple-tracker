@@ -403,23 +403,23 @@
   --status-task-icon-done: #34d06f;
   --status-task-icon-cancelled: #9a958a;
   /* Plain-language analytics, dark steps (validated against the dark card). */
-  --plain-ok-fg: #4ade80;      /* 8.55:1 on its bg */
-  --plain-ok-bg: #052e16;
-  --plain-ok-border: #166534;
-  --plain-tight-fg: #fbbf24;   /* 8.97:1 */
-  --plain-tight-bg: #451a03;
-  --plain-tight-border: #92400e;
-  --plain-risk-fg: #f87171;    /* 5.84:1 */
-  --plain-risk-bg: #450a0a;
-  --plain-risk-border: #991b1b;
-  --plain-unknown-fg: #d4d4d4; /* 9.16:1 */
-  --plain-unknown-bg: #2e2e2e;
-  --plain-unknown-border: #525252;
-  --viz-likely: #60a5fa;       /* 5.95:1 on the card */
-  --viz-wide: #1e3a8a;
-  --viz-wide-edge: #3b82f6;    /* 4.11:1 */
-  --viz-track: #2e2e2e;
-  --viz-track-edge: #737373;   /* 3.19:1 on the dark card, full opacity */
+  --plain-ok-fg: #4ade80;
+  --plain-ok-bg: #07190f;
+  --plain-ok-border: #14432a;
+  --plain-tight-fg: #fbbf24;
+  --plain-tight-bg: #1a1405;
+  --plain-tight-border: #4a380c;
+  --plain-risk-fg: #ff7b7f;
+  --plain-risk-bg: #1f0a0b;
+  --plain-risk-border: #5a1f22;
+  --plain-unknown-fg: #d4d4d4;
+  --plain-unknown-bg: #1c1c1c;
+  --plain-unknown-border: #333333;
+  --viz-likely: #60a5fa;
+  --viz-wide: #14285c;
+  --viz-wide-edge: #3b82f6;
+  --viz-track: #1c1c1c;
+  --viz-track-edge: #6b6b6b;
   --viz-marker: #fafafa;
 }
 

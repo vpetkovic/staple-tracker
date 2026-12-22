@@ -35,7 +35,7 @@ export function BottomSheet({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="staple-sheet-overlay fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px]" />
+        <DialogPrimitive.Overlay className="staple-sheet-overlay fixed inset-0 z-50 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content
           data-bottom-sheet
           data-sheet={name}

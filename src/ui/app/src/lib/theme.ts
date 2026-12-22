@@ -38,8 +38,11 @@ interface ThemeEnvironment {
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined;
   /** The system preference, or undefined where nothing can answer. */
   media: Pick<MediaQueryList, "matches" | "addEventListener"> | undefined;
-  /** Where the `dark` class goes. */
-  root: Pick<DOMTokenList, "toggle"> | undefined;
+  root: {
+    classList: Pick<DOMTokenList, "toggle">;
+    style: Pick<CSSStyleDeclaration, "backgroundColor" | "colorScheme">;
+  } | undefined;
+  themeColor: Pick<HTMLMetaElement, "content"> | null;
 }
 
 export interface ThemeStore {
@@ -64,10 +67,17 @@ export function createThemeStore(env: ThemeEnvironment): ThemeStore {
   const isDark = () => resolveDark(choice, env.media?.matches ?? false);
   const listeners = new Set<() => void>();
   const apply = () => {
-    env.root?.toggle("dark", isDark());
+    const dark = isDark();
+    const color = dark ? "#000000" : "#ffffff";
+    if (env.root) {
+      env.root.classList.toggle("dark", dark);
+      env.root.style.colorScheme = dark ? "dark" : "light";
+      env.root.style.backgroundColor = color;
+    }
+    if (env.themeColor) env.themeColor.content = color;
     for (const listener of listeners) listener();
   };
-  env.root?.toggle("dark", isDark());
+  apply();
   env.media?.addEventListener("change", () => {
     if (choice === null) apply();
   });
@@ -95,11 +105,15 @@ let pageStore: ThemeStore | null = null;
 export function startTheme(): ThemeStore {
   // Only a real page has a theme to keep: a string render (a test stubbing `window`) has no
   // document, and gets a store that reads nothing and listens to nothing.
-  const page = typeof document !== "undefined" && typeof window.matchMedia === "function";
+  const page = typeof document !== "undefined";
   pageStore ??= createThemeStore({
-    storage: page ? localStorage : undefined,
-    media: page ? window.matchMedia(SYSTEM_DARK_QUERY) : undefined,
-    root: page ? document.documentElement.classList : undefined,
+    // The localStorage getter itself can throw. Read it inside the store's try blocks.
+    get storage() {
+      return page ? window.localStorage : undefined;
+    },
+    media: page ? window.matchMedia?.(SYSTEM_DARK_QUERY) : undefined,
+    root: page ? document.documentElement : undefined,
+    themeColor: page ? document.querySelector<HTMLMetaElement>('meta[name="theme-color"]') : null,
   });
   return pageStore;
 }

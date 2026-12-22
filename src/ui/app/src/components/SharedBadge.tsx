@@ -32,7 +32,7 @@ export const CHIP_RING_CLASS = "[&>span]:ring-1 [&>span]:ring-[var(--surface-rai
 
 const DOT_CLASS: Record<SyncDot, string> = {
   syncing: "bg-[var(--status-task-done)]",
-  attention: "bg-[var(--status-task-in-review,#d4a72c)]",
+  attention: "bg-[var(--status-task-in_review)]",
   stopped: "bg-[var(--status-task-blocked)]",
   idle: "bg-[var(--status-task-backlog)]",
 };
